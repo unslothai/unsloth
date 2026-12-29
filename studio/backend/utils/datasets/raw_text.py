@@ -97,7 +97,7 @@ def _split_scope(split_name: str | None) -> str:
 def _drop_invalid_text_rows(
     dataset: Dataset,
     *,
-    source_column: str,
+    source_column: str = "text",
     mode_title: str,
     split_scope: str,
     allow_empty: bool = False,
