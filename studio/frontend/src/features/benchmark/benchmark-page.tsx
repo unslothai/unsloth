@@ -48,9 +48,13 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
   // belong to the model that was picked before.
   const pickedModelRef = useRef<string | null>(evals.selectedModel);
   useEffect(() => {
-    if (pickedModelRef.current !== evals.selectedModel) {
+    const before = pickedModelRef.current;
+    if (before !== evals.selectedModel) {
       pickedModelRef.current = evals.selectedModel;
       setPanelOpen(false);
+      // A finished run holds the panel open by itself. Coming back to the page isn't a pick.
+      const { isRunning: going, reset } = useBenchmarkRuntimeStore.getState();
+      if (before && !going) reset();
     }
   }, [evals.selectedModel]);
 

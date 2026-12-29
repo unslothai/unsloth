@@ -99,3 +99,8 @@ test("the graph dialog derives its run order instead of setting state in a memo"
   assert.doesNotMatch(dialog, /useMemo\(\(\) => \{\s*set[A-Z]/);
   assert.doesNotMatch(dialog, /benchmark\.graph\.accuracy/);
 });
+
+test("picking another model closes a finished run, not one still going", () => {
+  const page = read("benchmark-page.tsx");
+  assert.match(page, /const before = pickedModelRef\.current;[\s\S]{0,400}if \(before && !going\) reset\(\);/);
+});
