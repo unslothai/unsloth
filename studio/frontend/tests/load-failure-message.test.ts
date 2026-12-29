@@ -77,7 +77,7 @@ test("failed model loads use the 30 s timer and are tracked for the next success
     "features/audio/hooks/use-audio-model-slot.ts",
     "const failure = audioFailureOf(error);",
     "} finally {",
-    3,
+    1,
   );
 });
 

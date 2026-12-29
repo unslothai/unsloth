@@ -36,7 +36,7 @@ type Inspected =
 type InstructionParts = Omit<Parameters<typeof composeChatInstructions>[0], "systemPrompt">;
 const NO_PARTS: InstructionParts = { projectInstructions: "" };
 
-// Loaded when the dialog opens: the chat adapter imports this feature, so a static import would be a cycle.
+// Lazy import: a static import of the chat adapter would be a cycle.
 async function instructionParts(threadId: string): Promise<InstructionParts> {
   const { characterInstructionParts } = await import("@/features/chat/api/chat-adapter");
   return characterInstructionParts(threadId);
@@ -74,7 +74,7 @@ function sourceText(source: PromptSource, t: ReturnType<typeof useT>, locale: st
   }
 }
 
-/** Each block as the send composes it, under its own name: AGENTS.md is global as well as per project. */
+/** Each block gets its own name, since AGENTS.md is global as well as per project. */
 function instructionSections(parts: InstructionParts): Section[] {
   const empty = { projectInstructions: "", systemPrompt: "" };
   return [
@@ -84,7 +84,6 @@ function instructionSections(parts: InstructionParts): Section[] {
   ].filter((section) => section.text);
 }
 
-/** Shows what the next reply's model call carries: the system block by section, the tail of the chat, and active lore. */
 export function PromptInspectorDialog({ open, threadId, onClose }: { open: boolean; threadId: string; onClose: () => void }) {
   const t = useT();
   const locale = useLocale();
@@ -114,11 +113,11 @@ export function PromptInspectorDialog({ open, threadId, onClose }: { open: boole
   }, [open, threadId, t]);
 
   const run = inspected.status === "ready" ? inspected.run : null;
-  // The send puts AGENTS.md, the project's instructions and the global system prompt ahead of the character prompt.
+  // The send puts these instructions ahead of the character prompt.
   const parts = inspected.status === "ready" ? inspected.parts : NO_PARTS;
   const sections: Section[] = run ? [...instructionSections(parts), ...run.built.sections] : [];
 
-  // The last few messages, reaching back far enough to show every note placed at a depth.
+  // The tail reaches back far enough to show every depth-placed note.
   const firstNoted = run ? run.messages.findIndex((message) => run.notedIds.has(message.id)) : -1;
   const from = run ? Math.max(0, Math.min(run.messages.length - 4, firstNoted < 0 ? Infinity : firstNoted)) : 0;
   const tail = run ? run.messages.slice(from) : [];

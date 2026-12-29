@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon's symmetric ("half") Gram Newton-Schulz (optimizers/muon_half_gram.py): dispatch by the measured per-card
-table, kill switch, cuBLAS under CUDA graph capture, and fp64 parity with the cuBLAS path."""
-
 import importlib.util
 import os
 import sys
@@ -20,7 +17,6 @@ CO = (3.4445, -4.7750, 2.0315)
 
 @pytest.fixture(autouse = True)
 def _direct_iteration(monkeypatch):
-    """These tests pin the direct half-Gram iteration; the Gram-space path has its own (test_muon_gram_ns.py)."""
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
 
 
@@ -28,7 +24,7 @@ def _load():
     name = "_test_muon_half_gram_muon"
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, "muon.py"))
     module = importlib.util.module_from_spec(spec)
-    # Registered like an import: torch.compile resolves a traced function's globals through sys.modules.
+    # torch.compile resolves a traced function's globals through sys.modules.
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
@@ -40,7 +36,6 @@ def _cuda_like(
     name = "NVIDIA A100-SXM4-40GB",
     capturing = False,
 ):
-    """CPU tensors stand in for CUDA ones in the dispatch decision (CPU-only hosts)."""
     monkeypatch.setattr(M, "_on_cuda", lambda Y: True)
     monkeypatch.setattr(M, "_capturing", lambda device: capturing)
     monkeypatch.setattr(M, "_half_gram_kernel", lambda: object())
@@ -67,9 +62,9 @@ def test_dispatch_follows_the_measured_table(monkeypatch, name, rows, expected):
     _cuda_like(monkeypatch, M, name)
     with torch.no_grad():
         assert M._use_half_gram(_wide(rows), torch.bfloat16) is expected
-        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")  # kill switch
+        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
         assert M._use_half_gram(_wide(rows), torch.bfloat16) is False
-        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")  # any card, any size
+        monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
         assert M._use_half_gram(_wide(rows), torch.bfloat16) is True
 
 
@@ -80,12 +75,12 @@ def test_dispatch_keeps_cublas_off_its_ground(monkeypatch):
     Y = _wide(4096)
     with torch.no_grad():
         assert M._use_half_gram(Y, torch.bfloat16)
-        assert not M._use_half_gram(_wide(4096, torch.float16), torch.float16)  # T4 / fp16 NS
+        assert not M._use_half_gram(_wide(4096, torch.float16), torch.float16)
         assert not M._use_half_gram(_wide(4096, torch.float32), torch.float32)
         assert not M._use_half_gram(
             torch.nn.Parameter(Y), torch.bfloat16
         )  # a subclass (DTensor, FakeTensor, ...)
-        monkeypatch.setattr(M, "_compiling", lambda: True)  # inside torch.compile
+        monkeypatch.setattr(M, "_compiling", lambda: True)
         assert not M._use_half_gram(Y, torch.bfloat16)
         monkeypatch.setattr(M, "_compiling", lambda: False)
 
@@ -99,24 +94,23 @@ def test_dispatch_keeps_cublas_off_its_ground(monkeypatch):
             ):
                 return func(*args, **(kwargs or {}))
 
-        with Passthrough():  # an active torch function mode
+        with Passthrough():
             assert not M._use_half_gram(Y, torch.bfloat16)
-        monkeypatch.setattr(torch.version, "hip", "7.0")  # ROCm: unmeasured
+        monkeypatch.setattr(torch.version, "hip", "7.0")
         assert not M._use_half_gram(Y, torch.bfloat16)
         monkeypatch.setattr(torch.version, "hip", None)
-        monkeypatch.setattr(M, "_capturing", lambda device: True)  # CUDA graph capture
+        monkeypatch.setattr(M, "_capturing", lambda device: True)
         assert not M._use_half_gram(Y, torch.bfloat16)
         monkeypatch.setattr(M, "_capturing", lambda device: False)
-        monkeypatch.setattr(M, "_half_gram_kernel", lambda: None)  # no Triton
+        monkeypatch.setattr(M, "_half_gram_kernel", lambda: None)
         assert not M._use_half_gram(Y, torch.bfloat16)
         monkeypatch.setattr(M, "_half_gram_kernel", lambda: object())
     assert not M._use_half_gram(
         Y.clone().requires_grad_(), torch.bfloat16
-    )  # autograd: the kernel has no backward
+    )  # The kernel has no backward.
 
 
 def test_compiled_step_has_no_graph_break_from_the_dispatch(monkeypatch):
-    """Under torch.compile the dispatch answers from _compiling() first: no untraceable call, fullgraph holds."""
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
@@ -148,7 +142,7 @@ _skip_no_cuda_triton = pytest.mark.skipif(
 
 
 def needs_cuda_triton(fn):
-    # Real CUDA only (a CPU run may spoof torch.cuda.is_available), selected by GPU CI's -m gpu.
+    # A CPU run may spoof torch.cuda.is_available; GPU CI uses -m gpu.
     return pytest.mark.gpu(_skip_no_cuda_triton(fn))
 
 
@@ -157,7 +151,6 @@ def needs_cuda_triton(fn):
     "shape", [(2048, 2048), (2048, 3072), (3072, 2048), (2, 2048, 2048), (3, 2112, 2304)]
 )
 def test_half_gram_matches_fp64_like_cublas(monkeypatch, shape):
-    """Error vs an fp64 Newton-Schulz oracle is within cuBLAS's own (bf16 both), and the two paths agree."""
     M = _load()
     g = torch.Generator(device = "cuda").manual_seed(0)
     X = torch.randn(*shape, device = "cuda", dtype = torch.bfloat16, generator = g)
@@ -184,7 +177,7 @@ def test_half_gram_matches_fp64_like_cublas(monkeypatch, shape):
 
 @needs_cuda_triton
 def test_graph_capture_uses_cublas(monkeypatch):
-    """Inside torch.cuda.graph capture the half-Gram is skipped (its autotune cannot be captured); replay is exact."""
+    """The half-Gram's autotune cannot be captured in a CUDA graph."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
     X = torch.randn(2048, 2048, device = "cuda", dtype = torch.bfloat16)
@@ -208,8 +201,6 @@ def test_graph_capture_uses_cublas(monkeypatch):
 
 @needs_cuda_triton
 def test_graph_plan_warmup_runs_the_captured_cublas_path(monkeypatch):
-    """The eager warmup before a Muon CUDA graph capture runs what the capture records (cuBLAS), not the
-    half-Gram (whose cold autotune would be wasted there); eager steps outside the graph still take it."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
     torch.manual_seed(0)
@@ -241,8 +232,6 @@ def test_cublas_newton_schulz_scope_turns_the_half_gram_off(monkeypatch):
 
 
 def test_kernel_failure_falls_back_with_the_input_and_late_oom_propagates(monkeypatch):
-    """A kernel that cannot compile or launch hands the input back (cuBLAS runs on it) and is not tried again;
-    out of memory after the input is consumed is raised, not swallowed into a permanent fallback."""
     M = _load()
     X = torch.randn(1, 8, 16)
 
@@ -250,7 +239,7 @@ def test_kernel_failure_falls_back_with_the_input_and_late_oom_propagates(monkey
         @staticmethod
         def newton_schulz_sym(box, *a):
             Y = box.pop()
-            box.append(Y)  # what muon_half_gram does when its first iteration fails
+            box.append(Y)  # Mimics muon_half_gram when its first iteration fails.
             raise RuntimeError("no Triton backend")
 
     class LateOom:
@@ -280,8 +269,7 @@ def _kernel_module():
         spec.loader.exec_module(module)
     except RuntimeError as exc:
         sys.modules.pop(name, None)
-        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined. Only the
-        # zero-driver case skips: "2 active drivers" and any other import failure are real errors.
+        # Triton 3.2 needs a GPU driver to define autotuned kernels; only the zero-driver case may skip.
         if has_real_cuda() or not str(exc).startswith("0 active drivers"):
             raise
         pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
@@ -300,7 +288,6 @@ def _bmm_gram(
 
 
 def _half_gram_on_cpu(monkeypatch, M, kernel, gram):
-    """Dispatch takes the half-Gram path on CPU tensors, with gram standing in for the Triton launch."""
     _cuda_like(monkeypatch, M)
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
     monkeypatch.setattr(M, "_half_gram_kernel", lambda: kernel)
@@ -310,8 +297,7 @@ def _half_gram_on_cpu(monkeypatch, M, kernel, gram):
 
 @pytest.mark.parametrize("fail", ["gram", "epilogue", "gram_oom", "epilogue_oom"])
 def test_first_iteration_failure_falls_back_to_the_exact_cublas_result(monkeypatch, fail):
-    """Both specializations compile and tune in the first iteration, before the input changes: a failure (or a
-    cold-autotune out of memory) in either hands the input back and cuBLAS gives the base result."""
+    """Both specializations compile and tune in the first iteration, before the input changes."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(16, 32, dtype = torch.bfloat16)
@@ -337,13 +323,12 @@ def test_first_iteration_failure_falls_back_to_the_exact_cublas_result(monkeypat
         out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
     assert torch.equal(out, expected)
     assert calls == ([False] if fail.startswith("gram") else [False, True])
-    # A compile / launch failure turns the kernel off; out of memory falls back for this call only.
+    # Compile or launch failure disables the kernel; OOM falls back for this call only.
     assert bool(M._HALF_GRAM_BROKEN) is not fail.endswith("oom")
     assert getattr(kernel._syrk, "nargs", None) is None
 
 
 def test_optimizer_step_survives_an_epilogue_failure(monkeypatch):
-    """Through UnslothMuon.step: the weight moves as on cuBLAS (no half-applied step with momentum advanced)."""
     M = _load()
     kernel = _kernel_module()
     torch.manual_seed(0)
@@ -397,8 +382,7 @@ def test_zero_steps_launch_nothing(monkeypatch):
 
 
 def test_dispatch_declines_under_transforms(monkeypatch):
-    """The raw launch is invisible to forward AD, TorchScript tracing and functorch, and keeps bf16 where CUDA
-    autocast would cast cuBLAS's matmuls: each of these takes cuBLAS."""
+    """The raw launch is invisible to AD, tracing and functorch, and ignores CUDA autocast."""
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
@@ -406,7 +390,7 @@ def test_dispatch_declines_under_transforms(monkeypatch):
     seen = {}
     with torch.no_grad():
         assert M._use_half_gram(Y, torch.bfloat16)
-        with torch.autograd.forward_ad.dual_level():  # operands may carry tangents (make_dual)
+        with torch.autograd.forward_ad.dual_level():
             seen["forward_ad"] = M._use_half_gram(Y, torch.bfloat16)
 
         def record(t, key):
@@ -436,7 +420,6 @@ def _set_cuda_autocast(enabled):
 
 
 def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
-    """Out of memory sends that stack shape to cuBLAS from then on; other shapes keep the kernel."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(16, 32, dtype = torch.bfloat16)
@@ -471,7 +454,6 @@ def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
 
 @pytest.mark.parametrize("shape", [(32, 16), (2, 32, 16)])
 def test_tall_input_copy_out_of_memory_hands_the_input_back(monkeypatch, shape):
-    """A tall input reaches the kernel transposed; out of memory while packing it falls back to cuBLAS."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(*shape, dtype = torch.bfloat16)
@@ -589,8 +571,7 @@ def test_tile_config_lookup_and_pin():
 
 @pytest.mark.parametrize("graphed", [None, False])
 def test_graph_eligible_replica_groups_step_eagerly_on_cublas(monkeypatch, graphed):
-    """None: graph-eligible but stepping eagerly (first step, failed capture), where other replicas may replay a
-    cuBLAS capture, so the half-Gram stays off. False: not graph-eligible, the agreed dispatch decides."""
+    """None: other replicas may replay a cuBLAS capture, so the half-Gram must stay off."""
     M = _load()
     _two_ranks(monkeypatch)
     monkeypatch.setattr(M.UnslothMuon, "_ns_process_group", lambda self: None)
@@ -625,8 +606,7 @@ def test_tile_config_lookup_matches_a_disk_cached_config():
 
 
 def test_agreed_stacks_keep_the_kernel_after_a_rank_local_failure_elsewhere(monkeypatch):
-    """A later failure outside the agreement (distributed_ns, another shape) breaks the kernel on one rank only;
-    the stacks every rank agreed on must keep it there too, or the replicas split."""
+    """Agreed stacks must keep the kernel after a one-rank failure, or the replicas split."""
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
@@ -642,7 +622,7 @@ def test_agreed_stacks_keep_the_kernel_after_a_rank_local_failure_elsewhere(monk
 
 
 def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
-    """DDP on cuda:rank without set_device: the agreement must not send from cuda:0 on every rank."""
+    """DDP on cuda:rank without set_device must not send from cuda:0 on every rank."""
     import torch.distributed as dist
     from types import SimpleNamespace
 
@@ -689,7 +669,7 @@ def test_xccl_collective_runs_on_the_replicas_own_xpu(monkeypatch, backend):
 
 
 def test_fp64_less_xpu_rank_joins_the_exchange_and_every_rank_steps_locally(monkeypatch):
-    # Vote no inside the all_gather: an early return would leave the other ranks waiting in it.
+    # Vote no inside the all_gather: an early return would leave other ranks waiting.
     import torch.distributed as dist
     from types import SimpleNamespace
 
@@ -770,5 +750,5 @@ def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skip
             with pytest.raises(type(error)):
                 _kernel_module()
         except pytest.skip.Exception:
-            # A skip would hide a real import error (pytest reports it as skipped, not failed).
+            # pytest reports a skip as not failed, which would hide a real import error.
             pytest.fail(f"the loader skipped a real import error: {error!r}")

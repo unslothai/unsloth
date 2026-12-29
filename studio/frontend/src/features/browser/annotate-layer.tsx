@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { fileTextIn } from "@/components/file-viewer/file-text";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type AnnotationLocation, publicUrl } from "@/features/chat/utils/document-annotations";
@@ -58,7 +59,7 @@ import { type FrameCommand, type MarkNumber, frameRect, frameScale, onFrameAnnot
 import { useBrowserPrefsStore } from "./prefs-store";
 import { canScreenshot } from "./screenshot-support";
 import { shownAs } from "./shown-as";
-import { type BrowserTab, currentEntry, useBrowserStore } from "./store";
+import { type BrowserTab, browserFile, currentEntry, tabOnlyEdits, useBrowserStore } from "./store";
 
 const PAD = 5;
 const DRAG_THRESHOLD = 4;
@@ -171,7 +172,10 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
         return { quote, request, ...(location && { location }), ...pictures.marks.get(id) };
       });
       if (useBrowserStore.getState().chat !== chat) return [];
-      if (!(await sendAnnotations({ ...about, items }, files))) return [];
+      const entry = currentEntry(tab);
+      const blob = entry.kind === "file" ? browserFile(entry.fileId) : undefined;
+      const place = blob && !tabOnlyEdits.has(blob) ? sandboxHtmlOrigins.get(blob) : undefined;
+      if (!(await sendAnnotations({ ...about, items }, files, place))) return [];
       const sent = outgoing.map(({ mark }) => mark);
       removeMarks(key, sent.map(({ id }) => id));
       return sent;
@@ -867,8 +871,7 @@ function accentColor(): string {
 
 const webIdOf = ({ anchor }: Pick<SavedMark, "anchor">) => (anchor.kind === "web" ? anchor.id : 0);
 
-/** Ask about a web page: the page's own script tracks the pointer and draws marks (`annotation` in routes/browser.py); this layer holds the comments and the bar.
- *  Framed pages are driven through their shell, native views through `startNativeAnnotate`. */
+/** The page script (routes/browser.py) draws marks; native uses startNativeAnnotate. */
 export function WebAnnotateLayer({
   tab,
   title,

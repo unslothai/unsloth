@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Full gc.collect() passes that stop once a pass that really ran finds nothing. Imports only gc."""
-
 import gc
 
 __all__ = ["collect_garbage"]
@@ -13,8 +11,7 @@ def collect_garbage(
     before = None,
     after = None,
 ):
-    """Stops after an empty pass unless gc.callbacks are registered (they may drop refs) or gen 2
-    stats lack one more empty collection (CPython returns 0 while another thread collects)."""
+    """CPython's gc.collect() returns 0 while another thread collects; gc.callbacks may drop refs."""
     for _ in range(passes):
         if before is not None:
             before()

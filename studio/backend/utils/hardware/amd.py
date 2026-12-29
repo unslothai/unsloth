@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMD GPU monitoring via amd-smi. Mirrors nvidia.py so hardware.py can swap backends based on IS_ROCM; all functions return the same dict shapes as their nvidia.py counterparts."""
+"""Shared functions return the same dict shapes as in nvidia.py: hardware.py picks the module by IS_ROCM."""
 
 import copy
 import glob
@@ -25,17 +25,17 @@ from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
 logger = get_logger(__name__)
 
-# amd-smi on Windows initialises the full ROCm runtime on first call, which can take 15-25 s on cold hardware. Linux is consistently < 2 s.
+# The first amd-smi call on Windows initialises ROCm and can be slow.
 _AMD_SMI_DEFAULT_TIMEOUT = 30 if platform.system() == "Windows" else 10
 
-# Circuit breaker: stop polling amd-smi after this many consecutive failures (each Windows failure may pop a UAC/DiskPart elevation prompt).
+# Stop polling after repeated failures: each Windows failure may pop an elevation prompt.
 _AMD_SMI_FAILURE_LIMIT = 3
 _amd_smi_consecutive_failures = 0
 _amd_smi_disabled = False
 
 
 def _amd_smi_allowed() -> bool:
-    """Windows is opt-in only (UNSLOTH_ENABLE_AMD_SMI=1): amd-smi.exe pops a UAC/DiskPart prompt RunAsInvoker cannot suppress, even with a HIP SDK."""
+    """Windows is opt-in: amd-smi.exe pops a UAC/DiskPart prompt RunAsInvoker cannot suppress."""
     if platform.system() != "Windows":
         return True
     flag = os.environ.get("UNSLOTH_ENABLE_AMD_SMI", "").strip().lower()
@@ -47,7 +47,7 @@ def _run_amd_smi(
     timeout: int = _AMD_SMI_DEFAULT_TIMEOUT,
     count_failures: bool = True,
 ) -> Optional[Any]:
-    """Run amd-smi with the given args and return parsed JSON, or None. ``count_failures = False`` keeps a failure out of the circuit breaker, for a subcommand an older amd-smi rejects outright: that exit code says the CLI is old, not that the tool is broken, and three of them must not disable VRAM and utilization polling for the life of the process."""
+    """count_failures=False: an old amd-smi rejecting a subcommand must not trip the circuit breaker."""
     global _amd_smi_consecutive_failures, _amd_smi_disabled
     if _amd_smi_disabled:
         return None
@@ -61,7 +61,6 @@ def _run_amd_smi(
             _amd_smi_disabled = True
         return None
     if shutil.which("amd-smi") is None:
-        # amd-smi does not exist on Windows and can be absent on minimal Linux, so disable the poller in one step instead of burning the 3-strike breaker on guaranteed FileNotFoundError spawns; Unsloth's VRAM display falls back to torch mem_get_info.
         if not _amd_smi_disabled:
             logger.info(
                 "amd-smi not found on PATH; GPU utilization polling via "
@@ -71,7 +70,6 @@ def _run_amd_smi(
         return None
     _amd_env = child_env_without_native_path_secret()
     if platform.system() == "Windows":
-        # RunAsInvoker belt-and-suspenders for any manifest-elevating helper; the real guard is _amd_smi_allowed() above. Mirrors install scripts.
         _amd_env = {**_amd_env, "__COMPAT_LAYER": "RunAsInvoker"}
     try:
         result = subprocess.run(
@@ -86,7 +84,6 @@ def _run_amd_smi(
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         if isinstance(e, FileNotFoundError):
-            # Raced a PATH change after the which() check above; absence is expected on Windows (no AMD product ships an amd-smi CLI there).
             logger.debug("amd-smi not found (not in PATH): %s", e)
         else:
             logger.warning("amd-smi query failed: %s", e)
@@ -138,7 +135,7 @@ _display_cache: dict[tuple[str, ...], tuple[float, int, Any]] = {}
 
 
 def _run_amd_smi_for_display(*args: str) -> Optional[Any]:
-    """``_run_amd_smi`` under gpu_query's display rules; the lock coalesces pollers, failures are never cached."""
+    """Display path: the lock coalesces pollers, and failures are never cached."""
     try:
         from utils import gpu_memory_events
         from utils.hardware import gpu_query
@@ -167,7 +164,6 @@ def _run_amd_smi_for_display(*args: str) -> Optional[Any]:
 
 
 def _parse_numeric(value: Any) -> Optional[float]:
-    """Extract a numeric value from amd-smi output (str, int, float, or dict)."""
     if value is None:
         return None
     if isinstance(value, dict):
@@ -176,7 +172,6 @@ def _parse_numeric(value: Any) -> Optional[float]:
         f = float(value)
         return f if math.isfinite(f) else None
     if isinstance(value, str):
-        # Strip units like "W", "C", "%", "MB", "MiB", "GB", "GiB" etc.
         cleaned = re.sub(r"\s*[A-Za-z/%]+$", "", value.strip())
         if not cleaned or cleaned.lower() in ("n/a", "none", "unknown"):
             return None
@@ -188,7 +183,7 @@ def _parse_numeric(value: Any) -> Optional[float]:
 
 
 def _parse_memory_mb(value: Any) -> Optional[float]:
-    """Parse a memory value from amd-smi output and return MB. Handles bare numbers (assumed MB, the amd-smi convention on every version seen), dict values with explicit units (``{"value": 192, "unit": "GiB"}`` on newer releases), and strings like ``"8192 MiB"``."""
+    """Returns MB; bare numbers are assumed to be MB."""
     unit = ""
     raw_value = value
 
@@ -204,7 +199,7 @@ def _parse_memory_mb(value: Any) -> Optional[float]:
     if num is None:
         return None
 
-    # GPU tools use binary units even when labeled "GB"/"MB", so treat GB/GiB and MB/MiB the same.
+    # GPU tools use binary units even when labeled GB/MB.
     if "gib" in unit or "gb" in unit:
         return num * 1024
     if "mib" in unit or "mb" in unit:
@@ -214,12 +209,10 @@ def _parse_memory_mb(value: Any) -> Optional[float]:
     if unit in ("b", "byte", "bytes"):
         return num / (1024 * 1024)
 
-    # No explicit unit: default to MB (the amd-smi convention for bare numbers). A bytes-above-~10M heuristic was dropped because it misclassified small VRAM allocations; modern amd-smi always ships explicit units.
     return num
 
 
 def _vram_used_total_mb(gpu_data: dict) -> tuple[Optional[float], Optional[float]]:
-    """(used, total) VRAM in MB, unit-aware across amd-smi formats. Newer versions use "mem_usage" with "total_vram"/"used_vram"; older use "vram" or "fb_memory_usage" with "used"/"total". Shared with the VRAM probe so both read the same keys."""
     vram_data = gpu_data.get(
         "mem_usage",
         gpu_data.get("vram", gpu_data.get("fb_memory_usage", {})),
@@ -236,14 +229,13 @@ def _vram_used_total_mb(gpu_data: dict) -> tuple[Optional[float], Optional[float
 
 
 def _extract_gpu_metrics(gpu_data: dict) -> dict[str, Any]:
-    """Extract standardized metrics from a single GPU's amd-smi data."""
     usage = gpu_data.get("usage", gpu_data.get("gpu_activity", {}))
     if isinstance(usage, dict):
         gpu_util = _parse_numeric(usage.get("gfx_activity", usage.get("gpu_use_percent")))
     else:
         gpu_util = _parse_numeric(usage)
 
-    # Temperature: try keys in priority order, checking each parses to a real number (dict.get() can return "N/A" strings rather than falling through).
+    # Check that each key parses, since amd-smi can return "N/A" strings.
     temp_data = gpu_data.get("temperature", {})
     temp = None
     if isinstance(temp_data, dict):
@@ -295,18 +287,16 @@ def _extract_gpu_metrics(gpu_data: dict) -> dict[str, Any]:
 
 
 def _has_real_metrics(metrics: dict[str, Any]) -> bool:
-    """Return True when ``metrics`` has at least one non-None value. amd-smi can return a zero-exit envelope missing every field (error, unsupported card, hipless container), yielding an all-None dict; callers must surface that as ``available: False``."""
+    """A zero-exit amd-smi reply can lack every field; callers must report available: False."""
     return any(value is not None for value in metrics.values())
 
 
 def get_physical_gpu_count() -> Optional[int]:
-    """Return physical AMD GPU count via amd-smi, or None on failure."""
     data = _run_amd_smi("list")
     if data is None:
         return None
     if isinstance(data, list):
         return len(data)
-    # Some versions return a dict with a "gpu"/"gpus" key; guard with isinstance so a malformed scalar/string response can't raise AttributeError.
     if not isinstance(data, dict):
         return None
     gpus = data.get("gpu", data.get("gpus", []))
@@ -316,7 +306,7 @@ def get_physical_gpu_count() -> Optional[int]:
 
 
 def _gpu_entries(data: Any) -> list[tuple[int, dict]]:
-    """(physical gpu id, gpu dict) pairs from any amd-smi envelope shape: a JSON array, a dict under "gpu_data"/"gpus"/"gpu", or a guarded scalar/string fallback. The id is amd-smi's own, falling back to the enumeration index when it is missing or unparseable. An envelope key only counts when its value is really a list: a single-GPU response is a bare dict carrying its own numeric ``"gpu"`` id (the shape ``get_primary_gpu_utilization`` also handles), and reading that key as the envelope yields the id itself, so enumerating an int raises TypeError instead of falling back to treating the dict as the one entry."""
+    """Returns (amd-smi gpu id, gpu dict) pairs; a missing id falls back to the enumeration index."""
     if isinstance(data, dict):
         gpu_list: Any = [data]
         for _key in ("gpu_data", "gpus", "gpu"):
@@ -333,7 +323,6 @@ def _gpu_entries(data: Any) -> list[tuple[int, dict]]:
     for fallback_idx, gpu_data in enumerate(gpu_list):
         if not isinstance(gpu_data, dict):
             continue
-        # Use the AMD-reported GPU ID, else the enumeration index. _parse_numeric handles bare ints/floats/strings and the {"value", "unit"} dict shape.
         raw_id = gpu_data.get("gpu", gpu_data.get("gpu_id", gpu_data.get("id", fallback_idx)))
         parsed_id = _parse_numeric(raw_id)
         if parsed_id is None:
@@ -358,7 +347,7 @@ def _gpu_entries(data: Any) -> list[tuple[int, dict]]:
 
 
 def get_gpu_vram_report() -> tuple[dict[int, tuple[int, int]], list[int]]:
-    """(``get_gpu_vram_mib()``, every amd-smi gpu id the same call enumerated). The ids are amd-smi's own, which are NOT HIP's (see ``get_hip_id_by_gpu_index``). The second element is what tells a partial answer from a complete one: a device whose VRAM does not parse (a shared pool reporting total 0) is missing from the dict but present here, and a caller that ranks GPUs has to see the whole set or none of it, since what is left of a dropped row is a non-empty dict, indistinguishable from a host that really has one card."""
+    """Ids are amd-smi's, not HIP's; an enumerated id missing from the dict has unparsed VRAM."""
     data = _run_amd_smi("metric")
     if data is None:
         return {}, []
@@ -374,7 +363,7 @@ def get_gpu_vram_report() -> tuple[dict[int, tuple[int, int]], list[int]]:
 
 
 def get_gpu_vram_mib() -> dict[int, tuple[int, int]]:
-    """{amd-smi gpu id: (free MiB, total MiB)} for every AMD GPU amd-smi sees. The out-of-process answer to the question ``torch.cuda.mem_get_info`` answers in-process: that call creates a HIP primary context the process never gives back (~700 MiB measured), which is pure loss in a backend whose GGUF models run in a llama-server child. amd-smi reports used rather than free, so free is derived; MiB and MB agree here because ``_parse_memory_mb`` normalises the binary units amd-smi reports. Empty when amd-smi is missing, disabled, or reports no usable VRAM, so callers keep whatever fallback they had."""
+    """{amd-smi id: (free, total) MiB}; unlike torch mem_get_info, creates no HIP context here."""
     return get_gpu_vram_report()[0]
 
 
@@ -386,7 +375,7 @@ _hip_id_map_cache: Optional[
 
 
 def get_hip_id_by_gpu_index() -> Optional[dict[int, int]]:
-    """{amd-smi gpu id: HIP device id}, or None when the mapping is not readable. Two index spaces, one number: amd-smi's gpu id is an enumeration index in discovery order over its KFD/sysfs view, while HIP's is what ``HIP_VISIBLE_DEVICES`` names and what torch reports as ``cuda:N``, derived from the KFD node id instead (``hip_id = node_id - smallest_node_id``). They coincide on most hosts and not on all of them, so the number cannot be carried from one space to the other without this call. ``amd-smi list -e`` is the mapping AMD publishes for exactly this ("mapping physical-to-logical GPU IDs"), added in ROCm 6.4.0. None when any device lacks a usable id (an older CLI rejects ``-e`` outright, and ``hip_id`` reads "N/A" when the library cannot reach the device's KFD node) so callers decline rather than assume the identity mapping. Cached until hardware re-detection; an unreadable answer is retried after five minutes."""
+    """{amd-smi id: HIP id} from amd-smi list -e, or None if unreadable; the two ids can differ."""
     global _hip_id_map_cache
     static_gen = _static_generation()
     topology = _amd_pci_topology()
@@ -395,7 +384,7 @@ def get_hip_id_by_gpu_index() -> Optional[dict[int, int]]:
         if (
             cached is None
             or cached[2] != static_gen
-            # Cards changed, or the first readable walk (no baseline); an unreadable walk keeps the map.
+            # An unreadable topology walk keeps the cached map.
             or (topology is not None and cached[3] != topology)
             or (cached[1] is None and time.monotonic() - cached[0] >= _HIP_ID_MAP_NONE_TTL_S)
         ):
@@ -409,14 +398,14 @@ def get_hip_id_by_gpu_index() -> Optional[dict[int, int]]:
 
 
 def invalidate_hip_id_map() -> None:
-    """Drop the HIP id map, under its lock so a read in flight cannot land after the clear."""
+    """Locked so a read in flight cannot land after the clear."""
     global _hip_id_map_cache
     with _hip_id_map_lock:
         _hip_id_map_cache = None
 
 
 def _static_generation() -> Optional[int]:
-    """gpu_query's static generation, bumped by hardware re-detection (a swapped or re-seated card)."""
+    """Bumped by hardware re-detection (a swapped or re-seated card)."""
     try:
         from utils.hardware import gpu_query
         return gpu_query._static_gen
@@ -448,7 +437,7 @@ def _read_hip_id_by_gpu_index() -> Optional[dict[int, int]]:
 
 
 def _first_visible_amd_gpu_id() -> Optional[str]:
-    """Return the physical AMD GPU id treated as 'primary'. Honours HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES in that order (HIP respects all three). Returns ``"0"`` when none are set, and ``None`` when the env var narrows to zero GPUs ("" or "-1"), so callers can short-circuit to "available: False"."""
+    """Returns "0" when no visibility env var is set, and None when it hides every GPU."""
     for env_name in (
         "HIP_VISIBLE_DEVICES",
         "ROCR_VISIBLE_DEVICES",
@@ -460,7 +449,6 @@ def _first_visible_amd_gpu_id() -> Optional[str]:
         raw = raw.strip()
         if raw == "" or raw == "-1":
             return None
-        # Drop empty tokens, tolerating typos like ``",1"`` while still falling through to the next env var when every token is empty (``,,,``).
         tokens = [t.strip() for t in raw.split(",") if t.strip()]
         if tokens:
             return tokens[0]
@@ -468,7 +456,6 @@ def _first_visible_amd_gpu_id() -> Optional[str]:
 
 
 def get_primary_gpu_utilization() -> dict[str, Any]:
-    """Return utilization metrics for the primary visible AMD GPU."""
     gpu_idx = _first_visible_amd_gpu_id()
     if gpu_idx is None:
         return {"available": False}
@@ -487,7 +474,6 @@ def get_primary_gpu_utilization() -> dict[str, Any]:
 
     metrics = _extract_gpu_metrics(gpu_data)
     if not _has_real_metrics(metrics):
-        # Envelope with no usable fields: surface as unavailable so the UI doesn't render a ghost device.
         return {"available": False}
     metrics["available"] = True
     return metrics
@@ -496,7 +482,6 @@ def get_primary_gpu_utilization() -> dict[str, Any]:
 def get_visible_gpu_utilization(
     parent_visible_ids: Optional[list[int]], parent_cuda_visible_devices: Optional[str] = None
 ) -> dict[str, Any]:
-    """Return utilization metrics for visible AMD GPUs."""
     if parent_visible_ids is None:
         return {
             "available": False,
@@ -525,7 +510,6 @@ def get_visible_gpu_utilization(
             continue
         metrics = _extract_gpu_metrics(gpu_data)
         if not _has_real_metrics(metrics):
-            # Skip ghost entries (no usable fields) so the UI doesn't show an all-None device row.
             continue
         metrics["index"] = idx
         metrics["index_kind"] = "physical"
@@ -550,7 +534,7 @@ _AMD_PCI_VENDOR_ID = "0x1002"
 
 
 def _render_node_vendor(path: str) -> "str | None":
-    """None means unreadable, not another vendor, since a container can mask the sysfs entry."""
+    """None means unreadable (a container can mask sysfs), not another vendor."""
     vendor_file = f"/sys/class/drm/{os.path.basename(path)}/device/vendor"
     try:
         with open(vendor_file, encoding = "utf-8") as fh:
@@ -560,12 +544,12 @@ def _render_node_vendor(path: str) -> "str | None":
 
 
 def _render_node_is_amd(path: str) -> bool:
-    """Render nodes are root:render for every vendor, so only AMD nodes may earn the render-group advice."""
+    """Render nodes are root:render for all vendors; only AMD ones earn render-group advice."""
     return _render_node_vendor(path) == _AMD_PCI_VENDOR_ID
 
 
 def _kfd_topology_amd_state() -> "bool | None":
-    """None when unreadable, which is no evidence either way; a container may hide the sysfs entry."""
+    """None means unreadable, which is no evidence either way."""
     nodes = "/sys/class/kfd/kfd/topology/nodes"
     try:
         entries = os.listdir(nodes)
@@ -583,22 +567,22 @@ def _kfd_topology_amd_state() -> "bool | None":
         _read_one = True
         if re.search(r"\bvendor_id\s+4098\b", properties):
             return True
-    # A partial read is unknown, not False; install.sh's _kfd_gfx_targets uses the same rule.
+    # A partial read is unknown, not False, as in install.sh's _kfd_gfx_targets.
     return None if _missed_one or not _read_one else False
 
 
 def _a_confirmed_amd_render_node_exists() -> bool:
-    """Requires the vendor to be read: an unknown vendor would let an NVIDIA-only host pass as AMD."""
+    """An unknown vendor must not count, or an NVIDIA-only host could pass as AMD."""
     return any(_render_node_is_amd(path) for path in glob.glob(_DRI_RENDER_GLOB))
 
 
 def _kfd_topology_has_an_amd_gpu() -> bool:
-    """Mirrors hardware's KFD check: NVIDIA's KFD nodes (vendor_id 4318) must not count as AMD."""
+    """NVIDIA's KFD nodes (vendor_id 4318) must not count as AMD."""
     return _kfd_topology_amd_state() is True
 
 
 def amd_kfd_gpu_node_count() -> Optional[int]:
-    """None and 0 both mean unknown: an unreadable or GPU-less topology must not bound valid selectors."""
+    """None and 0 both mean unknown and must not bound valid selectors."""
     nodes = "/sys/class/kfd/kfd/topology/nodes"
     try:
         entries = os.listdir(nodes)
@@ -610,7 +594,7 @@ def amd_kfd_gpu_node_count() -> Optional[int]:
             with open(os.path.join(nodes, entry, "properties"), encoding = "utf-8") as fh:
                 properties = fh.read()
         except (OSError, UnicodeDecodeError):
-            # Unknown propagates: skipping would understate the count and flag a valid selector.
+            # Skipping would understate the count and flag a valid selector.
             return None
         if not re.search(r"\bvendor_id\s+4098\b", properties):
             continue
@@ -623,12 +607,7 @@ def amd_kfd_gpu_node_count() -> Optional[int]:
 def amd_kfd_gpu_gfx_targets(
     nodes: str = "/sys/class/kfd/kfd/topology/nodes",
 ) -> Optional[list[str]]:
-    """The gfx target of each AMD GPU agent KFD enumerates, in HIP device order, or ``None``
-    when the topology cannot be read. HIP numbers GPU agents by KFD node id, so position N is
-    physical device N. ``gfx_target_version`` is written by amdkfd itself, so it is immune to
-    HSA_OVERRIDE_GFX_VERSION; it encodes major * 10000 + minor * 100 + stepping, the stepping
-    in hex (110501 is gfx1151, 90010 is gfx90a), as install_python_stack._kfd_gfx_targets reads
-    it. Unlike that one, an unreadable node fails the whole answer, since it would shift ordinals."""
+    """gfx targets in HIP (KFD node id) order; any unreadable node returns None, or ordinals shift."""
     try:
         entries = sorted((int(e), e) for e in os.listdir(nodes) if e.isdigit())
     except OSError:
@@ -655,8 +634,7 @@ def amd_kfd_gpu_gfx_targets(
 
 
 def hsa_override_gfx_target() -> Optional[str]:
-    """Target ROCr presents for every GPU (11.0.0 -> gfx1100, 9.0.10 -> gfx90a), else None: unset,
-    per-node _<n> set, rejected by libhsakmt (sscanf "%u.%u.%u%c", major <= 63), or no one-digit name."""
+    """gfx target HSA_OVERRIDE_GFX_VERSION forces on every GPU, else None; mirrors libhsakmt parsing."""
     if any(key.startswith("HSA_OVERRIDE_GFX_VERSION_") for key in os.environ):
         return None
     value = os.environ.get("HSA_OVERRIDE_GFX_VERSION", "").lstrip()
@@ -681,7 +659,7 @@ def _amd_render_node_exists() -> bool:
 
 
 def an_amd_render_node_is_open() -> bool:
-    """Not just closed-is-empty: a multi-AMD host can shut one render node while another is open."""
+    """One AMD render node can be shut while another is open."""
     if platform.system() != "Linux":
         return False
     for path in sorted(glob.glob(_DRI_RENDER_GLOB)):
@@ -698,12 +676,12 @@ def an_amd_render_node_is_open() -> bool:
 # Keep in sync with install_llama_prebuilt._AMD_VULKAN_ICD_NEEDLES (copied, not imported).
 _AMD_VULKAN_ICD_NEEDLES = ("radeon", "radv", "amdvlk", "amd_icd", "amd_pro", "amd_vulkan")
 
-# A 64-bit llama-server cannot load 32-bit ICDs; same needles as install_llama_prebuilt.
+# A 64-bit llama-server cannot load 32-bit ICDs; needles match install_llama_prebuilt.
 _VULKAN_ICD_32_BIT_NEEDLES = ("i686", "i386")
 
 
 def _vulkan_glob_matches(pattern: str, name: str) -> bool:
-    """The loader's four driver-filter globs, case-insensitively: "s", "s*", "*s", "*s*"."""
+    """Mirrors the Vulkan loader's driver-filter globs, case-insensitively."""
     pattern, name = pattern.lower(), name.lower()
     starts, ends = pattern.startswith("*"), pattern.endswith("*")
     core = pattern[1 if starts else 0 : len(pattern) - 1 if ends else len(pattern)]
@@ -717,7 +695,7 @@ def _vulkan_glob_matches(pattern: str, name: str) -> bool:
 
 
 def _vulkan_loader_allows(path: str) -> bool:
-    """VK_LOADER_DRIVERS_DISABLE beats the select list: a driver both selected and disabled never loads."""
+    """VK_LOADER_DRIVERS_DISABLE beats the select list."""
 
     def _globs(env_name: str) -> "list[str]":
         value = os.environ.get(env_name) or ""
@@ -731,7 +709,6 @@ def _vulkan_loader_allows(path: str) -> bool:
     return any(_vulkan_glob_matches(pattern, name) for pattern in select) if select else True
 
 
-# ld.so's own defaults, plus the multiarch directories Debian and Ubuntu install into.
 _DEFAULT_LIBRARY_DIRS = (
     "/lib",
     "/lib64",
@@ -748,7 +725,7 @@ _ld_cache_read = False
 
 
 def _ld_so_conf_dirs(path: str = _LD_SO_CONF, _seen: "set[str] | None" = None) -> "list[str]":
-    """ld.so.conf library dirs, includes followed: vendor drivers install outside the defaults."""
+    """Follows includes: vendor drivers install outside the default dirs."""
     _seen = set() if _seen is None else _seen
     if path in _seen:
         return []
@@ -772,7 +749,6 @@ def _ld_so_conf_dirs(path: str = _LD_SO_CONF, _seen: "set[str] | None" = None) -
 
 
 def _dynamic_loader_search_dirs() -> "list[str]":
-    """Where ld.so would look for a bare soname here, in its own order."""
     dirs = [
         entry
         for entry in (os.environ.get("LD_LIBRARY_PATH") or "").split(os.pathsep)
@@ -782,7 +758,6 @@ def _dynamic_loader_search_dirs() -> "list[str]":
 
 
 def _system_library_dirs() -> "list[str]":
-    """The loader's search directories that do not come from LD_LIBRARY_PATH."""
     dirs = list(_ld_so_conf_dirs())
     dirs.extend(_DEFAULT_LIBRARY_DIRS)
     for pattern in ("/usr/lib/*-linux-gnu*", "/lib/*-linux-gnu*"):
@@ -791,7 +766,7 @@ def _system_library_dirs() -> "list[str]":
 
 
 def _ld_cache_sonames() -> "frozenset[str] | None":
-    """None when the cache is unreadable, not empty: that would make every bare registration look stale."""
+    """None means the cache is unreadable; an empty set would make bare registrations look stale."""
     global _ld_cache_sonames_cached, _ld_cache_read
 
     if _ld_cache_read:
@@ -807,7 +782,7 @@ def _ld_cache_sonames() -> "frozenset[str] | None":
                 [_exe, "-p"],
                 capture_output = True,
                 text = True,
-                # Explicit utf-8: the default is ASCII under the C locale and would raise on a path.
+                # The C locale defaults to ASCII, which would raise on a path.
                 encoding = "utf-8",
                 errors = "replace",
                 timeout = 10,
@@ -817,13 +792,11 @@ def _ld_cache_sonames() -> "frozenset[str] | None":
             continue
         if _out.returncode != 0:
             continue
-        # "\tlibfoo.so.1 (libc6,x86-64) => /usr/lib/libfoo.so.1"
         _names = {
             line.strip().split(" ", 1)[0]
             for line in (_out.stdout or "").splitlines()
             if "=>" in line and line.strip()
         }
-        # Store even an empty set: an empty cache (exit 0) differs from an absent one (exit 1).
         _ld_cache_sonames_cached = frozenset(_names)
         return _ld_cache_sonames_cached
     return _ld_cache_sonames_cached
@@ -835,22 +808,7 @@ def _a_bare_soname_resolves(
     with_ld_library_path: bool = True,
     when_unknown: bool = True,
 ) -> bool:
-    """Whether a manifest's bare library name still resolves to something on this host.
-
-    A manifest may name its library by soname alone and leave the loader to find it, which
-    is what NVIDIA's registration does, so a bare name cannot simply be trusted: the
-    package can be removed and leave the manifest behind, and the loader then has one fewer
-    driver than the registration count suggests.
-
-    Positive evidence in the negative direction as well, since both answers are load
-    bearing. Found on disk or in the loader's cache is a driver. NOT found decides the
-    question only when the cache could actually be read; a host whose loader configuration
-    this cannot enumerate answers True, because calling a live driver stale would demote
-    the node hint on a host whose other vendor really does have a path.
-
-    ``with_ld_library_path = False`` asks for a child that does not inherit LD_LIBRARY_PATH;
-    ``when_unknown`` is the answer when the cache cannot be read (False for a hard requirement).
-    """
+    """when_unknown is returned if the loader cache is unreadable."""
     for _directory in (
         _dynamic_loader_search_dirs() if with_ld_library_path else _system_library_dirs()
     ):
@@ -866,7 +824,6 @@ def _a_bare_soname_resolves(
 
 
 def _icd_manifest_is_usable(path: str) -> bool:
-    """Usable if its JSON fields are valid and its library resolves; unknown file_format_version passes."""
     try:
         with open(path, "r", encoding = "utf-8") as handle:
             manifest = json.load(handle)
@@ -895,19 +852,16 @@ def _icd_manifest_is_usable(path: str) -> bool:
 
 
 def _is_an_amd_icd_name(path: str) -> bool:
-    """Whether a manifest's own filename is one an AMD driver registers under."""
     stem = PurePath(path).stem.lower().replace("-", "_")
     return any(needle in stem for needle in _AMD_VULKAN_ICD_NEEDLES)
 
 
 def _is_a_32_bit_icd_name(path: str) -> bool:
-    """Applies to every vendor, not just AMD: a 32-bit NVIDIA or Intel manifest cannot load here either."""
     stem = PurePath(path).stem.lower().replace("-", "_")
     return stem.endswith("32") or any(n in stem for n in _VULKAN_ICD_32_BIT_NEEDLES)
 
 
 def _icd_library_path(path: str) -> "str | None":
-    """The library a manifest points at, if on disk; asks which file, so the file itself can be read."""
     try:
         with open(path, "r", encoding = "utf-8") as handle:
             library = (json.load(handle).get("ICD") or {}).get("library_path")
@@ -923,7 +877,7 @@ def _icd_library_path(path: str) -> "str | None":
             return library if os.path.isfile(library) else None
         except OSError:
             return None
-    # Every match: multilib hosts carry both bitnesses and sorted glob puts i386 first.
+    # Check every match: on multilib hosts, sorted glob puts i386 first.
     _first: "str | None" = None
     for _directory in _dynamic_loader_search_dirs():
         _candidate = os.path.join(_directory, library)
@@ -936,12 +890,11 @@ def _icd_library_path(path: str) -> "str | None":
             return _candidate
         if _first is None:
             _first = _candidate
-    # No 64-bit copy: return whatever exists, so a 32-bit-only registration is read from the object.
     return _first
 
 
 def _icd_manifest_declares_32_bit(path: str) -> "bool | None":
-    """The optional ICD.library_arch claim, or None: Debian strips it, so absence decides nothing."""
+    """None when unstated: Debian strips library_arch, so absence decides nothing."""
     try:
         with open(path, "r", encoding = "utf-8") as handle:
             declared = (json.load(handle).get("ICD") or {}).get("library_arch")
@@ -958,7 +911,7 @@ def _icd_manifest_declares_32_bit(path: str) -> "bool | None":
 
 
 def _library_file_is_32_bit(path: str) -> "bool | None":
-    """e_ident[EI_CLASS] byte: 1 is 32-bit, 2 is 64-bit; read from the object itself."""
+    """ELF e_ident[EI_CLASS]: 1 is 32-bit, 2 is 64-bit."""
     try:
         with open(path, "rb") as handle:
             header = handle.read(5)
@@ -974,7 +927,6 @@ def _library_file_is_32_bit(path: str) -> "bool | None":
 
 
 def _an_icd_is_32_bit(path: str) -> bool:
-    """Checks library_arch, then the ELF class, then filename needles; assumes a 64-bit process."""
     declared = _icd_manifest_declares_32_bit(path)
     if declared is not None:
         return declared
@@ -987,8 +939,6 @@ def _an_icd_is_32_bit(path: str) -> bool:
 
 
 def _vulkan_icd_search_dirs() -> "list[str]":
-    """icd.d dirs from the XDG variables, falling back to defaults only when unset, as the loader does."""
-
     def _paths(var: str, default: str) -> "list[str]":
         value = os.environ.get(var)
         raw = value if (value or "").strip() else default
@@ -1024,7 +974,6 @@ def _vulkan_icd_search_dirs() -> "list[str]":
 
 
 def _vulkan_icd_manifest_paths() -> "list[str]":
-    """VK_DRIVER_FILES or VK_ICD_FILENAMES replaces the search; VK_ADD_DRIVER_FILES is ignored then."""
     for var in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES"):
         if (os.environ.get(var) or "").strip():
             return _forced_icd_manifest_paths(var)
@@ -1032,7 +981,6 @@ def _vulkan_icd_manifest_paths() -> "list[str]":
 
 
 def _searched_vulkan_icd_manifest_paths() -> "list[str]":
-    """Search plus additive list, the half a forced list replaces; split out for the attribution check."""
     if platform.system() != "Linux":
         return []
     added = (os.environ.get("VK_ADD_DRIVER_FILES") or "").strip()
@@ -1046,7 +994,6 @@ def _searched_vulkan_icd_manifest_paths() -> "list[str]":
 
 
 def the_vulkan_loader_can_only_load_amd() -> bool:
-    """Positive evidence only: at least one loadable manifest, and every loadable one is AMD."""
     loadable = _loadable_icd_manifests()
     if not loadable:
         return False
@@ -1054,11 +1001,9 @@ def the_vulkan_loader_can_only_load_amd() -> bool:
 
 
 def _loadable_icd_manifests(paths: "list[str] | None" = None) -> "list[str]":
-    """Manifests the loader would find and load here; paths checks a candidate list instead."""
     return [
         path
         for path in (_vulkan_icd_manifest_paths() if paths is None else paths)
-        # A 32-bit manifest is unloadable here, so it is neither evidence of AMD nor of another vendor.
         if not _an_icd_is_32_bit(path)
         and _vulkan_loader_allows(path)
         and _icd_manifest_is_usable(path)
@@ -1066,7 +1011,7 @@ def _loadable_icd_manifests(paths: "list[str] | None" = None) -> "list[str]":
 
 
 def the_vulkan_loader_has_no_usable_driver() -> bool:
-    """Manifests were found but none is loadable; finding none at all answers False, not True."""
+    """Finding no manifests at all answers False."""
     paths = _vulkan_icd_manifest_paths()
     if not paths:
         return False
@@ -1087,7 +1032,6 @@ def _vulkan_override_patterns(var: str) -> "list[str]":
 
 
 def _the_loader_would_have_a_driver_without(cleared: "frozenset[str]") -> bool:
-    """Would a driver still load with these overrides unset? A filename allowance alone is not enough."""
     forced = [var for var in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES") if _is_set(var)]
     if not set(forced) & cleared:
         candidates = _vulkan_icd_manifest_paths()
@@ -1129,7 +1073,6 @@ def _forced_icd_manifest_paths(var: str) -> "list[str]":
 
 
 def the_vulkan_loader_override_to_blame() -> "str | None":
-    """Smallest override set whose removal leaves a loadable driver; None when no override is to blame."""
     if not _vulkan_icd_manifest_paths():
         return None
     overrides = [var for var in _DRIVER_OVERRIDES if _is_set(var)]
@@ -1144,7 +1087,6 @@ def the_vulkan_loader_override_to_blame() -> "str | None":
 
 
 def a_non_amd_render_node_is_open() -> bool:
-    """Vulkan can use any vendor's node, so an open non-AMD one is a path; HIP has no such fallback."""
     if platform.system() != "Linux":
         return False
     for path in sorted(glob.glob(_DRI_RENDER_GLOB)):
@@ -1160,7 +1102,7 @@ def a_non_amd_render_node_is_open() -> bool:
 
 
 def amd_nodes_closed_to_this_user() -> list[str]:
-    """AMD nodes this user cannot open; uses os.access because open() on /dev/kfd initialises KFD."""
+    """Uses os.access because open() on /dev/kfd initialises KFD."""
     if platform.system() != "Linux":
         return []
     closed = []
@@ -1174,7 +1116,6 @@ def amd_nodes_closed_to_this_user() -> list[str]:
         if _amd_in_topology is None:
             _amd_in_topology = _kfd_topology_has_an_amd_gpu()
         if path == _KFD_NODE:
-            # DRM is consulted only when KFD topology is unreadable; vendor-confirmed, never assumed.
             if _amd_in_topology or (
                 _kfd_topology_amd_state() is None and _a_confirmed_amd_render_node_exists()
             ):
@@ -1190,7 +1131,7 @@ def amd_nodes_closed_to_this_user() -> list[str]:
 
 
 def _has_an_access_acl(path: str) -> bool:
-    """Detects a POSIX ACL via the xattr list; the names are str, so a bytes literal would never match."""
+    """listxattr names are str, so a bytes literal would never match."""
     try:
         names = os.listxattr(path)
     except (OSError, AttributeError, UnicodeDecodeError):
@@ -1202,7 +1143,7 @@ def _has_an_access_acl(path: str) -> bool:
     )
 
 
-# Membership here grants far more than a device node (docker/lxd are root by another route).
+# Membership in these grants far more than a device node.
 _PRIVILEGED_GROUPS = frozenset(
     {
         "root",
@@ -1224,12 +1165,10 @@ _GROUP_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\$?\Z")
 
 
 def _group_name_is_prescribable(name: str) -> bool:
-    """Whether ``name`` can be pasted into a repair command as a single group."""
     return bool(name) and _GROUP_NAME_RE.match(name) is not None
 
 
 def _groups_that_own(paths: list) -> tuple:
-    """Sorts nodes into buckets that each need a different repair; usermod refuses a bare GID."""
     joinable, unnamed, no_group, acl, owned, privileged, already, external = (
         [],
         [],
@@ -1241,7 +1180,7 @@ def _groups_that_own(paths: list) -> tuple:
         [],
     )
     try:
-        # getgroups() does not always include the primary gid, so both are needed.
+        # getgroups() may omit the primary gid.
         _mine = {os.getgid(), *os.getgroups()}
     except (OSError, AttributeError):
         _mine = set()
@@ -1250,23 +1189,20 @@ def _groups_that_own(paths: list) -> tuple:
             _st = os.stat(path)
         except OSError:
             continue
-        # With an access ACL the group mode bits are the ACL mask, so report instead of prescribe.
+        # With an access ACL, the group mode bits are the ACL mask.
         if _has_an_access_acl(path):
             acl.append(path)
             continue
-        # POSIX uses only the owner class once the uid matches, so joining the group cannot help.
+        # Once the uid matches, only owner bits apply, so joining the group cannot help.
         if _st.st_uid == os.getuid():
-            # Owner bits without rw mean the node is shut, not the mode; counted external like `already`.
             if _st.st_mode & stat.S_IRUSR and _st.st_mode & stat.S_IWUSR:
                 external.append(path)
             else:
                 owned.append(path)
             continue
-        # Other class also resolves exclusively: rw other bits mean the mode is not the denial.
         if _st.st_gid not in _mine and (_st.st_mode & stat.S_IROTH and _st.st_mode & stat.S_IWOTH):
             external.append(path)
             continue
-        # HIP and the Vulkan loader both open the node read-write.
         if (_st.st_mode & stat.S_IRGRP) == 0 or (_st.st_mode & stat.S_IWGRP) == 0:
             no_group.append(path)
             continue
@@ -1275,16 +1211,14 @@ def _groups_that_own(paths: list) -> tuple:
             name = grp.getgrgid(_st.st_gid).gr_name
         except Exception:  # noqa: BLE001 -- no group database, or no entry for this gid
             name = ""
-        # A name that cannot be pasted as one group is reported by GID instead.
         if name and not _group_name_is_prescribable(name):
             name = ""
-        # gid 0 is the root group even when the lookup fails in a minimal container.
+        # gid 0 is the root group even when the lookup fails.
         if _st.st_gid == 0:
             _root = name or "root"
             if _root not in privileged:
                 privileged.append(_root)
             continue
-        # A node owned by a privileged group is a udev misconfiguration to report.
         if name in _PRIVILEGED_GROUPS:
             if name not in privileged:
                 privileged.append(name)
@@ -1308,7 +1242,7 @@ _RENDER_NODE_GLOB = "/dev/dri/renderD*"
 
 
 def _amd_nodes_the_runtime_lacks(*, needs_kfd: bool = True) -> "list[str]":
-    """Missing AMD nodes, gated on AMD evidence so an NVIDIA-only host cannot trigger it."""
+    """Gated on AMD evidence so an NVIDIA-only host cannot trigger it."""
     if not _kfd_topology_has_an_amd_gpu() and not (
         _kfd_topology_amd_state() is None and _a_confirmed_amd_render_node_exists()
     ):
@@ -1322,8 +1256,7 @@ def _amd_nodes_the_runtime_lacks(*, needs_kfd: bool = True) -> "list[str]":
 
 
 def amd_closed_nodes_block_the_runtime(*, needs_kfd: bool = True) -> bool:
-    """Closed node blocks only if no open sibling; /dev/kfd has none, so it always blocks HIP."""
-    # Missing nodes block like closed ones, so they must not suppress the hint.
+    """/dev/kfd has no sibling node, so a closed one always blocks HIP."""
     if _amd_nodes_the_runtime_lacks(needs_kfd = needs_kfd):
         return True
     closed = amd_nodes_closed_to_this_user()
@@ -1331,7 +1264,7 @@ def amd_closed_nodes_block_the_runtime(*, needs_kfd: bool = True) -> bool:
         return False
     if needs_kfd and _KFD_NODE in closed:
         return True
-    # A HIP selector may pick the closed GPU, so the open sibling stops counting; not for Vulkan.
+    # A HIP selector may pick the closed GPU, so an open sibling does not count.
     if needs_kfd and _a_per_gpu_mask_narrows_the_runtime():
         return True
     return not an_amd_render_node_is_open()
@@ -1343,7 +1276,6 @@ def _selector_exposes_every_gpu(
     *,
     repeat_ends_the_list: bool = False,
 ) -> bool:
-    """ROCr ends its list at a repeated token (not clr), so ROCR_VISIBLE_DEVICES=0,0,1 shows one GPU."""
     if not count:
         return False
     seen = set()
@@ -1353,7 +1285,7 @@ def _selector_exposes_every_gpu(
             index = int(token)
         except ValueError:
             break
-        # clr's own rule: the token has to be the index written back out.
+        # clr's rule: the token must be the index written back out.
         if str(index) != token or index < 0 or index >= count:
             break
         if index in seen and repeat_ends_the_list:
@@ -1363,7 +1295,7 @@ def _selector_exposes_every_gpu(
 
 
 def _a_per_gpu_mask_narrows_the_runtime() -> bool:
-    """A narrowing mask makes an open node no evidence; HIP_VISIBLE_DEVICES shadows CUDA_VISIBLE_DEVICES."""
+    """HIP_VISIBLE_DEVICES shadows CUDA_VISIBLE_DEVICES."""
     count = amd_kfd_gpu_node_count()
     _hip_layer = (
         "HIP_VISIBLE_DEVICES"
@@ -1373,7 +1305,6 @@ def _a_per_gpu_mask_narrows_the_runtime() -> bool:
     for _name in (
         "ROCR_VISIBLE_DEVICES",
         _hip_layer,
-        # ROCm's fourth visibility variable; see tests/test_amd_smi_inventory_matches_hip.py.
         "GPU_DEVICE_ORDINAL",
     ):
         _value = os.environ.get(_name, "").strip()
@@ -1382,7 +1313,7 @@ def _a_per_gpu_mask_narrows_the_runtime() -> bool:
         if not _selector_exposes_every_gpu(
             _value,
             count,
-            # ROCr terminates its list on a repeat; clr does not.
+            # ROCr ends its list on a repeat; clr does not.
             repeat_ends_the_list = _name == "ROCR_VISIBLE_DEVICES",
         ):
             return True
@@ -1390,8 +1321,7 @@ def _a_per_gpu_mask_narrows_the_runtime() -> bool:
 
 
 def _shell_word(value: str) -> str:
-    """Quote as one word: winbind DOMAIN prefixes or whitespace could split or expand, so usermod
-    names the wrong account or runs unintended text under sudo; same safe set as install.sh."""
+    """Shell-quotes for sudo commands; keep the safe set in step with install.sh."""
     if value == "$USER":
         # The no-pwd placeholder is meant to be expanded, not named.
         return value
@@ -1399,28 +1329,24 @@ def _shell_word(value: str) -> str:
 
 
 def _repair_account() -> Optional[str]:
-    """From getuid, not the inherited USER; None when the uid has no passwd entry (docker --user)."""
+    """Uses getuid, not the inherited USER."""
     try:
         import pwd
         return pwd.getpwuid(os.getuid()).pw_name
     except (KeyError, OSError):
         return None
     except (ImportError, AttributeError):
-        # No pwd module at all, which is Windows, where none of these nodes exist.
         return os.environ.get("USER") or os.environ.get("LOGNAME") or "$USER"
 
 
 def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
-    """Names the closed nodes and the command that opens them; needs_kfd=False drops /dev/kfd for Vulkan."""
     closed = amd_nodes_closed_to_this_user()
     if not needs_kfd:
         closed = [path for path in closed if path != _KFD_NODE]
-    # A missing node needs reporting even when nothing is closed (partial --device mappings).
     missing = _amd_nodes_the_runtime_lacks(needs_kfd = needs_kfd)
     parts: "list[str]" = []
     trailing_command = ""
     if closed:
-        # Claim only what the closed set blocks: an open sibling still gives a complete path.
         user = _repair_account()
         joinable, unnamed, no_group, acl, owned, privileged, already, external = _groups_that_own(
             closed
@@ -1435,7 +1361,6 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
         else:
             _claim = "so no GPU backend can use the AMD card even though the driver is loaded"
         parts.append(f"This account cannot open {', '.join(closed)}, {_claim}.")
-        # Prescribe only where joining a group is the repair; unstat-able hosts get the default pair.
         if joinable or not (
             unnamed or no_group or acl or owned or privileged or already or external
         ):
@@ -1450,7 +1375,7 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
                     f"as an account this system knows."
                 )
             else:
-                # Kept at the end so the pasteable command is not run into by later text.
+                # Kept last so later text does not run into the pasteable command.
                 trailing_command = (
                     f"Add the account to the {joined} {plural} and then log out and back "
                     f"in: sudo usermod -a -G {_shell_word(joined)} {_shell_word(user)}"
@@ -1461,16 +1386,14 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
             _adds = " ".join(f"--group-add {_g}" for _g in unnamed)
             _noun = "GID" if len(unnamed) == 1 else "GIDs"
             _verb = "which has" if len(unnamed) == 1 else "which have"
-            # Creating the group names only the GID; the account and node still need fixing, one per GID.
             _each = "it" if len(unnamed) == 1 else "each of them"
             _pairs = "; ".join(
                 f"sudo groupadd -g {_g} amdgpu{_g} && "
                 f"sudo usermod -a -G amdgpu{_g} {_shell_word(user)}"
                 for _g in unnamed
             )
-            # One groupadd/usermod pair per GID; && stops usermod hitting a same-named wrong group.
+            # && stops usermod from hitting a same-named wrong group.
             if user is None:
-                # No passwd account to add, so the bare-host half cannot run and the container half is the repair.
                 parts.append(
                     f"Some of those nodes belong to {_noun} {_gids}, {_verb} no group entry "
                     f"on this system, and this uid has no passwd entry either, so neither "
@@ -1504,7 +1427,6 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
                 f"AppArmor."
             )
         if external:
-            # Worded by the class that applies: owner or other, not always owner.
             parts.append(
                 f"{', '.join(external)} is already granted read and write by the permission "
                 f"bits that apply to this account, so the mode is not what is shutting it: "
@@ -1519,14 +1441,13 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
             )
         if acl:
             parts.append(
-                # Every path: their ACLs need not agree; getfacl takes several paths.
                 f"{', '.join(acl)} carries a POSIX ACL, so the group permissions cannot be "
                 f"read from its mode: check the real grant with getfacl {' '.join(acl)} "
                 f"before changing group membership."
             )
     # Group membership cannot create a device node; install.sh says the same.
     if _KFD_NODE in missing:
-        # Only a topology naming an AMD GPU proves the driver is loaded, hence two wordings.
+        # Only a topology naming an AMD GPU proves the driver is loaded.
         if _kfd_topology_amd_state() is True:
             parts.append(
                 "ROCm needs /dev/kfd, which is not present here, but the KFD topology "
@@ -1543,7 +1464,7 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
                 "No group membership creates it."
             )
     if _RENDER_NODE_GLOB in missing:
-        # Vulkan never opens /dev/kfd, so only map it when needed.
+        # Vulkan never opens /dev/kfd.
         _devices = "--device /dev/kfd --device /dev/dri" if needs_kfd else "--device /dev/dri"
         parts.append(
             f"No AMD render node (/dev/dri/renderD*) is present, and ROCm and Vulkan both "
@@ -1556,7 +1477,6 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
 
 
 def _rocm_detectable() -> bool:
-    """Explicit ROCm needs a probed tool or an amdkfd AMD GPU (the bundle has its own runtime)."""
     roots = (os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH"), "/opt/rocm")
     for name in ("rocminfo", "amd-smi"):
         if shutil.which(name) or any(
@@ -1567,7 +1487,6 @@ def _rocm_detectable() -> bool:
 
 
 def rocm_runtime_blocker() -> "tuple[str, str] | None":
-    """Why ROCm cannot run for this Linux user: ("rocm_not_installed" | "rocm_no_access", hint), else None."""
     if platform.system() != "Linux":
         return None
     if not _rocm_detectable():

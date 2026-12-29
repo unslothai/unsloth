@@ -19,7 +19,6 @@ import {
   withEnhanceChoice,
 } from "../src/features/images/lib/prompt-enhance.ts";
 
-// What the backend advertises for MiniMax-H3-Image: supported, on by default (both reference templates ship it on).
 const H3 = { loaded: true, family: H3_IMAGE_FAMILY, supports_prompt_upsampler: true, prompt_upsampler_default: true };
 
 test("MiniMax-H3-Image shows the Enhance toggle, on by default", () => {
@@ -28,7 +27,6 @@ test("MiniMax-H3-Image shows the Enhance toggle, on by default", () => {
   assert.deepEqual(cap, { supported: true, defaultOn: true });
   assert.equal(resolveEnhancePrompt({ capability: cap, stored: readEnhanceChoices()[H3_IMAGE_FAMILY] }), true);
   assert.deepEqual(enhancePromptRequestField(cap, true), { enhance_prompt: true });
-  // Turning it off is stored for this family only; back on drops the stored choice (equal to the default).
   let choices = withEnhanceChoice({}, H3_IMAGE_FAMILY, false, cap.defaultOn);
   assert.deepEqual(choices, { [H3_IMAGE_FAMILY]: false });
   assert.equal(resolveEnhancePrompt({ capability: cap, stored: choices[H3_IMAGE_FAMILY] }), false);
@@ -56,7 +54,6 @@ test("status, download and cancel name the family; no family keeps the old URL",
     assert.match(api, new RegExp(`upsamplerRouteFor\\(PROMPT_UPSAMPLER_ROUTES\\.${route}, family\\)`), route);
   }
   const panel = readSrc("features/images/prompt-enhance-panel.tsx");
-  // The status is re-read when the family changes (FLUX.3 to H3-Image without a reload).
   assert.match(panel, /getPromptUpsamplerStatus\(controller\.signal, family\)[\s\S]{0,200}\[active, tick, family\]/);
   assert.match(panel, /startPromptUpsamplerDownload\(hfApiToken\(getHfToken\(\)\), family\)/);
   assert.match(panel, /cancelPromptUpsamplerDownload\(family\)/);

@@ -3,7 +3,6 @@
 
 import { isTauri } from "@/lib/api-base";
 
-// The player of each video tab, so the toolbar can act on the frame on screen.
 const videos = new Map<string, HTMLVideoElement>();
 
 export function registerTabVideo(tabId: string, video: HTMLVideoElement): () => void {
@@ -21,7 +20,6 @@ export function tabVideo(tabId: string): HTMLVideoElement | null {
 export const canCopyVideoFrame = (): boolean =>
   !isTauri && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function";
 
-/** Copies the frame on screen as a PNG; false where the clipboard takes no images. */
 export async function copyVideoFrame(video: HTMLVideoElement): Promise<boolean> {
   if (!canCopyVideoFrame()) return false;
   if (!video.videoWidth || !video.videoHeight) return false;

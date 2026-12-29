@@ -9,11 +9,13 @@ import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { AudioApiError } from "../api";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
+import { useAudioTranscribeStore } from "../stores/audio-transcribe-store";
 import { sttSameModel } from "../audio-page-policy";
 import { sttRepoIdForSidecarKey, sttSidecarKeyFor } from "../catalog";
 import {
   getTranscript,
   renameTranscriptSpeakers,
+  saveTranscriptContent,
   transcribeSourceWithProgress,
 } from "../transcribe-api";
 import { downloadTranscript } from "../transcript-download";
@@ -37,6 +39,13 @@ import type {
   TranscriptProgress,
   TranscriptRecord,
 } from "../transcript-stream";
+import {
+  type Spoken,
+  type TranscriptContent,
+  fixWord as withWordFixed,
+} from "../transcript/spoken-words";
+import { transcriptTitle } from "../transcript/transcript-document";
+import { useLiveTranscript } from "../transcript/use-live-transcript";
 import type { AudioHostState } from "./audio-host-state";
 import type { SttSidecar } from "./use-stt-sidecar";
 
@@ -50,6 +59,20 @@ function withName(
   else delete next[id];
   return next;
 }
+
+export interface TranscribeRunOptions {
+  language: string;
+  timestamps: boolean;
+  speakers: boolean;
+  speakerAccent?: string;
+  takesWords?: boolean;
+  translate?: boolean;
+  connection?: { providerId: string; modelId: string } | null;
+  held?: boolean;
+}
+
+const wordsToHear = () =>
+  useAudioTranscribeStore.getState().vocabulary.replace(/\s+/g, " ").trim();
 
 function toastFailure(what: string, error: unknown) {
   toast.error(
@@ -109,8 +132,15 @@ export function useTranscription({
   const [transcriptionProgress, setTranscriptionProgress] = useState<TranscriptProgress | null>(null);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
   const transcriptionAbort = useRef<AbortController | null>(null);
+  const [undoable, setUndoable] = useState<TranscriptContent[]>([]);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  const held = useRef<TranscriptContent | null>(null);
+  const newest = useRef<TranscriptContent | null>(null);
+  const writtenDown = useRef<string | null>(null);
 
   const clearTranscript = useCallback(() => {
+    setUndoable([]);
+    held.current = null;
     transcriptVersion.current += 1;
     setTranscript("");
     setTranscribedName(null);
@@ -122,8 +152,19 @@ export function useTranscription({
     setSpeakerNames({});
   }, []);
 
+  const takeSource = useCallback(
+    (source: AudioSourceSelection) => {
+      if (!transcript || transcriptRecord !== null || transcriptExported) {
+        clearTranscript();
+        setTranscriptionStartedAt(null);
+      }
+      useAudioTranscribeStore.setState({ source });
+    },
+    [transcript, transcriptRecord, transcriptExported, clearTranscript],
+  );
+
   const confirmTranscriptReplacement = useCallback(() => {
-    if (busyRef.current !== null) return false;
+    if (busyRef.current !== null && busyRef.current !== "generating") return false;
     return (
       !transcript ||
       transcriptRecord !== null ||
@@ -205,8 +246,7 @@ export function useTranscription({
         ? { model: sttLoadedModel, engine: sttLoadedEngine }
         : null,
     );
-    // Nothing is busy during that read, so an Eject, a pick or leaving the page meanwhile wins; a
-    // status refresh that cleared the selection (nothing resident yet) does not.
+    // An Eject, pick or page leave during the status read wins; a refresh clearing the selection does not.
     if (sttLoadGeneration.current !== generation || !activeRef.current) return null;
     const current = selectedSttRepoRef.current;
     if (current !== null && current !== repo) return null;
@@ -242,25 +282,16 @@ export function useTranscription({
   const runTranscription = useCallback(
     async (
       source: AudioSourceSelection,
-      {
-        connection,
-        ...options
-      }: {
-        language: string;
-        timestamps: boolean;
-        speakers: boolean;
-        speakerAccent?: string;
-        connection?: { providerId: string; modelId: string } | null;
-      },
+      { connection, held, takesWords, ...options }: TranscribeRunOptions,
       onSourceExpired?: () => void,
       confirmedVersion?: number,
-    ) => {
+    ): Promise<boolean | null> => {
       if (
         transcriptionAbort.current ||
-        busyRef.current !== null ||
+        (busyRef.current !== null && !held) ||
         (confirmedVersion !== transcriptVersion.current &&
           !confirmTranscriptReplacement())
-      ) return;
+      ) return false;
       let started = false;
       const controller = new AbortController();
       transcriptionAbort.current = controller;
@@ -268,7 +299,7 @@ export function useTranscription({
         const target = connection
           ? { model: connection.modelId, engine: "" }
           : await prepareTranscriptionModel();
-        if (!target || controller.signal.aborted || !activeRef.current) return;
+        if (!target || controller.signal.aborted || !activeRef.current) return false;
         setBusy("transcribing");
         clearTranscript();
         setTranscribedName(source.name);
@@ -286,40 +317,47 @@ export function useTranscription({
             device: connection ? "" : useVoiceSettingsStore.getState().sttDevice,
             providerId: connection?.providerId,
             ...options,
+            vocabulary: takesWords ? wordsToHear() : "",
             signal: controller.signal,
           },
           (progress) => {
             if (!controller.signal.aborted) setTranscriptionProgress(progress);
           },
         );
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return null;
         setTranscript(result.text);
         setTranscriptModel(result.model);
         setTranscriptRecord(result.record);
+        if (result.record && !options.translate) writtenDown.current = source.id;
+        const waiting = useAudioTranscribeStore.getState().source;
+        if (result.record && waiting?.id === source.id)
+          useAudioTranscribeStore.setState({ source: { ...waiting, expiresAt: null } });
         setTranscriptDetails(detailsFrom(result));
-        if (!result.text)
-          toast.info("The model heard no speech in that audio.");
-        else if (!result.record)
+        if (result.text && !result.record)
           toast.error(
             "Transcript could not be saved. Download a copy to keep it.",
           );
+        return Boolean(result.text);
       } catch (error) {
         if (controller.signal.aborted) {
-          setTranscriptError("Transcription cancelled.");
-          return;
+          clearTranscript();
+          return null;
         }
         if (
           error instanceof AudioApiError &&
           error.status === 404 &&
           source.kind === "input"
         ) {
+          clearTranscript();
           onSourceExpired?.();
-          return;
+          return false;
         }
         const message =
           error instanceof Error ? error.message : "Transcription failed.";
         setTranscriptError(message);
-        toast.error(message);
+        const seen = activeRef.current && !options.translate;
+        if (!seen) toast.error(message);
+        return false;
       } finally {
         if (transcriptionAbort.current === controller) {
           transcriptionAbort.current = null;
@@ -341,6 +379,8 @@ export function useTranscription({
 
   const selectRecord = useCallback((record: TranscriptRecord) => {
     const version = ++transcriptVersion.current;
+    setUndoable([]);
+    held.current = null;
     setTranscript(record.text);
     setTranscribedName(record.title);
     setTranscriptModel(record.model);
@@ -363,6 +403,181 @@ export function useTranscription({
       });
   }, []);
 
+  const timesPending = Boolean(
+    transcriptRecord &&
+      (transcriptRecord.segment_count || transcriptRecord.has_words) &&
+      !transcriptDetails.segments.length &&
+      !transcriptDetails.words.length,
+  );
+
+  const writeContent = useCallback(
+    (next: TranscriptContent, before: TranscriptContent) => {
+      const show = (content: TranscriptContent) => {
+        setTranscript(content.text);
+        setTranscriptDetails((details) => ({
+          ...details,
+          segments: content.segments,
+          words: content.words,
+        }));
+      };
+      show(next);
+      setTranscriptExported(false);
+      if (!transcriptRecord) return;
+      const version = transcriptVersion.current;
+      const { id } = transcriptRecord;
+      held.current ??= before;
+      newest.current = next;
+      saving.current = saving.current.then(() =>
+        saveTranscriptContent(id, next).then(
+          (row) => {
+            if (transcriptVersion.current !== version) return;
+            held.current = newest.current === next ? null : next;
+            setTranscriptRecord(row);
+          },
+          (error: unknown) => {
+            toastFailure("Could not save the change", error);
+            if (transcriptVersion.current !== version || newest.current !== next) return;
+            const kept = held.current ?? before;
+            held.current = null;
+            show(kept);
+            setUndoable((stack) => {
+              const at = stack.map(({ text }) => text).lastIndexOf(kept.text);
+              return at < 0 ? stack : stack.slice(0, at);
+            });
+          },
+        ),
+      );
+    },
+    [transcriptRecord],
+  );
+
+  const fixWord = useCallback(
+    (spoken: Spoken, index: number, typed: string) => {
+      const before: TranscriptContent = {
+        text: transcript,
+        segments: transcriptDetails.segments,
+        words: transcriptDetails.words,
+      };
+      const next = withWordFixed(before, spoken, index, typed);
+      if (timesPending || next === before) return;
+      setUndoable((stack) => [...stack.slice(-49), before]);
+      writeContent(next, before);
+    },
+    [transcript, transcriptDetails, timesPending, writeContent],
+  );
+
+  const undoFix = useCallback(() => {
+    const last = undoable[undoable.length - 1];
+    if (!last) return;
+    setUndoable((stack) => stack.slice(0, -1));
+    writeContent(last, {
+      text: transcript,
+      segments: transcriptDetails.segments,
+      words: transcriptDetails.words,
+    });
+  }, [undoable, transcript, transcriptDetails, writeContent]);
+
+  const translateTranscript = useCallback(
+    async (options: Pick<TranscribeRunOptions, "language" | "timestamps">) => {
+      const { source, duration } = transcriptDetails;
+      if (!source) return;
+      const before = transcriptRecord;
+      const done = await runTranscription(
+        {
+          ...source,
+          name: `${transcriptTitle(transcribedName ?? source.name)} in English`,
+          durationS: duration,
+        },
+        { ...options, speakers: false, translate: true },
+        () => toast.error("The recording for this transcript is gone, so it can't be translated."),
+      );
+      if (!done && before) selectRecord(before);
+    },
+    [transcriptDetails, transcriptRecord, transcribedName, runTranscription, selectRecord],
+  );
+
+  const [heardLive, setHeardLive] = useState("");
+  const liveRun = useRef<{ options: TranscribeRunOptions; model: string } | null>(null);
+  const live = useLiveTranscript({
+    activeRef,
+    prepare: useCallback(async () => {
+      const target = await prepareTranscriptionModel();
+      if (liveRun.current) {
+        if (target) liveRun.current.model = target.model;
+        setBusy("transcribing");
+      }
+      return target;
+    }, [prepareTranscriptionModel, setBusy]),
+    onOver: () => {
+      liveRun.current = null;
+      if (busyRef.current === "transcribing") setBusy(null);
+    },
+    onRecorded: (source, heard, name) => {
+      const run = liveRun.current;
+      liveRun.current = null;
+      const keepHeard = () => {
+        if (!heard) return;
+        clearTranscript();
+        setTranscript(heard);
+        setTranscribedName(name);
+        setTranscriptModel(run?.model ?? "");
+        setTranscriptDetails(detailsFrom({ source, duration: source?.durationS }));
+      };
+      if (source) useAudioTranscribeStore.setState({ source });
+      if (!run) return;
+      if (!source) {
+        setBusy(null);
+        keepHeard();
+        return;
+      }
+      setHeardLive(heard);
+      void runTranscription(
+        source,
+        { ...run.options, held: true },
+        undefined,
+        transcriptVersion.current,
+      ).then((done) => {
+        setHeardLive("");
+        if (done) return;
+        keepHeard();
+        if (heard && done === false)
+          toast.error("Could not write down the whole recording. These are the words heard live.", {
+            description: "Close them to try the recording again.",
+          });
+      });
+    },
+  });
+  const { start: startLive } = live;
+
+  const listenLive = useCallback(
+    (options: TranscribeRunOptions) => {
+      if (
+        transcriptionAbort.current ||
+        busyRef.current !== null ||
+        !confirmTranscriptReplacement()
+      )
+        return;
+      clearTranscript();
+      setTranscriptionStartedAt(null);
+      liveRun.current = { options, model: options.connection?.modelId ?? "" };
+      if (options.connection) setBusy("transcribing");
+      void startLive({
+        words: true,
+        language: options.language,
+        vocabulary: options.takesWords ? wordsToHear() : "",
+        connection: options.connection ?? null,
+      });
+    },
+    [confirmTranscriptReplacement, clearTranscript, startLive, setBusy],
+  );
+
+  const record = useCallback(() => {
+    if (!confirmTranscriptReplacement()) return;
+    clearTranscript();
+    setTranscriptionStartedAt(null);
+    void startLive({ words: false, language: "", vocabulary: "", connection: null });
+  }, [confirmTranscriptReplacement, clearTranscript, startLive]);
+
   const renameSpeaker = useCallback(
     (id: string, name: string) => {
       const previous = speakerNames[id];
@@ -383,24 +598,30 @@ export function useTranscription({
     [speakerNames, transcriptRecord],
   );
 
-  const handleCopyTranscript = useCallback(async () => {
-    const ok =
-      transcriptRecord &&
-      !transcriptDetails.segments.length &&
-      needsSavedTimings("txt", transcriptRecord)
-        ? await copyToClipboardFrom(async () =>
-            toTxt(transcriptExportFromRecord(await getTranscript(transcriptRecord.id))),
-          )
-        : await copyToClipboard(toTxt({
+  const timesAway =
+    transcriptRecord !== null &&
+    !transcriptDetails.segments.length &&
+    needsSavedTimings("txt", transcriptRecord);
+  const readTranscript = useCallback(
+    async () =>
+      timesAway && transcriptRecord
+        ? toTxt(transcriptExportFromRecord(await getTranscript(transcriptRecord.id)))
+        : toTxt({
             title: transcribedName ?? "transcript",
             text: transcript,
             model: transcriptModel,
             details: transcriptDetails,
             names: speakerNames,
-          }));
+          }),
+    [timesAway, speakerNames, transcript, transcriptDetails, transcriptModel, transcriptRecord, transcribedName],
+  );
+  const handleCopyTranscript = useCallback(async () => {
+    const ok = timesAway
+      ? await copyToClipboardFrom(readTranscript)
+      : await copyToClipboard(await readTranscript());
     if (ok) toast.success("Transcript copied");
     else toast.error("Could not copy the transcript.");
-  }, [speakerNames, transcript, transcriptDetails, transcriptModel, transcriptRecord, transcribedName]);
+  }, [timesAway, readTranscript]);
 
   const handleDownloadTranscript = useCallback(
     async (format: TranscriptExportFormat) => {
@@ -463,9 +684,21 @@ export function useTranscription({
     transcriptionAbort,
     clearTranscript,
     confirmTranscriptReplacement,
+    readTranscript,
     runTranscription,
     selectRecord,
     renameSpeaker,
+    fixWord,
+    undoFix,
+    canUndoFix: undoable.length > 0,
+    canFixWords: !timesPending,
+    translateTranscript,
+    writtenDown,
+    takeSource,
+    live,
+    heardLive,
+    listenLive,
+    record,
     handleCopyTranscript,
     handleDownloadTranscript,
   };

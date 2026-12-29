@@ -20,12 +20,15 @@ const common = {
   "react/jsx-runtime": jsxRuntime,
   "@hugeicons/react": { HugeiconsIcon: () => null },
   "@hugeicons/core-free-icons": {},
-  "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
+  "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en", translate: (key: string) => key },
   "@/lib/utils": {
     cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
   },
   "@/components/file-viewer": {
     looksLikeText: async (blob: Blob) => !(await blob.text()).includes("\0"),
+  },
+  "@/components/assistant-ui/math-block-containment": {
+    engineFindsSkippedContent: () => true,
   },
   "../attachment-content": {
     decodeHtmlAttachmentBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
@@ -48,7 +51,10 @@ test("new inventories only build file groups and rows while the popover content 
   const children = (props: { children: React.ReactNode }) => props.children;
   const group = t.mock.fn(groupChatFiles);
   const outputs = t.mock.fn((list: ChatFile[]) => list);
-  const { ChatFilesMenu } = loadWithStubs<{ ChatFilesMenu: React.FC }>(
+  const { ChatFilesMenu, ActivityPages } = loadWithStubs<{
+    ChatFilesMenu: React.FC;
+    ActivityPages: React.FC<{ page: string; docked: boolean }>;
+  }>(
     new URL("chat-files-menu.tsx", components),
     {
       ...common,
@@ -82,8 +88,8 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/ui/touch-click": {},
       "../lib/chat-summary": {
         summaryOutputs: outputs,
-        isAttachmentCopy: () => false,
       },
+      "./task-controls": {},
       "./chat-summary": {
         ChatSummaryPage: (props: { outputs: React.ReactNode }) => props.outputs,
         SummaryRow: (props: { data?: string }) =>
@@ -97,7 +103,12 @@ test("new inventories only build file groups and rows while the popover content 
       "../lib/chat-edits": {},
       "../api/chat-api": {},
       "../stores/chat-edits-store": { useChatEdits: () => [] },
-      "../hooks/use-chat-projects": {},
+      "../hooks/use-chat-projects": { useChatProjects: () => ({ projects: [] }) },
+      "../stores/activity-sidebar-store": {
+        useActivitySidebar: (select: (s: { open: boolean }) => unknown) => select({ open: false }),
+        useActivitySidebarFits: () => false,
+        useActivitySidebarShown: () => false,
+      },
       "@/features/library": {
         formatSize: (bytes: number | null) =>
           bytes === null ? null : `${bytes} B`,
@@ -142,7 +153,8 @@ test("new inventories only build file groups and rows while the popover content 
       "@assistant-ui/react": {},
       "../chat-project-scope": {},
       "../stores/chat-runtime-store": {},
-      "../utils/rewind": {},
+      "../stores/files-project-store": {},
+      "../utils/rewind": { userPromptPreview: (text: string) => text },
       "./chat-file-icon": {
         CHAT_FILE_ICON_BUTTON: "",
         ChatFileIcon: () => null,
@@ -152,6 +164,7 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/assistant-ui/link-context-menu": {},
       "./chat-header-menu": {},
       "./folder-chooser": {},
+      "../stores/side-chat-files": { useSideChatFileSessions: () => [] },
     },
   );
   const render = () => renderToStaticMarkup(React.createElement(ChatFilesMenu));
@@ -167,12 +180,30 @@ test("new inventories only build file groups and rows while the popover content 
   present = true;
   assert.match(render(), /data-chat-file="1"/);
   assert.ok(outputs.mock.callCount() > 0);
+
+  const skipped = (tag: string) => {
+    const html = renderToStaticMarkup(
+      React.createElement(ActivityPages, { page: "files", docked: true }),
+    );
+    const tags = html.match(new RegExp(`<${tag}\\b[^>]*>`, "g")) ?? [];
+    return [tags.filter((it) => it.includes("content-visibility:auto")).length, tags.length];
+  };
+  const prompted = (id: number, promptId: string): ChatFile => ({
+    ...file(id),
+    prompt: { id: promptId, text: promptId },
+  });
+  files = Array.from({ length: 60 }, (_, i) => prompted(i, `p${i}`));
+  assert.deepEqual(skipped("section"), [60, 60]);
+  files = Array.from({ length: 60 }, (_, i) => prompted(i, "p"));
+  assert.deepEqual(skipped("li"), [60, 60]);
 });
 
 test("a clicked file opens in the browser panel, as a page or as a file", async () => {
   const pages: unknown[] = [];
   const views: unknown[] = [];
   const types: (string | undefined)[] = [];
+  const origins: unknown[] = [];
+  const deleted: unknown[] = [];
   const opened: {
     name: string;
     key?: string;
@@ -183,7 +214,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   let panel = true;
   const children = (props: { children: React.ReactNode }) => props.children;
   const { openChatFile, dataUrlBlob } = loadWithStubs<{
-    openChatFile: (file: ChatFile, options?: { load: () => Promise<Blob> }) => Promise<boolean>;
+    openChatFile: (file: ChatFile, options?: { view?: "preview"; load: () => Promise<Blob | null> }) => Promise<boolean>;
     dataUrlBlob: (url: string) => Blob;
   }>(new URL("chat-files-menu.tsx", components), {
     ...common,
@@ -206,8 +237,12 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
         key?: string;
         diff?: string;
         contentType?: string;
+        sandbox?: unknown;
+        deleted?: boolean;
       }) => {
+        deleted.push(input.deleted);
         types.push(input.contentType);
+        origins.push(input.sandbox);
         void input.blob.text().then((text) =>
           opened.push({
             name: input.name,
@@ -250,21 +285,25 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@/components/ui/touch-click": {},
     "../lib/chat-summary": {},
     "./chat-summary": {},
+    "./task-controls": {},
     "@/components/segmented-control": {},
     "../lib/chat-edits": {},
     "../api/chat-api": {},
     "../stores/chat-edits-store": {},
     "../hooks/use-chat-projects": {},
+    "../stores/activity-sidebar-store": {},
     "@/lib/chevron-icons": {},
     "@/lib/native-files": {},
     "@/lib/toast": {},
     "@assistant-ui/react": {},
     "../chat-project-scope": {},
     "../stores/chat-runtime-store": {},
+    "../stores/files-project-store": {},
     "../utils/rewind": {},
     "./chat-file-icon": {},
     "./chat-header-menu": {},
     "./folder-chooser": {},
+    "../stores/side-chat-files": { useSideChatFileSessions: () => [] },
   });
 
   const page = file(1);
@@ -278,6 +317,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
       name: "game.html",
       code: "<p>hi</p>",
       diff: undefined,
+      deleted: false,
       view: "preview",
     },
   ]);
@@ -330,6 +370,37 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     await openChatFile({ ...file(5), name: "Makefile" }, { load: async () => new Blob([bytes], { type: "application/octet-stream" }) });
     assert.equal(types.at(-1), type);
   }
+
+  const picked = { ...file(6), name: "offer.md", sandbox: { sessionId: "project-shop", name: "letters/offer.md" } };
+  await openChatFile(picked, { load: async () => new Blob(["Dear"], { type: "text/markdown" }) });
+  assert.deepEqual(origins.at(-1), { sessionId: "project-shop", file: "letters/offer.md" }, "Request edits needs its place");
+
+  const gone = { ...picked, edits: ["@@ -1 +0,0 @@\n-Dear"] };
+  const missing = async () => {
+    throw new Error("HTTP 404", { cause: 404 });
+  };
+  assert.equal(await openChatFile(gone, { view: "preview", load: missing }), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(
+    opened.at(-1),
+    { name: "offer.md", key: "sandbox:project-shop:letters/offer.md", type: "text/plain", text: "", diff: gone.edits[0] },
+    "a missing file still has its diff",
+  );
+  assert.equal(deleted.at(-1), true);
+  assert.deepEqual(views.at(-1), ["tab", { mode: "changes", wrap: true }]);
+  await openChatFile(gone, { view: "preview", load: async () => new Blob(["Hi again"]) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([opened.at(-1)?.text, deleted.at(-1)], ["Hi again", false], "one made again is shown");
+  assert.deepEqual(views.at(-1), ["tab", { mode: "preview" }]);
+  await openChatFile({ ...picked, edits: [""] }, { load: missing });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(deleted.at(-1), true);
+  assert.deepEqual(opened.at(-1), {
+    name: "offer.md", key: "sandbox:project-shop:letters/offer.md", type: "text/plain", text: "",
+    diff: "@@ @@\n\\ chatExtras.edits.noLines",
+  });
+  await assert.rejects(openChatFile(picked, { load: missing }), /404/);
+  await assert.rejects(openChatFile(gone, { load: async () => { throw new Error("HTTP 500", { cause: 500 }); } }), /500/);
 
   panel = false;
   assert.equal(await openChatFile(snippet), false);

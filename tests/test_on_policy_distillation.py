@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""On-policy distillation helpers (unsloth/models/_on_policy_distillation.py) and the AsyncGRPO StableReinforce
-sampler KL rewrite (unsloth/models/rl.py), on CPU against float64 oracles of the tinker-cookbook formulas."""
-
 import ast
 import contextlib
+import copy
 import functools
 import importlib
 import importlib.util
@@ -33,7 +31,7 @@ def _load_opd():
 opd = _load_opd()
 
 
-# A causal LM that, like Unsloth's training forward, ignores the 2D attention mask.
+# Like Unsloth's training forward, this ignores the 2D attention mask.
 class ToyCausalLM(torch.nn.Module):
     def __init__(
         self,
@@ -68,8 +66,6 @@ class ToyCausalLM(torch.nn.Module):
 
 
 class FakeLora(torch.nn.Module):
-    """A PEFT-like wrapper: the adapter adds a bias to the logits unless disable_adapter() is active."""
-
     def __init__(
         self,
         inner,
@@ -129,7 +125,6 @@ def _oracle_logps(
     completion_mask,
     temperature = 1.0,
 ):
-    """Row by row with no padding at all, float64."""
     out = torch.zeros(completion_ids.shape, dtype = torch.float64)
     for b in range(completion_ids.shape[0]):
         p = prompt_ids[b][prompt_mask[b].bool()]
@@ -156,7 +151,6 @@ def test_score_completion_logps_matches_unpadded_oracle(temperature, rows_per_ch
 
 
 def test_score_completion_logps_needs_the_roll():
-    # Scoring the left-padded rows as they are lets the pads into a mask-blind model's context.
     model = ToyCausalLM().double()
     prompt_ids, prompt_mask, completion_ids, completion_mask = _left_padded_batch()
     ids = torch.cat([prompt_ids, completion_ids], 1)
@@ -183,7 +177,7 @@ def test_score_completion_logps_empty():
 
 
 def test_score_completion_logps_scores_real_logits(monkeypatch):
-    # UNSLOTH_RETURN_HIDDEN_STATES would skip the model's logit scaling / softcapping: off while scoring, restored after.
+    # UNSLOTH_RETURN_HIDDEN_STATES would skip logit scaling / softcapping, so it is off while scoring.
     model = ToyCausalLM().double()
     seen = []
 
@@ -225,7 +219,7 @@ def test_score_completion_logps_scores_real_logits(monkeypatch):
 
 
 class KeepCausalLM(ToyCausalLM):
-    """ToyCausalLM whose forward honours logits_to_keep like transformers / Unsloth (an int keeps the last columns)."""
+    """An int logits_to_keep keeps the last columns, as in transformers / Unsloth."""
 
     def __init__(
         self,
@@ -254,7 +248,6 @@ class KeepCausalLM(ToyCausalLM):
 @pytest.mark.parametrize("ignore_keep", (False, True))
 @pytest.mark.parametrize("rows_per_chunk", (None, 1, 2))
 def test_score_completion_logps_keeps_only_completion_columns(ignore_keep, rows_per_chunk):
-    # The head sees only the columns from the earliest predicting position on, with bitwise-identical log-probs.
     model = KeepCausalLM(ignore_keep = ignore_keep).double()
     batch = _left_padded_batch()
     got = opd.score_completion_logps(model, *batch, rows_per_chunk = rows_per_chunk)
@@ -338,7 +331,7 @@ def test_adapter_off_teacher_scores_the_base():
 
 
 def test_adapter_off_teacher_exposes_the_base_head():
-    # lm_head trained through modules_to_save: DistillationTrainer projects with teacher.get_output_embeddings().
+    # DistillationTrainer projects with teacher.get_output_embeddings(), even under modules_to_save.
     inner = ToyCausalLM()
     base_head = inner.lm_head
 
@@ -380,7 +373,7 @@ def test_distillation_refuses_generation_overrides(monkeypatch):
 
 
 def test_adapter_off_teacher_generates_with_the_adapter_off():
-    # GKD seq_kd calls teacher.generate, which must not resolve to the student's own generate with LoRA on.
+    # GKD seq_kd calls teacher.generate, which must not run with LoRA on.
     student = FakeLora(ToyCausalLM())
     seen = []
     student.generate = (
@@ -424,6 +417,103 @@ def test_adapter_off_teacher_scores_without_dropout():
     seen = []
     student.generate = lambda *a, **k: seen.append(inner.drop.training) or "ids"
     assert teacher.generate(ids) == "ids" and seen == [False] and inner.drop.training
+
+
+def _neftune_student(**lora):
+    peft = pytest.importorskip("peft")
+    pytest.importorskip("unsloth_zoo")
+    import unsloth  # noqa: F401  (its disable_adapter() switches the noise off)
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    try:
+        from transformers.integrations import neftune_post_forward_hook
+    except ImportError:  # transformers 4
+        from transformers.trainer_utils import neftune_post_forward_hook
+
+    torch.manual_seed(0)
+    config = Qwen3Config(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 16,
+        tie_word_embeddings = False,
+        bos_token_id = None,
+        eos_token_id = None,
+    )
+    base = Qwen3ForCausalLM(config)
+    frozen = copy.deepcopy(base).eval()
+    student = peft.get_peft_model(
+        base, peft.LoraConfig(r = 4, init_lora_weights = False, task_type = "CAUSAL_LM", **lora)
+    ).train()
+
+    def neftune_on(alpha = 50.0):
+        # As Trainer.train() attaches it: to PEFT's wrapper when the embedding is trained.
+        embed = student.base_model.model.get_input_embeddings()
+        embed.neftune_noise_alpha = alpha
+        embed.register_forward_hook(neftune_post_forward_hook)
+        return embed
+
+    return student, frozen, neftune_on
+
+
+@pytest.mark.parametrize(
+    "lora",
+    (
+        dict(target_modules = ["q_proj"]),
+        dict(target_modules = ["q_proj"], modules_to_save = ["embed_tokens"]),
+        dict(target_modules = ["q_proj", "embed_tokens"]),
+    ),
+    ids = ("frozen embedding", "modules_to_save", "lora embedding"),
+)
+def test_adapter_off_teacher_reads_no_neftune_noise(lora):
+    student, frozen, neftune_on = _neftune_student(**lora)
+    teacher = opd.AdapterOffTeacher(student)
+    ids = torch.randint(1, 64, (2, 8))
+    with torch.no_grad():
+        want = frozen(input_ids = ids).logits
+    assert torch.equal(teacher(input_ids = ids).logits, want)
+    embed = neftune_on()
+    flags = [m.training for m in student.modules()]
+    assert torch.equal(teacher(input_ids = ids).logits, want)
+    greedy = dict(max_new_tokens = 8, do_sample = False, pad_token_id = 0)
+    assert torch.equal(teacher.generate(ids, **greedy), frozen.generate(ids, **greedy))
+    with pytest.raises(ValueError):
+        teacher(input_ids = None)
+    assert embed.training and [m.training for m in student.modules()] == flags
+    with torch.no_grad():
+        assert not torch.equal(student(input_ids = ids).logits, student(input_ids = ids).logits)
+    student.eval()
+    teacher(input_ids = ids)
+    assert not embed.training
+
+
+@pytest.mark.parametrize("targets", (["q_proj"], ["q_proj", "embed_tokens"]))
+def test_grpo_distillation_scores_without_neftune_noise(monkeypatch, targets):
+    # Without sampling logprobs the student is scored too: log q is the sampler's, which drew the tokens in eval mode.
+    monkeypatch.setattr(opd, "_require_zoo", lambda flag, option: None)
+    student, frozen, neftune_on = _neftune_student(target_modules = targets)
+    batch = _left_padded_batch(vocab = 64)
+    keys = ("prompt_ids", "prompt_mask", "completion_ids", "completion_mask")
+
+    class Trainer:
+        def _generate_and_score_completions(self, inputs):
+            return dict(zip(keys, batch))
+
+    opd.wrap_grpo_on_policy_distillation(Trainer)
+    trainer = Trainer()
+    vars(trainer).update(vars(_grpo_trainer(unsloth_distillation_coef = 0.5, temperature = 1.0)))
+    trainer.model = student
+    opd.grpo_setup_distillation(trainer)
+    neftune_on()
+    flags = [m.training for m in student.modules()]
+    got = trainer._generate_and_score_completions(None)["unsloth_distillation_advantages"]
+    assert all(flags) and [m.training for m in student.modules()] == flags
+    student.eval()
+    want = -0.5 * (_oracle_logps(student, *batch) - _oracle_logps(frozen, *batch))
+    torch.testing.assert_close(got.double(), want * batch[3], rtol = 1e-4, atol = 1e-5)
 
 
 def test_adapter_off_teacher_nested_disable_keeps_adapter_off():
@@ -545,7 +635,7 @@ def test_grpo_setup_refuses_filters_it_cannot_reproduce(monkeypatch):
         repetition_penalty = 1.0,
     )
     assert opd.grpo_setup_distillation(defaults) == 1.0
-    # vLLM with filters but no sampling logprobs in the rollout (older TRL, IS correction off): refused there.
+    # vLLM filters without sampling logprobs in the rollout (older TRL, IS correction off) are refused.
     trainer = _grpo_trainer(
         unsloth_distillation_coef = 1.0,
         use_vllm = True,
@@ -655,7 +745,7 @@ def test_grpo_add_distillation_advantages_end_to_end(monkeypatch):
     torch.testing.assert_close(
         output["unsloth_distillation_advantages"].double(), want, rtol = 1e-5, atol = 1e-5
     )
-    # vLLM's logprobs, when present, are the sampler's: they replace the student scoring pass.
+    # vLLM's sampling logprobs, when present, replace the student scoring pass.
     sampled = -torch.rand(completion_ids.shape, dtype = torch.float32)
     output["sampling_per_token_logps"] = sampled
     calls = trainer.model.inner.calls
@@ -681,9 +771,6 @@ def test_wrap_grpo_on_policy_distillation_is_idempotent_and_off_by_default():
     opd.wrap_grpo_on_policy_distillation(T)
     assert T._generate_and_score_completions is first
     assert T()._generate_and_score_completions(3) == {"x": 3}
-
-
-# AsyncGRPO StableReinforce sampler KL (rl.py source rewrite of TRL's compute_loss).
 
 
 def _load_rl(names):
@@ -854,7 +941,6 @@ def _reference_score(
     completion_mask,
     temperature = 1.0,
 ):
-    """The unchunked scoring: one float32 [B, C, V] gather and log_softmax over the whole completion."""
     input_ids = torch.cat([prompt_ids, completion_ids], 1)
     attention_mask = torch.cat([prompt_mask, completion_mask], 1).long()
     B, L = input_ids.shape
@@ -876,7 +962,6 @@ def _reference_score(
 @pytest.mark.parametrize("temperature", (1.0, 0.7))
 @pytest.mark.parametrize("columns_per_chunk", (None, 1, 3, 100))
 def test_score_completion_logps_column_chunks_are_bitwise(dtype, temperature, columns_per_chunk):
-    # log_softmax is per position, so scoring the completion a few columns at a time changes no bit.
     model = KeepCausalLM(vocab = 97, hidden = 16).to(dtype)
     batch = _left_padded_batch(vocab = 97)
     want = _reference_score(model, *batch, temperature = temperature)
@@ -905,7 +990,6 @@ def test_columns_per_chunk_bounds_the_float32_copies():
 
 
 def test_score_completion_logps_pads_to_the_synced_chunk_count(monkeypatch):
-    # Another rank has more chunks: this one runs one-token forwards until the counts match, same log-probs.
     model = KeepCausalLM().double()
     batch = _left_padded_batch()
     want = opd.score_completion_logps(model, *batch, rows_per_chunk = 2)
@@ -920,7 +1004,6 @@ def test_score_completion_logps_pads_to_the_synced_chunk_count(monkeypatch):
     empty = [t[:0] for t in batch]
     out = opd.score_completion_logps(model, *empty, sync_chunks = True)
     assert out.shape == (0, batch[2].shape[1]) and model.widths == [(1, 1)] * 5
-    # Not synced: no all_reduce, no padding.
     seen.clear()
     model.widths.clear()
     opd.score_completion_logps(model, *batch, rows_per_chunk = 2)
@@ -948,7 +1031,6 @@ def test_resolve_teacher_model_refuses_native_sharding(monkeypatch):
     for name, label in (("fsdp2", "FSDP2"), ("tp", "tensor parallel"), ("ep", "expert parallel")):
         flags.clear()
         flags[name] = True
-        # GKD / DistillationTrainer run the teacher themselves: refused.
         with pytest.raises(ValueError, match = f"sharded by {label}"):
             opd.resolve_teacher_model("base", student, who = "GKDTrainer")
         with pytest.raises(ValueError, match = f"sharded by {label}"):
@@ -1004,8 +1086,7 @@ def _run_collective_ranks(
 @pytest.mark.skipif(not torch.distributed.is_available(), reason = "torch.distributed is not built")
 @pytest.mark.parametrize("scenario", ("unequal_lengths", "one_rank_sampled"))
 def test_grpo_distillation_runs_equal_forward_counts_across_ranks(scenario, tmp_path):
-    # Two gloo ranks whose model forwards all-reduce, scoring rollouts of 600 and 1500 tokens (2 vs 4 chunks):
-    # every rank must run the same number of forwards, or the collectives pair up wrongly and hang.
+    # Every rank must run the same number of forwards, or the collectives pair up wrongly and hang.
     results = _run_collective_ranks(OPD_PATH, scenario, tmp_path)
     assert results is not None, "ranks hung"
     for code, result in results:
@@ -1014,14 +1095,11 @@ def test_grpo_distillation_runs_equal_forward_counts_across_ranks(scenario, tmp_
         assert result["counts"][0] == result["counts"][1], result
 
 
-# Opt-in terminal set (unsloth_distillation_terminal_tokens): stop tokens scored as one action.
-
 TERMINAL = (9, 10)
 
 
 def _terminal_batch():
     prompt_ids, prompt_mask, completion_ids, completion_mask = _left_padded_batch()
-    # Every row ends on a stop: rows 0 and 2 on 9, row 1 on 10; row 1 also has a 9 mid-row.
     completion_ids = completion_ids.clone()
     completion_ids[0, 1] = 9
     completion_ids[1, 1] = 9
@@ -1077,8 +1155,6 @@ def test_score_completion_logps_terminal_set_matches_oracle(temperature, columns
 
 
 def test_grpo_terminal_set_scores_the_stop_as_one_action(monkeypatch):
-    # The teacher (adapter-off base) and the student split stop mass differently over 9 / 10: with the terminal set,
-    # the stop's advantage is -coef * (log q(set) - log p(set)) on both the rescoring and the sampling-logprob path.
     monkeypatch.setattr(opd, "_require_zoo", lambda flag, option: None)
     trainer = _grpo_trainer(
         unsloth_distillation_coef = 0.5, temperature = 1.0, unsloth_distillation_terminal_tokens = "9, 10"
@@ -1110,7 +1186,7 @@ def test_grpo_terminal_set_scores_the_stop_as_one_action(monkeypatch):
     torch.testing.assert_close(
         exact[~stops] * completion_mask[~stops], want[~stops], rtol = 1e-5, atol = 1e-5
     )
-    # Sampling logprobs: q stays the sampler's, plus the student's own mass on the set's other tokens at the stops.
+    # q is the sampler's logprob plus the student's mass on the set's other tokens at the stops.
     sampled = -torch.rand(completion_ids.shape, dtype = torch.float32)
     output["sampling_per_token_logps"] = sampled
     opd.grpo_add_distillation_advantages(trainer, output)
@@ -1174,7 +1250,6 @@ def test_grpo_terminal_set_validates(monkeypatch):
     ):
         with pytest.raises(ValueError, match = match):
             opd.grpo_setup_distillation(make("<|im_end|>,<|endoftext|>", use_vllm = True, **extra))
-    # Neutral values pass, and without the terminal set the penalties stay vLLM's business as before.
     opd.grpo_setup_distillation(
         make(
             "<|im_end|>,<|endoftext|>",

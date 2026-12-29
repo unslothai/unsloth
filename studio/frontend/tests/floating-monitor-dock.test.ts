@@ -74,7 +74,7 @@ test("docking reserves the sidebar, scaled clearance, and rendered monitor width
 
 test("the dock inset follows every panel width and supported UI font scale", () => {
   const { min, default: base, max } = UI_FONT_SIZE_RANGE;
-  for (const settingsWidth of [248, 272, 320, 420, 560]) {
+  for (const settingsWidth of [224, 248, 320, 420, 560]) {
     for (const uiSpaceScale of [min / base, 1, max / base]) {
       const clearance = FLOATING_MONITOR_HANDLE_HALF_WIDTH * uiSpaceScale;
       const style = floatingMonitorConstraintStyle({
@@ -168,7 +168,7 @@ test("a net-zero docked drag must not discard the saved full-width X", () => {
 
 test("the panel width clamps to the same bounds used by docking", async () => {
   const { clampChatSettingsWidth } = await import("../src/hooks/use-chat-settings-width.ts");
-  for (const width of [248, 272, 320, 420, 560]) {
+  for (const width of [224, 248, 320, 420, 560]) {
     const settingsWidth = clampChatSettingsWidth(width);
     assert.equal(settingsWidth, width);
     assert.equal(
@@ -180,7 +180,7 @@ test("the panel width clamps to the same bounds used by docking", async () => {
       width + FLOATING_MONITOR_HANDLE_HALF_WIDTH,
     );
   }
-  assert.equal(clampChatSettingsWidth(200), 248);
+  assert.equal(clampChatSettingsWidth(200), 224);
   assert.equal(clampChatSettingsWidth(600), 560);
 });
 
@@ -201,4 +201,11 @@ test("docking never remounts the monitor or loses its drag geometry", () => {
   assert.match(layoutSource, /useLayoutEffect\(\(\) => \{\s*if \(narrowedRef\.current === narrowed\)/);
   assert.match(layoutSource, /placeAxis\(intentRef\.current\.left, maxLeft\)/);
   assert.match(source, /const unpinnedSidebarWidth = sidebarHoldsRail \? paintedSidebarWidth : 0/);
+});
+
+test("the popup steps aside on the Monitor page, unless it was turned on there", () => {
+  const page = { ...desktop, isChatRoute: false, settingsPanelOpen: false };
+  assert.equal(getFloatingMonitorLayout({ ...page, redundant: true }).suppressed, true);
+  assert.equal(getFloatingMonitorLayout({ ...page, redundant: true, isOpen: false }).suppressed, false);
+  assert.equal(getFloatingMonitorLayout(page).visible, true);
 });

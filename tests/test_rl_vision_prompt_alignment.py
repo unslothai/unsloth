@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vision GRPO / RLOO: token_type_ids (Gemma 3) and mm_token_type_ids (Qwen-VL in RLOO) must sit on the image tokens of
-every left padded prompt. TRL reads them from a second processor call, which padded right and doubled the BOS."""
-
 from __future__ import annotations
 
 import ast
@@ -19,7 +16,14 @@ IMAGE, PAD, BOS = 9, 0, 1
 
 
 class _Tokenizer:
-    bos_token = "1"
+    bos_token, bos_token_id, eos_token_id = "1", BOS, 2
+
+    def __call__(
+        self,
+        text,
+        return_tensors = None,
+    ):
+        return {"input_ids": [[BOS] + [int(x) for x in row.split()] for row in text]}
 
 
 class _Processor:
@@ -47,17 +51,16 @@ class _Processor:
 
 
 def _call(source, target):
-    """Code of the first `target = self.processing_class(...)`, or None."""
     for node in ast.walk(ast.parse(textwrap.dedent(source))):
         if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == target:
             code = ast.unparse(node.value)
-            if code.startswith("self.processing_class("):
+            if code.startswith(("self.processing_class(", "_unsloth_tokenize_prompts(")):
                 return code
     return None
 
 
 def _second_call(source):
-    """The image branch's own call; below TRL 0.24 `prompt_inputs` is the prompt itself."""
+    """Below TRL 0.24 `prompt_inputs` is the prompt itself, not a second call."""
     code = _call(source, "prompt_inputs")
     return None if code and "add_special_tokens=False" in code else code
 
@@ -67,6 +70,7 @@ def _run(
     namespace,
     prompts,
     use_vllm = False,
+    key = "token_type_ids",
 ):
     images = [["a"] for _ in prompts]
     scope = {
@@ -84,12 +88,13 @@ def _run(
         "images": images,
         "kwargs": {"images": images},
     }
-    return eval(code, namespace, scope)["token_type_ids"]
+    return eval(code, namespace, scope)[key]
 
 
 @pytest.mark.parametrize("bos_in_template", [True, False])
 @pytest.mark.parametrize("name", ["GRPO", "RLOO", "Distillation"])
-def test_token_types_follow_the_left_padded_prompts(name, bos_in_template):
+def test_token_types_follow_the_left_padded_prompts(name, bos_in_template, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RL_SINGLE_BOS", raising = False)
     module = pytest.importorskip(f"trl.trainer.{name.lower()}_trainer")
     cls = getattr(module, f"{name}Trainer")
     assert cls.__name__.startswith("Unsloth"), f"{cls} was not patched"
@@ -101,7 +106,7 @@ def test_token_types_follow_the_left_padded_prompts(name, bos_in_template):
         code, generate = _second_call(source), _call(source, "generate_inputs")
     if code is None:
         pytest.skip(reason = "TRL below 0.24 has no second processor call and already pads left")
-    # apply_chat_template tokenizes with a BOS unless the template already wrote one: one BOS in prompt_ids either way.
+    # One BOS in prompt_ids either way: apply_chat_template adds it unless the template did.
     bos = f"{BOS} " if bos_in_template else ""
     prompts = [f"{bos}5 {IMAGE} {IMAGE} 6", f"{bos}5 {IMAGE} {IMAGE} 6 7 7 7"]
     prompt_ids = torch.tensor(
@@ -111,6 +116,17 @@ def test_token_types_follow_the_left_padded_prompts(name, bos_in_template):
     types = _run(code, namespace, prompts)
     if generate is not None:
         assert types.tolist() == _run(generate, namespace, prompts).tolist()
+        ids = _run(generate, namespace, prompts, key = "input_ids")
+        bos_seen = (ids == BOS).sum(1).tolist()
+        assert bos_seen == [1 if bos_in_template or name == "GRPO" else 0] * 2
+        if name == "GRPO":
+            assert _run(code, namespace, prompts, True, "input_ids").tolist() == (
+                _Processor()(prompts, padding_side = "left")["input_ids"].tolist()
+            )
+            monkeypatch.setenv("UNSLOTH_RL_SINGLE_BOS", "0")
+            for call in (code, generate):
+                ids = _run(call, namespace, prompts, key = "input_ids")
+                assert (ids == BOS).sum(1).tolist() == [1 + bos_in_template] * 2
         return
     assert types.tolist() == (prompt_ids == IMAGE).long().tolist()
 

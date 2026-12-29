@@ -117,6 +117,7 @@ function generalTab(initialToken: string) {
       ),
     },
     "@/features/chat-background": { resetChatBackground: async () => true },
+    "@/features/chat/utils/always-allow-storage": { forgetAlwaysAllowed: noop },
     "@/features/chat/stores/sidebar-organization-keys": {
       SIDEBAR_ORGANIZATION_STORAGE_KEY: "sidebar-order",
     },
@@ -220,6 +221,8 @@ function generalTab(initialToken: string) {
       readPending: () => ({ scale: false, browser: false }),
       writePending: () => undefined,
     },
+    "../components/network-section": componentStub,
+    "../components/signed-in-devices-row": componentStub,
     "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,
     "../components/desktop-port-row": componentStub,
@@ -249,11 +252,25 @@ function generalTab(initialToken: string) {
         value: false,
       }),
     },
+    "../hooks/use-server-setting": {
+      useServerSetting: () => ({
+        error: null,
+        save: never,
+        saving: false,
+        setError: noop,
+        settings: null,
+      }),
+    },
     "../stores/keyboard-shortcuts-store": {
       KEYBOARD_SHORTCUTS_STORAGE_KEY: "shortcuts",
     },
     "../stores/interface-scale-store": {
       INTERFACE_SCALE_STORAGE_KEY: "scale",
+    },
+    "../stores/mini-player-store": {
+      MINI_PLAYER_KEY: "unsloth_mini_player",
+      useMiniPlayerStore: (pick: (state: object) => unknown) =>
+        pick({ shown: true, setShown: noop }),
     },
     "../stores/settings-panel-prefs-store": {
       SETTINGS_PANEL_PREFS_STORAGE_KEY: "panel-prefs",

@@ -3,8 +3,8 @@
 
 export type DocumentKind = "pdf" | "docx" | "sheet" | "slides" | "notebook";
 
-/** A 1-based PDF page to scroll to; each new object scrolls again. */
-export type PageTarget = { page: number };
+/** 1-based page; a new object scrolls again. */
+export type PageTarget = { page: number; quote?: string };
 
 const EXTENSION_KINDS: Record<string, DocumentKind> = {
   pdf: "pdf",
@@ -28,7 +28,7 @@ const TYPE_KINDS: Record<string, DocumentKind> = {
   "text/tab-separated-values": "sheet",
 };
 
-// Own keys only: a name ending ".constructor" must not find Object.prototype's.
+// Own keys only: ".constructor" must not find Object.prototype's.
 function lookUp(table: Record<string, DocumentKind>, key: string): DocumentKind | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }

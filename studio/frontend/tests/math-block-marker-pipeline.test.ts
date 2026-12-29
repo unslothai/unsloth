@@ -14,7 +14,7 @@ import { unified } from "unified";
 
 import { withMathBlockMarker } from "../src/components/assistant-ui/math-block-marker.ts";
 
-/* Runs Streamdown's real plugin order: the sanitizer strips a className put on <p> before it. */
+/* The sanitizer strips a className put on <p> before it, so run the real plugin order. */
 
 const MARKDOWN = [
   "Energy is $E=mc^2$ in prose and $p=mv$ too.",
@@ -28,7 +28,6 @@ const MARKDOWN = [
   "",
   "- a second item, which is what makes the list loose",
   "",
-  // In a blockquote so a wrong hoist past the cell has somewhere to land.
   "> | h |",
   "> |---|",
   "> | $y$ |",
@@ -64,7 +63,6 @@ const render = async (markdown: string) => {
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeRaw)
     .use(rehypeSanitize, defaultSchema)
-    // unified's Plugin generics cannot describe a runtime-composed attacher.
     .use(withMathBlockMarker(baseMath.rehypePlugin) as never);
   return (await processor.run(processor.parse(markdown))) as unknown as Node;
 };
@@ -140,8 +138,6 @@ test("two inline formulae in one paragraph mark it once", async () => {
     "one for the prose paragraph, one for the blockquote's",
   );
 });
-
-/* Blockquote wrapping gives wrong behaviour a containable ancestor to land on. */
 
 const containableAncestors = (tree: Node): string[] => {
   const found: string[] = [];

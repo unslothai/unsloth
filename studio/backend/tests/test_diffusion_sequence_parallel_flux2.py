@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 two-card sequence parallel (diffusion_sequence_parallel), run on CPU with two threads: a tiny real
-diffusers Flux2 transformer (double- and single-stream blocks, joint text + image sequence) through the CFG router,
-against one card; the joint swap's token order; and the refusals (guidance, odd token counts, KV cache, two different
-cards)."""
-
 import sys
 import threading
 
@@ -21,14 +16,14 @@ from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_sequence_parallel as sp  # noqa: E402
 
 STEPS = 4
-# tokens per call: image (a 4 x 6 latent grid) and text (CPU GEMMs of 3 rows round differently from 6: 8 per card)
+# CPU GEMMs of 3 rows round differently from 6, so text is 8 tokens per card.
 IMG, TXT = 24, 16
 CH, JOINT = 8, 16
 LAYERS, SINGLE = 1, 2
 
 
 def _assert_split_matches(out, ref):
-    """Bit-exact only if GEMMs keep each row's bits at any row count; macOS Accelerate does not."""
+    """macOS Accelerate GEMMs do not keep each row's bits across row counts."""
     if sys.platform == "darwin":
         torch.testing.assert_close(out, ref, rtol = 1e-4, atol = 1e-5)
     else:
@@ -37,7 +32,7 @@ def _assert_split_matches(out, ref):
 
 @pytest.fixture(autouse = True)
 def _force(monkeypatch):
-    # 40 tokens: under MIN_TOKENS, so the default would never split it
+    # 40 tokens is under MIN_TOKENS, so force the split.
     monkeypatch.setenv(sp.SP_ENV, "force")
     for k in list(sp.STATS):
         sp.STATS[k] = None if k == "last_error" else 0
@@ -129,11 +124,11 @@ def test_single_call_steps_split_by_tokens_and_match_one_card_bit_for_bit(batche
     router, built = _router(model)
     out = _loop(model, batched_ids = batched_ids)
     _assert_split_matches(out, ref)
-    # step 1 learns there is one call per step; steps 2-4 run half the text and half the image tokens on each card
+    # Step 1 only learns there is one call per step, so it is not split.
     assert router.stats["sequence_splits"] == STEPS - 1, router.stats
     assert len(built) == 1
     assert sp.STATS["forwards"] == STEPS - 1
-    # (double + single blocks) x (q/k/v swap + output swap) + the gather at proj_out, per rank, per split step
+    # (double + single blocks) x (q/k/v + output swaps) + proj_out gather, per rank, per split step
     assert sp.STATS["swaps"] == (STEPS - 1) * 2 * ((LAYERS + SINGLE) * 2 + 1)
     assert sp.STATS["failures"] == 0
 
@@ -157,8 +152,7 @@ def test_the_mark_and_the_dispatch_are_put_back_after_each_split():
 
 
 def _swap_both(q_parts, prefix):
-    """Run ``_ulysses`` on two threads, each holding its [prefix | rest] tokens of every head. The attention stand-in
-    records the sequence it was given and returns it, so the output must be each card's own input again."""
+    """The attention stand-in returns its input, so each card must get its own tokens back."""
     store = sp._Store((torch.device("cpu"), torch.device("cpu")))
     seen, outs, errors = {}, {}, []
 
@@ -202,7 +196,6 @@ def test_the_joint_swap_rebuilds_one_card_order_and_round_trips():
         assert torch.equal(q, one_card[:, :, own])
         assert torch.equal(k, one_card[:, :, own] + 1.0)
         assert torch.equal(v, one_card[:, :, own] + 2.0)
-        # every head of this card's own tokens comes back
         assert torch.equal(outs[r], parts[r])
 
 
@@ -295,7 +288,7 @@ def test_priced_floor_caps_at_the_shipped_one_and_needs_a_measurement():
     assert sp.priced_min_tokens(0, 48.0) == sp.MIN_TOKENS
 
 
-# FLUX.2 klein logical_weight_elements as loaded on Kaggle 2x T4
+# FLUX.2 klein logical_weight_elements
 KLEIN_4B, KLEIN_9B = 3_875_544_576, 9_078_581_248
 
 
@@ -344,7 +337,6 @@ def test_two_different_cards_are_not_paired(monkeypatch):
     monkeypatch.setattr(sp, "_card_identity", lambda dev: names[torch.device(dev).index])
     why = sp.pair_refusal(torch.device("cuda:0"), torch.device("cuda:1"), F2)
     assert why is not None and "different cards" in why and "RTX 5080" in why
-    # Wan keeps its device-type rule: two models still pair
     assert (
         sp.pair_refusal(torch.device("cuda:0"), torch.device("cuda:1"), "WanTransformer3DModel")
         is None
@@ -396,7 +388,6 @@ class _Pipe:
 
 
 def _engaged_split(guided_default):
-    """A load whose router split single-image steps by tokens, its default request recorded as ``guided_default``."""
     model = _model()
     router, built = _router(model)
     pipe = _Pipe()
@@ -408,8 +399,7 @@ def _engaged_split(guided_default):
 
 
 def test_auto_compile_upgrade_releases_an_unguided_token_split_replica():
-    # Auto's deferred profile compiles the denoiser on the 3rd image: compiled calls never split, so the second
-    # card's copy goes and later steps run on the source, as without the split
+    # Compiled calls never split, so compiling releases the second card's copy.
     model, router, built, pipe = _engaged_split(False)
     assert mg.release_sequence_split_replica(pipe, "compiled on the 3rd image")
     status = router.describe()
@@ -417,7 +407,6 @@ def test_auto_compile_upgrade_releases_an_unguided_token_split_replica():
     assert status["sequence_split_released"] == "compiled on the 3rd image"
     assert status["sequence_split_skip"] == "compiled on the 3rd image"
     splits = router.stats["sequence_splits"]
-    # a later single-image render: no rebuild, no split
     _loop(model, steps = 2)
     assert len(built) == 1 and router.replica is None
     assert router.stats["sequence_splits"] == splits
@@ -437,7 +426,7 @@ def test_compile_upgrade_keeps_a_guided_loads_replica_and_a_load_without_one():
     assert (
         idle.sequence_split_off is None and idle.stats["sequence_split_skip"] is None and not built
     )
-    assert not mg.release_sequence_split_replica(_Pipe(), "compiled")  # no router at all
+    assert not mg.release_sequence_split_replica(_Pipe(), "compiled")
 
 
 def test_the_deferred_speed_profile_releases_the_token_split_replica_once_compiled():
@@ -474,10 +463,8 @@ def test_a_replica_out_of_memory_frees_the_replica_and_keeps_the_oom_type():
 
     router, built = _router(model, factory)
     out = _loop(model)
-    # the step reruns whole on the source, as before
     assert torch.equal(out, ref)
     assert router.stats["sequence_splits"] == 0
-    # the OOM is named (not hidden behind the swap error), and the replica's copy is freed for the rest of the load
     assert "OutOfMemoryError" in (router.sequence_split_off or ""), router.sequence_split_off
     assert router.replica is None and router.stats["replica_failures"] == 1
     assert len(built) == 1

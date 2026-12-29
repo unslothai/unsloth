@@ -15,14 +15,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Login03Icon, MoreHorizontalIcon, Settings01Icon, Wifi02Icon } from "@hugeicons/core-free-icons";
+import { CleanIcon, Login03Icon, MoreHorizontalIcon, Settings01Icon, Wifi02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AppIcon } from "./connector-layout";
 import type { ConnectorStatus } from "./connector-model";
 
 export function ConnectorRow({
   server, connectorId, status, source, busy, checking, signingIn, onOpen, onSignIn, onCheck,
-  onDelete, onEnabledChange,
+  onDelete, onClearData, onEnabledChange,
 }: {
   server: McpServerConfig;
   connectorId: string | null;
@@ -35,6 +35,7 @@ export function ConnectorRow({
   onSignIn: () => void;
   onCheck: () => void;
   onDelete: () => void;
+  onClearData: () => void;
   onEnabledChange: (enabled: boolean) => void;
 }) {
   const t = useT();
@@ -133,6 +134,10 @@ export function ConnectorRow({
               {t("settings.connectors.check")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={onClearData}>
+            <HugeiconsIcon icon={CleanIcon} />
+            {t("settings.connectors.clearData")}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={onDelete}>
             <HugeiconsIcon icon={TrashIcon} />

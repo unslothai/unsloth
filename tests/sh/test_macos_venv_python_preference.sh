@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# _uv_venv_arm64: managed-only, so uv never runs PATH pythons (the CLT dialog), with an
-# unflagged retry so a host without a managed build keeps its system Python.
+# Managed-only stops uv from running PATH pythons (CLT dialog).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +11,6 @@ _FN=$(mktemp)
 sed -n '/^_uv_venv_arm64()/,/^}/p' "$INSTALL_SH" > "$_FN"
 [ -s "$_FN" ] || { echo "  FAIL: _uv_venv_arm64 not found in install.sh"; exit 1; }
 
-# $1 = shell, $2 = exit code for the managed-only attempt.
 _run() {
     "$1" -c '
         . "'"$_FN"'"
@@ -37,7 +35,6 @@ for _sh in sh bash; do
     _out=$(_run "$_sh" 2)
     assert_eq "managed request fails, falls back unflagged" "managed unflagged rc=0 " "$_out"
 
-    # Both failing must stay non-zero: the caller is under set -e and the rollback trap depends on it.
     _out=$("$_sh" -c '
         . "'"$_FN"'"
         VENV_DIR=/tmp/venv; PYTHON_VERSION=3.12
@@ -49,7 +46,6 @@ done
 
 echo "=== install.sh call sites ==="
 
-# The last call site re-assigns PYTHON_VERSION first, so it must be read at call time.
 assert_contains "helper expands PYTHON_VERSION at call time" \
     "$(cat "$_FN")" 'cpython-${PYTHON_VERSION}-macos-aarch64-none'
 
@@ -59,7 +55,7 @@ assert_eq "arm64 sites go through the helper only" "0" "$_direct"
 _calls=$(grep -c '^ *_uv_venv_arm64 ' "$INSTALL_SH" || true)
 assert_eq "all three arm64 venv sites routed" "3" "$_calls"
 
-# _python_request may carry a user --python or a path, which managed-only would ignore.
+# A user --python or a path would be ignored by managed-only.
 _out=$(grep -A 1 '_python_request "\$PYTHON_VERSION"' "$INSTALL_SH" || true)
 if echo "$_out" | grep -q 'only-managed'; then
     echo "  FAIL: only-managed leaked onto a _python_request call site"
@@ -71,7 +67,7 @@ fi
 
 echo "=== Unsloth installer stream ==="
 
-# [TAURI:ERROR_OUTPUT] fails until [TAURI:ERROR_CLEAR]; recovered fallbacks must emit it.
+# [TAURI:ERROR_OUTPUT] fails until [TAURI:ERROR_CLEAR].
 _STREAM=$(mktemp)
 {
     printf 'C_ERR=""; TAURI_MODE=true; UNSLOTH_VERBOSE=false\n'
@@ -93,7 +89,7 @@ mkdir -p "$2/bin" && printf '#!/bin/sh\n' > "$2/bin/python" && chmod +x "$2/bin/
 UV_EOF
 chmod +x "$_UVDIR/uv"
 
-_emit() {  # UV_FAIL_MANAGED
+_emit() {
     _sd=$(mktemp -d)
     PATH="$_UVDIR:$PATH" OS=linux VENV_DIR="$_sd/venv" PYTHON_VERSION=3.12 UV_FAIL_MANAGED="$1" \
         sh -c ". '$_STREAM'; _uv_venv_arm64 'create venv'; echo RC=\$?" 2>&1

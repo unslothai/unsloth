@@ -11,7 +11,6 @@ let pending: Promise<NpuCompat | null> | null = null;
 function fetchOnce(): Promise<NpuCompat | null> {
   pending ??= getNpuCompat()
     .then((compat) => {
-      // An unknown half (NPU not enabled yet, offline) is asked again next time.
       if (compat.fastflowlm_known && compat.converter_known) cached = compat;
       return compat;
     })
@@ -22,11 +21,10 @@ function fetchOnce(): Promise<NpuCompat | null> {
   return pending;
 }
 
-/** What the installed FastFlowLM runs and the Q4NX converter converts; null until read. */
 export function useNpuCompat(active = true): NpuCompat | null {
   const [compat, setCompat] = useState<NpuCompat | null>(cached);
   useEffect(() => {
-    // Read on every mount: the backend memoizes per installed FastFlowLM, so an upgrade shows up.
+    // Refetch per mount so FLM upgrades show up.
     if (!active) return;
     let live = true;
     void fetchOnce().then((next) => {

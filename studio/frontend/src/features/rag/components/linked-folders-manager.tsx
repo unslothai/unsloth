@@ -152,12 +152,12 @@ function FolderReport({ folder }: { folder: LinkedFolder }) {
 export function LinkedFoldersManager({
   scope,
   compact = false,
-  variant = "panel",
+  className,
   onSourcesChanged,
 }: {
   scope?: LinkedFolderScope;
   compact?: boolean;
-  variant?: "panel" | "card";
+  className?: string;
   onSourcesChanged?: () => void;
 }) {
   const manager = useLinkedFolders(scope, onSourcesChanged);
@@ -296,120 +296,12 @@ export function LinkedFoldersManager({
     </AlertDialog>
   );
 
-  if (variant === "card") {
-    const rowClass = FOLDER_ROW_CLASS;
-    return (
-      <section className="flex min-w-0 flex-col gap-2">
-        <div className={FOLDER_CARD_CLASS}>
-          {manager.loading && manager.folders.length === 0 ? (
-            <div className={cn(rowClass, "text-ui-13 text-muted-foreground")}>
-              <Spinner className="size-4 shrink-0" />
-              <span>Loading folders…</span>
-            </div>
-          ) : (
-            manager.folders.map((folder) => {
-              const job = manager.jobs[folder.id];
-              const running = runningJob(folder.id) !== undefined;
-              const failed =
-                folder.status === "error" || job?.status === "failed";
-              const detail = running
-                ? jobSummary(job as FolderSyncJob)
-                : failed
-                  ? (job?.status === "failed" ? job.error : folder.error) ||
-                    "Sync failed"
-                  : null;
-              return (
-                <div
-                  key={folder.id}
-                  className={rowClass}
-                  title={
-                    folder.lastSyncedAt
-                      ? `${folder.displayName}: last synced ${new Date(folder.lastSyncedAt).toLocaleString()}`
-                      : `${folder.displayName}: ${folder.documentCount ?? 0} indexed documents`
-                  }
-                >
-                  <HugeiconsIcon
-                    icon={FolderSyncIcon}
-                    strokeWidth={1.75}
-                    className="size-4 shrink-0 text-muted-foreground"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <span
-                      className="block truncate text-sm"
-                      title={folder.displayName}
-                    >
-                      {folder.displayName}
-                    </span>
-                    {detail ? (
-                      <p
-                        className={cn(
-                          "truncate text-ui-11 text-muted-foreground",
-                          failed && "text-destructive",
-                        )}
-                        title={running && !failed ? FOLDER_SYNC_HELP : detail}
-                      >
-                        {detail}
-                      </p>
-                    ) : null}
-                    {running ? (
-                      <Progress
-                        value={jobPercent(job) ?? 0}
-                        aria-label={`Sync progress for ${folder.displayName}`}
-                        className="mt-1.5 h-1"
-                      />
-                    ) : (
-                      <FolderReport folder={folder} />
-                    )}
-                  </div>
-                  {folderMenu(folder, running)}
-                </div>
-              );
-            })
-          )}
-          {scope ? (
-            <button
-              type="button"
-              disabled={!canLink || manager.mutating}
-              onClick={addFolder}
-              // The title is the tooltip saying why it is disabled, which would otherwise be read as the name.
-              aria-label="Add folder"
-              title={
-                canLink
-                  ? manager.desktopSupported ? "Choose a local folder" : "Choose a server folder"
-                  : sourceFolderUnavailableMessage(isTauri)
-              }
-              className={cn(
-                rowClass,
-                "w-full cursor-pointer py-3 text-left text-sm transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
-              )}
-            >
-              {manager.mutating ? (
-                <Spinner className="size-4 shrink-0" />
-              ) : (
-                <HugeiconsIcon
-                  icon={FolderAddIcon}
-                  strokeWidth={1.75}
-                  className="size-4 shrink-0 text-muted-foreground"
-                />
-              )}
-              <span>Add folder</span>
-            </button>
-          ) : null}
-        </div>
-        {!canLink ? (
-          <p className="px-1 text-ui-11 text-muted-foreground">
-            {sourceFolderUnavailableMessage(isTauri)} Existing source folders
-            continue to sync.
-          </p>
-        ) : null}
-        {removeIndexConfirm}
-        {serverPicker}
-      </section>
-    );
-  }
+  if (scope && !isTauri && !canLink && manager.folders.length === 0) return null;
 
   return (
-    <section className={cn("flex min-w-0 flex-col gap-3", compact && "gap-2")}>
+    <section
+      className={cn("flex min-w-0 flex-col gap-3", compact && "gap-2", className)}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-sm font-medium text-foreground">
@@ -421,7 +313,7 @@ export function LinkedFoldersManager({
               : `${sourceFolderUnavailableMessage(isTauri)} Existing source folders continue to sync.`}
           </p>
         </div>
-        {scope ? (
+        {scope && (canLink || isTauri) ? (
           <Button
             type="button"
             size="sm"

@@ -210,23 +210,21 @@ def test_window_probe_reads_the_connection_under_its_config_guard(research_home,
 
     from core import research_runs
 
-    # The modules the probe itself uses. Other test files load private copies of routes.provider_credentials and
-    # drop it from sys.modules, so `from routes import provider_credentials` could return a stale package attribute
-    # whose lock table the probe never touches (every read then looked unguarded).
+    # Import the probe's own modules; other tests' private copies can leave a stale package attribute.
     provider_credentials = importlib.import_module("routes.provider_credentials")
     credential_secrets = research_runs.credential_secrets
 
     guarded = []
     read_key = credential_secrets.get_provider_api_key
 
-    def guarded_read(provider_id):
+    def guarded_read(provider_id, **kwargs):
         locks = [
             lock
             for per_loop in list(provider_credentials._provider_config_locks.values())
             for lock in per_loop.values()
         ]
         guarded.append(any(lock.locked() for lock in locks))
-        return read_key(provider_id)
+        return read_key(provider_id, **kwargs)
 
     monkeypatch.setattr(credential_secrets, "get_provider_api_key", guarded_read)
     with _server(_llama_server(WINDOW)) as url:

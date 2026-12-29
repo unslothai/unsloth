@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The torch probe runs once per run; pip installs drop its memo, so later repairs see the new torch."""
-
 import ast
 import importlib.util
 import os
@@ -38,7 +36,6 @@ def _probe_result(
     returncode = 0,
     raw = None,
 ):
-    """A probe stdout carrying our marked line, plus whatever chatter is asked for."""
     return MagicMock(
         returncode = returncode,
         stdout = raw if raw is not None else (f"{_MARK}{fields}\n" if fields else ""),
@@ -64,7 +61,6 @@ class TestProbeParsing:
         assert (version, hip, cuda) == ("2.9.1", "", "")
 
     def test_last_line_wins_over_import_chatter(self):
-        # sitecustomize / import hooks can print before the marker line.
         out = _probe_result(raw = f"some import warning\n{_MARK}2.9.1+cu128||12.8\n")
         with patch.object(stack_mod.subprocess, "run", return_value = out):
             _ran, _importable, version, _hip, cuda = stack_mod._probe_torch_runtime()
@@ -83,31 +79,27 @@ class TestProbeParsing:
         assert (ran, importable, version, hip, cuda) == (False, False, None, "", "")
 
     def test_chatter_after_the_marker_does_not_win(self):
-        """An atexit handler, a CUDA teardown notice or a "Segmentation fault" line can
-        arrive AFTER the answer, so "the last non-empty line" is not reliably ours."""
+        """Teardown output can follow the marker, so the last non-empty line is not reliably ours."""
         out = _probe_result(raw = f"{_MARK}2.9.1+cu128||12.8\ndestroying CUDA context\n")
         with patch.object(stack_mod.subprocess, "run", return_value = out):
             _ran, _importable, version, _hip, cuda = stack_mod._probe_torch_runtime()
         assert (version, cuda) == ("2.9.1+cu128", "12.8")
 
     def test_no_marked_line_reports_an_unknown_version(self):
-        """Exit 0 with nothing of ours on stdout means we learned nothing. None, not "",
-        because the XPU and CPU pins act on an empty version and must not act on this."""
+        """None, not "": XPU and CPU pins act on an empty version and must not act on unknown."""
         out = _probe_result(raw = "only chatter, no answer\n")
         with patch.object(stack_mod.subprocess, "run", return_value = out):
             ran, importable, version, _hip, _cuda = stack_mod._probe_torch_runtime()
         assert (ran, importable, version) == (True, True, None)
 
     def test_an_empty_version_is_reported_as_empty_not_unknown(self):
-        """A torch whose __version__ is empty IS broken, and an XPU pin repairs it.
-        Collapsing that into the unknown case silently skips the repair."""
+        """An empty __version__ is a broken torch that an XPU pin repairs."""
         with patch.object(stack_mod.subprocess, "run", return_value = _probe_result("||")):
             _ran, _importable, version, _hip, _cuda = stack_mod._probe_torch_runtime()
         assert version == ""
 
     def test_a_torch_without_a_version_module_still_classifies(self, tmp_path):
-        """torch.version may not exist; touching it unguarded reads as a broken torch and forces a
-        reinstall."""
+        """torch.version may not exist; unguarded access would force a reinstall."""
         pkg = tmp_path / "torch"
         pkg.mkdir()
         (pkg / "__init__.py").write_text("__version__ = '1.13.1'\n", encoding = "utf-8")
@@ -122,7 +114,6 @@ class TestProbeParsing:
         assert ran is False
 
     def test_undecodable_import_chatter_does_not_escape(self):
-        """Probe output must be decoded with errors=replace, or undecodable chatter kills the installer."""
         emit = (
             "import sys; sys.stdout.buffer.write("
             r"b'noise \xff\xfe\n' + " + repr(_MARK) + r".encode() + b'2.9.1+cu128||12.8\n')"
@@ -149,7 +140,6 @@ class TestMemoization:
         assert mock_run.call_count == 1
 
     def test_a_stalled_probe_is_not_retried(self):
-        # The whole point: nine 90s waits become one.
         boom = subprocess.TimeoutExpired(cmd = "python", timeout = 90)
         with patch.object(stack_mod.subprocess, "run", side_effect = boom) as mock_run:
             for _ in range(5):
@@ -161,7 +151,6 @@ class TestMemoization:
             first = stack_mod._probe_torch_runtime()
         assert first[2] == "2.9.1+cu128"
 
-        # A repair path reinstalls torch; the next classification must see the new build.
         with (
             patch.object(stack_mod, "USE_UV", False),
             patch.object(stack_mod, "CONSTRAINTS", Path("/nonexistent/constraints.txt")),
@@ -178,8 +167,6 @@ class TestMemoization:
         assert second[2] == "2.10.0+rocm7.1"
 
     def test_pip_install_try_invalidates_the_cache(self):
-        """The other installer. It puts the Windows AMD ROCm trio on disk, so a memo it
-        does not clear can answer for the build it just replaced."""
         with patch.object(stack_mod.subprocess, "run", return_value = _probe_result()):
             assert stack_mod._probe_torch_runtime()[2] == "2.9.1+cu128"
 
@@ -198,7 +185,6 @@ class TestMemoization:
         assert mock_run.call_count == 1
 
     def test_the_torchao_probe_sees_the_reinstalled_torch(self):
-        """A memo surviving the reinstall would pin torchao against the torch that was just replaced."""
         with patch.object(stack_mod.subprocess, "run", return_value = _probe_result()):
             assert stack_mod._probe_installed_torch_version() == "2.9.1+cu128"
 
@@ -217,8 +203,6 @@ class TestMemoization:
 
     @pytest.mark.parametrize("installer", ["pip_install", "pip_install_try"])
     def test_a_real_reinstall_is_really_reclassified(self, tmp_path, installer):
-        """Two real torch packages prove the reclassified answer comes from the venv as it is now."""
-
         def _torch(where, version):
             pkg = where / "torch"
             pkg.mkdir(parents = True)
@@ -251,8 +235,6 @@ class TestMemoization:
             assert stack_mod._probe_torch_runtime()[2] == "2.10.0+cu128"
 
     def test_every_installer_entry_point_invalidates(self):
-        """Every helper that routes through _build_pip_cmd or _build_uv_cmd must invalidate the
-        probe memo."""
         tree = ast.parse(Path(stack_mod.__file__).read_text(encoding = "utf-8"))
         installers = {}
         for node in ast.walk(tree):
@@ -288,10 +270,6 @@ SCRATCH_PREFETCHERS = {"_prefetch_diffusers_main"}
 
 
 class TestScratchPrefetch:
-    """#11635's prefetch warms uv's cache by building into a throwaway --target. Run it with the
-    subprocess stubbed and read the command it actually issues: exactly one --target, naming a
-    directory it made under the temp root, and removed afterwards."""
-
     @pytest.mark.parametrize("git", [True, False], ids = ["from-git", "from-archive"])
     def test_the_prefetch_builds_only_into_a_scratch_target(self, git, tmp_path):
         req_root = tmp_path / "requirements"
@@ -350,7 +328,7 @@ class TestConsumersShareTheProbe:
 
 
 class TestVersionlessBuildsStillClassify:
-    """An empty version (no __version__) is repaired; None means the probe learned nothing, so skip."""
+    """An empty version is repaired; None means the probe learned nothing, so skip."""
 
     @patch.object(stack_mod, "NO_TORCH", False)
     @patch.object(stack_mod, "pip_install")
@@ -394,7 +372,6 @@ class TestVersionlessBuildsStillClassify:
     @patch.object(stack_mod, "NO_TORCH", False)
     @patch.object(stack_mod, "pip_install")
     def test_cpu_pin_leaves_the_venv_alone_when_the_probe_said_nothing(self, mock_pip):
-        # Exit 0 with no line of ours: we learned nothing, so we touch nothing.
         with patch.object(
             stack_mod,
             "_explicit_cpu_torch_index_url",

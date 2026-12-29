@@ -1,27 +1,19 @@
-"""Tests _resolve_offload_embedding in vision.py. No GPU needed.
+# SPDX-License-Identifier: AGPL-3.0-only
 
-`offload_embedding = True` on a model with tied word embeddings used to raise
-NotImplementedError and abort the load. It is a VRAM optimisation, not a
-correctness switch, so it should turn itself off instead, as the fast_inference
-case a few lines earlier already does. Two shipped notebooks (NeMo-Gym-Sudoku,
-NeMo-Gym-Multi-Environment) died this way on unsloth/Qwen2.5-1.5B-Instruct.
+"""Tied embeddings turn offload_embedding off instead of raising; Windows and WSL offload too (unslothai/unsloth#13388)."""
 
-Windows and WSL used to be refused outright (unslothai/unsloth#13388); the
-platform inputs are driven explicitly so the host's own os.name never decides.
-"""
-
-import ast, os, types
+import ast, os, runpy, types
 from contextlib import contextmanager
 
 import pytest
 from real_accelerator import has_real_cuda
 
-# importorskip so a host without torch skips this module instead of aborting collection.
 torch = pytest.importorskip("torch")
 nn = pytest.importorskip("torch.nn")
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VISION = os.path.join(HERE, "unsloth", "models", "vision.py")
+COMPUTE_DEVICE = os.path.join(HERE, "unsloth", "models", "_compute_device.py")
 
 _SRC = open(VISION, encoding = "utf-8").read()
 
@@ -38,6 +30,7 @@ def _load(*names):
         "OFFLOAD_EMBEDDING_AUTO": "auto",
         "is_distributed": lambda: _DISTRIBUTED[0],
         "_zoo_reserve_estimate": None,
+        "compute_device": runpy.run_path(COMPUTE_DEVICE)["compute_device"],
         "is_nf4_embedding": lambda embedding: False,  # plain nn.Embedding tables only
     }
     wanted = set(names)
@@ -48,7 +41,6 @@ def _load(*names):
         elif isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "").startswith(
             "_OFFLOAD_EMBEDDING_"
         ):
-            # Taken from the source so the tests cannot drift from the shipped thresholds.
             exec(ast.get_source_segment(_SRC, node), ns)
     if wanted:
         raise AssertionError(f"not found in vision.py: {sorted(wanted)}")
@@ -73,7 +65,6 @@ def _as_platform(
     wsl = False,
     release = "6.8.0-1021-generic",
 ):
-    """Drive the platform inputs directly instead of trusting the host's."""
     saved_env = {v: os.environ.get(v) for v in _WSL_VARS}
     saved_name = os.name
     saved_uname = getattr(os, "uname", None)
@@ -84,7 +75,7 @@ def _as_platform(
         os.environ.pop(v, None)
     if wsl:
         os.environ["WSL_DISTRO_NAME"] = "Ubuntu"
-    # os.name is read by pathlib, so keep the window as small as possible.
+    # pathlib reads os.name, so keep the patched window small.
     os.name = os_name
     try:
         yield
@@ -111,8 +102,6 @@ class _Model:
 
 
 class _Opaque:
-    """Some architectures refuse to expose embeddings."""
-
     def get_input_embeddings(self):
         raise NotImplementedError("no embeddings here")
 
@@ -154,7 +143,6 @@ def test_opaque_model_disables_offload():
 
 
 def test_windows_and_wsl_offload_like_linux():
-    # Windows and WSL used to decline every offload, so an 8 GB card could not hold Gemma 4 E2B there (#13388).
     platforms = [
         ("nt", {}),
         ("posix", {"wsl": True}),
@@ -249,7 +237,6 @@ class _FakeEmbedding:
 
 @contextmanager
 def _card(total_bytes):
-    """Drive total device memory directly; no GPU is touched."""
     saved = torch.cuda.get_device_properties
     torch.cuda.get_device_properties = lambda index = 0: type(
         "_Props", (), {"total_memory": total_bytes}
@@ -261,26 +248,21 @@ def _card(total_bytes):
 
 
 def test_a_big_embedding_on_a_small_card_is_offloaded():
-    """Muse Glimmer's 202048 x 6656 embedding is 2.5 GiB, 16% of a 16 GB T4. Every one of
-    the four notebooks passed `offload_embedding = True` by hand for exactly this."""
     with _card(16 * 2**30):
         assert worth_offloading(_FakeEmbedding(_FakeWeight(int(2.5 * 2**30)))) is True
 
 
 def test_the_same_embedding_on_a_big_card_is_left_alone():
-    """3% of an 80 GB card. The PCIe traffic buys nothing there."""
     with _card(80 * 2**30):
         assert worth_offloading(_FakeEmbedding(_FakeWeight(int(2.5 * 2**30)))) is False
 
 
 def test_a_small_embedding_is_never_worth_the_traffic():
-    """Under the absolute floor even though it clears the fraction on a tiny card."""
     with _card(4 * 2**30):
         assert worth_offloading(_FakeEmbedding(_FakeWeight(MIN_BYTES // 2))) is False
 
 
 def test_anything_unmeasurable_declines():
-    """Not offloading is what every release before this did, so it is the safe answer."""
     with _card(16 * 2**30):
         assert worth_offloading(_FakeEmbedding(None)) is False
         assert worth_offloading(_FakeEmbedding(_FakeWeight(4 * 2**30, "cpu"))) is False
@@ -303,12 +285,10 @@ def test_an_explicit_request_still_explains_itself(capsys):
 
 
 def _sized_model(n_bytes):
-    """An untied, undispatched model whose embedding is exactly `n_bytes` on cuda:0."""
     return _Model(_FakeEmbedding(_FakeWeight(n_bytes)), _FakeEmbedding(_FakeWeight(8)))
 
 
 def test_auto_offloads_a_big_embedding_and_declines_a_small_one():
-    """resolve must consult the size test; a blanket yes offloads every model, wasting PCIe."""
     with _as_platform("posix"), _card(16 * 2**30):
         assert resolve(_sized_model(int(2.5 * 2**30)), "auto") is True
         assert resolve(_sized_model(64 * 2**20), "auto") is False
@@ -320,10 +300,8 @@ def test_auto_declines_the_same_embedding_on_a_card_with_room():
 
 
 def test_explicit_true_and_false_are_untouched_by_the_auto_default():
-    """Backwards compatibility: the size test only ever runs for `"auto"`."""
     model = _untied_model()
     with _as_platform("posix"), _card(80 * 2**30):
-        # 80 GB card, so "auto" would decline; an explicit True must not.
         assert resolve(model, True) is True
         assert resolve(model, False) is False
 
@@ -338,14 +316,12 @@ def _under_ddp():
 
 
 def test_a_distributed_launch_declines_the_offload(capsys):
-    """Decline embedding offload under DDP, since trainable params on CPU and CUDA break DDP device_ids."""
     with _as_platform("posix"), _card(16 * 2**30), _under_ddp():
         assert resolve(_sized_model(int(2.5 * 2**30)), "auto") is False
     assert capsys.readouterr().out == ""
 
 
 def test_a_distributed_launch_also_declines_an_explicit_request(capsys):
-    """A distributed launch declines explicit requests, printing why: offload only saves VRAM."""
     with _as_platform("posix"), _card(16 * 2**30), _under_ddp():
         assert resolve(_sized_model(int(2.5 * 2**30)), True) is False
     assert "distributed launch" in capsys.readouterr().out
@@ -357,8 +333,7 @@ def test_a_single_process_run_is_unaffected():
 
 
 def test_auto_follows_free_memory_once_the_reserve_estimate_exists():
-    """With the estimate, `"auto"` never offloads on size alone; it waits for a memory shortfall
-    (`needed`, from offload_embedding_if_tight or the block swap planner)."""
+    """With the reserve estimate, "auto" offloads only on a memory shortfall, never on size alone."""
     _NS["_zoo_reserve_estimate"] = object()
     try:
         with _as_platform("posix"), _card(16 * 2**30):
@@ -371,8 +346,6 @@ def test_auto_follows_free_memory_once_the_reserve_estimate_exists():
 
 
 class _PerLayerModel(nn.Module):
-    """Tied input embedding plus a large per-layer table (Gemma 3n / 4 layout)."""
-
     def __init__(self, device):
         super().__init__()
         self.embed_tokens = nn.Embedding(64, 8, device = device)
@@ -396,7 +369,7 @@ def _spare_ns():
         "_accelerator_device",
         "offload_spare_embeddings",
     )
-    ns["_EXTRA_EMBEDDING_MIN_BYTES"] = 64 * 32 * 4  # the per-layer table above, no bigger
+    ns["_EXTRA_EMBEDDING_MIN_BYTES"] = 64 * 32 * 4
     moved = []
     ns["offload_input_embedding"] = lambda model, embeddings: moved.extend(embeddings) or 1
     return ns, moved
@@ -425,8 +398,6 @@ def test_trainable_or_cpu_model_tables_stay():
 
 
 class _HeadlessPerLayerModel(_PerLayerModel):
-    """AutoModel backbone: no output head."""
-
     def get_output_embeddings(self):
         return None
 
@@ -465,3 +436,11 @@ def test_headless_streamed_table_returns_rows_to_the_decoder_card():
     model.per_layer.to("cpu")
     ns["offload_input_embedding"](model, [model.per_layer])
     assert [(e is model.per_layer, d.type) for e, d in hooked] == [(True, "cuda")]
+
+
+def test_accelerator_device_of_a_cpu_or_meta_model_is_none():
+    # Runs without a card, unlike the tests above: a helper missing from `_load` shows here.
+    find = _load("_accelerator_device")["_accelerator_device"]
+    assert find(nn.Linear(2, 2)) is None
+    assert find(nn.Linear(2, 2, device = "meta")) is None
+    assert find(nn.Identity()) is None

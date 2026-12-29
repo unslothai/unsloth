@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The deferred speed profile declines when the eager peak plus the fused QKV copies would not fit on the card."""
-
 from __future__ import annotations
 
 import types
@@ -53,7 +51,6 @@ def test_added_bytes_equal_what_diffusers_fuse_adds(monkeypatch):
     unet.fuse_qkv_projections()
     assert added > 0
     assert _bytes(unet) - before == added
-    # already fused: nothing more to add
     assert dspeed.fused_qkv_added_bytes(pipe) == 0
 
 
@@ -63,7 +60,6 @@ def test_no_unet_adds_nothing():
 
 @pytest.fixture
 def card(monkeypatch):
-    """A fake CUDA card: ``peak`` / ``free`` / ``reserved`` in MiB."""
     reading = {"peak": 0, "free": 0, "reserved": 0}
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda dev = None: reading["peak"] * MIB)
@@ -72,7 +68,7 @@ def card(monkeypatch):
     )
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda dev = None: reading["reserved"] * MIB)
     monkeypatch.delenv(HEADROOM_ENV, raising = False)
-    # the fused copies stay beside the originals (the case the gate guards); test_drop_* cover the dropped case
+    # Keeps unfused copies: the case the gate guards.
     monkeypatch.setenv(dspeed.DROP_UNFUSED_QKV_ENV, "0")
     return reading
 
@@ -108,19 +104,16 @@ def engage(monkeypatch):
 
 
 def test_profile_declined_when_the_render_would_not_fit(card, engage):
-    # SDXL 2048^2 at 8 GiB on an L4: peak sits 300 MiB inside capacity, short of the margin.
+    # Peak sits 300 MiB under capacity, short of the margin.
     card.update(peak = 7778 - 300, free = 544, reserved = 7234)
     state, engaged = engage()
     assert not engaged
-    assert state.speed_deferred is False  # never retried on this load
-    assert (
-        state.deferred_static_plan is None
-    )  # no static skip either: renders stay as speed_mode=off
+    assert state.speed_deferred is False
+    assert state.deferred_static_plan is None
     assert "declined" in state.resolved["speed_mode"]["reason"]
 
 
 def test_profile_engages_when_the_render_fits(card, engage):
-    # SDXL 1024^2 at 8 GiB: eager peak 5232 MiB leaves room for the fused copies
     card.update(peak = 5232, free = 1322, reserved = 6456)
     _state, engaged = engage()
     assert engaged
@@ -154,7 +147,6 @@ def test_unreadable_card_engages(card, engage, monkeypatch):
 
 
 def test_eager_peak_read_at_render_end_survives_a_counter_reset(card, engage):
-    # a caller resets the peak counters before the 3rd generate: the eager peak noted as render 2 ended still counts
     state = engage.make()
     card.update(peak = 7778 - 300, free = 544, reserved = 7234)
     dmod._note_deferred_eager_peak(state)
@@ -166,7 +158,7 @@ def test_eager_peak_read_at_render_end_survives_a_counter_reset(card, engage):
 def test_render_start_opens_a_fresh_peak_window_without_the_learned_probe(
     card, engage, monkeypatch
 ):
-    # a previous model left a 23 GiB peak in the counters and no learned-peak probe reset them (LEARNED_PEAKS=0)
+    # Old peaks linger in the counters without a learned-peak probe.
     from core.inference import diffusion_stable_arena as arena
 
     resets = []
@@ -176,14 +168,14 @@ def test_render_start_opens_a_fresh_peak_window_without_the_learned_probe(
     card.update(peak = 23 * 1024, free = 16384, reserved = 1024)
     dmod._open_deferred_peak_window(state)
     assert card["peak"] == 0 and resets == [0]
-    card["peak"] = 5232  # this load's own eager render
+    card["peak"] = 5232
     dmod._note_deferred_eager_peak(state)
     _state, engaged = engage(state = state)
     assert engaged
 
 
 def test_hires_refinement_peaks_are_noted_too():
-    # Refinement peaks are noted before the next reset, outside the generation-count branch.
+    # Refinement peaks are noted outside the generation-count branch.
     import ast
     import inspect
 
@@ -198,7 +190,6 @@ def test_hires_refinement_peaks_are_noted_too():
 
 
 def test_drop_makes_the_fuse_add_nothing(monkeypatch):
-    # with the unfused copies dropped after the fuse, the fused weights replace the originals
     monkeypatch.delenv(dspeed.DROP_UNFUSED_QKV_ENV, raising = False)
     pipe = types.SimpleNamespace(unet = _tiny_unet())
     assert dspeed.unfused_projections_will_drop(pipe.unet)
@@ -218,7 +209,6 @@ def test_a_lora_keeps_the_copies_so_they_count(monkeypatch):
 
 
 def test_drop_lets_the_profile_engage_where_the_copies_would_not_fit(card, engage, monkeypatch):
-    # Copies kept: the profile declines; dropped, it engages and the fuse adds nothing.
     monkeypatch.delenv(dspeed.DROP_UNFUSED_QKV_ENV, raising = False)
     card.update(peak = 7778 - 300, free = 544, reserved = 7234)
     _state, engaged = engage()

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_ddp_layerdrop_anchor.py: DDP(find_unused_parameters = True) over a layer-skipping
-model whose micro-batch can drop every trainable layer while the loss keeps a graph through the inputs."""
 
 from __future__ import annotations
 
@@ -10,19 +8,17 @@ import types
 
 from _ddp_comm_defaults_worker import load_defaults
 
-# Layers each micro-batch keeps: [step][micro-batch] per rank. Step 1's synced micro-batch drops every layer on
-# rank 0 (rank 1 keeps layer 0), step 2 runs normally, step 3 drops every layer on both ranks (synced).
+# [step][micro] kept layers per rank; [] drops all.
 PLANS = {
     0: [[[1], []], [[0], [0, 1]], [[1], []]],
     1: [[[1], [0]], [[0, 1], [1]], [[0], []]],
 }
-# No gradient accumulation: rank 0 drops every layer in step 2 while rank 1 keeps layer 0. Without the anchor
-# rank 1's all-reduce pairs with rank 0's next step, so gradients go wrong silently before anything raises.
+# No GA: without the anchor, all-reduces mispair and corrupt gradients.
 PLANS_NO_GA = {
     0: [[[0, 1]], [[]], [[0, 1]], [[0, 1]]],
     1: [[[0, 1]], [[0]], [[0, 1]], [[0, 1]]],
 }
-# Step 2: rank 0 anchors, rank 1 keeps only layer 1, so the anchor (layer 0) is unused on every rank.
+# Layer 0, the anchor, is unused on all ranks in step 2.
 PLANS_ANCHOR_UNUSED = {
     0: [[[0, 1]], [[]], [[0, 1]]],
     1: [[[0, 1]], [[1]], [[0, 1]]],
@@ -46,7 +42,6 @@ def build():
             self.plan = []
 
         def forward(self, input_ids, labels):
-            # PEFT's enable_input_require_grads: the embeddings' output carries a graph.
             hidden = self.embed(input_ids).requires_grad_()
             for i in self.plan.pop(0):
                 hidden = hidden + self.layers[i](hidden)
@@ -101,7 +96,7 @@ def run_rank(
                     loss = ddp(input_ids = ids, labels = labels).loss / len(plan)
                     loss.backward()
             out["grads"].append(
-                # Plain lists: tensors through a spawn queue need the sender alive.
+                # Spawn-queue tensors need the sender alive.
                 [None if p.grad is None else p.grad.tolist() for p in model.layers.parameters()]
             )
             model.zero_grad(set_to_none = True)
@@ -115,7 +110,6 @@ def run_rank(
 
 
 def reference(plans = None):
-    """One process: per step, each rank's micro-batch losses on its own, then the average of the two ranks."""
     import torch
 
     plans = plans or PLANS

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Concurrent FLUX.3 Klein requests on a two-card load that pairs rows (one image per card at batch 1) share one
-prompts-list call, so same-window rows run as the measured pairs instead of one token-split render each. Every other
-FLUX.3 load still renders each request alone. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -77,16 +73,9 @@ def _engine(
     return engine
 
 
-# ------------------------------------------------------------------------------------------- route capability
-
-
 def test_the_route_already_admits_klein_and_leaves_the_decision_to_the_engine():
-    # FLUX.3 families batch one modular call per text window (#20071): the route admits them, the engine decides.
     for name in (F.FLUX3_KLEIN_FAMILY_NAME, F.FLUX3_KLEIN_BASE_FAMILY_NAME):
         assert adapters.admits_without_pipe(_family(name)) is True
-
-
-# ------------------------------------------------------------------------------------------- engine policy
 
 
 def test_a_two_card_pair_load_coalesces_same_window_requests_in_pairs(monkeypatch):
@@ -100,7 +89,6 @@ def test_a_two_card_pair_load_coalesces_same_window_requests_in_pairs(monkeypatc
     monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_BATCH_MAX", "1")
     assert engine.coalesce_batch_sizes(1024, 1024) == frozenset()
     monkeypatch.delenv("UNSLOTH_STUDIO_IMAGE_BATCH_MAX")
-    # A multi-image request inside the coalesced call still renders rows alone (pairs), as a user's own list does.
     assert engine._flux3_rows_alone(engine._state) is True
 
 
@@ -136,9 +124,6 @@ def test_an_unmeasurable_window_renders_alone(monkeypatch):
     assert engine.coalesce_plan("a fox", False) is None
 
 
-# ------------------------------------------------------------------------------------------- key off the slot
-
-
 class _Fast:
     is_fast = True
 
@@ -168,10 +153,8 @@ def test_the_key_uses_a_private_tokenizer_copy_and_never_builds_the_modular_pipe
         raise AssertionError("the request thread built the modular pipeline")
 
     pipe = types.SimpleNamespace(tokenizer = processor, _modular = None, modular_pipeline = build)
-    # No render built it yet: alone.
     assert D._flux3_coalesce_key(pipe, "a fox") is None
     pipe._modular = object()
-    # No private copy yet: alone, and the next render in the slot primes one.
     assert D._flux3_coalesce_key(pipe, "a fox") is None
     assert processor.tokenizer in D._KEY_TOKENIZERS_WANTED
     assert processor.tokenizer in D._pipe_tokenizers(pipe)
@@ -195,9 +178,6 @@ def test_the_first_render_copies_no_tokenizer_until_a_request_asked_for_a_pair_k
     assert D._flux3_coalesce_key(pipe, "a fox") is None
     D.prime_coalesce_tokenizers_for(state)
     assert pipe.tokenizer.tokenizer in D._KEY_TOKENIZERS
-
-
-# ------------------------------------------------------------------------------------------- route
 
 
 def test_two_users_on_a_pair_load_share_one_prompts_list_call_outside_batch_rows(studio):  # noqa: F811
@@ -227,13 +207,11 @@ def test_two_users_on_a_pair_load_share_one_prompts_list_call_outside_batch_rows
     assert [r.status_code for r in responses] == [200, 200]
     [call] = backend.calls
     assert call["prompts"] == ["a red fox", "a blue car"]
-    # Rendered as one user's prompts list, so the engine pairs the rows one per card (no batched-row call).
     assert rows == [None]
 
 
 def test_members_left_out_of_a_pair_rejoin_behind_it_instead_of_rendering_alone(studio):  # noqa: F811
-    # Four queued requests, pairs only: the second pair is left out when the first fires and rejoins before the first
-    # pair's call holds the slot (its turn is still queued). It must pair behind that call, not render alone.
+    # The left-out pair rejoins while the first pair's turn is still queued, and must pair behind it.
     app, backend, _saved = studio
     backend.status = lambda: {
         "loaded": True,
@@ -249,7 +227,7 @@ def test_members_left_out_of_a_pair_rejoin_behind_it_instead_of_rendering_alone(
 
     def generate(**kwargs):
         if not backend.calls:
-            # The fake returns at once; hold it until the left-out pair has rejoined, or the test races its end.
+            # Hold the instant fake until the left-out pair rejoins, or the test races its end.
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not (
                 trace.snapshot()["counts"].get("rejoined", 0) >= 2 and _waiting() >= 2
@@ -263,7 +241,6 @@ def test_members_left_out_of_a_pair_rejoin_behind_it_instead_of_rendering_alone(
     backend.generate = generate
 
     async def free_the_slot():
-        # The slot frees with the first pair's turn queued: holder None until its call starts.
         line["queued"] = True
 
     posts = [

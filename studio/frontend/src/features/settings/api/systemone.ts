@@ -12,7 +12,6 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 export type SystemOneDevice = "cpu" | "gpu";
 export type SystemOneBackend = "auto" | "llama.cpp" | "mlx" | "pytorch";
 
-/** The runtime name as the settings page shows it. */
 export function decisionRuntimeLabel(backend: string): string {
   return backend === "mlx" ? "MLX" : backend;
 }
@@ -82,7 +81,6 @@ export type SystemOneSettingsPatch = {
 
 type ApiSystemOneConnection = {
   name: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   provider_id: string;
   provider: string;
   model: string;
@@ -90,61 +88,42 @@ type ApiSystemOneConnection = {
 
 type ApiSystemOneSettings = {
   enabled: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   enabled_locked: boolean;
   model: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   model_locked: boolean;
   device: SystemOneDevice;
-  // biome-ignore lint/style/useNamingConvention: API schema
   device_locked: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   gpu_available: boolean;
   models: {
     name: string;
     description: string;
-    // biome-ignore lint/style/useNamingConvention: API schema
     download_bytes: number;
     kind?: "catalog" | "fine_tune";
     label?: string | null;
     available?: boolean;
-    // biome-ignore lint/style/useNamingConvention: API schema
     unavailable_reason?: string | null;
-    // biome-ignore lint/style/useNamingConvention: API schema
     llama_cpp_only?: boolean;
   }[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   loaded_model: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   loaded_device: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   loading_model: string | null;
   installing: boolean;
   error: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mcp_url: string;
   backend?: SystemOneBackend;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mlx_available?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   native_ctx?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   effective_backend?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   loaded_backend?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   fallback_reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   input_modalities?: string[];
   layout?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   has_gguf_form?: boolean;
 };
 
 type ApiSystemOneDownloadPlan = {
   repo: string | null;
   files: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   size_bytes: number;
   cached: boolean;
   error: string | null;
@@ -183,7 +162,6 @@ function toApiPatch(patch: SystemOneSettingsPatch) {
     ...settings,
     ...(nativeCtx !== undefined && { native_ctx: nativeCtx }),
     ...(inputModalities !== undefined && {
-      // biome-ignore lint/style/useNamingConvention: API schema
       input_modalities: inputModalities,
     }),
     ...(expectedEnabled !== undefined && {

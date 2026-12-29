@@ -59,31 +59,6 @@ export const ChevronLeftStandardIcon: IconSvgElement = [
   ],
 ];
 
-export const ChevronDownDoubleStandardIcon: IconSvgElement = [
-  [
-    "path",
-    {
-      d: "M6 5.5L12 11.5L18 5.5",
-      stroke: "currentColor",
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      strokeWidth: "1.5",
-      key: "0",
-    },
-  ],
-  [
-    "path",
-    {
-      d: "M6 12.5L12 18.5L18 12.5",
-      stroke: "currentColor",
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      strokeWidth: "1.5",
-      key: "1",
-    },
-  ],
-];
-
 export const ChevronRightDoubleStandardIcon: IconSvgElement = [
   [
     "path",

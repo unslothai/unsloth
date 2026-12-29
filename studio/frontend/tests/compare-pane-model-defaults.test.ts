@@ -29,7 +29,7 @@ const { resolveQwenThinkingParams } = await import(
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
-const { reasoningCapsFromLoad } = await import(
+const { engineParamsFrom, reasoningCapsFromLoad } = await import(
   "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
 const { useCompareReasoningStore, withComparePaneReasoning } = await import(
@@ -59,6 +59,7 @@ const commitPaneLoad = new Function(
   "sel",
   "targetIsGguf",
   "effectiveMaxSeqLength",
+  "engineParamsFrom",
   "loadedContextFields",
   "replayMaxTokensCap",
   "mergeBackendRecommendedInference",
@@ -68,6 +69,8 @@ const commitPaneLoad = new Function(
   "withComparePaneReasoning",
   "reasoningCapsFromLoad",
   "pane",
+  "draftId",
+  "paneEngineFields",
   `let upgradeUnloadedActive; ${composer.slice(start, end)}`,
 );
 
@@ -105,6 +108,7 @@ function compareLoad(model: string, gguf = true, variant = "Q4_K_M", loaded: obj
     { id: model, ggufVariant: gguf ? variant : null },
     gguf,
     gguf ? 0 : REQUESTED_CONTEXT,
+    engineParamsFrom,
     loadedContextFields,
     replayMaxTokensCap,
     mergeBackendRecommendedInference,
@@ -114,6 +118,8 @@ function compareLoad(model: string, gguf = true, variant = "Q4_K_M", loaded: obj
     withComparePaneReasoning,
     reasoningCapsFromLoad,
     "model1",
+    "pair",
+    { load_in_4bit: true },
   );
 }
 
@@ -216,7 +222,7 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
   pickerLoad(GEMMA);
   useChatRuntimeStore.setState({ reasoningEnabled: true });
   compareLoad(QWEN35);
-  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
+  assert.deepEqual(sampling(), { temperature: 1, topP: 0.95, topK: 20 });
 
   compareLoad(GEMMA);
   useChatRuntimeStore.setState({ reasoningEnabled: false });
@@ -226,10 +232,10 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
 
   compareLoad(GEMMA);
   useChatRuntimeStore.setState({ paramsByModel: {} });
-  useCompareReasoningStore.getState().setChoice("model1", { enabled: true });
+  useCompareReasoningStore.getState().setChoice("pair", "model1", { enabled: true });
   compareLoad(QWEN35);
-  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
-  useCompareReasoningStore.setState({ byPane: {} });
+  assert.deepEqual(sampling(), { temperature: 1, topP: 0.95, topK: 20 });
+  useCompareReasoningStore.setState({ byPair: {}, capsByPane: {} });
 });
 
 test("a compare pane keeps the requested quant and samples for the loaded Qwen4 quant", () => {
@@ -303,8 +309,8 @@ test("a pane set to Off loads Qwen with non-thinking sampling after an always-th
     supportsReasoningOff: false,
     reasoningStyle: "reasoning_effort",
   });
-  useCompareReasoningStore.getState().setChoice("model1", { enabled: false });
+  useCompareReasoningStore.getState().setChoice("pair", "model1", { enabled: false });
   compareLoad(QWEN35);
   assert.deepEqual(sampling(), { temperature: 0.7, topP: 0.8, topK: 20 });
-  useCompareReasoningStore.setState({ byPane: {} });
+  useCompareReasoningStore.setState({ byPair: {}, capsByPane: {} });
 });

@@ -121,8 +121,7 @@ QWEN38_SPILLED_CMD = [
     "512",
 ]
 
-# The #671 compact fetch pin rides on Qwen4 --moe-cache-mib auto launches; it is covered in
-# test_moe_compact_fetch.py and held off here so each test sees only the pin it targets.
+# Compact fetch is off so each test sees only its own pin.
 NO_COMPACT = {"UNSLOTH_MOE_COMPACT_FETCH": "0"}
 
 
@@ -1245,62 +1244,6 @@ def test_fa_q8_inline_skips_other_models(inline_lib):
 
 MISS = "LLAMA_MOE_CPU_MISS"
 PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
-PCIE3_X16 = 0.985 * 16
-PCIE4_X16 = 1.969 * 16
-
-
-@pytest.mark.parametrize(
-    "link, cores, platform, want",
-    [
-        (PCIE3_X16, 8, "linux", True),
-        (1.969 * 8, 16, "linux", True),
-        (0.985 * 8, 12, "linux", True),
-        (16.0, 8, "linux", True),
-        (16.01, 8, "linux", False),
-        (PCIE4_X16, 16, "linux", False),
-        (3.938 * 8, 16, "linux", False),
-        (PCIE3_X16, 7, "linux", False),
-        (PCIE3_X16, None, "linux", False),
-        (None, 16, "linux", False),
-        (0, 16, "linux", False),
-        (PCIE3_X16, 16, "win32", False),
-        (PCIE3_X16, 16, "darwin", False),
-    ],
-)
-def test_cpu_miss_host_rule(link, cores, platform, want):
-    assert lc._moe_cpu_miss_host_wins(link, cores, 12288, platform) is want
-
-
-@pytest.mark.parametrize(
-    "vram, want",
-    [
-        (12282, True),
-        (16311, True),
-        (11 * 1024, True),
-        (17 * 1024, True),
-        (11 * 1024 - 1, False),
-        (17 * 1024 + 1, False),
-        (8188, False),
-        (24564, False),
-        (None, False),
-        (0, False),
-    ],
-)
-def test_cpu_miss_host_rule_vram_bounds(vram, want):
-    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, vram, "linux") is want
-
-
-def test_cpu_miss_link_of_the_launch_gpu(monkeypatch):
-    links = {0: 0.985 * 8, 1: PCIE4_X16}
-    monkeypatch.setattr(lc.LlamaCppBackend, "_nvidia_host_links", staticmethod(lambda: links))
-    assert lc._moe_cpu_miss_link_gbps(0, True) == pytest.approx(0.985 * 8)
-    assert lc._moe_cpu_miss_link_gbps(1, True) == pytest.approx(PCIE4_X16)
-    assert lc._moe_cpu_miss_link_gbps(2, True) is None
-    assert lc._moe_cpu_miss_link_gbps(0, None) is None  # ordinals and the cards disagree
-    links.pop(1)
-    assert lc._moe_cpu_miss_link_gbps(None, None) == pytest.approx(0.985 * 8)
-    links.clear()
-    assert lc._moe_cpu_miss_link_gbps(0, True) is None
 
 
 @pytest.fixture
@@ -1316,9 +1259,6 @@ def _miss(
     env = None,
     cmd = QWEN4_CMD,
     qwen4 = True,
-    link = PCIE3_X16,
-    cores = 16,
-    vram = 12282,
     cpu_share = False,
 ):
     return (
@@ -1331,78 +1271,43 @@ def _miss(
             qwen4 = qwen4,
             switch_env = {**NO_COMPACT, **(switch or {})},
             lib_dir = lib,
-            gpu_total_mib = vram,
-            host_link_gbps = lambda: link,
-            physical_cores = lambda: cores,
+            gpu_total_mib = 16311,
             cpu_share = cpu_share,
         )
         or {}
     )
 
 
-def test_cpu_miss_auto_uses_launch_gpu_total(miss_lib):
-    assert _miss(miss_lib, vram = 16311)[MISS] == "1"
-    assert MISS not in _miss(miss_lib, vram = 8188)
-    assert MISS not in _miss(miss_lib, vram = 24564)
-    assert MISS not in _miss(miss_lib, vram = None)
-    assert MISS not in _miss(miss_lib, vram = 0)
-    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, vram = 24564)[MISS] == "1"
+@pytest.mark.parametrize("value", [None, "", "auto", "0", "off"])
+def test_cpu_miss_needs_the_switch(miss_lib, value):
+    switch = {} if value is None else {"UNSLOTH_MOE_CPU_MISS": value}
+    out = _miss(miss_lib, switch)
+    assert MISS not in out and PROMOTE not in out
 
 
-def test_cpu_miss_auto_follows_host_rule(miss_lib):
-    for switch in ({}, {"UNSLOTH_MOE_CPU_MISS": "auto"}, {"UNSLOTH_MOE_CPU_MISS": ""}):
+def test_cpu_miss_switch(miss_lib, monkeypatch):
+    on = {"UNSLOTH_MOE_CPU_MISS": "on"}
+    gemma_cache = [*GEMMA_CMD, "--moe-cache-mib", "auto"]
+    for switch in (on, {"UNSLOTH_MOE_CPU_MISS": "1"}):
         out = _miss(miss_lib, switch)
         assert out[MISS] == "1" and out[PROMOTE] == "4"
-        assert MISS not in _miss(miss_lib, switch, link = PCIE4_X16)
-        assert MISS not in _miss(miss_lib, switch, cores = 6)
-        assert MISS not in _miss(miss_lib, switch, link = None)
-
-
-def test_cpu_miss_override_values(miss_lib):
-    for value in ("1", "on"):
-        out = _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value}, link = PCIE4_X16, cores = 4)
-        assert out[MISS] == "1" and out[PROMOTE] == "4"
-    for value in ("0", "off"):
-        assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value})
-
-
-def test_cpu_miss_keeps_user_env(miss_lib):
-    assert _miss(miss_lib, env = {MISS: "0"}).get(MISS) == "0"
-    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, env = {MISS: "0"}).get(MISS) == "0"
-    out = _miss(miss_lib, env = {PROMOTE: "2"})
-    assert out[MISS] == "1" and out[PROMOTE] == "2"
-
-
-def test_cpu_miss_dormant_without_lib_marker(miss_lib):
-    on = {"UNSLOTH_MOE_CPU_MISS": "1"}
+    assert _miss(miss_lib, on, env = {MISS: "0"}).get(MISS, "0") == "0"
+    assert _miss(miss_lib, on, env = {PROMOTE: "2"})[PROMOTE] == "2"
+    assert _miss(miss_lib, on, cmd = gemma_cache, qwen4 = False)[MISS] == "1"
+    i = QWEN4_CMD.index("--moe-cache-mib")
+    assert MISS not in _miss(miss_lib, on, cmd = QWEN4_CMD[:i] + QWEN4_CMD[i + 2 :])
     assert MISS not in _miss(None, on)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _miss(miss_lib, on)[MISS] == "1"
     (miss_lib / "libllama.so").write_bytes(b"\0nothing\0")
-    assert MISS not in _miss(miss_lib)
     assert MISS not in _miss(miss_lib, on)
 
 
-def test_cpu_miss_other_models_need_force(miss_lib):
-    gemma_cache = [*GEMMA_CMD, "--moe-cache-mib", "auto"]
-    assert MISS not in _miss(miss_lib, cmd = gemma_cache, qwen4 = False)
-    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = gemma_cache, qwen4 = False)[MISS] == "1"
-    no_cache = [a for a in QWEN4_CMD if a != "--moe-cache-mib"]
-    if "--moe-cache-mib" in QWEN4_CMD:
-        i = QWEN4_CMD.index("--moe-cache-mib")
-        no_cache = QWEN4_CMD[:i] + QWEN4_CMD[i + 2 :]
-    assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = no_cache)
-
-
-def test_cpu_miss_non_linux_default_off(miss_lib, monkeypatch):
-    monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert MISS not in _miss(miss_lib)
-    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"})[MISS] == "1"
-
-
 def test_cpu_miss_keeps_workers_pinned(miss_lib):
-    pin = "GGML_CPU_EXPERT_PIN"
+    pin, on = "GGML_CPU_EXPERT_PIN", {"UNSLOTH_MOE_CPU_MISS": "on"}
     share = {"cmd": SHARE_CMD, "cpu_share": True}
-    out = _miss(miss_lib, **share)
+    out = _miss(miss_lib, on, **share)
     assert out[MISS] == out["LLAMA_MOE_CPU_POOL"] == "1" and pin not in out
     assert pin not in _miss(None, env = {MISS: "1"}, **share)
-    assert _miss(miss_lib, link = PCIE4_X16, **share)[pin] == "0"
-    assert _miss(miss_lib, env = {MISS: "0"}, **share)[pin] == "0"
+    assert _miss(miss_lib, **share)[pin] == "0"
+    assert _miss(miss_lib, on, env = {MISS: "0"}, **share)[pin] == "0"

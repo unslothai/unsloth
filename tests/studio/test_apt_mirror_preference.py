@@ -1,10 +1,4 @@
-"""retry-with-apt-lock.sh ranks the apt mirrors by measured speed and demotes the leader after a failure.
-
-GitHub's Ubuntu images list azure.archive.ubuntu.com first in /etc/apt/apt-mirrors.txt, and apt only
-fails over on errors, so a mirror trickling at a few KB/s held every retry (runner-images #14823).
-These tests run the real helper against a temporary mirror file with `sudo`, `curl` and friends
-stubbed on PATH, so nothing touches the host's apt.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import re
@@ -38,7 +32,7 @@ def _run(tmp_path: Path, mirrors: str, speeds: dict, command: str, **env) -> tup
     mirrors_file.write_text(mirrors, encoding = "utf-8")
     log = tmp_path / "orders.log"
 
-    # sudo runs the command as is; tee writes where the helper points it, apt.conf.d is redirected.
+    # The sudo stub runs the command as is, but discards tee writes to apt.conf.d.
     _stub(
         bin_dir,
         "sudo",
@@ -50,7 +44,6 @@ def _run(tmp_path: Path, mirrors: str, speeds: dict, command: str, **env) -> tup
     _stub(bin_dir, "dpkg", '[ "$1" = --print-architecture ] && echo amd64\nexit 0\n')
     _stub(bin_dir, "fuser", "exit 1\n")
     _stub(bin_dir, "sleep", "exit 0\n")
-    # Records the mirror order each attempt saw.
     _stub(
         bin_dir,
         "attempt",
@@ -97,14 +90,14 @@ def test_the_fastest_mirror_goes_first(tmp_path):
         "exit 0",
     )
     assert proc.returncode == 0, proc.stderr
-    # The global archive is added beside an *.archive.ubuntu.com mirror and wins on speed.
+    # The global archive is added beside an *.archive.ubuntu.com mirror.
     assert orders == [f"{GLOBAL} {SECURITY} {AZURE}"], proc.stdout
     assert f"{GLOBAL}\tpriority:1" in written
     assert f"{AZURE}\tpriority:3" in written
 
 
 def test_no_early_exit_grep_reads_a_pipe_under_pipefail():
-    """grep -q exiting early SIGPIPEs the writer (141), which pipefail turns into a miss."""
+    """grep -q exiting early SIGPIPEs the writer, which pipefail turns into a miss."""
     source = HELPER.read_text(encoding = "utf-8")
     assert "pipefail" in source
     offenders = [
@@ -129,7 +122,6 @@ def test_a_fast_azure_mirror_keeps_its_place(tmp_path):
 @needs_codename
 def test_a_failed_attempt_moves_the_leader_last(tmp_path):
     mirrors = f"{AZURE}\tpriority:1\n{GLOBAL}\tpriority:2\n"
-    # Fails the first time only.
     command = f'[ -e "{tmp_path}/done" ] && exit 0; touch "{tmp_path}/done"; exit 100'
     proc, orders, _ = _run(
         tmp_path, mirrors, {"azure.archive": 9_000_000, "//archive.ubuntu": 1_000_000}, command
@@ -142,7 +134,6 @@ def test_a_failed_attempt_moves_the_leader_last(tmp_path):
 def test_mirrors_are_ranked_once_per_job(tmp_path):
     mirrors = f"{AZURE}\tpriority:1\n{GLOBAL}\tpriority:2\n"
     _run(tmp_path, mirrors, {"azure.archive": 1_000, "//archive.ubuntu": 9_000_000}, "exit 0")
-    # A second helper call in the same job keeps the order it finds, even if speeds have flipped.
     proc, orders, _ = _run(
         tmp_path,
         f"{GLOBAL}\tpriority:1\n{AZURE}\tpriority:2\n",

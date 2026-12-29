@@ -79,8 +79,7 @@ def _with_string_arguments(message):
 
 
 def engine_request_timeout():
-    """The llama-server first-token deadline: long prefill, queueing or a non-streamed
-    reply routinely outlast a fixed short read timeout."""
+    """The llama-server first-token deadline: long prefill, queueing or a non-streamed reply outlast short timeouts."""
     from routes.inference import (
         _DEFAULT_FIRST_TOKEN_TIMEOUT_S,
         _OPENAI_COMPAT_FIRST_TOKEN_TIMEOUT_ENV,

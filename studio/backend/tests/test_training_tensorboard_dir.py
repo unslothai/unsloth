@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -107,5 +108,40 @@ def test_every_trainer_path_uses_the_shared_helper():
         for node in ast.walk(ast.parse(_TRAINER.read_text(encoding = "utf-8")))
         if isinstance(node, ast.FunctionDef)
     }
-    for name in ("_build_audio_training_args", "_train_worker", "_train_grpo", "_train_preference"):
-        assert "update(_tensorboard_overrides(training_args))" in functions[name], name
+    assert "**_tensorboard_overrides(training_args)" in functions["_base_training_args"]
+    for name in ("_build_audio_training_args", "_train_worker", "_rl_training_args"):
+        assert "_base_training_args(training_args, " in functions[name], name
+    for name in ("_train_grpo", "_train_preference"):
+        assert "self._rl_training_args(" in functions[name], name
+
+
+def test_a_mac_run_logs_under_the_studio_home(monkeypatch, tmp_path):
+    from core.training import worker
+
+    folders = []
+    writer = SimpleNamespace(SummaryWriter = lambda log_dir: folders.append(log_dir) or log_dir)
+    monkeypatch.setitem(sys.modules, "tensorboardX", writer)
+    monkeypatch.setattr(worker, "_run_mlx_main_process_action", lambda _trainer, act, _what: act())
+    monkeypatch.chdir(tmp_path)
+    for folder in ("runs", "runs", "chosen"):
+        config = {"enable_tensorboard": True, "tensorboard_dir": folder}
+        worker._setup_mlx_tracking(None, config, lambda *_a, **said: pytest.fail(str(said)))
+    root = tensorboard_root()
+    names = ("Jan02_03-04-05_host", "Jan02_03-04-06_host", "chosen")
+    assert folders == [str(root / name) for name in names]
+
+
+@pytest.mark.parametrize(
+    "project, variable, opened",
+    [("mine", "from-env", "mine"), ("", "from-env", "from-env"), ("", "", "unsloth-mlx")],
+)
+def test_a_mac_run_opens_the_named_wandb_project(monkeypatch, project, variable, opened):
+    from core.training import worker
+
+    inits = []
+    wandb = SimpleNamespace(init = lambda **kwargs: inits.append(kwargs["project"]))
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    monkeypatch.setattr(worker, "_run_mlx_main_process_action", lambda _trainer, act, _what: act())
+    monkeypatch.setenv("WANDB_PROJECT", variable)
+    worker._setup_mlx_tracking(None, {"enable_wandb": True, "wandb_project": project}, None)
+    assert inits == [opened]

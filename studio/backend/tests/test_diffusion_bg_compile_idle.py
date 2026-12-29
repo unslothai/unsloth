@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Idle-only background compile: a render never waits for the per-block compile. The pause stops the compile thread
-at once (mid-trace through sys.monitoring for a resident denoiser), back-to-back renders owe it nothing, and it resumes
-only after the last render ended. CPU only: real dynamo traces (backend "eager") stand in for a U-Net block graph."""
+"""A render pauses the background compile; freeze parks it mid-trace via sys.monitoring."""
 
 from __future__ import annotations
 
@@ -45,7 +43,7 @@ def _wait_for(pred, timeout = 30.0):
 
 
 class _LongBlock(torch.nn.Module):
-    """A block whose dynamo trace takes about a second on CPU (many small ops), like a U-Net block's graph."""
+    """Many small ops make its dynamo trace take about a second, like a U-Net block."""
 
     def __init__(self, ops: int) -> None:
         super().__init__()
@@ -87,7 +85,7 @@ def _armed(net):
     job = bg.arm(net, logger = LOG)
     assert job is not None and job.idle
     with torch.no_grad(), bg.force_eager():
-        net(torch.randn(2, 8))  # records the sample; the guard routes the blocks eager
+        net(torch.randn(2, 8))
     assert len(job.samples) == 1
     return job
 
@@ -127,7 +125,6 @@ def test_a_render_freezes_the_compile_mid_trace_without_waiting():
     net = _Net(n = 3, ops = 500)
     job = _armed(net)
     assert job.kick()
-    # past the kick's grace, inside the first block graph's trace
     _wait_for(lambda: _in_dynamo(job))
     time.sleep(0.05)
     graphs = _compiled_frames()
@@ -137,15 +134,13 @@ def test_a_render_freezes_the_compile_mid_trace_without_waiting():
     assert waited < 2.0, waited
     _wait_for(lambda: job._frozen, timeout = 5.0)
     assert job.freezes == 1
-    assert _in_dynamo(job)  # parked inside the trace, not at a block boundary
+    assert _in_dynamo(job)
     assert sys.monitoring.get_events(bg._FREEZE_TOOL[0]) == 0
     t0 = time.perf_counter()
     _render(net)
     eager_s = time.perf_counter() - t0
     time.sleep(0.5)
-    assert (
-        _compiled_frames() == graphs and job.compiling()
-    )  # no progress while the render holds the pause
+    assert _compiled_frames() == graphs and job.compiling()
     job.resume()
     _wait_for(lambda: job.state == "done")
     assert job.error is None
@@ -172,21 +167,20 @@ def test_resume_waits_for_the_idle_grace(monkeypatch):
     job.resume()
     t0 = time.perf_counter()
     time.sleep(0.4)
-    assert job._frozen  # still inside the grace: a back-to-back client's next request arrives here
-    _, paused = job.pause(freeze = True)  # the next render: nothing to wait for
+    assert job._frozen
+    _, paused = job.pause(freeze = True)
     assert paused and time.perf_counter() - t0 < 0.6
     job.resume()
     _wait_for(lambda: job.state == "done")
 
 
 def test_back_to_back_renders_never_wait_and_owe_nothing():
-    """main: each resume owed one block graph, so a render waited for it (0.3-5 s on L4). Idle-only: never."""
     net = _FakeBlocks(n = 5, compile_s = 0.3)
     job = bg.arm(net, logger = LOG)
     with torch.no_grad(), bg.force_eager():
         net(torch.randn(2, 4))
     job.kick()
-    time.sleep(0.4)  # past the kick's grace: first block graph in flight
+    time.sleep(0.4)
     waits = []
     for _ in range(12):
         waited, paused = job.pause(freeze = False)
@@ -194,11 +188,11 @@ def test_back_to_back_renders_never_wait_and_owe_nothing():
         waits.append(waited)
         time.sleep(0.05)
         job.resume()
-        time.sleep(0.02)  # the client's turnaround, inside the grace
-    # without freeze the first pause waits out the block graph in flight; after that nothing is owed
+        time.sleep(0.02)
+    # Without freeze, the first pause waits out the block graph in flight.
     assert waits[0] < 0.4 and max(waits[1:]) < 0.05, waits
     done_during_renders = len(net.compiled_blocks)
-    assert done_during_renders <= 2  # the graph in flight at the first pause, then nothing
+    assert done_during_renders <= 2
     _wait_for(lambda: job.state == "done")
     assert len(net.compiled_blocks) == 5
 
@@ -211,7 +205,7 @@ def test_without_freeze_the_compile_parks_at_the_next_block_boundary():
     job.kick()
     _wait_for(lambda: len(net.compiled_blocks) >= 1)
     waited, paused = job.pause(freeze = False)
-    # unfrozen: pause returns only once parked, an offloaded block must not run beside the render
+    # Unfrozen pause returns once parked; no offloaded block runs beside the render.
     assert paused and job._parked and waited < 1.0
     held = len(net.compiled_blocks)
     time.sleep(0.5)
@@ -250,7 +244,7 @@ def test_close_ends_a_frozen_compile():
 
 @needs_monitoring
 def test_a_compile_elsewhere_thaws_a_frozen_compile_instead_of_deadlocking():
-    """The frozen trace holds dynamo's compile_lock; a render that compiles something must not wait forever."""
+    """The frozen trace holds dynamo's compile_lock; a render compiling must not wait forever."""
     net = _Net(n = 2, ops = 500)
     job = _armed(net)
     job.kick()
@@ -265,9 +259,9 @@ def test_a_compile_elsewhere_thaws_a_frozen_compile_instead_of_deadlocking():
     worker.join(30.0)
     assert not worker.is_alive(), "deadlock: the render's compile waited on the frozen trace"
     torch.testing.assert_close(out[0], torch.full((3,), 3.0))
-    # At least one: a refreeze landing between the frame's lock release and the waiter's next 50 ms poll is thawed again.
+    # At least one thaw: a refreeze before the waiter's next 50 ms poll is thawed again.
     assert job.thaws >= 1
-    # it ran on only to the end of the frame that held the lock, then froze again while the render still runs
+    # It runs only to the end of the lock-holding frame, then freezes again.
     _wait_for(lambda: job._frozen, timeout = 30.0)
     assert job.freezes >= 2
     job.resume()
@@ -304,7 +298,7 @@ def test_freeze_safe_refuses_a_lock_taking_frame():
     assert bg._freeze_safe(_F("logging", trace)) is False
     assert bg._freeze_safe(_F("logging.handlers", trace)) is False
     assert bg._freeze_safe(_F("torch._inductor.compile_worker.subproc_pool", trace)) is False
-    # handing kernels to the pool holds no lock: a refusal there kept the compile beside the render for 0.7-1.6 s (L4)
+    # Handing kernels to the pool holds no lock, so it must not be refused.
     assert bg._freeze_safe(_F("torch._inductor.async_compile", trace)) is True
     assert bg._freeze_safe(_F("core.inference.diffusion_compile_config", trace)) is False
 
@@ -320,7 +314,7 @@ def _studio_like(record):
 
 
 def test_a_studio_frame_is_refused_only_inside_its_lock_block():
-    """Refusing every Studio frame kept the compile beside the render (A100: 30-290 s); only a frame in a lock is."""
+    """Only a Studio frame inside a lock block is refused, not every Studio frame."""
     lines: list = []
     _studio_like(lines)
     before, held, after = lines
@@ -336,7 +330,6 @@ def test_a_studio_frame_is_refused_only_inside_its_lock_block():
     assert bg._frame_refusal(_F(before)) is None
     assert bg._frame_refusal(_F(after)) is None
     assert bg._frame_refusal(_F(held)) == "core.inference.some_module:_studio_like"
-    # the real wrapper on the replay path: eager call outside its capture locks
     from core.inference import diffusion_cuda_graph as cg
 
     assert bg._lock_spans(cg.GraphedForward._eager.__code__) == ()
@@ -422,7 +415,7 @@ def test_model_offloaded_render_waits_for_an_idle_compile():
     fake = _FakeBg()
     pipe = SimpleNamespace(_unsloth_loras = (), _unsloth_eager_render_s = 9.9)
     state = SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = d.OFFLOAD_MODEL)
-    # Parking would let this render's offload hooks move the weights of the half-traced compile to the host.
+    # Parking would let offload hooks move the half-traced compile's weights to the host.
     assert d._wait_or_pause_bg_compile(fake, state, None, threading.Event()) is None
     assert fake.calls == [("wait",)]
 
@@ -438,8 +431,6 @@ def test_lora_render_still_waits_for_an_idle_compile():
 
 
 class _FakeBlocks(torch.nn.Module):
-    """Guarded blocks whose first compiled call sleeps ``compile_s`` (a block graph's compile)."""
-
     def __init__(self, n: int, compile_s: float) -> None:
         super().__init__()
         self.blocks = torch.nn.ModuleList(torch.nn.Linear(4, 4) for _ in range(n))
@@ -607,7 +598,7 @@ def test_a_render_that_never_stopped_the_compile_did_not_hold_it_up(monkeypatch)
     job._lock_proxy = True
     assert job.pause(freeze = True)[1]
     time.sleep(0.3)
-    assert not job._parked  # blocked outside Python: it goes on beside the render
+    assert not job._parked
     job.resume()
     assert job.held_s == 0.0
     job.close(timeout = 10.0)

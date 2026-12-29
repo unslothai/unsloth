@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_ddp_frozen_sync.py: a real accelerate Accelerator on CPU builds the DDP."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ def build(rank, peft):
     model = torch.nn.Sequential(torch.nn.Embedding(32, 8), torch.nn.Linear(8, 4))
     model[0].weight.requires_grad_(False)
     with torch.no_grad():
-        # Marks which rank a weight came from: DDP's start broadcast would overwrite rank 1's with rank 0's.
+        # Rank-valued weights show whether DDP's start broadcast overwrote rank 1.
         model[0].weight.fill_(float(rank))
         model[1].weight.fill_(float(rank))
     if peft:

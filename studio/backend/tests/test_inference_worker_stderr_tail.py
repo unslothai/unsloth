@@ -276,8 +276,7 @@ os.write(2, b"the last line before the worker died\n")
 
 
 def test_the_sink_is_bounded_even_when_nobody_drains_the_operators_stderr(tmp_path):
-    """The mirrored copy is a courtesy; the cap is not. 68 MB landed here when a full pipe
-    parked the pump inside os.write and the cap counted bytes relayed rather than bytes written."""
+    """The cap must count bytes written, not relayed."""
     capture = WorkerStderrCapture(directory = str(tmp_path), prefix = "unsloth-test-")
     script = _STALLED_READER_CHILD % {"backend": _BACKEND_DIR, "path": capture.path}
     read_end, write_end = os.pipe()
@@ -809,7 +808,7 @@ MARK = "    | "
 START_MARK = "\x1f"
 
 
-def test_the_worker_marks_every_continuation_line_of_a_record():
+def test_the_worker_marks_every_continuation_line_of_a_record(_logging_restored):
     import logging
     from utils.worker_stderr import LOG_RECORD_CONTINUATION_PREFIX, mark_log_record_continuations
 
@@ -1155,6 +1154,9 @@ def _logging_restored():
         getattr(worker_stderr, "_UNHOOKED_SET_FORMATTER", None),
         getattr(worker_stderr, "_UNHOOKED_ADD_HANDLER", None),
     )
+    if saved[3] is not None:  # an earlier test's worker loop installed the hook
+        logging.Handler.setFormatter, logging.Logger.addHandler = saved[3], saved[4]
+        worker_stderr._UNHOOKED_SET_FORMATTER = worker_stderr._UNHOOKED_ADD_HANDLER = None
     try:
         yield
     finally:
@@ -1280,7 +1282,7 @@ def test_the_mirror_module_does_not_pull_logging_into_a_spawned_worker():
     assert after == "False", "importing utils.worker_stderr imported logging"
 
 
-def test_a_second_formatter_class_cannot_wrap_a_handler_that_is_already_marked():
+def test_a_second_formatter_class_cannot_wrap_a_handler_that_is_already_marked(_logging_restored):
     """Marking classes built by a race differ, so a marked handler must never be wrapped twice."""
     import io
     import logging as logging_module

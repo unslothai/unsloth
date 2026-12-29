@@ -23,6 +23,8 @@ export function DownloadSection({
   preferredGgufFile = null,
 
   preferredGgufFileIntent = 0,
+  startQuant = null,
+  startTool = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -59,6 +61,8 @@ export function DownloadSection({
   preferredGgufFile?: string | null;
 
   preferredGgufFileIntent?: number;
+  startQuant?: string | null;
+  startTool?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -73,12 +77,12 @@ export function DownloadSection({
   onRunCheckpoint?: (filename: string) => void;
   runPending?: boolean;
   onChange?: () => void;
-  /** False for diffusion/audio/video GGUFs, which do not load through llama.cpp. */
+  /** False for diffusion/audio/video GGUFs, which don't load through llama.cpp. */
   showMemoryBar?: boolean;
   mediaPage?: MediaStudioPage;
   assetRuntime?: AssetRuntime;
   isMlx?: boolean;
-  /** Only precision folders are downloaded: the repo card's root checkpoint is not. */
+  /** Only precision folders download, not the repo card's root checkpoint. */
   foldersOnly?: boolean;
   onRunPrecision?: (selection: HubModelRunSelection) => void;
   onConfigurePrecision?: (selection: HubModelRunSelection) => void;
@@ -93,6 +97,8 @@ export function DownloadSection({
         activeQuant={activeQuant}
         preferredFile={preferredGgufFile}
         preferredFileIntent={preferredGgufFileIntent}
+        startQuant={startQuant}
+        startTool={startTool}
         isLoadingThisModel={isLoadingThisModel}
         gpuGb={gpuGb}
         gpuCount={gpuCount}

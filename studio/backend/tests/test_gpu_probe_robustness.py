@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A working GPU survives a failing probe or a missing name (XPU, Linux Arc, WSL nvidia-smi); all faked."""
-
 from __future__ import annotations
 
 import sys
@@ -137,7 +135,7 @@ def test_an_xpu_class_intel_record_establishes_a_mismatch(monkeypatch):
     ("system", "vendors", "pinned"),
     [
         ("Linux", {"intel"}, True),
-        ("Windows", {"intel"}, False),  # install.ps1 autodetects Arc
+        ("Windows", {"intel"}, False),
         ("Linux", {"nvidia"}, False),
         ("Linux", {"intel", "nvidia"}, False),
     ],
@@ -159,6 +157,60 @@ def test_wsl_nvidia_smi_is_found_off_path(monkeypatch, present):
     monkeypatch.setattr(nvidia.os.path, "isfile", lambda p: present and p == nvidia._WSL_NVIDIA_SMI)
     expected = nvidia._WSL_NVIDIA_SMI if present else "nvidia-smi"
     assert nvidia._nvidia_smi_executable() == expected
+
+
+def test_the_link_speed_is_read_where_wsl_keeps_nvidia_smi(monkeypatch):
+    import subprocess
+
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    asked = []
+
+    def run(argv, **_kwargs):
+        asked.append(argv[0])
+        if argv[0] != nvidia._WSL_NVIDIA_SMI:
+            raise FileNotFoundError(argv[0])
+        rows = "0, 4, 16, 16\n" if "index" in argv[1] else "4, 16, 16\n"
+        return subprocess.CompletedProcess(argv, 0, rows, "")
+
+    monkeypatch.setattr(nvidia.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(nvidia.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(nvidia.os.path, "isfile", lambda p: p == nvidia._WSL_NVIDIA_SMI)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sys, "platform", "linux")
+    link = LlamaCppBackend._nvidia_host_link()
+    assert link == pytest.approx(31.504)
+    assert LlamaCppBackend._nvidia_host_links() == {0: link}
+    assert set(asked) == {nvidia._WSL_NVIDIA_SMI}
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_audio_and_image_servers_find_the_wsl_nvidia_smi(monkeypatch, present):
+    import subprocess
+
+    from core.inference import audio_cpp_server, sd_cpp_backend
+
+    def which(name):
+        return name if present and name == nvidia._WSL_NVIDIA_SMI else None
+
+    def run(argv, **_kwargs):
+        assert argv[0] == nvidia._WSL_NVIDIA_SMI
+        return subprocess.CompletedProcess(argv, 0, "24576, 1024, [N/A]\n", "")
+
+    monkeypatch.setattr(nvidia.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(nvidia.shutil, "which", which)
+    monkeypatch.setattr(nvidia.os.path, "isfile", lambda p: present and p == nvidia._WSL_NVIDIA_SMI)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
+    monkeypatch.setattr(audio_cpp_server, "read_install_record", lambda _b: {})
+    monkeypatch.setattr(
+        audio_cpp_server, "compiled_backends", lambda _b: frozenset({"cuda", "cpu"})
+    )
+    monkeypatch.setattr(audio_cpp_server, "_gpu_vendors", lambda: {"nvidia"})
+
+    assert audio_cpp_server.select_backend("audio", False) == ("cuda" if present else "cpu")
+    assert sd_cpp_backend._sole_nvidia_card_mib() == ((23552, 24576) if present else (None, None))
 
 
 def test_path_still_wins_over_the_wsl_location(monkeypatch):

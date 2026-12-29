@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA+ (loraplus_lr_ratio) and embedding_learning_rate on plain TRL configs and trainers (SFT, DPO), not only
-UnslothTrainingArguments + UnslothTrainer: the keyword is accepted and lora_B trains at learning_rate * ratio."""
-
 from __future__ import annotations
 
 import json
@@ -120,7 +117,7 @@ def test_trl_config_loraplus_rejects_non_positive_ratio(tmp_path_factory):
 
 
 def _gpu_route_lrs(tmp_path, kind):
-    # The GPU route (tests run with CUDA mocked, conftest.py): the generated Unsloth*Config and Unsloth*Trainer.
+    # Tests run with CUDA mocked (conftest.py).
     import peft
     import torch
     import transformers as t
@@ -153,7 +150,7 @@ def _gpu_route_lrs(tmp_path, kind):
         model,
         peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "v_proj", "embed_tokens"]),
     )
-    # Only what create_optimizer reads: building a real DPO / GRPO trainer needs a dataset and a GPU.
+    # Only what create_optimizer reads; a real trainer needs a dataset and GPU.
     trainer = object.__new__(trainer_cls)
     trainer.args, trainer.model, trainer.optimizer, trainer.optimizer_cls_and_kwargs = (
         args,
@@ -172,7 +169,7 @@ def test_gpu_route_trl_config_routes_loraplus_and_embedding_lr(tmp_path, kind):
     lrs = _gpu_route_lrs(tmp_path, kind)
     lora_b = {n: lr for n, lr in lrs.items() if ".lora_B." in n}
     lora_a = {n: lr for n, lr in lrs.items() if ".lora_A." in n}
-    # Input-embedding LoRA factors take embedding_learning_rate, not LoRA+ (as UnslothTrainer does).
+    # Input-embedding LoRA factors take embedding_learning_rate, not LoRA+.
     factors = {n: lr for n, lr in lrs.items() if ".lora_embedding_" in n}
     assert lora_b and all(lr == pytest.approx(1e-3 * 16) for lr in lora_b.values()), lrs
     assert lora_a and all(lr == pytest.approx(1e-3) for lr in lora_a.values()), lrs
@@ -180,8 +177,7 @@ def test_gpu_route_trl_config_routes_loraplus_and_embedding_lr(tmp_path, kind):
 
 
 def test_gpu_route_plain_trainer_reaches_q_galore(tmp_path, monkeypatch):
-    # UnslothTrainingArguments(q_galore_config, embedding_learning_rate) on a plain SFTTrainer is routed through
-    # UnslothTrainer.create_optimizer, which must build the Q-GaLore optimizer without an SFTTrainer method.
+    # UnslothTrainer.create_optimizer must build Q-GaLore without any SFTTrainer method.
     pytest.importorskip("trl")
     import unsloth  # noqa: F401
     import trl

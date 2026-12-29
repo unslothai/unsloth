@@ -19,7 +19,7 @@ export interface RunConfigOverride {
   loraVariant?: string;
 }
 
-/** Shared by History and Current Run so both read the saved snapshot, not the form store. */
+/** History and Current Run read the saved snapshot, not the form store. */
 export function mapRunConfigToOverride(
   config: Record<string, unknown> | null | undefined,
 ): RunConfigOverride | undefined {

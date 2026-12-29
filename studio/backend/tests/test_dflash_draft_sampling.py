@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A DFlash2 launch of Muse Glimmer samples its drafts like an MTP launch: at T > 0 the target checks
-them by rejection sampling, so the reply keeps its distribution and more drafts are kept."""
+"""Drafts are rejection-sampled at T > 0, as MTP drafts are."""
 
 from __future__ import annotations
 
@@ -78,7 +77,7 @@ def _mode(flags):
 @pytest.mark.parametrize("backend_kind", ["cuda", "rocm", "vulkan", "metal"])
 def test_muse_samples_its_drafts(monkeypatch, tmp_path, backend_kind):
     flags = _launch(monkeypatch, tmp_path, backend_kind = backend_kind)
-    wanted = "ngram-mod,draft-dflash" if backend_kind in ("cuda", "rocm") else "draft-dflash"
+    wanted = "ngram-mod,draft-dflash" if backend_kind != "vulkan" else "draft-dflash"
     assert chain._spec_type(flags) == wanted
     assert _mode(flags) == "probabilistic"
     assert flags.count(_FLAG) == 1

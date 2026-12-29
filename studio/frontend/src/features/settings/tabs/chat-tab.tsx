@@ -49,15 +49,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import {
-  type CurrentDatePromptSettings,
   loadCurrentDatePrompt,
   updateCurrentDatePrompt,
 } from "../api/current-date-prompt";
 import {
-  type ToolResultLimitSettings,
   loadToolResultLimit,
   toolResultLimitChoices,
   updateToolResultLimit,
@@ -70,6 +68,7 @@ import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
 import { AutoCompactControl } from "@/features/chat/components/auto-compact-control";
+import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import { effectiveAutoCompactPercent } from "@/features/chat/utils/auto-compaction";
 import {
   ComposerFormatRows,
@@ -79,12 +78,12 @@ import {
   ContextWindowUsageRow,
 } from "../components/composer-settings";
 import { SettingsSection } from "../components/settings-section";
+import { WebSearchRows } from "../components/web-search-section";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 // Off the startup bundle: the settings chunk loads eagerly, this section only when the Chat tab opens.
 
-// Adjustable "+" menu items shown in settings; the list shows them in the user's order. Icons mirror
-// the ones used in the composer + menu itself.
 const PLUS_MENU_ICON_CLASS = "size-[calc(18px*var(--ui-space-scale,1))]";
 const PLUS_MENU_SETTINGS: {
   id: PlusMenuItemId;
@@ -254,53 +253,12 @@ const PLUS_MENU_SETTINGS: {
 // Install-wide, so owner-only: how much of one tool result the model reads.
 function ToolResultLimitRow() {
   const t = useT();
-  const [settings, setSettings] = useState<ToolResultLimitSettings | null>(
-    null,
-  );
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void loadToolResultLimit(t("settings.chat.toolResultLimitLoadError"))
-      .then((loaded) => {
-        if (cancelled) return;
-        setSettings(loaded);
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (cancelled) return;
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : t("settings.chat.toolResultLimitLoadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
-  const save = async (maxChars: number) => {
-    setSaving(true);
-    setError(null);
-    try {
-      setSettings(
-        await updateToolResultLimit(
-          maxChars,
-          t("settings.chat.toolResultLimitSaveError"),
-        ),
-      );
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : t("settings.chat.toolResultLimitSaveError"),
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
+  const { settings, error, saving, save } = useServerSetting({
+    load: () =>
+      loadToolResultLimit(t("settings.chat.toolResultLimitLoadError")),
+    loadError: t("settings.chat.toolResultLimitLoadError"),
+    saveError: t("settings.chat.toolResultLimitSaveError"),
+  });
 
   const note = settings?.lockedByEnvironment
     ? t("settings.chat.toolResultLimitLocked")
@@ -335,7 +293,13 @@ function ToolResultLimitRow() {
         disabled={!settings || saving || settings.lockedByEnvironment}
         onValueChange={(value) => {
           const next = Number(value);
-          if (settings && next !== settings.maxChars) void save(next);
+          if (!settings || next === settings.maxChars) return;
+          void save(() =>
+            updateToolResultLimit(
+              next,
+              t("settings.chat.toolResultLimitSaveError"),
+            ),
+          );
         }}
       >
         <SelectTrigger
@@ -505,13 +469,11 @@ export function ChatTab() {
   const setThinkingVisibility = useChatPreferencesStore(
     (state) => state.setThinkingVisibility,
   );
-  const [currentDatePrompt, setCurrentDatePrompt] =
-    useState<CurrentDatePromptSettings | null>(null);
-  const [currentDatePromptError, setCurrentDatePromptError] = useState<
-    string | null
-  >(null);
-  const [isSavingCurrentDatePrompt, setIsSavingCurrentDatePrompt] =
-    useState(false);
+  const currentDate = useServerSetting({
+    load: () => loadCurrentDatePrompt(t("settings.chat.currentDate.loadError")),
+    loadError: t("settings.chat.currentDate.loadError"),
+    saveError: t("settings.chat.currentDate.saveError"),
+  });
   const toolVisibility = useChatPreferencesStore(
     (state) => state.toolVisibility,
   );
@@ -530,6 +492,8 @@ export function ChatTab() {
   const setFollowUpQuestions = useChatPreferencesStore(
     (state) => state.setFollowUpQuestions,
   );
+  const askBeforePaid = useCreateImageStore((state) => state.askBeforePaid);
+  const setAskBeforePaid = useCreateImageStore((state) => state.setAskBeforePaid);
   // Fold cannot coexist with always expanded; the stored fold preference is kept so it comes back.
   const foldBlockedByAlwaysExpanded = toolVisibility === "expanded";
   const pastedTextMinChars = useChatPreferencesStore(
@@ -549,46 +513,14 @@ export function ChatTab() {
     void hydratePersistedSettings();
   }, [hydratePersistedSettings]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void loadCurrentDatePrompt(t("settings.chat.currentDate.loadError"))
-      .then((settings) => {
-        if (cancelled) return;
-        setCurrentDatePrompt(settings);
-        setCurrentDatePromptError(null);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setCurrentDatePromptError(
-          error instanceof Error
-            ? error.message
-            : t("settings.chat.currentDate.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
   const saveCurrentDatePrompt = async (enabled: boolean) => {
-    setIsSavingCurrentDatePrompt(true);
-    setCurrentDatePromptError(null);
-    try {
-      const settings = await updateCurrentDatePrompt(
+    const saved = await currentDate.save(() =>
+      updateCurrentDatePrompt(
         enabled,
         t("settings.chat.currentDate.saveError"),
-      );
-      setCurrentDatePrompt(settings);
-      void refreshContextUsage({ invalidate: true });
-    } catch (error) {
-      setCurrentDatePromptError(
-        error instanceof Error
-          ? error.message
-          : t("settings.chat.currentDate.saveError"),
-      );
-    } finally {
-      setIsSavingCurrentDatePrompt(false);
-    }
+      ),
+    );
+    if (saved) void refreshContextUsage({ invalidate: true });
   };
 
   return (
@@ -723,20 +655,20 @@ export function ChatTab() {
           label={t("settings.chat.currentDate.label")}
           description={t("settings.chat.currentDate.description")}
           below={
-            currentDatePromptError ? (
+            currentDate.error ? (
               <span
                 role="alert"
                 className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive"
               >
-                {currentDatePromptError}
+                {currentDate.error}
               </span>
             ) : null
           }
         >
           <Switch
             aria-label={t("settings.chat.currentDate.label")}
-            checked={currentDatePrompt?.enabled ?? false}
-            disabled={!currentDatePrompt || isSavingCurrentDatePrompt}
+            checked={currentDate.settings?.enabled ?? false}
+            disabled={!currentDate.settings || currentDate.saving}
             onCheckedChange={(enabled) => void saveCurrentDatePrompt(enabled)}
           />
         </SettingsRow>
@@ -927,6 +859,17 @@ export function ChatTab() {
             onCheckedChange={setFollowUpQuestions}
           />
         </SettingsRow>
+        <SettingsRow label={t("paidPicture.setting")} description={t("paidPicture.settingDescription")}>
+          <Switch
+            aria-label={t("paidPicture.setting")}
+            checked={askBeforePaid}
+            onCheckedChange={setAskBeforePaid}
+          />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.chat.webSearch.title")}>
+        {isOwner && <WebSearchRows />}
         <SettingsRow
           label={t("settings.chat.webSearch.images")}
           description={t("settings.chat.webSearch.imagesDescription")}

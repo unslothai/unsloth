@@ -10,13 +10,11 @@ import {
 } from "@/lib/managed-engine";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
-  engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
   nonStackEngineFields,
 } from "./lib/engine-launch-fields";
 import { useChatArtifactsStore } from "./artifacts/store";
 import { MemoryMenuItem } from "./memory-menu-item";
-import { mlxRuntimeStateFrom } from "./lib/mlx-runtime-state";
 import { offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
 import { llamaServerLoadFields } from "./lib/load-request";
 import {
@@ -34,6 +32,7 @@ import {
   composerSubmitIntent,
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
 } from "./utils/composer-preferences";
 import { Button } from "@/components/ui/button";
@@ -121,7 +120,7 @@ import { isTauri } from "@/lib/api-base";
 import { classifiedAttachmentFiles, isVideoFile } from "@/lib/video-utils";
 import { newAttachmentId } from "./audio-attachment-adapter";
 import { isDownloadCancelled } from "@/lib/native-files";
-import { isMultimodalResponse, type LoadModelRequest } from "./types/api";
+import type { LoadModelRequest } from "./types/api";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
 import {
   CHAT_IMAGE_ACCEPT,
@@ -149,6 +148,7 @@ import {
   subscribeDraft,
   writeComposerDraft,
 } from "./utils/composer-draft";
+import { useSentDraftMemoryOff } from "./hooks/use-draft-memory-off";
 import { confirmStopRunningChatsIfNeeded } from "./utils/confirm-stop-running-chats";
 import { requestLocalPromptQueueStop } from "./utils/prompt-queue-boundary";
 import {
@@ -176,6 +176,7 @@ import { FolderAddIcon } from "@/lib/folder-icons";
 import { StopIcon } from "@/lib/media-control-icons";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatActive } from "./runtime-provider";
+import { LimitBanner } from "@/features/token-limit/limit-banner";
 import { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 import { useChatProjectScope } from "./chat-project-scope";
 import { claimThreadCreation } from "./utils/chat-thread-creation-claim";
@@ -201,17 +202,25 @@ import {
 } from "./api/prompts-api";
 import { PromptCountBadge } from "./prompt-storage/prompt-count-badge";
 import { insertSavedPrompt } from "./prompt-storage/insert-prompt";
+import { openAppsPage } from "@/features/connectors";
 import { McpComposerButton, useMcpMenu } from "./mcp-composer-button";
-import { ChatSkillsDialog } from "./components/chat-skills-dialog";
 import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
 import { PermissionModeComposerPill } from "./permission-mode-select";
-import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
+import {
+  committedReasoningBudget,
+  engineParamsFrom,
+  loadedModelState,
+  reasoningCapsFromLoad,
+} from "./lib/apply-inference-status-to-store";
 import {
   type ComparePaneKey,
-  useCompareReasoningStore,
   withComparePaneReasoning,
 } from "./stores/compare-reasoning-store";
-import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
+import { setCompareThinking } from "./stores/compare-settings-store";
+import {
+  resyncInferenceStatusAfterServerModelChange,
+  syncModelCapabilities,
+} from "./hooks/use-chat-model-runtime";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { NewProjectDialog } from "./components/lazy-project-dialogs";
 import { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
@@ -231,8 +240,11 @@ import {
 } from "@/features/model-picker";
 import { managedEngineFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
-import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
-import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
+import { fetchLoadExtraArgs, resolvePickConfig } from "@/features/model-picker/api/model-overrides";
+import {
+  dropShadowedExtraArgs,
+  sanitizeStoredExtraArgs,
+} from "@/features/model-picker/model-config/llama-extra-args";
 import { usePlatformStore } from "@/config/env";
 import {
   confirmTransformersUpgradeIfNeeded,
@@ -287,10 +299,7 @@ import {
   shouldPinDiffusionPlacement,
 } from "./lib/gpu-placement";
 import {
-  loadedGpuMemoryFields,
   reconcilePersistedGpuIds,
-  resolveLoadedSpeculativeSettings,
-  resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   persistGpuMemoryModeOnLoad,
   resolveSpeculativeSettingsForLoad,
@@ -351,8 +360,7 @@ export interface CompareHandle {
   waitForRunEnd: () => Promise<keyof typeof COMPARE_PANE_FAILURE_KEYS | null>;
 }
 
-// Inlined to avoid a new icon dep. Kept in sync with the main composer.
-// Built on call, like chatExportOptions, so an import cycle cannot leave an exporter undefined.
+// Keep in sync with the main composer.
 function composerExportFormats(t: ReturnType<typeof useT>) {
   return [
     { label: t("chatComposer.exportFormats.trainingJsonl"), fn: exportConversationRawJsonl },
@@ -369,7 +377,7 @@ function isNativeComposing(event: Event) {
   return "isComposing" in event && (event as InputEvent).isComposing === true;
 }
 
-// Mirrors thread.tsx: Chrome on WSL may never fire compositionend after IME commit.
+// Chrome on WSL may never fire compositionend after IME commit.
 const IME_STUCK_TIMEOUT_MS = 2500;
 
 function useDictation(
@@ -569,7 +577,11 @@ export function RegisterCompareHandle({
                 last.status.type === "incomplete" ? last.status.reason : null;
               if (live === "cancelled" || stamped === "cancelled") {
                 resolve("stopped");
-              } else if (live === "error" || stamped === "interrupted") {
+              } else if (
+                live === "error" ||
+                stamped === "interrupted" ||
+                stamped === "token_limit"
+              ) {
                 resolve("failed");
               } else {
                 resolve(null);
@@ -619,6 +631,7 @@ type CompareModelSelection = {
   ggufVariant?: string;
   isDiffusion?: boolean;
   config?: PerModelConfig;
+  configIsSaved?: boolean;
 };
 
 function cleanCompareChatTemplate(
@@ -645,7 +658,6 @@ function PillGlyph({ children }: { children: ReactNode }) {
   );
 }
 
-/** A drop from a portaled child (dialog) that React routes through here but it owns. */
 function isPortaledDrop(event: ReactDragEvent): boolean {
   const target = event.target as Element | null;
   return !target?.closest?.(".unsloth-composer-surface");
@@ -743,7 +755,7 @@ export function SharedComposer({
     if (incognito || text === remoteDraftRef.current) return;
     remoteDraftRef.current = null;
     if (shareDraft) publishDraft(text, draftSource);
-    // Emptied (a send, or cleared by hand): gone at once, so a reload can't bring back a sent prompt.
+    // Clear at once when emptied, so a reload can't bring back a sent prompt.
     if (text === "") {
       writeComposerDraft(draftKey, "");
       unsavedDraftRef.current = null;
@@ -766,6 +778,7 @@ export function SharedComposer({
     },
     [draftScope],
   );
+  useSentDraftMemoryOff(draftScope, text);
   const shortcutLabels = composerShortcutLabels(sendShortcut, isMacPlatform(), text);
   const [running, setRunning] = useState(false);
   const [comparing, setComparing] = useState(false);
@@ -801,7 +814,7 @@ export function SharedComposer({
       setCurrentText(next);
     });
   }, [syncDraft, draftSource, setCurrentText]);
-  // Attachments still classifying or converting; a ref so runPromptList reads it synchronously.
+  // Count of attachments still classifying or converting; a ref so runPromptList reads it synchronously.
   const attachingRef = useRef(0);
   useEffect(() => {
     textRef.current = text;
@@ -811,7 +824,6 @@ export function SharedComposer({
   const [overBox, setOverBox] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
   const [recentPrompts, setRecentPrompts] = useState<PromptEntry[]>([]);
   const [recentLists, setRecentLists] = useState<PromptListEntry[]>([]);
@@ -825,7 +837,7 @@ export function SharedComposer({
       const byRecent = [...rows].sort((a, b) => b.updatedAt - a.updatedAt);
       const pinnedIds = usePlusMenuPrefsStore.getState().pinnedPromptIds;
       const pinned = byRecent.filter((p) => pinnedIds.includes(p.id));
-      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.slice(0, 3));
+      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.filter((p) => !p.kind).slice(0, 3));
     } catch {
       // Clear, don't keep: a stale list row would run its cached items.
       if (seq === recentSeqRef.current) setRecentPrompts([]);
@@ -884,11 +896,7 @@ export function SharedComposer({
     return s.models.find((m) => m.id === checkpoint);
   });
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -968,9 +976,7 @@ export function SharedComposer({
     lastOpenRouterChosenModel
       ? lastOpenRouterChosenModel
       : externalSelection?.modelId;
-  // Kimi's $web_search builtin mandates thinking=disabled
-  // (https://platform.kimi.ai/docs/guide/use-web-search). Both pills stay clickable, but turning
-  // one on flips the other off, so the visible state matches what the backend sends.
+  // Kimi's $web_search requires thinking off: https://platform.kimi.ai/docs/guide/use-web-search
   const isKimiExternal = kimiSearchExcludesThinking(
     selectedExternalProvider?.providerType,
     externalSelection?.modelId,
@@ -982,14 +988,13 @@ export function SharedComposer({
     ] as const) {
       const ext = sel ? parseExternalModelId(sel.id) : null;
       const provider = ext
-        ? externalProvidersAll.find((p) => p.id === ext.providerId)
+        ? externalProviders.find((p) => p.id === ext.providerId)
         : undefined;
       if (ext && kimiSearchExcludesThinking(provider?.providerType, ext.modelId)) {
-        useCompareReasoningStore.getState().setChoice(pane, { enabled: !searchOn });
+        setCompareThinking(draftId, pane, { enabled: !searchOn });
       }
     }
   };
-  // Code never falls back to local execution when a hosted model lacks code support.
   const supportsBuiltinCodeExecution = providerSupportsBuiltinCodeExecution(
     selectedExternalProvider?.providerType,
     effectiveExternalModelId,
@@ -1013,9 +1018,7 @@ export function SharedComposer({
     createImageEnabled &&
     modelLoaded &&
     supportsBuiltinImageGeneration;
-  // Image-tier Gemini models always reject codeExecution and reject web_search on older ids, so gate
-  // strictly on provider builtin support: local `supportsTools` must not re-enable a pill the
-  // Gemini backend silently drops.
+  // Gemini image tier gates search on builtin support only; local supportsTools must not re-enable a dropped pill.
   const isGeminiImageTier =
     isExternalGemini && supportsBuiltinImageGeneration;
   const searchDisabled =
@@ -1042,14 +1045,11 @@ export function SharedComposer({
   const codeDisabled =
     (modelLoaded && (isGeminiImageTier || !canRunCode)) ||
     imageModeDisablesCode;
-  // Fetch pill: Anthropic-only (web_fetch_20250910 / web_fetch_20260209).
   const webFetchDisabled = !modelLoaded || !supportsBuiltinWebFetch;
   const showWebFetchPill = supportsBuiltinWebFetch;
   const ragDisabled =
     modelLoaded && ((!externalUsesStudioTools && isExternalModel) || !supportsTools);
   const showRagPill = !isExternalModel || externalUsesStudioTools;
-  // Above 4 pills, collapse to icons only. Compare, Search, Tools and permissions always show.
-  // Narrow viewports collapse too: the labelled row is wider than a phone-width composer.
   const isMobile = useIsMobile();
   const pillCount =
     4 +
@@ -1171,7 +1171,6 @@ export function SharedComposer({
     advanceQueue();
   }, [running, comparing]);
 
-  // The single composer's editor frame (animated height), measured by hand: no autosize here.
   const inputId = useId();
   const uiSpaceScale = useUiSpaceScale();
   const minEditorHeight = Math.round((16 + 24) * uiSpaceScale);
@@ -1368,7 +1367,7 @@ export function SharedComposer({
   const overWindow = useWindowFileDrop(chatActive, () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR), (files) => void addFiles(files));
   const dragging = overBox || overWindow;
 
-  // Plain paste: a paste event carries no modifiers, so the chord is read from the keydown before it.
+  // A paste event carries no modifiers, so the chord is read from the prior keydown.
   const plainPasteAtRef = useRef(0);
   const handleFilePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1380,7 +1379,6 @@ export function SharedComposer({
           trackAttaching(async () => {
             // Classify first so a pasted audio-only 3GP is not rejected by extension.
             const files = await classifiedAttachmentFiles(pasted);
-            // Let addFiles report audio and image size errors.
             const supported = files.some(
               (file) => isAudioAttachmentFile(file) || isChatImageFile(file),
             );
@@ -1666,12 +1664,6 @@ export function SharedComposer({
         }
         const currentStore = useChatRuntimeStore.getState();
         const config = sel.config ?? null;
-        // Never the other pane's config; no saved config means all-null defaults.
-        const resolved = config
-          ? { config, remembered: true }
-          : resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null);
-        const ownConfig = resolved.config;
-        const ownRemembered = resolved.remembered;
         const isAlreadyActive =
           currentStore.params.checkpoint === sel.id &&
           (currentStore.activeGgufVariant ?? null) ===
@@ -1680,6 +1672,19 @@ export function SharedComposer({
           applyCompareStopDecision();
           return "ready";
         }
+        // Never the other pane's config.
+        const local = config
+          ? { config, remembered: true }
+          : resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null);
+        const saved =
+          config && !sel.configIsSaved
+            ? config
+            : await resolvePickConfig(sel.id, sel.id, sel.ggufVariant, () =>
+                local.remembered ? local.config : null,
+              );
+        throwIfCompareCancelled(compareSignal);
+        const ownConfig = saved ?? local.config;
+        const ownRemembered = saved !== null;
         const targetIsGguf =
           (sel.ggufVariant ?? null) != null ||
           sel.id.toLowerCase().endsWith(".gguf");
@@ -1725,7 +1730,7 @@ export function SharedComposer({
                 sel.id,
                 sel.ggufVariant ?? null,
               );
-              const cleaned = clean(resolvedArgs.tokens);
+              const cleaned = dropShadowedExtraArgs(clean(resolvedArgs.tokens), ownConfig);
               if (cleaned.length > 0) {
                 ownConfig.llamaExtraArgs = cleaned;
               } else if (resolvedArgs.explicit) {
@@ -1789,7 +1794,7 @@ export function SharedComposer({
         if (ownConfig.selectedGpuIds != null) {
           await ensureGpuDeviceCache();
         }
-        // A pane's own split is sent; the shared snapshot is not, as it is bounded by another GGUF.
+        // A pane's own split is sent, but not the shared snapshot's: that is bounded by another GGUF.
         const {
           gpuMemoryMode: effectiveGpuMemoryMode,
           gpuLayers: effectiveGpuLayers,
@@ -1885,8 +1890,7 @@ export function SharedComposer({
             isMlx: targetIsMlx,
             engine: paneEngineFields.engine,
           }),
-          // GGUF-only: a non-GGUF target must not inherit a hidden GGUF GPU pick. A manual DiffusionGemma
-          // split keeps its layer count, or it is judged a full-GGUF occupant.
+          // GGUF targets only; a manual DiffusionGemma split keeps its layers, or is judged a full-GGUF occupant.
           ...(targetIsGguf
             ? {
                 gpu_memory_mode: effectiveGpuMemoryMode,
@@ -1901,7 +1905,7 @@ export function SharedComposer({
           signal: compareSignal,
         });
         throwIfCompareCancelled(compareSignal);
-        // Same offer as the primary picker: the default engine cannot run it (#8861).
+        // Offer a managed engine, as the primary picker does: the default engine cannot run this model (#8861).
         const engineOffer =
           paneEngine === "auto" ? validation.managed_engine_offer : null;
         if (engineOffer) {
@@ -1954,7 +1958,7 @@ export function SharedComposer({
             forceCancelActive:
               compareStopDecision?.forceCancelActive ?? false,
           });
-          // Unloads the active model even if the swap fails; a later cancel must stop the UI pointing at it.
+          // The upgrade unloads the active model even if the swap fails; a later cancel must stop the UI pointing at it.
           if (
             useTransformersUpgradeDialogStore
               .getState()
@@ -2010,8 +2014,7 @@ export function SharedComposer({
         });
         compareRunsRef.current.setLoadingModel(run, null);
         throwIfCompareCancelled(compareSignal);
-        // Keep a compare pane's per-model speculative choice load-local: persist the global preference
-        // only when it came from global settings, and never from MLX, which only reads it.
+        // Persist speculative type only if it came from global settings, and never from MLX.
         if (ownConfig.speculativeType == null && !targetIsMlx) {
           saveSpeculativeType(effectiveSpeculativeType);
         }
@@ -2031,6 +2034,8 @@ export function SharedComposer({
               ? effectiveMaxSeqLength
               : null),
         );
+        // Set before the checkpoint, which New chat saves with this path; a stale path would make Apply reload it.
+        useChatRuntimeStore.setState({ activeLoadId: resp.model === sel.id ? null : sel.id });
         store.setCheckpoint(
           resp.model,
           resp.is_gguf ? (sel.ggufVariant ?? undefined) : null,
@@ -2052,6 +2057,7 @@ export function SharedComposer({
                       ...reasoningCapsFromLoad(resp),
                     },
                     pane,
+                    draftId,
                   ).reasoningEnabled,
                 resp.gguf_variant ?? sel.ggufVariant,
               ),
@@ -2070,6 +2076,7 @@ export function SharedComposer({
               loadedContextLength: loadedContextFields(resp).loadedContextLength,
             }),
             ...paneQwenParams,
+            ...engineParamsFrom(resp, paneEngineFields.load_in_4bit),
             ...(targetIsGguf
               ? {}
               : {
@@ -2111,45 +2118,13 @@ export function SharedComposer({
             ? (ownConfig.nUbatch ?? null)
             : null;
         useChatRuntimeStore.setState({
-          supportsReasoning: resp.supports_reasoning ?? false,
-          reasoningAlwaysOn: resp.reasoning_always_on ?? false,
-          ...reasoningCapsFromLoad(resp),
-          supportsPreserveThinking: resp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(resp),
-          supportsTools: resp.supports_tools ?? false,
+          ...loadedModelState(resp),
           deepResearchEnabled: resolveToolsEnabledOnLoad(
             resp.supports_tools ?? false,
           ).deepResearchEnabled,
-          kvCacheDtype: resp.cache_type_kv ?? null,
-          loadedKvCacheDtype: resp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: resp.effective_cache_type_kv ?? resp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(resp),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          reasoningBudget:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget ?? ownConfig.reasoningBudget)
-              : -1,
-          loadedReasoningBudget:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget ?? ownConfig.reasoningBudget)
-              : -1,
-          reasoningBudgetMessage:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget_message ??
-                ownConfig.reasoningBudgetMessage)
-              : "",
-          loadedReasoningBudgetMessage:
-            (targetIsGguf || targetIsMlx) && !(resp.is_diffusion ?? false)
-              ? (resp.reasoning_budget_message ??
-                ownConfig.reasoningBudgetMessage)
-              : "",
-          loadedReasoningBudgetRequested: (targetIsGguf || targetIsMlx) && !resp.is_diffusion
-            ? (resp.requested_reasoning_budget ?? ownConfig.reasoningBudget)
-            : -1,
-          loadedReasoningBudgetMessageRequested: (targetIsGguf || targetIsMlx) && !resp.is_diffusion
-            ? (resp.requested_reasoning_budget_message ?? ownConfig.reasoningBudgetMessage)
-            : "",
+          ...committedReasoningBudget(resp, targetIsGguf || targetIsMlx ? ownConfig : null),
           nBatch: committedNBatch,
           loadedNBatch: committedNBatch,
           nUbatch: committedNUbatch,
@@ -2164,61 +2139,17 @@ export function SharedComposer({
             resp.requested_llama_extra_args !== undefined
               ? (resp.requested_llama_extra_args ?? [])
               : (ownConfig.llamaExtraArgs ?? null),
-          tensorParallel: resp.tensor_parallel ?? false,
-          loadedTensorParallel: resp.tensor_parallel ?? false,
-          loadedEngine: resp.engine ?? "auto",
-          loadedEnginePrecision: resp.engine_precision ?? "auto",
-          loadedEngineParallelism: resp.engine_parallelism ?? "tensor",
-          loadedEngineLaunch: engineLaunchFieldsFrom(resp),
-          loadedDisableVision: resp.disable_vision ?? false,
-          disableVision: resp.disable_vision ?? false,
-          defaultChatTemplate: resp.chat_template ?? null,
           chatTemplateOverride: effectiveChatTemplateOverride,
           loadedChatTemplateOverride: effectiveChatTemplateOverride,
-          loadedCustomContextLength: keepCustomCtx,
-          ...loadedGpuMemoryFields(resp),
-          loadedIsDiffusion: resp.is_diffusion ?? false,
-          loadedIsMultimodal: isMultimodalResponse(resp),
-          loadedVisionDisabledByUser: resp.vision_disabled_by_user ?? false,
-          mmprojFallbackReason: resp.mmproj_fallback_reason ?? null,
-          activeModelIsLocal: resp.is_local_model ?? false,
           customContextLength: keepCustomCtx,
-          ...loadedContextFields(resp),
+          loadedCustomContextLength: keepCustomCtx,
           // Compare loads carry no native lease; clear any stale token/expiry.
           activeNativePathToken: null,
           activeNativePathExpiresAtMs: null,
-          ...resolveLoadedSpeculativeSettings(resp),
         });
         loadedFromConfig = config != null;
         // /api/models/list can lag the model's actual state.
-        const currentModels = useChatRuntimeStore.getState().models;
-        const idx = currentModels.findIndex((m) => m.id === sel.id);
-        const synced = {
-          isVision: Boolean(resp.is_vision),
-          isGguf: Boolean(resp.is_gguf),
-          isMlx: Boolean(resp.is_mlx),
-          isAudio: Boolean(resp.is_audio),
-          audioType: resp.audio_type ?? null,
-          hasAudioInput: Boolean(resp.has_audio_input),
-          hasVideoInput: Boolean(resp.has_video_input),
-          speaks: Boolean(resp.speaks),
-          chatAudio: Boolean(resp.chat_audio),
-        };
-        if (idx === -1) {
-          store.setModels([
-            ...currentModels,
-            {
-              id: sel.id,
-              name: resp.display_name ?? sel.id,
-              isLora: sel.isLora,
-              ...synced,
-            },
-          ]);
-        } else {
-          const next = [...currentModels];
-          next[idx] = { ...next[idx], ...synced };
-          store.setModels(next);
-        }
+        syncModelCapabilities(sel.id, { ...resp, is_lora: sel.isLora });
         return resp.status;
       }
 
@@ -2438,18 +2369,19 @@ export function SharedComposer({
       ) {
         composingRef.current = true;
         refreshStuckImeTimer();
+        if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
     }
-    // Non-IME key while composingRef is stuck; mirrors the fix in thread.tsx.
+    // Mirrors thread.tsx: Enter is swallowed once per composition, any other key releases the ref.
     if (composingRef.current) {
-      // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
         if (!e.shiftKey) {
           e.preventDefault();
         }
         refreshStuckImeTimer();
+        imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
@@ -2536,11 +2468,8 @@ export function SharedComposer({
     () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = supportsTools;
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
-  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -2548,7 +2477,7 @@ export function SharedComposer({
       if (connectorsShown) void mcpMenu.refresh();
     } else search.reset();
   };
-  // Same as ComposerToolsMenu: here the single-chat composer is backgrounded and never opens.
+  // The single-chat composer is backgrounded here and never opens.
   const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
   useEffect(() => {
     if (imagePickerOpen && !plusOpen && chatActive) setPlusMenuOpen(true);
@@ -2637,12 +2566,9 @@ export function SharedComposer({
   );
 
   const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
-    // Compare runs no research, so the item has nothing to offer here.
     deepResearch: null,
-    // A compare pane is one model per side, never a character chat.
     characters: null,
     assistants: null,
-    // Two drafts here, nothing single to rewrite.
     enhancePrompt: null,
     createImage: <CreateImageMenuItem />,
     browserUse: <BrowserAgentMenuItem />,
@@ -2654,7 +2580,7 @@ export function SharedComposer({
           ragEnabled && !ragDisabled ? "text-primary font-medium" : undefined
         }
         onSelect={() => {
-          // As in the main composer: a hidden files panel comes back rather than RAG turning off.
+          // A hidden files panel comes back rather than RAG turning off.
           const { ragPanelHidden, setRagPanelHidden } = useChatRuntimeStore.getState();
           if (ragEnabled && ragPanelHidden) {
             setRagPanelHidden(false);
@@ -2680,9 +2606,8 @@ export function SharedComposer({
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
-    // Two chats at once, so this is the account-wide switch only.
-    memory: <MemoryMenuItem />,
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
+    memory: <MemoryMenuItem pairId={draftId} />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
@@ -2835,7 +2760,7 @@ export function SharedComposer({
                     const next = searchOn(toolsEnabled);
                     setToolsEnabled(next);
                     syncKimiPaneThinking(next);
-                    // Mirror the Search pill: Kimi forbids search + thinking together.
+                    // Kimi forbids search and thinking together.
                     if (isKimiExternal) {
                       setReasoningEnabled(!next, { persist: false });
                       applyQwenThinkingParams(!next);
@@ -2865,7 +2790,6 @@ export function SharedComposer({
                   }
                   onSelect={() => setCodeToolsEnabled(searchOn(codeToolsEnabled))}
                 >
-                  {/* Scale, not width: an oversized box pushed the label out of line. */}
                   <HugeiconsIcon
                     icon={CodeIcon}
                     strokeWidth={2}
@@ -2884,7 +2808,6 @@ export function SharedComposer({
                 </DropdownMenuItem>
     ),
   };
-  // Search reaches a section's rows even when its pin hides it.
   const sectionShown = (key: string) =>
     (!!query || plusPins[key as PlusMenuItemId] !== false) &&
     (key === "connectedApps" ? connectors != null : skillMatches.length > 0 || addSkillShown);
@@ -2898,16 +2821,17 @@ export function SharedComposer({
     ...Object.keys(contextualRows).filter((key) => contextualRows[key].after === id),
   ];
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
-    // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
+    // Tool support is unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
-    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
+    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)) }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
     key === "connectedApps" ? (
@@ -2915,9 +2839,9 @@ export function SharedComposer({
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );
@@ -2928,13 +2852,15 @@ export function SharedComposer({
   return (
     <div
       className="relative flex w-full flex-col"
-      // Compare mode's composer, same as the thread's: find searches the conversation, not the
-      // chrome around it. This one is rendered from `chat-page.tsx`, outside the marked one.
+      // Find must skip this composer; chat-page.tsx renders it outside the marked one.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       data-writing-expanded={isWritingExpanded ? "true" : undefined}
     >
       <ChatAudioUploadMount audioUpload={audioUpload} />
       <ToolCallsPausedNotice
+        checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
+      />
+      <LimitBanner
         checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
       />
 
@@ -2956,8 +2882,7 @@ export function SharedComposer({
         }}
         onDragLeave={() => setOverBox(false)}
         onDrop={(e) => {
-          // Phase 1 native model drops own Tauri local-path drops. Restore browser attachment drops in
-          // Tauri once Phase 1d adds token bridging.
+          // Native drops own Tauri path drops; browser attachment drops there await token bridging.
           if (isTauri || isPortaledDrop(e)) return;
           e.preventDefault();
           setOverBox(false);
@@ -2965,7 +2890,6 @@ export function SharedComposer({
         }}
       >
         <HolidayComposerFrost />
-        {/* Gemini-style drop affordance, mirrored from the single composer; blurred only while shown (see thread.tsx). */}
         <div
           className={`pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-1 overflow-hidden rounded-[inherit] bg-background/90 transition-opacity duration-150 dark:bg-card/90 ${dragging ? "opacity-100 backdrop-blur-sm" : "opacity-0"}`}
         >
@@ -2976,10 +2900,7 @@ export function SharedComposer({
           />
           <span className="text-sm font-medium text-primary">{t("chatComposer.dropFiles")}</span>
         </div>
-        {/* Always mounted and hidden while empty, the way the assistant-ui composer's own
-            attachment strip is, so "no attachments" and "this markup moved" are different
-            observations rather than the same absent node. `empty:hidden` keeps the rendered
-            result identical to the previous conditional. */}
+        {/* Always mounted, so "no attachments" and "this markup moved" are distinguishable. */}
         <div
           data-composer-attachments=""
           className="mb-2 flex w-full flex-row flex-wrap items-center gap-2 px-1.5 pt-0.5 pb-1 empty:hidden"
@@ -3021,7 +2942,6 @@ export function SharedComposer({
 
         <div
           className="unsloth-composer-line"
-          // Always two rows: dictation types into the textarea, it never swaps in a bar.
           data-expanded="true"
         >
           <div
@@ -3056,16 +2976,6 @@ export function SharedComposer({
               onOpenChange={setNewProjectOpen}
             />
             {mcpMenu.dialogs}
-            <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={(open) => {
-          setSkillsDialogOpen(open);
-          if (!open) setSkillsDialogNew(false);
-        }}
-        startNew={skillsDialogNew}
-      />
-            {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
-                inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
               <DropdownMenuTrigger asChild={true}>
                 <button
@@ -3135,7 +3045,6 @@ export function SharedComposer({
                 {imagePickerOpen ? null : <PlusMenuFooter />}
               </DropdownMenuContent>
             </DropdownMenu>
-            {/* Active in compare mode; sits first. Click to exit back to single chat. */}
             <button
               type="button"
               onClick={handleExitCompare}
@@ -3149,8 +3058,7 @@ export function SharedComposer({
               </PillGlyph>
               <span>{t("chatComposer.comparePill")}</span>
             </button>
-            {/* Permission-level pill sits immediately after Compare and ahead of every other tool pill so the
-                Full access danger state reads first. */}
+            {/* Permission pill stays ahead of other tool pills so the Full access danger state reads first. */}
             <PermissionModeComposerPill side="top" />
             <button
               type="button"
@@ -3159,8 +3067,7 @@ export function SharedComposer({
                 const next = !toolsEnabled;
                 setToolsEnabled(next);
                 syncKimiPaneThinking(next);
-                // Kimi's $web_search builtin requires thinking=disabled, so toggle the Think pill off when Search is
-                // on, mirroring the backend. Per https://platform.kimi.ai/docs/guide/use-web-search.
+                // Kimi's $web_search needs thinking disabled: https://platform.kimi.ai/docs/guide/use-web-search
                 if (isKimiExternal) {
                   setReasoningEnabled(!next, { persist: false });
                   applyQwenThinkingParams(!next);
@@ -3224,7 +3131,7 @@ export function SharedComposer({
                 <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
-            {mcpEnabledForChat ? <McpComposerButton side="top" /> : null}
+            <McpComposerButton side="top" />
             <SkillsComposerButton side="top" />
           </div>
           <div
@@ -3242,9 +3149,7 @@ export function SharedComposer({
                 data-type-to-activate="composer"
                 value={text}
                 onChange={(e) => {
-                  // ALWAYS mirror the DOM value into React state, even during IME composition: the controlled `value`
-                  // must match the DOM at all times, else an unrelated parent re-render reconciles the textarea back
-                  // to the stored value mid-composition, wiping the preedit (#5318).
+                  // Always mirror the DOM value, even mid-IME, or a parent re-render wipes the preedit (#5318).
                   setCompositionState(isNativeComposing(e.nativeEvent));
                   setCurrentText(e.target.value);
                 }}
@@ -3259,6 +3164,7 @@ export function SharedComposer({
                   setCompositionState(true);
                 }}
                 onCompositionUpdate={() => {
+                  imeSessionOpenRef.current = true;
                   refreshStuckImeTimer();
                 }}
                 onCompositionEnd={(e: CompositionEvent<HTMLTextAreaElement>) => {
@@ -3277,18 +3183,14 @@ export function SharedComposer({
                 onPaste={handleFilePaste}
                 onBlur={() => {
                   plainPasteAtRef.current = 0;
-                  // Mac: switching input methods can fire compositionstart without a matching compositionend,
-                  // leaving composingRef pinned. The OS always commits or cancels before focus is lost.
+                  // Mac input-method switches can skip compositionend, leaving composingRef pinned.
                   imeSessionOpenRef.current = false;
                   setCompositionState(false);
                 }}
                 placeholder={t("chatComposer.comparePlaceholder")}
-                // dir="auto" detects RTL from the first strong character; no effect on LTR scripts. Kept next to
-                // the placeholder: the IME smoke reads this pair out of the source.
+                // Keep dir next to placeholder: the IME smoke reads this pair from the source.
                 dir="auto"
-                // aui-composer-input carries no styling anywhere; it is the name both composers answer to, so one
-                // selector can mean "the composer" whichever is on screen. Escape's decline exception and the
-                // dictation foreground check rely on it.
+                // aui-composer-input is unstyled; Escape's decline exception and dictation foreground check rely on it.
                 className="aui-composer-input unsloth-composer-input"
                 rows={1}
               />

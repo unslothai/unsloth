@@ -44,7 +44,7 @@ def _decode_for(model, trainer_file):
 
     check = rl._densify_packed_head_check(trainer_file, trainer_file, ("model", "args"))
     scope = {}
-    exec("def init(model):\n" + textwrap.indent(check + "pass", "    "), scope)
+    exec("def init(model, args = None):\n" + textwrap.indent(check + "pass", "    "), scope)
     scope["init"](model)
 
 

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Checks symbols unsloth-zoo expects exist in vLLM >= 0.9.0 by GitHub fetch, without pip or GPU."""
 
 from __future__ import annotations
 
@@ -17,7 +16,6 @@ from tests.version_compat import _matrix_cache
 from tests.version_compat._fetch import NETWORK_ERRORS, read_url
 
 
-# Derived from PyPI: a hand-kept list silently stops covering new minors.
 _VLLM_MIN_VERSION = (0, 9, 0)
 
 # Fallback must reach the frontier, or new guards are skipped while reporting green.
@@ -63,7 +61,6 @@ _VLLM_TAGS_FALLBACK = [
 
 
 def _stable_release_tags() -> list[str]:
-    """Stable releases only: all-numeric, no rc/dev/post or yanked; hotfixes may have four components."""
     try:
         releases = json.loads(read_url("https://pypi.org/pypi/vllm/json", 20).decode("utf-8"))[
             "releases"
@@ -85,7 +82,6 @@ def _stable_release_tags() -> list[str]:
     return ["v" + ".".join(str(p) for p in parts) for parts in sorted(versions)]
 
 
-# One list for every xdist worker: see tests/version_compat/_matrix_cache.py.
 _MATRIX_CACHE_ENV = "PYTEST_VLLM_MATRIX_FILE"
 
 VLLM_TAGS = _matrix_cache.resolve(_MATRIX_CACHE_ENV, _stable_release_tags) + ["main"]
@@ -93,7 +89,7 @@ VLLM_TAGS = _matrix_cache.resolve(_MATRIX_CACHE_ENV, _stable_release_tags) + ["m
 
 @functools.lru_cache(maxsize = None)
 def _ref_resolves(repo: str, ref: str) -> bool:
-    """Asks the ref itself: a renamed file would wrongly skip the tag; only an explicit 200 counts."""
+    """Ask the ref itself, since a renamed file would wrongly skip the tag."""
     status = _api_status(f"repos/{repo}/commits/{ref}")
     if status is not None:
         return status == 200
@@ -104,19 +100,18 @@ def _tag_exists(tag: str) -> bool:
     return _ref_resolves("vllm-project/vllm", tag)
 
 
-# vLLM 0.28 moved bitsandbytes to vllm-bnb-plugin, which re-exports the same names.
+# vLLM 0.28 moved bitsandbytes to vllm-bnb-plugin, which re-exports the names.
 VLLM_BNB_IN_TREE = "vllm/model_executor/layers/quantization/bitsandbytes.py"
 VLLM_BNB_PLUGIN_REPO = "vllm-project/vllm-bnb-plugin"
 VLLM_BNB_PLUGIN_PATH = "vllm_bnb_plugin/bitsandbytes.py"
 
 
-# A released tag, never `main`: see _plugin_ref.
 VLLM_BNB_PLUGIN_FALLBACK_REF = "v0.0.3"
 
 
 @functools.lru_cache(maxsize = None)
 def _plugin_ref() -> str | None:
-    """Never main: an unreleased fix would hide a broken published plugin; None is a skip, not a verdict."""
+    """Never main, where an unreleased fix would hide a broken published plugin."""
     version = None
     try:
         body = read_url("https://pypi.org/pypi/vllm-bnb-plugin/json", 20)
@@ -129,7 +124,7 @@ def _plugin_ref() -> str | None:
     return None
 
 
-# Only these two are required: zoo subclasses/replaces them; apply_bnb_4bit is hasattr-checked.
+# Only these two are required; apply_bnb_4bit is hasattr-checked.
 VLLM_BNB_SYMBOLS = (
     "BitsAndBytesConfig",
     "BitsAndBytesLinearMethod",
@@ -138,7 +133,6 @@ VLLM_BNB_SYMBOLS = (
 
 @functools.lru_cache(maxsize = None)
 def _api_status(path: str) -> int | None:
-    """GitHub API HTTP status for a path; None when unreachable or rate limited, not a verdict."""
     req = urllib.request.Request(f"https://api.github.com/{path}", method = "HEAD")
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
@@ -154,7 +148,6 @@ def _api_status(path: str) -> int | None:
 
 @functools.lru_cache(maxsize = None)
 def _fetch_text(repo: str, ref: str, path: str) -> str | None:
-    """Fetch a file's text from GitHub, None on 404; cached because uncached fetches get rate limited."""
     url = f"https://raw.githubusercontent.com/{repo}/{ref}/{path}"
     req = urllib.request.Request(url)
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -172,8 +165,6 @@ def _fetch_text(repo: str, ref: str, path: str) -> str | None:
 
 @pytest.fixture(autouse = True)
 def _skip_when_the_tag_is_absent(request):
-    """A PyPI release with no git tag 404s on every path; that is not a
-    compatibility failure, so skip it rather than report our code broken."""
     if "tag" not in request.fixturenames:
         return
     tag = request.getfixturevalue("tag")
@@ -186,7 +177,6 @@ def _has_def(
     name: str,
     kind: str = "any",
 ) -> bool:
-    """Grep for `class Name`/`def name`/`Name = ...`; avoids ast.parse so one bad line doesn't false-fail."""
     if kind in ("any", "class") and re.search(rf"^class\s+{re.escape(name)}\b", src, re.MULTILINE):
         return True
     if kind in ("any", "func") and re.search(
@@ -200,7 +190,6 @@ def _has_def(
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_vllm_lora_request_hard_imports(tag: str):
-    """LoRARequest, get_adapter_absolute_path, PEFTHelper -- hard-imported by unsloth-zoo's vllm_lora_worker_manager."""
     src = _fetch_text("vllm-project/vllm", tag, "vllm/lora/request.py")
     assert src is not None, f"vllm/lora/request.py missing in {tag}"
     assert _has_def(
@@ -222,7 +211,6 @@ def test_vllm_lora_request_hard_imports(tag: str):
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_vllm_config_lora_config(tag: str):
-    """vllm.config.LoRAConfig -- hard-imported at module top of unsloth_zoo.vllm_lora_worker_manager."""
     candidates = [
         "vllm/config/__init__.py",
         "vllm/config.py",
@@ -241,7 +229,6 @@ def test_vllm_config_lora_config(tag: str):
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_vllm_lora_models_either_path(tag: str):
-    """The LoRA model/manager symbols must resolve via EITHER vllm.lora.models OR the post-#30253 split path."""
     needed = {
         "LoRAModel": ("class", None),
         "LoRAModelManager": ("class", None),
@@ -279,7 +266,6 @@ def test_vllm_lora_models_either_path(tag: str):
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_vllm_worker_lora_manager_class(tag: str):
-    """vllm.lora.worker_manager.WorkerLoRAManager -- unsloth-zoo subclasses it; signature drives old_init vs new_init."""
     src = _fetch_text("vllm-project/vllm", tag, "vllm/lora/worker_manager.py")
     if src is None:
         alt = _fetch_text("vllm-project/vllm", tag, "vllm/v1/worker/lora_model_runner_mixin.py")
@@ -296,7 +282,6 @@ def test_vllm_worker_lora_manager_class(tag: str):
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_lora_request_no_removed_kwargs(tag: str):
-    """vLLM renamed lora_local_path -> lora_path -> lora_dir; assert LoRARequest still accepts lora_dir or lora_path."""
     src = _fetch_text("vllm-project/vllm", tag, "vllm/lora/request.py")
     assert src is not None
     has_dir = bool(re.search(r"\blora_dir\b", src))
@@ -304,9 +289,7 @@ def test_lora_request_no_removed_kwargs(tag: str):
     assert has_dir or has_path, f"{tag}: vllm.lora.request has neither lora_dir nor lora_path"
 
 
-# unsloth-zoo refuses standby on vllm 0.10.x (bad_alloc) and 0.14.x (illegal address).
 def _vllm_zoo_local_path() -> str | None:
-    """Return the on-runner path to unsloth_zoo.vllm_utils source, or None."""
     try:
         import importlib.util
         spec = importlib.util.find_spec("unsloth_zoo.vllm_utils")
@@ -318,7 +301,6 @@ def _vllm_zoo_local_path() -> str | None:
 
 
 def test_unsloth_zoo_standby_guards_present():
-    """Sanity: the two hard-error windows exist in unsloth_zoo.vllm_utils; catches a revert that drops them."""
     path = _vllm_zoo_local_path()
     if path is None:
         pytest.skip("unsloth_zoo not installed on runner")
@@ -335,14 +317,12 @@ def test_unsloth_zoo_standby_guards_present():
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_vllm_bitsandbytes_symbols_have_a_home(tag: str):
-    """unsloth_zoo's bnb symbols must exist in the vLLM tree or the plugin; vLLM 0.28 moved them out."""
     in_tree = _fetch_text("vllm-project/vllm", tag, VLLM_BNB_IN_TREE)
     if in_tree is not None:
         missing = [s for s in VLLM_BNB_SYMBOLS if not _has_def(in_tree, s)]
         assert not missing, f"{tag}: in-tree bitsandbytes is missing {missing}"
         return
 
-    # Out of tree from 0.28 and versioned separately, so use the published release.
     plugin_ref = _plugin_ref()
     if plugin_ref is None:
         pytest.skip(
@@ -368,13 +348,11 @@ VLLM_UNSTACK_HELPERS = ("get_rename_mapper", "get_unstacked_mapper")
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_weights_mapper_unstack_helper_is_named_as_expected(tag: str):
-    """vLLM 0.29 renamed get_unstacked_mapper to get_rename_mapper; probe both or LoRA names fuse."""
     src = _fetch_text("vllm-project/vllm", tag, VLLM_WEIGHTS_MAPPER_PATH)
     if src is None:
         pytest.skip(f"{tag}: {VLLM_WEIGHTS_MAPPER_PATH} not present")
     if "orig_to_new_stacked" not in src:
         pytest.skip(f"{tag}: WeightsMapper has no stacked maps, nothing to strip")
-    # Indented, so not _has_def, which anchors at column 0.
     assert any(
         re.search(rf"^\s*def\s+{name}\b", src, re.MULTILINE) for name in VLLM_UNSTACK_HELPERS
     ), (
@@ -390,12 +368,11 @@ VLLM_QUANT_REGISTRY_PATH = "vllm/model_executor/layers/quantization/__init__.py"
 
 @pytest.mark.parametrize("tag", VLLM_TAGS)
 def test_out_of_tree_quant_registry_is_still_a_dict(tag: str):
-    """unsloth_zoo rewrites the registered bnb config through this dict, since
-    a plugin registers the class object and a module swap never reaches it."""
+    """Plugins register the class object, so unsloth_zoo rewrites bnb config via this dict."""
     src = _fetch_text("vllm-project/vllm", tag, VLLM_QUANT_REGISTRY_PATH)
     if src is None:
         pytest.skip(f"{tag}: {VLLM_QUANT_REGISTRY_PATH} not present")
-    # A read-only mapping would keep the name check green while item assignment breaks.
+    # A read-only mapping would pass a name check while item assignment breaks.
     assert re.search(
         r"^_CUSTOMIZED_METHOD_TO_QUANT_CONFIG\s*(?::[^=\n]+)?=\s*(?:\{|dict\()",
         src,

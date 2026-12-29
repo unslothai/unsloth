@@ -31,7 +31,7 @@ function queuedEntry(overrides: Partial<ApiMonitorEntry> = {}): ApiMonitorEntry 
 
 test("throughput rates the decode window, not the queue wait", () => {
   const stats = computeStats([queuedEntry()]);
-  assert.equal(stats.tokensPerSecond, 50);
+  assert.equal(stats.tokensPerSecond, 49);
   assert.equal(stats.avgDurationMs, 10_000);
 });
 
@@ -45,10 +45,36 @@ test("a reply with no decode window is left out of the rate", () => {
 
 test("rating is total tokens over total decode time, not a mean of rates", () => {
   const stats = computeStats([
-    queuedEntry({ id: "a", completion_tokens: 1, decode_ms: 1_000 }),
-    queuedEntry({ id: "b", completion_tokens: 99, decode_ms: 1_000 }),
+    queuedEntry({ id: "a", completion_tokens: 2, decode_ms: 1_000 }),
+    queuedEntry({ id: "b", completion_tokens: 100, decode_ms: 1_000 }),
   ]);
   assert.equal(stats.tokensPerSecond, 50);
+});
+
+test("short replies are rated on the tokens after the first", () => {
+  for (const tokens of [2, 5, 100]) {
+    const stats = computeStats([
+      queuedEntry({ completion_tokens: tokens, decode_ms: (tokens - 1) * 10 }),
+    ]);
+    assert.equal(stats.tokensPerSecond, 100);
+  }
+  const one = computeStats([
+    queuedEntry({ completion_tokens: 1, decode_ms: 1 }),
+  ]);
+  assert.equal(one.tokensPerSecond, null);
+});
+
+test("a reply written in several parts counts by its own rate", () => {
+  // Three tool rounds of 5 tokens.
+  const stats = computeStats([
+    queuedEntry({ completion_tokens: 15, decode_ms: 120, tok_per_sec: 100 }),
+  ]);
+  assert.equal(stats.tokensPerSecond, 100);
+});
+
+test("a reply rated 0 has nothing to rate", () => {
+  const rounds = queuedEntry({ completion_tokens: 3, decode_ms: 1, tok_per_sec: 0 });
+  assert.equal(computeStats([rounds]).tokensPerSecond, null);
 });
 
 test("tokens split into what requests sent in and what the model sent back", () => {

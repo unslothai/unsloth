@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Legacy grouped GEMM dW kernel (UNSLOTH_MOE_DW_KERNEL=legacy, and the per-expert kernel's fallback) must not
-read past an expert's last row: a partial M tile that pulls the next expert's Inf / NaN rows into the dot turns
-0 * Inf into NaN in this expert's dW. Covers TMA loads (one sided: permute_x keeps dY on TMA, permute_y keeps X
-on TMA; and both) and the masked non-TMA loads, which must fill with zeros."""
-
 import ast
 import sys
 from pathlib import Path
@@ -107,8 +102,6 @@ def _ref(X, dY, m_sizes, gather, topk, mode, E, N, K):
     return out
 
 
-# Ragged counts: an empty expert, 1 row, BLOCK_SIZE_M and +/- 1 (65 = a full tile then a partial one) clean,
-# each partial tail followed by a poisoned expert.
 M_SIZES = [5, 0, 13, 63, 17, 1, 65, 19, 64, 37, 22]
 POISONED = (2, 4, 7, 10)
 
@@ -123,7 +116,6 @@ def _inputs(
     total = sum(M_SIZES)
     m_sizes = torch.tensor(M_SIZES, dtype = torch.int32, device = "cuda")
     g = torch.Generator(device = "cuda").manual_seed(0)
-    # Expert-sorted rows map to shuffled token rows (topk = 1, so the gather is a permutation).
     gather = torch.randperm(total, device = "cuda", generator = g).to(torch.int32)
     X = torch.randn(total, K, device = "cuda", generator = g).to(dtype)
     dY = torch.randn(total, N, device = "cuda", generator = g).to(dtype)
@@ -133,8 +125,6 @@ def _inputs(
             sorted_rows.append(torch.arange(start, start + m, device = "cuda"))
         start += m
     rows = torch.cat(sorted_rows)
-    # Poison the rows each operand is read at for the poisoned experts: expert-sorted rows are read directly,
-    # token rows through the gather.
     x_rows = gather[rows].long() if mode == "permute_x" else rows
     dy_rows = gather[rows].long() if mode == "permute_y" else rows
     X[x_rows] = poison
@@ -163,8 +153,7 @@ def _check(gg, monkeypatch, mode, dtype, poison, tma_x, tma_dy):
         )
         rel = (got.double() - ref[clean]).norm() / ref[clean].norm()
         assert rel < (3e-3 if dtype == torch.bfloat16 else 5e-4), (kernel, rel)
-        assert (out[1] == 0).all(), kernel  # the empty expert
-    # Same reduction order per (expert, tile) on the clean experts.
+        assert (out[1] == 0).all(), kernel
     assert torch.equal(outs["legacy"][clean], outs["auto"][clean])
 
 

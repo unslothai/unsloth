@@ -25,7 +25,6 @@ def _send(
     messages = None,
     **kwargs,
 ):
-    """Chat `turns` times against one server; returns the chat bodies and the /version reads."""
     bodies: list[dict] = []
     version_reads: list[str] = []
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The synthesis recovery pass must not destroy the report it exists to rescue."""
-
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +14,7 @@ from storage import studio_db
 
 FIRST_DRAFT = "## Findings\n\n" + ("The evidence says a great deal. " * 120).strip()
 SHORTER_DRAFT = "## Findings\n\nToo little."
-# One gathered source: a run that gathers nothing fails before synthesis.
+# A run that gathers no source fails before synthesis.
 SEARCH_RESULT = (
     "Title: What happened\nURL: https://example.test/what-happened\n"
     "Snippet: It happened on a Tuesday."
@@ -183,7 +181,6 @@ def test_attempts_emptied_by_validation_still_fail_the_run(research_home, monkey
 
 
 def test_a_complete_recovery_beats_a_longer_truncated_first_draft(research_home, monkeypatch):
-    """A length finish is unfinished text, so a complete recovery beats a longer truncated draft."""
     complete = "## Findings\n\nDemand outran supply.\n\n## Conclusion\n\nDone."
 
     finished = _run_synthesis(
@@ -214,8 +211,7 @@ def test_only_an_explicit_stop_lets_a_shorter_recovery_outrank_the_draft(
 
 
 def test_a_filtered_recovery_does_not_outrank_a_longer_draft(research_home, monkeypatch):
-    """`content_filter` is external_provider's mapping for a refusal and for Gemini's
-    SAFETY/RECITATION stops, so that text is a fragment, not a finished report."""
+    """external_provider maps refusals and Gemini SAFETY/RECITATION stops to content_filter."""
     refusal = "I can't help with that."
 
     finished = _run_synthesis(
@@ -230,8 +226,7 @@ def test_a_filtered_recovery_does_not_outrank_a_longer_draft(research_home, monk
 
 
 def test_a_recovery_padded_with_a_source_list_does_not_win_on_length(research_home, monkeypatch):
-    """_validate_report_sources deletes a model-authored source list after the draft is
-    chosen, so counting it would trade a real report for one that reduces to nothing."""
+    """_validate_report_sources deletes a model-authored source list after the draft is chosen."""
     padding = "## Sources\n\n" + "".join(f"- [ref {n}](https://e.test/{n})\n" for n in range(200))
 
     finished = _run_synthesis(
@@ -240,7 +235,6 @@ def test_a_recovery_padded_with_a_source_list_does_not_win_on_length(research_ho
         recovery = (SHORTER_DRAFT + "\n\n" + padding, "", "length", {"completion_tokens": 16384}),
     )
 
-    # The padded recovery would win a raw-length tiebreak, which is the whole point.
     assert len(SHORTER_DRAFT + "\n\n" + padding) > len(FIRST_DRAFT)
     assert finished["status"] == "completed"
     assert FIRST_DRAFT in finished["report"]
@@ -397,8 +391,7 @@ def test_retained_sections_still_validate_their_links(research_home, monkeypatch
 def test_the_notice_leads_the_report_whatever_the_truncation_left_open(
     research_home, monkeypatch, tail
 ):
-    """A report that ran out of budget stops wherever it happened to be, so anything put
-    UNDER it can land inside an unterminated container. The first line is inside nothing."""
+    """Anything put under a cut-off report can land inside an unterminated container."""
     finished = _run_synthesis(
         monkeypatch,
         synthesis = (f"## Findings\n\n{tail}", "", "length", {"completion_tokens": 16384}),
@@ -413,8 +406,7 @@ def test_the_notice_leads_the_report_whatever_the_truncation_left_open(
 def test_a_recovery_padded_with_invented_citations_does_not_win_on_length(
     research_home, monkeypatch
 ):
-    """The validators strip citations the catalogs do not back, so counting them would
-    trade a substantive draft for one that shrinks the moment it is validated."""
+    """The validators strip citations the catalogs do not back."""
     invented = "\n\n".join(f"See [ref {n}](https://invented-{n}.test/page)" for n in range(90))
 
     finished = _run_synthesis(
@@ -429,8 +421,7 @@ def test_a_recovery_padded_with_invented_citations_does_not_win_on_length(
 
 
 def test_a_refused_report_budget_falls_back_rather_than_losing_the_run(research_home, monkeypatch):
-    """None of the ways a connection can refuse are knowable when the budget is resolved, so
-    the last attempt is made at the budget every run had before the ceiling was read."""
+    """Connection refusals are unknowable at budget time, so the last attempt uses the old default budget."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
@@ -459,7 +450,6 @@ def test_a_refused_report_budget_falls_back_rather_than_losing_the_run(research_
 
 
 def test_a_cancelled_run_is_not_retried_at_the_old_budget(research_home, monkeypatch):
-    """The fallback covers a refused budget, not a run the user stopped."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
@@ -483,8 +473,7 @@ def test_a_cancelled_run_is_not_retried_at_the_old_budget(research_home, monkeyp
 
 
 def test_a_failed_recovery_keeps_the_draft_it_was_called_to_rescue(research_home, monkeypatch):
-    """Its prompt carries instructions the first did not, so an endpoint counting prompt plus
-    output against one window can refuse it at a budget the first request fit inside."""
+    """The recovery prompt is longer, so a shared prompt+output window can refuse it at the same budget."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
@@ -514,7 +503,6 @@ def test_a_failed_recovery_keeps_the_draft_it_was_called_to_rescue(research_home
 
 
 def test_a_cancel_during_recovery_still_stops_the_run(research_home, monkeypatch):
-    """The rescue covers a refused request, not a run the user stopped."""
     from core import research_runs as worker
 
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 prompt encode on a short ROCm host (RX 9060 XT 16 GB, 15 GiB RAM): the 6 GiB connectors used to park on a
-fresh host copy (freed again after the encode) to reach the conservative streamed need, although the room after lending
-already covered the worker's streamed fit tier. They now stay on the card there; roomy hosts park as before."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -15,8 +11,7 @@ torch = pytest.importorskip("torch")
 
 from core.inference import video_ltx25 as v25  # noqa: E402
 
-# RX 9060 XT warm render (amd_9060_bundle_dec17 h1, render 2): 4205 MiB of denoiser blocks resident, about 1015 MiB of
-# room before lending and 5220 MiB after it; the worker reported a 6476 MiB conservative streamed need.
+# RX 9060 XT: about 1015 MiB of room before lending the blocks, 5220 MiB after.
 STREAM_NEED = 6476
 FIT_BOUND = 4428  # the ready-time fit price: 2508 MiB plus the 1920 MiB input table it still counts
 CONNECTORS = 6051
@@ -94,7 +89,7 @@ def lend(monkeypatch):
 def test_short_rocm_host_keeps_the_connectors_on_the_card_when_lent_blocks_cover_the_fit_tier(lend):
     state, events, run = lend
     restore = run()
-    # main: ("park", 6476 - 5220) moves 6 GiB to a fresh host copy and back for a stream that already fits
+    # Parking here would move 6 GiB to host and back for a stream that already fits.
     assert events == [("lend", STREAM_NEED - 1015)]
     restore()
     assert events[-1] == "blocks back" and "unpark" not in events
@@ -159,8 +154,6 @@ def _model(
 
 
 def test_worker_reports_an_upper_bound_of_the_fit_tier_it_then_takes(monkeypatch):
-    """The ready message's price is what the worker's own plan streams at (or less, once the table is host-held), so a
-    room the server leaves unparked never sends the encode to the CPU."""
     from core.inference import diffusion_te_embed_host as embed_host
     from core.inference import video_ltx25_te_worker as worker
 
@@ -178,12 +171,10 @@ def test_worker_reports_an_upper_bound_of_the_fit_tier_it_then_takes(monkeypatch
     conservative = worker._stream_need_mib_or_none(config, model)
     bound = worker._stream_fit_need_mib_or_none(config, model)
     assert bound is not None and bound < conservative
-    # exactly the reported room, short of the conservative need: the card streams on the fit tier
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (bound << 20, 16 << 30))
     device, stream = worker._encode_plan(config, model)
     assert device == "cuda:0" and stream is not None and config["_plan"]["stream_fit"]
     assert config["_plan"]["stream_fit_need_mib"] <= bound
-    # not offered when the tier is off, the encoder is resident or the encode is not on a card
     monkeypatch.setenv(worker.STREAM_FIT_ENV, "0")
     assert worker._stream_fit_need_mib_or_none(config, model) is None
     monkeypatch.delenv(worker.STREAM_FIT_ENV)

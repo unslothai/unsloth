@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two packages split UNSLOTH_FORCE_CUSTOM_DTYPE on ';' and ship separately, so its layout is pinned."""
-
 from __future__ import annotations
 
 import ast
@@ -31,7 +29,6 @@ def _shipped_values() -> list[str]:
 
 @pytest.mark.parametrize("value", _shipped_values())
 def test_every_shipped_value_has_five_fields(value):
-    """Both readers do split(";", 4) after asserting count(";") >= 4."""
     assert value.count(";") >= 4
     fields = value.split(";", 4)
     assert len(fields) == 5
@@ -39,7 +36,6 @@ def test_every_shipped_value_has_five_fields(value):
 
 @pytest.mark.parametrize("value", _shipped_values())
 def test_field_positions_are_unchanged(value):
-    """checker, dtype, bnb_compute_dtype, custom_datatype, execute_code."""
     checker, dtype, bnb_compute_dtype, _custom, _execute = value.split(";", 4)
     assert checker in ("all", "float16", "torch.float16"), checker
     for field in (dtype, bnb_compute_dtype):
@@ -47,7 +43,6 @@ def test_field_positions_are_unchanged(value):
 
 
 def test_zoo_reader_still_parses_what_unsloth_writes():
-    """unsloth_zoo is imported rather than copied, so a layout change there fails."""
     import unsloth_zoo.compiler as zoo_compiler
 
     source = pathlib.Path(zoo_compiler.__file__).read_text(encoding = "utf-8")
@@ -67,7 +62,7 @@ def test_zoo_reader_still_parses_what_unsloth_writes():
         _, dtype, _, _, _ = value.split(";", 4)
         name = dtype.strip().removeprefix("torch.")
         resolved = _get_dtype(name)
-        # The oracle is torch, not the resolved value; deriving expected from it is tautological.
+        # Take expected from torch; deriving it from the resolved value is tautological.
         if dtype.strip() == "None":
             expected = None
         else:
@@ -79,7 +74,6 @@ def test_zoo_reader_still_parses_what_unsloth_writes():
 
 
 def test_trust_decision_is_on_the_value_we_set(monkeypatch):
-    """The two halves use different strings on purpose, since the registry is never cleared."""
     template = _shipped_values()[0]
     checker, dtype, bnb, custom, execute = template.split(";", 4)
 
@@ -97,8 +91,7 @@ def test_trust_decision_is_on_the_value_we_set(monkeypatch):
 
 
 def test_unset_variable_leaves_custom_datatype_as_none():
-    """`trusted_custom_dtype()` returns "" when unset, and "" is not None: `vision.py`
-    gates on `is not None`, so nearly every model would walk itself to `exec("")`."""
+    """trusted_custom_dtype() returns "" when unset, but vision.py gates on `is not None`."""
     import unsloth.models.vision as vision
 
     source = pathlib.Path(vision.__file__).read_text(encoding = "utf-8")
@@ -129,6 +122,5 @@ def test_unset_variable_reads_as_empty_and_untrusted(monkeypatch):
 
 
 def test_no_producer_bypasses_the_registry():
-    """Direct os.environ writes skip registration; their code fields are dropped as untrusted."""
     assert 'os.environ["UNSLOTH_FORCE_CUSTOM_DTYPE"]' not in LOADER
     assert "os.environ['UNSLOTH_FORCE_CUSTOM_DTYPE']" not in LOADER

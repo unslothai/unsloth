@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.x fused q/k RMSNorm (across all heads) + split RoPE: one Triton launch per attention call.
-
-diffusers' ``LTX2AudioVideoAttnProcessor`` / ``LTX2PerturbedAttnProcessor`` run ``norm_q`` / ``norm_k`` (RMSNorm over
-``heads * head_dim``) and then ``apply_split_rotary_emb``, whose in-place ``addcmul_`` on slices makes Inductor emit ~3
-pointwise kernels per site plus layout copies (~12% of the L4 DiT kernel time at 1280x704x121). The fused op reads
-q / k once, keeps the normed value in float32 into the rotation (what Inductor emits, not eager's bf16 round trip),
-rotates with the per-head float32 cos / sin, and writes bf16 ``[B, S, H, D]``, the layout the processor hands to
-``dispatch_attention_fn``. Self-attention shares one cos / sin read between q and k.
-
-Engaged on every RoPE site (video / audio self-attention, audio-to-video and video-to-audio cross-attention with
-their separate q / k tables). The text cross-attention sites (norm, no RoPE) keep the stock chain. Off with
-``UNSLOTH_LTX25_QK_ROPE=0``; anything unsupported (interleaved RoPE, non-bf16, CPU / MPS, no Triton, grad,
-unexpected shapes, a diffusers processor whose ``__call__`` differs from the audited one) runs the stock math.
-``STATS`` counts calls per path (``fused`` / ``stock``) at run time, inside compiled graphs too.
-"""
+"""Fused q/k RMSNorm (over all heads) + split RoPE for LTX-2.x; the normed value stays float32 into the rotation."""
 
 from __future__ import annotations
 
@@ -36,9 +22,7 @@ _OP_NS = "unsloth_ltx2"
 _OP_NAME = "qk_norm_rope"
 _INSTALLED_FLAG = "_unsloth_ltx2_qk_rope"
 
-# sha256 (first 16 hex) of ``inspect.getsource`` of the stock ``__call__`` bodies this module's copies were taken from
-# (diffusers 0.42.1). The source text, not ``ast.dump``: the dump's format changes between Python versions (3.13 drops
-# empty fields), which would refuse the audited body on every other interpreter.
+# sha256 prefix of the diffusers 0.42.1 source text; ast.dump output differs between Python versions.
 KNOWN_CALL_FINGERPRINTS = {
     "LTX2AudioVideoAttnProcessor": frozenset({"0391667b7f0a45ae"}),
     "LTX2PerturbedAttnProcessor": frozenset({"ab3b88fd4d262072"}),
@@ -50,8 +34,7 @@ _VERDICTS: dict = {}
 
 _LTX2: Any = None  # diffusers' transformer_ltx2 module, bound by processor_classes()
 
-# Filled on first use with diffusers' ``dispatch_attention_fn``; a module global so Studio's dispatch routers
-# (``install_dispatch_route``, sequence parallel) that rewrite module globals reach these processors too.
+# Must stay a module global: Studio's dispatch routers rewrite module globals to reach these processors.
 dispatch_attention_fn: Any = None
 
 
@@ -59,7 +42,7 @@ ROCM_ENV = "UNSLOTH_LTX25_QK_ROPE_ROCM"
 
 
 def rocm_refused(torch: Any) -> bool:
-    """ROCm is allowed by default: the kernel is plain Triton (no PTX / libdevice ``*_rn``)."""
+    """ROCm is allowed by default: the kernel is plain Triton (no PTX / libdevice)."""
     return is_rocm_torch(torch) and (os.environ.get(ROCM_ENV) or "1").strip().lower() in (
         "0",
         "off",
@@ -74,11 +57,6 @@ def qk_rope_enabled() -> bool:
 
 def _interpret() -> bool:
     return os.environ.get("TRITON_INTERPRET") == "1"
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Triton kernel
-# ---------------------------------------------------------------------------------------------------------------
 
 
 @lru_cache(maxsize = None)
@@ -264,8 +242,7 @@ def _launch(
     round_norm: bool = False,
     num_warps: int = 0,
 ) -> tuple:
-    """q [B,Sq,H*D], k [B,Sk,H*D] bf16 (channel stride 1); cos / sin [B|1, H, S, D/2]. Returns contiguous
-    ([B,Sq,H,D], [B,Sk,H,D]). ``k_cos is None`` = self-attention (k uses q's table; needs Sq == Sk)."""
+    """q / k [B,S,H*D] bf16, cos / sin [B|1,H,S,D/2] -> [B,S,H,D]; k_cos None: k uses q's table (needs Sq == Sk)."""
     import torch
 
     B, Sq, C = q.shape
@@ -313,18 +290,13 @@ def _launch(
     return qo, ko
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Reference (stock math) and support checks
-# ---------------------------------------------------------------------------------------------------------------
-
-
 def _ltx2_module() -> Any:
     from diffusers.models.transformers import transformer_ltx2
     return transformer_ltx2
 
 
 def reference_qk_norm_rope(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> tuple:
-    """The processor's chain: rms_norm over heads * head_dim, diffusers' split rotation, unflatten to heads."""
+    """Stock chain: rms_norm over heads * head_dim, diffusers' split rotation, unflatten to heads."""
     import torch.nn.functional as F
 
     rope = _ltx2_module().apply_split_rotary_emb
@@ -356,8 +328,7 @@ def _table_ok(cos: Any, sin: Any, batch: int, heads: int, seq: int, half: int) -
 
 
 def supported(q: Any, k: Any, wq: Any, wk: Any, q_rope: Any, k_rope: Any, heads: int) -> bool:
-    """Shape / dtype / device gate on tensor metadata only (traced by dynamo: no try / env / import in here). ROCm,
-    no Triton and the env switch are decided at install time."""
+    """Tensor metadata only: dynamo traces this, so no try / env / import of optional modules in here."""
     import torch
 
     if not (q.is_cuda and k.device == q.device):
@@ -409,7 +380,7 @@ def _probe(
     has_w: bool,
     shared: bool = True,
 ) -> bool:
-    """One small launch vs a float64 oracle: the fused result is no further off than the stock chain (+ slack)."""
+    """Against a float64 oracle, the fused error may not exceed the stock chain's error (+ slack)."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(7)
@@ -463,7 +434,7 @@ def _store() -> Any:
     )
 
 
-# Probe verdicts per card across processes (card, driver, torch, Triton, env and this file in the key).
+# Probe verdicts per card, persisted across processes.
 _STORE = _store()
 
 
@@ -474,7 +445,7 @@ def verdict(
     has_w: bool,
     shared: bool = True,
 ) -> Optional[bool]:
-    """Cached per (device, C, heads, table dtype, weight, self / cross build); None while capturing a CUDA graph."""
+    """Cached probe verdict; None while capturing a CUDA graph, when the probe cannot run."""
     import torch
 
     index = q.device.index if q.device.index is not None else torch.cuda.current_device()
@@ -518,7 +489,6 @@ def verdict(
 
 
 def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> tuple:
-    """The fused kernel when the device probe passed, the stock chain otherwise."""
     import torch
 
     out = None
@@ -546,7 +516,7 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
 
 @lru_cache(maxsize = None)
 def qk_norm_rope_op() -> Any:
-    """``torch.ops.unsloth_ltx2.qk_norm_rope``: opaque to dynamo / Inductor, registered once per process."""
+    """Opaque to dynamo / Inductor; registered once per process."""
     import torch
 
     @torch.library.custom_op(
@@ -570,11 +540,6 @@ def qk_norm_rope_op() -> Any:
     return qk_norm_rope
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Processors
-# ---------------------------------------------------------------------------------------------------------------
-
-
 def _norm_eps(norm: Any, dtype: Any) -> float:
     import torch
     eps = norm.eps
@@ -582,7 +547,7 @@ def _norm_eps(norm: Any, dtype: Any) -> float:
 
 
 def _plain_rms_norm(norm: Any) -> bool:
-    """torch's own RMSNorm forward: a hooked norm or a patched instance / class forward keeps the module calls."""
+    """A hooked norm or a patched forward must keep the module calls, so only torch's own RMSNorm passes."""
     import torch
 
     if type(norm) is not torch.nn.RMSNorm or len(norm.normalized_shape) != 1:
@@ -597,8 +562,7 @@ def _plain_rms_norm(norm: Any) -> bool:
 def norm_rope_unflatten(
     attn: Any, query: Any, key: Any, query_rotary_emb: Any, key_rotary_emb: Any
 ) -> tuple:
-    """norm_q / norm_k, the RoPE and the unflatten to heads: the fused op where supported, else the stock chain.
-    Every branch here reads module / tensor metadata only, so a fullgraph trace specialises it once per shape."""
+    """Branches read module / tensor metadata only, so a fullgraph trace specialises once per shape."""
     import torch
 
     if (
@@ -636,7 +600,7 @@ def norm_rope_unflatten(
 
 
 def _stock(attn: Any, query: Any, key: Any, query_rotary_emb: Any, key_rotary_emb: Any) -> tuple:
-    """Verbatim diffusers 0.42.1 ``LTX2AudioVideoAttnProcessor`` lines between to_q / to_k and the dispatch."""
+    """Verbatim diffusers 0.42.1 LTX2AudioVideoAttnProcessor lines between to_q / to_k and the dispatch."""
     ltx2 = _LTX2
     query = attn.norm_q(query)
     key = attn.norm_k(key)
@@ -667,8 +631,7 @@ def _call_fingerprint(cls: Any) -> Optional[str]:
 
 @lru_cache(maxsize = None)
 def processor_classes() -> dict:
-    """``{stock class name: fused subclass}`` for the stock processors whose ``__call__`` matches the audited body;
-    empty when diffusers has no LTX-2 module."""
+    """Maps stock class name to fused subclass, only where the stock __call__ matches the audited body."""
     global dispatch_attention_fn, _LTX2
     try:
         ltx2 = _ltx2_module()
@@ -762,8 +725,7 @@ def processor_classes() -> dict:
     ):
 
         class FusedQKRopeLTX2PerturbedAttnProcessor(base):
-            """diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__`` with the norm / RoPE / unflatten fused, and
-            ltx-core's STG gate order (``video_ltx25_stg_gates``) unless ``UNSLOTH_LTX25_STG_GATES=0``."""
+            """Copy of diffusers 0.42.1 LTX2PerturbedAttnProcessor.__call__, fused, with ltx-core's STG gate order if enabled."""
 
             _unsloth_fused_qk_rope = True
             _unsloth_ltxcore_stg = stg_gates_enabled()
@@ -861,9 +823,7 @@ def install_ltx2_fused_qk_rope(
     logger: Any = None,
     require_cuda: bool = True,
 ) -> int:
-    """Swap the stock processor of every split-RoPE ``LTX2Attention`` in the pipe's LTX-2.x DiTs for its fused
-    subclass (instance attributes such as ``_attention_backend`` carried over). Returns processors swapped; 0 when
-    off, not LTX-2.x, off CUDA / without Triton, or on an unaudited diffusers processor."""
+    """Swap split-RoPE LTX2Attention processors for the fused subclasses; returns the number swapped."""
     if not qk_rope_enabled():
         return 0
     if require_cuda:
@@ -923,5 +883,4 @@ def install_ltx2_fused_qk_rope(
 
 
 def engagement_stats() -> dict:
-    """Copy of ``STATS``: ``fused`` / ``stock`` op calls since process start (compiled graphs included)."""
     return dict(STATS)

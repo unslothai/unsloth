@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Equivalence tests for local attention-mask compat helpers (issue #6860)."""
-
 import importlib
 import importlib.util
 import sys
@@ -14,7 +12,7 @@ from unittest import mock
 import pytest
 from real_accelerator import (
     has_real_cuda,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 import torch
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -145,13 +143,7 @@ def test_prepare_4d_causal_attention_mask_for_sdpa_matches_transformers(
     ],
 )
 def test_sdpa_mask_matches_transformers_on_cuda(attention_mask, past_length):
-    """CUDA counterpart of the test above.
-
-    `_unmask_unattended` is gated on ``device.type in ("cuda", "xpu")``, so a
-    CPU-only comparison never reaches it. Asserts stride and storage too: an
-    expanded view materialised into a dense [bsz, 1, q, kv] tensor is a memory
-    regression even when every element compares equal.
-    """
+    """_unmask_unattended runs only on cuda/xpu; stride and storage checks catch a materialised mask."""
     try:
         legacy = importlib.import_module("transformers.modeling_attn_mask_utils")
     except ImportError:
@@ -240,7 +232,7 @@ def test_repo_has_no_direct_deprecated_imports():
 
 
 def test_import_falls_back_when_is_tracing_missing():
-    """is_tracing is absent before transformers 5.0, so the fallback must mirror the 4.51.3 inline check."""
+    """is_tracing is absent before transformers 5.0; the fallback must mirror the 4.51.3 inline check."""
     fake_import_utils = types.ModuleType("transformers.utils.import_utils")
 
     def _is_torchdynamo_compiling() -> bool:
@@ -248,7 +240,7 @@ def test_import_falls_back_when_is_tracing_missing():
 
     fake_import_utils.is_torchdynamo_compiling = _is_torchdynamo_compiling
 
-    # Stub the leaf so `from ... import is_tracing` fails as on transformers < 4.52.
+    # Stub the leaf so importing is_tracing fails.
     existing_utils_pkg = sys.modules.get("transformers.utils")
     with mock.patch.dict(
         sys.modules,

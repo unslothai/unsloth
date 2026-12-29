@@ -9,7 +9,6 @@ const REMOTE_OFFLINE_TTL_MS = 30_000;
 const HUGGING_FACE_ORIGIN = "https://huggingface.co";
 const noopUnsubscribe = () => undefined;
 
-/** Follows HF_ENDPOINT, since the backoff maps key on the request origin. */
 function defaultHubOrigin(): string {
   try {
     return new URL(getHfEndpoint()).origin;
@@ -20,10 +19,7 @@ function defaultHubOrigin(): string {
 
 type RemoteNetworkScope = string | readonly string[];
 
-/**
- * Browsers collapse CORS, DNS, TLS and outages into one TypeError, so "network-opaque" is what
- * we can prove. "auth-rejected" never backs the origin off.
- */
+/** network-opaque: CORS, DNS, TLS or outage, all a TypeError. */
 export type HubFailureKind =
   | "aborted"
   | "timeout"
@@ -34,9 +30,9 @@ export type HubFailureKind =
 
 export interface HubFailure {
   kind: HubFailureKind;
-  /** Already sanitised: never contains a full URL or a token. */
+  /** Never contains a full URL or token. */
   message: string;
-  /** Origin only, never the full request URL (which carries the search query). */
+  /** Origin only: the full URL carries the search query. */
   origin: string | null;
   status?: number;
   retryable: boolean;
@@ -57,7 +53,7 @@ export function isHubFetchError(error: unknown): error is HubFetchError {
 }
 
 const remoteOfflineUntilByOrigin = new Map<string, number>();
-// Cleared only by a success, so the cause outlives the backoff window.
+// Cleared only by success, so the cause outlives the backoff window.
 const lastFailureByOrigin = new Map<string, HubFailure>();
 
 function isNavigatorOffline(): boolean {
@@ -72,7 +68,6 @@ function emitNetworkStatusChange(): void {
 }
 
 export function getBrowserOfflineRetryDelayMs(): number {
-  // Uses the empirical TTL, not navigator.onLine; the earliest live window, not the latest.
   return Math.max(
     0,
     getEarliestRemoteOfflineUntil() - Date.now(),
@@ -122,11 +117,10 @@ export function isRemoteNetworkOffline(
 }
 
 export function isHuggingFaceOffline(): boolean {
-  // navigator.onLine is advisory (false offline on WSL2 / some WebKitGTK webviews).
+  // navigator.onLine is advisory: false offline on WSL2 and some WebKitGTK.
   return isRemoteNetworkOffline(defaultHubOrigin());
 }
 
-/** A lapsed backoff is "probing"; only a success promotes to "available". */
 export type HubPhase = "available" | "probing" | "unavailable";
 
 export function getHubPhase(origin: string = defaultHubOrigin()): HubPhase {
@@ -173,7 +167,6 @@ export function markRemoteNetworkOffline(
   const ttl = typeof originOrTtl === "number" ? originOrTtl : ttlMs;
   const nextUntil = Date.now() + ttl;
   const previousUntil = remoteOfflineUntilByOrigin.get(origin) ?? 0;
-  // The cause must describe the window in force; a first cause is always taken.
   const takesWindow = nextUntil > previousUntil;
   const records =
     failure !== undefined && (takesWindow || !lastFailureByOrigin.has(origin));
@@ -255,7 +248,6 @@ function hostLabel(origin: string | null): string {
   }
 }
 
-/** Drops the request URL (search query, internal hostnames); only the host survives. */
 export function classifyFetchFailure(
   error: unknown,
   origin: string | null,
@@ -302,11 +294,10 @@ export function classifyFetchFailure(
   };
 }
 
-// 403 is excluded on purpose: it means a gated/private repo, not a rejected token.
+// 403 means a gated/private repo, not a rejected token.
 const HUB_TOKEN_REJECTED_RE =
   /invalid credentials|invalid (?:user )?(?:access )?token|oauth token verification failed|token (?:has )?(?:expired|been revoked)/i;
 
-/** Null for anything but a refused token, including 403, 404, 429 and 5xx. */
 export function hubAuthFailure(
   error: { status?: number | null; message?: string | null },
   origin: string | null = defaultHubOrigin(),
@@ -326,7 +317,6 @@ export function hubAuthFailure(
   };
 }
 
-/** Strips the SDK's "URL: ... Request ID: ..." trailer, which leaks the query and host. */
 export function sanitizeHubErrorMessage(message: string): string {
   if (!message) return message;
   const cleaned = message.replace(/\.?\s*URL:\s*\S+(\.\s*Request ID:\s*\S+)?\.?\s*$/, "");
@@ -370,7 +360,7 @@ export async function fetchWithTimeout(
       throw error;
     }
     const failure = classifyFetchFailure(error, origin, { timedOut });
-    // Connectivity failures only: a slow optional asset timing out must not take the origin down.
+    // A slow optional asset timing out must not take the origin down.
     if (origin && !timedOut && isNetworkFetchError(error)) {
       markRemoteNetworkOffline(origin, REMOTE_OFFLINE_TTL_MS, failure);
     }

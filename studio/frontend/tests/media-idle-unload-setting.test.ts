@@ -1,35 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A backend predating the field must read as off, not inherit the chat TTL.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
-// The settings API reaches authFetch via the auth barrel; see helpers/auth-stub.mjs.
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 installLocalStorageFake();
 
 const API = {
   enabled: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_idle_seconds: 300,
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_enabled: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   idle_unload_active: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_keep_kv: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_download_model: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_api_only: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_auto_unload_idle_seconds: 0,
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_idle_unload_active: false,
 };
 
@@ -69,9 +58,7 @@ test("the seconds round-trip", async () => {
   invalidateOpenAIAutoSwitchSettings();
   nextBody = {
     ...API,
-    // biome-ignore lint/style/useNamingConvention: API schema
     media_auto_unload_idle_seconds: 600,
-    // biome-ignore lint/style/useNamingConvention: API schema
     media_idle_unload_active: true,
   };
   const saved = await updateOpenAIAutoSwitchSettings({
@@ -92,7 +79,6 @@ test("saving it alone leaves the chat TTL untouched", async () => {
   });
   assert.deepEqual(JSON.parse(bodies[0] ?? "{}"), {
     enabled: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     media_auto_unload_idle_seconds: 600,
   });
 });
@@ -103,7 +89,6 @@ test("saving the chat TTL does not send a media TTL", async () => {
   await updateOpenAIAutoSwitchSettings({ enabled: true, autoUnloadIdleSeconds: 300 });
   assert.deepEqual(JSON.parse(bodies[0] ?? "{}"), {
     enabled: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     auto_unload_idle_seconds: 300,
   });
 });

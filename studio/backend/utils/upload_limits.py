@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared Unsloth upload/request size limits."""
-
 from __future__ import annotations
 
 import os
@@ -23,9 +21,9 @@ VIDEO_INPUT_REFERENCE_B64_MAX_CHARS = ((VIDEO_INPUT_REFERENCE_MAX_BYTES + 2) // 
 VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES = VIDEO_INPUT_REFERENCE_B64_MAX_CHARS + 64 * 1024
 
 LIBRARY_UPLOAD_MAX_BYTES = 512 * _BYTES_PER_MB
-# One clip or up to 121 frames for the video restyle workflow.
+# One clip or up to 121 frames for video restyle.
 VIDEO_RESTYLE_UPLOAD_MAX_BYTES = 512 * _BYTES_PER_MB
-# One file into a chat's sandbox folder, the Library's per-file cap.
+# One file into a chat's sandbox folder.
 SANDBOX_UPLOAD_MAX_BYTES = LIBRARY_UPLOAD_MAX_BYTES
 
 LOCAL_SEED_UPLOAD_MAX_BYTES = 100 * _BYTES_PER_MB
@@ -92,8 +90,7 @@ AUDIO_INPUT_MAX_UPLOAD_MB_ENV = "UNSLOTH_STUDIO_AUDIO_MAX_UPLOAD_MB"
 
 
 def audio_input_max_bytes(limit_mb: int | None = None) -> int | None:
-    """Audio page upload cap: the upload setting, never under AUDIO_INPUT_MAX_BYTES.
-    UNSLOTH_STUDIO_AUDIO_MAX_UPLOAD_MB sets it exactly; 0 means no cap (None)."""
+    """UNSLOTH_STUDIO_AUDIO_MAX_UPLOAD_MB sets the cap exactly; 0 means none (None)."""
     raw = os.environ.get(AUDIO_INPUT_MAX_UPLOAD_MB_ENV, "").strip()
     try:
         env_mb = int(raw) if raw else None
@@ -115,14 +112,10 @@ def get_upload_limit_label() -> str:
 
 
 def default_request_body_limit_bytes() -> int:
-    """Default protected-route body cap for non-upload requests."""
-
     return default_upload_limit_mb() * _BYTES_PER_MB
 
 
 def upload_request_limit_bytes(file_limit_bytes: int | None = None) -> int:
-    """Request cap for upload routes, including multipart field overhead."""
-
     return (
         file_limit_bytes if file_limit_bytes is not None else get_upload_limit_bytes()
     ) + MULTIPART_OVERHEAD_BYTES

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Re-read when the tab regains focus instead of polling: an API call may switch the resident model.
-
 import { createWakeDedupe } from "../../../lib/wake-dedupe.ts";
 
 export interface ResidentStatusRefreshTargets {
@@ -25,7 +23,7 @@ export function subscribeResidentStatusRefresh(
   const onFocus = () => {
     if (isFreshWake()) refresh();
   };
-  // Focus alone misses a backgrounded tab, visibility alone a window that never hid.
+  // Focus and visibility each cover the other's gaps.
   const onVisibility = () => {
     if (!targets.document.hidden && isFreshWake()) refresh();
   };

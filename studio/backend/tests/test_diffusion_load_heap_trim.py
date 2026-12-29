@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The image load hands the heap it freed back to the OS (CPU only, no torch)."""
-
 from __future__ import annotations
 
 import ast
@@ -79,7 +77,7 @@ def test_a_failing_reclaimer_never_fails_the_load(monkeypatch):
 
 
 def test_load_pipeline_trims_after_the_load_time_pins():
-    """The trim runs once the load's pins are done (their pageable sources are freed by then), on the success path."""
+    """The trim must run after the load's pins, which free their pageable sources."""
     tree = ast.parse((BACKEND / "core/inference/diffusion.py").read_text(encoding = "utf-8"))
     load = next(
         node

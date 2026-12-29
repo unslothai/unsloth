@@ -12,6 +12,8 @@ NAMES = (
     "_check_block_swap",
     "_new_block_swap",
     "refuse_block_swap_load",
+    "_kept_decoded_bytes",
+    "_within_host_ram",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",
@@ -68,6 +70,8 @@ def _load(
         "auto_swap_indices": lambda layers, reserve, depth: auto_pick,
         "_offload_embedding_for_room": lambda model: False,
         "training_step_bytes": None,
+        "decoded_layer_bytes": None,
+        "plan_margin": lambda device = None: 0,
         "estimate_training_reserve_bytes": lambda config, seq_len, batch_size = 1, extra_bytes = 0: 2
         ** 30,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
@@ -708,6 +712,8 @@ def test_load_time_swappers_allocate_the_planned_prefetch_depth():
         _Headless(), types.SimpleNamespace(layers = _Layers([]), indices = [0]), depth
     )
     assert built == [1] and ns["planned_prefetch_depth"](None) == 2
+    assert ns["planned_prefetch_depth"](None, 1) == 1
+    assert ns["planned_prefetch_depth"]({"prefetch_depth": 3}, 1) == 3
     for path, call in (
         ("llama.py", "attach_offload_layers"),
         ("vision.py", "finish_block_swap_load"),
@@ -718,9 +724,12 @@ def test_load_time_swappers_allocate_the_planned_prefetch_depth():
             for n in ast.walk(ast.parse(src))
             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == call
         )
-        assert "planned_prefetch_depth(device_map_planner_kwargs)" in ast.get_source_segment(
-            src, node
+        depth = next(
+            n
+            for n in ast.walk(node)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "planned_prefetch_depth"
         )
+        assert [a.id for a in depth.args] == ["device_map_planner_kwargs", "_auto_depth"]
 
 
 def test_block_swap_layers_still_works_as_the_old_name_of_offload_layers():

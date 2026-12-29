@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""label_smoothing_factor, neftune_noise_alpha and block_cuda_graphs reach Unsloth from the start request."""
-
 from __future__ import annotations
 
 import contextlib
@@ -128,9 +126,6 @@ def _sft_config_args(trainer, tmp_path, monkeypatch, **extra):
         )
     assert captured, "the config was never built, so this asserts nothing"
     return captured
-
-
-# --- label smoothing / NEFTune ------------------------------------------------------------------
 
 
 def test_regularizers_reach_the_sft_config(trainer, tmp_path, monkeypatch):
@@ -307,9 +302,6 @@ def test_openai_batcher_skips_runs_with_the_new_settings():
     assert 'request.block_cuda_graphs == "auto"' in source
 
 
-# --- block CUDA graphs --------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "choice, preset, expected",
     [
@@ -348,8 +340,6 @@ def test_worker_applies_block_cuda_graphs_before_unsloth_loads():
 
 
 class _FakeWhisperProcessor:
-    """Pads like WhisperProcessor: features stacked, label ids padded with an attention mask."""
-
     class _Features:
         def pad(
             self,
@@ -401,7 +391,7 @@ def _whisper_batch(**kw):
 
 
 def test_whisper_collator_builds_decoder_inputs_for_label_smoothing():
-    # The label smoother pops labels before the forward; Whisper then needs decoder inputs from the batch.
+    # The label smoother pops labels before the forward; Whisper then needs decoder inputs.
     shift = pytest.importorskip("transformers.models.whisper.modeling_whisper").shift_tokens_right
     plain = _whisper_batch()
     assert "decoder_input_ids" not in plain

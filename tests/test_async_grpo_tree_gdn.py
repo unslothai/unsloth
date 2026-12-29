@@ -1,28 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""CPU checks of AsyncGRPO tree packing through gated DeltaNet layers (TRL >= 1.17, transformers >= 5.15).
-
-A tiny random Qwen3.5 text model in fp32 stands in for an Unsloth one: its GatedDeltaNet forward is a copy of
-transformers' whose globals are a separate namespace with transformers' __name__, as in Unsloth's compiled modeling
-files, and it is wrapped in a PEFT LoRA model. TRL's Triton tree scan cannot run on CPU, so its chunk kernel is
-replaced by a per-segment reference (each segment starts from its parent's final state); TRL's tree convolution
-runs as is, and full attention layers use a per-segment SDPA over each segment's root path.
-"""
 
 from __future__ import annotations
 
@@ -118,7 +95,7 @@ def _cpu_tree_attention(
     scaling = None,
     **kwargs,
 ):
-    # Each segment's queries attend to the K/V of its root path, causal within the segment (TRL's tree_attention).
+    # Each segment's queries attend to its root path's K/V, causal within the segment.
     kv_index = kwargs["tree_kv_index"]
     cu_q, cu_k = kwargs["tree_cu_seqlens_q"].tolist(), kwargs["tree_cu_seqlens_k"].tolist()
     groups = query.shape[1] // key.shape[1]
@@ -154,7 +131,7 @@ def tree_cpu():
 
 
 def _reference_tree_chunk(chunk):
-    # Per segment in DFS pre-order (a parent precedes its children): the segment starts from its parent's final state.
+    # DFS pre-order (parents first): each segment starts from its parent's final state.
     def tree_chunk_gated_delta_rule(q, k, v, g, beta, tree, use_qk_l2norm_in_kernel):
         cu = tree["tree_cu_seqlens_q"].tolist()
         parents = tree["tree_segment_parents"].tolist()
@@ -179,9 +156,7 @@ def _reference_tree_chunk(chunk):
 
 
 def _compiled_copy(modeling):
-    # An Unsloth compiled modeling file: its own module-level `Qwen3_5GatedDeltaNet_forward`, wrapped by a decorator
-    # (torch_compiler_disable_unless_decode), in a separate namespace that imported transformers' functions and
-    # __name__; the class forward only calls it by name.
+    # Mimics Unsloth's compiled modeling file: a separate namespace holding its own decorated forward.
     stock = modeling.Qwen3_5GatedDeltaNet.forward
     inner = stock
     while not any(
@@ -216,7 +191,6 @@ def setup(monkeypatch, tree_cpu):
     async_module = _async_module()
     kernels = _kernels_module(async_module)
     modeling = _modeling()
-    # Undo every global this test rebinds.
     for space_owner, name in (
         (modeling, "causal_conv1d_fn"),
         (modeling, "torch_chunk_gated_delta_rule"),
@@ -286,7 +260,6 @@ def _model(
 
 
 def _samples(perturb = None):
-    # Two prompt groups sharing a system prefix; completions fork, some after a shared head of a few tokens.
     system = list(range(11, 19))
     prompts = [system + [21, 22, 23, 24, 25], system + [31, 32, 33]]
     completions = [
@@ -329,7 +302,7 @@ def _pack(async_module, samples):
 
 
 def _per_sample_logps(model, samples):
-    # Each sample alone: the per-target log-probs in TRL's token_index order (sample by sample, position order).
+    # Log-probs are in TRL's token_index order: sample by sample, position order.
     out = []
     for sample in samples:
         ids = sample["input_ids"]
@@ -357,8 +330,7 @@ def _tree_logps(model, packed, tree):
 
 
 def test_trl_patch_misses_peft_and_compiled_layers(setup, tree_cpu):
-    # TRL's sys.modules patch refuses PEFT and misses compiled forwards, which keep unpatched
-    # kernels.
+    # TRL's sys.modules patch refuses PEFT and misses compiled forwards.
     model = _model(setup.modeling, tree_cpu)
     assert setup.trl_patch(model) is False
     base = model.get_base_model()
@@ -380,7 +352,6 @@ def test_patch_routes_the_layers_that_run(setup, tree_cpu):
     assert setup.unsloth_patch(model) is True
     for name in ("causal_conv1d_fn", "torch_chunk_gated_delta_rule"):
         assert getattr(setup.space[name], "_unsloth_tree_gdn", False), name
-    # Idempotent: a second trainer on the same model wraps nothing twice.
     before = dict((n, setup.space[n]) for n in ("causal_conv1d_fn", "torch_chunk_gated_delta_rule"))
     assert setup.unsloth_patch(model) is True
     assert all(setup.space[n] is fn for n, fn in before.items())
@@ -418,7 +389,6 @@ def test_tree_row_matches_each_sample_alone(setup, tree_cpu):
         expected = _per_sample_logps(model, samples)
         before = dict(counts)
         got = _tree_logps(model, packed, tree)
-    # Engagement: every gated DeltaNet layer ran its conv and scan along the tree (3 layers, one forward).
     assert counts["conv"] - before["conv"] == 3
     assert counts["chunk"] - before["chunk"] == 3
     torch.testing.assert_close(got, expected, atol = 1e-5, rtol = 1e-5)
@@ -446,7 +416,6 @@ def test_changing_a_sibling_branch_does_not_move_the_others(setup, tree_cpu):
     with torch.no_grad():
         a = _tree_logps(model, *_pack(setup.async_module, clean))
         b = _tree_logps(model, *_pack(setup.async_module, perturbed))
-    # Targets in TRL order: sample by sample. Sample 0 changed; every other sample must be untouched.
     lengths = [int(s["completion_mask"][1:].sum()) for s in clean]
     first = lengths[0]
     assert (a[:first] - b[:first]).abs().max() > 1e-3
@@ -477,7 +446,7 @@ def _block_module():
 
 
 def test_block_compile_adapters_leave_tree_calls_to_the_tree_kernels(monkeypatch):
-    # Inside a compiled block Unsloth's adapters swap in their own conv / fla op; a tree call must go to the wrapper.
+    # Compiled-block adapters swap in their own conv / fla op; a tree call must go to the wrapper.
     block = _block_module()
     calls = []
 
@@ -501,7 +470,7 @@ def test_block_compile_adapters_leave_tree_calls_to_the_tree_kernels(monkeypatch
 
 
 def test_a_conv_mixer_with_another_scan_is_refused(setup):
-    # Mamba2 / KDA mixers call causal_conv1d_fn but scan with another kernel, which no tree wrapper reroutes.
+    # Mamba2 / KDA scan with another kernel, which no tree wrapper reroutes.
     space = {
         "causal_conv1d_fn": lambda *a, **k: a[0],
         "torch_chunk_gated_delta_rule": lambda *a, **k: (a[0], None),

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image / encoder group-offload tiers pin up front through the slab arena, and the pin plan prices the slabs."""
-
+import gc
 import inspect
+import weakref
 
 import pytest
 import torch
@@ -25,7 +25,7 @@ def unpinned_slabs(monkeypatch):
 
 
 def _weights():
-    # Flux-like shapes: per-tensor pinning rounds 3072x12288 bf16 (72 MiB) up to 128 MiB
+    # Per-tensor pinning rounds 3072x12288 bf16 (72 MiB) up to 128 MiB.
     return [
         torch.zeros(3072, 12288, dtype = torch.bfloat16),
         torch.zeros(12288, 3072, dtype = torch.bfloat16),
@@ -57,7 +57,6 @@ def test_a_small_module_does_not_reserve_a_whole_slab(unpinned_slabs):
         arena.pin(w)
     assert payload <= arena.reserved_bytes <= payload * 1.25
     assert arena.reserved_bytes == arena_mod.arena_reserved_bytes(weights)
-    # without a size hint the whole first slab is taken, as before
     assert (
         arena_mod.PinnedArena()._take(16).untyped_storage().nbytes() == arena_mod.DEFAULT_SLAB_BYTES
     )
@@ -69,8 +68,7 @@ def test_estimate_prices_unpackable_tensors_per_tensor():
     assert arena_mod.arena_reserved_bytes([torch.zeros(0)]) == 0
 
 
-def test_device_resident_tensors_are_priced_per_tensor():
-    # _to_cpu hands a tensor that is not on the CPU (a resident denoiser) to the stock per-tensor pin
+def test_tensors_off_the_host_and_the_card_are_priced_per_tensor():
     t = torch.empty(300, 500, device = "meta")
     assert arena_mod.packable_bytes([t]) == 0
     assert arena_mod.arena_reserved_bytes([t]) == arena_mod._pow2_ceil(t.numel() * 4)
@@ -114,7 +112,7 @@ def test_packed_apply_packs_only_an_up_front_pin(monkeypatch, unpinned_slabs, kw
     stock = go.ModuleGroup.__dict__["_to_cpu"]
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
     if not packed:
-        # an unpacked apply must reach the stock host copy; stub its pin so no CUDA is needed
+        # Stub the stock pin so no CUDA is needed.
         monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self.clone())
     calls = []
     net = torch.nn.Linear(64, 32)
@@ -125,7 +123,7 @@ def test_packed_apply_packs_only_an_up_front_pin(monkeypatch, unpinned_slabs, kw
         payload = sum(p.numel() * p.element_size() for p in net.parameters())
         assert net._unsloth_pin_arena_bytes[0] == payload
         for p, copy in net._copies.items():
-            assert p.data_ptr() == copy.data_ptr()  # re-pointed at the slab view
+            assert p.data_ptr() == copy.data_ptr()
     else:
         assert not hasattr(net, "_unsloth_pin_arena_bytes")
         assert not unpinned_slabs
@@ -144,8 +142,102 @@ def test_packed_apply_respects_integrated_gpus(monkeypatch, unpinned_slabs):
     assert not hasattr(net, "_unsloth_pin_arena_bytes")
 
 
+class _OnCard(torch.Tensor):
+    """A weight that reports the card; its values are readable here."""
+
+    device = property(lambda self: torch.device("cuda", 0))
+
+
+def test_weights_that_already_sit_on_the_card_go_into_the_slabs(monkeypatch, unpinned_slabs):
+    """An edit hooks a model that is whole on the card: each weight used to be pinned on its own, rounded up."""
+    pytest.importorskip("diffusers.hooks.group_offloading")
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    alone = []
+
+    def pin_alone(self):
+        alone.append(arena_mod._pow2_ceil(self.numel() * self.element_size()))
+        return torch.empty(self.shape, dtype = self.dtype)
+
+    monkeypatch.setattr(torch.Tensor, "pin_memory", pin_alone)
+    net = torch.nn.Sequential(*(torch.nn.Linear(300, 500, bias = False) for _ in range(5)))
+    for lin in net:
+        card = lin.weight.detach().clone().as_subclass(_OnCard)
+        lin.weight = torch.nn.Parameter(card)
+    before = [lin.weight.data_ptr() for lin in net]
+    dm._apply_group_offloading_packed(
+        _recording_apply([]), net, {"use_stream": True, "low_cpu_mem_usage": False}
+    )
+    assert alone == []
+    payload = sum(p.numel() * p.element_size() for p in net.parameters())
+    assert net._unsloth_pin_arena_bytes[0] == payload
+    assert sum(unpinned_slabs) < len(net) << 20  # what the pins one by one take
+    for p, copy in net._copies.items():
+        assert type(copy) is torch.Tensor and not copy.requires_grad
+        assert torch.equal(copy, p.as_subclass(torch.Tensor))
+    assert [lin.weight.data_ptr() for lin in net] == before  # still on the card
+    assert dm._module_pin_mib(net) < sum(
+        arena_mod._pow2_ceil(p.numel() * p.element_size()) for p in net.parameters()
+    ) / (1 << 20)
+
+
+def test_a_stop_during_the_copy_from_the_card_frees_the_slabs(monkeypatch):
+    go = pytest.importorskip("diffusers.hooks.group_offloading")
+    from core.inference.diffusion_load_stop import load_stop_scope
+
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    stock = go.ModuleGroup.__dict__["_to_cpu"]
+    slabs, checks = [], []
+
+    def alloc(nbytes):
+        slab = torch.empty(nbytes, dtype = torch.uint8)
+        slabs.append(weakref.ref(slab))
+        return slab
+
+    def check():
+        checks.append(1)
+        if len(checks) == 3:
+            raise RuntimeError("stopped")
+
+    monkeypatch.setattr(arena_mod, "_alloc_slab", alloc)
+    net = torch.nn.Sequential(*(torch.nn.Linear(64, 64, bias = False) for _ in range(5)))
+    for lin in net:
+        lin.weight = torch.nn.Parameter(lin.weight.detach().as_subclass(_OnCard))
+    with load_stop_scope(check), pytest.raises(RuntimeError, match = "stopped") as stop:
+        dm._apply_group_offloading_packed(
+            _recording_apply([]), net, {"use_stream": True, "low_cpu_mem_usage": False}
+        )
+    del stop
+    gc.collect()
+    assert len(checks) == 3 and slabs and all(ref() is None for ref in slabs)
+    assert go.ModuleGroup.__dict__["_to_cpu"] is stock
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA card")
+def test_a_model_on_the_card_streams_the_same_bits_from_its_slabs(monkeypatch):
+    from diffusers.hooks import apply_group_offloading
+
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(*(torch.nn.Linear(256, 256) for _ in range(6))).cuda()
+    x = torch.randn(2, 256, device = "cuda")
+    want = net(x)
+    dm._apply_group_offloading_packed(
+        apply_group_offloading,
+        net,
+        {
+            "onload_device": torch.device("cuda"),
+            "offload_device": torch.device("cpu"),
+            "offload_type": "leaf_level",
+            "use_stream": True,
+            "record_stream": True,
+            "low_cpu_mem_usage": False,
+        },
+    )
+    assert net._unsloth_pin_arena_bytes[0] == sum(p.nbytes for p in net.parameters())
+    assert all(torch.equal(net(x), want) for _ in range(2))
+
+
 def test_every_up_front_group_offload_apply_goes_through_the_arena():
-    """The tiers that pin a whole module up front call the packed apply, and size the plan from the slabs."""
     sources = {
         name: inspect.getsource(getattr(dm, name))
         for name in (

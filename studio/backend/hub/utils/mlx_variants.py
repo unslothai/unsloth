@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX precision folders (2-bit/, 6-bit/, 8bit/) of one repo, offered as variants like GGUF quants."""
-
 from __future__ import annotations
 
 import os
@@ -20,12 +18,13 @@ from hub.utils.snapshot_filters import (
     sibling_matches_ignore,
 )
 from loggers import get_logger
+from utils.scan_listing import folder_entries, scan_exists, scan_is_file
 
 logger = get_logger(__name__)
 
 
 def looks_like_mlx_repo(model_id: str) -> bool:
-    """``mlx-community/`` or a whole ``MLX`` name segment; mirrored by the frontend's isMlxId."""
+    """Mirrored by the frontend's isMlxId."""
     if model_id.lower().startswith("mlx-community/"):
         return True
     tail = model_id.split("/")[-1]
@@ -37,7 +36,6 @@ def is_precision_folder(variant: Optional[str]) -> bool:
 
 
 def cached_precision_snapshots(repo_id: str) -> Iterator[Path]:
-    """The main snapshot in each known Hub cache, with the active cache first."""
     from hub.utils.hf_cache_state import iter_repo_cache_dirs, ref_snapshot_dir
     from utils.utils import hf_cache_snapshot_dir_for_repo
 
@@ -53,10 +51,7 @@ def cached_precision_snapshots(repo_id: str) -> Iterator[Path]:
 def _refs_main_copy_unfinished(
     repo_id: str, repo_dir: Path, snapshot: Path, folder: Optional[str]
 ) -> bool:
-    """A Studio fetch of *folder* (the whole repo for None) that started at this snapshot's commit
-    and has not verified."""
     from hub.utils.download_manifest import read_manifest, verify_against_disk
-
     manifest = read_manifest("model", repo_id, folder, hub_cache = repo_dir.parent)
     return (
         manifest is not None
@@ -66,11 +61,7 @@ def _refs_main_copy_unfinished(
 
 
 def _cached_folder_copies(repo_id: str) -> Iterator[tuple[str, Path]]:
-    """Trusted (folder, path) copies, best first and lazily, so a lookup stops at its folder.
-
-    Per cache, the active one first: refs/main's copy, unless a Studio fetch of that folder at
-    the same commit never finished; then the folder ledger, for a folder a later one-folder
-    download left in an older snapshot."""
+    """Best first: active cache first; refs/main copy unless unfinished, then the folder ledger."""
     from hub.utils.hf_cache_state import iter_repo_cache_dirs
     from hub.utils.snapshot_reuse import repo_cache_dir
     from utils.hf_cache_settings import active_hf_hub_cache
@@ -112,7 +103,6 @@ def _repo_dir_copies(
 
 
 def repo_dir_precision_folders(repo_id: str, repo_dir: Path) -> dict[str, Path]:
-    """The folders one cache's copy of *repo_id* loads, by the rule ``_cached_folder_copies`` uses."""
     found: dict[str, Path] = {}
     for folder, path in _repo_dir_copies(repo_id, repo_dir):
         found.setdefault(folder, path)
@@ -125,24 +115,28 @@ _NAMED_BITS = {"mxfp4": 4, "nvfp4": 4, "fp8": 8, "fp32": 32, "f32": 32}  # bf16,
 
 def _snapshots(repo_dir: Path) -> list[Path]:
     try:
-        return [path for path in (repo_dir / "snapshots").iterdir() if path.is_dir()]
+        return [entry.path for entry in folder_entries(repo_dir / "snapshots") if entry.is_dir()]
     except OSError:
         return []
 
 
 def _holds_root_checkpoint(snapshot: Path) -> bool:
     try:
-        names = [child.name for child in snapshot.iterdir() if child.is_file()]
+        entries = folder_entries(snapshot)
+
+        def holds(wanted: Callable[[str], bool]) -> bool:
+            return any(wanted(entry.name) and entry.is_file() for entry in entries)
+
+        return holds({"model_index.json", "modular_model_index.json"}.__contains__) or (
+            holds("config.json".__eq__)
+            and holds(lambda name: name.lower().endswith(_ROOT_WEIGHT_SUFFIXES))
+        )
     except OSError:
         return False
-    if {"model_index.json", "modular_model_index.json"} & set(names):
-        return True
-    return "config.json" in names and any(n.lower().endswith(_ROOT_WEIGHT_SUFFIXES) for n in names)
 
 
 def folder_only_precision_folders(repo_id: str, repo_dir: Path) -> Optional[dict[str, Path]]:
-    """For one cache's copy holding precision folders and no root checkpoint in any revision, the
-    folders a load opens (empty while none is loadable); None for every other repo."""
+    """Folders a load opens (maybe none); None if any revision has a root checkpoint or none has precision folders."""
     from hub.utils.precision_ledger import read_ledger
 
     snapshots = _snapshots(repo_dir)
@@ -156,19 +150,19 @@ def folder_only_precision_folders(repo_id: str, repo_dir: Path) -> Optional[dict
 def _holds_precision_folders(snapshot: Path) -> bool:
     try:
         return any(
-            PRECISION_FOLDER_RE.fullmatch(child.name) and (child / "config.json").is_file()
-            for child in snapshot.iterdir()
+            PRECISION_FOLDER_RE.fullmatch(child.name) and scan_is_file(child.path / "config.json")
+            for child in folder_entries(snapshot)
         )
     except OSError:
         return False
 
 
 def stranded_root_snapshot(repo_id: str, repo_dir: Path) -> Optional[Path]:
-    """The newest complete root checkpoint off refs/main, once a precision-folder download moved
-    refs/main to a snapshot holding none; a bare id loads it, as GGUF loads its newest complete
-    quant snapshot."""
+    """Newest complete root checkpoint off refs/main, after a folder download moved refs/main."""
     from hub.utils.hf_cache_state import ref_snapshot_dir, snapshot_selection_key
 
+    if not any(_holds_precision_folders(snapshot) for snapshot in _snapshots(repo_dir)):
+        return None
     main = ref_snapshot_dir(repo_dir)
     if main is None or _holds_root_checkpoint(main) or not _holds_precision_folders(main):
         return None
@@ -183,7 +177,6 @@ def stranded_root_snapshot(repo_id: str, repo_dir: Path) -> Optional[Path]:
 
 
 def stranded_root(repo_id: str) -> Optional[Path]:
-    """``stranded_root_snapshot`` in the cache a bare id resolves to."""
     from utils.utils import hf_cache_snapshot_dir_for_repo
     try:
         main = hf_cache_snapshot_dir_for_repo(repo_id)
@@ -194,7 +187,6 @@ def stranded_root(repo_id: str) -> Optional[Path]:
 
 
 def bare_root_snapshot(repo_id: str) -> Optional[Path]:
-    """The snapshot a bare-id load of a root checkpoint opens."""
     from utils.utils import hf_cache_snapshot_dir_for_repo
     return stranded_root(repo_id) or hf_cache_snapshot_dir_for_repo(repo_id)
 
@@ -207,10 +199,7 @@ def _bits(folder: str) -> int:
 
 
 def bare_load_precision_folder(repo_id: str) -> Optional[str]:
-    """The cached folder a bare-id load opens when no cache holds a root checkpoint, as a bare
-    GGUF id opens a cached quant."""
     from hub.utils.hf_cache_state import iter_repo_cache_dirs
-
     try:
         if any(
             _holds_root_checkpoint(snapshot)
@@ -226,12 +215,11 @@ def bare_load_precision_folder(repo_id: str) -> Optional[str]:
 
 
 def preferred_precision_folder(folders) -> Optional[str]:
-    """4-bit, else the nearest wider, else the nearest narrower: the folder a bare id means."""
+    """4-bit, else the nearest wider, else the nearest narrower."""
     return min(folders, key = lambda f: (_bits(f) < 4, abs(_bits(f) - 4), f.lower()), default = None)
 
 
 def cached_precision_folders(repo_id: str) -> dict[str, Path]:
-    """Each precision folder's trusted cached copy (see ``_cached_folder_copies``). No network."""
     found: dict[str, Path] = {}
     for folder, path in _cached_folder_copies(repo_id):
         found.setdefault(folder, path)
@@ -239,7 +227,6 @@ def cached_precision_folders(repo_id: str) -> dict[str, Path]:
 
 
 def admitted_main_folders(repo_id: str, repo_dir: Path, snapshot: Path) -> dict[str, Path]:
-    """Complete precision folders of *snapshot*, less any a Studio fetch left unfinished there."""
     try:
         folders = [p for p in snapshot.iterdir() if PRECISION_FOLDER_RE.fullmatch(p.name)]
     except OSError:
@@ -253,7 +240,6 @@ def admitted_main_folders(repo_id: str, repo_dir: Path, snapshot: Path) -> dict[
 
 
 def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
-    """The cached ``<snapshot>/<folder>`` when it holds a complete checkpoint, else None. No network."""
     if not is_precision_folder(folder):
         return None
     wanted, folded = folder.strip(), None
@@ -286,7 +272,6 @@ def is_complete_precision_checkpoint(path: Path) -> bool:
 def precision_folder_config_dir(
     repo_id: str, folder: str, hf_token: Optional[str]
 ) -> Optional[Path]:
-    """Local dir of ``<folder>/config.json`` (fetched alone); None if absent or a GGUF name."""
     if not is_precision_folder(folder):
         return None
     cached = cached_precision_folder(repo_id, folder)
@@ -323,7 +308,6 @@ _BLOB_NAME_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def _snapshot_relative(name: str) -> bool:
-    """Hub file names are POSIX-relative; anything else must not be joined onto a snapshot."""
     return (
         bool(name)
         and not (set(name) & {"\\", ":", "\x00"})
@@ -347,10 +331,7 @@ def weights_stale(
     local_hashes: Optional[Callable[[], dict[str, str]]] = None,
     missing_is_update: bool = True,
 ) -> bool:
-    """Whether a Hub weight file (snapshot-relative name -> hash, size) is missing from *snapshot*
-    or holds other bytes. A copy with no blob name is judged by *local_hashes* (its commit's Hub
-    hashes); failing those, by size, which misses an equal-size requant rather than showing a phantom
-    update. A file with no known hash is skipped."""
+    """Without a blob name or local_hashes, compares size only, to avoid phantom updates."""
     for name, (sha, size) in remote.items():
         if not sha or not _snapshot_relative(name) or name.rpartition("/")[2].startswith("._"):
             continue
@@ -383,14 +364,12 @@ def commit_hashes(
     hf_token,
     prefix: str = "",
 ) -> Optional[Callable[[], dict[str, str]]]:
-    """The Hub hashes of the commit *snapshot* is named for, under *prefix* and with it stripped,
-    fetched on first use: what a copy without blob symlinks holds."""
     if not _BLOB_NAME_RE.fullmatch(snapshot.name):
         return None
 
     def hashes() -> dict[str, str]:
         from hub.services.models.gguf_variants import _snapshot_file_hashes
-        every = _snapshot_file_hashes(repo_id, snapshot.name, hf_token)  # cached per commit
+        every = _snapshot_file_hashes(repo_id, snapshot.name, hf_token)
         return {n[len(prefix) :]: s for n, s in every.items() if n.startswith(prefix)}
 
     return hashes
@@ -402,7 +381,6 @@ _HUB_SIBLINGS_TTL = 60.0
 
 
 def _hub_siblings(repo_id: str, hf_token) -> list:
-    """The Hub's ``main`` file list with hashes, cached for a minute like the GGUF variant plans."""
     from huggingface_hub import HfApi
 
     from hub.utils.hf_tokens import call_with_anonymous_retry
@@ -430,9 +408,7 @@ def root_checkpoint_update_available(
     hf_token,
     snapshot: Optional[Path] = None,
 ) -> Optional[bool]:
-    """Whether the cached root checkpoint a load opens differs from the Hub's ``main``: *snapshot*
-    when the row pins one, else what the bare repo id resolves to. False offline or uncached; None
-    when the Hub cannot answer, so a caller does not take a timeout for "no update"."""
+    """False offline or uncached; None when the Hub cannot answer, which is not "no update"."""
     from utils.utils import hf_env_offline
 
     snapshot = snapshot or bare_root_snapshot(repo_id)
@@ -442,8 +418,7 @@ def root_checkpoint_update_available(
     from hub.utils.gguf_plan import sibling_sha256
 
     def root_weights(siblings: list) -> dict[str, tuple[Optional[str], int]]:
-        # Only what a download fetches. A nested file (a drafter) counts only beside cached weights:
-        # mlx-lm's own fetch takes a drafter folder's JSON but not its weights.
+        # Nested weights count only beside cached ones: mlx-lm skips drafter folder weights.
         skipped = resolve_snapshot_ignore_patterns_for_files(s.rfilename for s in siblings)
         return {
             s.rfilename: (sibling_sha256(s), s.size if isinstance(s.size, int) else 0)
@@ -461,7 +436,7 @@ def root_checkpoint_update_available(
     local = commit_hashes(repo_id, snapshot, hf_token)
     if weights_stale(snapshot, root_weights(siblings), local_hashes = local):
         return True
-    # Under ModelScope, Hugging Face's own hashes catch an update the mirror has not taken yet.
+    # Under ModelScope, HF's own hashes catch an update the mirror lacks.
     upstream = hf_upstream_siblings(repo_id)
     return bool(upstream) and weights_stale(
         snapshot, root_weights(upstream), local_hashes = local, missing_is_update = False
@@ -500,8 +475,7 @@ def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]
         hf_token,
     )
     path = os.path.join(snapshot, folder)
-    # Unreachable, snapshot_download hands back whatever the cache holds, even a config.json alone
-    # or a copy a Studio fetch left unfinished.
+    # When the Hub is unreachable, snapshot_download may return a partial or unfinished cached copy.
     snapshot = Path(snapshot)
     if not _has_config_and_weights(Path(path)) or _refs_main_copy_unfinished(
         repo_id, snapshot.parent.parent, snapshot, folder.strip()

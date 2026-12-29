@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Forwarded headers rewrite the caller only where they are trusted.
-
-uvicorn's defaults (proxy_headers=True, forwarded_allow_ips="127.0.0.1") let any loopback peer set
-request.client from X-Forwarded-For. Behind a same-host proxy that relays the caller's header unchanged,
-every per-IP limiter would key on text the caller chose. These tests drive uvicorn's own app pipeline,
-built with the arguments run.py passes, so they exercise the rewriting uvicorn would really apply."""
+"""uvicorn's defaults let any loopback peer set request.client from X-Forwarded-For."""
 
 import asyncio
 import inspect
@@ -70,7 +65,6 @@ async def _login(request):
 
 
 def _served(*, is_colab = False, cloudflare_url = None):
-    """uvicorn's loaded app, built the way run.py builds it."""
     inner = Starlette(routes = [Route("/login", _login, methods = ["POST"])])
     inner.state.cloudflare_url = cloudflare_url
     kwargs = uvicorn_forwarded_kwargs(is_colab = is_colab)
@@ -102,7 +96,7 @@ def _no_user(monkeypatch):
 
 
 def test_spoofed_forwarded_for_from_a_loopback_peer_does_not_pick_the_login_bucket(_no_user):
-    """A same-host proxy relaying the caller's X-Forwarded-For: each guess names a fresh address."""
+    """A same-host proxy relays the caller's X-Forwarded-For, so each guess names a new address."""
     attempts = auth_routes._LOGIN_MAX_FAILS + 3
     seen = _post_all(
         _served(),
@@ -244,7 +238,7 @@ def _request(
 def test_client_ip_ignores_cf_connecting_ip_without_the_managed_tunnel():
     relayed = client_ip(_request("127.0.0.1", [("cf-connecting-ip", "198.51.100.7")]))
     assert relayed != "198.51.100.7"
-    # Still not a local caller for the reachability checks that read client_ip().
+    # Still not a local caller for reachability checks that read client_ip().
     assert not is_loopback_host(relayed)
     assert client_ip(_request("127.0.0.1")) == "127.0.0.1"
 

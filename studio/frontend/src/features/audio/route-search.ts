@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it directly.
-
 import {
   AUDIO_CPP_AUDIO_TYPES,
+  type AudioCppTool,
   audioCppModelFor,
-  isCloneOnlyFamilyId,
+  audioCppToolsFor,
+  workflowOfTool,
 } from "./audio-cpp-catalog";
 import {
   type AudioWorkflowId,
@@ -37,7 +37,7 @@ export interface AudioRouteSearch {
   task?: string;
   audioType?: string;
   loadId?: string;
-  /** The pick is a GGUF: an id without a GGUF suffix otherwise reads as a Transformers checkpoint. */
+  /** Without this, a suffixless GGUF id reads as Transformers. */
   gguf?: boolean;
   item?: string;
   workflow?: AudioWorkflowId;
@@ -85,9 +85,6 @@ export type AudioWorkflowUrlAction =
   | { kind: "write"; workflow: AudioWorkflowId }
   | { kind: "none" };
 
-/** Keeps `?workflow=` in step with the committed page, like the Hub's `?tab=`, so a reload
- *  reopens it. A URL that moved off the last synced value is a request (a link, back/forward);
- *  one still on it means the page moved on, so the URL catches up. */
 export function audioWorkflowUrlAction({
   urlWorkflow,
   lastSynced,
@@ -101,10 +98,8 @@ export function audioWorkflowUrlAction({
   hasModel: boolean;
   hasItem: boolean;
 }): AudioWorkflowUrlAction {
-  // The model and Library handoffs own the URL until they clean it up.
+  // The model and Library handoffs own the URL until cleanup.
   if (hasModel || hasItem) return { kind: "none" };
-  // The first URL seen (a reload, a ?task= link) is a request even for the current page, so it
-  // commits before the loaded model's page can replace it.
   if (urlWorkflow !== null && lastSynced === null) {
     return { kind: "intent", workflow: urlWorkflow };
   }
@@ -119,27 +114,26 @@ export function audioWorkflowForPick(pick: {
   id: string;
   task?: string | null;
   audioType?: string | null;
+  audioTools?: readonly string[] | null;
 }): AudioWorkflowId | null {
-  // Only a separation row's audio-to-audio pick is routed here.
-  if (pick.task === "audio-to-audio") return "separate";
-  const workflow = audioWorkflowForTask(pick.task);
-  if (workflow !== null && workflow !== "speak") {
-    return workflow;
+  const asked =
+    pick.task === "audio-to-audio" ? "separate" : audioWorkflowForTask(pick.task);
+  const seed = audioCppModelFor(pick.id);
+  const tools = pick.audioTools?.length
+    ? (pick.audioTools as readonly AudioCppTool[])
+    : seed
+      ? audioCppToolsFor(seed)
+      : [];
+  const runs = tools.map(workflowOfTool).filter(isAudioWorkflowId);
+  if (runs.length > 0) {
+    if (asked !== null && runs.includes(asked)) return asked;
+    return runs.includes("speak") ? "speak" : runs[0];
   }
-  const catalog = audioCppModelFor(pick.id);
-  if (MUSIC_AUDIO_TYPES.has(pick.audioType ?? "") || catalog?.task === "music") {
-    return "music";
-  }
-  if (catalog?.workflows) {
-    return catalog.workflows.includes("speak")
-      ? workflow
-      : (catalog.workflows[0] ?? workflow);
-  }
-  return workflow === "speak" && isCloneOnlyFamilyId(pick.id) ? "clone" : workflow;
+  return (asked ?? "speak") === "speak" && MUSIC_AUDIO_TYPES.has(pick.audioType ?? "")
+    ? "music"
+    : asked;
 }
 
-/** The /audio search for a model picked elsewhere (the chat picker, the Hub), opening the page
- *  that runs it. */
 export function audioPickSearch(
   id: string,
   pick: {
@@ -147,14 +141,14 @@ export function audioPickSearch(
     ggufVariant?: string | null;
     task?: string | null;
     audioType?: string | null;
+    audioTools?: readonly string[] | null;
     loadId?: string | null;
     isGguf?: boolean | null;
   },
 ): AudioRouteSearch {
   return {
     model: id,
-    // `quant` is used verbatim as the gguf filename, so a label like "Q4_K_M" rides ggufQuant; both
-    // go along, since the dictation sidecar picks its quant by label alone.
+    // `quant` is the gguf filename; labels go in ggufQuant.
     quant: pick.ggufFilename ?? undefined,
     ggufQuant: pick.ggufVariant ?? undefined,
     task: pick.task ?? undefined,
@@ -166,6 +160,7 @@ export function audioPickSearch(
         id,
         task: pick.task,
         audioType: pick.audioType,
+        audioTools: pick.audioTools,
       }) ?? undefined,
   };
 }

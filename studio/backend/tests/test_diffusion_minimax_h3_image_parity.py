@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image against the reference implementation's process, on CPU with the tiny random release: reference
-sizing (resize to the 32 grid, never crop), every random draw on CPU generators seeded from the request seed (initial
-noise, the seed-42 reference posterior, the per-reference augmentation noise in patch-row layout), the checkpoint's
-rope frequencies, the uncapped prompt and the empty-prompt pad token, one exact speedup (the text refiner run once per
-render), and the reference defaults: the "simple" scheduler's sigmas and the model's float32 timesteps, AdaLN rows
-interpolated on the curve knot grid, the PDD head bank (any step count from 1 to 6), the Euler step on the denoised
-estimate with the model's input and output in its compute dtype, native size, the edit workflow's 4 MP Picture 1,
-the vision tower's own resize above its pixel bound, and the head on the generated rows only. The reference formulas
-below are transcribed from the reference implementation."""
-
 from __future__ import annotations
 
 import sys
@@ -26,8 +16,7 @@ for p in (_BACKEND, Path(__file__).resolve().parent):
 
 @pytest.fixture(autouse = True)
 def _picture_one_at_its_own_size(monkeypatch):
-    """Picture 1 keeps its own size here (the reference edit workflow's 4 MP rescale would make every CPU edit render
-    a 4 MP reference); the tests of that rescale turn it back on."""
+    """Off here, or every CPU edit would render a 4 MP reference."""
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
 
 
@@ -69,7 +58,7 @@ def _picture(w, h, seed):
 
 
 def _reference_patchify(latent):
-    """[B, C, T, H, W] -> [B*t*h*w, C*pt*ph*pw] with patch (1, 2, 2), as the reference implementation packs rows."""
+    """[B, C, T, H, W] -> [B*t*h*w, C*pt*ph*pw] with patch (1, 2, 2), as the reference packs rows."""
     b, c, t, h, w = latent.shape
     x = latent.reshape(b, c, t, 1, h // 2, 2, w // 2, 2)
     import torch
@@ -79,7 +68,6 @@ def _reference_patchify(latent):
 
 
 def _first_forward(pipe, request):
-    """Every transformer call's kwargs, read by a pre-hook (the forward itself stays in place)."""
     seen = []
 
     def spy(_module, _args, kwargs):
@@ -102,12 +90,10 @@ def test_references_are_resized_to_the_grid_with_lanczos_never_cropped(h3i):
     want = np.asarray(pic.resize((1056, 1024), resample = Image.LANCZOS))
     assert np.array_equal(np.asarray(vae_refs[0]), want)
     assert np.array_equal(np.asarray(vision_refs[0]), want)
-    # already on the grid and in range: the very same pixels
     on_grid = _picture(1536, 1024, 1)
     vae_refs, vision_refs = h3i.MiniMaxH3ImagePipeline.prepare_references([on_grid])
     assert np.array_equal(np.asarray(vae_refs[0]), np.asarray(on_grid))
     assert vision_refs[0].size == (1536, 1024)
-    # a big picture: VAE short edge clamped to 2048, encoder copy to 1024
     vae_refs, vision_refs = h3i.MiniMaxH3ImagePipeline.prepare_references([_picture(3001, 2201, 2)])
     assert vae_refs[0].size == (2784, 2048) and vision_refs[0].size == (1408, 1024)
 
@@ -118,9 +104,7 @@ def test_the_initial_noise_is_the_seeded_cpu_stream(h3i, pipe, monkeypatch, requ
     seen = _first_forward(pipe, request)
     seed = 1234
     gen = torch.Generator().manual_seed(seed)
-    torch.randn(
-        5, generator = gen
-    )  # a generator already drawn from: the seed decides, not the stream position
+    torch.randn(5, generator = gen)  # already drawn from: the seed decides, not the stream position
     pipe(
         prompt = "a cat",
         height = 256,
@@ -139,7 +123,6 @@ def test_the_initial_noise_is_the_seeded_cpu_stream(h3i, pipe, monkeypatch, requ
 
 
 def test_images_sharing_one_generator_take_successive_batch_noise(h3i, pipe, monkeypatch, request):
-    """Images sharing one generator take successive slices of one seeded noise draw."""
     import torch
 
     seen = _first_forward(pipe, request)
@@ -158,12 +141,11 @@ def test_images_sharing_one_generator_take_successive_batch_noise(h3i, pipe, mon
         batch = torch.randn([2, 24, 1, 16, 16], dtype = torch.float32, generator = g, device = "cpu")
     assert seen
     rows = seen[0]["hidden_states"]
-    if rows.shape[0] == 2:  # one batched forward over both images
+    if rows.shape[0] == 2:
         first, second = rows[0], rows[1]
     else:
         assert len(seen) % 2 == 0
         first, second = rows[0], seen[len(seen) // 2]["hidden_states"][0]
-    # the model input is in its compute dtype, as the reference casts it
     assert torch.equal(first, _reference_patchify(batch[0:1]).to(torch.bfloat16).float())
     assert torch.equal(second, _reference_patchify(batch[1:2]).to(torch.bfloat16).float())
 
@@ -352,7 +334,7 @@ def test_the_refiner_runs_once_per_render_and_matches_every_step_bitwise(h3i, re
     stock = p(prompt = prompt, generator = torch.Generator().manual_seed(9), **kw).images[0]
     assert len(calls) == 1 + 6 and not p._unsloth_h3_last_stats["refiner_cached"]
     assert torch.equal(cached, stock)
-    # a wrapper around the forward (a graph or offload hook) gets the stock call: still the same latents
+    # A wrapped forward (graph or offload hook) gets the stock call.
     monkeypatch.delenv(h3i.REFINER_CACHE_ENV)
     real = p.transformer.forward
     monkeypatch.setattr(p.transformer, "forward", lambda *a, **k: real(*a, **k))
@@ -379,7 +361,6 @@ def test_the_head_runs_on_the_generated_rows_by_default_and_equals_the_head_over
         min_generation_area = 1024,
         output_type = "latent",
     )
-    # on by default, as the reference's final layer: the head on the generated rows only
     default = pipe(generator = torch.Generator().manual_seed(4), **render).images[0]
     kw = dict(seen[0])
     seen.clear()
@@ -406,8 +387,7 @@ def test_the_head_runs_on_the_generated_rows_by_default_and_equals_the_head_over
     assert torch.equal(head, both)
 
 
-# The reference sampler, transcribed: model sampling linear in the grid index over 1000 timesteps, the "simple"
-# scheduler, the model's timestep = sigma * 1000 (float32) read back in double, and the PDD head bank.
+# Reference sampler: "simple" scheduler over 1000 steps, float32 timestep = sigma * 1000, PDD head bank.
 def _reference_sigmas(grid, steps):
     import torch
 
@@ -462,7 +442,6 @@ def test_sigmas_and_timesteps_are_the_reference_simple_scheduler(h3i, steps):
     model = [_reference_model_sigma(x) for x in want[:-1]]
     assert s.model_sigmas == model
     assert torch.equal(s.timesteps, torch.tensor([1.0 - m for m in model], dtype = torch.float32))
-    # every timestep and reference row level has a row in the AdaLN table
     table = h3i.table_timesteps()
     assert all(float(t) in table for t in s.timesteps)
     assert float(torch.tensor(0.999, dtype = torch.float32)) in table
@@ -567,10 +546,9 @@ def test_dense_adaln_rows_interpolate_on_the_knot_grid(h3i, release):
         want = torch.lerp(project(lo), project(hi), frac).to(lin.weight.dtype)
         onehot = torch.eye(len(ts), dtype = torch.bfloat16)
         got = table.transformer_blocks[0].adaln_proj.linear(onehot)
-        # the knot rows of a timestep on a knot are exact, an off-knot one blends two knot rows
         assert torch.allclose(got.float(), want.float(), atol = 1e-2, rtol = 1e-2)
         out_lin = table.norm_out.linear
-        assert out_lin.weight.dtype == torch.float32  # the final modulation stays float32
+        assert out_lin.weight.dtype == torch.float32
     with pytest.raises(ValueError, match = "AdaLN table"):
         table.time_embedder(torch.tensor([0.5]))
 
@@ -590,14 +568,12 @@ def test_a_request_renders_natively_without_the_canvas_floor(h3i, pipe, request)
     assert seen[0]["hidden_states"].shape[1] == (96 // 32) * (160 // 32)
     with pytest.raises(ValueError, match = "multiples of 32"):
         pipe(prompt = "a cat", height = 100, width = 160)
-    # the floor stays available on request
     pipe(prompt = "a cat", height = 64, width = 64, min_generation_area = 128 * 128, output_type = "latent")
     assert pipe._unsloth_h3_last_stats["canvas"] == (128, 128)
 
 
 def _reference_source(pic):
-    """The reference edit workflow on Picture 1: LoadImage, scale total pixels (4 MP, area), scale to multiple 32
-    (area, cover, centre crop)."""
+    """Reference edit on Picture 1: 4 MP area scale, then area cover and centre crop to multiples of 32."""
     import math
 
     import numpy as np
@@ -632,15 +608,14 @@ def test_picture_one_follows_the_reference_edit_workflow(h3i, monkeypatch):
             [pic, _picture(70, 50, 1)], source_resize = True
         )
         got = vae_refs[0]
-        # kept float (no 8-bit rounding) when it is already at its VAE size
+        # kept float (no 8-bit rounding) when already at its VAE size
         assert isinstance(got, np.ndarray) and np.array_equal(got, want), (w, h)
         assert (
             h3i.picture_size(got) == h3i.reference_edit_size(w, h) == (want.shape[1], want.shape[0])
         )
-        # the encoder copy is the LANCZOS of the 8-bit truncated picture; other pictures are untouched
+        # The encoder copy is the LANCZOS of the 8-bit truncated picture.
         assert vision_refs[0].size == h3i.size_short_edge(want.shape[1], want.shape[0], 1024, 1024)
         assert vae_refs[1].size == h3i.size_short_edge(70, 50, 1024, 2048)
-    # on by default; "0" keeps the conditioning node's rule only
     monkeypatch.delenv(h3i.SOURCE_RESIZE_ENV)
     vae_refs, _ = h3i.MiniMaxH3ImagePipeline.prepare_references([_picture(1475, 981, 3)])
     assert h3i.picture_size(vae_refs[0]) == (2496, 1664)
@@ -650,7 +625,6 @@ def test_picture_one_follows_the_reference_edit_workflow(h3i, monkeypatch):
 
 
 def _reference_vision(pic):
-    """The reference Qwen3-VL preprocessing: float picture, bilinear to the bounded size, normalize, patchify."""
     import math
 
     import numpy as np
@@ -718,11 +692,9 @@ def test_prepared_pictures_are_cached_per_source_picture(h3i):
     pic = _picture(600, 400, 11)
     first = h3i.MiniMaxH3ImagePipeline.prepare_references([pic], source_resize = True)
     again = h3i.MiniMaxH3ImagePipeline.prepare_references([pic.copy()], source_resize = True)
-    # the same content reuses the prepared copies: no rescale, no resize, no rehash of the float picture
     assert again[0][0] is first[0][0] and again[1][0] is first[1][0]
     vae = first[0][0]
     assert vae.digest == hashlib.blake2b(np.asarray(vae).tobytes(), digest_size = 16).hexdigest()
-    # the rule is part of the key
     plain = h3i.MiniMaxH3ImagePipeline.prepare_references([pic], source_resize = False)
     assert plain[0][0].size == h3i.size_short_edge(600, 400, 1024, 2048)
 
@@ -730,7 +702,7 @@ def test_prepared_pictures_are_cached_per_source_picture(h3i):
 def test_the_vae_encodes_in_the_reference_working_dtype(h3i):
     import torch
 
-    # float16 on CUDA, float32 on CPU or with the opt-out; normalized after the cast, in that dtype
+    # float16 on CUDA, float32 on CPU or with the opt-out; normalize after the cast.
     assert h3i.reference_encode_dtype("cuda") == torch.float16
     assert h3i.reference_encode_dtype("cpu") == torch.float32
     pic = torch.rand(1, 64, 96, 3, generator = torch.Generator().manual_seed(5))

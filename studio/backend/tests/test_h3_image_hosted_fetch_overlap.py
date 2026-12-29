@@ -675,7 +675,7 @@ def test_h3_image_stop_between_reference_pictures(monkeypatch, stop_enabled):
             assert set(resized) == {10, 20, 30}
 
 
-def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
+def test_h3_image_short_host_ram_downloads_the_conditioner_in_the_load(
     monkeypatch, tmp_path, tiny_assets
 ):
     for env in (
@@ -722,17 +722,50 @@ def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
     try:
         names = [name for _r, name, _locked, _has_cancel in downloaded]
         assert HOSTED_INT8 in names and VAE_WEIGHTS in names
-        assert TE_INT8_FILE not in names
-        assert h3i.H3_IMAGE_TE_CONFIG_FILE not in names
-        assert not any(name.startswith("text_encoder/") for name in names)
+        assert TE_INT8_FILE in names and h3i.H3_IMAGE_TE_CONFIG_FILE in names
         for _repo, name, locked, has_cancel in downloaded:
-            if name in (HOSTED_INT8, VAE_WEIGHTS):
+            if name in (HOSTED_INT8, VAE_WEIGHTS, TE_INT8_FILE):
                 assert not locked and has_cancel
-        assert planned_during_dit and TE_INT8_REPO not in planned_during_dit[0]
+        assert planned_during_dit and TE_INT8_REPO in planned_during_dit[0]  # in the progress bar
         pipe = backend._state.pipe
         assert pipe.text_encoder is None and pipe._unsloth_h3_te_loader is not None
+        downloaded.clear()
+        encoder = pipe._unsloth_h3_te_loader()  # what the first image does
+        assert encoder is not None and not downloaded
     finally:
         backend.unload()
+
+
+def test_h3_image_short_host_ram_stop_ends_the_conditioner_download(
+    monkeypatch, tmp_path, tiny_assets
+):
+    for env in (H3_OVERLAP_ENV, H3_PRELOCK_ENV, DIFFUSION_OVERLAP_ENV, h3i.VRAM_BUDGET_ENV):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "28")
+    monkeypatch.setenv(diffusion_download_pool.WORKERS_ENV, "1")
+    real_plan = h3i.plan_placement
+
+    def short_host_plan(**kw):
+        plan = real_plan(**{**kw, "vram_gb": 12.0})
+        assert not plan.te_kept_on_host
+        return plan
+
+    monkeypatch.setattr(h3i, "plan_placement", short_host_plan)
+    started: list[str] = []
+    stop = threading.Event()
+
+    def on_download(_repo, filename, cancel_ev, _via):
+        started.append(filename)
+        if filename == TE_INT8_FILE:
+            stop.set()
+            assert cancel_ev.wait(START_S)
+
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_stop", on_download = on_download)
+    with pytest.raises(Exception, match = "(?i)cancel"):
+        h3i.stage_minimax_h3_image_downloads(
+            BASE, device = "cpu", cache_dir = str(tmp_path / "hub_stop"), cancel_event = stop
+        )
+    assert started[-1] == TE_INT8_FILE and VAE_WEIGHTS not in started
 
 
 @pytest.mark.parametrize(

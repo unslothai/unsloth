@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_ddp_tower_sync.py: full finetune of a tiny VLM whose language layers are checkpointed
-reentrantly (as vision.py does for Gemma 4 / Gemma 3N under DDP), on batches where a rank, or every rank, has
-no image. Final weights are compared with a single-process run over the same global batches."""
 
 import copy
 import importlib.util
@@ -21,7 +18,7 @@ HELPER = os.path.join(
     "models",
     "_ddp_defaults.py",
 )
-# Global batch 4 = 2 rows per rank. Step 1: rank 0 has an image; step 2: no image anywhere; step 3: both.
+# Step 1: only rank 0 has an image; step 2: none; step 3: both.
 IMAGE_ROWS = {0, 8, 10}
 STEPS, PER_RANK, LR = 3, 2, 0.5
 
@@ -76,7 +73,7 @@ def collate(batch):
 
 
 def reference(model, data):
-    # Equal-length rows: the mean over the global batch equals the mean of the per-rank, per-micro-batch means.
+    # Equal-length rows make the global mean equal the mean of per-micro-batch means.
     model = copy.deepcopy(model)
     opt = torch.optim.SGD(model.parameters(), lr = LR)
     for step in range(STEPS):
@@ -109,7 +106,7 @@ def run(module, out_dir, ga):
     )
 
     if dist.is_initialized() and dist.get_rank() == 1:
-        with torch.no_grad():  # a rank-dependent tower init: rank 0's weights must win, as DDP does
+        with torch.no_grad():  # Rank-dependent tower init: rank 0's weights must win.
             model.vision_tower.weight.add_(1.0)
 
     class SeqTrainer(transformers.Trainer):

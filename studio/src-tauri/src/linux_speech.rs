@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! The Ubuntu WebKitGTK build omits Web Speech. Use the user's local Speech
-//! Dispatcher socket so desktop playback works even with a remote Studio backend.
 use std::{
     env, io,
     path::PathBuf,
@@ -33,7 +31,10 @@ async fn connect() -> io::Result<Connection> {
         return Ok(BufReader::new(stream));
     }
     // libspeechd's client can activate the per-user daemon on first use.
-    tokio::process::Command::new("spd-say")
+    let mut client = tokio::process::Command::new("spd-say");
+    // The daemon it starts outlives the AppImage mount.
+    crate::process::scrub_appimage_python_env_tokio(&mut client);
+    client
         .arg("--list-output-modules")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -88,8 +89,7 @@ pub struct Speech {
     volume: f32,
 }
 
-// Web Speech uses 1.0 as normal rate/pitch but full volume; SSIP VOLUME +100 is
-// the synthesizer default (speechd.conf DefaultVolume), so volume maps 0..1 to -100..100.
+// SSIP VOLUME +100 is the synthesizer default, so volume 0..1 maps to -100..100.
 fn levels(speech: &Speech) -> [(&'static str, i32); 3] {
     let level = |v: f32| v.round().clamp(-100.0, 100.0) as i32;
     [
@@ -120,8 +120,7 @@ async fn prepare(speech: &Speech) -> io::Result<Connection> {
 }
 
 fn speech_data(text: &str) -> String {
-    // SSIP terminates data with a single dot. Dot-stuff every leading dot
-    // and normalize line endings so arbitrary chat text stays speech data.
+    // SSIP ends data at a lone dot, so dot-stuff leading dots.
     let mut data = String::new();
     for line in text.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
         if line.starts_with('.') {

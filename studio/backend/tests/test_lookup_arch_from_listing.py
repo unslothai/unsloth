@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The listing's own model_info answers the lookup-table architecture: no second Hub read."""
-
 from __future__ import annotations
 
 import asyncio
@@ -57,7 +55,7 @@ def _isolated(monkeypatch):
 
 
 class _ModelInfo(SimpleNamespace):
-    """Weakly referenceable, as huggingface_hub's ModelInfo is."""
+    """huggingface_hub's ModelInfo is weakly referenceable."""
 
     __slots__ = ("__weakref__",)
 
@@ -73,7 +71,6 @@ def _listed(
     refuse_token = False,
     token = TOKEN,
 ):
-    """``info`` as _hub_model_info returns it, with the reads it sent."""
     sent = []
 
     class FakeApi:
@@ -126,7 +123,6 @@ def test_the_listing_architecture_skips_the_second_hub_read(monkeypatch, token):
     assert _listed(monkeypatch, info, token = token) == [token]
     monkeypatch.setattr(gv, "_hub_repo_architecture", lambda *a: pytest.fail("no Hub call"))
     assert _priced(info, token) == [TABLE]
-    # Cached as the separate read caches it, so the next listing asks no one either.
     assert gv._cached_hub_repo_architecture(REPO.upper(), token) == (True, "qwen4exp")
 
 
@@ -141,7 +137,6 @@ def test_the_seeded_answer_matches_the_separate_read(monkeypatch):
 
 
 def test_an_anonymous_retry_after_a_refused_token_keeps_the_separate_read(monkeypatch):
-    """The anonymous answer must not stand in for a read the user's own token makes."""
     info = _info()
     assert _listed(monkeypatch, info, refuse_token = True) == [TOKEN, False]
     assert not hub_gguf.hub_model_info_from_token(info)
@@ -169,7 +164,6 @@ def test_without_a_usable_listing_the_separate_read_runs(monkeypatch, info):
     ids = ["never_fetched", "not_weakly_referenceable"],
 )
 def test_an_unrecorded_listing_is_not_trusted(monkeypatch, info):
-    """A model_info this module never recorded as the token's answer proves nothing."""
     if isinstance(info, SimpleNamespace) and not isinstance(info, _ModelInfo):
         _listed(monkeypatch, info)
     asked = _fallback(monkeypatch)
@@ -178,7 +172,7 @@ def test_an_unrecorded_listing_is_not_trusted(monkeypatch, info):
 
 
 def test_an_empty_token_keeps_the_separate_read(monkeypatch):
-    """The separate read sends ``hf_token or None``; an empty string listed differently."""
+    """An empty token differs: the separate read sends ``hf_token or None``."""
     info = _info()
     _listed(monkeypatch, info, token = "")
     asked = _fallback(monkeypatch)

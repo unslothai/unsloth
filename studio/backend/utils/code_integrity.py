@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Detects Windows code integrity refusals (Smart App Control, WDAC, AppLocker) in failed launches"""
 
 from __future__ import annotations
 
+import functools
+import importlib.machinery
 import re
+import sys
 
 
 _REASON_SAC_OR_POLICY = "Smart App Control or an Application Control policy blocked the image"
@@ -42,16 +44,45 @@ _BAD_IMAGE_RE = re.compile(
 _SAC_TEXT_RE = re.compile(r"blocked by smart app control", re.IGNORECASE)
 _ADMIN_POLICY_TEXT_RE = re.compile(r"blocked by group policy", re.IGNORECASE)
 _POLICY_VIOLATION_TEXT_RE = re.compile(r"application control policy has blocked", re.IGNORECASE)
+# Must match the text unsloth/_windows_refused_libraries.py writes; no other error text names a torch DLL.
+_IMPORT_HOOK_TEXT_RE = re.compile(
+    r"Smart App Control blocked (?P<file>.+?) \(or a library it loads\)"
+    r".*?(?P<advice>If it stays blocked, .+? )?Windows said:",
+    re.DOTALL,
+)
 
 
 def is_bad_image_text(error: object) -> bool:
-    """True when Windows reported a Bad Image, whatever the cause."""
     text = error if isinstance(error, str) else str(error)
     return bool(text) and _BAD_IMAGE_RE.search(text) is not None
 
 
+def smart_app_control_is_on() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+@functools.lru_cache(maxsize = 1)
+def _local_violation_text() -> str:
+    """A failed import carries only Windows' translated 4551 text, no code."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+        text = ctypes.FormatError(4551).strip().rstrip(".").lower()
+    except Exception:  # noqa: BLE001
+        return ""
+    return "" if "<" in text else text
+
+
 def code_integrity_block_reason(error: object) -> str | None:
-    """Return a human reason when ``error`` is a code integrity refusal, else None."""
     winerror = getattr(error, "winerror", None)
     if isinstance(winerror, int):
         reason = _BLOCK_WINERRORS.get(winerror)
@@ -81,10 +112,15 @@ def code_integrity_block_reason(error: object) -> str | None:
         return _REASON_SMART_APP_CONTROL
     if _ADMIN_POLICY_TEXT_RE.search(text):
         return _REASON_ADMIN_POLICY
-    if _POLICY_VIOLATION_TEXT_RE.search(text):
+    local = _local_violation_text()
+    if _POLICY_VIOLATION_TEXT_RE.search(text) or (local and local in text.lower()):
         return _REASON_SAC_OR_POLICY
     # "Bad Image" alone is not a block: a corrupt DLL prints it too.
     return None
+
+
+def is_policy_refusal(error: object) -> bool:
+    return code_integrity_block_reason(error) == _REASON_SAC_OR_POLICY
 
 
 def code_integrity_user_message(binary: str, reason: str) -> str:
@@ -126,3 +162,64 @@ def code_integrity_user_message(binary: str, reason: str) -> str:
         "workaround. If this device is managed by an administrator, the policy is "
         "theirs to change and turning off Smart App Control will not help."
     )
+
+
+def refused_library_message(
+    error: BaseException,
+    feature: str,
+    *,
+    rest_works: bool = True,
+) -> str | None:
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        reason = (
+            code_integrity_block_reason(current)
+            if isinstance(current, (ImportError, OSError))
+            else None
+        )
+        # An invalid hash can be a damaged file, so "try again" is no answer to it.
+        if reason is not None and reason not in _INVALID_HASH_REASONS:
+            hook = _IMPORT_HOOK_TEXT_RE.search(str(current))
+            path = getattr(current, "path", None) or getattr(current, "filename", None)
+            path = path or (hook["file"] if hook else None)
+            name = getattr(current, "name", None) or path
+            name = re.split(r"[\\/]", str(name))[-1] if name else ""
+            library = f"a library ({name})" if name else "a library"
+            return (
+                f"{feature} is not available: Windows blocked {library} that it needs. This comes from Smart App "
+                "Control or another Application Control policy, not from a broken install. Windows can allow a file "
+                "after it has checked it, so try again in a few minutes."
+                + (f" {hook['advice'].strip()}" if hook and hook["advice"] else "")
+                + (" The rest of Unsloth still works." if rest_works else "")
+            )
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _refused_in_this_process() -> list[str]:
+    """Files the import hook (unsloth/_windows_refused_libraries.py) could not load, in the order first refused."""
+    hook = importlib.machinery.ExtensionFileLoader.create_module
+    refused = getattr(hook, "__globals__", {}).get("_still_refused", ())
+    return list(dict.fromkeys(re.split(r"[\\/]", str(file))[-1] for _, file, _ in refused))
+
+
+def failed_import_message(
+    error: BaseException,
+    feature: str,
+    otherwise: str | None = None,
+) -> str:
+    """A refused library can end in an ImportError further on that no longer names it."""
+    message = refused_library_message(error, feature)
+    if message is not None:
+        return message
+    message = f"Failed to import ML libraries: {error}" if otherwise is None else otherwise
+    refused = _refused_in_this_process()
+    if refused:
+        message = (
+            f"{message.rstrip('. ')}. Windows Smart App Control blocked {', '.join(refused[-3:])}, which can be the "
+            "cause. If so, this is not a broken install: Windows can allow a file after it has checked it, so try "
+            "again in a few minutes."
+        )
+    return message

@@ -1864,6 +1864,13 @@ class TestFreeForOrder(_ArbiterResetMixin, unittest.TestCase):
         self._free()
         self.assertNotIn({"kind": "chat", "model": "kept-model"}, self.evicted)
 
+    def test_a_chat_load_claims_kept_slots_to_save_them(self):
+        self._resident(arb.CHAT, {0})
+        self.addCleanup(gr.kept_to_save.reset, gr.kept_to_save.set([]))
+        with patch("core.inference.model_slots.claim_to_save", list):
+            self._free()
+        self.assertEqual((gr.kept_to_save.get(), self.log), (["slot"], ["h3", "kept", "chat"]))
+
     def test_idle_media_before_kept_then_active_chat(self):
         self._resident(arb.VIDEO, {0})
         self._resident(arb.CHAT, {0})

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every folder of the audio.cpp-gguf repo lands on the Audio pages its family runs on, and the
-Audio pickers offer exactly the folders Studio runs under the pinned runtime."""
-
 from __future__ import annotations
 
 import re
@@ -13,8 +10,7 @@ import pytest
 
 from core.inference import audio_cpp_models as acm
 
-# Folder -> (family its GGUF header names, Audio pages), audio-cpp/audio.cpp-gguf at f861648c;
-# VibeVoice-ASR-Streaming from the spec-refresh-v0.9.2 branch at 95ab5a44.
+# Folder -> (GGUF header family, Audio pages), from audio-cpp/audio.cpp-gguf at f861648c.
 UMBRELLA = {
     "ACE-Step1.5-GGUF": ("ace_step", ["music"]),
     "Apollo-GGUF": ("apollo", ["separate"]),
@@ -26,17 +22,18 @@ UMBRELLA = {
     "Chatterbox-GGUF": ("chatterbox", ["clone", "convert"]),
     "Chatterbox-Turbo-GGUF": ("chatterbox_turbo", ["speak"]),
     "Citrinet-ASR-GGUF": ("citrinet_asr", ["transcribe"]),
+    "Cohere-Transcribe-2-GGUF": ("cohere_asr2", ["transcribe"]),
     "Cohere-Transcribe-GGUF": ("cohere_asr", ["transcribe"]),
     "CED-GGUF": ("ced", []),
     "Confucius4-TTS-GGUF": ("confucius4_tts", ["clone"]),
     "ControlFoley-GGUF": ("controlfoley", ["music"]),
-    "CosyVoice3-GGUF": ("cosyvoice3", ["clone"]),
+    "CosyVoice3-GGUF": ("cosyvoice3", ["clone", "convert"]),
     "CrisperWhisper2.0-GGUF": ("crisperwhisper", ["transcribe"]),
     "DotTTS-Edit-GGUF": ("dots_tts", ["speak", "clone", "edit"]),
     "DotTTS-MF-GGUF": ("dots_tts", ["speak", "clone"]),
     "DotTTS-SOAR-GGUF": ("dots_tts", ["speak", "clone"]),
     "DramaBox-GGUF": ("dramabox", ["speak"]),
-    "FireRedAudio-GGUF": ("firered_audio", ["clone", "edit"]),
+    "FireRedAudio-GGUF": ("firered_audio", ["clone", "edit", "transcribe"]),
     "FireRedTTS3-Base-GGUF": ("fireredtts3", ["clone"]),
     "FireRedTTS3-Instruct-GGUF": ("fireredtts3", ["clone"]),
     "FireRedVAD-GGUF": ("firered_vad", []),
@@ -60,7 +57,7 @@ UMBRELLA = {
     "KittenTTS-GGUF": ("kitten_tts", ["speak"]),
     "Kokoro-82M-GGUF": ("kokoro_tts", ["speak"]),
     "Kroko-ASR-GGUF": ("kroko_asr", ["transcribe"]),
-    "KugelAudio-0-Open-GGUF": ("kugelaudio", ["speak"]),
+    "KugelAudio-0-Open-GGUF": ("kugelaudio", ["speak", "clone"]),
     "MMS-Forced-Aligner-GGUF": ("mms_forced_aligner", []),
     "MOSS-TTS-Local-v1.5-GGUF": ("moss_tts_local", ["speak", "clone"]),
     "MOSS-TTS-Nano-100M-GGUF": ("moss_tts_nano", ["speak", "clone"]),
@@ -123,11 +120,12 @@ UMBRELLA = {
 
 # Families outside acm.FAMILIES are classified by the tasks their spec lists.
 SPEC_TASKS = {
+    "cosyvoice3": ["tts", "clone", "vc"],
     "gigaam_asr": ["asr"],
     "hviske_asr_v6": ["asr"],
     "maya1": ["tts"],
     "crisperwhisper": ["asr", "align"],
-    "kugelaudio": ["tts"],
+    "kugelaudio": ["tts", "clone"],
     "owsm": ["asr"],
     "owsm_ctc": ["asr"],
     "smart_turn": ["turn"],
@@ -135,6 +133,7 @@ SPEC_TASKS = {
 }
 
 TASK_PAGE = {"tts": "speak", "music": "music", "asr": "transcribe", "sep": "separate"}
+TOOL_PAGE = {"design": "speak", "sounds": "music", "clean": "separate"}
 
 CATALOG = Path(__file__).resolve().parents[2] / "frontend/src/features/audio/audio-cpp-catalog.ts"
 
@@ -145,8 +144,7 @@ def pinned_runtime(monkeypatch):
     monkeypatch.setattr(acm, "runtime_knows_family", lambda family: True)
 
 
-# Variants of a family the pinned runtime knows that only a newer runtime loads: the pickers leave
-# them out, but a load by id still resolves through the family, so they skip the per-folder check.
+# Newer-runtime variants: pickers hide them, but loading by id still resolves them.
 NEWER_RUNTIME_VARIANTS = {"Phonon-2-GGUF"}
 
 
@@ -166,7 +164,8 @@ def _catalog() -> tuple[dict[str, list[str]], set[str]]:
     for folder, task, workflows in re.findall(
         r'id: folder\("([^"]+)"\),\s*task: "(\w+)"(?:,\s*workflows: \[([^\]]*)\])?', source
     ):
-        seeded[folder] = re.findall(r'"(\w+)"', workflows) or [TASK_PAGE[task]]
+        tools = re.findall(r'"(\w+)"', workflows) or [TASK_PAGE[task]]
+        seeded[folder] = list(dict.fromkeys(TOOL_PAGE.get(tool, tool) for tool in tools))
     block = re.search(r"AUDIO_CPP_UNOFFERED_FOLDERS[^=]*=\s*\{(.*?)\};", source, re.S).group(1)
     return seeded, set(re.findall(r'^\s*"([^"]+)":', block, re.M))
 
@@ -192,7 +191,6 @@ def test_the_pickers_offer_every_runnable_folder_on_its_pages():
     "folder", sorted(f for f, (_, pages) in UMBRELLA.items() if "transcribe" in pages)
 )
 def test_dictation_routes_every_transcribe_folder_to_audiocpp(folder):
-    """every Transcribe folder in Settings > Voice must route dictation to the audio runtime."""
     from core.inference.stt_audiocpp_sidecar import resolve_audio_cpp_stt_model_id
     from routes.inference import _stt_engine_for_model
 

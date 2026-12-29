@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LyCORIS LoKr adapters on the MLX Z-Image engine, with mlx / mflux stubbed out. mflux's Z-Image mapping
-names LoRA tensors only, and its LoKrLinear.from_linear truncates the width of 5-bit quantized layers; the
-fake classes below copy mflux 0.24.0's (identical in 0.22.0) LoRATarget fields and LoKrLinear sizing."""
+"""The fake LoRATarget and LoKrLinear classes copy mflux 0.24.0's (identical in 0.22.0)."""
 
 from __future__ import annotations
 
@@ -421,6 +419,113 @@ def test_apply_loras_plain_lora_keeps_the_stock_mapping(fake_mflux, tmp_path):
     assert (call["paths"], call["scales"], call["bake"]) == ([lora], [0.8], False)
 
 
+def _pair(
+    stem,
+    down = "lora_down.weight",
+    up = "lora_up.weight",
+):
+    return [f"{stem}.{down}", f"{stem}.{up}", f"{stem}.alpha"]
+
+
+def _slots(targets, key):
+    fields = {
+        "up": "possible_up_patterns",
+        "down": "possible_down_patterns",
+        "alpha": "possible_alpha_patterns",
+    }
+    return sorted(
+        (target.model_path.replace("{block}", "7"), slot)
+        for target in targets
+        for slot, field in fields.items()
+        if any(
+            key in (name, name.removesuffix(".weight"))
+            for name in (pattern.replace("{block}", "7") for pattern in getattr(target, field))
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "stem, down, up, layer",
+    [
+        ("diffusion_model.layers.7.attention.qkv", "lora_A.weight", "lora_B.weight", "to_k"),
+        ("diffusion_model.layers.7.attention.qkv", "lora_A", "lora_B", "to_k"),
+        ("transformer.layers.7.attention.qkv", "lora_A.weight", "lora_B.weight", "to_k"),
+        ("lora_unet_layers_7_attention_qkv", "lora_down.weight", "lora_up.weight", "to_k"),
+        ("lora_unet__layers_7_attention_to_q", "lora_down.weight", "lora_up.weight", "to_q"),
+        ("base_model.model.layers.7.attention.to_q", "lora_A.weight", "lora_B.weight", "to_q"),
+        ("transformer.layers.7.attention.to_q", "lora.down.weight", "lora.up.weight", "to_q"),
+        ("lycoris_layers_7_attention_to_q", "lora_down.weight", "lora_up.weight", "to_q"),
+    ],
+)
+def test_a_layer_in_another_spelling_reaches_its_module(stem, down, up, layer):
+    stock, keys = _mapping(), _pair(stem, down, up)
+    assert not any(_slots(stock, key) for key in keys if not key.endswith("alpha"))
+    targets = mb.with_published_names(stock, keys)
+    module = f"layers.7.attention.{layer}"
+    assert [_slots(targets, key) for key in keys] == [
+        [(module, "down")],
+        [(module, "up")],
+        [(module, "alpha")],
+    ]
+
+
+def test_names_mflux_knows_keep_the_stock_mapping():
+    stock = _mapping()
+    keys = _pair("transformer.layers.7.attention.to_q", "lora_A", "lora_B.default.weight")
+    assert mb.with_published_names(stock, keys) is stock
+    assert stock[0].possible_up_patterns == _mapping()[0].possible_up_patterns
+
+
+def test_a_file_with_every_layer_twice_fills_each_module_once():
+    known, double = "lora_unet_layers_7_attention_to_q", "lora_unet__layers_7_attention_to_q"
+    keys = _pair(known) + _pair(double) + _pair("lora_unet_layers_7_attention_qkv")
+    targets = mb.with_published_names(_mapping(), keys)
+    slots = [slot for key in keys for slot in _slots(targets, key)]
+    assert len(slots) == len(set(slots)) == 6
+    assert all(_slots(targets, key) for key in _pair(known))
+
+
+def test_other_tensors_reach_no_module():
+    keys = [
+        "lora_te_text_model_encoder_layers_0_mlp_fc1.lora_down.weight",
+        *_pair("transformer.transformer_blocks.7.attn.to_q"),
+        *_pair("layers.7.proj.ffn_down"),
+    ]
+    targets = mb.with_published_names(_mapping(), keys)
+    assert not any(_slots(targets, key) for key in keys)
+
+
+def test_two_loras_in_two_spellings_get_a_mapping_each(fake_mflux, tmp_path):
+    names = (
+        _pair("transformer.layers.7.attention.to_q"),
+        _pair("lora_unet__layers_7_attention_to_q"),
+    )
+    files = [
+        _write_safetensors(tmp_path / f"{i}.safetensors", keys) for i, keys in enumerate(names)
+    ]
+    mb.MfluxRuntime.__new__(mb.MfluxRuntime).apply_loras(_model(), [(f, 0.5) for f in files])
+    first, second = fake_mflux.calls
+    assert first["mapping"] is fake_mflux.stock
+    assert _slots(second["mapping"], names[1][0]) == [("layers.7.attention.to_q", "down")]
+
+
+@pytest.mark.parametrize(
+    "extra, reason",
+    [
+        ("transformer.layers.7.attention.to_q.dora_scale", "DoRA adapter, which the MLX engine"),
+        ("diffusion_model.transformer_blocks.3.attn.to_q.lora_A.weight", "made for another model"),
+        ("transformer.cap_embedder.1.weight", "replaces a whole layer .* the MLX engine"),
+    ],
+)
+def test_a_lora_mflux_would_half_apply_is_refused(fake_mflux, tmp_path, extra, reason):
+    path = _write_safetensors(
+        tmp_path / "a.safetensors", [*_pair("transformer.layers.7.attention.to_q"), extra]
+    )
+    with pytest.raises(ValueError, match = f"a.safetensors .*{reason}"):
+        mb.MfluxRuntime.__new__(mb.MfluxRuntime).apply_loras(_model(), [(path, 1.0)])
+    assert not fake_mflux.calls
+
+
 def test_apply_loras_lokr_gets_lokr_patterns_and_exact_width(fake_mflux, tmp_path):
     lora = _write_safetensors(
         tmp_path / "lora.safetensors", ["diffusion_model.layers.0.attention.to_q.lora_A.weight"]
@@ -429,7 +534,7 @@ def test_apply_loras_lokr_gets_lokr_patterns_and_exact_width(fake_mflux, tmp_pat
         tmp_path / "lokr.safetensors", ["diffusion_model.layers.0.attention.to_q.lokr_w1"]
     )
     mb.MfluxRuntime.__new__(mb.MfluxRuntime).apply_loras(_model(), [(lora, 1.0), (lokr, 0.6)])
-    (call,) = fake_mflux.calls
+    plain, call = fake_mflux.calls
     assert call["mapping"] is not fake_mflux.stock
     assert (
         "diffusion_model.layers.{block}.attention.to_q.lokr_w1"
@@ -437,7 +542,8 @@ def test_apply_loras_lokr_gets_lokr_patterns_and_exact_width(fake_mflux, tmp_pat
     )
     assert call["width_patched"] is True
     assert (call["layer"].output_dims, call["layer"].input_dims) == (3840, 3840)
-    assert call["paths"] == [lora, lokr] and call["scales"] == [1.0, 0.6]
+    assert (plain["paths"], plain["scales"]) == ([lora], [1.0])
+    assert (call["paths"], call["scales"]) == ([lokr], [0.6])
     assert fake_mflux.lokr_cls.__dict__["from_linear"] is fake_mflux.original
 
 

@@ -12,7 +12,7 @@ export function insertSavedPrompt(
     setText(text);
     return;
   }
-  // After the menu or dialog lets go of focus, so the insert lands in the composer.
+  // Let the menu or dialog free focus.
   requestAnimationFrame(() => {
     const { selectionStart, selectionEnd, value } = input;
     const before = value.slice(0, selectionStart);

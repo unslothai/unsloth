@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA files on the families diffusers converts (Z-Image, Qwen-Image, Qwen-Image-2.1, FLUX.1, FLUX.3): a file that maps
-nothing raises, alpha values diffusers cannot use raise instead of hanging, and FLUX.3 BFL / Kohya and Qwen-Image-2.1
-musubi files reach every layer they name. Files that loaded correctly before keep the same adapter tensors."""
-
 from __future__ import annotations
 
+import json
 import signal
 import time
 
@@ -153,7 +150,7 @@ def _save(
 
 
 def _adapters(pipe, name = "x"):
-    """``{module: (lora_A, lora_B, scaling)}`` for every layer PEFT wrapped under ``name``."""
+    """{module: (lora_A, lora_B, scaling)} for every PEFT-wrapped layer under name."""
     out = {}
     for module_name, module in pipe.transformer.named_modules():
         lora_a = getattr(module, "lora_A", None)
@@ -177,8 +174,6 @@ def _assert_same(got, want):
 
 
 class _Deadline:
-    """Raises in the test instead of hanging the run when a load never returns."""
-
     def __init__(self, seconds):
         self.seconds = seconds
 
@@ -196,9 +191,6 @@ class _Deadline:
         return False
 
 
-# ------------------------------------------------------------------- a file that maps nothing raises
-
-
 _FOREIGN = {
     "z-image": (zimage, 32),
     "qwen-image": (qwen, 16),
@@ -209,7 +201,6 @@ _FOREIGN = {
 
 @pytest.mark.parametrize("family", sorted(_FOREIGN))
 def test_a_file_naming_no_layer_raises(tmp_path, family):
-    """Keys outside every component diffusers loads into were dropped with only a log line: no adapter attached."""
     factory, width = _FOREIGN[family]
     a, b = _pair(width, width, 1)
     path = _save(tmp_path, {"unet.down.0.lora_A.weight": a, "unet.down.0.lora_B.weight": b})
@@ -259,7 +250,225 @@ def test_a_diffusers_file_loads_as_diffusers_loads_it(tmp_path, family):
     assert len(_adapters(got)) == len(modules)
 
 
-# ------------------------------------------------------------------- alpha
+@pytest.mark.parametrize("scale", [1.0, 0.5])
+@pytest.mark.parametrize("spelling", ["dotted_lora_down", "mixed"])
+@pytest.mark.parametrize("family", ["qwen-image", "qwen-image-2.1", "z-image", FLUX3])
+def test_other_spellings_of_diffusers_layer_names_load_every_layer(
+    tmp_path, family, spelling, scale
+):
+    factory, modules = _diffusers_file(family)
+    probe = factory().transformer
+    state, want = {}, {}
+    for i, (stem, (in_f, out_f)) in enumerate(sorted(modules.items())):
+        module = stem[len("transformer.") :]
+        out_f = out_f or int(probe.get_submodule(module).weight.shape[0])
+        a, b = _pair(in_f, out_f, 10 + i)
+        down, up = ("lora_A", "lora_B") if i == 0 else ("lora.down", "lora.up")
+        if spelling == "dotted_lora_down":
+            down, up = "lora_down", "lora_up"
+        state[f"{stem}.{down}.weight"], state[f"{stem}.{up}.weight"] = a, b
+        if spelling == "dotted_lora_down" or scale != 1.0:
+            state[f"{stem}.alpha"] = torch.tensor(scale * RANK)
+        want[module] = scale * (b @ a)
+    pipe = factory()
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    got = {name: s * (b @ a) for name, (a, b, s) in _adapters(pipe).items()}
+    assert sorted(got) == sorted(want)
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
+
+
+@pytest.mark.parametrize("missing", ["up", "down"])
+@pytest.mark.parametrize("spelling", ["lora_A", "lora.down", "mixed"])
+@pytest.mark.parametrize("family", sorted(_FOREIGN))
+def test_a_layer_with_one_of_its_two_matrices_is_left_out(tmp_path, family, spelling, missing):
+    factory, modules = _diffusers_file(family)
+    probe = factory().transformer
+    state = {}
+    whole, half = sorted(modules)
+    for i, stem in enumerate((whole, half)):
+        in_f, out_f = modules[stem]
+        out_f = out_f or int(probe.get_submodule(stem[len("transformer.") :]).weight.shape[0])
+        a, b = _pair(in_f, out_f, 10 + i)
+        dotted = spelling == "lora.down" or (spelling == "mixed" and i == 1)
+        down, up = ("lora.down", "lora.up") if dotted else ("lora_A", "lora_B")
+        if stem == whole or missing == "up":
+            state[f"{stem}.{down}.weight"] = a
+        if stem == whole or missing == "down":
+            state[f"{stem}.{up}.weight"] = b
+    pipe = factory()
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    assert list(_adapters(pipe)) == [whole[len("transformer.") :]]
+    assert not [n for n, p in pipe.transformer.named_parameters() if p.is_meta]
+
+
+def test_a_file_without_a_whole_layer_is_refused(tmp_path):
+    factory, modules = _diffusers_file("qwen-image")
+    state = {f"{stem}.lora_A.weight": _pair(16, 1, i)[0] for i, stem in enumerate(modules)}
+    pipe = factory()
+    with pytest.raises(lf.LoraFileError, match = "lacks one of its two matrices"):
+        lf.load_adapter(pipe, _save(tmp_path, state), "x", "qwen-image")
+    assert _adapters(pipe) == {}
+
+
+def test_leaving_a_layer_out_keeps_the_strength_in_the_metadata(tmp_path):
+    factory, modules = _diffusers_file("qwen-image")
+    whole, half = sorted(modules)
+    a, b = _pair(*modules[whole], 10)
+    state = {f"{whole}.lora_A.weight": a, f"{whole}.lora_B.weight": b}
+    state[f"{half}.lora_A.weight"] = _pair(16, 1, 11)[0]
+    config = {
+        "transformer.r": RANK,
+        "transformer.lora_alpha": RANK // 2,
+        "transformer.target_modules": [k[len("transformer.") :] for k in (whole, half)],
+    }
+    path = str(tmp_path / "lora.safetensors")
+    save_file(state, path, metadata = {"lora_adapter_metadata": json.dumps(config)})
+    pipe = factory()
+    lf.load_adapter(pipe, path, "x", "qwen-image")
+    ((name, (_a, _b, scale)),) = _adapters(pipe).items()
+    assert name == whole[len("transformer.") :]
+    assert scale == pytest.approx((RANK // 2) / RANK)
+
+
+def _sdxl():
+    pipe = _pipe(
+        "StableDiffusionXLLoraLoaderMixin",
+        _model(
+            "UNet2DConditionModel",
+            sample_size = 8,
+            in_channels = 4,
+            out_channels = 4,
+            layers_per_block = 1,
+            block_out_channels = (32,),
+            down_block_types = ("DownBlock2D",),
+            up_block_types = ("UpBlock2D",),
+            cross_attention_dim = 16,
+            attention_head_dim = 8,
+            use_linear_projection = True,
+        ),
+    )
+    pipe.unet, pipe.text_encoder_2 = pipe.transformer, None
+    return pipe
+
+
+_SDXL_BLOCK = "mid_block.attentions.0.transformer_blocks.0"
+
+
+@pytest.mark.parametrize(
+    "peft_named, by_path",
+    [("mid_block.attentions.0.proj_in", False), (f"{_SDXL_BLOCK}.ff.net.0.proj", True)],
+)
+def test_an_sdxl_file_diffusers_saves_in_two_spellings_keeps_its_strength(
+    tmp_path, monkeypatch, peft_named, by_path
+):
+    pipe = _sdxl()
+    state, want = {}, {}
+    names = {
+        peft_named: ("lora_A", "lora_B"),
+        f"{_SDXL_BLOCK}.attn1.to_q": ("lora.down", "lora.up"),
+    }
+    for i, (module, (down, up)) in enumerate(names.items()):
+        out_f, in_f = pipe.unet.get_submodule(module).weight.shape
+        a, b = _pair(in_f, out_f, 40 + i)
+        state[f"unet.{module}.{down}.weight"], state[f"unet.{module}.{up}.weight"] = a, b
+        want[module] = 0.5 * (b @ a)
+    config = {"unet.r": RANK, "unet.lora_alpha": RANK // 2, "unet.target_modules": list(names)}
+    path = str(tmp_path / "sdxl.safetensors")
+    save_file(state, path, metadata = {"lora_adapter_metadata": json.dumps(config)})
+    seen = []
+    real = lf._load_lora_weights
+    monkeypatch.setattr(lf, "_load_lora_weights", lambda p, s, n: (seen.append(s), real(p, s, n)))
+    lf.load_adapter(pipe, path, "x", "sdxl")
+    assert (seen == [path]) is by_path
+    got = {name: s * (b @ a) for name, (a, b, s) in _adapters(pipe).items()}
+    assert sorted(got) == sorted(want)
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
+
+
+@pytest.mark.parametrize("spelling", ["lora_linear_layer", "peft"])
+def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spelling):
+    transformers = pytest.importorskip("transformers")
+    config = transformers.CLIPTextConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        max_position_embeddings = 8,
+    )
+    pipe = _sdxl()
+    pipe.text_encoder = transformers.CLIPTextModel(config)
+    pipe.text_encoder_2 = transformers.CLIPTextModel(config)
+    names = {
+        "unet.mid_block.attentions.0.proj_in": ("lora_A", "lora_B"),
+        f"unet.{_SDXL_BLOCK}.attn1.to_q": ("lora.down", "lora.up"),
+    }
+    state, meta = {}, {}
+    for i, (stem, (down, up)) in enumerate(names.items()):
+        out_f, in_f = pipe.unet.get_submodule(stem[len("unet.") :]).weight.shape
+        state[f"{stem}.{down}.weight"], state[f"{stem}.{up}.weight"] = _pair(in_f, out_f, 60 + i)
+    down, up = ("lora_A", "lora_B")
+    if spelling == "lora_linear_layer":
+        down, up = "lora_linear_layer.down", "lora_linear_layer.up"
+    want = {}
+    for i, (root, alpha) in enumerate((("text_encoder", 1), ("text_encoder_2", 8))):
+        name = next(n for n, _ in getattr(pipe, root).named_modules() if n.endswith("q_proj"))
+        a, b = _pair(16, 16, 70 + i)
+        state[f"{root}.{name}.{down}.weight"], state[f"{root}.{name}.{up}.weight"] = a, b
+        meta |= {f"{root}.r": RANK, f"{root}.lora_alpha": alpha}
+        meta[f"{root}.target_modules"] = ["q_proj"]
+        want[root] = (name, alpha / RANK * (b @ a))
+    path = str(tmp_path / "sdxl.safetensors")
+    save_file(state, path, metadata = {"lora_adapter_metadata": json.dumps(meta)})
+    lf.load_adapter(pipe, path, "x", "sdxl")
+    assert len(_adapters(pipe)) == 2
+    for root, (name, delta) in want.items():
+        layer = getattr(pipe, root).get_submodule(name)
+        got = layer.scaling["x"] * (layer.lora_B["x"].weight @ layer.lora_A["x"].weight)
+        torch.testing.assert_close(got.detach(), delta, rtol = 1e-4, atol = 1e-5)
+
+
+@pytest.mark.parametrize("family", ["z-image", "krea-2", "ideogram-4"])
+def test_a_mixed_dora_file_keeps_its_magnitudes_and_strength(tmp_path, family):
+    pipe = zimage()
+    modules = ["layers.0.attention.to_q", "layers.0.feed_forward.w1"]
+    state, want = {}, {}
+    for i, module in enumerate(modules):
+        out_f, in_f = pipe.transformer.get_submodule(module).weight.shape
+        down, up = ("lora_A", "lora_B") if i == 0 else ("lora.down", "lora.up")
+        a, b = _pair(in_f, out_f, 50 + i)
+        stem = f"transformer.{module}"
+        state[f"{stem}.{down}.weight"], state[f"{stem}.{up}.weight"] = a, b
+        state[f"{stem}.alpha"] = torch.tensor(RANK / 2)
+        state[f"{stem}.lora_magnitude_vector"] = torch.arange(1.0, out_f + 1)
+        want[module] = 0.5 * (b @ a)
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    got = _adapters(pipe)
+    assert sorted(got) == modules
+    for module, (a, b, s) in got.items():
+        torch.testing.assert_close(s * (b @ a), want[module], rtol = 1e-4, atol = 1e-5)
+        layer = pipe.transformer.get_submodule(module)
+        magnitude = layer.lora_magnitude_vector["x"].weight
+        assert torch.equal(magnitude, state[f"transformer.{module}.lora_magnitude_vector"])
+
+
+@pytest.mark.parametrize(
+    "keys, misread",
+    [
+        (["transformer.a.lora_down.weight"], True),
+        (["transformer.a.lora_A.weight", "transformer.b.lora.down.weight"], True),
+        (["transformer.b.lora.down.weight", "transformer.a.lora_A.weight"], False),
+        (["b.lora.down.weight", "a.lora_A.weight", "a.alpha"], False),
+        (["diffusion_model.a.lora_down.weight", "diffusion_model.a.alpha"], False),
+        (["lora_unet_a.lora_down.weight", "lora_unet_a.alpha"], False),
+        (["text_encoder.a.lora_A.weight", "unet.b.lora.down.weight"], False),
+        (["transformer.a.lora_A.weight"], False),
+    ],
+)
+def test_only_files_diffusers_misreads_are_respelled(keys, misread):
+    assert lf._diffusers_misreads(keys) is misread
 
 
 _KOHYA_Q = {
@@ -268,6 +477,7 @@ _KOHYA_Q = {
 }
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason = "_Deadline needs SIGALRM")
 @pytest.mark.parametrize("family", sorted(_KOHYA_Q))
 @pytest.mark.parametrize("alpha", [-4.0, float("nan")])
 def test_an_unusable_alpha_raises_at_once(tmp_path, family, alpha):
@@ -320,8 +530,7 @@ def _flux1_mixture(alpha):
 
 
 def test_a_kohya_file_without_alpha_loads_at_alpha_equal_rank(tmp_path):
-    """diffusers' FLUX.1 mixture converter pops ``.alpha`` without a default: a file that omits it raised KeyError.
-    The trainer convention for a missing alpha is alpha = rank (scale 1)."""
+    """diffusers' FLUX.1 mixture converter raises KeyError without .alpha; a missing alpha means alpha = rank."""
     path = _save(tmp_path, _flux1_mixture(None), "no_alpha.safetensors")
     ref = _save(tmp_path, _flux1_mixture(RANK), "alpha_rank.safetensors")
     want = flux1()
@@ -333,7 +542,6 @@ def test_a_kohya_file_without_alpha_loads_at_alpha_equal_rank(tmp_path):
 
 
 def test_a_kohya_file_with_alpha_loads_by_path(tmp_path, monkeypatch):
-    """Every module carries its alpha: the file goes to diffusers untouched, as before."""
     path = _save(tmp_path, _flux1_mixture(2.0))
     seen = []
     real = lf._load_lora_weights
@@ -344,9 +552,6 @@ def test_a_kohya_file_with_alpha_loads_by_path(tmp_path, monkeypatch):
     lf.load_adapter(got, path, "x", "flux.1")
     assert seen == [path]
     _assert_same(_adapters(got), _adapters(want))
-
-
-# ------------------------------------------------------------------- FLUX.3 BFL / Kohya
 
 
 # BFL checkpoint module names of the tiny FLUX.3 model, one per diffusers Linear.
@@ -405,7 +610,7 @@ def _flux3_adapter():
 
 
 def _flux3_expected(pairs, scale = 1.0):
-    """The adapter in diffusers names: B scaled, and norm_out's [shift; scale] rows turned to [scale; shift]."""
+    """Diffusers names: B scaled, norm_out rows swapped from [shift; scale] to [scale; shift]."""
     out = {}
     for stem, (a, b) in pairs.items():
         target, swap = lf.flux3_module_name(stem)
@@ -429,8 +634,6 @@ def _load_expected(tmp_path, state):
     "layout", ["bfl", "bfl_kohya_suffix", "kohya", "kohya_no_alpha", "kohya_zero_alpha"]
 )
 def test_flux3_non_diffusers_files_reach_every_layer(tmp_path, layout):
-    """BFL ``diffusion_model.`` files lost every layer diffusers' converter does not rename (norm_out among them, unswapped),
-    ``lora_down`` / ``.alpha`` ones were refused and Kohya ``lora_unet_`` ones attached nothing."""
     pairs = _flux3_adapter()
     alpha = 2.0
     state = {}
@@ -490,9 +693,6 @@ def test_flux3_kohya_name_of_no_layer_raises(tmp_path):
         lf.load_adapter(flux3(), path, "x", FLUX3)
 
 
-# ------------------------------------------------------------------- Qwen-Image-2.1 musubi / Kohya
-
-
 _QWEN21_MODULES = (
     ("transformer_blocks.0.attn.to_q", 16, 16),
     ("transformer_blocks.0.attn.to_out.0", 16, 16),
@@ -524,8 +724,7 @@ def _kohya_state(pairs, lead, alpha):
 
 
 def test_qwen21_musubi_file_reaches_gate_layer(tmp_path):
-    """diffusers splits ``img_mlp_gate_layer`` into ``img_mlp.gate.layer`` (and ``txt_in_in_layer`` / ``modulation_1``
-    into nothing), so those layers were dropped with a warning while the rest loaded."""
+    """diffusers splits img_mlp_gate_layer into img_mlp.gate.layer, so that layer was dropped."""
     pairs = _qwen21_pairs()
     path = _save(tmp_path, _kohya_state(pairs, lambda s: "lora_unet_" + s.replace(".", "_"), 2.0))
     ref = _save(
@@ -556,7 +755,6 @@ def test_qwen21_kohya_file_diffusers_already_maps_loads_by_path(tmp_path, monkey
 
 @pytest.mark.parametrize("family", sorted(_KOHYA_Q))
 def test_a_zero_alpha_loads_as_kohya_reads_it(tmp_path, family):
-    """kohya reads alpha 0 as alpha = rank: the adapter equals the one from an explicit alpha = rank."""
     factory, stem, width = _KOHYA_Q[family]
     a, b = _pair(width, width, 2)
     loaded = []
@@ -581,7 +779,6 @@ def test_a_zero_alpha_loads_as_kohya_reads_it(tmp_path, family):
 
 @pytest.mark.parametrize("subset", ["musubi_rename", "diffusers_maps"])
 def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
-    """kohya / musubi alpha 0 means alpha = rank, not scale 0."""
     pairs = _qwen21_pairs()
     if subset == "diffusers_maps":
         pairs = {k: v for k, v in pairs.items() if ".attn." in k}
@@ -598,7 +795,7 @@ def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
 
 
 def test_flux3_model_prefixed_bfl_file_attaches(tmp_path):
-    """``model.diffusion_model.`` keys are renamed since diffusers converts only ``diffusion_model.`` ones."""
+    """diffusers converts only diffusion_model. keys, so model.diffusion_model. ones are renamed."""
     pairs = {k: v for k, v in _flux3_adapter().items() if k.startswith("single_blocks.")}
     state, ref = {}, {}
     for stem, (a, b) in pairs.items():

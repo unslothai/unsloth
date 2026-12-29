@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in Windows checks against Studio's disposable WSL environment."""
+"""Opt-in Windows checks on Studio's disposable WSL."""
 
 import os
 import sys

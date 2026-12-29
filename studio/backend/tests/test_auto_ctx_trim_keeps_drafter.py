@@ -159,8 +159,7 @@ def test_a_sidecar_user_typed_context_is_never_shrunk(tmp_path, kind):
     assert int(placement._launched(result, "-c")) == _AUTO_CTX
 
 
-# DFlash2: on a Qwen4 the Auto pick (spill ratio in the DFlash band, #22765) arrives here as a
-# dflash_draft_path; the trim then applies to that DFlash drafter like any other sidecar.
+# On Qwen4 the Auto DFlash pick (#22765) arrives as dflash_draft_path, trimmed like any sidecar.
 def _dflash(tmp_path, drafter_gib):
     backend, gguf, _ = _sidecar(tmp_path, "mtp_sidecar", drafter_gib)
     sidecar = tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf"
@@ -170,8 +169,7 @@ def _dflash(tmp_path, drafter_gib):
     )
     caps = dict(backend.probe_server_capabilities(), supports_dflash = True)
     backend.probe_server_capabilities = lambda _binary = None: caps
-    # The real Auto pick, fed a free reading in the DFlash band (ratio ~1.1); the placement
-    # keeps the card's own reading, so only the drafter kind comes from the band.
+    # Free reading in the DFlash band (ratio ~1.1); only the drafter kind comes from the band.
     real_spill = lc.LlamaCppBackend._auto_dflash_spill_expected
     device = 10 * GIB + lc._AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
     band_free = [(0, int(device / 1.1 / 1024**2))]

@@ -1,36 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Weight-only GGUF layers for text encoders: blocks stay resident, dequantized per call. Imports torch lazily."""
+"""Weight-only GGUF layers for text encoders, dequantized per call."""
 
 from __future__ import annotations
 
 from typing import Any, Optional
 
 
-def gguf_tensor(reader_tensor: Any) -> tuple[Any, Optional[int]]:
-    """``(tensor, quant_type or None)``: quantized as a raw ``[rows, bytes]`` uint8 copy, floats reshaped ``[rows, cols]``."""
+def gguf_tensor(reader_tensor: Any, owned: Any = None) -> tuple[Any, Optional[int]]:
+    """(tensor, quant_type or None): quantized as raw [rows, bytes]. ``owned``: an array nobody else uses, not copied."""
     import gguf
     import numpy as np
     import torch
 
     qtype = reader_tensor.tensor_type
-    data = reader_tensor.data
+    data = np.ascontiguousarray(reader_tensor.data).copy() if owned is None else owned
     shape = tuple(int(x) for x in reversed(list(reader_tensor.shape)))
     if qtype == gguf.GGMLQuantizationType.BF16:
-        raw = torch.from_numpy(np.ascontiguousarray(data).view(np.int16).copy()).view(
-            torch.bfloat16
-        )
-        return raw.reshape(shape), None
+        return torch.from_numpy(data.view(np.int16)).view(torch.bfloat16).reshape(shape), None
     if qtype in (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16):
-        return torch.from_numpy(np.ascontiguousarray(data).copy()).reshape(shape), None
-    return torch.from_numpy(np.ascontiguousarray(data).copy()), int(qtype)
+        return torch.from_numpy(data).reshape(shape), None
+    return torch.from_numpy(data), int(qtype)
 
 
 def gguf_weight_only_linear(
     raw: Any, quant_type: int, *, in_features: int, out_features: int, compute_dtype: Any
 ) -> Any:
-    """A ``GGUFLinear`` over ``raw``; raises unless it holds exactly ``out x in`` weights."""
     import gguf
     import torch
     from diffusers.quantizers.gguf.utils import GGUFLinear, GGUFParameter

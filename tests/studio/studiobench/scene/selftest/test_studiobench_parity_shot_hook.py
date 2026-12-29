@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The shot fires only when asked, never fails the measurement, and stays outside the timed window."""
 
 from __future__ import annotations
 
@@ -62,7 +61,7 @@ def test_no_shot_is_taken_when_none_was_asked_for():
 
 
 def test_the_digest_call_never_takes_a_picture():
-    # The digest is taken inside the measured window and the shot outside, so `_parity` is no camera.
+    # The digest is taken inside the measured window, so never screenshot.
     page = StubPage()
     got = runner(page, parity_shots = "/nonexistent", arm_label = "base")._parity()
     assert page.shots == []
@@ -87,7 +86,6 @@ def test_the_two_arms_do_not_collide_on_one_filename(tmp_path):
 
 
 def test_a_camera_failure_does_not_cost_the_measurement(tmp_path):
-    # A failed screenshot must not discard the digest.
     page = StubPage(shot_raises = True)
     got = runner(page, parity_shots = str(tmp_path), arm_label = "base")._parity_shot("settings")
     assert "shot" not in got

@@ -24,7 +24,6 @@ def _check(
     alpha_bad_slot = None,
     size = 4,
 ):
-    """``_neighbour_check`` over a stub whose solos and batches agree except where told."""
     prompts = [f"p{i}" for i in range(size)]
     seeds = [100 + i for i in range(size)]
     seen = {"batches": 0}

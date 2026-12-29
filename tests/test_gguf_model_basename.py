@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Strip any drive or directory from the model name; ntpath.join would move the GGUF out of its dir."""
-
 from __future__ import annotations
 
 import ast
@@ -19,7 +17,7 @@ _SAVE_PY = _REPO_ROOT / "unsloth" / "save.py"
 
 
 def _load_helper():
-    """Lifts _model_basename out of save.py with ast, since importing save.py needs the full ML stack."""
+    """Lifted with ast, since importing save.py needs the full ML stack."""
     src = _SAVE_PY.read_text(encoding = "utf-8")
     tree = ast.parse(src)
     for node in tree.body:
@@ -34,8 +32,7 @@ def _load_helper():
     )
 
 
-# (label, config._name_or_path, expected model_name). REGRESSION rows must match the old
-# .split("/")[-1] byte for byte.
+# REGRESSION rows must match the old .split("/")[-1] byte for byte.
 _TABLE_A = [
     ("hf_id", "unsloth/Qwen3-8B", "Qwen3-8B"),
     ("hf_id_nested", "meta-llama/Llama-2-7b-hf", "Llama-2-7b-hf"),
@@ -110,12 +107,10 @@ def test_model_basename(label, name_or_path, expected):
     ids = [row[0] for row in _TABLE_A if row[0] in _REGRESSION_LABELS],
 )
 def test_working_inputs_are_unchanged(label, name_or_path, expected):
-    """The fix must be inert for every input that already worked."""
     assert _load_helper()(name_or_path) == name_or_path.split("/")[-1] == expected
 
 
 def test_result_never_starts_with_a_dot():
-    """An empty stem produced hidden files that glob.glob(*.gguf) cannot see."""
     helper = _load_helper()
     for _label, name_or_path, _expected in _TABLE_A:
         stem = helper(name_or_path)
@@ -124,7 +119,6 @@ def test_result_never_starts_with_a_dot():
 
 
 def test_result_is_never_a_path():
-    """No separator, drive or UNC prefix may survive into a filename."""
     helper = _load_helper()
     for _label, name_or_path, _expected in _TABLE_A:
         stem = helper(name_or_path)
@@ -149,7 +143,6 @@ _GGUF_DIR = r"C:\Users\u\.unsloth\exports\MyModel\_tmp_model_ab12_gguf"
     ids = [row[0] for row in _TABLE_A if row[0] not in _REGRESSION_LABELS],
 )
 def test_quantize_output_stays_inside_gguf_directory(label, name_or_path, _expected):
-    """A stem with a drive or UNC prefix would relocate the GGUF out of gguf_directory."""
     stem = _load_helper()(name_or_path)
     out = ntpath.join(_GGUF_DIR, f"{stem}.Q5_K_M.gguf")
     assert (
@@ -159,7 +152,7 @@ def test_quantize_output_stays_inside_gguf_directory(label, name_or_path, _expec
 
 
 def test_unfixed_derivation_really_did_escape():
-    """Pin the failure mode itself, so nobody 'simplifies' the helper back."""
+    """Pins the failure, so nobody 'simplifies' the helper back."""
     broken = r"D:\Models\Merged Models\MyModel".split("/")[-1]
     escaped = ntpath.join(_GGUF_DIR, f"{broken}.Q5_K_M.gguf")
     assert escaped == r"D:\Models\Merged Models\MyModel.Q5_K_M.gguf"
@@ -185,13 +178,12 @@ def test_derivation_no_longer_splits_on_forward_slash_only():
 
 
 def test_lora_gguf_path_shares_the_helper():
-    """save.py already had Windows-safe basename logic here; keep the two in sync."""
     body = _gguf_func_src("_unsloth_save_lora_gguf")
     assert "_model_basename(" in body
 
 
 def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
-    """The GGUF entrypoint splats locals(), so the helper must be module-level, not a new local."""
+    """The GGUF entrypoint splats locals(), so the helper must not become a new local."""
     src = _SAVE_PY.read_text(encoding = "utf-8")
     tree = ast.parse(src)
 
@@ -216,7 +208,6 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
         )
 
     def _always_exits(stmts) -> bool:
-        """True if this block can never fall through to the snapshot."""
         for stmt in stmts:
             if isinstance(stmt, (ast.Return, ast.Raise)):
                 return True
@@ -225,7 +216,7 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
                     return True
         return False
 
-    # Names bound only in a branch that always returns (save_method="lora") never reach `arguments`.
+    # Names bound only in an always-returning branch never reach `arguments`.
     bound: set[str] = set()
     unbound: set[str] = set()
     saw_snapshot = False
@@ -239,7 +230,6 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
                 bound.add(sub.id)
             elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Del):
-                # `del name` before the snapshot keeps it out of `arguments` too.
                 unbound.add(sub.id)
     assert saw_snapshot, (
         "expected `arguments = dict(locals())` in unsloth_save_pretrained_gguf; "

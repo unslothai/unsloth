@@ -1,31 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PEFT's ``PeftModel.disable_adapter()`` walks the model three times per call: ``get_model_status`` builds a
-status record for every adapter layer, then ``disable_adapter_layers`` and ``enable_adapter_layers`` toggle every
-adapter weight's ``requires_grad`` (re-enabling goes through ``set_adapter``). That is about 20 ms of host time for
-a 28-layer LoRA model, paid by every DPO / KTO / GRPO / RLOO reference forward, which is host-bound on fast GPUs.
-
-For a LoRA model whose adapter state is exactly what PEFT's own round trip left behind last time, the round trip
-is a fixed function of that state. It is then replayed from a snapshot: the same layers are disabled, the same
-weights lose ``requires_grad`` inside the context, and on exit the flags PEFT itself produced come back. Anything
-else runs PEFT's method unchanged and refreshes the snapshot: prompt learning, non-LoRA tuners, saved modules or
-trainable tokens, FSDP / DTensor parameters, merged or already disabled layers, a non-"none" bias (PEFT warns),
-or any change to the adapters, their ``requires_grad`` flags or the active adapter since the snapshot.
-"""
+"""Replays PEFT's disable_adapter round trip from a snapshot while the adapter state is unchanged."""
 
 import contextlib
 import functools
 import os
+import warnings
 import weakref
 
 import torch
 
+from .._module_walk import walk_modules
 from . import _initial_lora_reference as _initial
+from ._on_policy_distillation import neftune_off
 
 __all__ = ["patch_peft_disable_adapter"]
 
-# PeftModel -> (key, weakrefs to the adapter parameters, their requires_grad flags, per-layer active adapter)
+# PeftModel -> (key, adapter parameter weakrefs, requires_grad flags, active adapter per layer)
 _SNAPSHOTS = weakref.WeakKeyDictionary()
 STATS = {"fast": 0, "peft": 0, "peft_exit": 0}
 
@@ -47,8 +39,7 @@ def _wrapper_classes():
 
 
 def _scan(model):
-    """(layers, params) for an unsharded LoRA-only model whose adapter layers are all enabled and unmerged,
-    else None. params = every leaf weight PEFT's disable_adapter_layers sets requires_grad=False on."""
+    """params: every leaf weight PEFT's disable_adapter_layers sets requires_grad=False on."""
     from peft.tuners.lora import LoraLayer
     from peft.tuners.tuners_utils import BaseTunerLayer
 
@@ -58,7 +49,7 @@ def _scan(model):
     except Exception:
         FSDPModule = ()
     layers = []
-    for module in model.modules():
+    for module in walk_modules(model):
         if wrappers and isinstance(module, wrappers):
             return None
         if (FSDPModule and isinstance(module, FSDPModule)) or "FullyShardedDataParallel" in type(
@@ -129,7 +120,7 @@ def _snapshot(model):
 
 
 def _replay_plan(model):
-    """(layers, params, flags) when the current state is the snapshot PEFT's last round trip left, else None."""
+    """None unless the current state is the snapshot PEFT's last round trip left."""
     snapshot = _SNAPSHOTS.get(model)
     if snapshot is None:
         return None
@@ -164,6 +155,65 @@ def _untouched(model, layers, params, key, actives):
         return False
 
 
+def _fsdp2_type():
+    try:
+        from torch.distributed.fsdp import FSDPModule
+    except Exception:
+        try:
+            from torch.distributed._composable.fsdp import FSDPModule
+        except Exception:
+            return None
+    return FSDPModule
+
+
+def _flag_shards(model):
+    """PEFT flags only the gathered copies; copy the flag onto the shards the optimizer reads."""
+    if (
+        not torch.distributed.is_available()
+        or not torch.distributed.is_initialized()
+        or os.environ.get("UNSLOTH_FSDP2_ADAPTER_FLAGS", "1") == "0"
+    ):
+        return
+    fsdp2 = _fsdp2_type()
+    if fsdp2 is None:
+        return
+    for module in walk_modules(model):
+        if not isinstance(module, fsdp2):
+            continue
+        try:
+            state = module._get_fsdp_state()
+            groups = getattr(state, "_fsdp_param_groups", None)
+            if groups is None:
+                groups = [state._fsdp_param_group]
+            for group in groups:
+                for x in () if group is None else group.fsdp_params:
+                    shard, info = x.sharded_param, x._module_info
+                    live = info.module._parameters.get(info.param_name)
+                    if live is not None and live.requires_grad != shard.requires_grad:
+                        shard.requires_grad_(live.requires_grad)
+        except AttributeError as e:
+            warnings.warn(
+                f"Unsloth: FSDP2 of torch {torch.__version__} has other internals ({e}), so LoRA layers can stay "
+                "frozen after disable_adapter() or set_adapter(). PEFT 0.22.0 or newer avoids this."
+            )
+            return
+
+
+def _patch_flag_setter(PeftModel, name):
+    original = getattr(PeftModel, name, None)
+    if original is None:
+        return
+
+    @functools.wraps(original)
+    def setter(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            _flag_shards(self)
+
+    setattr(PeftModel, name, setter)
+
+
 def patch_peft_disable_adapter():
     try:
         from peft import PeftModel
@@ -173,18 +223,20 @@ def patch_peft_disable_adapter():
     if getattr(original, "_unsloth_fast", False):
         return True
 
-    @functools.wraps(original)
     @contextlib.contextmanager
-    def disable_adapter(self):
+    def adapter_off(self):
         plan = _replay_plan(self)
         if plan is None:
             STATS["peft"] += 1
-            with original(self):
-                if _initial.wanted():
-                    with _initial.swap_in_initial_lora(self):
+            try:
+                with original(self):
+                    if _initial.wanted():
+                        with _initial.swap_in_initial_lora(self):
+                            yield
+                    else:
                         yield
-                else:
-                    yield
+            finally:
+                _flag_shards(self)
             # Normal exit only: record the state PEFT's re-enable produced.
             _snapshot(self)
             return
@@ -214,8 +266,7 @@ def patch_peft_disable_adapter():
                 for p, flag in zip(params, flags):
                     p.requires_grad_(flag)
             else:
-                # The context switched adapters or flags: PEFT's own exit (every layer re-enabled through
-                # set_adapter with the now active adapter), then a fresh snapshot of what it leaves.
+                # The context switched adapters or flags, so PEFT's own exit must run.
                 STATS["peft_exit"] += 1
                 self.base_model.enable_adapter_layers()
             if had_flag:
@@ -223,7 +274,15 @@ def patch_peft_disable_adapter():
             if not untouched:
                 _snapshot(self)
 
+    @functools.wraps(original)
+    @contextlib.contextmanager
+    def disable_adapter(self):
+        with adapter_off(self), neftune_off(self):
+            yield
+
     disable_adapter._unsloth_fast = True
     disable_adapter._unsloth_original = original
     PeftModel.disable_adapter = disable_adapter
+    for name in ("set_adapter", "set_requires_grad"):
+        _patch_flag_setter(PeftModel, name)
     return True

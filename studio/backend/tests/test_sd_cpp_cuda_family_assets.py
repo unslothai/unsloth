@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-GPU-family sd.cpp CUDA bundles: the manifest-driven pick by compute capability (llama.cpp's
-older / newer / portable scheme), its fallbacks, and the pre-split releases that must keep
-installing the single CUDA bundle. CPU only: every host fact is passed in or monkeypatched."""
-
 import hashlib
 import io
 import json
@@ -23,7 +19,7 @@ import install_sd_cpp_prebuilt as sdmod  # noqa: E402
 
 TAG = "master-990-abcdef0-u1234567"
 
-# The rows of the prebuilt workflow (package_bundle.cuda_profile_info output).
+# Rows mirror package_bundle.cuda_profile_info output.
 _PROFILES = {
     ("cuda12", "older"): (10, ["70", "75", "80", "86", "89"], 70, 89, ["89"]),
     ("cuda12", "newer"): (20, ["86", "89", "90", "100", "103", "120"], 86, 120, ["100"]),
@@ -122,15 +118,15 @@ W = lambda line, klass: _asset_name("windows", line, klass)  # noqa: E731
 @pytest.mark.parametrize(
     "sms, family",
     [
-        (["70"], "older"),  # V100
-        (["75"], "older"),  # T4, RTX 20
-        (["80"], "older"),  # A100
+        (["70"], "older"),
+        (["75"], "older"),
+        (["80"], "older"),
         (["86"], "older"),  # RTX 30: in both families, the tighter one wins (llama.cpp's order)
-        (["89"], "older"),  # L4, RTX 40
-        (["90"], "newer"),  # H100
-        (["100"], "newer"),  # B200
+        (["89"], "older"),
+        (["90"], "newer"),
+        (["100"], "newer"),
         (["103"], "newer"),  # B300 runs the sm_100 SASS
-        (["120"], "newer"),  # RTX 50
+        (["120"], "newer"),
         (["8.9"], "older"),  # nvidia-smi's dotted form
     ],
 )
@@ -141,7 +137,7 @@ def test_each_family_gets_its_bundle_then_the_portable_one(sms, family):
 def test_cuda13_follows_its_own_rows():
     assert _pick(["75"], major = "13") == [L("cuda13", "older"), L("cuda13", "portable")]
     assert _pick(["120"], major = "13") == [L("cuda13", "newer"), L("cuda13", "portable")]
-    # CUDA 13 has no Volta build at all; nothing here, so the caller keeps the pre-split pick.
+    # CUDA 13 has no Volta build, so the caller keeps the pre-split pick.
     assert _pick(["70"], major = "13") == []
 
 
@@ -160,12 +156,12 @@ def test_a_card_newer_than_every_list_jits_the_family_ptx_first():
 
 
 def test_a_newer_card_beside_turing_keeps_the_newest_ptx():
-    # Only the older family covers sm_75, but its sm_89 PTX would lose portable's sm_100 kernels on the new card.
+    # The older family's sm_89 PTX would lose portable's sm_100 kernels on the newer card.
     assert _pick(["75", "130"]) == [L("cuda12", "portable")]
 
 
 def test_a_card_older_than_every_ptx_gets_nothing():
-    # Pascal: no bundle has SASS or JIT-able PTX for it; the caller falls back as before the split.
+    # Pascal has no SASS or JIT-able PTX in any bundle.
     assert _pick(["61"]) == []
 
 
@@ -183,7 +179,6 @@ def test_a_family_bundle_missing_from_the_release_falls_back_to_portable():
     m = _manifest()
     names = [n for n in _names(m) if n != L("cuda12", "older")]
     assert _pick(["75"], manifest = m, names = names) == [L("cuda12", "portable")]
-    # And a manifest that never listed it (the leg failed to build) behaves the same.
     m2 = _manifest(skip = (L("cuda12", "older"),))
     assert _pick(["75"], manifest = m2) == [L("cuda12", "portable")]
 
@@ -192,7 +187,7 @@ def test_malformed_manifest_entries_are_ignored():
     m = _manifest()
     for a in m["assets"]:
         if a.get("coverage_class") == "older":
-            a["min_sm"] = "70"  # not an int
+            a["min_sm"] = "70"
     assert _pick(["75"], manifest = m) == [L("cuda12", "portable")]
     assert sdmod.cuda_bundles_from_manifest({"assets": "x"}, system = "Linux", machine = "x86_64") == []
     assert sdmod.cuda_bundles_from_manifest(None, system = "Linux", machine = "x86_64") == []
@@ -203,8 +198,7 @@ def test_malformed_manifest_entries_are_ignored():
     "accelerator, major", [("cuda", "12"), ("cuda", "13"), ("cuda", None), ("auto", None)]
 )
 def test_the_pre_split_resolver_never_sees_a_family_bundle(system, machine, accelerator, major):
-    """A Studio from before the split picks by name; on a split release it must still land on the
-    portable bundle (or the CPU one), whatever order GitHub lists the assets in."""
+    """A pre-split Studio picks by name and must still land on the portable or CPU bundle."""
     names = _names(_manifest())
     for order in (names, list(reversed(names))):
         got = sdmod.resolve_release_asset(
@@ -212,9 +206,6 @@ def test_the_pre_split_resolver_never_sees_a_family_bundle(system, machine, acce
         )
         assert got is not None
         assert "-older" not in got and "-newer" not in got and not got.endswith(".tar.gz")
-
-
-# ── resolution through _resolve_repo_asset (what install / --print-asset use) ──
 
 
 def _release(names) -> dict:
@@ -256,7 +247,6 @@ def test_resolve_takes_the_family_bundle_on_a_split_release(monkeypatch):
 
 
 def test_resolve_keeps_the_single_cuda_bundle_on_a_pre_split_release(monkeypatch):
-    """The current pin: no family bundles, so no manifest fetch and the same pick as before."""
     names = [
         f"sd-{TAG}-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip",
         f"sd-{TAG}-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip",
@@ -309,8 +299,7 @@ def test_non_cuda_accelerators_never_read_the_manifest(monkeypatch):
 
 
 def test_masked_gpus_are_covered_first(monkeypatch):
-    """CUDA_VISIBLE_DEVICES hides an RTX 50 beside a T4: cover both, as llama.cpp does, then the
-    visible-only pick."""
+    """CUDA_VISIBLE_DEVICES-hidden GPUs are covered first, as llama.cpp does."""
     m = _manifest()
     _route(monkeypatch, _release(_names(m)), m, ["75"])
     monkeypatch.setattr(sdmod, "host_cuda_sms", lambda: (["75", "120"], ["75"]))
@@ -350,9 +339,6 @@ def test_fetch_manifest_checks_the_release_digest(monkeypatch):
     bad = {"assets": [dict(good["assets"][0], digest = "sha256:" + "0" * 64)]}
     assert sdmod._fetch_manifest(bad) is None
     assert sdmod._fetch_manifest({"assets": []}) is None
-
-
-# ── install of a .tar.gz family bundle ──
 
 
 def _tar_bundle(stem: str, *, extra = None) -> bytes:
@@ -398,7 +384,6 @@ def test_install_of_a_tar_gz_family_bundle(monkeypatch, tmp_path):
     assert (tmp_path / stem / "sd-server").is_file() and (
         tmp_path / stem / "libggml-cuda.so.0"
     ).is_file()
-    # Neither the tarball nor its repacked zip is left behind.
     assert not list(tmp_path.glob("*.tar.gz")) and not list(tmp_path.glob("*.zip"))
     rec = sdmod.read_install_record(tmp_path)
     assert rec["asset"] == name and rec["accelerator"] == "cuda"
@@ -417,8 +402,7 @@ def test_a_gpu_swap_outside_the_family_makes_the_install_stale(monkeypatch, tmp_
 
 
 def test_a_visible_only_fallback_is_not_stale_for_the_masked_card(monkeypatch, tmp_path):
-    """No bundle covers the hidden sm_70 and the visible sm_90 together, so the pick serves sm_90
-    only; that install must stay current instead of reinstalling on every ensure."""
+    """No bundle covers hidden sm_70 plus visible sm_90; the sm_90 install must stay current."""
     (tmp_path / sdmod.INSTALL_RECORD).write_text(
         json.dumps(
             {
@@ -433,7 +417,6 @@ def test_a_visible_only_fallback_is_not_stale_for_the_masked_card(monkeypatch, t
     monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", TAG)
     monkeypatch.setattr(sdmod, "host_cuda_sms", lambda: (["70", "90"], ["90"]))
     assert sdmod.install_is_stale(tmp_path) is False
-    # Unmasked, the sm_70 card is in use and the bundle does not serve it.
     monkeypatch.setattr(sdmod, "host_cuda_sms", lambda: (["70", "90"], ["70", "90"]))
     assert sdmod.install_is_stale(tmp_path) is True
 
@@ -466,7 +449,7 @@ def test_a_pre_split_install_writes_the_same_record_as_before(tmp_path):
 
 
 def test_no_visible_gpu_is_not_coverage_stale(monkeypatch, tmp_path):
-    """An empty or unmatched mask (a short UUID) sees no GPU: unknown, so never a reinstall loop."""
+    """An empty or unmatched mask sees no GPU: unknown, so never reinstall."""
     stem = f"sd-{TAG}-linux-x64-cuda12-older"
     _install_split(monkeypatch, tmp_path, _tar_bundle(stem))
     monkeypatch.setattr(sdmod, "host_cuda_sms", lambda: (["61", "120"], []))
@@ -485,7 +468,7 @@ def test_an_unwritable_record_keeps_the_new_coverage(monkeypatch, tmp_path):
         *a,
         **k,
     ):
-        # A locked / read-only record: the write is refused before anything is truncated.
+        # Refuse the write before anything is truncated.
         if "w" in mode and Path(path).name == sdmod.INSTALL_RECORD:
             raise PermissionError("read-only record")
         return builtins.open(path, mode, *a, **k)
@@ -496,9 +479,7 @@ def test_an_unwritable_record_keeps_the_new_coverage(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(sdmod, "host_cuda_sms", lambda: (["120"], ["120"]))
     try:
-        # The file still names the older bundle; this process installed one that serves sm_120.
         assert sdmod.install_is_stale(tmp_path) is False
-        # Once anything rewrites the record, the file is the newer answer again.
         rec = sdmod.read_install_record(tmp_path)
         assert rec["cuda_sms"] == ["70", "75", "80", "86", "89"]
         rec["repo"] = "rewritten"

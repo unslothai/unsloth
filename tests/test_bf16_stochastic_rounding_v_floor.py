@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""8-bit embedding state (own_8bit.embedding_state_8bit) keeps a positive second moment off the zero code. The
-bfloat16 stochastic rounding routes for 8-bit AdamW must keep that floor: the one-pass kernel (checked against the
-torch reference under the Triton interpreter) and the float32-copy route (the copy it hands bitsandbytes is floored,
-also on the first step after a resume, before anything called get_config). CPU only."""
-
 import importlib.util
 import os
 import subprocess
@@ -23,6 +18,13 @@ OWN = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 ADAM_TORCH = os.path.join(REPO, "unsloth", "bnb_shim", "bitsandbytes", "optim", "_adam_torch.py")
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _only_marked_weights():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def _load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -30,8 +32,7 @@ def _load(path, name):
     return module
 
 
-# Two 256-element blocks plus a ragged tail. Each block holds frequent rows (large gradients) and rare rows (tiny
-# ones, whose second moment falls below the block's smallest nonzero code), unseen rows (zero gradient) and -0.0.
+# Each block has frequent rows, rare rows whose v falls below the smallest code, unseen rows and -0.0.
 INTERPRET = textwrap.dedent(
     """
     import contextlib, importlib.util, json, sys, torch
@@ -127,8 +128,6 @@ def test_one_pass_kernel_floors_like_the_reference_interpreted(tmp_path):
 
 
 def test_one_pass_kernel_unfloored_is_unchanged_interpreted(tmp_path):
-    """Without the floor the kernel is the bitsandbytes update it was: rare rows encode to zero, the codes then
-    differ from the floored reference (the check above can fail)."""
     result = _interpret(tmp_path, floor = False)
     assert result["rare_zero"] > 0 and not result["codes_equal"], result
 
@@ -162,8 +161,7 @@ class _Opt:
 
 @pytest.mark.parametrize("resumed", [False, True])
 def test_float32_copy_route_hands_bitsandbytes_a_floored_copy(monkeypatch, resumed):
-    """UNSLOTH_BF16_SR_FUSED_BNB=0, clipping, CPU weights: bitsandbytes steps a float32 copy, which must carry
-    the floor. resumed: the state came from a checkpoint and nothing has called get_config yet."""
+    """resumed: the state came from a checkpoint and nothing has called get_config yet."""
     sr = _load(SR, "_sr_v_floor_copy")
     own = _load(OWN, "_own_8bit_v_floor_copy")
     monkeypatch.setitem(sys.modules, "unsloth.optimizers.own_8bit", own)
@@ -180,7 +178,6 @@ def test_float32_copy_route_hands_bitsandbytes_a_floored_copy(monkeypatch, resum
 
     sr._bnb_rounded_step(opt, 3407, p, plain, opt.param_groups[0], p, 0, 0)
     assert seen == [(True, torch.float32, True)]
-    # a weight without 8-bit embedding state stays unfloored
     other.grad = torch.full_like(other, 1e-3)
     opt2 = _Opt(other, own, mark_on_config = False)
     seen.clear()

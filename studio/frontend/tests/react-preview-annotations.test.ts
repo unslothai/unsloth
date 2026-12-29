@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import React from "react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 function component(source: string, context: Record<string, unknown>) {

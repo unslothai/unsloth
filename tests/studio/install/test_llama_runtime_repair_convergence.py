@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Launch cycle as a state machine over real trees: does probe, repair, probe terminate?"""
-
 import hashlib
 import os
 import shutil
@@ -18,14 +16,12 @@ import test_installed_runtime_health_matrix as MF  # noqa: E402
 
 ILP = MF.ILP
 
-# arm64 rows walk the same rows as their x64 twins, and each step is a real install_prebuilt.
 HOSTS = [
     ("linux", MF.LINUX),
     ("windows", MF.WINDOWS),
     ("macos", MF.MACOS_ARM64),
 ]
 BACKENDS = ["cpu", "cuda", "rocm", "vulkan"]
-# Shapes that differ in what the deciders read, not all thirteen.
 SHAPES = [
     ("S1", MF.S1),
     ("S2", MF.S2),
@@ -58,7 +54,7 @@ _INSTALL_KIND = {
 
 
 def fingerprint(root: Path) -> str:
-    """Digest of names, sizes, modes and marker bytes; directory sizes are excluded (ext4 grows them)."""
+    """Directory sizes are excluded because ext4 grows them."""
     digest = hashlib.sha256()
     if not root.exists():
         return "absent"
@@ -82,7 +78,6 @@ def _platform_of(host) -> str:
 
 
 def current_marker(host, backend: str) -> dict:
-    """Fresh-install marker stamped with the keep check's fingerprint, so the next cycle keeps it."""
     platform = _platform_of(host)
     kind = "macos-arm64" if platform == "macos" else _INSTALL_KIND[(platform, backend)]
     marker = {
@@ -136,7 +131,6 @@ def _checksums(marker: dict):
 
 
 def current_plan(host, backend: str) -> tuple[object, dict]:
-    """``(plan, marker)`` for the release a reachable listing would offer this cell."""
     platform = _platform_of(host)
     kind = "macos-arm64" if platform == "macos" else _INSTALL_KIND[(platform, backend)]
     marker = current_marker(host, backend)
@@ -151,14 +145,13 @@ def current_plan(host, backend: str) -> tuple[object, dict]:
 
 
 def install_fresh_prebuilt(root: Path, host, backend: str) -> None:
-    """Replace ``root`` with what ``activate_install_tree`` leaves behind for this cell."""
     if root.exists():
         shutil.rmtree(root)
     MF.build_tree(root, host = host, marker = current_marker(host, backend), backend = backend)
 
 
 def install_fresh_source_build(root: Path, host) -> None:
-    """Markerless: setup.sh's rm -rf then mv drops the marker, so the probe reads nothing installed."""
+    """setup.sh's rm -rf then mv drops the marker, so the probe reads nothing installed."""
     if root.exists():
         shutil.rmtree(root)
     MF.build_tree(root, host = host, marker = None, backend = "cpu")
@@ -166,8 +159,6 @@ def install_fresh_source_build(root: Path, host) -> None:
 
 @pytest.fixture
 def offline(monkeypatch):
-    """Release listing fails with a URLError, as a dropped connection would, and output is muted."""
-
     def boom(*args, **kwargs):
         raise urllib.error.URLError("connection reset")
 
@@ -179,7 +170,6 @@ def offline(monkeypatch):
 
 
 def offline_repair(root: Path, host, monkeypatch, *, shell_stage: bool) -> str:
-    """Runs the offline branch for real: returning means kept; EXIT_FALLBACK means source fallback."""
     monkeypatch.setattr(ILP, "detect_host", lambda *a, **k: host)
     try:
         ILP.install_prebuilt(root, "latest", "unslothai/llama.cpp", "")
@@ -192,8 +182,7 @@ def offline_repair(root: Path, host, monkeypatch, *, shell_stage: bool) -> str:
     if not shell_stage:
         install_fresh_source_build(root, host)
         return "source-rebuilt"
-    # Both shells have a reuse shortcut; each must ask reusable_existing_install /
-    # Test-LlamaTreeStillHealthy first, or a tree missing only a library is kept.
+    # Both shells must ask the health check before reusing, or a tree missing only a library is kept.
     if host.is_windows:
         entrypoints = [root / "build" / "bin" / "Release" / "llama-server.exe"]
         reusable = ILP.reusable_existing_install(root, host) and all(
@@ -211,7 +200,6 @@ def offline_repair(root: Path, host, monkeypatch, *, shell_stage: bool) -> str:
 
 
 def online_repair(root: Path, host, backend: str) -> str:
-    """The reachable-plan branch: keep and re-record the selection, or reinstall."""
     plan, _ = current_plan(host, backend)
     if ILP.existing_install_matches_plan(root, host, plan):
         # The keep rewrites the marker, an input to the next probe, so it can hand over a rejected tree.
@@ -239,7 +227,6 @@ def run_cycle(
     *,
     max_cycles: int = MAX_CYCLES,
 ):
-    """Iterates probe then repair; classifies converged, aborted, loop (identical tree) or diverged."""
     trail: list[str] = []
     for cycles in range(max_cycles + 1):
         verdict = probe(root, host)
@@ -258,7 +245,7 @@ def run_cycle(
 
 
 def damage_modes(host, backend: str, marker: dict) -> list[tuple[str, object]]:
-    """Damage cases: a str removes that file, a tuple several, and @ constants a structural loss."""
+    """A str removes that file, a tuple removes several, and @ constants are structural losses."""
     platform = _platform_of(host)
     ext = ".exe" if host.is_windows else ""
     server, quantize = f"llama-server{ext}", f"llama-quantize{ext}"
@@ -283,7 +270,6 @@ def damage_modes(host, backend: str, marker: dict) -> list[tuple[str, object]]:
     return modes
 
 
-# Damages that already decide the marker's fate; pairing them with a corrupt marker is a no-op.
 _MARKER_DAMAGES = {"@tree", "@marker", "@corrupt-marker", "@corrupt-marker+library"}
 
 
@@ -296,7 +282,6 @@ def build_damaged(
     *,
     corrupt = False,
 ) -> Path:
-    """Builds a complete tree, applies the damage, and with corrupt also writes an unparsable marker."""
     MF.build_tree(root, host = host, marker = marker, backend = backend)
     runtime = MF._runtime_dir(root, host)
     if corrupt:
@@ -325,8 +310,6 @@ def build_damaged(
 def test_the_online_repair_reaches_a_fixed_point_from_every_damaged_tree(
     tmp_path, cell, host, backend, shape
 ):
-    """One reinstall must reach a fixed point; a second cycle would mean the installer writes a tree
-    its own probe rejects, looping for every user."""
     marker = MF.shape_with_backend(shape, backend)
     for label, damage in damage_modes(host, backend, marker):
         root = build_damaged(tmp_path / label, host, backend, marker, damage)
@@ -355,7 +338,6 @@ def test_the_online_keep_never_rewrites_the_marker_into_a_tree_it_then_rejects(
 def test_the_offline_python_repair_never_keeps_a_tree_the_probe_rejects(
     tmp_path, offline, cell, host, backend, shape
 ):
-    """Offline, a probe-rejected tree must not be python-kept, since nothing downstream repairs it."""
     marker = MF.shape_with_backend(shape, backend)
     for label, damage in damage_modes(host, backend, marker):
         root = build_damaged(tmp_path / label, host, backend, marker, damage)
@@ -373,7 +355,6 @@ def test_the_offline_python_repair_never_keeps_a_tree_the_probe_rejects(
 def test_the_offline_repair_terminates_once_the_source_build_actually_runs(
     tmp_path, offline, cell, host, backend, shape
 ):
-    """Offline, with the shell's rebuild-skip left out of the model: a markerless build ends the cycle."""
     marker = MF.shape_with_backend(shape, backend)
     for label, damage in damage_modes(host, backend, marker):
         root = build_damaged(tmp_path / label, host, backend, marker, damage)
@@ -390,7 +371,6 @@ def test_the_offline_repair_terminates_once_the_source_build_actually_runs(
 
 
 def test_both_shells_gate_their_reuse_shortcut_on_the_same_check():
-    """setup.sh and setup.ps1 must gate their build-reuse shortcut on the same health check."""
     root = Path(__file__).resolve().parents[3]
 
     shell = (root / "studio" / "setup.sh").read_text(encoding = "utf-8")
@@ -402,7 +382,6 @@ def test_both_shells_gate_their_reuse_shortcut_on_the_same_check():
     assert (
         "--check-existing-install" in ps1
     ), "the PowerShell gate must ask install_llama_prebuilt, not reimplement healthy"
-    # The gate must be inside the reuse predicate itself: an elseif reaching 'already built' is the bug.
     plan = ps1[ps1.index("$CanReuseLlamaBuild = ") :]
     plan = plan[: plan.index("$WillBuildLlamaFromSource = ")]
     assert "Test-LlamaTreeStillHealthy" in plan, "the reuse shortcut skips the health gate again"
@@ -411,20 +390,17 @@ def test_both_shells_gate_their_reuse_shortcut_on_the_same_check():
 
 
 def test_the_windows_build_plan_asks_the_same_question_as_its_reuse_shortcut():
-    """$WillBuildLlamaFromSource uses $CanReuseLlamaBuild, so a refused tree still gets its build tools."""
     ps1 = (Path(__file__).resolve().parents[3] / "studio" / "setup.ps1").read_text(encoding = "utf-8")
     assert ps1.index("$CanReuseLlamaBuild = ") < ps1.index("$WillBuildLlamaFromSource = ")
     assert (
         "$WillBuildLlamaFromSource = $NeedLlamaSourceBuild -and -not $CanReuseLlamaBuild" in ps1
     ), "the build plan must derive from the same predicate the shortcut reads"
-    # Once, so its 'incomplete' line is not printed twice.
     assert ps1.count("Test-LlamaTreeStillHealthy $LlamaCppDir") == 1, ps1.count(
         "Test-LlamaTreeStillHealthy $LlamaCppDir"
     )
 
 
 def test_the_offline_repair_terminates_with_the_shell_rebuild_skip_in_place(tmp_path, offline):
-    """Offline repair terminates with setup.sh's rebuild skip in place, over a quarantined CUDA library."""
     host, backend = MF.LINUX, "cuda"
     marker = MF.shape_with_backend(MF.S12, backend)
     root = build_damaged(tmp_path / "quarantined", host, backend, marker, "libggml-cuda.so")
@@ -441,7 +417,6 @@ def test_the_offline_repair_terminates_with_the_shell_rebuild_skip_in_place(tmp_
 def test_no_damaged_tree_survives_the_shell_rebuild_skip(
     tmp_path, offline, cell, host, backend, shape
 ):
-    """No damaged tree survives the shell's rebuild skip, which now asks reusable_existing_install first."""
     marker = MF.shape_with_backend(shape, backend)
     for label, damage in damage_modes(host, backend, marker):
         root = build_damaged(tmp_path / label, host, backend, marker, damage)
@@ -459,14 +434,12 @@ def test_no_damaged_tree_survives_the_shell_rebuild_skip(
 
 @pytest.mark.parametrize(("host_id", "host"), HOSTS, ids = [h[0] for h in HOSTS])
 def test_a_runtime_quarantined_again_after_every_repair_is_not_a_code_loop(tmp_path, host_id, host):
-    """Antivirus that re-quarantines after each repair never converges and is not a code loop:
-    progress, not convergence, distinguishes them, as each repair replaces the tree."""
+    """A re-quarantining antivirus never converges; progress, not convergence, shows it is no code loop."""
     backend = "cuda"
     root = tmp_path / "quarantined"
     install_fresh_prebuilt(root, host, backend)
     seen: list[str] = []
     for _ in range(4):
-        # The quarantine strikes between the install and the launch, every time.
         (MF._runtime_dir(root, host) / MF._SHARED_PAYLOAD[_platform_of(host)][0]).unlink()
         verdict = probe(root, host)
         assert verdict is not None and verdict[0] is False, host_id
@@ -479,7 +452,6 @@ def test_a_runtime_quarantined_again_after_every_repair_is_not_a_code_loop(tmp_p
 
 
 def test_a_corrupt_marker_over_a_damaged_payload_is_graded_and_not_called_uninstalled(tmp_path):
-    """A corrupt marker over a damaged payload is graded, not treated as no install."""
     host, backend = MF.LINUX, "cuda"
     gutted = build_damaged(
         tmp_path / "corrupt-gutted",
@@ -493,7 +465,6 @@ def test_a_corrupt_marker_over_a_damaged_payload_is_graded_and_not_called_uninst
 
 
 def test_the_two_kinds_of_missing_marker_stay_apart(tmp_path):
-    """An absent marker means not installed (None); an unparsable one still grades the payload."""
     host, backend = MF.LINUX, "cuda"
     shape = MF.shape_with_backend(MF.S12, backend)
 
@@ -511,7 +482,6 @@ def test_the_two_kinds_of_missing_marker_stay_apart(tmp_path):
 def test_grading_an_unparseable_marker_keeps_the_no_stricter_invariant(
     tmp_path, cell, host, backend, shape
 ):
-    """The static invariant holds for every damage crossed with an unparsable marker."""
     marker = MF.shape_with_backend(shape, backend)
     for label, damage in damage_modes(host, backend, marker):
         if damage in _MARKER_DAMAGES:
@@ -530,7 +500,6 @@ def test_grading_an_unparseable_marker_keeps_the_no_stricter_invariant(
 def test_grading_an_unparseable_marker_still_terminates_on_every_cell(
     tmp_path, offline, cell, host, backend, shape
 ):
-    """Unparsable markers over every damage still reach a fixed point under both repair models."""
     marker = MF.shape_with_backend(shape, backend)
     for label, damage in damage_modes(host, backend, marker):
         if damage in _MARKER_DAMAGES:
@@ -556,8 +525,6 @@ def test_grading_an_unparseable_marker_still_terminates_on_every_cell(
 
 
 def test_the_freshly_installed_tree_is_a_fixed_point_on_every_cell(tmp_path):
-    """Base case: whatever a fresh prebuilt install produces is accepted on every host and backend;
-    if not, every repair cycle would loop forever."""
     for host_id, host in HOSTS:
         for backend in BACKENDS:
             prebuilt = tmp_path / f"{host_id}-{backend}-prebuilt"

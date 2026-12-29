@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One request for several pictures on two cards of the native (sd.cpp) engine, CPU only with fake sd-servers: the same
-pictures, seeds and order as one server, a cold second server, Stop, failures, progress and other users in between."""
+"""Splitting a native sd.cpp batch across two cards, tested on CPU with fake sd-servers."""
 
 from __future__ import annotations
 
@@ -54,12 +53,10 @@ def _step(
     n,
     total = 4,
 ):
-    """What sd-server prints for sampling step ``n``."""
     b._on_log(f"  |====>     | {n}/{total} - 1.00it/s")
 
 
 def _warm(monkeypatch, tmp_path, **kwargs):
-    """A load whose second server already runs."""
     b, rig = _auto_load(monkeypatch, tmp_path, **kwargs)
     first = _start(b, "warm0")
     rig.wait(lambda: len(rig.entered) == 1)
@@ -123,6 +120,89 @@ def test_pictures_come_back_in_seed_order(monkeypatch, tmp_path):
     assert out == {"images": ["img7", "img8", "img9", "img10"], "seeds": [7, 8, 9, 10], "seed": 7}
 
 
+def _early(
+    monkeypatch,
+    tmp_path,
+    fail = None,
+):
+    """Picture 8 takes longest; returns (error, [(index, seed)] in saving order)."""
+    from core.inference import finished_images as fi
+
+    b, _rig = _warm(monkeypatch, tmp_path)
+    late, saved = threading.Event(), []
+
+    def run(**kwargs):
+        seed = kwargs["seed"]
+        if seed == 8:
+            assert late.wait(10)
+        if seed == 10:
+            late.set()
+            if fail is not None:
+                fail(b)
+        return {"images": [f"img{seed}"], "seeds": [seed], "seed": seed}
+
+    for backend in (b, *b._replica_backends()):
+        monkeypatch.setattr(backend, "_generate_impl", run)
+
+    def save(result, indices, _seconds):
+        assert result["seed"] == 7
+        for i in indices:
+            assert result["images"][i] == f"img{result['seeds'][i]}"
+            saved.append((i, result["seeds"][i]))
+            yield {"id": str(i)}
+
+    finished, error = fi.FinishedImages(save, None), None
+    with fi.collecting(finished):
+        try:
+            out = b.generate(**BATCH, batch_size = 4)
+            assert out["seeds"] == [7, 8, 9, 10]
+        except RuntimeError as exc:
+            error = str(exc)
+    finished.wait()
+    return error, saved
+
+
+def test_two_cards_hand_over_finished_pictures_in_seed_order(monkeypatch, tmp_path):
+    # The request itself saves the last one.
+    assert _early(monkeypatch, tmp_path) == (None, [(0, 7), (1, 8), (2, 9)])
+
+
+def test_a_stop_on_two_cards_keeps_the_finished_pictures(monkeypatch, tmp_path):
+    error, saved = _early(monkeypatch, tmp_path, fail = lambda b: b.cancel_generate())
+    assert error == bk.DIFFUSION_CANCELLED_MSG and saved == [(0, 7), (1, 8), (2, 9), (3, 10)]
+
+
+def test_a_failed_picture_does_not_lose_a_later_one_from_the_other_card(monkeypatch, tmp_path):
+    from core.inference import finished_images as fi
+
+    b, _rig = _warm(monkeypatch, tmp_path)
+    later, saved = threading.Event(), []
+
+    def run(**kwargs):
+        seed = kwargs["seed"]
+        if seed == 8:
+            assert later.wait(10)
+            raise RuntimeError("sd-server exited unexpectedly")
+        if seed == 10:
+            later.set()
+        return {"images": [f"img{seed}"], "seeds": [seed], "seed": seed}
+
+    for backend in (b, *b._replica_backends()):
+        monkeypatch.setattr(backend, "_generate_impl", run)
+
+    def save(result, indices, _seconds):
+        for i in indices:
+            assert result["images"][i] == f"img{result['seeds'][i]}"
+            saved.append((i, result["seeds"][i]))
+            yield {"id": str(i)}
+
+    finished = fi.FinishedImages(save, None)
+    with fi.collecting(finished), pytest.raises(RuntimeError, match = "exited unexpectedly"):
+        b.generate(**BATCH, batch_size = 4)
+    finished.wait()
+    assert saved == [(0, 7), (2, 9), (3, 10)]
+
+
 def test_a_cold_batch_starts_the_second_server_at_the_first_step(monkeypatch, tmp_path):
     b, rig = _auto_load(monkeypatch, tmp_path)
     rig.start_delay = 0.5
@@ -132,7 +212,6 @@ def test_a_cold_batch_starts_the_second_server_at_the_first_step(monkeypatch, tm
     assert len(rig.servers) == 1  # nothing has been sampled: the request may still be refused
     _step(b, 1)
     rig.wait(lambda: len(rig.servers) == 2)
-    # The primary does not wait for the second server.
     rig.gate.release(1)
     rig.wait(lambda: len(rig.servers[0].payloads) == 1 and len(rig.entered) >= 2)
     rig.gate.release(3)
@@ -151,7 +230,7 @@ def test_a_second_server_that_cannot_start_costs_nothing(monkeypatch, tmp_path):
     rig.gate.release(2)
     before = len(_payloads(rig))
     assert len(b.generate(**BATCH, batch_size = 2)["images"]) == 2
-    assert len(_payloads(rig)) == before + 1  # later requests take the one-server path
+    assert len(_payloads(rig)) == before + 1
 
 
 def test_a_host_too_small_for_two_servers_keeps_one_request(monkeypatch, tmp_path):

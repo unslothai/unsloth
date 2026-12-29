@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CPU_OPTIMIZER_STEP: final gradients go through one pinned ring, not a pinned buffer per weight; updates stay
-bitwise those of the per-weight buffers."""
-
 import importlib.util
 import pathlib
 import sys

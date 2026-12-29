@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2 video family, CPU only: LoRA must not leak into audio, timestep is not divided by 1000."""
-
 from __future__ import annotations
 
 import sys
@@ -41,7 +39,7 @@ from core.training.diffusion_train_common import (
     train_defaults,
 )
 
-# Real values from Lightricks/LTX-2 transformer/config.json.
+# Values from Lightricks/LTX-2 transformer/config.json.
 LTX2_CONF = dict(
     patch_size = 1,
     patch_size_t = 1,
@@ -52,7 +50,6 @@ LTX2_CONF = dict(
     vae_scale_factors = (8, 32, 32),
 )
 
-# Every Linear in one real LTX-2 block (named_modules()), split video stream vs the rest.
 _BLOCK = "transformer_blocks.0."
 VIDEO_STREAM_LINEARS = tuple(
     _BLOCK + n
@@ -88,8 +85,7 @@ NON_VIDEO_STREAM_LINEARS = tuple(
         "video_to_audio_attn.to_out.0",
         "audio_ff.net.0.proj",
         "audio_ff.net.2",
-        # Video-stream feed-forward: real, but deliberately NOT a target (Lightricks' own
-        # video inpainting/outpainting LoRA configs stop at the attention projections).
+        # ff is deliberately not a target: Lightricks' video inpainting LoRAs stop at attention.
         "ff.net.0.proj",
         "ff.net.2",
     )
@@ -101,8 +97,6 @@ def _fake_config():
 
 
 class _RecordingTransformer:
-    """Stand-in for LTX2VideoTransformer3DModel: records kwargs, returns shaped video and audio."""
-
     def __init__(self):
         self.config = _fake_config()
         self.kwargs = None
@@ -116,8 +110,6 @@ class _RecordingTransformer:
 
 @pytest.fixture
 def patched_pack(monkeypatch):
-    """Identity stand-ins for two diffusers helpers, so the forward runs without LTX2Pipeline."""
-
     def pack(latents, conf):
         b, c, f, h, w = latents.shape
         return latents.permute(0, 2, 3, 4, 1).reshape(b, f * h * w, c)
@@ -133,15 +125,14 @@ def patched_pack(monkeypatch):
 def test_ltx2_spec_is_registered_and_bf16_only():
     spec = _SPECS["ltx-2"]
     assert spec.family == "ltx-2"
-    # LTX-2's RoPE runs in double precision and the reference stack is bf16 throughout.
+    # LTX-2's reference stack is bf16 throughout.
     assert spec.force_bf16 is True
-    # The 19B transformer index reports 37.76 GB bf16; "auto" sizes the dense modes off this.
     assert 30.0 < spec.dense_bf16_gb < 45.0
     assert spec.lora_targets == _LTX2_TARGETS
 
 
 def test_every_trainable_video_family_has_a_trainer():
-    # The video registry has no trainable flag, so this set is the only gate; each name needs a trainer.
+    # The video registry has no trainable flag, so this set is the only gate.
     for name in TRAINABLE_VIDEO_FAMILIES:
         assert callable(get_trainer(name)), name
     assert "ltx-2" in _SPECS
@@ -150,8 +141,7 @@ def test_every_trainable_video_family_has_a_trainer():
 
 
 def test_ltx2_targets_are_fully_qualified():
-    # A bare "to_q" would also match audio_attn1 / audio_attn2 / audio_to_video_attn /
-    # video_to_audio_attn, which is exactly the mistake Lightricks warn about in their docs.
+    # A bare "to_q" would also match the audio and cross-modality attentions.
     for target in _LTX2_TARGETS:
         assert target.startswith(("attn1.", "attn2.")), target
     assert "to_q" not in _LTX2_TARGETS
@@ -159,7 +149,6 @@ def test_ltx2_targets_are_fully_qualified():
 
 
 def _peft_selects(targets, module_name: str) -> bool:
-    """PEFT's list-target rule reimplemented without importing peft; pinned to real peft where it loads."""
     return any(module_name == t or module_name.endswith("." + t) for t in targets)
 
 
@@ -189,13 +178,10 @@ def test_ltx2_targets_never_select_the_audio_or_cross_modality_streams(name):
 
 @pytest.mark.parametrize("name", NON_VIDEO_STREAM_LINEARS[:16])
 def test_the_generic_default_targets_would_leak_into_the_audio_stream(name):
-    """_LTX2_TARGETS is fully qualified: shared DEFAULT_LORA_TARGETS suffixes also hit the audio and
-    cross-modality attentions, so this stays load-bearing."""
     assert _peft_selects(DEFAULT_LORA_TARGETS, name), name
 
 
 def test_generic_default_targets_resolve_to_the_ltx2_set():
-    # Bare DEFAULT_LORA_TARGETS would hit audio, so the qualified LTX-2 set must win.
     cfg = DiffusionLoraConfig(
         base_model = "Lightricks/LTX-2", data_dir = "d", output_dir = "o"
     ).normalized()
@@ -220,7 +206,7 @@ def test_audio_token_count_matches_the_pipeline_formula(num_pixel_frames, fps, e
 
 
 def test_audio_token_count_never_returns_zero():
-    # round() can give 0 for short clips, and an empty audio stream breaks RoPE; floor at 1.
+    # round() can give 0, and an empty audio stream breaks RoPE.
     conf = types.SimpleNamespace(**{**LTX2_CONF, "audio_sampling_rate": 1})
     assert _ltx2_audio_token_count(conf, 1, 24.0) == 1
 
@@ -270,14 +256,12 @@ def test_forward_returns_the_target_shape(patched_pack):
 def test_forward_isolates_the_cross_modality_attention(patched_pack):
     tr = _RecordingTransformer()
     _run_forward(tr)
-    # Without this the placeholder audio stream reaches the video prediction through
-    # audio_to_video_attn and the LoRA regresses against noise-contaminated targets.
+    # Otherwise placeholder audio reaches the video prediction through audio_to_video_attn.
     assert tr.kwargs["isolate_modalities"] is True
 
 
 def test_forward_passes_the_unscaled_timestep(patched_pack):
-    # LTX-2's config carries timestep_scale_multiplier = 1000 and its pipeline feeds the
-    # scheduler timestep through as-is, unlike the FLUX / Qwen families' timestep / 1000.
+    # The LTX-2 pipeline passes the timestep unscaled, unlike FLUX / Qwen's timestep / 1000.
     tr = _RecordingTransformer()
     _run_forward(tr, sigma = 0.5)
     assert float(tr.kwargs["timestep"][0]) == pytest.approx(500.0)
@@ -299,7 +283,6 @@ def test_forward_reports_the_latent_geometry_and_fps(patched_pack):
     tr = _RecordingTransformer()
     _run_forward(tr, f = 1, h = 4, w = 6)
     assert (tr.kwargs["num_frames"], tr.kwargs["height"], tr.kwargs["width"]) == (1, 4, 6)
-    # Temporal RoPE is in seconds (frame / fps), so the fps a still trains at sets its time.
     assert tr.kwargs["fps"] == _LTX2_TRAIN_FPS == 24.0
 
 
@@ -319,7 +302,6 @@ def test_forward_feeds_the_separate_video_and_audio_text_streams(patched_pack):
         "cpu",
         torch.float32,
     )
-    # Each modality has its own projection; swapping them conditions video on audio captions.
     assert torch.equal(tr.kwargs["encoder_hidden_states"], video_emb)
     assert torch.equal(tr.kwargs["audio_encoder_hidden_states"], audio_emb)
     assert torch.equal(tr.kwargs["encoder_attention_mask"], mask)
@@ -334,8 +316,6 @@ class _FakeDist:
 
 
 class _FakeVae:
-    """Mimics AutoencoderKLLTX2Video with per-channel stats and a scaling_factor; 5-D encode."""
-
     def __init__(
         self,
         channels = 4,
@@ -366,7 +346,6 @@ def test_encode_latents_adds_a_temporal_axis_and_normalises_per_channel():
 def test_encode_latent_stats_returns_the_posterior_affine_pair():
     vae = _FakeVae()
     a, b = _ltx2_encode_latent_stats(vae, torch.zeros(1, 3, 8, 8))
-    # Cache holds (A, B): each step draws A + B randn, with B the scaled std, not the raw one.
     assert torch.allclose(a[0, :, 0, 0, 0], (3.0 - torch.arange(4, dtype = torch.float32)) / 2.0)
     assert torch.allclose(b[0, :, 0, 0, 0], torch.full((4,), 5.0 / 2.0))
 
@@ -453,7 +432,6 @@ def test_ltx2_defaults_follow_the_upstream_lora_configs():
     defaults = train_defaults("ltx-2")
     assert defaults["lora_rank"] == 32
     assert defaults["learning_rate"] == pytest.approx(1e-4)
-    # The VAE compresses space by 32, so the default resolution must sit on that grid.
     assert defaults["resolution"] % 32 == 0
 
 
@@ -490,8 +468,7 @@ def test_image_families_keep_the_multiple_of_8_rule():
 
 
 def test_ltx2_flow_shift_defaults_to_auto():
-    # LTX-2's scheduler sets use_dynamic_shifting, so scheduler.sigmas is the UNSHIFTED
-    # uniform table; training on it would draw a sigma distribution inference never uses.
+    # With dynamic shifting, LTX-2's scheduler.sigmas is the unshifted table.
     assert "ltx-2" in AUTO_FLOW_SHIFT_FAMILIES
     cfg = DiffusionLoraConfig(
         base_model = "Lightricks/LTX-2", data_dir = "d", output_dir = "o"
@@ -523,7 +500,6 @@ def _run_cfg(base_model: str, tmp_path) -> DiffusionLoraConfig:
 
 
 def test_a_video_run_publishes_its_adapter_for_the_video_load(tmp_path, monkeypatch):
-    # The Video load's ``loras`` resolve through loras/diffusion; the sidecar family keeps it off image models.
     import json
     from pathlib import Path
 
@@ -548,8 +524,7 @@ def test_a_video_run_publishes_its_adapter_for_the_video_load(tmp_path, monkeypa
 
 
 def test_ltx2_preflight_refuses_a_diffusers_without_the_pipeline(monkeypatch):
-    # LTX2Pipeline needs diffusers >= 0.37.0 but Python 3.9 hosts resolve only 0.36.0, so the
-    # training preflight must refuse before /diffusion/start evicts resident models.
+    # LTX2Pipeline needs diffusers >= 0.37.0, and Python 3.9 hosts resolve only 0.36.0.
     monkeypatch.setitem(sys.modules, "diffusers", types.SimpleNamespace(__version__ = "0.36.0"))
     for base, family in (("Lightricks/LTX-2", None), ("/data/models/anything", "ltx-2")):
         with pytest.raises(ValueError) as exc:
@@ -567,9 +542,7 @@ def test_ltx2_preflight_refuses_a_diffusers_without_the_pipeline(monkeypatch):
 
 
 def test_a_component_repo_is_refused_as_a_training_base():
-    # unsloth/LTX-2-FP8 holds only pre-cast components (no model_index.json): not a training base.
     catalogued = _component_only_repos()
-    # It also hosts the pre-quantized DiT, which the video registry lists first.
     assert catalogued["unsloth/ltx-2-fp8"] == ("ltx-2", "transformer", "Lightricks/LTX-2")
     for base, family in (("unsloth/LTX-2-FP8", None), ("unsloth/LTX-2-FP8", "ltx-2")):
         with pytest.raises(ValueError) as exc:
@@ -580,15 +553,13 @@ def test_a_component_repo_is_refused_as_a_training_base():
 
 
 def test_the_component_rule_reads_the_registry_rather_than_a_repo_blocklist():
-    # Image FP8 repos are in prequant_repos too, so they remain bases.
     assert "unsloth/qwen-image-fp8" not in _component_only_repos()
     assert resolve_trainable_family("unsloth/Qwen-Image-FP8") == "qwen-image"
     assert "lightricks/ltx-2" not in _component_only_repos()
 
 
 def test_the_preflight_survives_a_diffusers_that_cannot_import_its_pipeline(monkeypatch):
-    # Refuse an OLD diffusers, stay silent on a BROKEN one: the lazy import can raise RuntimeError,
-    # which is not the ValueError the route maps to 400.
+    # A broken diffusers' lazy import can raise RuntimeError, which the route does not map to 400.
     class _LazyModule(types.ModuleType):
         __version__ = "0.40.0"
 
@@ -600,8 +571,7 @@ def test_the_preflight_survives_a_diffusers_that_cannot_import_its_pipeline(monk
 
 
 def test_int8_excludes_the_one_token_audio_stream():
-    """A still feeds a one-token audio stream and torch._int_mm needs M > 16; without an LTX-2
-    entry, generic int8 quantized the audio layers and the first forward raised after load."""
+    """A still feeds a one-token audio stream and torch._int_mm needs M > 16."""
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
 
     tokens = exclude_tokens_for_scheme("int8", "ltx-2")
@@ -613,7 +583,6 @@ def test_int8_excludes_the_one_token_audio_stream():
 
 
 def test_the_int8_filter_actually_skips_every_audio_side_linear():
-    """The token list is only useful if the shared filter drops these modules."""
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme, make_filter_fn
 
     fn = make_filter_fn(512, exclude_name_tokens = exclude_tokens_for_scheme("int8", "ltx-2"))
@@ -627,8 +596,7 @@ def test_the_int8_filter_actually_skips_every_audio_side_linear():
         "transformer_blocks.0.video_to_audio_attn.to_k",
     )
     modulation_names = (
-        # LTX2AdaLayerNormSingle projections: Linear over a BATCH-sized input, so M = batch = 1.
-        # Nothing in these names says "audio", and none matches a generic token.
+        # These AdaLN Linears take batch-sized input (M = 1), and generic tokens miss them.
         "av_cross_attn_video_scale_shift.linear",
         "av_cross_attn_video_a2v_gate.linear",
         "av_cross_attn_audio_scale_shift.linear",
@@ -643,7 +611,6 @@ def test_the_int8_filter_actually_skips_every_audio_side_linear():
 
 
 def test_the_int8_trainer_path_passes_the_family_through(monkeypatch):
-    """The exclusions only apply if the trainer asks for them by family."""
     seen: dict = {}
 
     def _fake_quantize(
@@ -665,7 +632,6 @@ def test_the_int8_trainer_path_passes_the_family_through(monkeypatch):
 
 
 def test_ltx23_is_refused_as_a_training_base_with_the_real_reason():
-    """LTX-2.3 ships single-file checkpoints with no diffusers layout, so it must be refused as a base."""
     from core.training.diffusion_train_common import _assert_trusted_base_model
 
     _assert_trusted_base_model("Lightricks/LTX-2")
@@ -680,7 +646,6 @@ def test_ltx23_is_refused_as_a_training_base_with_the_real_reason():
 
 
 def test_the_connector_padding_side_is_read_after_encode_prompt():
-    """The connector padding side must be read after encode_prompt, which sets it to left for Gemma."""
     seen: list = []
 
     class _Tok:
@@ -690,7 +655,6 @@ def test_the_connector_padding_side_is_read_after_encode_prompt():
         tokenizer = _Tok()
 
         def encode_prompt(self, **_kwargs):
-            # Exactly what diffusers does inside _get_gemma_prompt_embeds.
             self.tokenizer.padding_side = "left"
             return torch.zeros(1, 4, 8), torch.ones(1, 4), None, None
 
@@ -708,7 +672,6 @@ def test_the_connector_padding_side_is_read_after_encode_prompt():
 
 
 def test_family_train_infos_offers_the_video_family(dit_train_host):
-    """family_train_infos must include the video family, or it never reaches the Train tab."""
     from core.training.diffusion_train_common import family_train_infos
 
     infos = {i["name"]: i for i in family_train_infos()}
@@ -724,7 +687,6 @@ def test_family_train_infos_offers_the_video_family(dit_train_host):
 
 
 def test_family_train_infos_drops_a_family_this_diffusers_cannot_run(monkeypatch, dit_train_host):
-    """A family whose pipeline class is missing 400s at /diffusion/start, so it is not offered."""
     import core.training.diffusion_train_common as dtc
 
     monkeypatch.setattr(
@@ -740,9 +702,6 @@ def test_family_train_infos_drops_a_family_this_diffusers_cannot_run(monkeypatch
 
 
 def test_the_strict_pipeline_gate_resolves_a_video_family_too(monkeypatch):
-    """``training_pipeline_import_error`` resolved the family name through the image registry only,
-    so it returned None for ltx-2 and the strict half of the preflight was skipped: the failure
-    then landed in the spawned child, after the resident GPU models were already freed."""
     from core.training.diffusion_train_common import training_pipeline_import_error
 
     monkeypatch.setitem(sys.modules, "diffusers", types.SimpleNamespace(__version__ = "0.36.0"))
@@ -755,7 +714,6 @@ def test_the_strict_pipeline_gate_resolves_a_video_family_too(monkeypatch):
 
 
 def test_editing_the_connectors_invalidates_the_conditioning_cache(tmp_path):
-    """Connector weights must be in the conditioning fingerprint, or warm runs reuse stale embeddings."""
     from core.training.diffusion_train_extras import source_revision
 
     root = tmp_path / "LTX-2"
@@ -772,8 +730,6 @@ def test_editing_the_connectors_invalidates_the_conditioning_cache(tmp_path):
 
 
 def test_an_unrelated_subdirectory_is_still_ignored(tmp_path):
-    """The fingerprint hashes only the components the cached tensors come from, so a scheduler or
-    transformer edit, which the cache does not depend on, must not invalidate it."""
     from core.training.diffusion_train_extras import source_revision
 
     root = tmp_path / "LTX-2"

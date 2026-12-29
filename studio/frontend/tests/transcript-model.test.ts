@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   EMPTY_TRANSCRIPT_DETAILS,
-  activeSegmentIndex,
   detailsFrom,
   formatTimestamp,
   paragraphs,
@@ -20,15 +19,6 @@ const segments = [
   { start: 6, end: 7, text: "  ", speaker: "S01" },
   { start: 7, end: 9, text: "four", speaker: "S01" },
 ];
-
-test("the active segment is found at the edges, in gaps and across overlaps", () => {
-  const at = (seconds: number) => activeSegmentIndex(seconds, segments);
-  assert.deepEqual(
-    [0, 0.5, 2.5, 4.6, 7, 60, Number.NaN].map(at),
-    [-1, 0, 0, 2, 4, 4, -1],
-  );
-  assert.equal(activeSegmentIndex(1, []), -1);
-});
 
 test("speakers are named by rename, then default label, then raw id, and grouped into paragraphs", () => {
   const speakers = [{ id: "S01", label: "Speaker 1" }];

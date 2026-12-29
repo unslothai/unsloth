@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The HNSW tier's index, delta and files, without SQLite: this file runs on every platform the wheels cover."""
-
 import os
 
 import pytest
 
 np = pytest.importorskip("numpy")
 if os.environ.get("CI"):
-    # CI installs studio.txt: a missing or unloadable usearch wheel there is a packaging failure, not a skip.
+    # CI installs studio.txt, so a missing usearch wheel there must fail, not skip.
     import usearch  # noqa: F401
 else:
     pytest.importorskip("usearch")
@@ -51,8 +49,7 @@ def _built(
 def test_search_recalls_the_exact_neighbours():
     rows = _clustered(5000, 32)
     keys = np.arange(5000) * 3 + 7
-    # One thread: a parallel build's graph depends on how the threads interleave, and read 0.983 on a CI
-    # runner. The bar is for the index and its search, not for the scheduler.
+    # One thread: a parallel build's graph depends on thread interleaving, so recall varies.
     ann = _built(rows, keys, threads = 1)
     rng = np.random.default_rng(1)
     hits = 0
@@ -127,7 +124,7 @@ def test_remove_files_deletes_every_part(tmp_path):
 def test_rows_added_with_the_build_threads_stay_reachable():
     from core.rag import vec_cache
 
-    # Parallel inserts strand nodes in usearch 2.26; the build's thread count must not.
+    # Parallel inserts strand nodes in usearch 2.26.
     rows = _clustered(6000, 16, seed = 5)
     index = vec_ann.new_index(16)
     vec_ann.add(np, index, np.arange(6000), rows, threads = vec_cache._ann_threads())
