@@ -1947,7 +1947,6 @@ def _thumbnail_tag(version: tuple) -> str:
 
 
 def thumbnail(item_id: str, held: Collection[str] = ()) -> tuple[str, Optional[bytes]]:
-    """Its ETag and its bytes, which are None when ``held`` has that tag: the caller kept them."""
     kind, _, ref = item_id.partition(":")
     if kind == "attachment":
         with _THUMBNAIL_DECODES:

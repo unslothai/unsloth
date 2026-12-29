@@ -3970,7 +3970,6 @@ def test_thumbnails_are_cached_by_version_and_attachments_have_them_too(client, 
 
 
 def _kept(client, item_id, *tags):
-    """What a browser asks once its access token changed: is the picture it kept still this one?"""
     return client.get(
         "/api/library/items/thumbnail",
         params = {"id": item_id},
@@ -3990,7 +3989,6 @@ def test_a_kept_thumbnail_is_confirmed_without_decoding_it_again(client, monkeyp
     tags = {item_id: response.headers["etag"] for item_id, response in first.items()}
     assert len(set(tags.values())) == 2
 
-    # As after a restart, or once 256 other pictures were shown.
     library._THUMBNAILS.forget()
     calls = []
     real = library._decode
@@ -4003,7 +4001,6 @@ def test_a_kept_thumbnail_is_confirmed_without_decoding_it_again(client, monkeyp
     assert calls == []
     monkeypatch.setattr(library, "_account_key", lambda: "/another/studio.db")
     assert _thumbnail(client, image).headers["etag"] == tags[image]
-    # Another picture's tag, none or any ("*") gets the picture: the caller may hold nothing.
     for tag in (tags["attachment:m:a"], '"other"', "", "*"):
         sent = _kept(client, image, tag)
         assert (sent.status_code, sent.content) == (200, first[image].content)
