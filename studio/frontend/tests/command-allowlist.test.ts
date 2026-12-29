@@ -74,8 +74,15 @@ test("every new UI string exists in English with matching placeholders", () => {
   // The visible button text carries no placeholder; only the aria-label interpolates.
   assert.equal(sandbox.commandListRemoveButton, "Remove");
   const approval = en.toolApproval as Record<string, unknown>;
-  // No new approval-card strings: the card is untouched by this feature.
-  assert.deepEqual(Object.keys(approval).sort(), ["readOnly", "sandboxed", "sandboxedNoPaths", "writable"]);
+  // No new approval-card strings: the card is untouched by this feature. (The list tracks the
+  // card's current keys; "quoted" arrived upstream with #27343, after this PR was written.)
+  assert.deepEqual(Object.keys(approval).sort(), [
+    "quoted",
+    "readOnly",
+    "sandboxed",
+    "sandboxedNoPaths",
+    "writable",
+  ]);
 });
 
 test("the settings tab manages the list and the approval card stays out of it", () => {
