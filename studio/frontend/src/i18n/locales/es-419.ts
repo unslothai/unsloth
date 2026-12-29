@@ -5218,6 +5218,11 @@ export const es419 = {
         description:
           "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
       },
+      holdMcpTools: {
+        label: "Mantener fija la lista de herramientas MCP",
+        description:
+          "Agrega las nuevas herramientas MCP encontradas después de tu mensaje, para que el servidor no vuelva a leer todo el chat. Desactívalo si el modelo pasa por alto herramientas o usa la equivocada.",
+      },
       firstTokenWait: {
         useSettings: "Límite de Configuración",
         description: "Cuánto puede esperar esta conexión su primer token. El límite de Configuración usa el límite de espera general de la app definido en Configuración.",

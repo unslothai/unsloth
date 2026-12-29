@@ -4938,6 +4938,11 @@ export const ko = {
         description:
           "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
       },
+      holdMcpTools: {
+        label: "MCP 도구 목록 고정",
+        description:
+          "새로 찾은 MCP 도구를 메시지 뒤에 추가하여 서버가 전체 채팅을 다시 읽지 않게 합니다. 모델이 도구를 놓치거나 잘못된 도구를 호출하면 끄세요.",
+      },
       firstTokenWait: {
         useSettings: "설정 한도",
         description: "이 연결이 첫 토큰을 기다릴 수 있는 시간입니다. 설정 한도는 설정에서 지정한 앱 전체 대기 한도를 사용합니다.",

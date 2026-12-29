@@ -4991,6 +4991,11 @@ export const ptBR = {
         description:
           "Se o Unsloth remoto não puder executar uma ferramenta, sua mensagem não será enviada.",
       },
+      holdMcpTools: {
+        label: "Manter fixa a lista de ferramentas MCP",
+        description:
+          "Adiciona as novas ferramentas MCP encontradas depois da sua mensagem, para que o servidor não releia todo o chat. Desative se o modelo deixar de usar ferramentas ou chamar a errada.",
+      },
       firstTokenWait: {
         useSettings: "Limite das configurações",
         description: "Quanto tempo esta conexão pode esperar pelo primeiro token. O limite das configurações usa o limite de espera geral do app definido em Configurações.",

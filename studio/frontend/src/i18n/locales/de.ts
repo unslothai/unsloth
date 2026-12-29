@@ -5028,6 +5028,11 @@ export const de = {
         description:
           "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
       },
+      holdMcpTools: {
+        label: "MCP-Toolliste unverändert lassen",
+        description:
+          "Fügt neu gefundene MCP-Tools nach deiner Nachricht hinzu, damit der Server nicht den ganzen Chat neu liest. Schalte dies aus, wenn das Modell Tools übersieht oder das falsche aufruft.",
+      },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",
         description: "Wie lange diese Verbindung auf das erste Token warten darf. „Limit aus Einstellungen“ verwendet das app-weite Wartelimit aus den Einstellungen.",

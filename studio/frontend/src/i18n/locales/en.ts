@@ -4904,6 +4904,11 @@ export const en = {
         description:
           "If the remote Unsloth can't run a tool, your message isn't sent.",
       },
+      holdMcpTools: {
+        label: "Keep the MCP tool list fixed",
+        description:
+          "Adds newly matched MCP tools after your message, so the server doesn't re-read the whole chat. Turn this off if the model misses tools or calls the wrong one.",
+      },
       firstTokenWait: {
         useSettings: "Settings limit",
         description: "How long this provider may wait for its first token. Settings limit uses the app-wide waiting limit from Settings.",

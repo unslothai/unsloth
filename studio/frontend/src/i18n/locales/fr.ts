@@ -5030,6 +5030,11 @@ export const fr = {
         description:
           "Si l’Unsloth distant ne peut pas exécuter un outil, votre message n’est pas envoyé.",
       },
+      holdMcpTools: {
+        label: "Garder la liste d’outils MCP inchangée",
+        description:
+          "Ajoute les nouveaux outils MCP trouvés après votre message, pour que le serveur ne relise pas toute la discussion. Désactivez cette option si le modèle oublie des outils ou appelle le mauvais.",
+      },
       firstTokenWait: {
         useSettings: "Limite des paramètres",
         description: "Durée pendant laquelle cette connexion peut attendre son premier jeton. La limite des paramètres utilise la limite d’attente globale définie dans les Paramètres.",

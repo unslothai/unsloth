@@ -292,6 +292,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         shared = bool(row.get("shared")),
         request_usage = bool(row.get("request_usage")),
         remote_tools_only = bool(row.get("remote_tools_only")),
+        hold_mcp_tools = bool(row.get("hold_mcp_tools")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -593,6 +594,7 @@ async def create_provider_config(
             shared = payload.shared,
             request_usage = payload.request_usage,
             remote_tools_only = payload.remote_tools_only,
+            hold_mcp_tools = payload.hold_mcp_tools,
             auto_compact_tokens = payload.auto_compact_tokens,
             first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
@@ -722,6 +724,7 @@ async def update_provider_config(
         "shared",
         "request_usage",
         "remote_tools_only",
+        "hold_mcp_tools",
     }
     metadata_requested = bool(payload.model_fields_set & metadata_fields)
 
@@ -778,6 +781,7 @@ async def update_provider_config(
             shared = payload.shared,
             request_usage = payload.request_usage,
             remote_tools_only = payload.remote_tools_only,
+            hold_mcp_tools = payload.hold_mcp_tools,
         )
         if max_output_tokens_requested:
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
@@ -822,11 +826,18 @@ async def update_provider_config(
         shared = bool(existing.get("shared")),
         request_usage = bool(existing.get("request_usage")),
         remote_tools_only = bool(existing.get("remote_tools_only")),
+        hold_mcp_tools = bool(existing.get("hold_mcp_tools")),
     )
 
     def _current_matches(current: dict, field: str, written) -> bool:
         """Does the row still hold what this request wrote into that column?"""
-        if field in ("is_enabled", "shared", "request_usage", "remote_tools_only"):
+        if field in (
+            "is_enabled",
+            "shared",
+            "request_usage",
+            "remote_tools_only",
+            "hold_mcp_tools",
+        ):
             return bool(current.get(field)) == bool(written)
         return current.get(field) == written
 

@@ -5178,6 +5178,11 @@ export const cs = {
         description:
           "Pokud vzdálený Unsloth nemůže nástroj spustit, vaše zpráva se neodešle.",
       },
+      holdMcpTools: {
+        label: "Ponechat seznam nástrojů MCP beze změny",
+        description:
+          "Nově nalezené nástroje MCP přidá až za vaši zprávu, takže server nemusí znovu číst celý chat. Vypněte, pokud model nástroje přehlíží nebo volá nesprávný.",
+      },
       firstTokenWait: {
         useSettings: "Limit z nastavení",
         description: "Jak dlouho může toto připojení čekat na první token. Limit z nastavení použije limit čekání pro celou aplikaci z Nastavení.",

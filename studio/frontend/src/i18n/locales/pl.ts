@@ -5207,6 +5207,11 @@ export const pl = {
         description:
           "Jeśli zdalny Unsloth nie może uruchomić narzędzia, wiadomość nie zostanie wysłana.",
       },
+      holdMcpTools: {
+        label: "Nie zmieniaj listy narzędzi MCP",
+        description:
+          "Dodaje nowo dopasowane narzędzia MCP po Twojej wiadomości, dzięki czemu serwer nie czyta ponownie całego czatu. Wyłącz, jeśli model pomija narzędzia lub wywołuje niewłaściwe.",
+      },
       firstTokenWait: {
         useSettings: "Limit z ustawień",
         description: "Jak długo to połączenie może czekać na pierwszy token. Limit z ustawień używa limitu oczekiwania dla całej aplikacji z Ustawień.",
