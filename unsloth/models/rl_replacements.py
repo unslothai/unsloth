@@ -3125,7 +3125,6 @@ def _unsloth_grpo_vision_inputs(source):
 
 
 def _grpo_process_listed_images(function, input_ids):
-    """Only TRL 1.21 and newer list the pictures: the trainers of earlier versions keep their text."""
     if trl_version < Version("1.21.0"):
         return function
     return re.sub(
@@ -3137,7 +3136,6 @@ def _grpo_process_listed_images(function, input_ids):
 
 
 def _unsloth_grpo_process_images(trainer, source, input_ids):
-    """TRL 1.21 hands the pictures of each row on; make the tensors that earlier versions kept in the batch."""
     images = source.get("images", None)
     if images is None or source.get("pixel_values", None) is not None:
         return source
@@ -3166,7 +3164,6 @@ def _unsloth_grpo_process_images(trainer, source, input_ids):
                 padded[rows] = made[key]
                 made[key] = padded
     elif len(pixel_values) != sum(num_images):
-        # InternVL, LFM2-VL: pixel_values counts tiles.
         made["num_tiles"] = [
             len(process([row], input_ids[index : index + 1])["pixel_values"]) if row else 0
             for index, row in enumerate(images)
