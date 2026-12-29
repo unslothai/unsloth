@@ -46,6 +46,7 @@ export function SpeechModelPicker({ value, residentId, placeholder, onPick }: Sp
       onValueChange={pick}
       variant="muted"
       className="h-9 max-w-72 rounded-full"
+      audioTool="speak"
       task={["text-to-speech", "text-to-audio"]}
       catalog={AUDIO_CATALOG}
       communityModelPolicy="search-only"
