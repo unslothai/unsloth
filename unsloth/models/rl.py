@@ -5406,7 +5406,7 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
             f"{indent}if not self._unsloth_base_reference:\n{body}"
         )
 
-    # TRL 1.21 looks for a fresh adapter itself, but counts an unchanged modules_to_save as trained.
+    # TRL 1.21 counts an unchanged modules_to_save as trained; Unsloth's check does not.
     init = init.replace(
         "not is_adapter_zero_initialized(model)",
         'not self.__dict__.setdefault("_unsloth_base_reference", '

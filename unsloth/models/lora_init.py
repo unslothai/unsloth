@@ -316,7 +316,7 @@ def _is_copied_peft_config(peft_config, existing):
     if type(peft_config) is not type(existing):
         return False
     new, old = vars(peft_config), vars(existing)
-    # Compare by identity: a user's own config can share target_modules or rank_pattern, but not every field.
+    # Identity, not ==: a user's config can share some containers, so every field must match.
     return (
         new.get("init_lora_weights") is True
         and new.keys() == old.keys()
