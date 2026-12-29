@@ -481,6 +481,7 @@ from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from . import diffusion_failed_load_cleanup as failed_load_cleanup
+from . import load_tail
 from . import diffusion_gc_settle
 from . import diffusion_q21_host_prefix as q21_host_prefix
 from . import diffusion_te_release as te_release
@@ -10155,6 +10156,7 @@ class DiffusionBackend:
     def _publish_state_locked(self, state: Any) -> None:
         """Caller holds ``_load_cancel_lock``."""
         self._state = state
+        load_tail.published(self)
         _audit_digest_gates()
         if self._loading is not None:
             self._loading.committed = True
@@ -12971,6 +12973,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @te_preload_scoped_load
     @stops_between_layers(lambda self, token: self._raise_if_load_cancelled(token))
+    @load_tail.ends_with_the_load
     def load_pipeline(
         self,
         repo_id: str,
@@ -21370,9 +21373,12 @@ class DiffusionBackend:
             # the recorded CUDA graphs replay the bf16 multiply
             cuda_graph.reset_all(getattr(now, "cuda_graphs", ()))
             object.__setattr__(now, "speed_optims", (*now.speed_optims, gguf_int8.speed_optim()))
-            entry = (now.resolved or {}).get("transformer_quant")
+            say(gguf_int8.reason(now.gguf_filename))
+
+        def say(reason: str) -> None:
+            entry = (getattr(current(), "resolved", None) or {}).get("transformer_quant")
             if isinstance(entry, dict):
-                entry["reason"] = gguf_int8.reason(now.gguf_filename)
+                entry["reason"] = reason
 
         gguf_int8.check_on_idle(
             state.pipe,
@@ -21380,6 +21386,7 @@ class DiffusionBackend:
             self._generate_lock,
             renders = lambda: getattr(current(), "generation_count", 0),
             engaged = engaged,
+            refused = lambda: say(gguf_int8.REFUSED_REASON),
             logger = logger,
         )
 
@@ -24802,6 +24809,7 @@ class DiffusionBackend:
         batch_idle_race.disarm()
         self._state = None
         del state
+        load_tail.wait_until_over(self, logger)
         from .gpu_residency import wait_for_sizing
 
         wait_for_sizing()
