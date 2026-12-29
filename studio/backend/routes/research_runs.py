@@ -92,7 +92,6 @@ class CreateResearchRun(BaseModel):
     recoveredGenerationId: str | None = None
     # Cancel the run once no tab has followed it for a while; stored in config to survive retry and restart.
     stopWhenUnattended: bool = False
-    # The page knows which words of the message were pasted.
     pastedText: bool = False
 
     @field_validator("budgets", mode = "before")

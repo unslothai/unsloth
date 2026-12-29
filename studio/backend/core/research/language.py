@@ -153,7 +153,6 @@ def _is_own_english_request(message: str, question: str) -> bool:
 
 
 def request_turns(message: str, earlier: list[dict[str, str]]) -> list[str]:
-    """A short reply such as "yes please" or "England" goes with the request it answers for."""
     said = [message]
     for turn in reversed(earlier):
         if len(_words("\n".join(said))) >= 4 or not "".join(said).isascii():
@@ -164,7 +163,6 @@ def request_turns(message: str, earlier: list[dict[str, str]]) -> list[str]:
 
 
 def own_request(message: str) -> str:
-    """The message without its longer quotes, or "" when it may hold a pasted text."""
     said = _QUOTE.sub(
         lambda quote: quote.group() if len(quote.group().split()) <= 3 else '"..."', message
     )

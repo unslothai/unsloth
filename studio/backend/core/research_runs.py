@@ -453,7 +453,6 @@ def _language_prompt(run: dict, question: str, output: str) -> str:
 
 
 def _unanswered_turns(typed: str, earlier: list[dict[str, str]]) -> list[dict[str, str]]:
-    """A new question, or one after an answer, does not take the wishes of the request before it."""
     if "?" in typed:
         return []
     answers = [
@@ -465,7 +464,7 @@ def _unanswered_turns(typed: str, earlier: list[dict[str, str]]) -> list[dict[st
 
 
 def _wishes_prompt(run: dict, question: str, language_prompt: str) -> str:
-    # A pasted mail can say how to answer it, which is not the user's wish.
+    # Instructions inside pasted text are not the user's wish.
     if run["config"].get("pastedText"):
         return ""
     _, earlier, typed = _research_question_context(
@@ -478,7 +477,6 @@ def _wishes_prompt(run: dict, question: str, language_prompt: str) -> str:
     if language_prompt or typed == question:
         return _WISHES_PROMPT if asked == turns else ""
     said = "\n".join(asked)
-    # Words in another language would pull an English report into it.
     if not is_all_english(said, question):
         return ""
     return _OWN_REQUEST_PROMPT.format(words = _shield_untrusted(said)) + _WISHES_PROMPT

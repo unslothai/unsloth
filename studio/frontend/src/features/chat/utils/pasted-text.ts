@@ -430,7 +430,7 @@ export function pasteLongTextAsFile(
   return true;
 }
 
-/** A short reply is read together with the messages before it, as request_turns in language.py does. */
+/** Same 4-word limit as request_turns in language.py; keep them in step. */
 export function requestHoldsPaste(userTexts: readonly string[]): boolean {
   let words = 0;
   for (const text of [...userTexts].reverse()) {
@@ -441,7 +441,6 @@ export function requestHoldsPaste(userTexts: readonly string[]): boolean {
   return false;
 }
 
-/** A paste with nothing typed around it is the request itself. */
 export function holdsInlinePaste(text: string): boolean {
   const parts = splitInlinePastes(text);
   return parts.some((part) => part.pasted) && parts.some(isTypedPart);

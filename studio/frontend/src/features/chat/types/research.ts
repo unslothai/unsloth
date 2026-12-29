@@ -122,7 +122,6 @@ export interface CreateResearchRunInput {
   question?: string;
   /** Stop the run once no tab follows it, instead of finishing in the background. Sent only when set. */
   stopWhenUnattended?: boolean;
-  /** The request holds text pasted into the box beside typed words. Sent only when set. */
   pastedText?: boolean;
 }
 
