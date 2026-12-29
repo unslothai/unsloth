@@ -23,7 +23,14 @@ if int(transformers.__version__.split(".")[0]) < 5:
     pytest.skip("fused expert stacks are transformers 5", allow_module_level = True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _nvfp4_fixtures import _FP8_ACT, _FP8_W, fp8_channel_tensors
+from _nvfp4_fixtures import (
+    _FP4,
+    _FP8_ACT,
+    _FP8_W,
+    dequant_nvfp4_reference,
+    fp8_channel_tensors,
+    nvfp4_tensors,
+)
 
 E, H, I = 4, 64, 32
 SIZES = dict(
@@ -90,7 +97,11 @@ def _names_of_mixtral(path):
     save_file(state, file, metadata = {"format": "pt"})
 
 
-def _write(model, path):
+def _write(
+    model,
+    path,
+    nvfp4 = False,
+):
     model = model.to(torch.bfloat16)
     state, want = {}, {}
     for name, value in model.state_dict().items():
@@ -103,8 +114,14 @@ def _write(model, path):
         for e in range(E):
             values = []
             for proj, w in zip(projs, value[e].chunk(len(projs))):
-                codes, scale = fp8_channel_tensors(w)
                 key = f"{head}.experts.{e}.{proj}"
+                if nvfp4:
+                    parts = nvfp4_tensors(w)
+                    for kind, part in zip(("packed", "scale", "global_scale"), parts):
+                        state[f"{key}.weight_{kind}"] = part.contiguous()
+                    values.append(dequant_nvfp4_reference(*parts))
+                    continue
+                codes, scale = fp8_channel_tensors(w)
                 state[f"{key}.weight"], state[f"{key}.weight_scale"] = codes, scale
                 values.append((codes.float() * scale.float()).to(value.dtype))
             want[name][e] = torch.cat(values)
@@ -112,16 +129,18 @@ def _write(model, path):
     save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
     config = model.config.to_dict()
     config["architectures"] = [type(model).__name__]
+    act = dict(_FP4, dynamic = "local", observer = "static_minmax")
+    kind = "nvfp4-pack-quantized" if nvfp4 else "float-quantized"
     config["quantization_config"] = {
         "config_groups": {
             "group_0": {
-                "targets": ["re:.*experts\\.\\d+\\..*_proj$"],
-                "weights": _FP8_W,
-                "input_activations": _FP8_ACT,
-                "format": "float-quantized",
+                "targets": ["re:.*experts\\.\\d+\\..*"],
+                "weights": _FP4 if nvfp4 else _FP8_W,
+                "input_activations": act if nvfp4 else _FP8_ACT,
+                "format": kind,
             }
         },
-        "format": "float-quantized",
+        "format": kind,
         "ignore": ["lm_head"],
         "quant_method": "compressed-tensors",
         "quantization_status": "compressed",
@@ -199,6 +218,22 @@ def test_experts_in_a_layer_that_transformers_renames_have_their_scales(
             head, _, stack = name.rpartition(".")
             source.get_submodule(head)._parameters[stack] = torch.nn.Parameter(values)
         assert torch.allclose(logits.float(), source(input_ids = ids).logits.float(), atol = 2e-2)
+
+
+def test_nvfp4_experts_in_a_renamed_layer_are_the_checkpoints(tmp_path):
+    source = _mixtral()
+    want = _write(source, str(tmp_path), nvfp4 = True)
+    _names_of_mixtral(str(tmp_path))
+    model, info = _load(type(source), str(tmp_path))
+    assert not info["missing_keys"], info["missing_keys"]
+    stacks = dict(model.named_parameters())
+    for name, values in want.items():
+        got = stacks[name]
+        # Packed only where transformers does not load them right.
+        assert (got.dtype == torch.uint8) != loader._transformers_scales_experts(), name
+        if got.dtype == torch.uint8:
+            got = got.dequantize(torch.bfloat16)
+        assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
 
 
 def test_a_renamed_layer_is_matched_by_its_number_only():

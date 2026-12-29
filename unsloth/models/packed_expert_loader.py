@@ -247,6 +247,10 @@ def _match_renamed_block(module_name, prefixes):
     return None
 
 
+def _renamed(item):
+    return item["prefix"].rpartition(".")[2] != item["name"].split(".")[-2]
+
+
 _GATED = ("gate_up_proj", "down_proj")
 _UNGATED = ("up_proj", "down_proj")  # NemotronH: two stacks, no gate
 
@@ -786,7 +790,9 @@ def _before_loading(
             _refuse_unscaled_layers(model, checkpoint_files)
         return
     joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
-    if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
+    formats = {item["fmt"] for item in plan}
+    # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
+    if joins and (formats == {"fp8_row"} or (formats == {"nvfp4"} and _renamed(plan[0]))):
         return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
