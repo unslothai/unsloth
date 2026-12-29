@@ -13,7 +13,8 @@ import threading
 import time
 from typing import Any
 
-from core.inference.web_access_policy import check_url_access, normalize_website_policy
+from core.inference.message_content import content_to_text
+from core.inference.web_access_policy import check_url_access, named_sites, normalize_website_policy
 from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
 
 ACTIVE_STATUSES = frozenset(
@@ -264,6 +265,26 @@ def _bind_assistant_locked(
     )
 
 
+def _initial_config(conn, thread_id, user_message_id, config):
+    # Freeze consent with the run: earlier turns can be edited while the plan waits.
+    if not config.get("viaApiKey"):
+        rows = conn.execute(
+            """WITH RECURSIVE branch(id) AS (
+                   SELECT ? UNION
+                   SELECT m.parent_id FROM chat_messages m JOIN branch b ON m.id=b.id
+                   WHERE m.thread_id=?
+               )
+               SELECT content_json FROM chat_messages JOIN branch USING(id)
+               WHERE thread_id=? AND role='user'""",
+            (user_message_id, thread_id, thread_id),
+        )
+        sites = set()
+        for row in rows:
+            sites.update(named_sites(content_to_text(_loads(row[0], [])).strip()))
+        config = {**config, "namedSites": sorted(sites)}
+    return json.dumps(config, ensure_ascii = False)
+
+
 def create_run(
     *,
     recovered_generation_id: str | None = None,
@@ -316,7 +337,7 @@ def create_run(
                 thread_id,
                 user_message_id,
                 assistant_message_id,
-                json.dumps(config, ensure_ascii = False),
+                _initial_config(conn, thread_id, user_message_id, config),
                 created,
                 created,
             ),
@@ -455,7 +476,7 @@ def rebind_cancelled(
                 revision,
                 now,
                 now,
-                json.dumps(config, ensure_ascii = False),
+                _initial_config(conn, thread_id, user_message_id, config),
                 now,
                 run_id,
             ),

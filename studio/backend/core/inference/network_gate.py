@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 
@@ -12,22 +11,6 @@ from state import network_requests
 from utils import network_firewall
 
 ASK_TIMEOUT_SECONDS = 300.0
-
-
-def user_named_host(host: str, text: str) -> bool:
-    bare = host.removeprefix("www.")
-    try:
-        written = bare.encode("ascii").decode("idna")
-    except UnicodeError:
-        written = bare
-    names = "|".join(map(re.escape, dict.fromkeys((bare, written))))
-    return bool(
-        re.search(
-            rf"""(?:^|https?://|[\s<("'‘“\x60\[{{,;:，、：])(?:www\.)?(?:{names})"""
-            r"""(?=\.?(?:$|[\s/>#?!"')’”\x60\]},;:，、：！？]))""",
-            re.sub("[。．｡]", ".", text.lower()),
-        )
-    )
 
 
 class NetworkGate:

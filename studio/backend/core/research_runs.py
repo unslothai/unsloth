@@ -36,7 +36,6 @@ from core.inference.message_content import (
     message_text_with_pastes,
     pasted_text_body,
 )
-from core.inference.network_gate import user_named_host
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
@@ -149,7 +148,6 @@ _QUESTION_URL = re.compile(
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
-_MAX_NAMING_CHARS = 300
 # Twice what the longest chat costs, so a model with an unknown window gets the answer whole.
 _MAX_CONTEXT_PROMPT_COST = 144_000
 _MAX_CONTEXT_CHARS = 12_000
@@ -389,13 +387,13 @@ def _typed_text(message: dict) -> str:
     return content_to_text(message.get("content")).strip()
 
 
-def _agreed_site(account_id: str, run: dict, named_in: str, refused: list[str], host: str) -> bool:
+def _agreed_site(account_id: str, run: dict, refused: list[str], host: str) -> bool:
     if network_requests.granted(account_id, run["threadId"], host, "clicked"):
         return True
     config = run["config"]
-    if not config.get("viaApiKey"):
+    if "namedSites" in config and not config.get("viaApiKey"):
         policy = config.get("websitePolicy") or {}
-        if user_named_host(host, named_in) or (
+        if host.removeprefix("www.") in config["namedSites"] or (
             policy.get("allowedDomains") and hostname_allowed(host, policy)
         ):
             return True
@@ -408,8 +406,6 @@ def _research_question_context(
     user_message_id: str,
     override: str = "",
     text_of: Callable[[dict], str] = _extract_text,
-    *,
-    naming_messages: list[str] | None = None,
 ) -> tuple[str, str, str]:
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
@@ -430,13 +426,6 @@ def _research_question_context(
         ancestors.append(parent)
         parent_id = parent.get("parentId")
     ancestors.reverse()
-
-    if naming_messages is not None:
-        for message in (*ancestors, user):
-            if message.get("role") == "user":
-                text = _typed_text(message)
-                if len(text) <= _MAX_NAMING_CHARS and len(text.splitlines()) == 1:
-                    naming_messages.append(text)
 
     remaining = _MAX_CONTEXT_CHARS
     whole = False
@@ -3138,15 +3127,13 @@ class ResearchSupervisor:
         page_notes: dict[str, int] = {}
         completed_steps = 0
         step_error = ""
-        naming_messages: list[str] = []
         question, conversation_context, user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
             str(run["config"].get("question") or ""),
-            naming_messages = None if run["config"].get("viaApiKey") else naming_messages,
         )
-        agreed_site = partial(_agreed_site, current_account_id(), run, "\n".join(naming_messages))
+        agreed_site = partial(_agreed_site, current_account_id(), run)
         not_opened: list[str] = []
         changed: dict[tuple[str, str], str] = {}
         made: dict[str, str] = {}

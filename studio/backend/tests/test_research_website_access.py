@@ -220,6 +220,16 @@ def test_a_link_in_an_earlier_message_counts_only_in_the_same_branch(web, monkey
     assert "edited.test" not in [step["query"] for step in done["steps"]]
 
 
+def test_editing_an_earlier_turn_does_not_approve_a_new_site(web, monkeypatch):
+    _say("Look at survey tools", "first")
+    _say(ASKED, parent = "first")
+    _start()
+    _say(f"Look at {OTHER}", "first")
+    done = _work(monkeypatch, READ_OTHER)
+    assert web.opened == []
+    assert done["report"].endswith(NOTE.format("`other.test`"))
+
+
 @pytest.mark.parametrize("clicked", [True, False])
 def test_a_site_counts_as_allowed_in_the_chat_after_a_click(web, monkeypatch, clicked):
     def answer(event):
@@ -441,6 +451,5 @@ def test_a_run_remembers_that_a_script_started_it(web, script, retried):
     ],
 )
 def test_a_site_counts_as_named_as_it_does_in_chat(text, named):
-    from core.inference.network_gate import user_named_host
-    assert user_named_host("www.iana.org", text) is named
-    assert user_named_host("iana.org", text) is named
+    from core.inference.web_access_policy import named_sites
+    assert ("iana.org" in named_sites(text)) is named
