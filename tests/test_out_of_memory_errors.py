@@ -179,6 +179,7 @@ def triton_loads(monkeypatch):
     monkeypatch.setitem(sys.modules, "triton.compiler", compiler)
     emptied = []
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     O.load_triton_kernels_on_a_full_card()
     once = compiler.CompiledKernel._init_handles
@@ -210,6 +211,21 @@ def test_a_card_that_stays_full_ends_the_load(triton_loads, monkeypatch):
     with pytest.raises(RuntimeError, match = "out of memory"):
         CompiledKernel()._init_handles()
     assert not CompiledKernel.loads and len(emptied) == 1
+
+
+def test_without_cuda_the_cards_own_error_is_raised(triton_loads, monkeypatch):
+    CompiledKernel, emptied = triton_loads
+    error = torch.cuda.OutOfMemoryError("XPU out of memory.")
+    CompiledKernel.loads[:] = [error]
+
+    def no_cuda():
+        raise RuntimeError("no CUDA in this build")
+
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", no_cuda)
+    with pytest.raises(torch.cuda.OutOfMemoryError) as raised:
+        CompiledKernel()._init_handles()
+    assert raised.value is error and not emptied
 
 
 def test_other_load_errors_are_raised_at_once(triton_loads):

@@ -52,7 +52,8 @@ def load_triton_kernels_on_a_full_card():
         try:
             return load(self)
         except out_of_memory_errors():
-            if torch.cuda.is_current_stream_capturing():
+            # XPU has no CUDA calls; memory freed while a graph records is unsafe.
+            if not torch.cuda.is_initialized() or torch.cuda.is_current_stream_capturing():
                 raise
         torch.cuda.empty_cache()
         load(self)
