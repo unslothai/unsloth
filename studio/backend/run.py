@@ -110,6 +110,10 @@ except ValueError as exc:
     configured = os.environ.get("UNSLOTH_CPU_THREADS")
     raise SystemExit(f"Error: Invalid UNSLOTH_CPU_THREADS value {configured!r}: {exc}") from None
 
+from utils.native_parts import skip_optional_native_parts
+
+skip_optional_native_parts()
+
 # Run as a script, nothing has turned the loader's error boxes off yet; main.py does it only once it is imported.
 if __name__ == "__main__":
     from utils.subprocess_compat import turn_windows_loader_error_boxes_off

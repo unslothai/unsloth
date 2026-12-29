@@ -837,7 +837,10 @@ def _run(
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
             raise pdf_ocr.unreadable_pages_error(unread, captioner.out_of_tokens())
         store.set_document_unread_pages(
-            conn, document_id, unread, tried = _scan_readers(ocr_on, caption_on)
+            conn,
+            document_id,
+            unread,
+            tried = _scan_readers(ocr_on, caption_on) if unread else (),
         )
 
         _progress(conn, job_id, "chunking", 0.6)

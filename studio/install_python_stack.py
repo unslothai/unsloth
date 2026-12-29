@@ -6651,7 +6651,15 @@ NO_TORCH_SKIP_PACKAGES = {
     # Upscaler checkpoints and training logs.
     "spandrel",
     "tensorboard",
+    # Dataset audio, WebDataset rows, text cleaning (wcwidth) and an SDK (jiter): native files nothing else loads.
+    "soxr",
+    "msgpack",
+    "ftfy",
+    "openai",
 }
+# MLX imports these on a Mac. Data Recipes install tiktoken themselves.
+if not IS_MACOS:
+    NO_TORCH_SKIP_PACKAGES |= {"sentencepiece", "protobuf", "tiktoken"}
 
 # No PyPI wheel at any version, except claude-agent-sdk, whose wheels bundle a ~150 MB CLI Studio never runs.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
@@ -9537,7 +9545,7 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
         if arm64_skip:
             actual = _filter_requirements(actual, arm64_skip)
             temps.append(actual)
-    if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
+    if NO_TORCH and NO_TORCH_SKIP_PACKAGES and req.name != "data-designer-deps.txt":
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
         temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):

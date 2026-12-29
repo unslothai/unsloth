@@ -61,6 +61,7 @@ from core.inference.stt_sidecar import (
     _training_active,
     normalize_whisper_language,
 )
+from utils.native_parts import is_installed
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -358,9 +359,7 @@ def runtime_inference_failure() -> Optional[str]:
 def is_available() -> bool:
     if not audio_cpp_server.is_available():
         return False
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         return False
     return True
 
