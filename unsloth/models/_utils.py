@@ -18456,6 +18456,79 @@ def _resolve_moe_parameter_name(
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
 
 
+_STANDARD_LORA_TARGETS = frozenset(
+    ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+)
+
+
+def _renamed_expert_leaves(model) -> set:
+    """Names of expert layers from before they were stacked (Mixtral's w1, w2, w3), which still train the stack."""
+    from .remote_moe_shims import _is_packed_experts
+
+    names = set()
+    if any(_is_packed_experts(module) for module in model.modules()):
+        names |= {"w1", "w2", "w3"}
+    try:
+        from peft.utils import transformers_weight_conversion as conversion
+    except ImportError:  # PEFT < 0.19, or transformers 4 where nothing is renamed
+        return names
+    kind = getattr(getattr(model, "config", None), "model_type", None)
+    family = getattr(conversion, "_MODEL_TO_CONVERSION_PATTERN", {}).get(kind)
+    return names | set(getattr(conversion, "_MOE_TARGET_MODULE_MAPPING", {}).get(family, ()))
+
+
+def warn_unmatched_lora_targets(model, target_modules) -> list:
+    """A misspelt name beside right ones trains nothing, and PEFT says so only when no name matches at all."""
+    if type(target_modules) not in (list, tuple, set, frozenset):
+        return []
+    left = {name for name in target_modules if isinstance(name, str)}
+    # The list of our notebooks also goes to models without some of its names.
+    if left >= _STANDARD_LORA_TARGETS:
+        left -= _STANDARD_LORA_TARGETS
+    left -= {"embed_tokens", "lm_head"}
+    if is_moe_model(model):
+        left -= _MOE_BROAD_MLP_TARGETS
+    # Such a model maps the usual names to its own.
+    if not left or callable(getattr(model, "unsloth_lora_target_modules", None)):
+        return []
+
+    def found(names):
+        for name in names:
+            left.difference_update(
+                [x for x in left if name == x or (name.endswith(x) and name[-len(x) - 1] == ".")]
+            )
+            if not left:
+                return True
+        return False
+
+    # Modules first: a right list ends inside the first layer or two.
+    if found(name for name, _ in model.named_modules()):
+        return []
+    # An expert stack is a Parameter, with no module of its name.
+    if found(name for name, _ in model.named_parameters()):
+        return []
+    left -= _renamed_expert_leaves(model)
+    if not left:
+        return []
+    from difflib import get_close_matches
+
+    real = {
+        name.rpartition(".")[-1] for name, module in model.named_modules() if not module._modules
+    }
+    if is_moe_model(model):
+        real |= _MOE_BROAD_MLP_TARGETS
+    parts = []
+    for name in dict.fromkeys(x for x in target_modules if x in left):
+        leaf = name.rpartition(".")[-1]
+        close = [leaf] if leaf in real else get_close_matches(leaf, sorted(real), n = 2, cutoff = 0.8)
+        parts.append(f"'{name}'" + (f" (close: {', '.join(close)})" if close else ""))
+    logger.warning(
+        "Unsloth: These `target_modules` match nothing in the model, so they are not trained: "
+        + ", ".join(parts)
+    )
+    return parts
+
+
 # Fallback expert paths (decoder, VLM text cores) when the model cannot be walked.
 _MOE_FALLBACK_EXPERT_PATHS = tuple(
     f"{base}{index}.mlp.experts."

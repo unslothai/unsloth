@@ -27,7 +27,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
-from ._utils import set_processor_padding_side
+from ._utils import set_processor_padding_side, warn_unmatched_lora_targets
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -5903,6 +5903,8 @@ class FastLlamaModel:
                 f"to `modules_to_save`, so they are trained as full weight matrices.\n"
                 f"This uses more VRAM than LoRA. Please list them in `modules_to_save` directly."
             )
+        if target_modules is not _DEFAULT_TARGET_MODULES:
+            warn_unmatched_lora_targets(model, target_modules)
         if isinstance(target_modules, str):
             # A str is one PEFT regex or "all-linear"; iterating it yields characters that suffix-match `layers.1`.
             final_modules = target_modules
