@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""generate_video's first_frame through the real MCP tool, the real route and the real engine's checks."""
-
 from __future__ import annotations
 
 import base64
@@ -44,7 +42,6 @@ def _load(
 
 
 def _ask(monkeypatch, client, backend, **args):
-    """("refused", sentence), or what the engine was given: ("ran", first, last, subjects, canvas)."""
     backend.last_generate_kwargs = {}
     result, _ = run_tool(monkeypatch, client.app, "generate_video", {"prompt": "a cat", **args})
     if result["isError"]:
@@ -73,7 +70,6 @@ def test_a_start_picture_is_refused_where_it_would_become_a_subject(
     if queued:
         backend.loading = (H3,)
     outcome, text = _ask(monkeypatch, client, backend, first_frame = _picture(), **extra)
-    # The Video page's own answer.
     assert outcome == "refused" and "to generate from a first or last frame" in text
     assert not backend.last_generate_kwargs and not video_routes._VIDEO_QUEUE
 
