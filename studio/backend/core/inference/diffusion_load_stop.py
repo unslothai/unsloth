@@ -106,7 +106,7 @@ def _stop_in_module_moves() -> None:
         import torch
     except ImportError:
         return
-    module = torch.nn.Module
+    module = getattr(getattr(torch, "nn", None), "Module", None)
     move, apply = getattr(module, "to", None), getattr(module, "_apply", None)
     if move is None or apply is None or getattr(move, "_unsloth_load_stop", False):
         return

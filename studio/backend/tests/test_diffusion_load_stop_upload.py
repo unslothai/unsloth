@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import sys
 import threading
 import types
 import weakref
@@ -231,3 +232,13 @@ def test_the_switch_restores_the_old_way(load, monkeypatch):
     with load.scope():
         _layers(load).to("cuda")
     assert load.copies == TENSORS
+
+
+@pytest.mark.parametrize("nn", [None, types.SimpleNamespace()])
+def test_a_torch_without_modules_still_loads(load, monkeypatch, nn):
+    fake = types.ModuleType("torch")
+    if nn is not None:
+        fake.nn = nn
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    with load.scope():
+        stop.raise_if_load_stopped()
