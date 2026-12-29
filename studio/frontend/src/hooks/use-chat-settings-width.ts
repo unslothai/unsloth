@@ -11,7 +11,7 @@ const store = createPanelWidthStore({
   key: "chat_settings_width",
   min: CHAT_SETTINGS_WIDTH_MIN,
   max: CHAT_SETTINGS_WIDTH_MAX,
-  share: 0.3,
+  share: 0.26,
 });
 
 export const clampChatSettingsWidth = store.clamp;
@@ -23,7 +23,7 @@ const popover = createPanelWidthStore({
   key: "unsloth_run_settings_popover_width",
   min: CHAT_SETTINGS_POPOVER_MIN,
   max: 640,
-  share: 0.3,
+  share: 0.26,
   maxViewportFraction: 1,
 });
 
