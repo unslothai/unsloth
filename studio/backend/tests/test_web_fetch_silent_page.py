@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from __future__ import annotations
-
-import socket
+import socketserver
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -20,36 +19,32 @@ def serve(monkeypatch):
     monkeypatch.setattr(
         tools, "_validate_and_resolve_host", lambda host, port: (True, "", ["127.0.0.1"])
     )
-    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
-        monkeypatch.delenv(name, raising = False)
-        monkeypatch.delenv(name.upper(), raising = False)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
     release = threading.Event()
-    listeners = []
 
-    def start(answer = lambda connection, request: None):
-        listener = socket.create_server(("127.0.0.1", 0))
-        listeners.append(listener)
+    class Handler(socketserver.StreamRequestHandler):
+        timeout = 5
 
-        def handle(connection):
-            with connection:
-                answer(connection, connection.recv(65536))
-                release.wait(30)
+        def handle(self):
+            if self.server.answer:
+                self.server.answer(self.request, self.rfile.readline())
+            release.wait(30)
 
-        def run():
-            while True:
-                try:
-                    connection, _ = listener.accept()
-                except OSError:
-                    return
-                threading.Thread(target = handle, args = (connection,), daemon = True).start()
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
 
-        threading.Thread(target = run, daemon = True).start()
-        return listener.getsockname()[1]
+        def start(answer = None):
+            server.answer = answer
+            return server.server_address[1]
 
-    yield start
-    release.set()
-    for listener in listeners:
-        listener.close()
+        thread = threading.Thread(target = server.serve_forever, args = (0.05,))
+        thread.start()
+        try:
+            yield start
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join()
 
 
 def _gives_up(url):
@@ -66,7 +61,8 @@ def test_a_page_that_never_answers_is_given_up_early(serve, scheme):
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
 def test_a_page_that_never_answers_through_a_proxy_is_given_up_early(serve, monkeypatch, scheme):
-    monkeypatch.setenv(f"{scheme}_proxy", f"http://127.0.0.1:{serve()}")
+    proxy = f"http://127.0.0.1:{serve()}"
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {scheme: proxy})
     _gives_up(f"{scheme}://silent.example/")
 
 
@@ -77,13 +73,17 @@ def test_a_page_that_goes_silent_halfway_is_given_up_early(serve):
 
 
 def test_a_redirect_to_a_silent_page_is_given_up_early(serve):
+    paths = []
+
     def answer(connection, request):
-        if request.startswith(b"GET /start "):
+        paths.append(request.split()[1])
+        if paths[-1] == b"/start":
             connection.sendall(
                 b"HTTP/1.1 302 Found\r\nLocation: /silent\r\nContent-Length: 0\r\n\r\n"
             )
 
     _gives_up(f"http://silent.example:{serve(answer)}/start")
+    assert paths == [b"/start", b"/silent"]
 
 
 def test_a_slow_page_that_keeps_sending_is_read_to_the_end(serve):
