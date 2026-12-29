@@ -33,7 +33,7 @@ _PNG_KEEP = {
 _WEBP_KEEP = {b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"}
 
 # MP4 and MOV; older ones start without ftyp.
-_CLIP_STARTS = (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip")
+_CLIP_STARTS = (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"meta", b"uuid", b"udta")
 
 _EXIF = b"Exif\0\0"
 _JPEG_MARKER = re.compile(rb"\xff[^\x00\xff]")
@@ -210,7 +210,7 @@ def _turned(image: Any, size: int) -> Optional[bytes]:
     return None
 
 
-def _boxes(data: bytearray, at: int, end: int):
+def _boxes(data: bytes | bytearray, at: int, end: int):
     while at + 8 <= end:
         size, body = int.from_bytes(data[at : at + 4], "big"), at + 8
         if size == 1:
@@ -222,16 +222,14 @@ def _boxes(data: bytearray, at: int, end: int):
         at = stop
 
 
-def _blank_details(
-    data: bytearray,
-    at: int,
-    end: int,
-    details = (b"uuid",),
-) -> None:
+def _blank_details(data: bytearray, at: int, end: int) -> None:
     for kind, start, body, stop in _boxes(data, at, end):
         if kind in (b"moov", b"trak", b"mdia"):
-            _blank_details(data, body, stop, (b"udta", b"meta", b"uuid"))
-        elif kind in details:
+            _blank_details(data, body, stop)
+        elif kind in (b"udta", b"meta", b"uuid"):
+            # HEIF and AVIF use a file-level meta box to locate the primary picture.
+            if kind == b"meta" and any(k == b"pitm" for k, *_ in _boxes(data, body + 4, stop)):
+                continue
             # Blanked, not cut out: the index lists every frame by its position in the file.
             data[start + 4 : start + 8] = b"free"
             data[body:stop] = bytes(stop - body)
@@ -257,7 +255,7 @@ def _clean(raw: bytes) -> bytes:
         return _gif(raw)
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return _webp(raw)
-    if raw[4:8] in _CLIP_STARTS:
+    if raw[4:8] in _CLIP_STARTS and any(k == b"moov" for k, *_ in _boxes(raw, 0, len(raw))):
         data = bytearray(raw)
         _blank_details(data, 0, len(data))
         return bytes(data)

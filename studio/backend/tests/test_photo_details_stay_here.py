@@ -368,6 +368,17 @@ def test_a_clip_loses_its_place_and_no_frame_moves(wide):
     assert after.count(b"rate") == 3 and b"samples" in after
 
 
+def test_file_level_location_is_removed_but_picture_index_stays():
+    meta = _box(b"meta", bytes(4), _box(b"keys", b"com.apple.quicktime.location.ISO6709"))
+    clip = _clip() + meta
+    sent = _cleaned(clip)
+    assert b"ISO6709" not in sent and len(sent) == len(clip)
+    index = _box(b"meta", bytes(4), _box(b"pitm", bytes(4), b"\0\1"))
+    picture = _box(b"ftyp", b"avif") + index + _box(b"mdat", b"pixels")
+    assert _cleaned(picture) == picture
+    assert _cleaned(picture + _box(b"moov")) == picture + _box(b"moov")
+
+
 def test_a_clip_is_cleaned_before_it_is_made_smaller(monkeypatch):
     seen = []
 
