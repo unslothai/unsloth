@@ -59302,21 +59302,27 @@ async def load_diffusion_model_gated(
         preflight = preparing_load_token()
         if off_torch is not None and pending_name == ENGINE_SD_CPP:
             # Checked under the preflight lock, so a cancelled load never unloads the video model.
+            def _unload_shared_video():
+                if refuse_if_busy is not None:
+                    refuse_if_busy()
+                _unload_native_video_sharing_the_sd_cpp_tree(multi_model_mode, evicted_slots)
+
             await asyncio.to_thread(
-                run_unless_load_cancelled,
-                _DIFFUSION_LOAD_CANCELLED,
-                _unload_native_video_sharing_the_sd_cpp_tree,
-                multi_model_mode,
-                evicted_slots,
+                run_unless_load_cancelled, _DIFFUSION_LOAD_CANCELLED, _unload_shared_video
             )
         raise_if_load_cancelled(_DIFFUSION_LOAD_CANCELLED)
-        # Select the engine before evicting chat; in Always mode the switch re-checks under the router's transition lock.
+
+        def _may_switch_engine():
+            if multi_model_mode == "always":
+                refuse_replacing_media(DIFFUSION, multi_model_mode, media_names)
+            if refuse_if_busy is not None:
+                refuse_if_busy()
+
+        # Select the engine before evicting chat; the switch re-checks under the router's transition lock.
         engine = await asyncio.to_thread(
             _activate_unless_cancelled,
             preflight,
-            functools.partial(refuse_replacing_media, DIFFUSION, multi_model_mode, media_names)
-            if multi_model_mode == "always"
-            else None,
+            _may_switch_engine,
             functools.partial(
                 select_and_activate_engine,
                 fam,
