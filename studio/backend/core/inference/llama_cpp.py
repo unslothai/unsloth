@@ -18827,6 +18827,27 @@ def _qwen4_copy_drafts_q4_k_m(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
+_QWEN4_Q4_K_M_PROMPT_SETS = (("LLAMA_MOE_PROMPT_CHAIN", "1"), ("LLAMA_MOE_EXPERTS_AT", "1"))
+
+
+def _qwen4_q4_k_m_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Only beside the longer drafts, whose fit target (1344 MiB) pays for the prompt switches as well."""
+    ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    return (
+        _qwen4_copy_drafts_q4_k_m(cmd, env)
+        and env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == _CARD24_DFLASH_UBATCH
+        and _argv_loads_pinned(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and ctx.isdigit()
+        and int(ctx) > _CARD24_DFLASH_MIN_CTX
+        and not any(name in env for name, _ in _QWEN4_Q4_K_M_PROMPT_SETS)
+        and _moe_switch("UNSLOTH_MOE_PROMPT_CHAIN") != "off"
+        and _moe_switch("UNSLOTH_MOE_EXPERTS_AT") != "off"
+    )
+
+
 def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
@@ -22551,6 +22572,27 @@ _PIN_OPT_INS = (
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
+    ),
+    # UD-Q4_K_M on an RTX 4090 at PCIe 4.0 x16: 31,600-token prompts 1.17x, 8K 1.11x, writing the same, 412 MiB stay free.
+    # Rows run in the order of their first variable, and this one needs the reserve of the drafts: so not under the chain's name.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_IDS_ONCE",
+        "UNSLOTH_MOE_PROMPT_IDS_ONCE",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_q4_k_m_prompts_24gb,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        sets = _QWEN4_Q4_K_M_PROMPT_SETS,
+        markers = (
+            b"LLAMA_MOE_PROMPT_CHAIN\0",
+            b"LLAMA_MOE_EXPERTS_AT\0",
+            _MOE_CACHE_PLACED_MARKER,
+        ),
+        cuda_sms = frozenset({89}),
+        min_link_gbps = 31.0,
+        table_in_ram = True,
+        measured_card_only = True,
     ),
 )
 
