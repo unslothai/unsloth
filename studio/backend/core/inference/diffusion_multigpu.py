@@ -3875,6 +3875,22 @@ def _nothing_to_report(state: dict) -> bool:
     return True
 
 
+def _root_hook_ids(module: Any) -> set:
+    return {i for attr in _ROOT_HOOK_DICTS for i in getattr(module, attr, None) or ()}
+
+
+def _first_call_hook_ids(module: Any) -> set:
+    """Kernels that arm themselves in the first forward; each hook removes itself there."""
+    return {h.id for h in (module.__dict__.get("_unsloth_first_call_hooks") or {}).values()}
+
+
+def _root_hooks_keep_calls_here(module: Any) -> bool:
+    """A root hook that a call on the replica would miss. A compiled load's prompt-length hooks are held around both
+    calls of a pair instead."""
+    from .diffusion_dynamic_text import hook_ids
+    return bool(_root_hook_ids(module) - hook_ids(module) - _first_call_hook_ids(module))
+
+
 def _hooks_present(module: Any) -> Optional[str]:
     """Name of the first submodule carrying state a replica cannot inherit faithfully, else None."""
     plain: dict = {}
@@ -5336,7 +5352,7 @@ class CfgParallelRouter:
             return f"{type(module).__name__} has no batch split"
         if _batch_split_disabled():
             return f"{BATCH_SPLIT_ENV}=0"
-        if own_split and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
+        if own_split and _root_hooks_keep_calls_here(module):
             return "denoiser carries root hooks"
         if getattr(module, "_compiled_call_impl", None) is not None:
             return "denoiser is compiled whole"
@@ -5634,8 +5650,15 @@ class CfgParallelRouter:
         module = self.module_ref()
         if module is None or _holds_opaque_tensors((args, kwargs)):
             return None
-        if not inside_call and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
-            return None
+        if not inside_call and _root_hook_ids(module):
+            # the first forward on the source arms the kernels the replica copies
+            if _root_hooks_keep_calls_here(module) or _first_call_hook_ids(module):
+                return None
+            from .diffusion_dynamic_text import around_calls
+            with around_calls(module):
+                return self.run_pair(
+                    primary_call, args, kwargs, inside_call = True, signatures = signatures
+                )
         self._drop_pending()
         self.template = None
         self.prev_latent = None
