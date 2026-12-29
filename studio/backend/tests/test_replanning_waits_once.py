@@ -134,11 +134,12 @@ def _settle(binary = "server"):
     L._LOAD_PROBE_STATE.vram_settled = L.time.monotonic(), binary, gpu_memory_events.generation()
 
 
-def _next_pass(during = lambda: None):
-    idle_at = gpu_memory_events.generation()
-    during()
-    L.LlamaCppBackend(manages_processes = False)._kill_process()
-    L._begin_plan_pass(idle_at)
+def _next_pass(during = None):
+    backend = L.LlamaCppBackend(manages_processes = False)
+    if during:
+        backend._stop_mtp_crash_watchdog = during
+    backend._kill_process()
+    L._begin_plan_pass()
 
 
 def test_the_wait_holds_for_the_same_load_and_program_for_three_seconds(clock):
@@ -174,9 +175,12 @@ def test_nothing_read_before_a_start_or_stop_is_used_after_it(clock, when):
         if when == "before":
             _event()
         if when == "stopped here":
-            L._begin_plan_pass(None)
+            backend = L.LlamaCppBackend(manages_processes = False)
+            backend._process = object()
+            backend._kill_process()
+            L._begin_plan_pass()
         else:
-            _next_pass(_event if when == "during" else lambda: None)
+            _next_pass(_event if when == "during" else None)
         if when == "after":
             _event()
         assert not L._vram_settled("server")

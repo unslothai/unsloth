@@ -23589,21 +23589,30 @@ def _load_probe_memo_scope():
 _VRAM_SETTLED_FOR_S = 3.0
 
 
-def _begin_plan_pass(idle_at: Optional[int]) -> None:
-    """Drops an earlier pass's card readings once a GPU memory event has come since; idle_at: the generation before a stop that found nothing to stop, else None."""
-    now = gpu_memory_events.generation()
-    # Such a stop counts as two events itself; any more came from elsewhere.
-    if idle_at is not None and now - idle_at > 2:
-        idle_at = None
-    at, binary, seen = getattr(_LOAD_PROBE_STATE, "vram_settled", None) or (0.0, None, None)
-    _LOAD_PROBE_STATE.vram_settled = (
-        (at, binary, now) if seen is not None and seen == idle_at else None
-    )
-    if not _load_probe_memo_armed():
-        return
-    if _LOAD_PROBE_STATE.rows_seen == idle_at:
-        _LOAD_PROBE_STATE.rows_seen = now
-    else:
+def _idle_stop_keeps_readings(stop: Callable):
+    """A stop with nothing to stop moves the memory generation, but not what this load has read of the cards."""
+
+    @functools.wraps(stop)
+    def wrapped(self, **kwargs):
+        idle = getattr(self, "_process", None) is None
+        # The stop's own two events: one has just passed, the other follows this return.
+        now = gpu_memory_events.generation()
+        before, after = now - 1, now + 1
+        result = stop(self, **kwargs)
+        if idle and gpu_memory_events.generation() == now:
+            at, binary, seen = getattr(_LOAD_PROBE_STATE, "vram_settled", None) or (0.0, None, None)
+            if seen == before:
+                _LOAD_PROBE_STATE.vram_settled = at, binary, after
+            if getattr(_LOAD_PROBE_STATE, "rows_seen", None) == before:
+                _LOAD_PROBE_STATE.rows_seen = after
+        return result
+
+    return wrapped
+
+
+def _begin_plan_pass() -> None:
+    """Drops the card readings of an earlier pass if anything of ours has started or ended since."""
+    if _load_probe_memo_armed() and _LOAD_PROBE_STATE.rows_seen != gpu_memory_events.generation():
         _LOAD_PROBE_STATE.armed = False
         _LOAD_PROBE_STATE.rows = {
             key: names for key, names in _LOAD_PROBE_STATE.rows.items() if key[0] == "devices"
@@ -48609,9 +48618,8 @@ class LlamaCppBackend:
             _replaying_cpu_fallback = intent.cpu_fallback
             with self._lock:
                 self._begin_load_warnings()
-                _idle_at = gpu_memory_events.generation() if self._process is None else None
                 self._kill_process()
-                _begin_plan_pass(_idle_at)
+                _begin_plan_pass()
                 if not _replaying_cpu_fallback:
                     self._cpu_fallback_reason = None
                     self._cleanup_cpu_fallback_runtime()
@@ -70391,6 +70399,7 @@ class LlamaCppBackend:
         return is_process_shutting_down()
 
     @_invalidates_gpu_memory("llama.cpp stop")
+    @_idle_stop_keeps_readings
     def _kill_process(self, *, teardown: bool = False):
         """A spawn must refuse at once during teardown: shutdown is already waiting on its load thread."""
         if teardown:
