@@ -1990,8 +1990,18 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
     )
 
 
-def _h3_radeon_maps_from_disk() -> bool:
-    """Whether an AMD card maps the weights from their files; never waits for an install."""
+class _H3VulkanCard(NamedTuple):
+    amd: bool
+    shares_ram: bool
+    renders: (
+        bool  # False: processor graphics no clip was measured on; the load goes to the processor
+    )
+    maps: bool  # reads the weights from their files
+    total_bytes: int
+
+
+def _h3_vulkan_card() -> Optional[_H3VulkanCard]:
+    """The card a load would use, read before it; never waits for an install. None: cannot be read."""
     try:
         from . import sd_cpp_backend as sd
         from .llama_cpp import LlamaCppBackend
@@ -2002,28 +2012,31 @@ def _h3_radeon_maps_from_disk() -> bool:
         offload = offload_flags("group", vae_on_cpu = False)
         binary = find_sd_cpp_binary()
         if binary and not sd.is_managed_binary(binary):
-            return False
+            return None
+        rows = [row for row in LlamaCppBackend._run_vulkan_probe() if row["type_known"]]
+        row = next((row for row in rows if not row["is_igpu"]), rows[0] if rows else None)
         ours = binary and sd._installed_accelerator_of(binary) == "vulkan"
         if not ours or sd._tree_installing:
-            return gpu_offload_maps_weights(None, offload, to_install = True) and any(
-                row["type_known"]
-                and vulkan_device_is_amd(row["name"])
-                and (not row["is_igpu"] or H3_VULKAN_SHARED_MEASURED.search(row["name"]))
-                for row in LlamaCppBackend._run_vulkan_probe()
-            )
-        if not vulkan_pageable_offload(binary) or not gpu_offload_maps_weights(binary, offload):
-            return False
-        with sd._tree_reader(binary):
-            sd.sd_cpp_device_listing(binary)
-        device = _h3_vulkan_render_device(binary)
-        shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
-        name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
-        if shares_ram and not H3_VULKAN_SHARED_MEASURED.search(name or ""):
-            return False
-        return shares_ram is not None and vulkan_device_is_amd(name)
+            if row is None:
+                return None
+            shares_ram, name = bool(row["is_igpu"]), row["name"]
+            maps = gpu_offload_maps_weights(None, offload, to_install = True)
+        else:
+            with sd._tree_reader(binary):
+                sd.sd_cpp_device_listing(binary)
+            device = _h3_vulkan_render_device(binary)
+            shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
+            if shares_ram is None:
+                return None
+            name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
+            maps = vulkan_pageable_offload(binary) and gpu_offload_maps_weights(binary, offload)
+        amd = vulkan_device_is_amd(name)
+        renders = not shares_ram or H3_VULKAN_SHARED_MEASURED.search(name or "") is not None
+        total = int((row or {}).get("total_mib") or 0) << 20
+        return _H3VulkanCard(amd, bool(shares_ram), renders, bool(maps and amd and renders), total)
     except Exception as exc:  # noqa: BLE001 -- unsure: the files count as RAM
         logger.debug("video.h3_vulkan_card: card not read: %s", exc)
-        return False
+        return None
 
 
 def h3_gguf_takes_vulkan_card(
@@ -2063,7 +2076,10 @@ def h3_gguf_takes_vulkan_card(
             return True
         need = sum(os.path.getsize(path) for path in paths) + h3.H3_NATIVE_HOST_OVERHEAD_BYTES
         fits = need <= (ram_mib << 20) + int(psutil.swap_memory().total)
-        return fits or _h3_radeon_maps_from_disk()
+        if fits:
+            return True
+        card = _h3_vulkan_card()
+        return card is not None and card.maps
     except Exception as exc:  # noqa: BLE001 -- an unreadable PC is judged by the load
         logger.debug("video.h3_vulkan_card: host RAM not read: %s", exc)
         return True
@@ -2143,6 +2159,25 @@ def _h3_no_gpu_package_notice(fam: Any, gpu_ordinal: Optional[int] = None) -> Op
     )
 
 
+def _h3_processor_refusal() -> Optional[str]:
+    from .video_cpu_host import cpu_video_host_shortfall
+    fam = detect_video_family("MiniMax-H3", "minimax-h3")
+    return cpu_video_host_shortfall(fam, model_kind = "gguf")
+
+
+def _h3_processor_fit(refuse: bool = True, hint: str = "") -> Any:
+    from .video_minimax_h3 import H3NativeFit
+
+    refusal = _h3_processor_refusal() if refuse else None
+    if refusal:
+        return H3NativeFit((), refusal = refusal + hint)
+    notice = (
+        "MiniMax-H3 GGUF renders on the processor here, not on a graphics card, and one video can take several "
+        f"hours.{hint}"
+    )
+    return H3NativeFit((), notice = notice)
+
+
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
     fit = h3_gguf_host_fit(*args, **kwargs)
     return fit.refusal if fit else None
@@ -2195,12 +2230,14 @@ def h3_gguf_host_fit(
             )
             target = video_sd_cpp.h3_target(target)
         torchless = target.backend == "cpu" and h3_gguf_takes_vulkan_card(repo_id, gguf_filename)
-        # The loader checks no CPU render, and a user's own sd-cli may be a CPU build.
+        binary = find_sd_cpp_binary()
+        if not torchless and target.device == "cpu" and (not binary or is_managed_binary(binary)):
+            # No room there is refused before this check.
+            return _h3_processor_fit(refuse = False)
         if not torchless and (
             target.device not in ("cuda", "mps") or forces_cpu_backend(target.device)
         ):
             return None
-        binary = find_sd_cpp_binary()
         card = selected_card_identity(gpu_ordinal)
         wanted = h3_install_accelerator(_install_accelerator_for(target.backend), card)
         accelerator = "vulkan" if torchless else preferred_accelerator(wanted, card)
@@ -2274,13 +2311,34 @@ def h3_gguf_host_fit(
             )
             return fit if fit.refusal or fit.notice else None
 
+        if torchless:
+            card = _h3_vulkan_card()
+            if card is None:
+                return None
+            if not card.renders:
+                return _h3_processor_fit(refuse = live is not None)
+            amd, mappable, shares_ram = card.amd, card.maps, card.shares_ram
+            room = ram if live is None else min(ram, live)
+            found = judge(te, room)
+            if found is None or not found.refusal:
+                return found
+            # Too little RAM: the load moves to the processor instead of refusing.
+            if "Memory mode to Auto" in found.refusal:
+                return _h3_processor_fit(
+                    refuse = live is not None,
+                    hint = " Set Memory mode to Auto to use the graphics card.",
+                )
+            if (
+                mappable
+                and shares_ram
+                and mode != "low_vram"
+                and room >= h3.H3_NATIVE_HOST_OVERHEAD_BYTES
+            ):
+                # Memory set aside for the chip can hold its working copy; the load reads it.
+                return None
+            return _h3_processor_fit(refuse = live is not None)
         if judge(te, ram) is None:
             return None
-        if torchless:
-            # Too little RAM: the load moves to the processor instead of refusing.
-            mappable = shares_ram = _h3_radeon_maps_from_disk()
-            found = judge(te, ram if live is None else min(ram, live)) if mappable else None
-            return None if found is None or found.refusal else found
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
@@ -11192,6 +11250,8 @@ class VideoBackend:
         selected_card = selected_card_identity(gpu_ordinal)
 
         def on_processor(why: str) -> None:
+            if refusal := _h3_processor_refusal():
+                raise RuntimeError(refusal)
             logger.warning("video.h3_vulkan_card: rendering on the processor: %s", why)
             self._run_load_h3_native(
                 repo_id = repo_id,

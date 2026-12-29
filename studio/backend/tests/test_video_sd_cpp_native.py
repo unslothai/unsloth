@@ -1054,6 +1054,14 @@ def test_a_clip_left_to_the_processor_keeps_the_engine_of_the_card(h3_on, served
     assert flags[-len(sd_cpp_args.CPU_BACKEND_FLAGS) :] == tuple(sd_cpp_args.CPU_BACKEND_FLAGS)
 
 
+def test_a_clip_the_processor_has_no_room_for_ends_the_load(h3_on, served, monkeypatch):
+    monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)
+    monkeypatch.setattr(v, "_h3_processor_refusal", lambda: "Not enough system RAM")
+    assert h3_on("linux", RADEON)[0] is None
+    assert served.backend._loading.error == "Not enough system RAM"
+
+
 def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):
     monkeypatch.setattr(native, "torch_absent", lambda: False)
     target = SimpleNamespace(device = "cpu")
