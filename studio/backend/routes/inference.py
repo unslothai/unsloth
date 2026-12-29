@@ -14304,13 +14304,19 @@ async def _maybe_auto_switch_model(
     # The preview route opts out so callers cannot switch off the pinned checkpoint.
     if _auto_switch_opted_out(fastapi_request):
         return
+
+    def resident_matches(name: str) -> bool:
+        return _loaded_identity_satisfies(name) and not _loaded_file_does_other_work(
+            name, asked_workflow or _CHAT_WORK
+        )
+
     if (
         named_model
         and isinstance(_swap_scope, dict)
         and _swap_scope.get(LOADED_MODELS_ONLY_SCOPE_KEY)
     ):
         # A named model not routed to a kept slot: only the resident may answer, with access checks.
-        if not await asyncio.to_thread(_loaded_identity_satisfies, named_model):
+        if not await asyncio.to_thread(resident_matches, named_model):
             raise HTTPException(status_code = 404, detail = "Model not found")
         await _refuse_foreign_resident()
         if claim_resident:
@@ -14351,10 +14357,7 @@ async def _maybe_auto_switch_model(
     # Check resident state before the filesystem index; rebuilding it can take seconds.
     if (
         auto_switch_on
-        and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
-        and not await asyncio.to_thread(
-            _loaded_file_does_other_work, requested_model, asked_workflow or _CHAT_WORK
-        )
+        and await asyncio.to_thread(resident_matches, requested_model)
         and not _alias_reload_due(fastapi_request)
         and not (
             not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)

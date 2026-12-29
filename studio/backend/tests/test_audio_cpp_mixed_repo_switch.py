@@ -156,6 +156,16 @@ def _with_chat_file(hub):  # noqa: F811
     acm.forget()
 
 
+def test_loaded_only_chat_rejects_the_resident_speech_file(loads, hub, index):  # noqa: F811
+    _with_chat_file(hub)
+    _ask(REPO, "speak")
+    request = SimpleNamespace(scope = {inf.LOADED_MODELS_ONLY_SCOPE_KEY: True})
+    with pytest.raises(HTTPException) as refused:
+        run_as(OWNER, asyncio.run, inf._maybe_auto_switch_model(REPO, request, "s"))
+    assert refused.value.status_code == 404
+    assert loads == ["Kokoro/kokoro-q8_0.gguf"]
+
+
 def test_a_chat_after_speech_is_not_answered_by_the_speech_file(
     loads,
     hub,  # noqa: F811
