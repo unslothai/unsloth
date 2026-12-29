@@ -2648,14 +2648,20 @@ def test_a_blank_reply_under_a_held_listing_declares_the_found_tools(monkeypatch
     call = json.dumps({"name": name, "arguments": {"query": "ping"}})
     calls = [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE]
     done = [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE]
+    exchange = {"names": [name], "may_drop_calls": True}
     transport = FakeTransport([blank, calls, done])
-    _run(transport, tools = [search], mcp_match_exchange = {"names": [name], "may_drop_calls": True})
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
     assert [r["tools"] for r in transport.requests] == [[search], [search, ping], [search, ping]]
     assert [c["name"] for c in executed] == [name]
 
     transport = FakeTransport([blank, blank, done])
-    _run(transport, tools = [search], mcp_match_exchange = {"names": [name], "may_drop_calls": True})
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
     assert len(transport.requests) == 2
+
+    for disabled in ({"tool_choice": "none"}, {"max_calls": 0}):
+        transport = FakeTransport([blank, done])
+        _run(transport, tools = [search], mcp_match_exchange = exchange, **disabled)
+        assert [r["tools"] for r in transport.requests] == [None]
 
 
 @pytest.mark.parametrize(

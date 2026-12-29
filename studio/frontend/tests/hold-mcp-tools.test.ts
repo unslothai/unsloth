@@ -25,6 +25,11 @@ test("the setting is sent only when given", async (t) => {
 
 test("a new connection does not start with the switch of the one edited before it", () => {
   const dialog = readSrc("features/chat/chat-providers-dialog.tsx");
+  const preset = dialog.slice(
+    dialog.indexOf("seededProviderTypeRef.current = providerType;"),
+    dialog.indexOf("}, [providerType, editingProviderId, registryByType]);"),
+  );
+  assert.match(preset, /setHoldMcpTools\(false\);/);
   assert.match(dialog, /function resetForm\(\) \{[^}]+\{\}[^}]+setHoldMcpTools\(false\);[^}]+\}/);
   assert.match(dialog, /setAdvancedOpen\(\s*provider[^;]+provider\.holdMcpTools === true/);
 });

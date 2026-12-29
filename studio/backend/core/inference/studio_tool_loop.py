@@ -2081,10 +2081,11 @@ async def _stream_with_studio_tools(
                     )
                 _append_user_turn(conversation, reprompt_to_act_message(tool_hint))
                 continue
-            # SGLang and some Ollama models drop a call to a tool missing from the request's list.
             if (
-                decoding_tools != active_tools
+                tools_available
+                and held
                 and exchange.get("may_drop_calls")
+                and decoding_tools != active_tools
                 and not truncated
                 and not visible_answer.strip()
                 and not controller.force_final_answer
