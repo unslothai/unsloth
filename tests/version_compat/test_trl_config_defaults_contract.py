@@ -108,9 +108,8 @@ def _config_cls(name):
     cls = getattr(trl, name, None)
     if cls is None:
         try:
-            cls = getattr(
-                importlib.import_module("trl.experimental." + name[: -len("Config")].lower()), name
-            )
+            part = name[: -len("Config")].lower().replace("onlinedpo", "online_dpo")
+            cls = getattr(importlib.import_module(f"trl.experimental.{part}"), name)
         except Exception:
             return None
     return cls
@@ -166,22 +165,22 @@ def test_top_k_default_is_trls(name):
     assert cls(output_dir = "unused").top_k == _trl_config(cls).top_k
 
 
-@pytest.mark.parametrize("name", ["GRPOConfig", "RLOOConfig"])
-def test_generation_overrides_belong_to_one_config(name):
+@pytest.mark.parametrize("name", [*CONFIGS, "DistillationConfig", "SDFTConfig"])
+def test_no_default_is_shared_between_configs(name):
     cls = _config_cls(name)
-    if cls is None or _pristine(cls) is cls or not hasattr(_pristine(cls), "generation_kwargs"):
-        pytest.skip(f"no patched {name}.generation_kwargs on this TRL")
-    first = cls(output_dir = "unused")
-    if first.generation_kwargs is None:
-        first.generation_kwargs = {}
-    first.generation_kwargs["max_new_tokens"] = 1
-    try:
-        assert not cls(output_dir = "unused").generation_kwargs
-        explicit = cls(output_dir = "unused", generation_kwargs = {"max_new_tokens": 7})
-        assert explicit.generation_kwargs == {"max_new_tokens": 7}
-        assert first.generation_kwargs == {"max_new_tokens": 1}
-    finally:
-        first.generation_kwargs.pop("max_new_tokens", None)
+    if cls is None or _pristine(cls) is cls:
+        pytest.skip(f"Unsloth does not patch {name} on this TRL")
+    first, second = vars(cls(output_dir = "unused")), vars(cls(output_dir = "unused"))
+    shared = [
+        k for k, v in first.items() if isinstance(v, (dict, list, set)) and v is second.get(k)
+    ]
+    assert not shared, f"an edit of {shared} on one {name} changes every other one"
+    if "generation_kwargs" not in first:
+        return
+    assert first["generation_kwargs"] == {}
+    assert cls(output_dir = "unused", generation_kwargs = None).generation_kwargs == {}
+    own = {"max_new_tokens": 7}
+    assert cls(output_dir = "unused", generation_kwargs = own).generation_kwargs is own
 
 
 def test_seed_default_does_not_leak_into_data_seed():
