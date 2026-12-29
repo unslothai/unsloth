@@ -19,7 +19,7 @@ logger = get_logger(__name__)
 _HOLDING_NAME = ".deleting"
 _BATCH_RE = re.compile(r"[0-9a-f]{16}")
 _purge_lock = threading.Lock()
-# Batches of running deletes, which a sweep leaves alone. The lock is only ever held for a moment.
+# Batches of running deletes, which a sweep leaves alone.
 _active: set[Path] = set()
 _active_lock = threading.RLock()
 
