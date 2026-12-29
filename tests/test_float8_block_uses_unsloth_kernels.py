@@ -150,10 +150,14 @@ def test_an_eager_row_layer_runs_in_unsloths_kernel(monkeypatch):
     ],
 )
 def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, card, runs):
-    routes = []
+    routes, probes = [], []
+    timed = F8._fp8_eager_rows_timed.__wrapped__
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: card)
-    monkeypatch.setattr(F8, "_fp8_eager_rows_timed", F8._fp8_eager_rows_timed.__wrapped__)
-    monkeypatch.setattr(F8, "_fp8_rowwise_direct_route", lambda *a, **k: "dequant")
+    monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(F8, "_fp8_eager_rows_timed", lambda device: timed(torch.device("cuda", 0)))
+    monkeypatch.setattr(
+        F8, "_fp8_rowwise_direct_route", lambda *a, **k: probes.append(card) or "dequant"
+    )
     monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: backend)
     monkeypatch.setattr(
         F8, "_fp8_rowwise_direct", lambda X, w, s, b, route, *_: routes.append(route)
@@ -162,6 +166,7 @@ def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, ca
     X = torch.zeros(1, shape[1], dtype = torch.bfloat16)
     F8.fp8_rowwise_eager_linear(X, codes, torch.ones(shape[0], 1))
     assert routes == ([backend] if runs else [])
+    assert bool(probes) == (card in F8._FP8_EAGER_ROWS_TIMED_ON)
 
 
 def test_an_amd_card_with_the_same_number_keeps_torchaos_launches(monkeypatch):
@@ -169,6 +174,7 @@ def test_an_amd_card_with_the_same_number_keeps_torchaos_launches(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (12, 0))
     monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: False)
     assert timed(torch.device("cuda", 0))
+    assert not timed(torch.device("cpu"))
     monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: True)
     assert not timed(torch.device("cuda", 0))
 

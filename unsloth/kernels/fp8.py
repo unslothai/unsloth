@@ -2969,7 +2969,7 @@ _FP8_EAGER_ROWS_TIMED_ON = ((8, 9), (12, 0))
 
 @functools.lru_cache(maxsize = None)
 def _fp8_eager_rows_timed(device):
-    if _is_rocm_torch(torch):  # gfx1200 is (12, 0) as well
+    if device.type != "cuda" or _is_rocm_torch(torch):  # gfx1200 is (12, 0) as well
         return False
     return tuple(torch.cuda.get_device_capability(device)) in _FP8_EAGER_ROWS_TIMED_ON
 
@@ -2983,11 +2983,9 @@ def fp8_rowwise_eager_linear(
     smallest = None,
 ):
     """torchao's X @ W.t() with quantized rows, bit for bit with scaled_mm, in two launches; None where it does not fit."""
-    if torch.compiler.is_compiling():
+    if torch.compiler.is_compiling() or not _fp8_eager_rows_timed(X.device):
         return None
     if _fp8_rowwise_direct_route(X, weight, weight_scale, max_rows = None) is None:
-        return None
-    if not _fp8_eager_rows_timed(X.device):
         return None
     # Never "dequant": a 16-bit copy of the weight would cost memory on every short call.
     route = _fp8_rowwise_backend(X.device)
