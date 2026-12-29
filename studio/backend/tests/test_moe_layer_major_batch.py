@@ -291,6 +291,9 @@ def test_gemma_hip_auto_any_auto_ctx(hip_auto):
         assert trial[trial.index("--fit-target") + 1] == "1200", n
     trial, _ = hip_auto(_with("-c", "200000"), avail = 40000)
     assert trial[trial.index("--fit-target") + 1] == "1317"
+    q8 = [*_with("-c", "200000"), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    trial, _ = hip_auto(q8, avail = 40000)
+    assert trial[trial.index("--fit-target") + 1] == "1200"
     for n in ("auto", "0", "-1"):
         assert hip_auto(_with("-c", n)) is None, n
     need = 19343 + lc._gemma_hip_auto_host_need_mib(166400)
