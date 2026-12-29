@@ -168,6 +168,46 @@ def test_first_trainable_layer_outside_checkpointing_still_matches(monkeypatch):
     assert head[2][:2] == [1, 1] and base[2][:2] == [2, 2]
 
 
+def test_explicit_no_checkpointing_drops_only_the_frozen_lookup_anchor():
+    def build(install):
+        model = _model([2, 3], install = install)
+        model.gradient_checkpointing_disable()
+        model.enable_input_require_grads()
+        model._unsloth_gradient_checkpointing = False
+        return model
+
+    baseline, model = build(False), build(True)
+    observed = []
+    layer = model.base_model.model.model.layers[1]
+
+    def record(module, args, out):
+        observed.append((out if torch.is_tensor(out) else out[0]).requires_grad)
+
+    hook = layer.register_forward_hook(record)
+    embedding = model.get_input_embeddings()
+    hooks = tuple(embedding._forward_hooks)
+    _assert_same(_step(baseline), _step(model))
+    hook.remove()
+    assert observed == [False]
+    assert tuple(embedding._forward_hooks) == hooks
+    assert embedding(torch.tensor([[1]])).requires_grad
+
+    seen = []
+
+    def observe(module, args, output):
+        output.register_hook(lambda grad: seen.append(grad.shape))
+
+    observer = embedding.register_forward_hook(observe)
+    _step(model)
+    observer.remove()
+    assert seen
+
+    # A later Trainer can turn checkpointing on; the first adapter must still train.
+    for m in (baseline, model):
+        m.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+    _assert_same(_step(baseline), _step(model))
+
+
 def test_no_checkpointing_or_block_swap_is_untouched():
     model = _model([2, 3])
     model.gradient_checkpointing_disable()
