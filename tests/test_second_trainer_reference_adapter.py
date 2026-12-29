@@ -40,12 +40,14 @@ def _train(model):
                 param.copy_(param.float() + 0.1 * torch.randn(param.shape))
 
 
+def _trl_1_21_copy(model):
+    config = copy.copy(model.peft_config["default"])
+    config.init_lora_weights = True
+    return config
+
+
 def _trl_reference(model, copied = False):
-    config = model.peft_config["default"]
-    if copied:  # TRL 1.21
-        config = copy.copy(config)
-        config.init_lora_weights = True
-    model.add_adapter("ref", config)
+    model.add_adapter("ref", _trl_1_21_copy(model) if copied else model.peft_config["default"])
     for name, param in model.named_parameters():
         if ".default." in name:
             model.get_parameter(name.replace(".default.", ".ref.")).data.copy_(param.data)
@@ -236,16 +238,12 @@ def test_an_own_config_that_shares_containers_keeps_its_init(init):
 
 
 @pytest.mark.parametrize("own_first", [False, True])
-def test_an_own_reference_that_shares_containers_is_not_replaced(own_first):
+def test_an_own_reference_that_shares_containers_is_not_replaced(own_first, monkeypatch):
     model = _model()
     if own_first:
         model.add_adapter("ref", _own_config(model))
+        again = _trl_1_21_copy(model)
     else:
         _trl_reference(model, copied = True)
-    kept = model.peft_config["ref"]
-    with pytest.raises(ValueError, match = "already exists"):
-        if own_first:
-            _trl_reference(model, copied = True)
-        else:
-            model.add_adapter("ref", _own_config(model))
-    assert model.peft_config["ref"] is kept
+        again = _own_config(model)
+    _add_ref_again(model, again, monkeypatch)
