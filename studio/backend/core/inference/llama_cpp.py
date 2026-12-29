@@ -19179,6 +19179,7 @@ def _windows_radeon_room(
 def _qwen4_windows_radeon_small_card_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> dict[str, str]:
+    """Lends unused K/V to the expert cache to pay for the reserve."""
     out = {}
     if (
         _LM_WHOLE_MAX_ENV not in env
