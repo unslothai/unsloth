@@ -177,7 +177,6 @@ def needs_no_probe() -> bool:
 
 
 def keep_answers() -> None:
-    """A GGUF load may plan several times: from here on it asks for each listing once."""
     session = _chat_session()
     if session is not None:
         session.keeps = True

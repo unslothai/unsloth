@@ -23586,14 +23586,11 @@ def _load_probe_memo_scope():
         ) = prev
 
 
-# How long the wait of one pass over a load's plan holds for the next one.
 _VRAM_SETTLED_FOR_S = 3.0
 
 
 def _begin_plan_pass(idle_at: Optional[int]) -> None:
-    """Drops what an earlier pass of this load read of the cards once anything of ours has started or ended since.
-
-    idle_at: the memory generation before a stop that found nothing to stop, else None."""
+    """Drops an earlier pass's card readings once a GPU memory event has come since; idle_at: the generation before a stop that found nothing to stop, else None."""
     now = gpu_memory_events.generation()
     # Such a stop counts as two events itself; any more came from elsewhere.
     if idle_at is not None and now - idle_at > 2:
@@ -30172,7 +30169,6 @@ class LlamaCppBackend:
         """GB/s by nvidia-smi index: max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         from utils.hardware import nvidia
 
-        # One load asks up to 24 times.
         kept = getattr(_LOAD_PROBE_STATE, "host_links", None)
         if kept:
             return dict(kept)
@@ -37137,9 +37133,7 @@ class LlamaCppBackend:
         since_kill: float = 0.0,
         baseline: Optional[dict[int, tuple[int, float]]] = None,
     ) -> bool:
-        """Polls until VRAM settles after a kill; with baseline, first awaits release (max _VRAM_RELEASE_WAIT_S).
-
-        True if two readings agreed and the memory is known to be back: AMD and Windows report it late."""
+        """Polls until VRAM settles after a kill; AMD, Windows and WSL report freed memory late, so there a baseline's release must show too."""
         now = time.monotonic()
         if since_kill <= 0.0:
             return False

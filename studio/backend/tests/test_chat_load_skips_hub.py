@@ -208,7 +208,6 @@ def test_a_downloaded_model_is_loaded_again_without_a_request(hub):
 
 
 def _plan_again(hub):
-    """The files and the requests of the second of two passes in one load."""
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._cancel_event = threading.Event()
     intent = GgufLoadIntent(model_identifier = REPO, hf_repo = REPO, hf_variant = QUANT, is_vision = True)

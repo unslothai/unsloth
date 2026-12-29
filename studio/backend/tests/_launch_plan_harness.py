@@ -2434,7 +2434,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if first_start:
 
         def _start_failed(self, *x, **k):
-            # As a failed automatic tensor split: stopped here, then planned again.
             self._kill_process()
             self._auto_tensor_launch_key = ("server", "model", None, None)
             os.environ.update(PROFILES[cell["profile"]].get("after_failed_env", {}))
@@ -2825,7 +2824,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     backend = B()
     waits = []
     if "last_stop_s" in prof:
-        # A switch: a server of ours stopped this many seconds ago.
         backend._last_kill_monotonic = time.monotonic() - prof["last_stop_s"]
         _wait, _begin, _passes = B._wait_for_vram_settle, B._begin_load_warnings, []
 

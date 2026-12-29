@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load that plans again waits once for the last server's memory; every pass still reads the cards."""
-
 from __future__ import annotations
 
 import os
@@ -66,7 +64,6 @@ def plans(tmp_path_factory):
 
 @pytest.fixture(scope = "module")
 def other_plans(tmp_path_factory):
-    """Windows and AMD, by (group, profile)."""
     names = {
         "cuda-win": ("rtx4090+rtx3090", "switch"),
         "rocm-linux": ("auto", "failed", "failed_late", "amd_small"),
@@ -98,7 +95,6 @@ def test_only_the_first_pass_waits_and_the_launch_is_the_same(plans, key, cold):
 
 @pytest.mark.parametrize("free", FREE_MIB)
 def test_memory_that_shrinks_between_two_passes_is_planned_for(plans, free):
-    """Another program takes memory behind the first pass: the launch is the one for what is left."""
     ample, shrunk, small = (plans[DENSE, p] for p in ("switch", f"shrinks_{free}", f"small_{free}"))
     assert shrunk[0]["vram_waits"] == [1]
     assert _launch(shrunk) == _launch(small) != _launch(ample)
@@ -110,7 +106,6 @@ def test_a_failed_start_is_waited_for_and_the_launch_is_the_same(plans):
 
 
 def test_windows_waits_in_every_pass(other_plans):
-    """It gives memory back late, and two equal readings alone do not show that it did."""
     waits = other_plans["cuda-win", "switch"][0]["vram_waits"]
     assert waits == list(range(1, len(waits) + 1)) and len(waits) > 1
     assert _launch(other_plans["cuda-win", "switch"]) == _launch(
@@ -153,7 +148,6 @@ def test_the_wait_holds_for_the_same_load_and_program_for_three_seconds(clock):
         clock[0] += 2.9
         _next_pass()
         assert L._vram_settled("server") and not L._vram_settled("another")
-        # Not from the pass that skipped the wait, but from the wait itself.
         clock[0] += 0.2
         assert not L._vram_settled("server")
         _settle()
@@ -168,7 +162,6 @@ def _event():
 
 @pytest.mark.parametrize("when", ["before", "during", "after", "stopped here"])
 def test_nothing_read_before_a_start_or_stop_is_used_after_it(clock, when):
-    """before, during, after: the moment the next pass begins; the last: it found a server to stop."""
     with L._load_probe_memo_scope():
         L._arm_load_probe_memo()
         for kind in ("devices", "vulkan", "hip_list_devices"):
@@ -191,7 +184,6 @@ def test_nothing_read_before_a_start_or_stop_is_used_after_it(clock, when):
             _next_pass()
         assert L._load_probe_memo_get("vulkan", "server") is None
         assert L._load_probe_memo_get("hip_list_devices", "server") is None
-        # Names only, so not asked for again.
         assert L._load_probe_memo_get("devices", "server") == ["read"]
         L._load_probe_memo_put("vulkan", "server", ["from the wait"])
         assert L._load_probe_memo_get("vulkan", "server") is None
@@ -225,7 +217,7 @@ def test_only_two_readings_that_agree_count_as_settled(monkeypatch, readings, se
         staticmethod(lambda *_a, **_k: left.pop(0) if len(left) > 1 else left[0]),
     )
     wait = L.LlamaCppBackend._wait_for_vram_settle
-    # max_wait ends behind the second reading.
+    # max_wait allows only two readings.
     got = wait(max_wait = 0.25, interval = 0.15, since_kill = time.monotonic())
     assert got is settled
     assert wait(since_kill = 0.0) is False
@@ -239,7 +231,6 @@ def test_only_two_readings_that_agree_count_as_settled(monkeypatch, readings, se
     [
         (None, 9000, False),
         ({0: (1000, 8000.0)}, 9000, True),
-        # The card that held the model is not among the readings.
         ({1: (1000, 8000.0)}, 9000, False),
     ],
 )

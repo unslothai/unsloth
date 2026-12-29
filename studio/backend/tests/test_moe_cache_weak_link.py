@@ -225,7 +225,6 @@ def test_one_load_asks_for_the_host_links_once(monkeypatch):
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
     links = LlamaCppBackend._nvidia_host_links
     both = pytest.approx({0: 31.504, 1: 7.88})
-    # An empty answer and one that misses a card are asked for again.
     answers += ["", half, whole]
     with llama_cpp._load_probe_memo_scope():
         assert links() == {}
@@ -233,7 +232,6 @@ def test_one_load_asks_for_the_host_links_once(monkeypatch):
         links().clear()
         assert links() == links() == both
         assert len(asked) == 3
-    # The next load asks anew, and outside a load nothing is kept.
     answers += ["0, 3, 8, 8\n", whole, whole]
     with llama_cpp._load_probe_memo_scope():
         assert links() == links() == pytest.approx({0: 7.88})
@@ -242,7 +240,6 @@ def test_one_load_asks_for_the_host_links_once(monkeypatch):
 
 
 def test_a_link_narrower_than_its_maximum_is_asked_for_again(monkeypatch):
-    """nvidia-smi: the current width "may be reduced when the GPU is not in use"; the maximum may not."""
     from utils.hardware import gpu_query
 
     resting, working = "0, 4, 16, 4\n", "0, 4, 16, 16\n"
