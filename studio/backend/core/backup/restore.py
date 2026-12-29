@@ -221,6 +221,8 @@ def _point_projects_here(
         elif not made_here or (not known and _surely_gone(folder, account_id)):
             moved.append((None, project_id))
             names[project_id] = folder.replace("\\", "/").rsplit("/", 1)[-1]
+    if not moved:
+        return
     with closing(sqlite3.connect(database)) as conn, conn:
         conn.executemany("UPDATE chat_projects SET root_path = ? WHERE id = ?", moved)
         if names:

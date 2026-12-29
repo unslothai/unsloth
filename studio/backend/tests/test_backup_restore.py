@@ -532,6 +532,17 @@ def test_a_deleted_project_comes_back_with_a_folder(root, tmp_path, documents, c
         assert _folder() == folder
 
 
+def test_an_account_that_only_listed_providers_does_not_stop_a_restore(root):
+    alice = _account("alice")
+    _setting("before")
+    run_as(alice, providers_db.list_providers)
+    made = _back_up(root)
+    _setting("after")
+    _restore(made)
+    assert _setting() == "before"
+    assert run_as(alice, studio_db.list_chat_projects) == []
+
+
 def test_restoring_again_keeps_the_folder_a_project_has_here(
     root, tmp_path, monkeypatch, documents
 ):
