@@ -1667,6 +1667,21 @@ def _passages_text(sources: list[dict]) -> str:
     )
 
 
+def _unlisted_citations(sources: list[dict], catalog: str) -> str:
+    citations = dict.fromkeys(map(_document_source_citation, sources))
+    return " ".join(citation for citation in citations if citation not in catalog)
+
+
+def _fit_document(sources: list[dict], text: str, room: int, catalog: str) -> tuple[str, list[dict]]:
+    fitted, read = "", []
+    # The second round makes room for the citations of the pages that fit in the first.
+    for _ in range(2):
+        fitted = _fit_attachments([text], room - _prompt_cost(_unlisted_citations(read, catalog)), 0)
+        shown = fitted.removesuffix("\n[Evidence truncated]")
+        read = [source for source in sources if _passages_text([{**source, "text": ""}]) in shown]
+    return fitted, read
+
+
 def _mcp_evidence(sources: list[dict]) -> str:
     if not sources:
         return ""
@@ -3930,31 +3945,33 @@ class ResearchSupervisor:
                 raise ValueError(no_evidence)
             pictures_are_only_evidence = True
 
-        found_notes, texts, read_whole, cut_file = notes, [], [], ()
+        found_notes, found_catalog = notes, document_source_catalog
+        texts, read_whole, cut_file = [], [], ()
         if sendable:
             unknown = window is None and _external_provider_run(_run_inference_request(run))
             document_room = math.inf if unknown else max(attachment_room, attachment_floor)
             document_room -= _prompt_cost(attachment_text)
             for text in sorted(documents, key = len):
-                if (cost := _prompt_cost(text)) <= document_room:
+                more = _unlisted_citations(documents[text], found_catalog)
+                if (cost := _prompt_cost(text + more)) <= document_room:
                     document_room -= cost
                     texts.append(text)
                     read_whole += documents[text]
             if documents_are_only_evidence and not texts:
                 shortest = min(documents, key = len)
-                texts.append(_fit_attachments([shortest], int(document_room), 0))
-                read_whole += documents[shortest]
-                cut_file = (read_whole[0]["filename"],)
+                fitted, read_whole = _fit_document(
+                    documents[shortest], shortest, int(document_room), found_catalog
+                )
+                texts = [fitted] if read_whole else []
+                cut_file = (documents[shortest][0]["filename"],)
         documents_block = "\n\n".join(filter(None, texts))
         if documents_are_only_evidence and not documents_block:
             raise ValueError(no_evidence)
         if documents_block:
-            listed = _allowed_document_citations(document_sources)
-            pages = dict.fromkeys(map(_document_source_citation, read_whole))
-            more = " ".join(page for page in pages if page not in listed)
+            if more := _unlisted_citations(read_whole, found_catalog):
+                document_source_catalog = f"{found_catalog}\nCitations: {more}".lstrip()
             documents_block = _shield_untrusted(
-                f"\n\n### The user's documents\n{more and f'Citations: {more}'}\n"
-                f"Knowledge base:\n{documents_block}"
+                f"\n\n### The user's documents\nKnowledge base:\n{documents_block}"
             )
             # The passages found in these files would only repeat them.
             whole_ids = {source["documentId"] for source in read_whole}
@@ -4020,13 +4037,26 @@ class ResearchSupervisor:
             messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
             return True
 
+        def _document_catalog_block() -> str:
+            entries = _shield_untrusted(document_source_catalog)
+            return (
+                f"<document_source_catalog>\n{entries or '(no document sources gathered)'}\n"
+                f"</document_source_catalog>\n\n"
+            )
+
         def _drop_documents(
             messages: list[dict], evidence: str, payloads: list[dict], scaffold: int
         ) -> str:
-            nonlocal notes, documents_block
+            nonlocal notes, documents_block, document_source_catalog
             logger.warning("research.documents_dropped run_id=%s", run["id"], exc_info = True)
+            scaffold -= len(documents_block) + len(document_source_catalog) - len(found_catalog)
             fitted, _ = _fit_synthesis_context(
-                found_notes, payloads, scaffold - len(documents_block), _run_inference_request(run)
+                found_notes, payloads, scaffold, _run_inference_request(run)
+            )
+            listed = _document_catalog_block()
+            document_source_catalog = found_catalog
+            messages[1]["content"] = messages[1]["content"].replace(
+                listed, _document_catalog_block(), 1
             )
             messages[1]["content"] = messages[1]["content"].replace(
                 f"\n{_shield_untrusted(evidence)}{documents_block}\n</untrusted_evidence>",
@@ -4126,9 +4156,7 @@ class ResearchSupervisor:
                     f"<source_catalog>\n"
                     f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
                     f"</source_catalog>\n\n"
-                    f"<document_source_catalog>\n"
-                    f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
-                    f"</document_source_catalog>\n\n"
+                    f"{_document_catalog_block()}"
                     f"<untrusted_research_state_json>\n"
                     f"{_shield_untrusted(audit_state_json)}\n"
                     f"</untrusted_research_state_json>\n\n"
@@ -4263,9 +4291,7 @@ class ResearchSupervisor:
                     f"</approved_plan>\n\n"
                     f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
                     f"</source_catalog>\n\n"
-                    f"<document_source_catalog>\n"
-                    f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
-                    f"</document_source_catalog>\n\n"
+                    f"{_document_catalog_block()}"
                     f"<untrusted_research_state_json>\n"
                     f"{_shield_untrusted(synthesis_state_json)}\n"
                     f"</untrusted_research_state_json>\n\n"
