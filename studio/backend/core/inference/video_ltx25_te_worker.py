@@ -2154,7 +2154,10 @@ def _empty_accelerator_cache(device: Any) -> None:
             return
         from core.inference.diffusion_device import mps_synchronize
 
-        mps_synchronize()
+        try:
+            mps_synchronize()
+        except Exception:  # noqa: BLE001 - the sync allocates and can OOM too: still empty the cache
+            pass
         torch.mps.empty_cache()
         return
     accel = getattr(torch, kind, None) if kind in ("cuda", "xpu") else None

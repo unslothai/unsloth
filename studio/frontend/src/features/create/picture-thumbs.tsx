@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { keptExamples, useLoadedExampleMarks } from "./example-marks";
 import type { WallExample } from "./example-viewer";
 import { ExampleStripTile, ItemStripTile } from "./strip-tile";
-import { usePictures } from "./use-wall-stacks";
+import { usePictures, useRests } from "./use-wall-stacks";
 import { fileIdOf, moveOnWall } from "./wall-actions";
 import { tileMoves, wallName } from "./wall-items";
 
@@ -192,10 +192,11 @@ export function PictureStrip({
   onReorder?: () => void;
 }) {
   const stacks = usePictures(active);
+  const rests = useRests(active, stacks.length > 0);
   const ready = useLibraryStore((s) => s.status === "ready");
   const { marks } = useLoadedExampleMarks(active);
   const offered =
-    ready && stacks.length === 0 ? keptExamples(examples, marks) : [];
+    ready && stacks.length === 0 && !rests ? keptExamples(examples, marks) : [];
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   const at = stacks.findIndex(({ versions }) =>
@@ -237,7 +238,7 @@ export function PictureStrip({
         ?.querySelector("[data-current]")
         ?.scrollIntoView({ block: "nearest" });
   }, [active, current]);
-  if (!lead && stacks.length === 0 && offered.length === 0) return null;
+  if (!lead && stacks.length === 0 && offered.length === 0 && !rests) return null;
   return (
     <div className="create-rail-clear pointer-events-none absolute top-(--create-top) right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] z-20 hidden items-center py-2 beside:flex">
       <div
