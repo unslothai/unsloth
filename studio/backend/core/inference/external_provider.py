@@ -1118,7 +1118,7 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         return False
 
     def is_prose(text: str) -> bool:
-        return len(re.findall(r"[^\W\d_]{3,}", re.sub(r"<[^<>]*>|\[[^\[\]]*\]", " ", text))) >= 3
+        return bool(re.search(r"[^\W\d_]", re.sub(r"<[^<>]*>|\[[^\[\]]*\]", " ", text)))
 
     blocks: list[str] = []
     end = 0

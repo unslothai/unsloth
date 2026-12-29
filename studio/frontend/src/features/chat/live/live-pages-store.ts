@@ -89,7 +89,7 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
   };
 
   const confirm = (id: LivePageId, sent: LivePageChanges, answer: LivePageSaveAnswer): void => {
-    if (answer === "noAnswer" || answer === "notSaved") return;
+    if (typeof answer === "string") return;
     const row = store.row(id);
     const chat = chatOf(id.chatId);
     for (const field of Object.keys(sent) as (keyof LivePageChanges)[]) {
@@ -152,7 +152,7 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
         const { next } = saving;
         saves.delete(key);
         confirm(id, sent, answer);
-        if (!next && (answer === "noAnswer" || answer === "notSaved")) failed.add(key);
+        if (!next && typeof answer === "string") failed.add(key);
         if (typeof answer !== "string") change(id, { ...answer, ...unsavedOf(id), ...next?.changes });
         if (next) void send(key, id, next.changes).then(next.settle);
         return answer;
@@ -237,10 +237,20 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       senders.add(send);
     },
 
-    /** For a copy of the chat, which the server makes from what is saved there. */
-    settle(chatId: string): Promise<void> {
+    async settle(chatId: string): Promise<void> {
       for (const send of senders) send(chatId);
-      return savesDone(chatId);
+      await savesDone(chatId);
+      if (!failed.size) return;
+      const retries = [];
+      for (const { messageId, pageKey } of chatOf(chatId).rows.values()) {
+        const id = { chatId, messageId, pageKey };
+        if (!failed.has(saveKey(id))) continue;
+        const changes = withEarlier(id, {});
+        if (Object.keys(changes).length) retries.push(store.save(id, changes));
+      }
+      if ((await Promise.all(retries)).some((answer) => typeof answer === "string")) {
+        throw new Error("Could not save page changes before copying the chat");
+      }
     },
 
     keep(chatId: string): void {

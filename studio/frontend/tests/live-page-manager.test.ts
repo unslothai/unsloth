@@ -260,6 +260,21 @@ test("a copy of the chat waits for the progress that isn't saved yet", async () 
   assert.deepEqual(w.server.rows.get("a")?.data, { best: "2" });
 });
 
+test("forking waits for confirmed progress, even after the page is gone", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(START_MS);
+  w.server.answers = false;
+  a.say({ event: "storage", data: { best: "9" } });
+  await assert.rejects(w.store.settle("chat"));
+  a.page.remove();
+  await w.pass(10);
+  await w.store.settle("other");
+  w.server.answers = true;
+  await w.store.settle("chat");
+  assert.deepEqual(w.server.rows.get("a")?.data, { best: "9" });
+});
+
 test("a page that keeps saving on a slow server doesn't hold up a copy of the chat", async () => {
   const w = world();
   const a = w.open("a");

@@ -44,6 +44,7 @@ test("text that is right, unfinished or no live block stays as it is", () => {
   const same = [
     `${block("html live", PAGE)}\n\n${WORDS}`,
     block("html live", `<script src="a.js"></script>\n\nPick <b>one</b>.`),
+    block("html live", "<script>const n = 42;</script>\n\nResult: <b>0</b>"),
     block("html live", "<textarea>\n</html>\nwords</textarea><!-- </html>\nwords -->"),
     block("html live", "<script>\nconst page = `<html></html>`;\nrun(page);\n</script>"),
     `${block("html live", `<script>\nconst ask = (code) => \`Explain:\n\${code}${RUN}\nBe short.\`;\n</script>`)}\n\nDone.`,

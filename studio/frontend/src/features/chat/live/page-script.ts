@@ -63,13 +63,7 @@ function livePage({ data, close, network }: PageSetup) {
   const keep = () =>
     windowName?.set?.call(window, KEPT + JSON.stringify([Object.fromEntries(saved), Object.fromEntries(unsaved)]));
 
-  let saving = 0;
-  const save = () => {
-    saving ||= window.setTimeout(() => {
-      saving = 0;
-      post("storage", { data: Object.fromEntries(saved) });
-    }, 250);
-  };
+  const save = () => post("storage", { data: Object.fromEntries(saved) });
   if (kept) save();
 
   const storage = (items: Map<string, string>, limit: number, changed: () => void) => {

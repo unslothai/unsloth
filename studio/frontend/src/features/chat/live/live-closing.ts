@@ -88,8 +88,9 @@ export function closeLiveBlocks(text: string): string {
       if (closed || (isLive && stop[2].startsWith(run) && mayHoldLive(stop[0]))) break;
       stop = nextFence(stop.index + stop[0].length);
     }
-    const body = isLive ? text.slice(from, stop?.index) : "";
-    let ending = isLive ? endingOf(info, body, run) : null;
+    const recover = isLive && !(closed && fenceLanguage(info).toLowerCase() === "html");
+    const body = recover ? text.slice(from, stop?.index) : "";
+    let ending = recover ? endingOf(info, body, run) : null;
     if (isLive && stop && !closed) ending ??= { at: body.trimEnd().length, skip: 0 };
     if (!ending) {
       open = stop && closed ? nextFence(stop.index + stop[0].length) : stop;

@@ -132,7 +132,13 @@ _OWN_PROMPT_TEMPLATE = (
 
 @pytest.mark.parametrize(
     "template, own",
-    [(_NO_PROMPT_TEMPLATE, ""), (_OWN_PROMPT_TEMPLATE, None)],
+    [
+        (_NO_PROMPT_TEMPLATE, ""),
+        (_OWN_PROMPT_TEMPLATE, None),
+        ("{{ if .System }}{{ .System }}{{ else }}Be concise.{{ end }}{{ .Prompt }}", None),
+        ("{{ if not .System }}日本語で答えて{{ end }}{{ .Prompt }}", None),
+        ("{{ if not .System }}<|im_end|>{{ end }}{{ .Prompt }}", ""),
+    ],
 )
 def test_an_ollama_template_says_if_the_model_has_its_own_prompt(template, own):
     assert _ollama_own_prompt({"template": template}) == own
