@@ -61,7 +61,7 @@ import { useAudioVoicesStore } from "../stores/audio-voices-store";
 import { useSimpleMode } from "../stores/simple-mode";
 import { useVoicesPage } from "../stores/voices-page";
 import { Getting } from "./box";
-import { useSimpleFilter } from "./filter";
+import { spokenIn, useSimpleFilter } from "./filter";
 import { ANY_WAY, CARD, DIALOG, LoadFailed, ON_ROW, Pick, PlayDot, PlayMark, ROW, SOFT, STRONG, SmallButton, Voice } from "./look";
 import { SourceBox } from "./source-box";
 
@@ -112,7 +112,7 @@ export function SimpleVoices({
     () => [...new Set(all.flatMap(({ language }) => language || []))].sort(),
     [all],
   );
-  const spoken = languages.length > 1 && languages.includes(wanted) ? wanted : "";
+  const spoken = spokenIn(languages, wanted);
   const filters = useMemo(() => {
     const counts = new Map<string, number>();
     for (const { tags } of all)
@@ -131,7 +131,10 @@ export function SimpleVoices({
     ].slice(0, MOST_FILTERS + 1);
   }, [all, languages, voices.length, ready.length]);
   const filter = filters.includes(chosen) ? chosen : "All";
-  useEffect(() => useSimpleFilter.setState({ voiceNames: filters }), [filters]);
+  useEffect(
+    () => useSimpleFilter.setState({ voiceNames: filters, languages }),
+    [filters, languages],
+  );
   const query = useCreateView((state) => state.query);
   const words = query.trim().toLowerCase();
   const shown = all.filter(

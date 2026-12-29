@@ -6982,9 +6982,10 @@ export function HubModelPicker({
   const communitySearchError = communitySearchActive
     ? communityQuerySearch.error
     : null;
+  const moreSearchError = searchError ?? communitySearchError ?? moreModels?.error;
   const searchEmpty = recommendedEmptyState({
     isLoading: isLoading || communitySearching,
-    error: searchError ?? communitySearchError,
+    error: moreSearchError ?? null,
     hubPhase,
   });
   const downloadedEmpty =
@@ -8873,12 +8874,12 @@ export function HubModelPicker({
                     !communitySearching ? (
                       filteredRecommendedIds.length > 0 ? null : searchEmpty === "failed" ? (
                         <HubFailureHint
-                          message={searchError ?? communitySearchError}
-                          onRetry={
-                            searchError
-                              ? retrySearch
-                              : communityQuerySearch.retry
-                          }
+                          message={moreSearchError ?? null}
+                          onRetry={() => {
+                            if (searchError) retrySearch();
+                            else if (communitySearchError) communityQuerySearch.retry();
+                            moreModels?.onRetry?.();
+                          }}
                         />
                       ) : (
                         <div className="px-2.5 py-2 text-xs text-muted-foreground">
