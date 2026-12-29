@@ -125,7 +125,7 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         super().__init__(*args, **kwargs)
         given = args[2] if len(args) > 2 else kwargs.get("max_seq_length")
         self._own_max_seq_length = given is not None
-        # The Zoo constructor also accepts completion_only_loss as its twelfth positional argument.
+        # Twelfth positional argument of the base.
         self._own_completion_only_loss = "completion_only_loss" in kwargs or len(args) >= 12
         self._config_max_length = None
         self._checked_video_paths = set()
@@ -163,7 +163,16 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         return self._collate_unpacked(examples)
 
     def _collate(self, examples):
-        batch = super()._collate(examples)
+        view = self
+        if (
+            not getattr(self, "_own_completion_only_loss", True)
+            and self.completion_only_loss is False
+            and not ("prompt" in examples[0] and "completion" in examples[0])
+        ):
+            # The base may split a chat into prompt / completion itself: SFTConfig's setting is not about those.
+            view = copy.copy(self)
+            view.completion_only_loss = True
+        batch = super(UnslothVisionDataCollator, view)._collate(examples)
         limit = getattr(self, "_config_max_length", None)
         return batch if limit is None else self._shorten_rows(batch, limit)
 
@@ -273,7 +282,7 @@ def _collator_within(
     """Subclasses are left alone: they may cut or count rows themselves."""
     if type(collator) is not UnslothVisionDataCollator:
         return collator
-    # TRL sets this on its own collator only. Keep the user's instance and explicit choices intact.
+    # TRL sets this on its own collator only.
     if completion_only_loss is False and not getattr(collator, "_own_completion_only_loss", True):
         collator = copy.copy(collator)
         collator.completion_only_loss = False
