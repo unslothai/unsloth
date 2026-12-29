@@ -1944,11 +1944,11 @@ def _recording_create_connection(
     answers_above = None,
     overrun = 1.0,
 ):
-    """Virtual clock: a dial charges its timeout instead of sleeping."""
+    from types import SimpleNamespace
+
     calls = []
     spent = [0.0]
-    real_monotonic = time.monotonic
-    monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + spent[0])
+    monkeypatch.setattr("core.inference.tools.time", SimpleNamespace(monotonic = lambda: spent[0]))
 
     def create(
         address,
