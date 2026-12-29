@@ -98,7 +98,7 @@ export function SettingsPopover({
           type="button"
           className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
         >
-          All {settings.length}
+          View all
           <HugeiconsIcon
             icon={ArrowRight01Icon}
             strokeWidth={1.75}
