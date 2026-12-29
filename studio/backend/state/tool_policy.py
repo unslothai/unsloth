@@ -219,6 +219,7 @@ def requires_os_isolation(
     prompted: bool,
     is_high_risk = None,
     sandbox_level: Optional[str] = None,
+    session_id: Optional[str] = None,
     python_analyses = None,
 ) -> bool:
     """True means tool_execution_mode must be required; prompted is passed in to avoid a cache race."""
@@ -228,7 +229,11 @@ def requires_os_isolation(
         return False
     if is_high_risk is None:
         from core.inference.tools import is_high_risk_tool_call as is_high_risk
-    return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
+    # Without isolation the call was gated by the session-aware answer; "required" would refuse it.
+    gated = off_mode_still_gates(name, sandbox_level, session_id)
+    return _classify(
+        is_high_risk, name, arguments, sandbox_level, python_analyses, session_id if gated else None
+    )
 
 
 def account_tool_stream(stream):

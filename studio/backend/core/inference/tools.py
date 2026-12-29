@@ -6254,24 +6254,27 @@ _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
 )
 
 
-_classifying_session: "ContextVar[str | None]" = ContextVar(
-    "unsloth_classifying_session", default = None
+_classifying_user_folder: "ContextVar" = ContextVar(
+    "unsloth_classifying_user_folder", default = lambda: None
 )
 
 
 @contextlib.contextmanager
 def classifying_under(sandbox_level: "str | None", session_id: "str | None" = None):
     token = _classifying_sandbox_level.set(sandbox_level)
-    session_token = _classifying_session.set(session_id)
+    # Looked up at most once per call: a script can name hundreds of paths.
+    folder_token = _classifying_user_folder.set(
+        functools.cache(functools.partial(_user_folder, session_id))
+    )
     try:
         yield
     finally:
-        _classifying_session.reset(session_token)
+        _classifying_user_folder.reset(folder_token)
         _classifying_sandbox_level.reset(token)
 
 
 def classified_user_folder() -> "str | None":
-    return _user_folder(_classifying_session.get())
+    return _classifying_user_folder.get()()
 
 
 class PythonCallAnalyses:
