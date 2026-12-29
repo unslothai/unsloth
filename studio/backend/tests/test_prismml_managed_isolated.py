@@ -254,22 +254,23 @@ def test_final_guard_is_after_selected_environment_and_before_popen():
     source = (
         Path(__file__).resolve().parents[1] / "core" / "inference" / "llama_cpp.py"
     ).read_text(encoding = "utf-8")
-    selected = source.index(
-        "_spawn_argv, _attempt_env = self._prepare_selected_spawn(selected_runtime"
+    # The project formatter can wrap calls and change their indentation.
+    compact = "".join(source.split())
+    selected = compact.index(
+        "_spawn_argv,_attempt_env=self._prepare_selected_spawn(selected_runtime"
     )
-    check = source.index("managed_test.require_spawn(intent, _spawn_argv, _attempt_env)", selected)
-    popen = source.index("lambda: subprocess.Popen(", selected)
+    check = compact.index("managed_test.require_spawn(intent,_spawn_argv,_attempt_env)", selected)
+    popen = compact.index("lambda:subprocess.Popen(", selected)
     assert selected < check < popen
-    assert "assert_current_authority(selected_runtime)" in source[selected:check]
-    # The one stock-only fallback must not bypass the isolated check.
-    fallback = source.index("if not self._start_llama_process(", popen)
-    assert (
-        "if selected_named and not self._NAMED_RUNTIME_LAUNCH_READY:"
-        in source[fallback - 400 : fallback]
-    )
-    assert (
-        "Qualified runtime cannot retry without its verified projector"
-        in source[fallback - 400 : fallback]
+    assert "assert_current_authority(selected_runtime)" in compact[selected:check]
+    assert "qualification.require_spawn(" in compact[check:popen]
+    # Both named-runtime guards must directly precede the stock-only fallback.
+    fallback = compact.index("ifnotself._start_llama_process(", popen)
+    assert compact[:fallback].endswith(
+        "ifselected_namedandnotself._NAMED_RUNTIME_LAUNCH_READY:"
+        'raiseRuntimeError("Qualifiedruntimecannotretrywithoutitsverifiedprojector")'
+        "ifselected_namedandqualified_profileisnotNone:"
+        'raiseRuntimeError("Qualifiedruntimecannotusestock-onlyprojectorrecovery")'
     )
 
 
