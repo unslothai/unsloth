@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A sticky CUDA error: PyTorch ends the process when it frees page-locked memory, so nothing may be freed."""
-
 import contextlib
 import gc
 import sys
@@ -40,7 +38,6 @@ def _cuda(
     reserved = (1,),
     initialized = True,
 ):
-    """``errors``: what each question to a card raises, the last one for all further ones."""
     options, left = [], list(errors)
 
     def capturing():
@@ -73,9 +70,9 @@ def _cuda(
         ([STICKY], {}, True),
         ([STICKY], {"reserved": (0, 1)}, True),
         ([None], {}, False),
-        ([STICKY, None], {}, False),  # one earlier error that does not stay
-        ([CAPTURE], {}, False),  # another thread records a graph
-        ([CAPTURE.replace("cudaError", "hipError")], {}, False),  # the same on a Radeon card
+        ([STICKY, None], {}, False),
+        ([CAPTURE], {}, False),
+        ([CAPTURE.replace("cudaError", "hipError")], {}, False),
         ([STICKY], {"reserved": (0,)}, False),
         ([STICKY], {"initialized": False}, False),
     ],
@@ -86,7 +83,7 @@ def test_only_an_error_that_stays_loses_the_card(monkeypatch, errors, kwargs, lo
     assert options == (["pinned_free_catch_all:True"] if lost else [])
     if lost:
         _cuda(monkeypatch, [None])
-        assert lost_card.card_lost()  # until Studio is started again
+        assert lost_card.card_lost()
 
 
 def test_without_cuda_nothing_is_lost(monkeypatch):
@@ -105,7 +102,6 @@ def test_the_cache_of_a_lost_card_is_not_collected(monkeypatch, lost):
 
 
 def _children(monkeypatch):
-    """The processes beside Studio's own that an eject still has to end."""
     from core.inference import diffusion_card_replicas, diffusion_vae_prebuild
 
     stopped = []
@@ -221,4 +217,4 @@ def test_a_failed_picture_or_clip_names_the_lost_card(monkeypatch):
     monkeypatch.setattr(routes_inference, "card_lost", lambda: True)
     assert all(lost_card.CARD_LOST_DETAIL in text for text in texts())
     monkeypatch.setattr(diffusion_engine_router, "_active_engine_name", "sd_cpp")
-    assert "Restart Studio" not in texts()[0]  # the native engine has its own process
+    assert "Restart Studio" not in texts()[0]

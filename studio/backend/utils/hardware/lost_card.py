@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""After a sticky CUDA error every CUDA call of this process fails until Studio is started again. An out-of-memory error
-of the driver can be one. PyTorch < 2.15 then ends the process when it frees page-locked memory that a stream has used,
-so nothing of the lost card is freed any more."""
+"""A sticky CUDA error loses the card until restart; on PyTorch < 2.15 freeing pinned memory ends the process."""
 
 from __future__ import annotations
 
@@ -27,7 +25,7 @@ def _fails(torch: Any, index: int) -> bool:
             torch.cuda.is_current_stream_capturing()
     except Exception as exc:  # noqa: BLE001
         # Another thread's graph recording may refuse the question on a healthy card.
-        return "errorstreamcapture" not in str(exc).lower()  # cudaError..., hipError...
+        return "errorstreamcapture" not in str(exc).lower()
     return False
 
 
@@ -43,7 +41,7 @@ def card_lost() -> bool:
         lost = any(
             _fails(sys.modules["torch"], i) and _fails(sys.modules["torch"], i) for i in cards
         )
-    except Exception:  # noqa: BLE001 - no CUDA here
+    except Exception:  # noqa: BLE001
         return False
     if lost and not _LOST.is_set():
         _LOST.set()
@@ -56,15 +54,14 @@ def _stop_freeing() -> None:
     gc.freeze()
     c = getattr(sys.modules.get("torch"), "_C", None)
     setter = getattr(c, "_accelerator_setAllocatorSettings", None)
+    # PyTorch 2.12 to 2.14: such a free warns instead of ending the process; other versions do not know the option.
     try:
-        # PyTorch 2.12 to 2.14: such a free warns instead of ending the process.
         setter("pinned_free_catch_all:True")
-    except Exception:  # noqa: BLE001 - other versions do not know the option
+    except Exception:  # noqa: BLE001
         pass
 
 
 def keep(*objects: Any) -> None:
-    """What still holds memory of the lost card."""
     _KEPT.append(objects)
 
 
