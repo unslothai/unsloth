@@ -1167,6 +1167,7 @@ def _final_assistant(value: Any) -> Optional[str]:
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
 _READING_PAIRS = (("passage", "question"), ("article", "question"))
+_PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
 _CHOICE_COLUMNS = ("choices", "options")
 
 
@@ -1212,12 +1213,11 @@ def _choice_labels(
         return _normalize_text(extract_answer(_answer_text(value)), False)
 
     def rows():
-        # A skipped question must not rule out a label scheme used by the other rows.
-        fields = list(dict.fromkeys([column, answer_col, *prompt_columns]))
+        fields = [column, answer_col, *prompt_columns]
         for batch in dataset.select_columns(fields).iter(1000):
-            for i, pair in enumerate(zip(batch[column], batch[answer_col])):
-                if any(_content_text(batch[c][i]).strip() for c in prompt_columns):
-                    yield pair
+            for options, answer, *prompts in zip(*(batch[c] for c in fields)):
+                if any(_content_text(p).strip() for p in prompts):
+                    yield options, answer
 
     class_label = hasattr((getattr(dataset, "features", None) or {}).get(answer_col), "int2str")
     kinds, found = ["text", "own", "letter", "0", "1"], False
@@ -1271,14 +1271,18 @@ def _first_prompt_row(dataset, column: str) -> Optional[dict]:
             return False
         return True
 
-    first = dataset[0] if len(dataset) else None
-    if first is None or usable(first[column]):
+    if not len(dataset):
+        return None
+    fields = {column, "answers", "ground_truth", "reward_model"}
+    fields.update(prefix for prefix, prompt in _PROMPT_PAIRS if prompt == column)
+    sample = dataset.select_columns([c for c in dataset.column_names if c in fields])
+    first = sample[0]
+    if usable(first[column]):
         return first
-    # Only scan the prompt column, in batches, when the first row would be skipped.
     batches = dataset.select_columns([column]).iter(1000)
     for index, value in enumerate(v for batch in batches for v in batch[column]):
         if usable(value):
-            return dataset[index]
+            return sample[index]
     return None
 
 
@@ -1297,8 +1301,7 @@ def build_prompt_dataset(
         prompt_column = choice[0] if len(choice) == 2 else tuple(choice[:-1])
         if choice[-1] not in columns:
             raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
-    pairs = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
-    pair = prompt_column if prompt_column in pairs else None
+    pair = prompt_column if prompt_column in _PROMPT_PAIRS else None
     source = pair[1] if pair else prompt_column
     column = source or _default_prompt_column(columns)
     first_row = _first_prompt_row(dataset, column) if column in columns else None

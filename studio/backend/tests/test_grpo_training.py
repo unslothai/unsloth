@@ -2241,6 +2241,20 @@ def test_grpo_skipped_prompts_do_not_hide_the_choices(empty):
         assert list(split["answer"]) == ["A", "B"]
 
 
+def test_grpo_prompt_detection_ignores_unused_images(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict(
+        {
+            "question": [None, "2+2?"],
+            "answer": [None, "A"],
+            "choices": [None, ["4", "5"]],
+            "image": [None, str(tmp_path / "missing.png")],
+        }
+    ).cast_column("image", datasets.Image())
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert mapped[0]["prompt"][-1]["content"] == "2+2?\n\nA. 4\nB. 5"
+
+
 def test_grpo_skipped_prompts_do_not_hide_the_final_assistant_answer():
     chat = [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}]
     rows = _dataset([{"messages": None}, {"messages": []}, {"messages": chat}])
