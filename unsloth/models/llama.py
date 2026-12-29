@@ -18,7 +18,7 @@ from ._utils import *
 from ._utils import TORCHAO_SWAP_NEEDS_ZOO, block_swap_takes_torchao
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
+from ._utils import _ignore_block_swap_params_for_ddp, _own_pad_token_id, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -3582,7 +3582,10 @@ def unsloth_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", _own_pad_token_id(self, model_eos_token_id)),
+        overwrite = False,
     )
 
     # Decided once per call so the prefill and every decode step agree.

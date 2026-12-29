@@ -315,6 +315,28 @@ def _set_generate_param(
         setattr(config, name, value)
 
 
+def _own_pad_token_id(model, eos_token_id):
+    """Mask-less pad id: the tokenizer's first, as generation_config may name an ordinary token."""
+    config = model.config
+    if getattr(config, "is_encoder_decoder", False):
+        return eos_token_id
+    generation = getattr(model, "generation_config", None)
+    tokenizer = getattr(model, "_saved_temp_tokenizer", None)
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    pad = getattr(tokenizer, "pad_token_id", None)
+    if pad is None:
+        pad = getattr(generation, "pad_token_id", None)
+    if type(pad) is not int or pad < 0:
+        return eos_token_id
+    for source in (generation, tokenizer):
+        for name in ("bos_token_id", "eos_token_id"):
+            ids = getattr(source, name, None)
+            if pad in (ids if isinstance(ids, (list, tuple)) else (ids,)):
+                return eos_token_id
+    rows = getattr(getattr(config, "text_config", None) or config, "vocab_size", None)
+    return eos_token_id if isinstance(rows, int) and pad >= rows else pad
+
+
 def _iter_wrapped_models(model):
     seen = set()
     current = model
