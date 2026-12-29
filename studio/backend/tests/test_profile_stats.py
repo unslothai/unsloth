@@ -2173,12 +2173,16 @@ def test_reimporting_the_external_prefix_keeps_studio_replies(stats_db):
     assert _usage_view() == before
 
 
-@pytest.mark.parametrize("mode", ["clear_first", "twice", "live", "overlap"])
+@pytest.mark.parametrize("mode", ["clear_first", "twice", "live", "overlap", "suffix", "legacy"])
 def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
     start = datetime.now() - timedelta(hours = 1)
     for tid, metadata in (("a", {}), ("b", _metadata(100, 50))):
         with closing(studio_db.get_connection()) as conn:
             turns = [(start, metadata)]
+            if mode == "suffix":
+                turns = [(start + timedelta(seconds = 20), _metadata(100, 50))]
+                if tid == "b":
+                    turns.insert(0, (start, _metadata(100, 50)))
             if mode == "overlap" and tid == "b":
                 turns.append((start + timedelta(seconds = 20), _metadata(100, 50)))
             _seed_thread(conn, tid, "m", turns)
@@ -2188,14 +2192,21 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
                 ).fetchall():
                     values = json.loads(raw or "{}")
                     values["usageSourceId"] = ("a" if mode == "live" else "source") + mid[1:]
+                    if mode == "suffix" and tid == "a":
+                        values["usageSourceId"] = values["usageSourceId"][:-1] + "1"
                     conn.execute(
                         "UPDATE chat_messages SET metadata_json = ? WHERE id = ?",
                         (json.dumps(values), mid),
                     )
             conn.commit()
-        if mode == "clear_first" and tid == "a":
+        if mode in ("clear_first", "legacy") and tid == "a":
             studio_db.clear_chat_history()
-    expected = 2 if mode == "overlap" else 1
+    if mode == "legacy":
+        studio_db.fork_chat_thread("b", None, "legacy", _ms(start) + 20000, iter("cd").__next__)
+        for m in studio_db.list_chat_messages("legacy"):
+            m["metadata"]["usageSourceId"] = "old-" + m["id"]
+            studio_db.upsert_chat_message(m)
+    expected = 2 if mode in ("overlap", "suffix") else 1
     for tid in (None, "b" if mode == "live" else "a", "a" if mode == "live" else "b"):
         if tid:
             studio_db.delete_chat_threads([tid])

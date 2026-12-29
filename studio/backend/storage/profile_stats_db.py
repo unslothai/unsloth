@@ -304,6 +304,14 @@ def _fork_clones(
             if pruned is not None and origin is None and mid not in pruned:
                 continue
             usage_id = origin or sources.get(mid, mid)
+            if origin is None:
+                live = conn.execute(
+                    "SELECT metadata_json FROM chat_messages WHERE id = ?", (mid,)
+                ).fetchone()
+                if live and (restored := _usage_source(live[0])):
+                    usage_id = restored
+                    if canonical := _usage_owner(conn, restored):
+                        owner = canonical[0]
             child = (thread, key[1], key[2])
             inherited.append((thread, key[1], _usage_role(key[2]), owner, usage_id))
             pending.append((child, owner, usage_id))
@@ -399,6 +407,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     )
 
     def events():
+        timelines = None
         for tid in sorted(thread_ids):
             counted = inherited = False
             timeline = None
@@ -418,6 +427,9 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 if source and source != mid:
                     if source in kept:
                         continue
+                    if timelines is None:
+                        timelines = _restored_usage(conn, clones, kept)[0]
+                    timeline = timelines.get(tid)
                     if owner := _usage_owner(conn, source):
                         timeline = owner[:2]
                         stamp = owner[2]
@@ -443,22 +455,16 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     )
 
 
-def _fold_messages(
-    conn,
-    zone,
-    on_usage: Optional[UsageSink] = None,
-) -> _MessageFold:
-    fold = _MessageFold()
-    clones, sources = _fork_clones(conn)
-    attachments = chat_attachment_counts(conn)
-    kept = set(sources.values())
+def _restored_usage(conn, clones, kept):
     seen = {}
     timelines = {}
     duplicates = set()
     snapshots = {}
-    for mid, tid, role, raw in conn.execute(
-        """SELECT id, thread_id, role, metadata_json FROM chat_messages
-           WHERE instr(metadata_json, '"usageSourceId"') > 0 ORDER BY thread_id, created_at, id"""
+    for mid, tid, pair, role, raw in conn.execute(
+        """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json
+           FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+           WHERE instr(m.metadata_json, '"usageSourceId"') > 0
+           ORDER BY COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""
     ):
         if mid in clones or not (source := _usage_source(raw)) or source == mid:
             continue
@@ -471,21 +477,33 @@ def _fold_messages(
             timelines[tid] = seen[source]
             duplicates.add(mid)
         elif owner := _usage_owner(conn, source):
-            timelines[tid] = owner[1] or owner[0]
+            timelines[tid] = owner[:2]
             duplicates.add(mid)
-        seen[source] = timelines.get(tid, tid)
+        seen[source] = timelines.get(tid, (tid, pair))
+    return timelines, duplicates, snapshots
+
+
+def _fold_messages(
+    conn,
+    zone,
+    on_usage: Optional[UsageSink] = None,
+) -> _MessageFold:
+    fold = _MessageFold()
+    clones, sources = _fork_clones(conn)
+    attachments = chat_attachment_counts(conn)
+    timelines, duplicates, snapshots = _restored_usage(conn, clones, set(sources.values()))
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
-               t.title, t.pair_id, 0 AS attachments, h.usage_json AS prior, m.id AS usage_id
+               t.title, t.pair_id, 0 AS attachments, h.usage_json AS prior, m.id AS usage_id, 1 AS live
         FROM chat_messages m LEFT JOIN chat_threads t ON t.id = m.thread_id
         LEFT JOIN chat_usage_history h ON h.usage_id = m.id
         UNION ALL
-        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, NULL, usage_id
+        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, NULL, usage_id, 0
         FROM chat_usage_history
         WHERE (usage_id IS NOT NULL AND usage_id NOT IN (SELECT id FROM chat_messages))
            OR (usage_id IS NULL AND thread_id NOT IN (SELECT id FROM chat_threads))
-        ORDER BY thread_id, created_at
+        ORDER BY thread_id, created_at, live
         """
     )
 
@@ -519,7 +537,8 @@ def _fold_messages(
             previous_live = None
 
         # Compare-mode panes share a pair_id and show as one conversation.
-        conversation_id = timelines.get(thread_id) or row["pair_id"] or thread_id
+        owner, pair = timelines.get(thread_id, (thread_id, row["pair_id"]))
+        conversation_id = pair or owner
 
         duplicate = row["id"] in duplicates
         if not duplicate:
