@@ -404,7 +404,7 @@ async def _chat_may_load(
             )
 
 
-def _h3_gguf_on_card(repo: str) -> bool:
+def _h3_gguf_on_card(repo: str, filename: Optional[str]) -> bool:
     from core.inference.diffusion_device import resolve_diffusion_device_target
     from core.inference.sd_cpp_args import forces_cpu_backend
     from core.inference.video import h3_gguf_engine
@@ -412,24 +412,29 @@ def _h3_gguf_on_card(repo: str) -> bool:
 
     device = h3_target(resolve_diffusion_device_target()).device
     if device == "cpu":
-        device, _engine = h3_gguf_engine(repo, None, new_load = True)
+        device, _engine = h3_gguf_engine(repo, filename, new_load = True)
     return device != "cpu" and not forces_cpu_backend(device)
 
 
-def _h3_gguf_unloads_chat(owner: str, model: str) -> Optional[bool]:
-    """A MiniMax-H3 GGUF has no size to compare, so no setting keeps a chat model on its card. None: not certain."""
-    from core.inference import gpu_arbiter
+def _is_h3_gguf(owner: str, repo: str) -> bool:
+    from core.inference.gpu_arbiter import VIDEO
     from core.inference.video_families import detect_video_family
     from core.inference.video_minimax_h3 import is_h3_native
+
+    return (
+        owner == VIDEO
+        and placement.is_gguf(repo, None)
+        and is_h3_native(detect_video_family(repo), "gguf")
+    )
+
+
+def _h3_gguf_unloads_chat(owner: str, repo: str, filename: Optional[str]) -> Optional[bool]:
+    """A MiniMax-H3 GGUF has no size to compare, so no setting keeps a chat model on its card. None: not certain."""
+    from core.inference import gpu_arbiter
     from utils.hardware import get_visible_gpu_count
     from utils.multi_model_settings import get_multi_model_mode
 
-    repo = model.partition(":")[0]
-    if owner != gpu_arbiter.VIDEO or not placement.is_gguf(repo, None):
-        return None
-    if not is_h3_native(detect_video_family(repo), "gguf"):
-        return None
-    if not _h3_gguf_on_card(repo) or not gpu_arbiter.would_evict(owner):
+    if not _h3_gguf_on_card(repo, filename) or not gpu_arbiter.would_evict(owner):
         return False
     if get_visible_gpu_count() > 1:
         return None
@@ -438,8 +443,10 @@ def _h3_gguf_unloads_chat(owner: str, model: str) -> Optional[bool]:
 
 
 async def _refuse_certain_chat_unload(
+    caller: Caller,
     kind: str,
     model: str,
+    variant: Optional[str],
     *,
     download: bool = False,
 ) -> None:
@@ -458,7 +465,13 @@ async def _refuse_certain_chat_unload(
         return  # The download plan reports the missing PyTorch; no setting helps.
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
-        unsized = await asyncio.to_thread(_h3_gguf_unloads_chat, owner, model)
+        unsized = None
+        repo, quant = model_downloads._split(model, variant)
+        if await asyncio.to_thread(_is_h3_gguf, owner, repo):
+            # The route's device pick depends on the file.
+            entry = await loading._gguf_filename(caller, repo, quant)
+            filename = entry["filename"] if entry else None
+            unsized = await asyncio.to_thread(_h3_gguf_unloads_chat, owner, repo, filename)
         mode = await asyncio.to_thread(get_multi_model_mode)
         keeps = (
             not unsized
@@ -762,7 +775,7 @@ async def load_model(
         if model:
             model, variant = model_downloads._split(model, variant)
         if caller.profile.catalog_only:
-            await _refuse_certain_chat_unload(kind, model)
+            await _refuse_certain_chat_unload(caller, kind, model, variant)
             await model_downloads.start(
                 caller, ctx, model = model, kind = kind, variant = variant, hf_token = None, knobs = knobs
             )
@@ -911,7 +924,7 @@ async def download_model(
         caller, resolved, model, catalog, refused = {"hf_token": hf_token}, kinds = False
     )
     if caller.profile.catalog_only:
-        await _refuse_certain_chat_unload(resolved, model, download = True)
+        await _refuse_certain_chat_unload(caller, resolved, model, variant, download = True)
     knobs = placement.media_knobs(
         resolved,
         memory_mode = memory_mode,

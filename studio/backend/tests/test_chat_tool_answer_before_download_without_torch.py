@@ -13,6 +13,7 @@ from core.inference import (
     media_switch_backends,
     sd_cpp_args,
     torch_free,
+    video,
     video_sd_cpp,
 )
 from core.inference.load_policy import LoadPolicy
@@ -53,11 +54,16 @@ def ask(monkeypatch):
     monkeypatch.setattr(ensure_model, "current_load_policy", lambda: LoadPolicy.BESIDE_ONLY)
     models = [{"id": repo, "kind": kind} for kind, (repo, _name) in [*PICKS.items(), ("video", H3)]]
     models += [{"id": chat_tools.FLUX, "kind": "image"}]
+    variants = [
+        {"quant": quant, "filename": H3[1].replace("Q4_K_M", quant)}
+        for quant in ("Q4_K_M", "Q3_K_XL")
+    ]
     needs_torch = {"entries": [], "incompatible_reason": TORCH_REQUIRED_MSG}
     routes = {
         **chat_tools.CATALOG,
         ("GET", "/api/inference/media/catalog"): {"models": models},
         ("POST", "/api/inference/images/download-plan"): needs_torch,
+        ("GET", "/api/hub/gguf-variants"): {"default_variant": "Q4_K_M", "variants": variants},
     }
     chat_tools.studio(monkeypatch, routes)
 
@@ -157,6 +163,27 @@ def test_other_spellings_of_the_model_are_refused_too(pc, ask, monkeypatch, mode
     assert pc.load("chat").status_code == 200
     said, began = ask("video")
     assert began == [] and said.count("load it on the Video page") == 2, said
+
+
+@pytest.mark.parametrize("mode", ["off", "fit", "always"])
+@pytest.mark.parametrize("quant, downloads", [("Q3_K_XL", 2), ("Q4_K_M", 0)])
+def test_a_file_the_route_keeps_on_the_processor_still_downloads(
+    pc, ask, monkeypatch, quant, downloads, mode
+):
+    """A Radeon PC that ran out of RAM with one file loads that file on the processor."""
+    name = H3[1].replace("Q4_K_M", quant)
+    monkeypatch.setattr(
+        video, "_h3_vulkan_ram_short", {H3[1].replace("Q4_K_M", "Q3_K_XL"): 1 << 62}
+    )
+    monkeypatch.setitem(PICKS, "video", (f"{H3[0]}:{quant}", name))
+    pc.machine("linux-vulkan")
+    pc.memory(200_000)
+    pc.mode(mode)
+    assert pc.load("chat").status_code == 200
+    said, began = ask("video")
+    assert len(began) == downloads, said
+    monkeypatch.setitem(PICKS, "video", (H3[0], name))
+    assert (pc.load("video").status_code == 200) is bool(downloads)
 
 
 def test_an_error_in_the_check_leaves_the_decision_to_the_load(pc, ask, monkeypatch):
