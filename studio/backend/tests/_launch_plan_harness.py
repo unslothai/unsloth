@@ -2336,7 +2336,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     from core.inference import offload_layout as OL
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
-    L._linux_math_core_count = lambda *x, **k: phys
+    halves = PROFILES[cell["profile"]].get("halves")
+
+    def cores(
+        *_x,
+        halved = True,
+        **_k,
+    ):
+        return halves if halves and halved else phys
+
+    L._linux_math_core_count = cores
+    if hasattr(L, "_halved_p_cores"):
+        L._halved_p_cores.__defaults__ = (cores,)
     # The cells are x86 PCs without AMX, whatever machine plans them.
     L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None
