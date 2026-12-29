@@ -2173,23 +2173,36 @@ def test_reimporting_the_external_prefix_keeps_studio_replies(stats_db):
     assert _usage_view() == before
 
 
-@pytest.mark.parametrize("clear_first", [True, False])
-def test_finalized_snapshot_supplies_missing_counters(stats_db, clear_first):
+@pytest.mark.parametrize("mode", ["clear_first", "twice", "live", "overlap"])
+def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
     start = datetime.now() - timedelta(hours = 1)
     for tid, metadata in (("a", {}), ("b", _metadata(100, 50))):
         with closing(studio_db.get_connection()) as conn:
-            _seed_thread(conn, tid, "m", [(start, {"usageSourceId": "reply", **metadata})])
-            conn.execute(
-                "UPDATE chat_messages SET metadata_json = ? WHERE id = ?",
-                (json.dumps({"usageSourceId": "prompt"}), tid + "-u0"),
-            )
+            turns = [(start, metadata)]
+            if mode == "overlap" and tid == "b":
+                turns.append((start + timedelta(seconds = 20), _metadata(100, 50)))
+            _seed_thread(conn, tid, "m", turns)
+            if mode != "live" or tid == "b":
+                for mid, raw in conn.execute(
+                    "SELECT id, metadata_json FROM chat_messages WHERE thread_id = ?", (tid,)
+                ).fetchall():
+                    values = json.loads(raw or "{}")
+                    values["usageSourceId"] = ("a" if mode == "live" else "source") + mid[1:]
+                    conn.execute(
+                        "UPDATE chat_messages SET metadata_json = ? WHERE id = ?",
+                        (json.dumps(values), mid),
+                    )
             conn.commit()
-        if clear_first and tid == "a":
+        if mode == "clear_first" and tid == "a":
             studio_db.clear_chat_history()
-    for _ in range(2):
-        assert _usage_view()["totals"]["totalTokens"] == 150
-        assert len(profile_stats_db.export_usage_csv().splitlines()) == 2
-        studio_db.clear_chat_history()
+    expected = 2 if mode == "overlap" else 1
+    for tid in (None, "b" if mode == "live" else "a", "a" if mode == "live" else "b"):
+        if tid:
+            studio_db.delete_chat_threads([tid])
+        totals = _usage_view()["totals"]
+        assert totals["totalTokens"] == 150 * expected
+        assert totals["chatSeconds"] == (30 if expected == 2 else 10)
+        assert len(profile_stats_db.export_usage_csv().splitlines()) == expected + 1
 
 
 def test_reparented_fork_passes_on_archived_ownership(stats_db):

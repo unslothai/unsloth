@@ -338,10 +338,14 @@ def _usage_source(raw: Optional[str]) -> Optional[str]:
     return _clean_str(data.get("usageSourceId")) if isinstance(data, dict) else None
 
 
-def _has_original(conn, source: str) -> bool:
-    return (
-        conn.execute("SELECT 1 FROM chat_messages WHERE id = ?", (source,)).fetchone() is not None
-    )
+def _usage_owner(conn, source: str):
+    return conn.execute(
+        """SELECT m.thread_id, t.pair_id, m.created_at FROM chat_messages m
+           JOIN chat_threads t ON t.id = m.thread_id WHERE m.id = ?1
+           UNION ALL SELECT thread_id, pair_id, created_at FROM chat_usage_history
+           WHERE usage_id = ?1 LIMIT 1""",
+        (source,),
+    ).fetchone()
 
 
 def _usage_json(raw: Optional[str]) -> Optional[str]:
@@ -397,6 +401,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     def events():
         for tid in sorted(thread_ids):
             counted = inherited = False
+            timeline = None
             for mid, pair, role, stamp, raw, attachments in conn.execute(
                 """
                 SELECT m.id, t.pair_id, m.role, m.created_at, m.metadata_json,
@@ -410,14 +415,17 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                     inherited |= clones[mid][1]
                     continue
                 source = _usage_source(raw)
-                if source and source != mid and (source in kept or _has_original(conn, source)):
-                    continue
+                if source and source != mid:
+                    if source in kept:
+                        continue
+                    if owner := _usage_owner(conn, source):
+                        timeline = owner[:2]
+                        stamp = owner[2]
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
                 yield (
                     source or sources.get(mid, mid),
-                    tid,
-                    pair,
+                    *(timeline or (tid, pair)),
                     _usage_role(role),
                     stamp,
                     usage,
@@ -443,27 +451,29 @@ def _fold_messages(
     fold = _MessageFold()
     clones, sources = _fork_clones(conn)
     attachments = chat_attachment_counts(conn)
-    seen = set(sources.values())
+    kept = set(sources.values())
+    seen = {}
+    timelines = {}
     duplicates = set()
     snapshots = {}
-    for mid, role, raw in conn.execute(
-        """SELECT id, role, metadata_json FROM chat_messages
-           WHERE instr(metadata_json, '"usageSourceId"') > 0 ORDER BY thread_id, id"""
+    for mid, tid, role, raw in conn.execute(
+        """SELECT id, thread_id, role, metadata_json FROM chat_messages
+           WHERE instr(metadata_json, '"usageSourceId"') > 0 ORDER BY thread_id, created_at, id"""
     ):
         if mid in clones or not (source := _usage_source(raw)) or source == mid:
             continue
         if role == "assistant":
             snapshots[source] = _better_usage(snapshots.get(source), _usage_json(raw))
-        if (
-            source in seen
-            or _has_original(conn, source)
-            or conn.execute(
-                "SELECT 1 FROM chat_usage_history WHERE usage_id = ?",
-                (source,),
-            ).fetchone()
-        ):
+        if source in kept:
             duplicates.add(mid)
-        seen.add(source)
+            continue
+        if source in seen:
+            timelines[tid] = seen[source]
+            duplicates.add(mid)
+        elif owner := _usage_owner(conn, source):
+            timelines[tid] = owner[1] or owner[0]
+            duplicates.add(mid)
+        seen[source] = timelines.get(tid, tid)
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
@@ -509,7 +519,7 @@ def _fold_messages(
             previous_live = None
 
         # Compare-mode panes share a pair_id and show as one conversation.
-        conversation_id = row["pair_id"] or thread_id
+        conversation_id = timelines.get(thread_id) or row["pair_id"] or thread_id
 
         duplicate = row["id"] in duplicates
         if not duplicate:
