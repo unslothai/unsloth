@@ -11171,11 +11171,17 @@ async def _reap_exited_workers() -> None:
 
 
 async def _route_to_extra_slot(
-    requested: Optional[str], touch: bool = True
+    requested: Optional[str],
+    touch: bool = True,
+    workflow: Optional[str] = None,
 ) -> Optional[_ExtraSlot]:
     """Routes to the kept model serving the requested name, if any; the primary wins a tie."""
     await _reap_exited_workers()
-    return await model_slots.route(requested, _loaded_satisfies, touch)
+
+    def satisfies(name: str) -> bool:
+        return _loaded_satisfies(name) and not _loaded_file_does_other_work(name, workflow)
+
+    return await model_slots.route(requested, satisfies if workflow else _loaded_satisfies, touch)
 
 
 def _model_key(request: LoadRequest) -> str:
@@ -11690,10 +11696,13 @@ def _target_audio_workflows(target_id: str, speech_type: Optional[str]) -> list[
         voiceless = (
             model is not None and model.family in VOICES_BESIDE and "speak" not in model.workflows
         )
-        if voiceless and not hf_env_offline():
-            model = resolve(target_id) or model
     except Exception:  # noqa: BLE001 - unreadable from the cache: it runs nothing
         return []
+    if voiceless and not hf_env_offline():
+        try:
+            model = resolve(target_id) or model
+        except Exception:  # noqa: BLE001 - the Hub is away: the cache's answer stands
+            pass
     return list(model.workflows) if model is not None else []
 
 
@@ -13711,7 +13720,9 @@ def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
         raise HTTPException(status_code = 400, detail = message)
 
 
-def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) -> Optional[tuple]:
+def _audio_cpp_switch_target(
+    requested_model: Optional[str], workflow: Optional[str]
+) -> Optional[tuple]:
     """HF cache only: the local index can't key umbrella ids, and llama-server must not get audio.cpp GGUFs."""
     from core.inference import audio_cpp_files
     from core.inference.audio_cpp_models import parse_identifier, resolve, split_variant_ref
@@ -13720,15 +13731,21 @@ def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) ->
     if not isinstance(requested_model, str):
         return None
     base, named = split_variant_ref(requested_model)
-    if parse_identifier(base) is None:
+    ref = parse_identifier(base)
+    if ref is None:
         return None
     try:
         model = resolve(requested_model, network = False)
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
         return None
-    if model is not None and model.others and not named and not for_audio:
-        return None
-    _refuse_audio_cpp_asr(requested_model)
+    if model is not None and not (named or ref.variant_hint):
+        if model.others and not workflow:
+            return None
+        if workflow:
+            # The repo's first file can be another kind of model than the one asked for.
+            model = audio_cpp_files.file_for(model, workflow)
+    if model is None or model.audio_type is None:
+        _refuse_audio_cpp_asr(requested_model)
     if model is None or model.audio_type is None or not audio_cpp_files.is_downloaded(model):
         return None
     # Refuse before the switch evicts the resident model.
@@ -13751,6 +13768,35 @@ def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
         return None
     ref = parse_identifier(split_variant_ref(requested)[0])
     return ref.id if ref is not None else None
+
+
+def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> bool:
+    """Files of one repo can be different models: another one here may do what is asked now."""
+    from core.inference import audio_cpp_files
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+
+    if not workflow or not isinstance(requested, str) or not looks_like_audio_cpp(requested):
+        return False
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or named or ref.variant_hint:
+        return False
+    backend = _peek_inference_backend()
+    active = getattr(backend, "active_model_name", None)
+    if active:
+        runs = (getattr(backend, "models", {}).get(active) or {}).get("audio_workflows")
+        if not runs or workflow in runs or str(active).lower() != ref.id.lower():
+            return False
+    try:
+        model = resolve(requested, network = False)
+    except Exception:  # noqa: BLE001 - not readable from the cache: keep what is loaded
+        return False
+    return model is not None and workflow in audio_cpp_files.file_for(model, workflow).workflows
 
 
 def _audio_cpp_other_variant(requested: str, backend) -> bool:
@@ -14052,6 +14098,7 @@ async def _maybe_auto_switch_model(
     switch_kind = (
         "audio" if require_audio_workflow == "music" else "tts" if require_speech else "llm"
     )
+    asked_workflow = require_audio_workflow or ("speak" if require_speech else None)
     held = routed_slot.get()
     if (
         requested_model == _RELOAD_ONLY_MODEL
@@ -14063,7 +14110,8 @@ async def _maybe_auto_switch_model(
     else:
         # The public preview serves its pinned checkpoint only, never a model kept alongside.
         routed = await _route_to_extra_slot(
-            None if _auto_switch_opted_out(fastapi_request) else named_model
+            None if _auto_switch_opted_out(fastapi_request) else named_model,
+            workflow = asked_workflow,
         )
     # An unnamed audio request may have a healthy kept worker while the primary recovers.
     if (
@@ -14216,6 +14264,9 @@ async def _maybe_auto_switch_model(
     if (
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
+        and not await asyncio.to_thread(
+            _loaded_file_does_other_work, requested_model, asked_workflow
+        )
         and not _alias_reload_due(fastapi_request)
         and not (
             not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
@@ -14282,7 +14333,7 @@ async def _maybe_auto_switch_model(
             resolved = await asyncio.to_thread(
                 _audio_cpp_switch_target,
                 requested_model,
-                bool(require_speech or require_audio_workflow),
+                asked_workflow,
             )
             if resolved is None:
                 resolved = resolve_trusted_cached_local_gguf(
@@ -14518,6 +14569,10 @@ async def _maybe_auto_switch_model(
                 active = getattr(target_backend, "active_model_name", None)
                 if not active or _audio_cpp_other_variant(requested_model, target_backend):
                     return False
+                if resolved is not None and _loaded_file_does_other_work(
+                    requested_model, asked_workflow
+                ):
+                    return False
                 # Not lowercased: case-differing roots are different weights.
                 loaded_keys = [active, getattr(target_backend, "_openai_advertised_id", None)]
                 if _matches_any(target_id, loaded_keys):
@@ -14662,9 +14717,13 @@ async def _maybe_auto_switch_model(
                 ),
             )
         speech_type = None
+        audio_target = target_id
+        if variant and resolved is not None and looks_like_audio_cpp(target_id):
+            # Files of one repo can be different models, so the checks below read the chosen one.
+            audio_target = f"{target_id}:{variant}"
         if require_speech and resolved is not None:
             speech_type = await asyncio.to_thread(
-                _target_speech_audio_type, target_id, target_is_gguf, variant
+                _target_speech_audio_type, audio_target, target_is_gguf, variant
             )
             if speech_type is None:
                 raise HTTPException(
@@ -14727,7 +14786,7 @@ async def _maybe_auto_switch_model(
                 )
         if require_audio_workflow and resolved is not None:
             target_workflows = await asyncio.to_thread(
-                _target_audio_workflows, target_id, speech_type
+                _target_audio_workflows, audio_target, speech_type
             )
             if require_audio_workflow not in target_workflows:
                 from core.inference.audio_workflows import AUDIO_WORKFLOW_LABELS, pages_sentence

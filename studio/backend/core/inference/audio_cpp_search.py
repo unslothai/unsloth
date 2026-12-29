@@ -11,6 +11,7 @@ from typing import Any, Optional, Sequence
 
 from core.inference import audio_cpp_models as acm
 from core.inference.audio_cpp_catalog import (
+    _bounded,
     catalog_row,
     community_repos,
     mark_downloaded,
@@ -84,8 +85,9 @@ def _candidates(query: str) -> list[Any]:
     if hf_env_offline():
         raise HubUnreachable("Unsloth Studio is offline.")
     lanes = [*acm.REPO_TAGS, *(["gguf"] if query else [])]
-    with ThreadPoolExecutor(len(lanes), thread_name_prefix = "audio-search-lane") as pool:
-        answers = list(pool.map(lambda lane: _list(query, lane), lanes))
+    # Bounded: a Hub that accepts the connection and then stalls must not hold the page.
+    found_by = _bounded({lane: (lambda lane = lane: _list(query, lane)) for lane in lanes})
+    answers = [found_by.get(lane) for lane in lanes]
     if all(answer is None for answer in answers):
         raise HubUnreachable("Hugging Face did not answer.")
     listed = {repo.lower() for repo in community_repos()} | {acm.AUDIO_CPP_REPO.lower()}
@@ -159,7 +161,7 @@ def _row(info: Any) -> tuple[Optional[AudioCatalogModel], bool]:
 
     def read(group: Sequence[acm.RepoFile]) -> Optional[acm.AudioCppHeader]:
         header = remote_header(info.id, group[0])
-        if header is None:
+        if header is None or header.lacks_config:
             unread.append(group[0].path)
         return header
 
@@ -167,7 +169,9 @@ def _row(info: Any) -> tuple[Optional[AudioCatalogModel], bool]:
     answered = bool(info.gated) or not unread
     if not row.size_bytes:
         return None, answered
-    acm._known_audio_cpp_ids.add(info.id.lower())
+    if not unread:
+        # A tag alone is not proof: a chat GGUF may carry it.
+        acm._known_audio_cpp_ids.add(info.id.lower())
     modified = getattr(info, "last_modified", None)
     return row.model_copy(
         update = {
