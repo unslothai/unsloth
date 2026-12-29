@@ -508,12 +508,14 @@ def test_a_restore_keeps_projects_on_an_unplugged_drive(root, tmp_path, document
 
 @pytest.mark.parametrize("chosen", [False, True])
 @pytest.mark.parametrize("alone", [False, True])
-def test_a_deleted_project_comes_back_with_a_folder(root, tmp_path, documents, chosen, alone):
-    documents("documents")
+def test_a_deleted_project_comes_back_with_a_folder(
+    root, linkable_tmp_path, documents, chosen, alone
+):
+    documents(linkable_tmp_path / "documents")
     if chosen:
-        (tmp_path / "chosen").mkdir()
-        home = {"projects_home": str(tmp_path.resolve() / "chosen")}
-        studio_db.upsert_app_settings(home, read_back = False)
+        home = linkable_tmp_path / "chosen"
+        home.mkdir()
+        studio_db.upsert_app_settings({"projects_home": str(home.resolve())}, read_back = False)
     _same_install()
     folder = _project()
     if not alone:
