@@ -16,7 +16,6 @@ export type AudioSourceStatus =
 
 interface AudioSourceState {
   status: AudioSourceStatus;
-  /** The selection that is known to be there. */
   key: string | null;
 }
 
