@@ -69,6 +69,7 @@ export function useWindowForm<T extends object>(
   // Only these groups keep per-setting changes.
   loose: readonly (keyof T)[] = [],
   current?: () => Over<T>,
+  baseline: "first-edit" | "last-edit" = "first-edit",
 ) {
   const open = () => ({
     key,
@@ -88,8 +89,7 @@ export function useWindowForm<T extends object>(
     const changes = { ...(draft && draft[BY] !== form.saved ? form.changes : draft) } as Kept<T>;
     const now = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
     const value = typeof next === "function" ? (next as (now: T[K]) => T[K])(now) : next;
-    // Live values may change after opening.
-    if (!(name in changes)) {
+    if (baseline === "last-edit" || !(name in changes)) {
       changes[OVER] = { ...changes[OVER], [name]: (current?.() ?? form.saved)[name] } as Over<T>;
     }
     if (same(value, form.saved[name])) delete changes[name];

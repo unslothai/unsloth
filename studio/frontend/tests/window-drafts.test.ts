@@ -551,6 +551,22 @@ test("a model's default saved in Chat since shows instead of an older change on 
   assert.deepEqual([shown.maxTokens, shown.variables, shown.prompt], [300, '{"env":"newer"}', "typed"]);
 });
 
+test("typing again after a Chat edit keeps only the fields edited last in the Hub", async () => {
+  const view = await defaultsPage();
+  await view.type("first");
+  slider(view, "temperature").onChange(0.3);
+  slider(view, "maxTokens").onChange(512);
+  await view.settle();
+  pickInChat("a", { systemPrompt: "other window", temperature: 1.1, maxTokens: 256 });
+  await view.settle();
+  await view.type("first, continued");
+  slider(view, "temperature").onChange(0.4);
+  await view.settle();
+  const reopened = await defaultsPage();
+  assert.deepEqual([reopened.text(), slider(reopened, "temperature").value, slider(reopened, "maxTokens").value],
+    ["first, continued", 0.4, 256]);
+});
+
 test("saving a Hub prompt does not overwrite newer Chat sliders that were not saved to the API", async () => {
   world.sampling.a = SAVED_SAMPLING;
   let view = await defaultsPage();

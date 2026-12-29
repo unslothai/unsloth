@@ -124,6 +124,7 @@ export function ModelGenerationDefaults({
         presencePenalty: baseline("presencePenalty"),
       };
     },
+    "last-edit",
   );
   const { minPMode = null, ...sampling } = samplingEdits.values;
   const setMinPMode = samplingEdits.field("minPMode")[1];
@@ -137,6 +138,7 @@ export function ModelGenerationDefaults({
       maxTokens: pick("maxTokens")?.serial,
       seed: pick("seed")?.serial,
     }),
+    "last-edit",
   );
   const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.values;
   const setPrompt = otherEdits.field("prompt")[1];
