@@ -215,8 +215,22 @@ test("Run settings shows the model's Sampling defaults, open in the Hub and clos
   assert.match(page, /const \[samplingExpanded, setSamplingExpanded\] = useState\(saveOnly\);/);
   assert.match(
     page,
-    /\{!classifiedIsDiffusion && !target\.meta\.audioType && \([\s\S]*?label=\{t\("runSettings\.sections\.sampling"\)\}[\s\S]*?\{samplingExpanded && \(\s*<ModelGenerationDefaults/,
+    /\{!classifiedIsDiffusion && !target\.meta\.audioType && \([\s\S]*?label=\{t\("runSettings\.sections\.sampling"\)\}[\s\S]*?\{samplingMounted && \(\s*<div hidden=\{!samplingExpanded\}>\s*<ModelGenerationDefaults/,
   );
   // One copy: the Hub shows the page's section instead of its own.
   assert.doesNotMatch(read("features/model-picker/components/model-defaults-panel.tsx"), /ModelGenerationDefaults/);
+});
+
+test("Run settings has one Save: the page's Save and Load also save the Sampling section", () => {
+  const page = read("features/model-picker/components/model-config-page.tsx");
+  const section = read("features/model-picker/components/model-generation-defaults.tsx");
+  assert.match(page, /registerSave=\{registerSamplingSave\}\s*onDirtyChange=\{setSamplingDirty\}/);
+  assert.match(page, /const onSaveClick = \(\) => \{\s*saveSampling\(\);\s*if \(!canSave\) return;/);
+  assert.match(page, /if \(budgetSettling\) \{\s*return;\s*\}\s*saveSampling\(\);\s*const \{ effectiveRuntimeConfig, effectiveMaxSeqLengthValue \} = commitDraft\(\);/);
+  assert.match(page, /!\(canSave \|\| samplingDirty\)/);
+  assert.match(page, /const saveStatusKey: TranslationKey \| null = !naming && samplingDirty\s*\? "modelConfigPage\.saveStatus\.unsaved"/);
+  // Closing the section hides it but keeps its edits for that Save.
+  assert.match(page, /if \(open\) setSamplingMounted\(true\);/);
+  assert.match(section, /\{registerSave \? null : \(\s*<Button/);
+  assert.match(section, /return \(\) => registerSave\(null\);/);
 });

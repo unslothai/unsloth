@@ -44,7 +44,7 @@ import { useT } from "@/i18n";
 import { fetchTemplateReasoningSupport } from "../api/templates";
 import { toast } from "@/lib/toast";
 import { dropFromWindowDraft, setWindowDraft, useWindowDraft, useWindowForm } from "@/stores/window-drafts";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 const SLIDER_LABEL = "w-[calc(132px*var(--ui-space-scale,1))]";
@@ -73,11 +73,16 @@ export function ModelGenerationDefaults({
   modelId,
   checkpointIds,
   variant = null,
+  registerSave,
+  onDirtyChange,
 }: {
   variant?: string | null;
   modelId: string;
   /** Chat's memory is keyed by the exact checkpoint: repo id or loaded snapshot path. */
   checkpointIds: readonly string[];
+  /** Given, the host's Save saves this section, and the section shows no Save of its own. */
+  registerSave?: (save: (() => Promise<void>) | null) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const t = useT();
   const promptId = useId();
@@ -279,6 +284,25 @@ export function ModelGenerationDefaults({
       setBusy(false);
     }
   };
+
+  const saveRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    saveRef.current = () => {
+      const write = save();
+      track(write);
+      return write;
+    };
+  });
+  useEffect(() => {
+    if (!registerSave) return;
+    registerSave(() => saveRef.current());
+    return () => registerSave(null);
+  }, [registerSave]);
+  const reportDirty = loaded && dirty && typedSeed !== "invalid";
+  useEffect(() => {
+    onDirtyChange?.(reportDirty);
+  }, [onDirtyChange, reportDirty]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const resetSampling = async () => {
     setBusy(true);
@@ -544,18 +568,20 @@ export function ModelGenerationDefaults({
       />
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
-        <Button
-          type="button"
-          size="sm"
-          variant="dark"
-          className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
-          disabled={
-            !(loaded && (dirty || editing)) || busy || typedSeed === "invalid"
-          }
-          onClick={() => track(save())}
-        >
-          {t("common.save")}
-        </Button>
+        {registerSave ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="dark"
+            className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+            disabled={
+              !(loaded && (dirty || editing)) || busy || typedSeed === "invalid"
+            }
+            onClick={() => track(save())}
+          >
+            {t("common.save")}
+          </Button>
+        )}
         <Button
           type="button"
           size="sm"

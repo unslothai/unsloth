@@ -3533,6 +3533,16 @@ export function ModelConfigPage({
   const showAdvanced = advancedExpanded && !onManagedEngine;
   // Open where the page only saves (the Hub's model defaults), closed in the picker.
   const [samplingExpanded, setSamplingExpanded] = useState(saveOnly);
+  // Mounted from the first opening on, so closing it keeps its edits in the page's Save.
+  const [samplingMounted, setSamplingMounted] = useState(saveOnly);
+  const [samplingDirty, setSamplingDirty] = useState(false);
+  const samplingSave = useRef<(() => Promise<void>) | null>(null);
+  const registerSamplingSave = useCallback((save: (() => Promise<void>) | null) => {
+    samplingSave.current = save;
+  }, []);
+  const saveSampling = () => {
+    if (samplingDirty) void samplingSave.current?.();
+  };
   const [infoExpanded, setInfoExpanded] = useState(false);
   const infoRepoId = hubRepoIdFor(target.id);
   const samplingCheckpointIds = useMemo(
@@ -4390,7 +4400,9 @@ export function ModelConfigPage({
       : setUnsaved;
   const pickEdited = selectedSet === null ? !atDefault : setUnsaved;
   // Always mounted: a status appearing on save would move Load.
-  const saveStatusKey: TranslationKey | null = naming
+  const saveStatusKey: TranslationKey | null = !naming && samplingDirty
+    ? "modelConfigPage.saveStatus.unsaved"
+    : naming
     ? null
     : loadsOnce && !pickEdited
       ? "modelConfigPage.saveStatus.loadsOnce"
@@ -4767,6 +4779,8 @@ export function ModelConfigPage({
   };
 
   const onSaveClick = () => {
+    saveSampling();
+    if (!canSave) return;
     if (naming) {
       submitNaming();
     } else if (selectedSet !== null) {
@@ -4786,6 +4800,7 @@ export function ModelConfigPage({
     if (budgetSettling) {
       return;
     }
+    saveSampling();
     const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = commitDraft();
     let loadSet = selectedSet ?? committedCustomName(effectiveRuntimeConfig);
     if (loadSet !== null && !saveSharedSet(loadSet, effectiveRuntimeConfig)) {
@@ -5190,16 +5205,23 @@ export function ModelConfigPage({
           <>
             <AdvancedSettingsToggle
               checked={samplingExpanded}
-              onCheckedChange={setSamplingExpanded}
+              onCheckedChange={(open) => {
+                setSamplingExpanded(open);
+                if (open) setSamplingMounted(true);
+              }}
               label={t("runSettings.sections.sampling")}
               hint={t("modelConfigPage.samplingDefaults.hint")}
             />
-            {samplingExpanded && (
-              <ModelGenerationDefaults
-                modelId={target.configId ?? target.id}
-                checkpointIds={samplingCheckpointIds}
-                variant={target.ggufVariant}
-              />
+            {samplingMounted && (
+              <div hidden={!samplingExpanded}>
+                <ModelGenerationDefaults
+                  modelId={target.configId ?? target.id}
+                  checkpointIds={samplingCheckpointIds}
+                  variant={target.ggufVariant}
+                  registerSave={registerSamplingSave}
+                  onDirtyChange={setSamplingDirty}
+                />
+              </div>
             )}
           </>
         )}
@@ -5321,7 +5343,7 @@ export function ModelConfigPage({
             // Same gates as Load, else Save persists settings the load strips or already captured.
             disabled={
               sharedVariantUnresolved ||
-              !canSave ||
+              !(canSave || samplingDirty) ||
               stagedMetadataPending ||
               budgetSettling ||
               ((selectedSet !== null || customName !== null) && extraArgsBlocked)
