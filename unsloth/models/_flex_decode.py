@@ -27,6 +27,7 @@ MODEL_TYPES = frozenset(
     (
         "gemma4",
         "gemma4_text",
+        "muse_glimmer_text",
         "qwen3_5",
         "qwen3_5_text",
         "qwen3_5_moe",
