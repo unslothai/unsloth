@@ -14756,7 +14756,6 @@ _MOE_GROUPS_ENV = "UNSLOTH_MOE_GROUPS"
 _LM_BATCH_ENV = "LLAMA_MOE_LAYER_MAJOR_BATCH"
 _LM_UNION_ENV = "LLAMA_MOE_LAYER_MAJOR_UNION"
 _LM_GROW_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
-_LM_WHOLE_MAX_ENV = "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"
 _LM_LIB_DEFAULT_BATCH = 4096
 _LM_GROUP_TOKENS = 8192
 _LM_GROUP_MAX_UBATCHES = 10
@@ -17728,7 +17727,7 @@ def _prompt_free_floor_launch(
         ):
             return False
     if row.hip_archs and row.launch is None and str(env.get("LLAMA_KV_LEND") or "0") != "0":
-        # A launch that lends K/V has its own room (_QWEN4_ROCM_LEND_FIT_TARGET).
+        # A launch that lends K/V keeps its own fit target (_QWEN4_ROCM_LEND_FIT_TARGET).
         return False
     if row.fit_target:
         if not _fit_target_in_row(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})), row):
