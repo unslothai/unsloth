@@ -125,10 +125,16 @@ def test_two_full_cards_decode_on_the_processor(pc):
     assert _on_processor(flags) and _pin(flags) is None
 
 
-def test_a_card_that_was_picked_is_the_one_that_is_read(pc):
-    assert _on_processor(pc(EMPTY_12, (12288, 12000), gpu_ordinal = 1))
-    flags = pc((12288, 12000), EMPTY_12, gpu_ordinal = 1)
-    assert not _on_processor(flags) and _pin(flags) == "diffusion=CUDA1,te=CUDA1,vae=CUDA1"
+@pytest.mark.parametrize("picked", [0, 1])
+def test_a_card_that_was_picked_is_the_one_that_is_read(pc, picked):
+    full = (12288, 12000)
+    cards = [full, full]
+    cards[1 - picked] = EMPTY_12
+    assert _on_processor(pc(*cards, gpu_ordinal = picked))
+    cards.reverse()
+    flags = pc(*cards, gpu_ordinal = picked)
+    assert not _on_processor(flags)
+    assert _pin(flags) == f"diffusion=CUDA{picked},te=CUDA{picked},vae=CUDA{picked}"
 
 
 def test_cards_hidden_by_a_mask_stay_as_before(pc, monkeypatch):
