@@ -828,6 +828,10 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     audio_tools_module.router = APIRouter()
     system_live_module = ModuleType("routes.system_live")
     system_live_module.router = APIRouter()
+    system_live_module.cpu_telemetry = lambda *, history: {}
+    energy_module = ModuleType("routes.energy")
+    energy_module.router = APIRouter()
+    energy_module.start_service = lambda monitor, gpu: None
     tool_tasks_module = ModuleType("routes.tool_tasks")
     tool_tasks_module.router = APIRouter()
     library_module = ModuleType("routes.library")
@@ -885,6 +889,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.media_catalog_updates", media_catalog_updates_module)
     monkeypatch.setitem(sys.modules, "routes.audio_tools", audio_tools_module)
     monkeypatch.setitem(sys.modules, "routes.system_live", system_live_module)
+    monkeypatch.setitem(sys.modules, "routes.energy", energy_module)
     monkeypatch.setitem(sys.modules, "routes.tool_tasks", tool_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
     monkeypatch.setitem(sys.modules, "routes.sandbox_capability", sandbox_capability_module)

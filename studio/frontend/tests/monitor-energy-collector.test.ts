@@ -23,9 +23,12 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   const fixtures = {
     getAuthSessionEpoch:()=>epoch,
     getAuthSessionMark:()=>String(epoch),
-    authFetch:async(path:string)=>path==="/api/auth/account"
-      ? Response.json({account_id:account,role,via_api_key:false})
-      : new Response("",{status:404}),
+    authFetch:async(path:string)=>{
+      if(path!=="/api/auth/account") return new Response("",{status:404});
+      // Let a session change span an event loop turn, as a real account fetch can.
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      return Response.json({account_id:account,role,via_api_key:false});
+    },
     useEffect(fn: () => (() => void) | undefined) { effects.push(fn); },
     async fetchSystemInfo({gpuMaxAgeMs}:{gpuMaxAgeMs:number}) {
       if(gpuCache && now-gpuCache.at>=gpuMaxAgeMs) {
@@ -79,11 +82,29 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   await import("../src/features/monitor/energy-browser.ts");
   const state=usePower.getState;
   const wait=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  async function waitForAccount() {
+    if (state().source === "checking") {
+      await new Promise<void>((resolve, reject) => {
+        const unsubscribe = usePower.subscribe(next => {
+          if (next.source === "checking" && !next.error) return;
+          unsubscribe();
+          clearTimeout(timeout);
+          resolve();
+        });
+        const timeout = setTimeout(() => {
+          unsubscribe();
+          reject(new Error("Timed out waiting for the account meter"));
+        }, 5000);
+      });
+    }
+    assert.equal(state().source, "legacy");
+    await wait();
+  }
   async function begin() {
     effects.length=0;
     EnergyCollector();
     const clean=effects.map(fn=>fn());
-    await wait();
+    await waitForAccount();
     return ()=>clean.forEach(fn=>fn?.());
   }
   async function advance() {
@@ -105,7 +126,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
         epoch++; account=id;
         win.dispatchEvent(new Event("cleared"));
         win.dispatchEvent(new Event("stored"));
-        await wait();
+        await waitForAccount();
       };
       const originalRequest=navigator.locks.request;
       let queued!:()=>void;

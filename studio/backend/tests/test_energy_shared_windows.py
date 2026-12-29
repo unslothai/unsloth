@@ -9,7 +9,9 @@ import pytest
 from test_energy_math import J, T, new_book, point, tick, today
 
 
-CASES = json.loads((Path(__file__).parent / "fixtures/energy_windows.json").read_text())
+CASES = json.loads(
+    (Path(__file__).parent / "fixtures/energy_windows.json").read_text(encoding = "utf-8")
+)
 
 
 @pytest.mark.parametrize("case", CASES, ids = [row["name"] for row in CASES])
