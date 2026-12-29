@@ -13870,8 +13870,10 @@ def test_audio_workflow_switch_admission(
 def test_target_audio_workflows_reads_audio_cpp_targets_from_the_cache(monkeypatch):
     from core.inference import audio_cpp_models
 
-    sep = SimpleNamespace(workflows = {"separate": None})
-    monkeypatch.setattr(audio_cpp_models, "resolve", lambda target, network: sep)
+    sep = SimpleNamespace(workflows = {"separate": None}, family = "htdemucs")
+    monkeypatch.setattr(
+        audio_cpp_models, "resolve", lambda target, network: sep if "HTDemucs" in target else None
+    )
     workflows = inference_route._target_audio_workflows
     assert workflows("audio-cpp/audio.cpp-gguf/HTDemucs-6stems-GGUF", None) == ["separate"]
     assert workflows("/local/csm", "csm") == ["speak"]

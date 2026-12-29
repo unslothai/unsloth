@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
+import * as droppedFolders from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
 import { isLinkedFolderManaged, terminalJobStatus } from "../src/features/rag/types/rag.ts";
@@ -117,6 +118,7 @@ function harness(
     ),
     {
       react,
+      "@/lib/dropped-folders": droppedFolders,
       "@/features/auth": { getAuthSessionEpoch: options.session ?? (() => 0) },
       "@/features/native-intents": {},
       // No desktop update is running in these: every failure here is a real one and must report.

@@ -4,6 +4,7 @@
 """TRL DPO (0.29+) and KTO (1.2+) add a "ref" adapter; a second trainer re-adds it."""
 
 import copy
+import inspect
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import pytest
 import torch
 from packaging.version import Version
 from peft import LoraConfig, get_peft_model
+from peft.tuners.tuners_utils import BaseTunerLayer
 
 from unsloth.models import lora_init
 
@@ -112,6 +114,13 @@ def test_a_user_ref_after_the_trainer_copy_was_deleted_is_kept(monkeypatch):
     model.delete_adapter("ref")
     model.add_adapter("ref", LoraConfig(r = 2, target_modules = ["0"]))
     _add_ref_again(model, model.peft_config["default"], monkeypatch)
+
+
+@pytest.fixture(autouse = True)
+def _peft_places_adapters_itself(monkeypatch):
+    """Loading an fp8 checkpoint patches PEFT for the whole process; an earlier test may have done so."""
+    name = "_move_adapter_to_device_of_base_layer"
+    monkeypatch.setattr(BaseTunerLayer, name, inspect.unwrap(getattr(BaseTunerLayer, name)))
 
 
 NARROW = pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float8_e4m3fn])
