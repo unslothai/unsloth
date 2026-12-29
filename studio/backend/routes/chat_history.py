@@ -957,6 +957,8 @@ class ChatMessagesBatchRequest(BaseModel):
     threadIds: list[str]
     view: Literal["full", "search"] = "full"
     knownRevisions: Optional[dict[str, str]] = None
+    pageBytes: Optional[int] = Field(default = None, ge = 1)
+    after: Optional[str] = None
 
 
 class ChatMessagesBatchResponse(BaseModel):
@@ -2633,13 +2635,18 @@ def batch_thread_messages(
     at their known revision have no list."""
     search_view = payload.view == "search"
     thread_ids = payload.threadIds
-    revisions = None
+    changed = None
     if payload.knownRevisions is None:
         messages = list_chat_messages_for_threads(thread_ids, include_metadata = not search_view)
     else:
-        revisions, thread_ids, messages = list_changed_chat_messages_for_threads(
-            thread_ids, payload.knownRevisions, include_metadata = not search_view
+        changed = list_changed_chat_messages_for_threads(
+            thread_ids,
+            payload.knownRevisions,
+            include_metadata = not search_view,
+            max_bytes = payload.pageBytes,
+            after = payload.after,
         )
+        thread_ids, messages = changed.changed, changed.messages
     by_thread: dict[str, list[ChatMessage]] = {tid: [] for tid in thread_ids}
     for m in messages:
         tid = m["threadId"]
@@ -2653,9 +2660,12 @@ def batch_thread_messages(
         parts.append(b":")
         _append_messages_json(parts, messages)
     parts.append(b"}")
-    if revisions is not None:
+    if changed is not None:
         parts.append(b',"revisions":')
-        parts.append(_REVISIONS_JSON.dump_json(revisions))
+        parts.append(_REVISIONS_JSON.dump_json(changed.revisions))
+    if changed is not None and payload.pageBytes is not None:
+        rest = {"rest": changed.rest, "after": changed.after}
+        parts.append(b"," + json.dumps(rest).encode()[1:-1])
     parts.append(b"}")
     return _json_response(parts)
 

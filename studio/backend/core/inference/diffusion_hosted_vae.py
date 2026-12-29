@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 from hub.utils.hf_tokens import normalize_token
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 HOSTED_VAE_ENV = "UNSLOTH_DIFFUSION_HOSTED_VAE"
 HOSTED_VAE_SNAPSHOT_ENV = "UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT"
 HOSTED_VAE_COMPONENT = "vae"
@@ -297,6 +299,7 @@ def hosted_vae_pipe_kwargs(
             )
         return {HOSTED_VAE_COMPONENT: vae}
     except Exception as exc:  # noqa: BLE001 -- fall back to the base repo's VAE
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "diffusion.hosted_vae: %s/%s not used (%s); loading the base vae/ instead",

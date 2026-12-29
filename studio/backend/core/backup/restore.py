@@ -17,11 +17,14 @@ from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import unquote
 
 from core.backup import BackupBusy, BackupError, archive, contents, limits
 from loggers import get_logger
 from storage import sqlite_gate
 from utils import backup_settings
+from utils.account_context import run_as
+from utils.paths.path_utils import same_path
 from utils.paths.storage_roots import shared_project_workspaces_root, studio_root
 from utils.project_workspace_settings import PROJECT_FOLDER_NAMES_SETTING_KEY
 
@@ -287,6 +290,7 @@ def stage(
                 "token": token,
                 "includes_media": manifest.includes_media,
                 "accounts": restored,
+                "chat_files_skipped": manifest.chat_files_skipped,
             },
         )
     except BaseException:
@@ -420,9 +424,73 @@ def _move(source: Path, target: Path) -> None:
             time.sleep(0.5)
 
 
+def _chat_folder(chat: str) -> Path:
+    from core.inference import tools
+
+    root = tools.sandbox_root()
+    folder = tools._ensure_session_dir(root, chat)
+    if not tools._contained_in_root(folder, root) or not tools._owned_by_session(folder, chat):
+        raise OSError("No managed folder for this chat")
+    with suppress(OSError):
+        os.chmod(folder, 0o700)
+    return Path(os.path.realpath(folder))
+
+
+def _add_file(source: Path, target: Path) -> None:
+    if not same_path(os.path.realpath(target.parent), target.parent):
+        raise OSError(f"{target.parent} is a link")
+    target.parent.mkdir(parents = True, exist_ok = True)
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        copy = target.with_name(f".{uuid.uuid4().hex}.part")
+        try:
+            shutil.copy2(source, copy)
+            os.rename(copy, target)
+        finally:
+            copy.unlink(missing_ok = True)
+
+
+def _add_missing_files(
+    source: Path, target: Path, annotated: set[str], restored: list[tuple[str]]
+) -> bool:
+    from core.library import _open_regular
+
+    skipped = False
+    for path in source.rglob("*"):
+        if path.is_dir():
+            continue
+        relative = path.relative_to(source)
+        place = target / relative
+        item = f"sandbox:{source.name}:{relative.as_posix()}"
+        try:
+            if not os.path.lexists(place):
+                _add_file(path, place)
+            elif item in annotated:
+                with _open_regular(str(place)) as here, path.open("rb") as saved:
+                    if not _same_contents(here, saved):
+                        continue
+            if item in annotated:
+                restored.append((item,))
+        except (LookupError, OSError) as exc:
+            logger.warning("restore.chat_file_left_out", error = str(exc))
+            skipped = True
+    return skipped
+
+
+def _same_contents(here, saved) -> bool:
+    while chunk := saved.read(1024 * 1024):
+        if here.read(len(chunk)) != chunk:
+            return False
+    return not here.read(1)
+
+
 class _Swap:
     def __init__(self, root: Path, marker: dict):
         self.root, self.marker = root, marker
+        self.chat_files_skipped = marker.get("chat_files_skipped", False)
         # A server may have run on a half-finished swap, so what is in place can hold new work.
         self.resumed = marker["state"] != _STAGED
         self.staged = root / FOLDER / marker["token"]
@@ -460,6 +528,7 @@ class _Swap:
         self._save(
             state = _SWAPPING,
             kept = kept,
+            accounts = accounts,
             old = [
                 part
                 for name in names
@@ -523,6 +592,30 @@ class _Swap:
                     _move(self.root / name, self.kept / name)
             self._sync()
         self._install(self.staged, self.marker["new"], old_may_remain = False)
+        self._add_chat_files()
+
+    def _add_chat_files(self) -> None:
+        for account_id in (None, *self.marker["accounts"]):
+            account = contents.account_context(account_id)
+            prefix = contents.account_prefix(account_id)
+            folder = self.staged / prefix / contents.CHAT_FILES
+            if not folder.is_dir():
+                continue
+            with closing(sqlite3.connect(self.root / prefix / "studio.db")) as conn, conn:
+                annotated = set(archive.chat_labels(conn))
+                restored = []
+                for chat in sorted(folder.iterdir()):
+                    try:
+                        target = run_as(account, _chat_folder, unquote(chat.name))
+                        if _add_missing_files(chat, target, annotated, restored):
+                            self.chat_files_skipped = True
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("restore.chat_files_left_out", error = str(exc))
+                        self.chat_files_skipped = True
+                if restored:
+                    conn.executemany(
+                        "UPDATE library_entries SET fingerprint = NULL WHERE item_id = ?", restored
+                    )
 
     def add_shared_skills(self) -> Optional[str]:
         from core.inference.skills import _agents_root_linked
@@ -651,7 +744,11 @@ def _apply(root: Path) -> Optional[dict]:
     try:
         if marker["state"] == _SWAPPING and marker.get("attempts", 0) < _MAX_ATTEMPTS:
             swap.forward()
-            return _finish(root, marker, None, swap.add_shared_skills())
+            warning = swap.add_shared_skills()
+            if swap.chat_files_skipped:
+                note = "Some chat files could not be restored. Check the destination and try again."
+                warning = f"{warning} {note}" if warning else note
+            return _finish(root, marker, None, warning)
         logger.error("restore.gave_up", attempts = marker.get("attempts", 0))
     except Exception as exc:  # noqa: BLE001 -- any failure means the old data comes back
         logger.error("restore.swap_failed", error = str(exc))

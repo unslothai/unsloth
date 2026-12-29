@@ -13,7 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from studio_mcp import loading
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.forward import forward
-from studio_mcp.inputs import ImageInput, data_url, resolve_image, sniff_image
+from studio_mcp.inputs import (
+    SKIP_BLANK,
+    SKIP_BLANK_IMAGES,
+    ImageInput,
+    OptionalImageInput,
+    data_url,
+    resolve_image,
+    sniff_image,
+)
 from studio_mcp.media import (
     INLINE_CAP,
     ReturnMedia,
@@ -195,10 +203,12 @@ async def generate_image(
         ),
     ] = None,
     batch_size: Optional[int] = None,
-    init_image: Optional[ImageInput] = None,
-    mask_image: Optional[ImageInput] = None,
-    reference_images: Annotated[Optional[list[ImageInput]], Field(max_length = 9)] = None,
-    workflow: Optional[Literal["edit", "reference", "outpaint"]] = None,
+    init_image: OptionalImageInput = None,
+    mask_image: OptionalImageInput = None,
+    reference_images: Annotated[
+        Optional[list[ImageInput]], Field(max_length = 9), SKIP_BLANK_IMAGES
+    ] = None,
+    workflow: Annotated[Optional[Literal["edit", "reference", "outpaint"]], SKIP_BLANK] = None,
     reference_resolution: Annotated[
         Optional[int],
         Field(
