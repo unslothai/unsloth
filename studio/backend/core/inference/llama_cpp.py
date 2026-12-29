@@ -35699,6 +35699,10 @@ class LlamaCppBackend:
                 avail_mib = self._available_system_memory_mib()
             if commit_headroom_mib is None:
                 commit_headroom_mib = _windows_host_commit_headroom_mib()
+                pagefile = _windows_pagefile_state()
+                # Windows grows the page file during the load, as the card cap already counts.
+                if commit_headroom_mib is not None and pagefile is not None:
+                    commit_headroom_mib += pagefile.growth_mib
             return self._windows_host_commit_refusal_message(
                 private, avail_mib, commit_headroom_mib
             )
