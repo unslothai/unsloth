@@ -34259,12 +34259,23 @@ class LlamaCppBackend:
                     f"vulkan GPU probe exited {result.returncode}: {result.stderr.strip()}"
                 )
                 # An x64 Python on Windows ARM64 cannot load the ARM64 module; llama-server itself can.
+                # Only the Default executable may take this unqualified fallback. Named
+                # runtimes list devices through _run_selected_probe with their own fresh checks.
                 if "[WinError 193]" in result.stderr:
-                    rows = LlamaCppBackend._listed_vulkan_rows(binary)
-                    if rows:
-                        _load_probe_memo_put("vulkan_outcome", binary, "devices")
-                        _load_probe_memo_put("vulkan", binary, rows)
-                        return rows
+                    default_binary = LlamaCppBackend._find_llama_server_binary()
+                    try:
+                        is_default = bool(
+                            default_binary
+                            and Path(binary).resolve(strict=True) == Path(default_binary).resolve(strict=True)
+                        )
+                    except (OSError, RuntimeError):
+                        is_default = False
+                    if is_default:
+                        rows = LlamaCppBackend._listed_vulkan_rows(binary)
+                        if rows:
+                            _load_probe_memo_put("vulkan_outcome", binary, "devices")
+                            _load_probe_memo_put("vulkan", binary, rows)
+                            return rows
                 # Suspect only, never proof: a driver can fault on exit after listing a device.
                 _crashed = LlamaCppBackend._is_signal_crash(result.returncode) or (
                     sys.platform == "win32" and LlamaCppBackend._is_abort_exit(result.returncode)
