@@ -109,18 +109,20 @@ def test_an_offloaded_experts_module_is_left_to_transformers(tmp_path):
     packed_ep._zoo_backend()
     ckpt = str(tmp_path / "ckpt")
     ckpt_load._write_checkpoint(ckpt, "nvfp4")
-    model = _load(
-        ckpt,
-        device_map = {
-            "model.embed_tokens": "cpu",
-            "model.layers.0": "disk",
-            "model.layers.1": "cpu",
-            "model.norm": "cpu",
-            "model.rotary_emb": "cpu",
-            "lm_head": "cpu",
-        },
-        offload_folder = str(tmp_path / "offload"),
-    )
+    device_map = {
+        "model.embed_tokens": "cpu",
+        "model.layers.0": "disk",
+        "model.layers.1": "cpu",
+        "model.norm": "cpu",
+        "model.rotary_emb": "cpu",
+        "lm_head": "cpu",
+    }
+    offload = dict(device_map = device_map, offload_folder = str(tmp_path / "offload"))
+    if not loader._transformers_scales_experts():
+        with pytest.raises(loader._ExpertsWouldBeRandom):
+            _load(ckpt, **offload)
+        return
+    model = _load(ckpt, **offload)
     assert loader._PLAN_ATTR not in model.__dict__
     assert not any(
         n.startswith(loader._PLACEHOLDER) for m in model.modules() for n in m._parameters

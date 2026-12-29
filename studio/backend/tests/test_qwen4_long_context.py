@@ -170,6 +170,25 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
         assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == want
 
 
+@pytest.mark.parametrize("files", ["", "_v35"])
+def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, files):
+    card = {"total_mib": 12288, "width": 16, "avail_mib": 57 * 1024}
+    profiles = {
+        "empty_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 11962},
+        "more_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 12250},
+        "more_4070": {**card, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "free_mib": 12250},
+    }
+    cells = [f"cuda-linux|qwen4_35b_a3b_iq3xxs{files}|v12|g4|r64|{name}" for name in profiles]
+    rows = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    empty, more, rtx40 = (rows[cell] for cell in cells)
+    assert [H.flag(r[2], "--ubatch-size") for r in (empty, more, rtx40)] == ["1536", "2048", "2048"]
+    assert {H.flag(r[2], "-c") for r in (empty, more, rtx40)} == {"131072"}
+    assert more[0]["env_added"] == empty[0]["env_added"]
+    for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
+        assert name in more[0]["env_added"], name
+        assert name not in rtx40[0]["env_added"], name
+
+
 def test_iq3_keeps_more_vram_free_while_it_lends():
     def target(
         quant,
@@ -394,9 +413,10 @@ W12 = {
     "width": 16,
 }
 W12_40 = {**W12, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9")}
+W12_30 = {**W12, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6")}
 
 
-def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
+def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
     iq3, q4 = (f"cuda-win|qwen4_35b_a3b_{q}|v12|g4|" for q in ("iq3xxs", "q4kxl"))
     grow = {
         "w50": W12,
@@ -404,11 +424,14 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
         "desktop": {**W12, "free_mib": 11520},
         "busy": {**W12, "free_mib": 11000},
         "least": {**W12, "free_mib": 10600},
+        "w40": W12_40,
+        "w40_busy": {**W12_40, "free_mib": 11000},
+        "w30": W12_30,
+        "w30_least": {**W12_30, "free_mib": 10600},
     }
     keep = {
         "full": {**W12, "free_mib": 10599},
-        "w40": W12_40,
-        "w40_busy": {**W12_40, "free_mib": 11000},
+        "w40_full": {**W12_40, "free_mib": 10599},
         "x4": {**W12, "width": 4},
         "picked": {**W12, "ctx": 65536},
         "slots": {**W12, "n_parallel": 2},
@@ -468,11 +491,14 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
             "LLAMA_KV_LEND_SHRINK_FIRST": "1",
             "LLAMA_KV_LEND_STEP": "8192",
             "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
-            "LLAMA_MOE_EXPERTS_AT": "1",
-            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
-            "LLAMA_MOE_PROMPT_CHAIN": "1",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
         }
+        if cell.startswith(q4) or not name.startswith(("w40", "w30")):
+            want |= {
+                "LLAMA_MOE_EXPERTS_AT": "1",
+                "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+                "LLAMA_MOE_PROMPT_CHAIN": "1",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+            }
         assert new == want, cell
         retry = row["retry_argv"]
         assert _flag(retry, "-c") == "32768", cell

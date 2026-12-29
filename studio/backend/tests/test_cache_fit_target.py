@@ -133,6 +133,25 @@ def test_gemma_on_rocm_raises_the_target_once(have):
     assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
 
 
+@pytest.mark.parametrize(
+    "free, want",
+    [
+        ((11891,), "880"),
+        ((13312,), "880"),
+        ((10240,), "768"),
+        ((13313,), "768"),
+        ((15900,), "768"),
+        (None, "768"),
+    ],
+)
+def test_gemma_on_a_12gb_radeon_card_leaves_room_for_pictures(monkeypatch, free, want):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd(want)
+    assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4", 0, free) is None
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd("768")
+
+
 def test_rocm_reserves_sit_on_top_of_memory_the_driver_hides():
     assert L._rocm_lend_fit_target_argv(_cmd("2012"), LEND, "qwen4exp", 1500) == _cmd("2620")
     steps = {**LEND, "LLAMA_KV_LEND_STEP": "16384"}
@@ -332,6 +351,14 @@ def test_gemma_on_16gb_that_lends_nothing_gets_the_floor_alone(linux):
     # The same launch with f16 K/V (builds that cannot keep the cache while they lend) was not measured.
     assert L._measured_reserve(_g16(), {}, "gemma4", CARD16) is None
     assert L._measured_reserve(q8[:-2], {}, "gemma4", CARD16) is None
+
+
+def test_gemma_on_a_tesla_t4_gets_the_same_floor(linux):
+    q8 = [*_g16(ctx = "178176"), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    row = L._measured_reserve(q8, {}, "gemma4", (15360,))
+    assert (row.fit_target, row.grow_floor) == (512, 288)
+    assert L._measured_reserve(q8, {}, "gemma4", (14336,)) is None
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", (15360,)) is None
 
 
 def test_the_measured_reserve_stays_off_on_windows(monkeypatch):

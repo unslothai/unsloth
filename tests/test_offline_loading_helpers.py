@@ -6,6 +6,7 @@ import traceback
 
 import pytest
 
+from unsloth import _no_network as N
 from unsloth.models import loader_utils as L
 
 
@@ -283,10 +284,10 @@ def test_force_offline_restores_on_exception(monkeypatch):
 
 
 def test_force_offline_depth_returns_to_zero():
-    assert L._force_offline_depth == 0
+    assert N._force_offline_depth == 0
     with L._force_hf_offline():
-        assert L._force_offline_depth == 1
-    assert L._force_offline_depth == 0
+        assert N._force_offline_depth == 1
+    assert N._force_offline_depth == 0
 
 
 def test_reset_hf_sessions_is_safe():
@@ -356,7 +357,7 @@ def test_retry_once_on_offline_error_then_succeed(monkeypatch):
     assert len(calls) == 2
     assert not calls[0].get("local_files_only")
     assert calls[1].get("local_files_only") is True
-    assert L._force_offline_depth == 0
+    assert N._force_offline_depth == 0
 
 
 def test_no_retry_on_non_offline_error(monkeypatch):
@@ -387,7 +388,7 @@ def test_no_retry_when_already_offline_via_kwarg(monkeypatch):
 
     assert fake("model", local_files_only = True) == "ok"
     assert len(calls) == 1
-    assert L._force_offline_depth == 0
+    assert N._force_offline_depth == 0
 
 
 def test_offline_error_when_already_offline_propagates(monkeypatch):
@@ -402,7 +403,7 @@ def test_offline_error_when_already_offline_propagates(monkeypatch):
     with pytest.raises(ConnectionError):
         fake("model")
     assert len(calls) == 1
-    assert L._force_offline_depth == 0
+    assert N._force_offline_depth == 0
 
 
 def test_kwargs_preserved_across_retry(monkeypatch):
@@ -573,7 +574,7 @@ def test_a_successful_retry_is_unchanged(monkeypatch):
         return "loaded from cache"
 
     assert fake("model") == "loaded from cache"
-    assert L._force_offline_depth == 0
+    assert N._force_offline_depth == 0
 
 
 def test_the_failed_attempt_is_not_pinned_by_the_error_it_raised(monkeypatch):

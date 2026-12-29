@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 
+import { CardGlow } from "@/components/card-glow";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -383,7 +384,7 @@ function Way({
   icon,
   title,
   line,
-  colours: [one, two],
+  colours,
   onClick,
 }: {
   icon: IconSvgElement;
@@ -398,10 +399,9 @@ function Way({
       onClick={onClick}
       className="group/way relative flex min-h-36 cursor-pointer flex-col justify-end gap-1 overflow-hidden rounded-[26px] bg-card p-5 text-left shadow-[var(--composer-shadow)] outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
     >
-      <span
-        aria-hidden={true}
-        className="absolute -right-8 -top-14 size-44 rounded-full opacity-45 blur-2xl transition-opacity duration-300 group-hover/way:opacity-70"
-        style={{ background: `linear-gradient(140deg, ${one}, ${two})` }}
+      <CardGlow
+        colours={colours}
+        className="opacity-45 transition-opacity duration-300 group-hover/way:opacity-70"
       />
       <HugeiconsIcon
         icon={icon}

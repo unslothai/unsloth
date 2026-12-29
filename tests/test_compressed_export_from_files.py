@@ -804,6 +804,46 @@ def test_model_classes_of_unsloth_are_exported_in_their_own_process(tmp_path, ki
     _loads_right(model, tmp_path / "o")
 
 
+@pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "NVFP4A16"])
+def test_deepseek_v41_with_the_names_of_its_release_is_exported_and_loads(
+    tmp_path, monkeypatch, scheme
+):
+    _llm_compressor(), _transformers_5()
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "config.json").write_text(json.dumps({"model_type": "deepseek_v41"}))
+    try:
+        assert child._register_own_model(str(tmp_path / "m"))
+        model = _tiny(tmp_path / "m", "deepseek_v41")
+    except (ImportError, KeyError):
+        pytest.skip("no deepseek_v41 with this Transformers")
+    path = tmp_path / "m" / "model.safetensors"
+    tensors = {name.removeprefix("model."): x for name, x in load_file(path).items()}
+    assert "layers.0.ffn.experts.0.w1.weight" in tensors
+    save_file(tensors, path, metadata = {"format": "pt"})
+    got, _ = _run(monkeypatch, tmp_path / "m", tmp_path / "o", scheme)
+    assert sum(".experts." in x and x.endswith("weight_scale") for x in got) == 2 * 3 * 3
+    _loads_right(model, tmp_path / "o")
+    assert shards.lost_experts(model, tmp_path / "o") == []
+    (path,) = (tmp_path / "o").glob("*.safetensors")
+    save_file({x: y for x, y in got.items() if not x.startswith("layers.1.ffn.experts.")}, path)
+    assert shards.lost_experts(model, tmp_path / "o") == [
+        f"model.layers.1.mlp.experts.{x}" for x in ("gate_up_proj", "down_proj")
+    ]
+
+
+def test_deepseek_v41_leaves_packed_layers_alone_when_it_sets_up_missing_weights():
+    modeling = pytest.importorskip("unsloth.models.deepseek_v41.modeling")
+    packed = nn.Linear(4, 4)
+    del packed.weight
+    packed.weight_packed = nn.Parameter(torch.ones(4, 2, dtype = torch.uint8), requires_grad = False)
+    config = types.SimpleNamespace(
+        get_text_config = lambda: types.SimpleNamespace(initializer_range = 0.02)
+    )
+    holder = types.SimpleNamespace(config = config)
+    modeling.DeepseekV41PreTrainedModel._init_weights(holder, packed)
+    assert packed.weight_packed.eq(1).all()
+
+
 @pytest.mark.parametrize("version, refused", [("4.57.6", False), ("5.27.1", True)])
 def test_gpt_oss_with_calibration_samples(version, refused):
     assert child.gpt_oss_needs_its_stacks("gpt_oss", version) is refused
