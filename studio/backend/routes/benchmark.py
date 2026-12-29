@@ -230,9 +230,6 @@ except ImportError:
 router = APIRouter()
 logger = get_logger(__name__)
 
-# Building the lm_eval task index is slow; warm it so the first /tasks doesn't wait.
-threading.Thread(target = _get_task_cache, daemon = True).start()
-
 
 @router.get("/tasks", response_model = BenchmarkTasksResponse)
 async def list_benchmark_tasks(current_subject: str = Depends(get_current_subject)):
