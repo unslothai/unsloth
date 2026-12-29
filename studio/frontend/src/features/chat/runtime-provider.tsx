@@ -612,18 +612,20 @@ class VisionImageAdapter implements AttachmentAdapter {
       return { file, image: await readChatImageDataURL(file) };
     });
     // A draft switch can close the generator at the first yield, before await.
-    this.prepared.set(attachment.id, prepared.catch(() => null));
+    const held = prepared.catch(() => null);
+    this.prepared.set(attachment.id, held);
     yield {
       ...attachment,
       status: { type: "running", reason: "uploading", progress: 0 },
     };
     try {
       const { file } = await prepared;
-      // Removed or sent while reading: yielding would restore the chip.
-      if (!this.prepared.has(attachment.id)) return;
+      // An edit can replace the read under the same attachment ID.
+      if (this.prepared.get(attachment.id) !== held) return;
       yield { ...attachment, name: file.name, contentType: file.type, file };
     } catch (error) {
-      if (!this.prepared.delete(attachment.id)) return;
+      if (this.prepared.get(attachment.id) !== held) return;
+      this.prepared.delete(attachment.id);
       this.toolOnlyIds.delete(attachment.id);
       toast.error(error instanceof Error ? error.message : String(error));
       throw error;

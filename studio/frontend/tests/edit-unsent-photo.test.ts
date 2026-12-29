@@ -276,6 +276,28 @@ test("deleting an edit in the viewer puts back the picture it was made from", as
   assert.equal(await remove("g3"), "photo");
 });
 
+for (const fails of [false, true]) {
+  test(`the original read cannot undo a crop when it ${fails ? "fails" : "finishes"} late`, async (t) => {
+    const original = png("original");
+    let finish = () => {};
+    const { box, open, edit, holds, send, sent, errors } = page(t, {
+      readChatImageDataURL: (file: File) => file === original
+        ? new Promise((resolve, reject) => (finish = () => fails ? reject(new Error("late read")) : resolve("original")))
+        : images.readChatImageDataURL(file),
+    });
+    const reading = box.addAttachment(original);
+    await settled();
+    open();
+    await edit(0, "crop");
+    finish();
+    await reading;
+    assert.deepEqual(await holds(), ["crop"]);
+    await send();
+    assert.deepEqual(sent(), ["image/png:crop"]);
+    assert.deepEqual(errors, []);
+  });
+}
+
 test("reopening during encoding still lets the user undo the crop", async (t) => {
   const { box, open, state, canvas, edit, send, sent } = page(t);
   await box.addAttachment(png("original"));
