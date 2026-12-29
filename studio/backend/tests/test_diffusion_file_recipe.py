@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A single file is drawn with its own model's schedule, not with the one of the model that lent its companions."""
-
 import types
 
 import pytest
@@ -91,14 +89,12 @@ def test_a_loaded_file_has_its_own_models_flag(
     from core.inference import diffusion_compat
 
     klein = "klein" in filename
-    # The published files are checked by their width, which the tiny ones do not have.
     monkeypatch.setattr(diffusion_compat, "flux2_inner_dim_for_pick", lambda *a, **k: None)
     source = _tiny_klein() if klein else _tiny_krea2()
     source.register_to_config(is_distilled = companions in (TURBO, KLEIN))
     source.save_pretrained(
         _snapshot(two_roots[1], d.prefer_ungated_mirror(companions, None), "a" * 40)
     )
-    # A card names one base model, although the repo has the files of both.
     repo = _snapshot(two_roots[1], "someone/files", "b" * 40)
     _write_model(source.transformer, repo / filename)
     monkeypatch.setattr(d, "_hf_base_model", lambda *a, **k: companions)

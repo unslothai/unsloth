@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A single file takes its companions from another repo, often a sibling model's; its own name decides the schedule."""
-
 from __future__ import annotations
 
 import os
@@ -16,7 +14,6 @@ from .family_name_match import model_identity
 
 class PublishedModel(NamedTuple):
     repos: tuple[str, ...]
-    # Matched against a name folded to lower-case words joined by "-"; None: known as companions only.
     name: Optional[str]
     is_distilled: Optional[bool] = None
     scheduler: Optional[tuple[str, dict[str, Any]]] = None
@@ -111,7 +108,6 @@ def _names(identifiers: tuple[Optional[str], ...]):
 
 
 def published_model(fam: Any, *identifiers: Optional[str]) -> Optional[PublishedModel]:
-    """The first name that says which model it is decides; one that names two says nothing."""
     rows = _PUBLISHED.get(getattr(fam, "name", None), ())
     for name in _names(identifiers) if rows else ():
         hits = [row for row in rows if row.name and re.search(row.name, name)]
@@ -131,7 +127,6 @@ def _model_of_base(fam: Any, base: Optional[str]) -> Optional[PublishedModel]:
 def sibling_companions(
     fam: Any, base: Optional[str], *identifiers: Optional[str]
 ) -> Optional[PublishedModel]:
-    """The file's own model when ``base`` is another published one; None for a base of the user's own."""
     companions = _model_of_base(fam, base)
     own = published_model(fam, *identifiers) if companions is not None else None
     return None if own is companions else own
