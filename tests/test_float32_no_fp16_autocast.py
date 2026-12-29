@@ -349,7 +349,6 @@ def test_a_float32_load_that_trains_under_bf16_says_so_and_names_the_switch():
 
 @pytest.mark.parametrize("model_dtype", [torch.float32, torch.bfloat16])
 def test_the_switch_trains_a_float32_load_in_float32(model_dtype):
-    # A float32 load of a bf16 checkpoint keeps bfloat16 in its config.
     kwargs = dict(bf16_supported = True, user_float32 = "1", embed_dtype = torch.float32)
     args, env = _run(model_dtype, float32_training = "1", **kwargs)
     assert (args.fp16, args.bf16) == (False, False)
@@ -371,7 +370,7 @@ def test_the_switch_changes_only_a_float32_load_without_flags():
 def test_the_switch_works_on_a_config_an_earlier_trainer_used():
     args, _ = _run(torch.float32, bf16_supported = True)
     assert args.bf16 is True
-    args.bf16_full_eval = True  # the trainer copies the picked precision to evaluation
+    args.bf16_full_eval = True
     args, env = _run(torch.float32, bf16_supported = True, float32_training = "1", args = args)
     assert (args.fp16, args.bf16, args.bf16_full_eval) == (False, False, False)
     assert env["ACCELERATE_MIXED_PRECISION"] == "no"
