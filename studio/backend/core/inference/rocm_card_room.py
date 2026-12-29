@@ -236,6 +236,12 @@ def _done(state: Any) -> dict:
         return new
 
 
+def new_kernels_ahead(pipe: Any) -> None:
+    done = getattr(pipe, "__dict__", {}).get(_DONE_ATTR)
+    if done is not None:
+        done["loras"] = None
+
+
 def _state_device(state: Any) -> Any:
     """``state.device`` has no index, and a pooled thread may still be on another card."""
     device = getattr(state, "device", None)

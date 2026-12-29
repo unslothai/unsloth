@@ -437,6 +437,18 @@ def _modelscope_snapshot_or_none(repo_id):
         return None
 
 
+def _modelscope_base_config(base):
+    """ModelScope folder with the config of an adapter's base: its weights come from there too. `base` if not mirrored."""
+    if not USE_MODELSCOPE or not isinstance(base, str) or os.path.exists(base):
+        return base
+    from modelscope import snapshot_download
+
+    try:
+        return snapshot_download(base, allow_file_pattern = ["*.json", "*.py"])
+    except Exception:
+        return base
+
+
 def _revision_for_tokenizer_repo(
     tokenizer_name,
     model_name,
@@ -1971,6 +1983,7 @@ _VLLM_ENGINE_KWARGS = (
     "return_args",
     "training",
     "speculative_config",
+    "tokenizer_path",
 )
 
 
@@ -2210,6 +2223,8 @@ def _probe_checkpoint_configs(
         )
     model_type_config = peft_config if peft_config is not None else model_config
     pin = None
+    named = getattr(peft_config, "base_model_name_or_path", None)
+    base = _modelscope_base_config(named)
     if peft_config is not None and adapter_fp8_source is None:
         # PEFT's own field for the base; `revision` here names the adapter.
         pin = getattr(peft_config, "revision", None)
@@ -2219,14 +2234,16 @@ def _probe_checkpoint_configs(
             adapter_fp8_source = {"revision": pin}
             try:
                 model_type_config = _adapter_base_config(
-                    peft_config.base_model_name_or_path, token, trust_remote_code, kwargs, pin
+                    base, token, trust_remote_code, kwargs, pin
                 )
             except Exception:  # Our copy may load instead of this base.
                 pin = None
-    if pin is None and peft_config is not None and isinstance(token, str) and token:
-        model_type_config = _adapter_base_config(
-            peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
-        )
+    if (
+        pin is None
+        and peft_config is not None
+        and (base != named or (isinstance(token, str) and token))
+    ):
+        model_type_config = _adapter_base_config(base, token, trust_remote_code, kwargs)
     model_types = get_transformers_model_type(
         model_type_config, trust_remote_code = trust_remote_code
     )
@@ -2911,6 +2928,9 @@ class FastLanguageModel(FastLlamaModel):
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
+        elif is_peft and modelscope_dir is not None:
+            # Weights and tokenizer of a ModelScope adapter are in its folder; the Hub may not have the repo.
+            old_model_name = modelscope_dir
         _raise_if_modeling_ignores_config(model_config, model_types)
         if len(model_types) == 1:
             model_type = model_types[0]
@@ -3100,7 +3120,13 @@ class FastLanguageModel(FastLlamaModel):
             fast_inference, model_name = fast_inference_setup(model_name, model_config)
 
         tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name, kwargs, False, hub_adapter, fast_inference
+            old_model_name,
+            kwargs,
+            False,
+            hub_adapter,
+            _vllm_will_load_weights(fast_inference, kwargs.get("num_labels")),
+            is_peft,
+            model_config,
         )
 
         # For PEFT, model_name is the base model here, while `revision` names the adapter.
@@ -3927,6 +3953,9 @@ class FastModel(FastBaseModel):
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
+        elif is_peft and modelscope_dir is not None:
+            # Weights and tokenizer of a ModelScope adapter are in its folder; the Hub may not have the repo.
+            old_model_name = modelscope_dir
         model_types_all = ",".join(model_types) + ","
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
             peft_config is not None and "glm5_next" in model_types
@@ -3967,7 +3996,7 @@ class FastModel(FastBaseModel):
         if diffusion_config is None and peft_config is not None:
             try:
                 diffusion_config = _adapter_base_config(
-                    peft_config.base_model_name_or_path,
+                    _modelscope_base_config(peft_config.base_model_name_or_path),
                     token,
                     trust_remote_code,
                     kwargs,
@@ -4616,7 +4645,9 @@ class FastModel(FastBaseModel):
             kwargs,
             _checkpoint_needs_processor(model_config, auto_model, is_vlm),
             hub_adapter,
-            fast_inference,
+            fast_inference and is_vLLM_available(),
+            is_peft,
+            model_config,
         )
 
         load_in_4bit_kwargs = load_in_4bit

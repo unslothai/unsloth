@@ -3529,6 +3529,11 @@ def gguf_packed_config_scope(fn):
             except Exception as error:
                 # Before the recorded GGUF retry: a failure of the retry would hide this error.
                 raise_if_transformers_too_old_in_chain(error, handling)
+                # The Hub's repo of the same name can be someone else's.
+                if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1" and not os.path.exists(
+                    model_name
+                ):
+                    raise
                 # An adapter trained on a GGUF records the file, as its base may hold only GGUFs.
                 retry = recorded_gguf_retry_kwargs(model_name, kwargs)
                 if retry is not None:

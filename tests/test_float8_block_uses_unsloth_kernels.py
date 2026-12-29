@@ -276,15 +276,16 @@ def test_mslk_counts_only_where_torchao_runs_it(monkeypatch, capability, uses):
     assert probe(torch.device("cuda", 0)) is uses
 
 
-def test_a_trainable_block_weight_stays_with_torchao_without_gradients(monkeypatch):
+@pytest.mark.parametrize("gradients", [False, True])
+def test_a_trainable_block_weight_only_generates_in_unsloths_kernel(monkeypatch, gradients):
     layer = _weight(monkeypatch, "block", 256, 512)
     layer.weight.requires_grad_(True)
     ran = []
-    monkeypatch.setattr(U, "fp8_linear", lambda *a: ran.append("unsloth"))
+    monkeypatch.setattr(U, "fp8_linear", lambda X, *a: ran.append("unsloth") or X)
     monkeypatch.setattr(torch.nn.functional, "linear", lambda *a: ran.append("torchao"))
-    with torch.no_grad():
+    with torch.set_grad_enabled(gradients):
         loader_utils._float8_tensor_linear_forward(layer, torch.zeros(2, 512, dtype = torch.bfloat16))
-    assert ran == ["torchao"]
+    assert ran == ["torchao" if gradients else "unsloth"]
 
 
 @pytest.mark.parametrize("fast", [False, True])
