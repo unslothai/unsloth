@@ -167,15 +167,23 @@ def test_the_switches_keep_16_bits(load, monkeypatch, name):  # noqa: F811
     assert (status["transformer_quant"], build) == (None, [])
 
 
+@pytest.mark.parametrize("card", [RX9060XT, RX9070GRE, RX9060XT_8GB])
 @pytest.mark.parametrize(
     "total, available, int8",
-    [(15_800, 12_500, False), (31_415, 15_000, False), (23_800, 20_000, True)],
+    [
+        (15_800, 12_500, False),
+        (31_415, 15_000, False),
+        (31_415, 17_000, False),
+        (31_415, 27_000, True),
+        (23_800, 20_000, True),
+    ],
 )
-def test_auto_needs_the_ram_to_page_lock_int8(load, monkeypatch, total, available, int8):  # noqa: F811
+def test_auto_needs_the_ram_to_page_lock_int8(load, monkeypatch, card, total, available, int8):  # noqa: F811
+    _loaded_pipe(monkeypatch, 24_454)
     _pc(monkeypatch, available, total)
-    status, build, _ = load(KREA, RX9060XT)
+    status, build, _ = load(KREA, card)
     assert (status["transformer_quant"], build) == (("int8", [True]) if int8 else (None, []))
-    assert load(KREA, RX9060XT, transformer_quant = "int8")[0]["transformer_quant"] == "int8"
+    assert load(KREA, card, transformer_quant = "int8")[0]["transformer_quant"] == "int8"
 
 
 def test_precision_off_and_low_vram_are_not_touched(load):  # noqa: F811
@@ -210,8 +218,9 @@ def test_int8_built_in_ram_is_page_locked_in_a_pc_with_32_gb(monkeypatch):
     assert dm._streamed_pin_plan(25_081, 4_128) == (False, True)
 
 
-def test_ram_the_int8_weights_keep_is_not_given_to_the_encoders(monkeypatch):
-    _pc(monkeypatch, available = 2_000)
+@pytest.mark.parametrize("available, total", [(2_000, 31_415), (500, 15_800)])
+def test_ram_the_int8_weights_keep_is_not_given_to_the_encoders(monkeypatch, available, total):
+    _pc(monkeypatch, available, total)
     assert dm._streamed_pin_plan(12_672, 4_128, reclaimable_mib = 12_500) == (False, False)
 
 
