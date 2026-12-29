@@ -106,6 +106,22 @@ def test_a_general_question_reaches_every_long_file_of_the_main_chat(rag_conn, m
     assert 'source="handbook.txt"' in found and 'source="rota.txt"' in found
 
 
+def test_a_named_long_file_of_the_main_chat_gives_more_than_its_opening(rag_conn, monkeypatch):
+    _add(rag_conn, "side", "s", "gym.txt", GYM)
+    _add(rag_conn, "main", "m1", "handbook.txt", *_long(VOUCHER))
+    assert _found("What does handbook.txt conclude?").count('source="handbook.txt"') > 1
+
+    _add(rag_conn, "main", "m2", "rota.txt", *(f"Lena {text}" for text in _long("")))
+    found = _found("Does handbook.txt mention Lena?")
+    assert 'source="handbook.txt"' in found and 'source="rota.txt"' in found
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no embedder")
+
+    monkeypatch.setattr(embeddings, "encode", broken)
+    assert 'source="handbook.txt"' in _found("What does handbook.txt conclude?")
+
+
 @pytest.mark.parametrize("window", [8_192, 32_768])
 def test_files_too_long_to_send_whole_are_searched(rag_conn, window):
     _add(rag_conn, "main", "m", "handbook.txt", *_long(VOUCHER))

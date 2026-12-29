@@ -18167,12 +18167,16 @@ def _build_rag_autoinject(
                     # A long document may be shortened later by the stored text of its passages.
                     column_names = not long_document,
                 )
+                proj = None
                 try:
                     scope_kwargs = _scope_retrieval_kwargs(rag_scope)
                     proj = search(**scope_kwargs)
                     if "scope_thread_id" in companion:
-                        if not proj and scope_kwargs["mode"] == "lexical":
-                            proj = search(mode = "hybrid")
+                        # A named file's cover counts as a hit, so look for real ones without it.
+                        if scope_kwargs["mode"] == "lexical" and not search(
+                            top_k = 1, name_thread_documents = False, **scope_kwargs
+                        ):
+                            proj = search(mode = "hybrid") or proj
                         covered = _cover_thread_attachments(
                             query,
                             beside_thread_id,
@@ -18186,7 +18190,6 @@ def _build_rag_autoinject(
                             proj = (None, covered[0])
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("RAG retrieval beside a whole document failed: %s", exc)
-                    proj = None
                 if proj is not None:
                     merged = sources + proj[1]
                     trimmed = _trim(render_sources(merged), merged, budget, keep_first = len(sources))
