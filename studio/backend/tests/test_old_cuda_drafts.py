@@ -101,6 +101,28 @@ def test_typed_drafts_win(user):
     assert _run("--spec-default", user = user) is None
 
 
+@pytest.mark.parametrize("user", [["-md", "d.gguf"], ["--model-draft=d.gguf"]])
+def test_a_typed_drafter_wins(user):
+    assert _run("--parallel 5 --spec-default -md d.gguf", user = user) is None
+
+
+@pytest.mark.parametrize(
+    "user", [["--top-k", "40"], ["--temp", "-1"], ["--no-mmap"], ["--alias", ""]]
+)
+def test_other_typed_arguments_keep_the_limit(user):
+    assert _run("--parallel 4 --spec-default", user = user) == _run("--parallel 4 --spec-default")
+
+
+@pytest.mark.parametrize(
+    "slots, shares_rows, want", [(1, True, 7), (4, True, 4), (4, False, None), (5, True, None)]
+)
+def test_ngram_simple_is_limited_too(slots, shares_rows, want):
+    argv, env = _run(f"--parallel {slots} --spec-type ngram-simple", shares_rows = shares_rows)
+    tail = f"ngram-simple --spec-ngram-simple-size-m {want}" if want else "none"
+    assert argv == f"--parallel {slots} --spec-type {tail}"
+    assert env == ({ROWS: "4"} if want == 4 else {})
+
+
 def test_other_builds_drafters_and_the_switch(monkeypatch):
     assert _run("--spec-default", caps = {"ngram_mod_flavor": "legacy"}) is None
     assert _run("--jinja") is None
@@ -136,6 +158,7 @@ def test_cards_below_61_get_the_limit(monkeypatch, sm):
     env = {"A": "1"}
     assert b._old_cuda_spawn(CMD, env, (0,), None) == (SHORT, {"A": "1", ROWS: "4"})
     assert b._old_cuda_spawn(CMD, env, None, None)[0] == SHORT
+    assert b._old_cuda_spawn(CMD, env, (0,), ["--top-k", "40"])[0] == SHORT
     assert env == {"A": "1"}
 
 

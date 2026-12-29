@@ -18019,7 +18019,11 @@ def _old_cuda_draft_launch(
     if (
         _moe_switch(_OLD_CUDA_DRAFTS_ENV) == "off"
         or (caps or {}).get("ngram_mod_flavor") != "new"
-        or any(_flag_name(str(a)).startswith("--spec-") for a in user_args or ())
+        # _flag_name is None for a flag's value.
+        or any(
+            (_flag_name(str(a)) or "").startswith(("--spec-", "--model-draft", "-md"))
+            for a in user_args or ()
+        )
     ):
         return None
     out = list(cmd)
@@ -18030,7 +18034,8 @@ def _old_cuda_draft_launch(
         t for t in str(_last_flag_value(out, frozenset({"--spec-type"})) or "").split(",") if t
     ]
     drafters = [t for t in types if t.startswith("draft-") or t == "mtp"]
-    if not drafters and "ngram-mod" not in types:
+    copies = [t for t in types if t in ("ngram-mod", "ngram-simple")]
+    if not drafters and not copies:
         return None
 
     def put(flag: str, value: int) -> None:
@@ -18052,8 +18057,8 @@ def _old_cuda_draft_launch(
         # The chats that draft share what is left (llama.cpp shares at least one a chat).
         n_max = _OLD_CUDA_STEP_ROWS - slots
         env = {_SPEC_LONG_ROWS_ENV: str(n_max)}
-    if n_max < 3 and "ngram-mod" in types:
-        types = [t for t in types if t != "ngram-mod"]
+    if n_max < 3:
+        types = [t for t in types if t not in copies]
     if n_max < 1:
         types = []
         for flag in ("--model-draft", "-md"):
@@ -18066,6 +18071,8 @@ def _old_cuda_draft_launch(
         knobs = _build_ngram_mod_flags(caps, n_min = min(_OLD_CUDA_NGRAM_N_MIN, n_max), n_max = n_max)
         for flag, value in list(zip(knobs[::2], knobs[1::2]))[1:]:
             put(flag, int(value))
+    if "ngram-simple" in types:
+        put("--spec-ngram-simple-size-m", n_max)
     return (out, env) if out != list(cmd) or env.get(_SPEC_LONG_ROWS_ENV) else None
 
 
