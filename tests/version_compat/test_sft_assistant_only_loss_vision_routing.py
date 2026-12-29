@@ -310,6 +310,38 @@ def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
     assert "Unsloth" not in str(raised.value)
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_vision_full_loss_keeps_earlier_answers_unless_collator_overrides(tmp_path, explicit):
+    from trl import SFTTrainer
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load("trl-internal-testing/tiny-Gemma3ForConditionalGeneration")
+    rows = [
+        {
+            "images": row["images"],
+            "prompt": row["messages"][:-1],
+            "completion": row["messages"][-1:],
+        }
+        for row in _vision_rows()
+    ]
+    options = {"completion_only_loss": True} if explicit else {}
+    collator = UnslothVisionDataCollator(model, processor, **options)
+    args = _config(tmp_path, False)
+    args.completion_only_loss = False
+    trainer = SFTTrainer(
+        model = model,
+        processing_class = processor,
+        args = args,
+        data_collator = collator,
+        train_dataset = rows,
+    )
+    kept = _kept(processor, _first_batch(trainer))
+    assert "It is red." in kept
+    assert ("A red square." in kept) == (not explicit)
+    assert ("What color is it?" in kept) == (not explicit)
+    assert collator.completion_only_loss is True
+
+
 def test_vision_without_assistant_only_loss_is_unchanged(tmp_path):
     from datasets import Dataset
     from trl import SFTTrainer

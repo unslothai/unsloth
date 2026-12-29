@@ -112,6 +112,7 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         "_deferring_check",
         "_mm_rope_index",
         "_own_max_seq_length",
+        "_own_completion_only_loss",
         "_config_max_length",
     )
 
@@ -124,6 +125,8 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         super().__init__(*args, **kwargs)
         given = args[2] if len(args) > 2 else kwargs.get("max_seq_length")
         self._own_max_seq_length = given is not None
+        # The Zoo constructor also accepts completion_only_loss as its twelfth positional argument.
+        self._own_completion_only_loss = "completion_only_loss" in kwargs or len(args) >= 12
         self._config_max_length = None
         self._checked_video_paths = set()
         self._padding_free = bool(padding_free)
@@ -262,12 +265,21 @@ def _has_other_token_inputs(batch, shape):
     )
 
 
-def _collator_within(collator, limit):
+def _collator_within(
+    collator,
+    limit,
+    completion_only_loss = None,
+):
     """Subclasses are left alone: they may cut or count rows themselves."""
+    if type(collator) is not UnslothVisionDataCollator:
+        return collator
+    # TRL sets this on its own collator only. Keep the user's instance and explicit choices intact.
+    if completion_only_loss is False and not getattr(collator, "_own_completion_only_loss", True):
+        collator = copy.copy(collator)
+        collator.completion_only_loss = False
     if (
         type(limit) is not int
         or limit <= 0
-        or type(collator) is not UnslothVisionDataCollator
         or getattr(collator, "_own_max_seq_length", True)
         or not collator.max_seq_length
         or collator.max_seq_length <= limit
