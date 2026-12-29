@@ -470,7 +470,6 @@ def test_projects_work_on_another_computer(root, tmp_path, monkeypatch, document
     _restore(made)
     accounts = new.parent / "Accounts" / alice.account_id / "Projects"
     for account, home in ((OWNER, new), (alice, accounts)):
-        # Under the old name, so files copied over from the old computer land in it.
         assert run_as(account, _folder) == home / "Trip-aaaaaaaa"
         project = run_as(account, studio_db.get_chat_project, TRIP)
         assert (project["name"], project["instructions"]) == ("Holiday", "Be brief")

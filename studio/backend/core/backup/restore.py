@@ -197,7 +197,7 @@ def _surely_gone(folder: str, account_id: Optional[str]) -> bool:
     default_home = shared_project_workspaces_root().joinpath(*account, "Projects")
     parent = os.path.dirname(folder)
     try:
-        # An empty folder can be the mount point of an unplugged drive, but Studio's own never is.
+        # An empty parent folder can be an unplugged drive's mount point; Studio's own never is.
         return bool(os.listdir(parent)) or parent == os.path.realpath(default_home)
     except OSError:
         return False
