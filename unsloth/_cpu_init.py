@@ -724,6 +724,8 @@ class FastLanguageModel(FastCPUModel):
 
 
 def _cpu_declare_own_mean_loss(model):
+    """Trainer does not divide by the accumulation steps for a forward with **kwargs: tell it when the loss is a plain
+    mean. Marked as a guess, so apply_accepts_loss_kwargs_fix decides again."""
     import ast
     import inspect
     import textwrap
