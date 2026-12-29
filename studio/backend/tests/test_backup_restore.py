@@ -541,6 +541,19 @@ def test_a_restore_keeps_the_stricter_limits_of_a_chat(root):
         assert studio_db.get_app_setting(f"memory_disabled:{name}") is memory_off
 
 
+def test_a_chat_new_here_still_follows_the_restored_default(root, tmp_path, monkeypatch):
+    studio_db.upsert_chat_settings({"permissionMode": "off"})
+    _chat("inherited", {"temperature": 0.3})
+    made = _back_up(root)
+    _use_home(tmp_path / "other", monkeypatch)
+    storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    _setting("fresh")
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert studio_db.list_chat_settings()["permissionMode"] == "off"
+    assert studio_db.get_chat_thread("inherited")["settings"] == {"temperature": 0.3}
+
+
 def test_a_restore_keeps_the_stricter_limits_of_a_project(root):
     loose = {"memoryMode": "default", "sandboxWorkingFolder": False, "folderSkills": True}
     strict = {"memoryMode": "off", "sandboxWorkingFolder": True, "folderSkills": False}

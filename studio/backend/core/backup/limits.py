@@ -144,11 +144,17 @@ def _limit_settings(restored: sqlite3.Connection, live: sqlite3.Connection, tabl
 def _limit_projects(restored: sqlite3.Connection, live: sqlite3.Connection) -> None:
     query = f"SELECT id, {', '.join(PROJECT_COLUMNS)} FROM main.chat_projects"
     here = _rows(live, query)
+    if not here:
+        return
     for project, saved in _rows(restored, query).items():
-        limits = zip(PROJECT_COLUMNS.values(), here.get(project, saved), saved)
+        if project not in here:
+            continue
+        limits = [pick(a, b) for pick, a, b in zip(PROJECT_COLUMNS.values(), here[project], saved)]
+        if limits == saved:
+            continue
         restored.execute(
             f"UPDATE main.chat_projects SET {' = ?, '.join(PROJECT_COLUMNS)} = ? WHERE id = ?",
-            (*(limit(*values) for limit, *values in limits), project),
+            (*limits, project),
         )
 
 
@@ -160,9 +166,13 @@ def _default_level(conn: sqlite3.Connection) -> Any:
 def _limit_chats(restored: sqlite3.Connection, live: sqlite3.Connection) -> None:
     query = "SELECT id, settings_json FROM main.chat_threads"
     chats_here = _rows(live, query)
+    if not chats_here:
+        return
     default_here, default = _default_level(live), _default_level(restored)
     for chat, (text,) in _rows(restored, query).items():
-        here, saved = _object(_parse(chats_here.get(chat, [text])[0])), _object(_parse(text))
+        if chat not in chats_here:
+            continue
+        here, saved = _object(_parse(chats_here[chat][0])), _object(_parse(text))
         # A chat without a level of its own follows the default.
         level = saved.get("permissionMode") or default
         limited = _level(here.get("permissionMode") or default_here, level)
