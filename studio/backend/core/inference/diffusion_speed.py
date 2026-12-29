@@ -2602,6 +2602,31 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
     return engaged
 
 
+def fuse_denoiser_projections(pipe: Any, logger: Any = None) -> None:
+    unet = _denoiser_unet(pipe)
+    for module in _denoiser_dits(pipe) if unet is None else [unet]:
+        if callable(getattr(module, "fuse_qkv_projections", None)):
+            module.fuse_qkv_projections()
+    drop_unfused_projections(unet, logger)
+
+
+def unfuse_denoiser_projections(pipe: Any) -> None:
+    """Back to to_q / to_k / to_v, which adapters attach to; the joined copies go."""
+    unet = _denoiser_unet(pipe)
+    for module in _denoiser_dits(pipe) if unet is None else [unet]:
+        parts = [m for m in module.modules() if m.__dict__.get("fused_projections") is True]
+        if not parts:
+            continue
+        restore_unfused_projections(module)
+        module.unfuse_qkv_projections()
+        # diffusers' U-Net keeps the joined copies
+        for part in parts:
+            for name in ("to_qkv", "to_kv", "to_added_qkv"):
+                if hasattr(part, name):
+                    delattr(part, name)
+            part.fused_projections = False
+
+
 DROP_UNFUSED_QKV_ENV = "UNSLOTH_DIFFUSION_DROP_UNFUSED_QKV"
 _DROPPED_ATTR = "_unsloth_dropped_projections"
 

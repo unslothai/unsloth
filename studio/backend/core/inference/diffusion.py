@@ -432,7 +432,7 @@ from .diffusion_speed import (
     unset_speed_on_rocm,
     fused_qkv_added_bytes,
     fresh_compile_count,
-    restore_unfused_projections,
+    unfuse_denoiser_projections,
     int8_gemm_live,
     arm_graphs_after_placement,
     normalize_speed_mode,
@@ -590,6 +590,7 @@ from .diffusion_lora_memory import price_attached_loras, resign_priced_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
 from . import diffusion_lora_slot as lora_slot
+from . import diffusion_lora_uncompiled as lora_uncompiled
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     mapped_upload,
@@ -2604,8 +2605,8 @@ class _LoadState:
     eager_patched: bool = False
     # The load stays eager; generate() engages `default` at the 3rd generation.
     speed_deferred: bool = False
-    # The deferred engagement compiled the denoiser: LoRAs are off until a reload.
-    speed_auto_compiled: bool = False
+    # What diffusion_lora_uncompiled.pause took off this load while a LoRA is on; None: not paused.
+    compile_paused: Optional[dict] = None
     # "compile": the first image's compile, run after the load; any other value: one step. None: nothing.
     after_load: Optional[str] = None
     deferred_static_plan: Optional[dict] = None
@@ -20499,7 +20500,6 @@ class DiffusionBackend:
             family = getattr(state.family, "name", None),
             model_kind = state.kind,
             transformer_quant = state.transformer_quant,
-            compiled = "compiled" in (getattr(state, "speed_optims", ()) or ()),
             base_repo = getattr(state, "base_repo", None),
         )
         if unavailable:
@@ -20541,8 +20541,8 @@ class DiffusionBackend:
                 if kron or not mirror_cfg_replica_adapter_scales(pipe, logger):
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return
-        # PEFT targets to_q / to_k / to_v, which a fused U-Net may have dropped.
-        restore_unfused_projections(getattr(pipe, "unet", None))
+        # PEFT targets to_q / to_k / to_v, which a fused U-Net neither holds nor reads.
+        unfuse_denoiser_projections(pipe)
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
@@ -21188,7 +21188,6 @@ class DiffusionBackend:
             speed_applied["rocm_weight_pitch"] = True
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
         object.__setattr__(state, "speed_optims", tuple(k for k, v in speed_applied.items() if v))
-        object.__setattr__(state, "speed_auto_compiled", bool(speed_applied.get("compiled")))
         if speed_applied.get("compiled"):
             from .diffusion_multigpu import release_sequence_split_replica
             release_sequence_split_replica(
@@ -21227,12 +21226,25 @@ class DiffusionBackend:
             graph["reason"] = cuda_graph.status_reason(
                 state.pipe, bool(speed_applied.get("cuda_graph"))
             )
+        self._arm_background_compile(state, target)
+        if state.picture_sizes is not None and isinstance(entry, dict):
+            entry["reason"] += "; a new picture size runs uncompiled until it is in use"
+        logger.info(
+            "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
+            ",".join(state.speed_optims) or "none",
+            attention_engaged or "native",
+            "; compiling in the background, this render runs eager"
+            if state.bg_compile is not None
+            else "",
+        )
+
+    def _arm_background_compile(self, state: _LoadState, target: Any) -> None:
         bg_module = _bg_compile_module(
             state.pipe,
             speed_optims = state.speed_optims,
-            speed_mode = SPEED_DEFAULT,
+            speed_mode = state.speed_mode,
             transformer_quant = state.transformer_quant,
-            gguf_transformer = gguf_transformer,
+            gguf_transformer = state.kind == "gguf" and state.transformer_quant is None,
             offload_policy = state.offload_policy,
             transformer_cache = state.transformer_cache,
             cache_auto = state.cache_auto,
@@ -21249,7 +21261,7 @@ class DiffusionBackend:
                     waits = getattr(target, "backend", None) == "rocm",
                 ),
             )
-        if speed_applied.get("compiled"):
+        if "compiled" in state.speed_optims:
             object.__setattr__(
                 state,
                 "picture_sizes",
@@ -21262,15 +21274,25 @@ class DiffusionBackend:
                     resident = state.offload_policy == OFFLOAD_NONE,
                 ),
             )
-            if state.picture_sizes is not None and isinstance(entry, dict):
-                entry["reason"] += "; a new picture size runs uncompiled until it is in use"
-        logger.info(
-            "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
-            ",".join(state.speed_optims) or "none",
-            attention_engaged or "native",
-            "; compiling in the background, this render runs eager"
-            if state.bg_compile is not None
-            else "",
+
+    def _loras_run_beside_the_model(self, state: _LoadState) -> bool:
+        """Adapters that are loaded for a picture, not baked in with the build."""
+        from core.inference import diffusion_lora
+
+        family = getattr(state.family, "name", None)
+        return (
+            family != MINIMAX_H3_IMAGE_FAMILY_NAME
+            and (state.transformer_quant or "").lower()
+            not in diffusion_lora._DIFFUSERS_LORA_BAKED_QUANT
+            and not getattr(state.pipe, _QUANT_FILE_LORA_BAKE_ATTR, False)
+            and _lora_load_block_reason(state.pipe) is None
+            and diffusion_lora.supports_lora(
+                engine = "diffusers",
+                family = family,
+                model_kind = state.kind,
+                transformer_quant = state.transformer_quant,
+                base_repo = getattr(state, "base_repo", None),
+            )
         )
 
     def _probe_rocm_compile_when_idle(self, state: Any) -> None:
@@ -21616,9 +21638,18 @@ class DiffusionBackend:
                             exc,
                         )
 
+                if lora_requested:
+                    if lora_uncompiled.compiled(state) and self._loras_run_beside_the_model(state):
+                        lora_uncompiled.pause(state, logger)
+                elif lora_uncompiled.paused(state) and not aux_pass:
+                    self._apply_loras_with_tp_view(state, None, cancel)
+                    if lora_uncompiled.resume(state, logger):
+                        self._arm_background_compile(state, self._state_device_target(state))
+                uncompiled = lora_uncompiled.paused(state)
+
                 bg = state.bg_compile
                 bg_eager = bg is not None and bg.pending() and not getattr(bg, "later", False)
-                if bg_eager:
+                if bg_eager or uncompiled:
                     bg_token = bg_compile._FORCE_EAGER.set(True)
                 elif (
                     getattr(state, "picture_sizes", None) is not None
@@ -21627,7 +21658,7 @@ class DiffusionBackend:
                 ):
                     size_render = state.picture_sizes.render(learns = batch_idle_race.may_compile())
                 float_seeds = None if bg_eager or aux_pass else self._inline_float_seeds(state)
-                if aux_pass:
+                if aux_pass or uncompiled:
                     # The force-eager signal never reaches a whole-module compiled U-Net on its own.
                     restore_eager_gate = bg_compile.gate_compiled_eager(
                         cuda_graph._denoiser_modules(state.pipe)
@@ -23578,7 +23609,7 @@ class DiffusionBackend:
                     bg.note_eager_generation()
                     if _hires_pass is None or not _hires_pass.defer_bg_kick:
                         kick_bg = True
-                elif size_render is not None and size_render.eager:
+                elif uncompiled or (size_render is not None and size_render.eager):
                     pass  # nothing was compiled for this size yet: the compile cache must not list it
                 else:
                     try:
@@ -24865,7 +24896,6 @@ class DiffusionBackend:
                 "workflows": [],
                 "conditioning": None,
                 "supports_lora": False,
-                "lora_after_reload": False,
                 "supports_controlnet": False,
                 "resolved": None,
                 "generation_defaults": None,
@@ -24912,14 +24942,8 @@ class DiffusionBackend:
             transformer_quant = state.transformer_quant,
             base_repo = getattr(state, "base_repo", None),
         )
-        # Baked adapters ride inside the compiled build.
-        compiled = "compiled" in (getattr(state, "speed_optims", ()) or ()) and not getattr(
-            state.pipe, _QUANT_FILE_LORA_BAKE_ATTR, False
-        )
-        lora_block = _lora_load_block_reason(state.pipe)
-        lora_load_ok = lora_block is None
-        lora_reason = lora_block or diffusion_lora.lora_unavailable_reason(
-            compiled = compiled, **lora_gate
+        lora_reason = _lora_load_block_reason(state.pipe) or diffusion_lora.lora_unavailable_reason(
+            **lora_gate
         )
         baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
         return {
@@ -25023,11 +25047,6 @@ class DiffusionBackend:
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "tp_lora": _tp2_carries_loras_on(state.pipe),
-            # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
-            "lora_after_reload": lora_load_ok
-            and compiled
-            and getattr(state, "speed_auto_compiled", False)
-            and diffusion_lora.supports_lora(compiled = False, **lora_gate),
             "small_host": small_host_engaged_on(state.pipe),
             "supports_controlnet": diffusion_controlnet.supports_controlnet(
                 engine = "diffusers",

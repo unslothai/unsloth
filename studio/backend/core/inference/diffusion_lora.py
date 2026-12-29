@@ -1845,7 +1845,6 @@ def lora_unavailable_reason(
     family: Optional[str],
     model_kind: Optional[str],
     transformer_quant: Optional[str],
-    compiled: bool = False,
     base_repo: Optional[str] = None,
 ) -> Optional[str]:
     fam = (family or "").lower()
@@ -1883,8 +1882,6 @@ def lora_unavailable_reason(
             f"LoRAs are not applied to a whole-pipeline {whole} GGUF. "
             "Load the .safetensors checkpoint to use LoRAs."
         )
-    if compiled:
-        return "Speed compiled this model, so LoRAs are off. Reload it with Speed set to Off or Eager to use LoRAs."
     return None
 
 
@@ -1894,7 +1891,6 @@ def supports_lora(
     family: Optional[str],
     model_kind: Optional[str],
     transformer_quant: Optional[str],
-    compiled: bool = False,
     base_repo: Optional[str] = None,
 ) -> bool:
     return (
@@ -1903,7 +1899,6 @@ def supports_lora(
             family = family,
             model_kind = model_kind,
             transformer_quant = transformer_quant,
-            compiled = compiled,
             base_repo = base_repo,
         )
         is None
