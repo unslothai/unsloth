@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Regenerate the header-only GGUF fixtures (needs network). CI runs only ``--newest``, daily."""
 
 from __future__ import annotations
 
@@ -261,6 +262,7 @@ class _HubAway(Exception):
     """The Hub did not answer properly, which says nothing about the files."""
 
 
+# Anonymous rate limits last up to 5 minutes; the job stops after 40.
 _WAITS = (5, 15, 45, 90, 180)
 _GIVE_UP_AFTER = 900
 _NOT_A_HICCUP = {400, 401, 404, 410}
