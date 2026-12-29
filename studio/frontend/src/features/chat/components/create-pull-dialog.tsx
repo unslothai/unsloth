@@ -43,7 +43,7 @@ export const PULL_KIND_LABEL: Record<PullKind, TranslationKey> = {
   manual: "chatExtras.git.manualPr",
 };
 
-type Draft = { title: string; body: string; branch: string; commit: boolean; paths: string[] | null };
+type Draft = { title: string; body: string; branch: string; commit: boolean; pathsIn: (state: GitState) => string[] | null };
 
 async function latest(projectId: string): Promise<GitState> {
   const { state, refused } = await getGitState(projectId);
@@ -56,7 +56,7 @@ async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ 
   const { defaultBranch } = await getPullTarget(projectId);
   if (state.mainBranch || state.branch === defaultBranch) await gitSwitch(projectId, { name: draft.branch, create: true });
   if (draft.commit && state.changed > state.leftOut)
-    await gitCommit(projectId, { message: draft.title, paths: draft.paths, head: state.head });
+    await gitCommit(projectId, { message: draft.title, paths: draft.pathsIn(state), head: state.head });
   state = await latest(projectId);
   const { branch, head } = state;
   if (!branch || !head) throw new Error();
@@ -121,11 +121,13 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const into = target?.repository ?? remote;
   const uncommitted = state ? state.changed - state.leftOut : 0;
   const ticks = Object.fromEntries(unticked.map((path) => [path, false]));
-  const choice = !picks
-    ? { count: uncommitted, paths: null }
-    : state && list
-      ? commitChoice(state, list.changes, ticks, list.truncated)
-      : null;
+  const choiceIn = (at: GitState) =>
+    !picks
+      ? { count: at.changed - at.leftOut, paths: null }
+      : list
+        ? commitChoice(at, list.changes, ticks, list.truncated)
+        : null;
+  const choice = state && choiceIn(state);
   const count = choice?.count ?? 0;
   const title = typedTitle ?? (count > 0 || !choice || !state?.last ? (chat ?? "") : state.last.subject);
   const branch = typedBranch ?? branchNameFor(title);
@@ -146,7 +148,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
         body,
         branch: branch.trim(),
         commit: committing,
-        paths: choice?.paths ?? null,
+        pathsIn: (at) => choiceIn(at)?.paths ?? null,
       });
       onClose();
       if (!made) openExternalLink(url);

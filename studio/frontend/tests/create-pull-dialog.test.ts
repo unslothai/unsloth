@@ -12,13 +12,14 @@ type World = {
   changed: { path: string; oldPath?: string }[];
   unticked?: string[];
   git?: object;
+  fresh?: object;
   list?: () => Promise<object>;
 };
 
 const names = new Proxy({}, { get: (_, name) => name });
 const files = (...paths: string[]) => paths.map((path) => ({ path }));
 
-async function openWindow({ changed, unticked = [], git, list }: World) {
+async function openWindow({ changed, unticked = [], git, fresh, list }: World) {
   const commits: (string[] | null)[] = [];
   const pushes: unknown[] = [];
   const state = {
@@ -50,7 +51,7 @@ async function openWindow({ changed, unticked = [], git, list }: World) {
         getProjectChanges: list ?? (async () => ({ repo: true, changes: changed, truncated: false })),
       },
       "../api/project-git-api": {
-        getGitState: async () => ({ state }),
+        getGitState: async () => ({ state: { ...state, ...fresh } }),
         getPullTarget: async () => ({ defaultBranch: "main", repository: null }),
         gitCommit: async (_: string, { paths }: { paths: string[] | null }) => commits.push(paths),
         gitPush: async (_: string, body: unknown) => pushes.push(body),
@@ -94,6 +95,14 @@ test("Create PR commits only the files that are ticked in Changes", async () => 
   assert.equal(window.row(), "pullCommit 2");
   await window.submit();
   assert.deepEqual(window.commits, [["one.txt", "new.txt", "old.txt"]]);
+});
+
+test("Create PR leaves out a private or large file its window had not heard of", async () => {
+  const changed = [...files("one.txt", "notes.md", "big.bin"), { path: ".env", oldPath: "settings.txt" }];
+  const fresh = { secret: [".env"], large: ["big.bin"], leftOut: 3 };
+  const window = await openWindow({ changed, unticked: ["notes.md"], fresh });
+  await window.submit();
+  assert.deepEqual(window.commits, [["one.txt"]]);
 });
 
 test("Create PR sends only the commits when every file was unticked", async () => {
