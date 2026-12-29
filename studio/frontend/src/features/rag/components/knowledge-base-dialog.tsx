@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { isTauri } from "@/lib/api-base";
+import { FolderAddIcon } from "@/lib/folder-icons";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Edit03Icon,
@@ -48,6 +50,7 @@ import { useRagAvailabilityStore } from "../api/rag-availability";
 import type { KnowledgeBase } from "../types/rag";
 import { DocumentList } from "./document-list";
 import { LinkedFoldersManager } from "./linked-folders-manager";
+import { pickSourceFolder } from "./pick-source-folder";
 import { SearchLanguageNotice } from "./search-language-notice";
 import { RAG_LIBRARY_UPLOAD_ACCEPT } from "./source-drop-policy";
 import { embeddedSummary } from "./source-folder-copy";
@@ -505,7 +508,7 @@ function KnowledgeBaseDocuments({
   onBack: () => void;
 }) {
   const lister = useCallback(() => listKnowledgeBaseDocuments(kb.id), [kb.id]);
-  const { documents, loading, uploading, refresh, upload, remove, retry, canRetry } =
+  const { documents, loading, uploading, refresh, upload, remove, removeMany, retry, canRetry } =
     useRagDocuments({ type: "kb", kbId: kb.id }, lister, { keepFailed: true });
   const [tab, setTab] = useState<"files" | "search">("files");
   const ready = documents.filter((doc) => doc.status === "completed").length;
@@ -545,10 +548,22 @@ function KnowledgeBaseDocuments({
           <HugeiconsIcon icon={ChevronLeftStandardIcon} className="size-4" />
           All knowledge bases
         </Button>
-        <Button size="sm" onClick={() => fileInputRef.current?.click()}>
-          {uploading ? <Spinner /> : <HugeiconsIcon icon={Upload01Icon} className="size-3.5" />}
-          Upload
-        </Button>
+        <div className="flex items-center gap-1">
+          {isTauri ? null : (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => pickSourceFolder(enqueue)}
+            >
+              <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
+              Upload folder
+            </Button>
+          )}
+          <Button size="sm" onClick={() => fileInputRef.current?.click()}>
+            {uploading ? <Spinner /> : <HugeiconsIcon icon={Upload01Icon} className="size-3.5" />}
+            Upload
+          </Button>
+        </div>
         <input
           ref={fileInputRef}
           type="file"
@@ -600,16 +615,16 @@ function KnowledgeBaseDocuments({
           canRetry={canRetry}
           onRetry={(id) => void retry(id)}
           onRemove={(id) => void remove(id)}
+          onRemoveFolder={(ids) => void removeMany(ids)}
         />
       )}
       {searching ? null : (
-        <div className="border-t pt-3">
-          <LinkedFoldersManager
-            scope={{ type: "knowledge_base", id: kb.id }}
-            compact={true}
-            onSourcesChanged={handleLinkedSourcesChanged}
-          />
-        </div>
+        <LinkedFoldersManager
+          scope={{ type: "knowledge_base", id: kb.id }}
+          compact={true}
+          className="border-t pt-3"
+          onSourcesChanged={handleLinkedSourcesChanged}
+        />
       )}
     </div>
   );
