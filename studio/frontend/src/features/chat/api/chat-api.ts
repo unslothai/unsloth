@@ -1680,6 +1680,7 @@ export async function getNetChanges(
 
 export type SaveChatProjectOptions = {
   reuseExisting?: boolean;
+  serverPath?: string;
 };
 
 export async function saveChatProject(
@@ -1693,7 +1694,8 @@ export async function saveChatProject(
     body: JSON.stringify({
       ...project,
       ...(nativePathLease ? { nativePathLease } : {}),
-      ...(nativePathLease && options.reuseExisting ? { reuseExisting: true } : {}),
+      ...(options.reuseExisting ? { reuseExisting: true } : {}),
+      ...(options.serverPath ? { serverPath: options.serverPath } : {}),
     }),
   });
   const saved = await parseJsonOrThrow<ProjectRecord>(response);
