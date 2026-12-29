@@ -176,7 +176,7 @@ def _mps_untiled_fits(vae: Any, z: Any) -> bool:
         # A GGUF DiT's kept dense weights and torch's cached blocks must not turn an untiled decode into a tiled one
         # (different pixels).
         release_kept("the untiled video decode needs the memory")
-        _empty_cache(z.device)
+        _empty_cache(getattr(z, "device", None))
         return want <= _mps_free_bytes()
     except Exception:  # noqa: BLE001 - unreadable: keep the tiles
         return False
