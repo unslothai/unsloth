@@ -64,6 +64,7 @@ def _run(
     cpu_autocast_dtype = None,
     printed = None,
     float32_training = None,
+    args = None,
 ):
     config = types.SimpleNamespace(dtype = model_dtype, torch_dtype = model_dtype)
     # from_pretrained records this only for an explicit dtype = torch.float32.
@@ -81,7 +82,7 @@ def _run(
         model._unsloth_forced_float32 = force_float32 == "1"
     elif forced_stamp != "none":
         model._unsloth_forced_float32 = forced_stamp == "1"
-    args = _Args(fp16 = fp16, bf16 = bf16)
+    args = _Args(fp16 = fp16, bf16 = bf16) if args is None else args
     env = {
         "UNSLOTH_FORCE_FLOAT32": force_float32,
         "UNSLOTH_ENABLE_FULL_FINETUNING": full_finetuning,
@@ -365,6 +366,45 @@ def test_the_switch_changes_only_a_float32_load_without_flags():
     ):
         args, _ = _run(dtype, bf16_supported = True, float32_training = "1", **kwargs)
         assert (args.fp16, args.bf16) == (False, True), (dtype, kwargs)
+
+
+def test_the_switch_works_on_a_config_an_earlier_trainer_used():
+    args, _ = _run(torch.float32, bf16_supported = True)
+    assert args.bf16 is True
+    args.bf16_full_eval = True  # the trainer copies the picked precision to evaluation
+    args, env = _run(torch.float32, bf16_supported = True, float32_training = "1", args = args)
+    assert (args.fp16, args.bf16, args.bf16_full_eval) == (False, False, False)
+    assert env["ACCELERATE_MIXED_PRECISION"] == "no"
+    args, env = _run(torch.float32, bf16_supported = True, args = args)
+    assert args.bf16 is True
+    assert env["ACCELERATE_MIXED_PRECISION"] == "bf16"
+
+
+def test_the_switch_says_when_an_explicit_flag_overrides_it():
+    for kwargs, count in (
+        (dict(bf16 = True, float32_training = "1"), 1),
+        (dict(bf16 = True), 0),
+        (dict(bf16 = True, float32_training = "1", user_float32 = "0"), 0),
+    ):
+        printed = []
+        _run(torch.float32, bf16_supported = True, printed = printed, **kwargs)
+        assert sum("has no effect" in line for line in printed) == count, (kwargs, printed)
+
+
+@pytest.mark.parametrize(
+    "before, switch, kept", [("bf16", "1", False), ("no", None, False), ("bf16", None, True)]
+)
+def test_accelerate_forgets_the_precision_of_the_last_trainer_only_when_it_differs(
+    monkeypatch, before, switch, kept
+):
+    from accelerate.state import AcceleratorState
+
+    state = {"_mixed_precision": before, "distributed_type": "NO"}
+    monkeypatch.setattr(AcceleratorState, "_shared_state", state)
+    _run(torch.bfloat16, bf16_supported = True, user_float32 = "0")
+    assert state
+    _run(torch.float32, bf16_supported = True, float32_training = switch)
+    assert bool(state) is kept
 
 
 def test_block_still_compiles():
