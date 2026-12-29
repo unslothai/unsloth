@@ -35844,6 +35844,70 @@ class LlamaCppBackend:
             logger.debug("Windows host commit pre-check skipped: %s", e)
             return None
 
+    def _windows_commit_way_out(
+        self,
+        cmd: list[str],
+        gpus: Iterable[tuple],
+        env: Mapping[str, str],
+        refusal: Callable[[list[str]], Optional[str]],
+        *,
+        auto_unmapped: bool = False,
+    ) -> tuple[Optional[list[str]], str]:
+        """For a refused launch: its argv with a q8_0 KV cache where that fits (and a notice), else what would fit."""
+        room = self._windows_commit_room_mib()
+        at = cmd.index("-c") + 1 if "-c" in cmd else 0
+        if room is None or not at or not str(cmd[at]).isdigit():
+            return None, ""
+        ctx = int(cmd[at])
+
+        def need_mib(argv: list[str]) -> Optional[int]:
+            # Windows charges GPU memory to commit too. The free memory read here is already net of other programs.
+            hidden = getattr(self, "_amd_others_fit_mib", 0)
+            target = fit_target_margin_in(argv, env) if hidden else None
+            if target is not None and target > hidden:
+                argv = [*argv, "--fit-target", str(int(target - hidden))]
+            priced = self._windows_launch_commit_bytes(
+                argv, gpus, env, auto_unmapped = auto_unmapped, price_gpu = True
+            )
+            return priced and sum(priced) // 1024**2 + _WINDOWS_SERVER_COMMIT_MIB
+
+        def fits(argv: list[str]) -> bool:
+            need = need_mib(argv)
+            return bool(need) and need <= room and refusal(argv) is None
+
+        small = None
+        typed = _extra_args_set_any_flag(cmd, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS) or any(
+            env.get(name) for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")
+        )
+        if _kv_step_enabled() and not typed and _flash_attn_enabled_from_args(cmd, env = env):
+            q8 = _KV_STEP_TYPES[0]
+            small = [*cmd, "--cache-type-k", q8, "--cache-type-v", q8]
+            if fits(small):
+                return small, (
+                    f" The {ctx:,}-token context does not fit with an f16 KV cache, so the KV cache was "
+                    "set to q8_0; long-context generation is slower."
+                )
+        note, shorter = "", ctx // 2 // 256 * 256
+        while shorter >= _FIT_MIN_CTX:
+            argv = list(small or cmd)
+            argv[at] = str(shorter)
+            if fits(argv):
+                note = f" A context of {shorter:,} tokens would fit."
+                break
+            shorter = shorter // 2 // 256 * 256
+        need = need_mib(small or cmd)
+        if need and need > room:
+            # With more commit the plan also puts more on the card.
+            gb = math.ceil((need - room) / 1024) + 4
+            pagefile = _windows_pagefile_state()
+            managed = pagefile is not None and pagefile.mode == "system"
+            note += (
+                " Or raise the page file"
+                if managed
+                else " Or let Windows manage the page file size, or raise it"
+            ) + f" by about {gb} GB, under {self._GPU_COMMIT_SETTINGS_PATH}."
+        return None, note
+
     @staticmethod
     def _host_offload_warning_opted_out() -> bool:
         """Deprecated: may only silence the warning, never change the child."""
@@ -66155,18 +66219,39 @@ class LlamaCppBackend:
                         )
 
                 # Past the Windows commit limit a load fails uncleanly, so refuse before spawn; card-less hosts only get warned.
-                _win_commit_msg = self._windows_host_commit_refusal(
-                    cmd,
-                    _reachable_gpus,
-                    env,
-                    child_has_no_gpu = _child_has_no_gpu and (not _cpu_build or bool(_unusable_gpus)),
-                    avail_mib = sys.maxsize
-                    if _pageable_note == _UNMAPPED_KEPT_NOTE
-                    else _preflight_avail_mib,
-                    auto_unmapped = _launch_auto_unmapped,
-                    shared_gpu_ids = _shared_gpu_ids,
-                    integrated_gpu_ids = _vulkan_igpu_ids,
-                )
+                def _commit_refusal(argv: list) -> Optional[str]:
+                    return self._windows_host_commit_refusal(
+                        argv,
+                        _reachable_gpus,
+                        env,
+                        child_has_no_gpu = _child_has_no_gpu
+                        and (not _cpu_build or bool(_unusable_gpus)),
+                        avail_mib = sys.maxsize
+                        if _pageable_note == _UNMAPPED_KEPT_NOTE
+                        else _preflight_avail_mib,
+                        auto_unmapped = _launch_auto_unmapped,
+                        shared_gpu_ids = _shared_gpu_ids,
+                        integrated_gpu_ids = _vulkan_igpu_ids,
+                    )
+
+                _win_commit_msg = _commit_refusal(cmd)
+                if _win_commit_msg and not _child_has_no_gpu:
+                    _q8_cmd, _advice = self._windows_commit_way_out(
+                        cmd,
+                        _reachable_gpus,
+                        env,
+                        _commit_refusal,
+                        auto_unmapped = _launch_auto_unmapped,
+                    )
+                    if _q8_cmd is not None:
+                        cmd, _win_commit_msg = _q8_cmd, None
+                        self._effective_cache_type_kv = _KV_STEP_TYPES[0]
+                        self._cache_type_kv_auto_stepped = True
+                        self._amend_load_warning(_advice)
+                        self._record_memory_state(cmd, env)
+                        _mem_policy_for_cmd = _snapshot_policy_for_cmd()
+                    else:
+                        _win_commit_msg += _advice
                 if _win_commit_msg:
                     logger.warning("Windows host commit pre-check: %s", _win_commit_msg)
                     if self._other_servers_running():

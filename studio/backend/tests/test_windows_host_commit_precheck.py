@@ -526,3 +526,102 @@ def test_load_model_refuses_before_the_spawn():
     assert check < src.index("launched_with_mmproj = ")
     assert check < src.index("_last_spawn_cmd = list(cmd)")
     assert src.index("self._page_an_oversized_unmapped_load(") < check
+
+
+class TestWayOut:
+    """Before a refusal: a q8_0 KV cache where that fits, else the context and page file that would."""
+
+    def _run(
+        self,
+        monkeypatch,
+        room_gb,
+        *extra,
+        free_mib = 8 * _MIB,
+        others_mib = 0,
+        env = None,
+        ctx = 524288,
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set())
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set())
+        )
+        backend = _backend(model_gb = 16)
+        backend._amd_others_fit_mib = others_mib
+        backend._windows_commit_room_mib = lambda: int(room_gb * _MIB)
+        backend._estimate_compute_buffer_bytes = lambda **k: 0
+        backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+        sizes = {"q8_0": 17, None: 32, "f16": 32}
+        backend._estimate_kv_cache_bytes = lambda n, kind = None, **k: int(
+            sizes[kind] * _GB * n / 524288
+        )
+        cmd = [
+            "llama-server",
+            "-m",
+            "model.gguf",
+            "-c",
+            str(ctx),
+            "--flash-attn",
+            "on",
+            "--fit",
+            "on",
+        ]
+        cmd += extra
+        env = env or {}
+
+        def refusal(argv):
+            return backend._windows_host_commit_refusal(
+                argv,
+                [(0, free_mib)],
+                env,
+                avail_mib = 64 * _MIB,
+                commit_headroom_mib = int(room_gb * _MIB),
+            )
+
+        return backend._windows_commit_way_out(cmd, [(0, free_mib)], env, refusal), refusal(cmd)
+
+    def test_a_smaller_kv_cache_starts_where_f16_is_refused(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, 17.8)
+        assert refused and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        assert "524,288-token context" in note and "q8_0" in note
+
+    @pytest.mark.parametrize(
+        "extra, env",
+        [
+            (("--cache-type-k", "f16"), {}),
+            ((), {"LLAMA_ARG_CACHE_TYPE_V": "f16"}),
+            (("--flash-attn", "off"), {}),
+        ],
+    )
+    def test_a_kv_type_the_user_set_stays(self, monkeypatch, extra, env):
+        (cmd, note), _ = self._run(monkeypatch, 17.8, *extra, env = env)
+        assert cmd is None and "tokens would fit" in note and "page file" in note
+
+    def test_the_switch_keeps_f16(self, monkeypatch):
+        monkeypatch.setenv(llama_cpp_module._KV_STEP_ENV, "off")
+        assert self._run(monkeypatch, 17.8)[0][0] is None
+
+    def test_the_card_memory_counts_too(self, monkeypatch):
+        # 14 GB of the KV cache in RAM alone would pass; with 7 GB on the card it does not fit.
+        (cmd, note), refused = self._run(monkeypatch, 17)
+        assert refused and cmd is None
+        assert "context of 262,144 tokens would fit" in note and "Virtual memory" in note
+        # The same card where another program holds 8 GB, which --fit-target also keeps free.
+        fit = ("--fit-target", str(8 * _MIB + 1024))
+        assert self._run(monkeypatch, 17, *fit, others_mib = 8 * _MIB)[0] == (None, note)
+
+    def test_without_a_reading_nothing_is_advised(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        backend = _backend()
+        backend._windows_commit_room_mib = lambda: None
+        assert backend._windows_commit_way_out(_cmd(), _CARD, {}, lambda argv: "no") == (None, "")
+
+    @pytest.mark.parametrize("mode", ["system", "custom", "none"])
+    def test_a_page_file_that_windows_manages_is_not_suggested_again(self, monkeypatch, mode):
+        state = llama_cpp_module._WindowsPagefile(mode, 0)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        note = self._run(monkeypatch, 17)[0][1]
+        assert ("let Windows manage" in note) is (mode != "system")
+        assert "raise" in note and "Virtual memory" in note

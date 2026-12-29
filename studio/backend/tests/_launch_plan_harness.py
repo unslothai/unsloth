@@ -337,6 +337,22 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
+    # A typed context whose f16 KV cache is over the RAM beside a Radeon card, but not its q8_0 one.
+    "radeon_commit": {
+        "ctx": 524288,
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "commit_mib": (24000, 68990),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,
@@ -1099,6 +1115,8 @@ def cells(full = None):
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
+    for group in ("rocm-win", "vulkan-win"):
+        add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
