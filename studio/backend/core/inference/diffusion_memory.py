@@ -4958,7 +4958,8 @@ def refine_memory_plan_for_components(
     headroom_mib: int = 0,
     sizes_mib: Optional[dict[str, int]] = None,
 ) -> MemoryPlan:
-    """sizes_mib: each named component's size once quantised, replacing its measured size."""
+    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check.
+    sizes_mib: each named component's size once quantised, replacing its measured size."""
     if plan.offload_policy != OFFLOAD_MODEL:
         return plan
     budget = plan.estimates.get("safe_device_budget_mib")
