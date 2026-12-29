@@ -170,15 +170,9 @@ def host_renders_video() -> bool:
 
 
 def _local_or_hub(repo_id: str, item: NativeFile) -> NativeFile:
-    root = Path(repo_id).expanduser()
-    if root.is_dir():
-        from .diffusion_families import resolve_local_gguf_child
-        try:
-            resolve_local_gguf_child(root, item.filename)
-        except Exception:  # noqa: BLE001
-            return item
-        return item._replace(repo = repo_id)
-    return item
+    from .diffusion_families import local_companion_repo
+    local = local_companion_repo(repo_id, item.filename)
+    return item if local is None else item._replace(repo = local)
 
 
 def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[NativeFile, ...]:

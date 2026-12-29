@@ -206,14 +206,16 @@ def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, low)
     assert found["high_noise_diffusion_model"] == str(tmp_path / WAN_MOE[1])
 
 
-def test_a_local_folder_that_carries_a_companion_is_read_in_place(tmp_path):
+@pytest.mark.parametrize("pick_file", [False, True])
+def test_a_local_folder_that_carries_a_companion_is_read_in_place(tmp_path, pick_file):
     for name in (WAN5B[1], "VAE/Wan2.2_VAE.safetensors"):
         path = tmp_path / name
         path.parent.mkdir(exist_ok = True)
         path.write_bytes(b"x")
-    files = native.native_files(_fam(WAN5B), str(tmp_path), WAN5B[1])
+    pick = (str(tmp_path / WAN5B[1]), None) if pick_file else (str(tmp_path), WAN5B[1])
+    files = native.native_files(_fam(WAN5B), *pick)
     assert {f.role: f.repo for f in files} == {
-        "diffusion_model": str(tmp_path),
+        "diffusion_model": pick[0],
         "vae": str(tmp_path),
         "t5xxl": native._UMT5_REPO,
     }
