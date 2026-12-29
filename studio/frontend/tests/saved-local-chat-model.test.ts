@@ -40,7 +40,7 @@ test("while the models on this computer are not listed yet, the chat leaves and 
   assert.deepEqual(step(waiting.checkpoint, false, false, waiting.left), waiting, "a list that never comes changes nothing");
   assert.deepEqual(step(waiting.checkpoint, true, true, waiting.left), waiting);
   assert.deepEqual(step(waiting.checkpoint, false, true, waiting.left), { checkpoint: CLOUD, left: "" });
-  assert.deepEqual(step(LOCAL, false, true, waiting.left), { checkpoint: LOCAL, left: "" }, "a model loaded meanwhile stays");
+  assert.deepEqual(step(LOCAL, false, true), { checkpoint: LOCAL, left: "" }, "a load clears `left`, so its model stays");
 });
 
 test("leaving keeps the chat's own choices and the model New chat opens on", () => {
@@ -106,7 +106,7 @@ test("a chat whose NPU model is known to be deleted stays on the connected model
 
 type OpenedChat = { listed: boolean; onDevice: string[]; loading: boolean };
 
-function openedChat(first: OpenedChat) {
+function openedChat(first: OpenedChat, served = "") {
   const effects = slice("useEffect(() => {\n    leaveConnectedModelRef.current = (own)", "\n\n  const inventoryRefreshStartedRef");
   const store = { params: { checkpoint: CLOUD }, loadedModels: [], clearCheckpoint: () => (store.params.checkpoint = "") };
   const picks = { current: 0 };
@@ -156,7 +156,9 @@ function openedChat(first: OpenedChat) {
     return store.params.checkpoint;
   };
   const select = (id: string) => (store.params.checkpoint = id);
-  const refresh = async () => undefined;
+  const refresh = async () => {
+    if (served) store.params.checkpoint = served;
+  };
   const pick = (id: string) => {
     picks.current += 1;
     store.params.checkpoint = id;
@@ -193,6 +195,23 @@ test("a chat opened on an outdated list gets its connected model back once the n
   assert.equal(await loaded.render({ ...now, loading: false }), "other/model", "a loaded model stays");
   loaded.select("");
   assert.equal(await loaded.render({ ...now, onDevice: ["other/model"] }), "", "a load ends the way back");
+});
+
+test("another local model that was running all along does not keep the connected model from coming back", async () => {
+  const lists = { listed: false, onDevice: [], loading: false };
+  const adopted = openedChat(lists, "other/model");
+  assert.equal(await adopted.opened, "other/model");
+  assert.equal(await adopted.render({ ...lists, listed: true }), CLOUD);
+
+  const picked = openedChat(lists, "other/model");
+  await picked.opened;
+  picked.pick("other/model");
+  assert.equal(await picked.render({ ...lists, listed: true }), "other/model");
+
+  const loaded = openedChat(lists, "other/model");
+  await loaded.opened;
+  await loaded.render({ ...lists, loading: true });
+  assert.equal(await loaded.render({ ...lists, listed: true }), "other/model");
 });
 
 test("opening a saved chat checks its model again when the lists arrive, and never after a pick", () => {

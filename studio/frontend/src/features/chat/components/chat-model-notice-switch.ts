@@ -124,7 +124,7 @@ export function stepConnectedModelInLocalChat(input: {
   listed: boolean;
 }): { checkpoint: string; left: string } {
   const { checkpoint, left, onDevice, listed } = input;
-  if (listed && !onDevice) return { checkpoint: checkpoint || left, left: "" };
+  if (listed && !onDevice) return { checkpoint: isExternalModelId(checkpoint) ? checkpoint : left || checkpoint, left: "" };
   if (!isExternalModelId(checkpoint)) return { checkpoint, left };
   return { checkpoint: "", left: checkpoint };
 }
