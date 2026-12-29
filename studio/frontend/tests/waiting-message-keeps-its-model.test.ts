@@ -31,7 +31,7 @@ const storeModule = (await import("../src/features/chat/stores/chat-runtime-stor
 };
 const { useChatRuntimeStore: store } = storeModule;
 const picks = await import("../src/features/chat/utils/local-pick.ts").catch(() => ({}));
-const { persistChatModelSelection } = await import(
+const { persistChatModelSelection, unsentChatId } = await import(
   "../src/features/chat/utils/chat-model-selection-persistence.ts"
 );
 const { wantsDownloadManagerStaging } = await import("../src/features/chat/utils/model-download-staging.ts");
@@ -55,6 +55,7 @@ return async function send(send = {}) {
   const readThreadRecord = async () => chat;
   const { pickAtSend = useChatRuntimeStore.getState().localPick, creationClaim, startsChat = false } = send;
   const { shownThreadId = useChatRuntimeStore.getState().activeThreadId } = send;
+  const { activeThreadEpoch } = useChatRuntimeStore.getState();
   let runtime = useChatRuntimeStore.getState();
   let queuedEmptyModelRuntime = null, speakerChatModel;
   const runModelIntentAtStart = persistChatModelSelection.intent();
@@ -72,8 +73,10 @@ const deps: Record<string, unknown> = {
   modelDisplayName,
   isExternalModelId,
   persistChatModelSelection,
+  unsentChatId,
   toast: { info() {}, error() {} },
-  resolveQueuedEmptyLocalModel: async () => {
+  resolveQueuedEmptyLocalModel: async (signal: AbortSignal, connectedPicked: () => boolean) => {
+    if (search) return search(signal, connectedPicked);
     if (serverLoads) {
       await serverLoads;
       return { loaded: true, modelRuntime: null };
@@ -97,6 +100,7 @@ const deps: Record<string, unknown> = {
   restoreDisplacedChatModel: async () => {},
 };
 let serverLoads: Promise<void> | null = null;
+let search: ((signal: AbortSignal, connectedPicked: () => boolean) => Promise<unknown>) | null = null;
 let character: (threadId: string) => unknown = () => null;
 const send = new Function(...Object.keys(deps), js)(...Object.values(deps)) as (
   options?: Record<string, unknown>,
@@ -198,6 +202,85 @@ test("a connected model picked by hand while Studio looks for a running one gets
       assert.equal(await sent, CLOUD);
       assert.equal(checkpoint(), CLOUD, "and the pick stays");
     } else assert.notEqual(await sent.catch(() => "not sent"), CLOUD, "one picked in another chat does not");
+  }
+});
+
+test("a chat of a connected model opened while Studio looks for a running one does not end that search", async () => {
+  const start = ADAPTER.indexOf("async function resolveQueuedEmptyLocalModel(");
+  const real = ts.transpileModule(
+    `${ADAPTER.slice(start, ADAPTER.indexOf("\n}\n", start) + 3)}return resolveQueuedEmptyLocalModel;`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
+  ).outputText;
+  let loads = 0;
+  let connectedSelected = () => {};
+  const scope = {
+    useChatRuntimeStore: store,
+    isExternalModelId,
+    // What it does today when any model gets selected before the server has answered.
+    autoLoadSmallestModel: async (options: { skipAdoptServerModel?: boolean }) => {
+      if (options.skipAdoptServerModel) loads += 1;
+      else connectedSelected();
+      return { loaded: true, blockedByTrustRemoteCode: false };
+    },
+    waitForSettledServerStatus: async () => ({ outcome: "settled", status: { active_model: NEW, gguf_variant: "Q4_K_M" } }),
+    resolveInferenceCheckpointId: (status: { active_model: string }) => status.active_model,
+    isSpeechOnlyStatus: () => false,
+    isTranslationHeldSlot: () => false,
+    isMultimodalResponse: () => false,
+    reasoningCapsFromLoad: () => ({}),
+    loadedContextFields: () => ({}),
+    resolvePreserveThinkingOnLoad: () => false,
+    queuedResolvedModelFromStore: (state: State) => ({ checkpoint: state.params.checkpoint }),
+  };
+  search = new Function(...Object.keys(scope), real)(...Object.values(scope));
+  try {
+    for (const byHand of [false, true]) {
+      store.getState().setCheckpoint(OLD);
+      store.setState({ localPick: null, modelLoading: false });
+      store.getState().setCheckpoint("");
+      connectedSelected = () => {
+        if (byHand) pickedByHand("chat-a", CLOUD);
+        store.getState().setCheckpoint(CLOUD);
+      };
+      assert.equal(await send(), byHand ? CLOUD : NEW, "the running model, not the one used before");
+      assert.equal(checkpoint(), CLOUD, "the chat on screen keeps its model");
+    }
+    assert.equal(loads, 0);
+  } finally {
+    search = null;
+  }
+});
+
+test("a connected model picked in an unsent New chat gets the side question beside it, one picked in a later New chat not", async () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  const from = page.indexOf("(value: string, meta: ModelSelectorChangeMeta) => {\n      const store");
+  const scope = {
+    useChatRuntimeStore: store,
+    view: { mode: "single", newThreadNonce: "nonce" },
+    newChatShownId: null,
+    newChatThreadId: null,
+    activeThreadId: null,
+    persistChatModelSelection,
+    handleCheckpointChange: () => failed({ threadId: null }),
+  };
+  const pickInNewChat = new Function(
+    ...Object.keys(scope),
+    ts.transpileModule(`return ${page.slice(from, page.indexOf(",\n    [\n", from))};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText,
+  )(...Object.values(scope)) as (value: string, meta: object) => void;
+  const setActiveThreadId = store.getState().setActiveThreadId as (id: null) => void;
+  for (const laterChat of [false, true]) {
+    setActiveThreadId(null);
+    store.getState().setCheckpoint(CLOUD);
+    store.setState({ ...pick("loading", { threadId: null, intent: persistChatModelSelection.intent() }), modelLoading: true });
+    later(() => {
+      if (laterChat) setActiveThreadId(null);
+      pickInNewChat(CLOUD, { source: "external" });
+    });
+    const sent = send({ options: { side: {} }, resolvedThreadId: "side", chat: null });
+    if (laterChat) await assert.rejects(sent, /Not sent/);
+    else assert.equal(await sent, CLOUD);
   }
 });
 

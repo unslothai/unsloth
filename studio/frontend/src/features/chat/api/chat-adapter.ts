@@ -231,7 +231,7 @@ import {
   consumeQueuedChatRunSettings,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
-import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
+import { persistChatModelSelection, unsentChatId } from "../utils/chat-model-selection-persistence";
 import { afterModelWait, awaitsLocalPick, keepsConnectedModel, unsavedChat, type LocalPick } from "../utils/local-pick";
 import {
   mergeQueuedModelCapabilities,
@@ -4905,7 +4905,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   }
 }
 
-async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
+async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal, connectedPicked: () => boolean): Promise<{
   loaded: boolean;
   blockedByTrustRemoteCode: boolean;
   loadFailureReported?: boolean;
@@ -4920,7 +4920,15 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
 
   try {
     abortSignal.throwIfAborted();
-    const visibleState = useChatRuntimeStore.getState();
+    let visibleState = useChatRuntimeStore.getState();
+    if (!visibleState.params.checkpoint) {
+      const result = await autoLoadSmallestModel({ abortSignal });
+      visibleState = useChatRuntimeStore.getState();
+      // Opening another chat can select its connected model meanwhile, so look on beside it.
+      if (!result.loaded || !isExternalModelId(visibleState.params.checkpoint) || connectedPicked()) {
+        return { ...result, modelRuntime: result.loaded ? queuedResolvedModelFromStore(visibleState) : null };
+      }
+    }
     if (isExternalModelId(visibleState.params.checkpoint)) {
       // Hold the lease: a failed read doesn't prove the server empty.
       const settled = await waitForSettledServerStatus({ abortSignal });
@@ -5007,20 +5015,10 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
       return { ...result, modelRuntime };
     }
 
-    if (visibleState.params.checkpoint) {
-      return {
-        loaded: true,
-        blockedByTrustRemoteCode: false,
-        modelRuntime: queuedResolvedModelFromStore(visibleState),
-      };
-    }
-
-    const result = await autoLoadSmallestModel({ abortSignal });
     return {
-      ...result,
-      modelRuntime: result.loaded
-        ? queuedResolvedModelFromStore(useChatRuntimeStore.getState())
-        : null,
+      loaded: true,
+      blockedByTrustRemoteCode: false,
+      modelRuntime: queuedResolvedModelFromStore(visibleState),
     };
   } finally {
     useChatRuntimeStore.getState().endModelLoading(lifecycleLease);
@@ -5223,7 +5221,7 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
-      const { activeThreadId: shownThreadId, draftEpoch, localPick } = useChatRuntimeStore.getState();
+      const { activeThreadId: shownThreadId, activeThreadEpoch, draftEpoch, localPick } = useChatRuntimeStore.getState();
       const pickAtSend =
         localPickOfPreStreamRun(preStreamRunThreadIdsForAdapter(unstable_threadId, shownThreadId)) ?? localPick;
       const authEpoch = getAuthSessionEpoch();
@@ -5389,7 +5387,7 @@ export function createOpenAIStreamAdapter(
             ReturnType<typeof resolveQueuedEmptyLocalModel>
           >;
           try {
-            resolution = await resolveQueuedEmptyLocalModel(transitionSignal);
+            resolution = await resolveQueuedEmptyLocalModel(transitionSignal, connectedPickedSince);
           } catch (error) {
             throw error;
           }
@@ -5650,7 +5648,11 @@ export function createOpenAIStreamAdapter(
       const bringsItsModel = Boolean(queuedRunSettings || options.pairId);
       // A side chat uses its main chat's picker, and a new chat may not be the active one yet.
       const sharesPicker = Boolean(options.side) || (startsChat && shownThreadId === null);
-      const chatIds = [resolvedThreadId ?? null, ...(sharesPicker ? [shownThreadId] : [])];
+      const chatIds = [resolvedThreadId ?? null, ...(sharesPicker ? [shownThreadId, unsentChatId(activeThreadEpoch)] : [])];
+      const connectedPickedSince = () =>
+        chatIds.some(
+          (id) => id && isExternalModelId(persistChatModelSelection.supersededBy(id, runModelIntentAtStart)?.modelId),
+        );
       const besideNewChat = Boolean(options.side) && shownThreadId === null;
       const readChat = async () => (await readThreadRecord?.()) ?? unsavedChat(resolvedThreadId, creationClaim, besideNewChat);
       const loading = runtime.modelLoading || awaitsLocalPick(runtime);
@@ -5684,7 +5686,7 @@ export function createOpenAIStreamAdapter(
           ReturnType<typeof resolveQueuedEmptyLocalModel>
         >;
         try {
-          resolution = await resolveQueuedEmptyLocalModel(abortSignal);
+          resolution = await resolveQueuedEmptyLocalModel(abortSignal, connectedPickedSince);
         } catch (error) {
           clearSelectedImageEditReference();
           throw error;
@@ -5793,12 +5795,20 @@ export function createOpenAIStreamAdapter(
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
       // Read again: looking for a running model can take minutes.
-      const connectedPickedSince = chatIds.some(
-        (id) => id && isExternalModelId(persistChatModelSelection.supersededBy(id, runModelIntentAtStart)?.modelId),
-      );
+      const connectedPicked = mayUseConnected || connectedPickedSince();
       const isUnpicked = ({ params: { checkpoint } }: ChatRuntimeState) =>
-        !(mayUseConnected || connectedPickedSince) && !bringsItsModel && isExternalModelId(checkpoint);
-      const loaded = pick?.state === "loaded" || queuedEmptyModelRuntime ? lastLocalRuntime : null;
+        !connectedPicked && !bringsItsModel && isExternalModelId(checkpoint);
+      const found = queuedEmptyModelRuntime;
+      const loaded = found
+        ? {
+            ...runtimeAtSend,
+            ...found,
+            params: { ...runtimeAtSend.params, ...found.sampling, checkpoint: found.checkpoint },
+            models: mergeQueuedModelCapabilities(runtimeAtSend.models, found.checkpoint, found.modelCapabilities),
+          }
+        : pick?.state === "loaded"
+          ? lastLocalRuntime
+          : null;
       if (loaded && isUnpicked(runtime)) {
         runtime = withChatFullAccess(
           withLoadedModelOverrides(withRunThreadScopedSettings(loaded, chatOwnedAtSend), loaded),

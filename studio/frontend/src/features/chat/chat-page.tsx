@@ -4857,6 +4857,8 @@ export function ChatPage({
           withoutNamedQuant(value, variant),
           variant,
         );
+      } else if (value) {
+        persistChatModelSelection.noteUnsent(store.activeThreadEpoch, value);
       }
       handleCheckpointChange(value, meta);
     },
