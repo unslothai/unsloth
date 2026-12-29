@@ -18,7 +18,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { modelDisplayName } from "../../model-picker/model-config/model-identity";
-import { npuDisplayNameNow } from "@/features/npu";
+import { useNpuDisplayName } from "@/features/npu";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   type ChatHistoryUpdatedDetail,
@@ -130,6 +130,7 @@ export function ChatModelNotice({
   onAutoSwitch,
 }: ChatModelNoticeProps) {
   const createdModel = useChatCreatedModel(threadId);
+  const npuName = useNpuDisplayName(active ? createdModel?.modelId : null);
   const resident =
     createdModel != null &&
     chatModelIsResident(createdModel, checkpoint, activeGgufVariant);
@@ -199,7 +200,7 @@ export function ChatModelNotice({
   const switchTarget = { ...createdModel, modelId: selectableId };
   const label =
     externalModelLabel(createdModel.modelId) ??
-    npuDisplayNameNow(createdModel.modelId) ??
+    npuName ??
     modelDisplayName(createdModel.modelId);
   return (
     <Popover key={threadId}>

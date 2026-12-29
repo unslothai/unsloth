@@ -712,6 +712,7 @@ test("the original-model control sits in the chat header", () => {
     /const createdModel = useChatCreatedModel\(threadId\);[\s\S]*?if \(!active\) return null;/,
   );
   assert.match(notice, /<Popover key=\{threadId\}>/);
+  assert.match(notice, /useNpuDisplayName\(active \? createdModel\?\.modelId : null\)/);
 });
 
 test("the conversation and research panel reserve only the chat header", () => {
