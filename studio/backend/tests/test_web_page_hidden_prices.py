@@ -176,6 +176,11 @@ def test_other_hidden_text_stays_out(html):
         assert hidden not in out
 
 
+def test_the_pence_of_an_old_price_are_not_the_new_price():
+    html = '<div aria-label="Was £149.99, now £99"><s>£149<sup>.99</sup></s><span aria-hidden="true">£99</span></div>'
+    assert "now £99" in html_to_markdown(html)
+
+
 @pytest.mark.parametrize("main_content", [False, True])
 def test_a_price_after_a_link_left_open_by_its_paragraph_is_read(main_content):
     html = '<p><a href="/p">Pan<div aria-label="Now £5">£5</div>'

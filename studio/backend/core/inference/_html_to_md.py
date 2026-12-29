@@ -2598,7 +2598,8 @@ class _MarkdownRenderer(HTMLParser):
         if self._label_beside is not None and data.strip():
             self._label_beside.passed = True
             self._label_beside.hidden = []
-        numbers = _numbers(data)
+        # The .99 of £149<sup>.99</sup> is not the £99 a label may say.
+        numbers = set() if re.match(r"\s*[.,]\d", data) else _numbers(data)
         for label in (self._label_beside, self._labels[-1] if self._labels else None):
             if label is not None:
                 label.read |= numbers
