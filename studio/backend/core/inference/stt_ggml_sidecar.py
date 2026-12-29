@@ -378,7 +378,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
             env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(_dedupe_existing_dirs([*lead, *existing, *vendored_cuda_dirs]))
-    return env
+    from core.inference.llama_cpp import keep_vulkan_kernels
+
+    return keep_vulkan_kernels(env, binary)
 
 
 def is_model_downloaded(model: Optional[str]) -> bool:
@@ -622,7 +624,7 @@ class GgmlSttSidecar:
             gpu_stop.wake_card_if_it_worked(process.pid)
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
-        """Compared under the lock: another surface may switch the resident model before the release arrives."""
+        """Compared under the lock: another surface may switch the model before the release arrives."""
         if expected is None:
             return True
         current = self._model_id
@@ -849,7 +851,7 @@ class GgmlSttSidecar:
                     "The local transcription runtime exited before becoming "
                     "ready; the model file may be corrupt or unsupported."
                 )
-            # Probe twice: a process that won the bind race would otherwise receive the user's microphone audio.
+            # Probe twice: a process that won the bind race would receive the user's microphone audio.
             if GgmlSttSidecar._probe_is_whisper_server(process, port, route) and (
                 GgmlSttSidecar._probe_is_whisper_server(process, port, route)
             ):

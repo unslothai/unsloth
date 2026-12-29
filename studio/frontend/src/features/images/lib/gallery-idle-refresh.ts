@@ -30,6 +30,9 @@ export function createGalleryIdleRefresh<T extends { id: string }>(refresh: () =
     remove(id: string, archived?: T) {
       removed.set(id, archived);
     },
+    restore(id: string) {
+      removed.delete(id);
+    },
     remaining(images: T[]): T[] {
       return images.filter((image) => !removed.has(image.id));
     },

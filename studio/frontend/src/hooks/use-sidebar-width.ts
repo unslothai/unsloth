@@ -5,7 +5,7 @@ import { isTauri } from "../lib/api-base.ts";
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
 export const SIDEBAR_WIDTH_DEFAULT = 280;
-/** Fits the full web wordmark */
+/** Fits the full web logo */
 export const SIDEBAR_WIDTH_MIN_WEB = 260;
 export const SIDEBAR_WIDTH_MIN_DESKTOP = 224;
 export const SIDEBAR_WIDTH_MIN = isTauri

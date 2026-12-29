@@ -16,6 +16,7 @@ import tempfile
 import types
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 STACK_PATH = REPO_ROOT / "studio" / "install_python_stack.py"
@@ -1267,7 +1268,10 @@ def test_neither_helper_leaves_single_env_on_sys_path(monkeypatch, tmp_path, fn)
 def test_the_metadata_patch_still_runs_whenever_data_designer_did() -> None:
     """Fresh installs must not gate on the pending scan, which reads data-designer's METADATA."""
     source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "_finalize_ran = _dd_ran or _patch_metadata_is_pending()" in source
+    (gate,) = re.findall(r"^    _finalize_ran = (.+)$", source, re.MULTILINE)
+    reasons = gate.split(" or ")
+    assert reasons[0] == "_dd_ran", "the pending scan must not come before it"
+    assert {"_full_deps_requested()", "_patch_metadata_is_pending()"} <= set(reasons)
 
 
 def test_pip_check_is_gated_on_this_pass_having_changed_something() -> None:
@@ -1652,7 +1656,7 @@ def test_a_budget_overrun_fails_closed(monkeypatch, tmp_path) -> None:
     req.write_text("alpha\n", encoding = "utf-8")
     index = _closure_index(alpha = ("1.0", []))
     clock = iter([0.0, 100.0, 200.0])
-    monkeypatch.setattr(stack.install_manifest.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, stack.install_manifest.time, "monotonic", lambda: next(clock))
     assert (
         stack.install_manifest.unsatisfied_closure_requirement(req, index, budget_seconds = 1.0)
         == "<closure audit timed out>"

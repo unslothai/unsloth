@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU video applies only when no_accelerator is the sole blocker."""
-
 from __future__ import annotations
 
 import os
@@ -15,7 +13,6 @@ VIDEO_CPU_SETTING_KEY = "developer_mode_video_cpu"
 VIDEO_CPU_ENV = "UNSLOTH_VIDEO_ALLOW_CPU"
 DEFAULT_VIDEO_CPU_ENABLED = False
 
-# The Settings dialog warns below this host RAM.
 VIDEO_CPU_MIN_RAM_GB = 32
 
 

@@ -7,7 +7,6 @@ export function touchOpenedChat(opened: readonly string[], id: string): string[]
   return [id, ...opened.filter((other) => other !== id)];
 }
 
-/** Running and open chats are spared. */
 export function keepOpenedChats(
   opened: readonly string[],
   running: ReadonlySet<string>,

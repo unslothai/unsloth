@@ -3,19 +3,15 @@
 
 """Base vs head: does a change make a long chat cost more than its base build does?
 
-playwright_long_thread_gate.py compares a build with itself (40 vs 200 turns), so a cost both
-lengths pay alike passes it: #17504 left the viewport blank while a reply streamed under a reader
-who had scrolled away, and every within-build ratio stayed green. This runs areas of the area
-matrix (_area_matrix.py) on production builds of both refs, ABBA on fresh pages in one browser. An
-area fails when head's median main-thread or long-task time is over --max-ratio times base's with no
-overlap, or (stream_scroll) when any head reading leaves the viewport blank and no base one does.
+Runs areas of _area_matrix.py on production builds of both refs, ABBA in one browser; a cost that all
+lengths share passes playwright_long_thread_gate.py (#17504). An area fails when head's median time is
+over --max-ratio times base's with no overlap, or only head leaves the viewport blank.
 
   python tests/studio/long_thread_ab.py --base-ref origin/main --head-ref HEAD
   python tests/studio/long_thread_ab.py --base DIST_A --head DIST_B      # prebuilt dists
   python tests/studio/long_thread_ab.py --base-ref X --head-ref X        # A/A noise
 
-Exit 0 no regression, 1 regression, 2 void (a page or area that did not run), 3 not comparable (a
-build failed, e.g. the base needs other node_modules).
+Exit 0 no regression, 1 regression, 2 void (a page or area did not run), 3 a build failed.
 """
 
 from __future__ import annotations

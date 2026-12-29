@@ -191,7 +191,7 @@ def test_named_optimizer_split_into_single_parameter_groups_keeps_each_momentum(
     results = _spawn("_case_named_split_group")
     _ok(results)
     for r in results:
-        # The one-parameter parts passed the module-order check, so a and b swapped momentum buffers.
+        # One-parameter parts pass a module-order check; a and b must not swap momentum buffers.
         assert torch.equal(r["a"], r["ref_a"]), (r["a"], r["ref_a"])
         assert torch.equal(r["b"], r["ref_b"]), (r["b"], r["ref_b"])
 

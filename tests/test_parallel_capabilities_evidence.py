@@ -458,7 +458,6 @@ def test_gpt_oss_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
         family = "gpt_oss",
         moe = True,
         windowed = True,
-        direct_params = True,
         mode = mode,
         expert_lora = expert_lora,
         cp = 2,
@@ -480,7 +479,7 @@ def test_gpt_oss_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
         ({"compile": "block"}, "no numeric parity"),
         ({"attention": "sdpa"}, "no numeric parity"),
         ({"mode": "qlora"}, "4-bit experts"),
-        ({"cp": 1, "tp": 2}, "sinks"),
+        ({"cp": 1, "tp": 2, "direct_params": True}, "attention sinks aside"),
     ):
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))

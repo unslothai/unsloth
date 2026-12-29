@@ -24,6 +24,7 @@ from core.training.diffusion_train_common import (
     write_resume_checkpoint,
 )
 from routes.training import router as training_router
+from utils import bnb_stand_in
 
 
 def _identity(**overrides) -> dc.CheckpointIdentity:
@@ -391,17 +392,9 @@ def _forge_8bit_optimizer_class(run_dir) -> None:
 
 
 def _pretend_bitsandbytes(monkeypatch, installed: bool) -> None:
-    import importlib.util as _importlib_util
-
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FP32_OPTIM", raising = False)
-    real_find_spec = _importlib_util.find_spec
-
-    def fake_find_spec(name, *args, **kwargs):
-        if name == "bitsandbytes":
-            return object() if installed else None
-        return real_find_spec(name, *args, **kwargs)
-
-    monkeypatch.setattr(_importlib_util, "find_spec", fake_find_spec)
+    answer = bnb_stand_in.LowBitSupport(*[installed] * 3, "0.50.2" if installed else None)
+    monkeypatch.setattr(bnb_stand_in, "low_bit_support", lambda: answer)
 
 
 def test_a_foreign_optimizers_state_is_refused_instead_of_key_erroring(run_dir, monkeypatch):
@@ -1900,10 +1893,8 @@ def test_eight_bit_moments_are_refused_when_the_host_cannot_build_them(run_dir, 
         dc.preflight_resume(path, identity = run.identity, target_steps = 10)
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FP32_OPTIM")
-    import importlib.util
-
-    if importlib.util.find_spec("bitsandbytes") is not None:
-        assert dc.preflight_resume(path, identity = run.identity, target_steps = 10)[1] == 4
+    _pretend_bitsandbytes(monkeypatch, installed = True)
+    assert dc.preflight_resume(path, identity = run.identity, target_steps = 10)[1] == 4
 
 
 def test_the_identity_covers_lora_dropout(run_dir):

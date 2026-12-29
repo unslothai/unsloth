@@ -16,6 +16,6 @@ export function hasKnownContextWindow({
 }: KnownContextWindowInput): boolean {
   if (modelLoading || isExternalModel) return false;
   if (loadedContextLength == null || loadedContextLength <= 0) return false;
-  // undefined means status unread.
+  // undefined: status unread
   return residentCheckpoint !== null;
 }

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Replaces bitsandbytes NF4 Linear4bit.forward with Unsloth's Triton dequant + F.linear and
-fast_gemv; from bnb 0.50 fused 4-bit GEMM shapes stay with bnb. On before 0.50, and from 0.50
-only on sm100/sm120, while the LoRA add (_nf4_lora_add) is on for every sm75+ card.
-UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
+"""NF4 forward; bnb>=0.50: sm100/120 only. UNSLOTH_BNB_NF4_LINEAR=1/0 forces, UNSLOTH_BNB_TRITON=0 disables."""
 
 import os
 
@@ -50,7 +47,7 @@ import torch.utils.checkpoint  # noqa: E402
 
 
 def _apply(function, *args):
-    # Dynamo special-cases Function.apply by name, so route through a plain function.
+    # Dynamo special-cases Function.apply by name: call it via a plain function.
     return function.apply(*args)
 
 
@@ -107,6 +104,14 @@ def _linear(x, weight, quant_state, bias):
             return _traced_linear(x, weight, quant_state, bias)
         return _apply(_NF4Linear, x, weight, quant_state, bias)
     K = x.shape[-1]
+    if (
+        _U._SHIM_ROWS
+        and quant_state.dtype is not torch.float32
+        and x.numel() <= _U.shim_most_rows(x) * K
+    ):
+        out = _U._shim_one_launch(x.reshape(-1, K), weight, quant_state, bias)
+        if out is not None:
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     if x.numel() == K and quant_state.dtype is not torch.float32:
         N = quant_state.shape[0]
         out = _U.fast_gemv(x.reshape(1, 1, K), weight, quant_state)
@@ -178,12 +183,19 @@ def _wanted():
     return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
-def _eligible(self, x, weight, quant_state):
+def _eligible(
+    self,
+    x,
+    weight,
+    quant_state,
+    lora_add = False,
+):
+    # On Radeon only the LoRA sum: blocks and DoRA also ask here and keep bitsandbytes.
     if (
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or _ROCM
+        or (_ROCM and not lora_add)
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -222,13 +234,12 @@ def _eligible(self, x, weight, quant_state):
 
 
 def _bnb_fused_takes(self, x, quant_state):
-    """True where bitsandbytes >= 0.50 runs its fused 4-bit GEMM."""
     K = x.shape[-1]
     n = x.numel()
     if n <= K or n > _BNB_FUSED_MAX_ROWS * K:
         return False
     if _BNB_PICK is None or torch.compiler.is_compiling():
-        # No heuristic to ask, or traced (symbolic sizes): leave the whole range to bitsandbytes.
+        # No heuristic, or traced (symbolic sizes): leave the whole range to bitsandbytes.
         return True
     picks = self.__dict__.get(_PICKS)
     take = None if picks is None else picks.get(n)
@@ -263,7 +274,7 @@ def _forward(self, x):
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
     if weight.dtype is not torch.uint8:
-        # Gated on the weight itself: a process-global flag would become a Dynamo guard.
+        # Gated on the weight: a process-global flag would become a Dynamo guard.
         weight = _float_packed_as_uint8(weight)
     if (
         _BNB_FUSED
@@ -294,25 +305,27 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
-# Fewer rows stay with bitsandbytes' faster fused GEMM, which rounds before the LoRA term is added. From here on a
-# training step takes as long without it (RTX 3090, RTX 5060 Ti).
+# Below this, keep bitsandbytes' faster fused GEMM, although it rounds before adding the LoRA term.
 _LORA_ADD_MIN_ROWS = 128
 
 
 def _nf4_lora_add(self, x):
-    """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+    """Returns add(delta): delta + this layer's output without bias, rounded once; None if ineligible."""
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
+    if weight.dtype is not torch.uint8:
+        weight = _float_packed_as_uint8(weight)
     compiling = torch.compiler.is_compiling()
     if (
         not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
-        or not _eligible(self, x, weight, quant_state)
+        or not _eligible(self, x, weight, quant_state, True)
+        or (_ROCM and not _rocm_adds(x.device.index))
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
-            and not compiling  # compiled blocks never run it (_block_compile.py), and a limit would be one more guard
+            and not compiling  # compiled blocks never run it (_block_compile.py); a limit would add a guard
             and x.shape[0] < _LORA_ADD_MIN_ROWS
             and _bnb_fused_takes(self, x, quant_state)
         )
@@ -331,6 +344,14 @@ def _nf4_lora_add(self, x):
 
 
 def _nf4_forward(self, x: torch.Tensor):
+    if _U._SHIM_AGAIN and not torch.compiler.is_compiling() and x.dtype is self.compute_dtype:
+        parameters = self._parameters
+        weight = parameters.get("weight")
+        out = _U.shim_one_launch_again(
+            x, weight, getattr(weight, "quant_state", None), parameters.get("bias")
+        )
+        if out is not None:
+            return out
     if _BNB_FUSED and not torch.compiler.is_compiling():
         picks = self.__dict__.get(_PICKS)
         if picks is not None and picks.get(x.numel()) is True:
@@ -346,16 +367,34 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+# Timed faster on whole LoRA steps; gfx1151 was slower at 512 tokens (UNSLOTH_BNB_NF4_LINEAR=1 forces it).
+_ROCM_LORA_ADD = ("gfx1201",)
+_ROCM_ADDS = {}
+
+
+@torch.compiler.assume_constant_result
+def _rocm_adds(index):
+    """Per card: built-in graphics keep bitsandbytes and do not stop the card beside them."""
+    adds = _ROCM_ADDS.get(index)
+    if adds is None:
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", "") or "")
+        except Exception:
+            arch = ""
+        adds = _ROCM_ADDS[index] = _LINEAR == "1" or arch.split(":")[0] in _ROCM_LORA_ADD
+    return adds
+
+
 def _lora_add_wanted():
-    """Also on cards where bitsandbytes keeps its own forward."""
-    if _LINEAR == "0" or _ROCM:
+    if _LINEAR == "0":
         return False
     n = torch.cuda.device_count()
+    if _ROCM:
+        return any(_rocm_adds(i) for i in range(n))
     return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
 
 
 def install_bnb_nf4_override():
-    """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
     global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
     if not _ENABLED:
         return False

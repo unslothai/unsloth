@@ -37,6 +37,9 @@ import {
   revealFineTunedModel,
   useChatActive,
 } from "@/features/chat";
+import { ownAnsweringModel } from "@/features/characters/answering-model";
+import { useCharacterChat } from "@/features/characters/chat/character-chat-context";
+import { useFailedSpeakerModels } from "@/features/characters/speaker-model";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 import {
   isExternalModelId,
@@ -307,6 +310,7 @@ import {
   readBounded,
   repoSection,
   sectionsHaveRows,
+  soleOnDiskVariant,
   sortConnectedRows,
   sortDeviceRows,
 } from "./picker-model";
@@ -523,6 +527,10 @@ function residentMeta(row: Row): ModelSelectorChangeMeta {
 function quantBytes(variant: GgufVariantDetail): number {
   const bytes = variant.download_size_bytes;
   return typeof bytes === "number" && bytes > 0 ? bytes : variant.size_bytes;
+}
+
+function isExportedGguf(row: Row): boolean {
+  return row.lora?.source === "exported" && row.lora.exportType === "gguf";
 }
 
 function rowSource(row: Row): ModelSelectorChangeMeta["source"] {
@@ -2002,7 +2010,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const navigate = useNavigate();
   const pane = source?.selection;
   const reasoning = useComposerReasoning(
-    pane?.reasoningPane ? { key: pane.reasoningPane, id: pane.id } : null,
+    pane?.reasoningPane && pane.pairId ? { key: pane.reasoningPane, pairId: pane.pairId, id: pane.id } : null,
   );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
@@ -3224,6 +3232,18 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   };
 
   const chosen = findChosenRow(rows, checkpoint);
+  // In a 1:1 character chat the chip names the character's own model; the panel still targets Chat's.
+  const characterChat = useCharacterChat();
+  const failedModels = useFailedSpeakerModels((s) => s.failed);
+  const ownModel =
+    pane || browseOnly || !characterChat || characterChat.isGroup
+      ? null
+      : ownAnsweringModel(characterChat.cast[0], {
+          params: { checkpoint: runtimeCheckpoint },
+          activeGgufVariant: runtimeVariant,
+          loadedModels,
+        }, failedModels);
+  const ownRow = ownModel ? findChosenRow(rows, ownModel.id) : undefined;
   const chosenId = chosen?.id;
   // A pick names the chip at once; the checkpoint follows only once its load lands.
   const [pendingPick, setPending] = useState<Row | null>(null);
@@ -3243,23 +3263,15 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     return () => clearTimeout(timer);
   }, [pending, chosen?.id, modelLoading]);
   const shown = pending ?? chosen;
+  const unlistedName = (id: string) =>
+    missingExternalModel(id, externalModels ?? [], source?.externalConnections ?? [])
+      ?.modelName ?? modelDisplayName(id);
+  const unlistedMark = (id: string): Parameters<typeof RowMark>[0]["row"] =>
+    isExternalModelId(id) ? { kind: "external" } : { kind: "loaded", id };
   const chosenName = browseOnly
     ? undefined
-    : (shown?.label ??
-      (checkpoint
-        ? (missingExternalModel(
-            checkpoint,
-            externalModels ?? [],
-            source?.externalConnections ?? [],
-          )?.modelName ?? modelDisplayName(checkpoint))
-        : null));
-  const chosenMark: Parameters<typeof RowMark>[0]["row"] =
-    shown ??
-    (isExternalModelId(checkpoint)
-      ? { kind: "external" }
-      : checkpoint
-        ? { kind: "loaded", id: checkpoint }
-        : undefined);
+    : (shown?.label ?? (checkpoint ? unlistedName(checkpoint) : null));
+  const chosenMark = shown ?? (checkpoint ? unlistedMark(checkpoint) : undefined);
   const hasModels =
     !cachedReady ||
     (externalModels?.length ?? 0) > 0 ||
@@ -4430,7 +4442,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     ownsReasoning && reasoning.supportsReasoning && !showEffort;
   const showFastSwitch = !pane && reasoning.supportsFast && !showEffort;
   const showPreserve = !pane && reasoning.supportsPreserve;
-  const reasoningChip = ownsReasoning ? reasoning.chipLabel : null;
+  const reasoningChip = ownsReasoning && !ownModel ? reasoning.chipLabel : null;
   const hasFoot =
     showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
 
@@ -4545,8 +4557,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     return { title: t("composerModelPicker.empty.noModels") };
   };
 
-  const chipLabel = chosenName ?? pane?.placeholder ?? t("composerModelPicker.chip.selectModel");
+  const chipName = ownModel ? (ownRow?.label ?? unlistedName(ownModel.id)) : chosenName;
+  const chipLabel = chipName ?? pane?.placeholder ?? t("composerModelPicker.chip.selectModel");
   const chosenVariant = browseOnly ? undefined : shown?.variant;
+  const chipVariant = ownModel ? (ownModel.variant ?? ownRow?.variant) : chosenVariant;
   const formatDetail =
     activeVariant && chosenLoaded && !pending
       ? `${loadedIsMlx ? "MLX" : "GGUF"} · ${activeVariant}`
@@ -4557,7 +4571,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       : null;
   const loadedLlamaExtraArgs = useChatRuntimeStore((s) => s.loadedLlamaExtraArgs);
   const loraNames =
-    !pane && chosenLoaded && !pending
+    !pane && !ownModel && chosenLoaded && !pending
       ? attachedLoraAdapters(loadedLlamaExtraArgs).map((a) => loraAdapterLabel(a.path))
       : [];
   const attachedLoraDetail =
@@ -4573,13 +4587,20 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       </span>
     ) : null;
   const chipDetail =
-    [chosenVariant, formatDetail, loadedDetail, attachedLoraDetail]
+    (ownModel
+      ? [
+          ownRow?.providerName,
+          chipVariant,
+          characterChat?.soloAssistant && t("characters.assistants.preferredModelHint"),
+        ]
+      : [chosenVariant, formatDetail, loadedDetail, attachedLoraDetail]
+    )
       .filter(Boolean)
       .join(" · ") ||
     undefined;
   const [chipTipOpen, setChipTipOpen] = useState(false);
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
-  const effortTip = showEffort && !(modelLoading || pending);
+  const effortTip = !ownModel && showEffort && !(modelLoading || pending);
   const chipTip = effortTip || chipDetail !== undefined;
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
@@ -4803,13 +4824,16 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     : undefined;
 
   const deleteQuantFor = (row: Row, variant: GgufVariantDetail) => {
+    const loadedQuant =
+      row.loadedQuant ?? (row.id === chosen?.id ? activeVariant : null);
     const inMemory =
       Boolean(row.loaded) &&
-      variant.quant.toLowerCase() ===
-        (
-          row.loadedQuant ?? (row.id === chosen?.id ? activeVariant : null)
-        )?.toLowerCase();
-    if (row.lora?.source === "exported" && row.lora.exportType === "gguf") {
+      (!loadedQuant ||
+        variant.quant.toLowerCase() === loadedQuant.toLowerCase() ||
+        row.loadedCopies?.some(
+          (copy) => copy.quant.toLowerCase() === variant.quant.toLowerCase(),
+        ));
+    if (isExportedGguf(row)) {
       return {
         title: t("composerModelPicker.dialogs.deleteExportedGgufTitle"),
         description: richText(t("composerModelPicker.dialogs.removeUndoable"), {
@@ -4830,7 +4854,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             exportType: "gguf",
             ggufVariant: variant.quant,
           });
-          await repinExportedGgufAfterDelete(row.id);
+          await repinExportedGgufAfterDelete(row.id, variant.quant);
         },
         onDeleted: () =>
           source?.onModelsChange({ id: row.id, ggufVariant: variant.quant }),
@@ -4917,11 +4941,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const deleteFor = (row: Row) => {
     const lora = row.lora;
     const trained = fineTunedSource(row);
-    if (
-      lora &&
-      trained &&
-      !(trained === "exported" && lora.exportType === "gguf")
-    ) {
+    if (lora && trained && !isExportedGguf(row)) {
       return {
         title: t("composerModelPicker.dialogs.deleteFineTunedTitle"),
         description: richText(t("composerModelPicker.dialogs.removeUndoable"), {
@@ -5060,16 +5080,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     const manyQuants = onDisk.length + partials.length > 1;
     const wholeQuant = onDisk.length === 1 ? onDisk[0].quant : null;
     const soleQuant = row.favoriteQuant ?? (manyQuants ? null : wholeQuant);
-    const savedVariant =
-      row.kind !== "gguf"
-        ? undefined
-        : row.favoriteQuant
-          ? onDisk.find(
-              (v) => v.quant.toLowerCase() === row.favoriteQuant?.toLowerCase(),
-            )
-          : onDisk.length === 1
-            ? onDisk[0]
-            : undefined;
+    const sole = soleOnDiskVariant(onDisk, row.favoriteQuant);
+    const savedVariant = row.kind === "gguf" ? sole : undefined;
     const favoriteFolder = onDeviceMlx(row)
       ? updateCandidates.find(
           (v) => v.quant === row.favoriteQuant?.toLowerCase(),
@@ -5418,7 +5430,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                           ]
                         : []),
                     ]}
-                    del={deleteFor(row)}
+                    del={
+                      deleteFor(row) ??
+                      (isExportedGguf(row) && sole
+                        ? deleteQuantFor(row, sole)
+                        : undefined)
+                    }
                     runSettings={savedTarget}
                     buttonClassName={cn(ACTION_DOTS, actionClass, TOUCH_DOTS)}
                     iconClassName="composer-row-dots"
@@ -5664,8 +5681,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     onDisk: boolean,
     isGguf = true,
   ) => {
-    const exportedGguf =
-      row.lora?.source === "exported" && row.lora.exportType === "gguf";
+    const exportedGguf = isExportedGguf(row);
     return (
       (onDisk && (row.gguf || exportedGguf)) ||
       (variant.partial === true && row.gguf && row.tab === DEVICE_TAB) ||
@@ -6293,7 +6309,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               }}
               className={cn(
                 "unsloth-thinking-pill composer-model-chip group/chip",
-                !(chosenName || modelLoading || pending) &&
+                !(chipName || modelLoading || pending) &&
                   "composer-model-chip-empty",
                 monoIcons && "picker-mono",
               )}
@@ -6303,15 +6319,19 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               aria-label={
                 reasoningChip
                   ? t("composerModelPicker.chip.ariaLabelWithReasoning", {
-                      model: chosenVariant ? `${chipLabel} · ${chosenVariant}` : chipLabel,
+                      model: chipVariant ? `${chipLabel} · ${chipVariant}` : chipLabel,
                       reasoning: reasoningChip,
                     })
                   : t("composerModelPicker.chip.ariaLabel", {
-                      model: chosenVariant ? `${chipLabel} · ${chosenVariant}` : chipLabel,
+                      model: chipVariant ? `${chipLabel} · ${chipVariant}` : chipLabel,
                     })
               }
             >
-              {modelLoading || pending ? (
+              {ownModel ? (
+                <span className="composer-chip-mark flex shrink-0">
+                  <RowMark row={ownRow ?? unlistedMark(ownModel.id)} />
+                </span>
+              ) : modelLoading || pending ? (
                 <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
               ) : chosenName && chosenEjectable ? (
                 <Hint label={t("composerModelPicker.chip.ejectModel")}>
@@ -6355,12 +6375,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               <span className="unsloth-thinking-label composer-model-chip-name truncate">
                 {chipLabel}
               </span>
-              {chosenVariant ? (
+              {chipVariant ? (
                 <span className="unsloth-thinking-label composer-model-chip-detail max-w-[45%] shrink-0 truncate">
-                  {chosenVariant}
+                  {chipVariant}
                 </span>
               ) : null}
-              {(chosenName || modelLoading || pending) && !pane ? null : (
+              {(chipName || modelLoading || pending) && !pane ? null : (
                 <HugeiconsIcon
                   icon={ChevronDownStandardIcon}
                   strokeWidth={1.75}

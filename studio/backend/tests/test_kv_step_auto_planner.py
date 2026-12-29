@@ -196,10 +196,24 @@ def test_a_stepped_explicit_context_tells_the_user(tmp_path):
 
 def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path):
     two = [(0, 48_000, 49_152), (1, 48_000, 49_152)]
-    _, cmd = _plan(tmp_path, 20, n_ctx = TARGET, backend_kwargs = dict(memory = two))
+    for n_ctx in (TARGET - 4096, TARGET + 4096):
+        _, cmd = _plan(tmp_path / str(n_ctx), 20, n_ctx = n_ctx, backend_kwargs = dict(memory = two))
 
-    assert _kv(cmd) == (None, None), cmd
-    assert _ctx(cmd) == TARGET and _flag(cmd, "--fit") == "off", cmd
+        assert _kv(cmd) == (None, None), cmd
+        assert _ctx(cmd) == n_ctx and _flag(cmd, "--fit") == "off", cmd
+
+
+def test_autos_own_context_set_by_hand_on_two_cards_keeps_autos_launch(tmp_path, monkeypatch):
+    two = dict(memory = [(0, 48_000, 49_152), (1, 48_000, 49_152)])
+    _, auto = _plan(tmp_path / "auto", 20, backend_kwargs = two)
+    typed, cmd = _plan(tmp_path / "typed", 20, n_ctx = _ctx(auto), backend_kwargs = two)
+    assert _strip_port(cmd) == _strip_port(auto)
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert "UNSLOTH_KV_STEP=off" in (typed.last_load_warning or "")
+
+    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
+    _, own = _plan(tmp_path / "own", 20, n_ctx = _ctx(auto), backend_kwargs = two)
+    assert _kv(own) == (None, None) and _flag(own, "--fit") == "off", own
 
 
 def test_a_step_that_buys_no_context_is_not_taken(tmp_path):

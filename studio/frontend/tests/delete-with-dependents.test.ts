@@ -69,7 +69,7 @@ test("every deleteCachedModel behind an impact dialog passes the listed copies",
   const read = (path: string) =>
     readFileSync(new URL(`../src/features/${path}`, import.meta.url), "utf8");
   for (const [path, calls] of [
-    ["model-picker/components/model-selector/pickers.tsx", 9],
+    ["model-picker/components/model-selector/pickers.tsx", 6],
     ["hub/catalog/models-catalog-rows.tsx", 1],
     ["hub/catalog/gguf-download-card.tsx", 1],
     ["hub/catalog/local-on-device-card.tsx", 1],

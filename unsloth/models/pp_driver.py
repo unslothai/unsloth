@@ -696,6 +696,8 @@ class PipelineDriver:
             cuts = cache.cuts
         else:
             cuts = plan_cuts(kwargs, rows, seq, parts)
+            if self.stage.shared_experts and not use_cache:
+                cuts = self._agree_on_cuts(cuts, kwargs, rows, seq)
             if cache is not None:
                 cache.cuts = cuts = cuts if cuts is None or cuts[0] == "rows" else None
         decoder = self.parts.decoder
@@ -748,6 +750,18 @@ class PipelineDriver:
             want_dict,
             tuple(joined[1:]) if routers else None,
         )
+
+    def _agree_on_cuts(self, cuts, kwargs, rows, seq):
+        """Every replica cuts alike: the smallest micro-batch count wins; a batch that cannot take it lowers it."""
+        dist = _dist()
+        while True:
+            count = 1 if cuts is None else len(cuts[1])
+            both = torch.tensor([count, -count], dtype = torch.int64, device = self.stage.device)
+            dist.all_reduce(both, op = dist.ReduceOp.MIN, group = self.drivers)
+            least, most = int(both[0]), -int(both[1])
+            if least == most:
+                return cuts
+            cuts = plan_cuts(kwargs, rows, seq, least)
 
     def _parts(self, tokens):
         """The best micro-batch count grows with the square root of the work in one layer."""
@@ -1231,6 +1245,9 @@ class PipelineDriver:
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
         plan_len = self._graph_plan(args, kwargs) if fast else None
+        if self.stage.shared_experts:
+            # A replica that finished first keeps running: the other ranks of its stages need its passes.
+            kwargs["synced_gpus"] = True
         self._tell_generation(fast, plan_len)
         if self.tp_group is not None:
             from .tp_replica import sync_generation_rng

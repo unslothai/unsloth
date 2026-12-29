@@ -880,13 +880,13 @@ def _drop_emptied_projects(project_ids: set[str]) -> None:
         if (
             project
             and not (project.get("instructions") or "").strip()
+            and not project.get("instructionsFile")
             and not studio_db.list_chat_threads(project_id = project_id)
         ):
             studio_db.delete_chat_project(project_id)
 
 
 def project_key(project: SourceProject) -> str:
-    """How the review list and stored selection name a project; "" is Recents."""
     return project.slug or ""
 
 
@@ -1003,7 +1003,6 @@ def _open_read_only(path: Path) -> Optional[sqlite3.Connection]:
 
 @contextmanager
 def read_only_db(path: Path) -> Iterator[sqlite3.Connection]:
-    """Another app's SQLite store, never written; copied if its WAL blocks read-only. Errors surface as OSError."""
     with tempfile.TemporaryDirectory(prefix = "unsloth-import-") as scratch:
         conn = _open_read_only(path)
         if conn is None:

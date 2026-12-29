@@ -1515,6 +1515,71 @@ def test_a_streamed_weight_is_read_once_per_address(monkeypatch):
     assert tg.weight_shifted(codes) and len(reads) == 1
 
 
+def _wide_rows():
+    torch.manual_seed(0)
+    dense = torch.randn(5000, 256)
+    scale = dense.abs().amax(1, keepdim = True) / 448.0
+    return types.SimpleNamespace(qdata = (dense / scale).to(torch.float8_e4m3fn), scale = scale)
+
+
+def _raw(weight):
+    return weight.qdata.view(torch.uint8).clone(), weight.scale.clone()
+
+
+def _equal(a, b):
+    return all(map(torch.equal, a, b))
+
+
+@pytest.mark.parametrize("fails", [0, 2, 3])
+def test_a_shift_taken_back_halfway_is_made_whole_again(monkeypatch, fails):
+    weight = _wide_rows()
+    file = _raw(weight)
+    try:
+        tg._shift_(weight.qdata, weight.scale, keep = True)
+        shifted, real, calls = _raw(weight), tg._up, []
+        assert not _equal(file, shifted)
+
+        def up(codes, factor):
+            calls.append(1)
+            if len(calls) == 2 or 2 < len(calls) <= fails:
+                raise torch.cuda.OutOfMemoryError("full")
+            return real(codes, factor)
+
+        monkeypatch.setattr(tg, "_up", up)
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            tg.unshift_(weight)
+        assert not _equal(_raw(weight), shifted) and not _equal(_raw(weight), file)
+        tg.shift_back_(weight)
+        if fails > 2:
+            assert tg._known(weight.qdata) is None
+            assert not tg.weight_shifted(weight.qdata)
+            tg.shift_back_(weight)
+        assert _equal(_raw(weight), shifted)
+        tg.unshift_(weight)
+        assert _equal(_raw(weight), file)
+    finally:
+        tg._STATE["shifted"].clear()
+        tg._STATE["lost"].clear()
+
+
+def test_a_weight_whose_shift_failed_is_measured_before_the_next_short_sum(monkeypatch):
+    weight = _wide_rows()
+    file = _raw(weight)
+    try:
+        tg._shift_(weight.qdata, weight.scale)
+        weight.qdata.copy_(file[0].view(torch.float8_e4m3fn))
+        weight.scale.copy_(file[1])
+
+        def full(*_args):
+            raise torch.cuda.OutOfMemoryError("full")
+
+        monkeypatch.setattr(tg, "acc16_weight", full)
+        tg.weight_written(weight)
+        assert not tg.weight_shifted(weight.qdata)
+    finally:
+        tg._STATE["shifted"].clear()
+
+
 def test_a_weight_with_a_host_copy_is_left_alone(monkeypatch):
     from core.inference import diffusion_memory as memory
 
@@ -1524,7 +1589,9 @@ def test_a_weight_with_a_host_copy_is_left_alone(monkeypatch):
     monkeypatch.setattr(memory, "_offload_groups", lambda module: [streamed, dropped])
     monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({0}))
     seen = []
-    monkeypatch.setattr(tg, "shift_weights", lambda modules, cards, skip: seen.append(skip) or 0)
+    monkeypatch.setattr(
+        tg, "shift_weights", lambda modules, cards, skip, keep: seen.append(skip) or 0
+    )
     us.shift_weights_for_short_sums(types.SimpleNamespace(components = {"transformer": model}))
     assert seen == [{id(model[0].weight)}]
 

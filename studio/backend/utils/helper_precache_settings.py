@@ -17,7 +17,7 @@ def helper_model_disabled_by_env() -> bool:
 
 
 def get_helper_precache_enabled() -> bool:
-    """Defaults to False so startup makes no optional network calls."""
+    """Off by default so startup makes no optional network calls."""
     return read_bool_setting(HELPER_PRECACHE_SETTING_KEY, DEFAULT_HELPER_PRECACHE_ENABLED)
 
 
@@ -28,5 +28,4 @@ def set_helper_precache_enabled(value: Any) -> bool:
 
 
 def should_preload_helper_on_startup() -> bool:
-    """Explicit AI Assist calls bypass this gate."""
     return get_helper_precache_enabled() and not helper_model_disabled_by_env()

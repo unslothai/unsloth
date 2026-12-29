@@ -18,6 +18,6 @@ export function resolveLlamaExtraArgsSeed({
   if (incoming !== undefined) {
     return isGguf ? { loadedLlamaExtraArgs: incoming ?? null } : {};
   }
-  // Don't carry args across models
+  // Args are per model.
   return hydratingExistingModel ? { loadedLlamaExtraArgs: null } : {};
 }

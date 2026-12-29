@@ -145,7 +145,7 @@ def _mask_code(text: str, placeholders: dict[str, str]) -> str:
             in_table = False
         if token.map is None:
             continue
-        # Mask only real code: a footnote's indented block is prose and a mermaid fence is an executed diagram.
+        # Mask only real code: footnote blocks are prose and mermaid fences execute.
         if token.type == "code_block" and token.map[0] in footnote_content:
             continue
         if token.type == "fence" and _MERMAID_FENCE.match((token.info or "").strip()):

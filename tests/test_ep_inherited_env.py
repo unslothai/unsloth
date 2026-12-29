@@ -9,13 +9,7 @@ from unsloth import parallel_env as pe
 from unsloth.models import fsdp2_native as fn
 
 
-def test_ep_refuses_an_inherited_pipeline():
-    env = {"WORLD_SIZE": "2", "UNSLOTH_PP_SIZE": "2"}
-    with pytest.raises(ValueError, match = "expert parallel"):
-        pe.translate(pe.parse_parallel_spec("ep=2"), env)
-
-
-@pytest.mark.parametrize("name", ["UNSLOTH_CP_SIZE", "UNSLOTH_TP_SIZE"])
+@pytest.mark.parametrize("name", ["UNSLOTH_CP_SIZE", "UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE"])
 def test_ep_refuses_an_inherited_axis_the_flag_does_not_give(name):
     with pytest.raises(ValueError, match = f"{name}=2 asks for something else"):
         pe.translate(pe.parse_parallel_spec("ep=2"), {"WORLD_SIZE": "2", name: "2"})

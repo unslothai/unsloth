@@ -285,7 +285,7 @@ def state_bytes_fn(
             "momentum_8bit", _parsed_optim_args(muon, args).get("momentum_8bit", None)
         )
         if explicit is None and kwargs_built:
-            explicit = False  # kwargs-built optimizer without the flag: class default
+            explicit = False
         eight_bit = muon.resolve_momentum_8bit(args, model, explicit, sharded = sharded or world > 1)
         floor = muon._muon_8bit_min_numel() if eight_bit else 0
         off = ("0", "false", "no", "off")

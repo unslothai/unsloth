@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's own Python workers (training, export, chat with Transformers, speech, data recipes) keep the fast cores."""
-
 import multiprocessing
 import re
 import sys
@@ -54,7 +52,7 @@ def test_a_failure_does_not_stop_the_worker(monkeypatch):
 
 
 def test_every_spawned_worker_uses_the_shared_entry():
-    """A new `Process(target = ...)` that goes around it would run on the slow cores again."""
+    """Going around it would mean slow cores again."""
     around = set()
     for path in BACKEND.rglob("*.py"):
         if "tests" not in path.relative_to(BACKEND).parts:

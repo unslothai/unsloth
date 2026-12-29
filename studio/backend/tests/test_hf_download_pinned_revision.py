@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -75,6 +76,7 @@ class _FakeHub:
         self.fail_get = fail_get
         self.dropped = False
         self.requests: list[tuple[str, str]] = []
+        self.first_get: dict[str, float] = {}
         self.lock = threading.Lock()
         hub = self
 
@@ -115,6 +117,8 @@ class _FakeHub:
                 path = self.path.split("?", 1)[0]
                 with hub.lock:
                     hub.requests.append((self.command, self.path))
+                    if self.command == "GET":
+                        hub.first_get.setdefault(path.rsplit("/", 1)[-1], time.monotonic())
                 if hub.down and hub.info_served:
                     self._send(503, b"down", {}, head)
                     return

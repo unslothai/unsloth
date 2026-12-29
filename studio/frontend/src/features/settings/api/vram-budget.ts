@@ -21,17 +21,11 @@ export type VramBudgetSettings = {
 
 type ApiVramBudgetSettings = {
   fraction: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   is_stored: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_fraction: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   min_fraction: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_fraction: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   moe_reserve_mib?: number | null;
 };
 

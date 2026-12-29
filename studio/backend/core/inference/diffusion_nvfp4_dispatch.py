@@ -250,7 +250,7 @@ def transposed(t: Any):
         if len(_TRANSPOSED) >= _TRANSPOSE_CACHE_MAX:
             _TRANSPOSED.clear()
         view = t.detach().T
-        # partial, never a closure over t: a callback holding the weight would pin it forever.
+        # partial, not a closure over t: a callback holding the weight would pin it.
         _TRANSPOSED[key] = (weakref.ref(t, partial(_drop_transposed, key)), stamp, view)
         return view
 

@@ -11,7 +11,7 @@ import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
-from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_compiling import is_compiling as _thread_compiling, one_wrapper
 
 WAN_FUSED_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN"
 # 0 turns off the fused rotary only; the block fusion stays.
@@ -1012,7 +1012,7 @@ def install(
         _VERIFY_OOM.clear()
         _VERIFY_OOM_NUMEL.clear()
         _COUNTS["fused"] = _COUNTS["stock"] = _LEAN_COUNTS["lean"] = 0
-        cls.forward = _make_forward(stock)
+        cls.forward = one_wrapper(_make_forward, stock)
     if logger is not None:
         try:
             logger.info(

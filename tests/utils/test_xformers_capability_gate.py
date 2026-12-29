@@ -99,7 +99,7 @@ def test_fa3_lacks_sm90a_ignores_external_or_missing_fa3():
     from unsloth.models._utils import _xformers_fa3_lacks_sm90a
 
     conda = _Build("8.0;8.9;10.0;12.0+PTX")
-    # xformers >= 0.0.35 loads FA3 from a separate flash_attn_3 package.
+    # xformers >= 0.0.35 loads FA3 from the flash_attn_3 package.
     assert _xformers_fa3_lacks_sm90a(conda, (9, 0), _Flash3(version = "pip_pkg")) is False
     assert _xformers_fa3_lacks_sm90a(conda, (9, 0), _Flash3(loaded = False)) is False
     assert _xformers_fa3_lacks_sm90a(conda, (9, 0), None) is False

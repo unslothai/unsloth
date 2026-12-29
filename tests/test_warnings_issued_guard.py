@@ -67,7 +67,7 @@ GUARD = _load("_ensure_warnings_issued")["_ensure_warnings_issued"]
 
 
 class _Bare(torch.nn.Module):
-    """A module with no `warnings_issued`, exactly like transformers >= 5.1."""
+    """No `warnings_issued`, like transformers >= 5.1."""
 
 
 def test_a_module_without_the_attribute_gets_a_dict():

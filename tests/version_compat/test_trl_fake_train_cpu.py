@@ -13,6 +13,7 @@ os.environ.setdefault("ACCELERATE_MIXED_PRECISION", "no")
 
 import importlib
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -255,6 +256,62 @@ def test_grpo_trains_on_cpu(tmp_path):
     ).train()
 
 
+def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path, monkeypatch):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM, Trainer
+    from unsloth import FastModel
+
+    # FastModel replaces this for the whole process: put it back for the tests that read the original.
+    monkeypatch.setattr(Trainer, "get_batch_samples", Trainer.get_batch_samples)
+    base = str(tmp_path / "base")
+    adapter = str(tmp_path / "adapter")
+    config = Qwen2Config(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        bos_token_id = 1,
+        eos_token_id = 2,
+        pad_token_id = 0,
+    )
+    Qwen2ForCausalLM(config).save_pretrained(base)
+    vocab = {f"t{i}": i for i in range(config.vocab_size)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "t3")),
+        pad_token = "t0",
+        bos_token = "t1",
+        eos_token = "t2",
+        unk_token = "t3",
+    )
+    tokenizer.save_pretrained(base)
+    options = dict(
+        load_in_4bit = False,
+        max_seq_length = 512,
+        device_map = {"": "cpu"},
+        dtype = torch.bfloat16,
+        local_files_only = True,
+        use_gradient_checkpointing = False,
+        attn_implementation = "eager",
+    )
+    model, tokenizer = FastModel.from_pretrained(model_name = base, **options)
+    model = FastModel.get_peft_model(
+        model,
+        r = 8,
+        target_modules = ["q_proj", "v_proj"],
+        finetune_vision_layers = False,
+        use_gradient_checkpointing = False,
+    )
+    model.save_pretrained(adapter)
+    tokenizer.save_pretrained(adapter)
+
+    reloaded, _ = FastModel.from_pretrained(model_name = adapter, **options)
+    reloaded.save_lora(str(tmp_path / "export"))
+    assert (tmp_path / "export" / "adapter_model.safetensors").is_file()
+    assert not hasattr(reloaded, "load_lora")
+
+
 def test_dpo_trains_on_cpu(tmp_path):
     from datasets import Dataset
     from trl import DPOConfig, DPOTrainer
@@ -366,7 +423,7 @@ def _group_trainer(
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
-        ({}, 8),  # nothing set: 8 answers per prompt, and Unsloth's evaluation batch of 4
+        ({}, 8),  # defaults: 8 answers per prompt, eval batch 4
         ({"num_generations": 3, "per_device_train_batch_size": 3}, 6),
         ({"num_generations": 6, "per_device_eval_batch_size": 7}, 12),
         ({"num_generations": 2, "per_device_train_batch_size": 2}, 4),
@@ -374,9 +431,13 @@ def _group_trainer(
     ids = ["defaults", "3", "6", "2"],
 )
 def test_group_trainers_evaluate_whole_groups(tmp_path, capsys, algo, config, expected):
-    """TRL refuses an evaluation batch that cuts a group, and Unsloth's default of 4 did for its 8 answers."""
+    """Unsloth's default eval batch of 4 cut groups of 8, which TRL refuses."""
     if algo == "GRPO":
         _skip_if_unsloth_refuses_grpo()
+    else:
+        import trl
+        if "num_generations" not in trl.RLOOConfig.__dataclass_fields__:
+            pytest.skip("the RLOOTrainer of this TRL takes policies and has no groups of answers")
     trainer = _group_trainer(algo, tmp_path, **config)
     assert trainer.args.per_device_eval_batch_size == expected
     assert ("Evaluation compares all" in capsys.readouterr().out) == (expected != 4)
@@ -385,14 +446,14 @@ def test_group_trainers_evaluate_whole_groups(tmp_path, capsys, algo, config, ex
 
 
 def test_evaluate_by_hand_gets_whole_groups_too(tmp_path):
-    """Without eval_strategy nothing checks the batch: evaluate() failed on rewards.view(-1, num_generations)."""
+    """Without eval_strategy nothing checks the batch size."""
     _skip_if_unsloth_refuses_grpo()
     trainer = _group_trainer("GRPO", tmp_path, eval_strategy = "no")
     assert "eval_loss" in trainer.evaluate()
 
 
 def test_group_trainers_keep_an_evaluation_batch_for_one_answer(tmp_path):
-    """num_generations_eval = 1 draws one answer per prompt: every batch size holds whole groups."""
+    """One answer per prompt: any batch size holds whole groups."""
     import inspect
 
     import trl
@@ -410,7 +471,7 @@ def test_group_trainers_keep_an_evaluation_batch_for_one_answer(tmp_path):
     ids = ["defaults", "3", "eval_2"],
 )
 def test_sdft_evaluation_batch_holds_whole_groups(tmp_path, config, expected):
-    """SDFT keeps TRL's evaluation batch of 8, which 3 answers do not divide."""
+    """TRL's SDFT eval batch of 8 is not divisible by 3 answers."""
     sdft = pytest.importorskip("trl.experimental.sdft", reason = "this TRL has no SDFT")
     args = sdft.SDFTConfig(
         output_dir = str(tmp_path / "ci_sdft_eval"),
@@ -788,7 +849,7 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
     )
     torch.manual_seed(0)
     model = MixtralForCausalLM(config)
-    # Train in float32, as bf16 autocast noise would hide the aux gradient from the float64 oracle.
+    # bf16 autocast noise would hide the aux gradient from the float64 oracle.
     model._unsloth_forced_float32 = True
     oracle = copy.deepcopy(model).to(torch.float64)
     ds = Dataset.from_list([{"text": "The quick brown fox jumps over the lazy dog."}] * 8)
@@ -838,7 +899,7 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
     kwargs = batch["kwargs"]
     oracle.train()
     oracle.router_aux_loss_coef = coef
-    # torch._grouped_mm has no float64 kernel, so the float64 oracle uses native_torch.
+    # torch._grouped_mm has no float64 kernel.
     with monkeypatch.context() as mp:
         mp.setenv("UNSLOTH_MOE_BACKEND", "native_torch")
         _clear_moe_backend_caches()
@@ -861,3 +922,168 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
             f"(train {float(grads[n].norm()):.6e}, oracle {float(want.norm()):.6e}); "
             f"use_reentrant = {trainer.args.gradient_checkpointing_kwargs.get('use_reentrant')}"
         )
+
+
+def _trainer_classes(algo):
+    import trl
+
+    where = (
+        trl
+        if hasattr(trl, f"{algo}Trainer")
+        else pytest.importorskip(f"trl.experimental.{algo.lower()}", exc_type = ImportError)
+    )
+    trainer = getattr(where, f"{algo}Trainer")
+    if not trainer.__name__.startswith("Unsloth"):
+        pytest.skip(f"Unsloth leaves {algo}Trainer of this TRL as it is")
+    return getattr(where, f"{algo}Config"), trainer
+
+
+def _trainer_with_peft_config(
+    tmp_path,
+    algo,
+    prepare = lambda model: model,
+    peft_config = None,
+    by_position = False,
+):
+    import copy
+
+    from datasets import Dataset
+    from peft import LoraConfig
+
+    Config, Trainer = _trainer_classes(algo)
+    model, tokenizer = _load_plain()
+    turns = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "yes"}]
+    row = dict(
+        prompt = "hello",
+        chosen = " yes",
+        rejected = " no",
+        completion = " yes",
+        label = True,
+        text = "hello there, this is a row",
+        messages = turns,
+    )
+    columns = dict(
+        SFT = ["text"],
+        KTO = ["prompt", "completion", "label"],
+        BCO = ["prompt", "completion", "label"],
+        GRPO = ["prompt"],
+        RLOO = ["prompt"],
+        GKD = ["messages"],
+    ).get(algo, ["prompt", "chosen", "rejected"])
+    extra = {}
+    if algo in ("GRPO", "RLOO"):
+        extra["reward_funcs"] = lambda completions, **k: [0.0] * len(completions)
+    if algo == "GKD":
+        extra["teacher_model"] = copy.deepcopy(model)
+        tokenizer.chat_template = (
+            "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}\n{% endfor %}"
+        )
+    if peft_config is None:
+        peft_config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    given = dict(
+        model = prepare(model),
+        args = Config(
+            output_dir = str(tmp_path),
+            report_to = "none",
+            use_cpu = True,
+            bf16 = False,
+            fp16 = False,
+            max_steps = 1,
+            save_strategy = "no",
+            per_device_train_batch_size = 2,
+            gradient_checkpointing = False,
+        ),
+        processing_class = tokenizer,
+        train_dataset = Dataset.from_list([{k: row[k] for k in columns}] * 8),
+        peft_config = peft_config,
+        **extra,
+    )
+    if not by_position:
+        return Trainer(**given)
+    import inspect
+
+    # The order of TRL's own trainer, up to peft_config.
+    order = list(inspect.signature(Trainer.__mro__[1].__init__).parameters.items())[1:]
+    names = [name for name, _ in order]
+    values = [given.pop(name, order[k][1].default) for k, name in enumerate(names)]
+    return Trainer(*values[: names.index("peft_config") + 1])
+
+
+def _assert_trains_only_a_lora(trainer):
+    trained = {n for n, p in trainer.model.named_parameters() if p.requires_grad}
+    assert trained and all("lora_" in n for n in trained), trained
+
+
+_REFUSED = r"get_peft_model\(model, r = 4, .*target_modules = \['q_proj'\]"
+
+
+@pytest.mark.parametrize("algo", ["SFT", "KTO", "ORPO", "GRPO", "RLOO", "Reward"])
+def test_a_peft_config_without_a_lora_is_refused(tmp_path, algo):
+    with pytest.raises(ValueError, match = _REFUSED):
+        _trainer_with_peft_config(tmp_path, algo)
+
+
+def test_dpo_builds_the_lora_or_refuses_the_peft_config(tmp_path):
+    try:
+        trainer = _trainer_with_peft_config(tmp_path, "DPO")
+    except ValueError as error:
+        assert re.search(_REFUSED, str(error)), error
+    else:
+        _assert_trains_only_a_lora(trainer)  # e.g. TRL 0.24
+
+
+def test_gkd_still_builds_the_lora_from_a_peft_config(tmp_path):
+    _assert_trains_only_a_lora(_trainer_with_peft_config(tmp_path, "GKD"))
+
+
+@pytest.mark.parametrize("algo", ["SFT", "Reward"])
+def test_a_peft_config_given_by_position_is_seen(tmp_path, algo):
+    with pytest.raises(ValueError, match = _REFUSED):
+        _trainer_with_peft_config(tmp_path, algo, by_position = True)
+
+
+@pytest.mark.parametrize("algo", ["KTO", "ORPO", "CPO", "BCO"])
+def test_a_peft_config_does_not_merge_the_lora_away(tmp_path, algo):
+    from peft import LoraConfig, get_peft_model
+
+    config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    try:
+        trainer = _trainer_with_peft_config(tmp_path, algo, lambda m: get_peft_model(m, config))
+    except ValueError as error:
+        if "You passed a `PeftModel`" not in str(error):
+            raise
+        pytest.skip("this TRL itself refuses a PeftModel together with a peft_config")
+    _assert_trains_only_a_lora(trainer)
+
+
+@pytest.mark.parametrize("kind", ["prompt tuning", "LoHa"])
+def test_a_config_other_than_a_lora_is_sent_to_pefts_get_peft_model(tmp_path, kind):
+    from peft import LoHaConfig, PromptTuningConfig
+    if kind == "LoHa":
+        config = LoHaConfig(r = 4, target_modules = ["q_proj"])
+    else:
+        config = PromptTuningConfig(task_type = "CAUSAL_LM", num_virtual_tokens = 2)
+    with pytest.raises(ValueError, match = r"peft\.get_peft_model\(model, peft_config\)"):
+        _trainer_with_peft_config(tmp_path, "SFT", peft_config = config)
+
+
+@pytest.mark.parametrize("where", ["model", "submodule"])
+def test_a_model_with_a_lora_still_takes_a_peft_config(tmp_path, where):
+    from peft import LoraConfig, get_peft_model
+
+    def prepare(model):
+        if where == "model":
+            config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+            return get_peft_model(model, config)
+        model.requires_grad_(False)
+        model.model = get_peft_model(model.model, LoraConfig(r = 4, target_modules = ["q_proj"]))
+        return model
+
+    try:
+        trainer = _trainer_with_peft_config(tmp_path, "SFT", prepare)
+    except ValueError as error:
+        if "You passed a `PeftModel`" not in str(error):
+            raise
+        pytest.skip("this TRL itself refuses a PeftModel together with a peft_config")
+    trainer.train()
+    _assert_trains_only_a_lora(trainer)

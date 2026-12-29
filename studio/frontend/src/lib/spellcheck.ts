@@ -18,7 +18,7 @@ export function getSpellCheck(): boolean {
 function apply(): void {
   const root = document.documentElement;
   if (getSpellCheck()) {
-    // Remove, not "true", to keep the engine default.
+    // Remove, not "true", keeps the engine default.
     root.removeAttribute("spellcheck");
   } else {
     root.setAttribute("spellcheck", "false");

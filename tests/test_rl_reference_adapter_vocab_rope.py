@@ -142,6 +142,30 @@ def test_ref_adapter_copies_parameter_dict_entries(kind):
     assert torch.equal(policy, ref)
 
 
+def test_ref_adapter_copies_each_stacked_expert():
+    peft = pytest.importorskip("peft")
+    from unsloth_zoo.temporary_patches.moe_grouped_modulelist import _stack_projs_lora
+
+    model = peft.get_peft_model(
+        LlamaForCausalLM(_config()),
+        peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj"]),
+    )
+    attn = model.get_base_model().model.layers[0].self_attn
+    projs = [attn.q_proj, attn.o_proj]
+    with torch.no_grad():
+        for i, proj in enumerate(projs):
+            proj.lora_A["default"].weight.fill_(i + 1)
+            proj.lora_B["default"].weight.fill_(i + 3)
+    _stack_projs_lora(projs, "default")
+
+    _run_init(hook("__init__", TRL_ADAPTER_INIT), model)
+    for proj in projs:
+        for layers in (proj.lora_A, proj.lora_B):
+            policy, ref = layers["default"].weight, layers["ref"].weight
+            assert torch.equal(policy, ref)
+            assert policy.data_ptr() != ref.data_ptr()
+
+
 def _dense(vocab, seed):
     torch.manual_seed(seed)
     return LlamaForCausalLM(_config(vocab))

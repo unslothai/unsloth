@@ -42,7 +42,7 @@ export function countReasoningGroups(
   return getReasoningGroupIndex(parts, parts.length - 1) + 1;
 }
 
-/** Compared across chunks so atomically-closed reasoning blocks do not freeze the timer. */
+/** Compared across chunks so atomically-closed reasoning blocks don't freeze the timer. */
 export function lastReasoningGroupTextLength(
   parts: readonly MessagePartLike[],
 ): number {
@@ -146,7 +146,6 @@ export function createReasoningDurationTracker(
       groupCount = Math.max(groupCount, index + 1);
       serverSummaryTargetIndex = index;
     },
-    /** Reopen only while text grows. */
     resumeGroup(index: number, currentReasoningLength: number) {
       const seen = reasoningLength[index] ?? 0;
       if (currentReasoningLength <= seen) {
@@ -162,6 +161,15 @@ export function createReasoningDurationTracker(
     finishGroup() {
       finishGroupAt(now());
     },
+    seedFinishedGroups(count: number, known: readonly unknown[]) {
+      for (let index = 0; index < count; index += 1) {
+        const duration = asDuration(known[index]);
+        if (duration !== undefined) {
+          setDuration(index, duration);
+        }
+      }
+      groupCount = count;
+    },
     seedThought({
       duration,
       open,
@@ -172,14 +180,15 @@ export function createReasoningDurationTracker(
       textLength: number;
     }) {
       const known = asDuration(duration);
+      const index = groupCount;
       if (known !== undefined) {
-        setDuration(0, known);
+        setDuration(index, known);
       }
-      reasoningLength[0] = textLength;
-      groupCount = 1;
+      reasoningLength[index] = textLength;
+      groupCount = index + 1;
       if (open) {
-        startedAt[0] = now() - (known ?? 0) * 1000;
-        activeIndex = 0;
+        startedAt[index] = now() - (known ?? 0) * 1000;
+        activeIndex = index;
       }
     },
     recordServerDuration(reasoningMs: unknown): boolean {

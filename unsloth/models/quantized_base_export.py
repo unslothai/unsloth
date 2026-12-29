@@ -101,6 +101,7 @@ def _dense_bnb_state_dict(model, dtype):
         out.pop(f"{base}.SCB", None)
         out.pop(f"{base}.weight_format", None)
         out[name] = dense.to(device = "cpu", dtype = dtype)
+        del dense  # before the next weight is decoded
     return out
 
 
@@ -267,22 +268,24 @@ def write_base_checkpoint_16bit(
         method == "torchao" and not fp8_source_checkpoint(folder, token)
     ):
         return False  # already quantized on disk: decoded from the loaded weights instead
+    from .._no_network import cache_with_the_base_of
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
 
-    if _source_is_modelopt_nvfp4(model.config._name_or_path, token):
-        return False  # unsloth_zoo has no ModelOpt decode
-    merge_and_overwrite_lora(
-        _merge_base_resolver(False),
-        model = model,
-        tokenizer = tokenizer,
-        save_directory = save_directory,
-        token = token,
-        save_method = "merged_16bit",
-        output_dtype = _export_dtype(model),
-        low_disk_space_usage = True,
-        without_adapter = True,
-    )
+    with cache_with_the_base_of(model):
+        if _source_is_modelopt_nvfp4(model.config._name_or_path, token):
+            return False  # unsloth_zoo has no ModelOpt decode
+        merge_and_overwrite_lora(
+            _merge_base_resolver(False),
+            model = model,
+            tokenizer = tokenizer,
+            save_directory = save_directory,
+            token = token,
+            save_method = "merged_16bit",
+            output_dtype = _export_dtype(model),
+            low_disk_space_usage = True,
+            without_adapter = True,
+        )
     return True
 
 
@@ -451,8 +454,7 @@ def _reloaded_torchao(model):
 
 
 def patch_packed_experts_save():
-    """Save packed experts in 16 bit with no quantization config: loaders look up experts by the config's names.
-    A load_in_fp8 model too, where transformers' save_pretrained stops."""
+    """Save packed experts (load_in_fp8 too) in 16 bit, no quantization config: loaders find experts by its names."""
     from transformers import PreTrainedModel
 
     original = PreTrainedModel.save_pretrained

@@ -8,15 +8,13 @@ import {
   audioOptionSpecsFor,
   audioOptionsForRequest,
 } from "../audio-options";
-import type { SeparationGoal } from "../audio-cpp-catalog";
 import { selectionExpired, sourceRefOf } from "../audio-run-request";
-import type { AudioSourceInputHandle } from "../components/audio-source-input";
-import type { GenerateBlocker } from "../pages/tts-workspace";
+import type { AudioSourceInputHandle } from "../simple/source-context";
+import type { GenerateBlocker } from "../generate-blocker";
 import {
   type OverlapValue,
   SEPARATE_EXPIRED_MESSAGE,
   type SeparateBlockerKind,
-  estimateSeparateSeconds,
   overlapReloads,
   separateBlocker,
   separateCpuWarning,
@@ -71,16 +69,7 @@ export function useSeparateGeneration({
   });
   const sourceHandle = useRef<AudioSourceInputHandle | null>(null);
   const [expiredSourceId, setExpiredSourceId] = useState<string | null>(null);
-  const [lastResult, setLastResult] = useState<{
-    groupId: string | null;
-    stems: number;
-  } | null>(null);
   const [reloading, setReloading] = useState(false);
-  const [pendingRun, setPendingRun] = useState<{
-    title: string;
-    model: string | null;
-    goal: SeparationGoal | null;
-  } | null>(null);
 
   const toolContext = useMemo(
     () =>
@@ -175,11 +164,6 @@ export function useSeparateGeneration({
       }
     : null;
 
-  const estimateSeconds = estimateSeparateSeconds(
-    family,
-    source?.durationS,
-    overlap,
-  );
   const cpuWarning = separateCpuWarning(family, audioDevice);
 
   const handleGenerate = useCallback(async () => {
@@ -187,14 +171,11 @@ export function useSeparateGeneration({
     if (!track || inputBlocker) return;
     const runModel = model;
     await runGeneration({
-      onStart: () => setLastResult(null),
+      title: track.name,
+      workflow: "separate",
+      model,
       run: async ({ signal, finishing, show }) => {
         setReloading(willReload);
-        setPendingRun({
-          title: track.name,
-          model: runModel,
-          goal: separation?.goal ?? null,
-        });
         const response = await runAudio(
           {
             workflow: "separate",
@@ -208,10 +189,6 @@ export function useSeparateGeneration({
         }
         finishing();
         await show({ response, text: track.name, workflow: "separate" });
-        setLastResult({
-          groupId: response.group_id,
-          stems: response.clips.length,
-        });
       },
       failed: "Separation failed.",
       expired: (error) => {
@@ -225,10 +202,7 @@ export function useSeparateGeneration({
         return SEPARATE_TRACK_EXPIRED_MESSAGE;
       },
       setError: setGenerationError,
-      onEnd: () => {
-        setReloading(false);
-        setPendingRun(null);
-      },
+      onEnd: () => setReloading(false),
     });
   }, [
     inputBlocker,
@@ -237,7 +211,6 @@ export function useSeparateGeneration({
     willReload,
     toolRequest,
     specOptions,
-    separation,
     overlapPanel,
     overlap,
   ]);
@@ -256,22 +229,14 @@ export function useSeparateGeneration({
     toolPanels,
     toolValues,
     handleToolValueChange,
-    family,
     goal: separation?.goal ?? null,
-    output: separation?.output ?? null,
     audioOptionSpecs,
-    overlap,
-    willReload,
     reloading,
-    pendingRun,
-    estimateSeconds,
     cpuWarning,
     blocker,
     handleGenerate,
     generationError,
     setGenerationError,
-    lastResult,
-    clearLastResult: () => setLastResult(null),
   };
 }
 

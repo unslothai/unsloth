@@ -16,7 +16,7 @@ export function useReferenceTranscribe({
 }: {
   sttRepo: string | null;
   onText: (text: string, reference: AudioSourceSelection) => void;
-  /** "convert" transcribes up to Convert's cap, not the 30 s clone one. */
+  /** "convert" uses Convert's cap, not the 30 s clone one. */
   purpose?: "reference" | "convert";
 }) {
   const [transcribing, setTranscribing] = useState(false);

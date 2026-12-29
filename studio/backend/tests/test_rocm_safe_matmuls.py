@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RX 9070 / R9700 with ROCm below 7.14: unsloth_zoo's safe matmul tables must be set before the first product of the
-process. A check that multiplied before unsloth_zoo was imported left the kernels that can return wrong numbers in use,
-so the first start after an install drew other pictures than every later one."""
+"""ROCm < 7.14 on RX 9070/R9700: set unsloth_zoo's safe matmul tables before the first product."""
 
 from __future__ import annotations
 

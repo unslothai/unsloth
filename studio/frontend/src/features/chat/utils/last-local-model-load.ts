@@ -107,11 +107,8 @@ export async function readLastLocalModelLoad(
       const data = (await res.json()) as {
         id?: unknown;
         kind?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         gguf_variant?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         loaded_at?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         server_now?: unknown;
       };
       const record = toRecord({
@@ -172,11 +169,8 @@ export function recordLastLocalModelLoad(input: {
     body: JSON.stringify({
       id: record.id,
       kind: record.kind,
-      // biome-ignore lint/style/useNamingConvention: API schema
       gguf_variant: record.ggufVariant,
-      // biome-ignore lint/style/useNamingConvention: API schema
       loaded_at: loadedAt,
-      // biome-ignore lint/style/useNamingConvention: API schema
       client_now: Date.now(),
     }),
   })
@@ -190,11 +184,8 @@ export function recordLastLocalModelLoad(input: {
         const body = (await res.json()) as {
           id?: unknown;
           kind?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           gguf_variant?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           loaded_at?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           server_now?: unknown;
         };
         serverRecord = toRecord({

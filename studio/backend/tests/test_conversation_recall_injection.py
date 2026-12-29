@@ -291,7 +291,7 @@ def test_build_rag_autoinject_still_emits_its_original_shape(monkeypatch):
     ]
     assert built["messages"][0]["tool_calls"][0]["function"]["name"] == "search_knowledge_base"
     assert built["messages"][0]["tool_calls"][0]["id"].startswith("rag_auto_")
-    assert built["messages"][1]["content"] == "passage text"
+    assert built["messages"][1]["content"].startswith("passage text\n")
 
 
 def test_search_conversation_is_always_safe():
@@ -2445,6 +2445,25 @@ def test_a_quoted_text_cannot_end_its_own_quote(closing):
         assert "Open 9 to 5, a < b." in block and "New message" in block
         assert closing not in block.split("New message")[0]
     assert source["text"] == page
+
+
+def test_a_found_turn_names_the_later_turns_that_may_change_it():
+    from core.rag import tool
+
+    turns = [{"text": f"Color {n}.", "turn": n, "chunkId": str(n)} for n in (3, 7, 12)]
+
+    def lines(changed_by, some = turns):
+        text = tool.render_conversation_sources(some, changed_by = changed_by)
+        return [line for line in text.split("\n") if "may change" in line], text
+
+    said, text = lines({"3": ["12"]})
+    assert said == ["Turn 12 was said later and may change turn 3."]
+    assert f"Color 3.\n</chunk>\n{said[0]}\n\n<chunk" in text
+    assert lines({"3": ["12", "7"]})[0] == ["Turns 7 and 12 were said later and may change turn 3."]
+    # Only turns that are shown, and only where turns have numbers.
+    assert lines({"3": ["40"], "40": ["7"]})[0] == lines(None)[0] == []
+    assert lines({"3": ["7"]}, [{**turn, "turn": None} for turn in turns])[0] == []
+    assert lines({"3": ["7"]}, [{**turn, "turn": 5} for turn in turns])[0] == []
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import types
 
+import re
+
 import pytest
 
 import core.inference.diffusion_memory as dm
@@ -505,10 +507,18 @@ def test_references_on_a_calibrated_tier_are_checked_against_the_free_budget():
     free = 4_266 + 1_229
     flat = _guard(free, total, calibrated = False, **SIX_REFS)
     assert flat.action != dm.ACTIVATION_REFUSE
-    verdict = _guard(free, total, calibrated = True, **SIX_REFS)
+    assert "fewer input images" not in _guard(free, total, calibrated = True, **SIX_REFS).message
+    free, pixels = 6_600, SIX_REFS["condition_pixels"]
+    prices = lambda w, h, pictures, detail: {"condition_pixels": pixels * pictures // 6}  # noqa: E731
+    advice = dm.RequestAdvice(pictures = 6, prices = prices)
+    verdict = _guard(free, total, calibrated = True, advice = advice, **SIX_REFS)
     assert verdict.action == dm.ACTIVATION_REFUSE
     assert "balanced memory mode" in verdict.message
-    assert "fewer input images" in verdict.message
+    fewer = int(re.search(r"fewer input images \((\d) fits?\)", verdict.message).group(1))
+    for pictures in range(1, 7):
+        asked = {**SIX_REFS, "condition_pixels": pixels * pictures // 6}
+        made = _guard(free, total, calibrated = True, **asked).action != dm.ACTIVATION_REFUSE
+        assert made == (pictures <= fewer), pictures
 
 
 def test_references_on_a_calibrated_tier_run_when_they_fit():

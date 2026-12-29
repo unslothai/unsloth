@@ -182,7 +182,7 @@ def test_matches_installed_trl():
         if "unsloth" in sys.modules:
             compiled = [c for c in getattr(trl, name).__mro__ if c.__name__ == f"_Unsloth{name}"]
             assert compiled, name
-            # The loaded code, not its source: another process may have written the generated file again since.
+            # Check loaded code: another process may have rewritten the generated file.
             code = dis.get_instructions(compiled[0].__init__)
             loads = [i.argval for i in code if i.opname == "LOAD_GLOBAL"]
             assert ("list", "tuple") in zip(loads, loads[1:]), name

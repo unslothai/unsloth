@@ -6,6 +6,7 @@ import { beforeEach, test } from "node:test";
 
 import { type Element, jsxRuntime, open, type Props, react, zustandCreate } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as repeatedClick from "../src/lib/repeated-click.ts";
 
 const SETTINGS = new URL("../src/features/settings/", import.meta.url);
 const SIGNED_OUT = "unsloth:auth-session-cleared";
@@ -81,11 +82,13 @@ beforeEach(() => {
     "react/jsx-runtime": jsxRuntime,
     "@/i18n": { useT: () => t },
     "@/lib/utils": { cn: () => "" },
+    "@/lib/repeated-click": repeatedClick,
     "@/lib/toast": { toast: { success: (text: string) => toasts.push(text) } },
     "@/lib/navigation-nonce": { createNavigationNonce: () => String(Math.random()) },
     "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, AUTH_SESSION_MARK_KEY: SESSION_MARK },
     "@/features/chat": chat,
     "@/features/chat/api/chat-api": { listChatProjects: async () => projects },
+    "../hooks/use-server-setting": loadWithStubs(new URL("hooks/use-server-setting.ts", SETTINGS), { react }),
     "./learned-memory-section": { LearnedMemorySection: "LearnedMemorySection" },
     "../lib/chat-memory-size": { chatMemoryBytes: (s: string) => s.length, normaliseChatMemory: (s: string) => s.trim() },
     "../stores/settings-dialog-store": {

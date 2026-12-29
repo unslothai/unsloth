@@ -142,6 +142,7 @@ def test_audio_cpp_workflow_fields_cross_the_worker_and_the_parent(monkeypatch):
         "audio_convert_rules": {"source_rate": 16000, "target_rate": 24000},
         "audio_edit": {"style": "instructions", "delivery": True, "max_changes": 5},
         "audio_music": {"modes": [{"id": "song", "variations": None}]},
+        "gguf_file": "Model-GGUF/model-q8_0.gguf",
         "audio_cpp_backend": "cpu",
         "audio_device_fallback": "cpu",
         "audio_request_inputs": ["language"],

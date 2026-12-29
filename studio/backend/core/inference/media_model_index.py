@@ -590,7 +590,16 @@ def resident_is_pick(status: dict[str, Any], name: str, pick: MediaModelPick) ->
     if not status.get("loaded"):
         return False
     resident = str(status.get("repo_id") or "")
-    if not any(same_identity(resident, alias) for alias in (name, pick.model_id, pick.model_path)):
+    names = [name, pick.model_id, pick.model_path]
+    single_file = status.get("model_kind") == "single_file"
+    if single_file and pick.model_kind == "pipeline":
+        return False
+    if not single_file and not pick.gguf_filename and not resident_is_gguf(status):
+        from core.inference.diffusion_families import canonical_base
+
+        # A page loads the vendor's name while the files on disk carry the mirror's.
+        resident, names = canonical_base(resident), [canonical_base(alias) for alias in names]
+    if not any(same_identity(resident, alias) for alias in names):
         return False
     if not partition_matches(status, pick):
         return False

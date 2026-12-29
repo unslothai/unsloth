@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""bnb 4-bit on Volta/Turing computes in float16; UNSLOTH_DIFFUSION_BNB_FP16_COMPUTE=0 keeps the stored dtype."""
+"""bnb 4-bit on Volta/Turing computes in float16 unless UNSLOTH_DIFFUSION_BNB_FP16_COMPUTE=0."""
 
 from __future__ import annotations
 

@@ -13,8 +13,12 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { useChatRuntimeStore, chatOwnedSamplingKeys } = await import(
+const runtimeStore = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
+);
+const { useChatRuntimeStore, chatOwnedSamplingKeys } = runtimeStore;
+const { reasoningEffortOnLoad } = await import(
+  "../src/features/chat/provider-capabilities.ts"
 );
 const policy = await import("../src/features/chat/presets/preset-policy.ts");
 const { resolveQwenThinkingParams } = await import(
@@ -390,6 +394,7 @@ function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
       RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
       recommendedValuesForPick: policy.recommendedValuesForPick,
       chatOwnedSamplingKeys,
+      loadedModelParams: runtimeStore.loadedModelParams,
     },
   ) as { sampling?: Record<string, number> };
 }
@@ -624,4 +629,79 @@ test("a chat edit made after queueing does not reach the queued send", () => {
   });
   assert.equal(sent.temperature, queuedTemperature);
   assert.equal(sent.topK, 64);
+});
+
+const effortResolver = topLevelFunction("autoLoadReasoningEffort");
+const autoLoadReasoningEffort = effortResolver
+  ? compile(`${effortResolver.getText(tree)}\nreturn autoLoadReasoningEffort;`, {
+      ...runtimeStore,
+      ...reasoningPin,
+      reasoningCapsFromLoad,
+      reasoningEffortOnLoad,
+    })
+  : undefined;
+
+/** The level each auto-load commit sets. */
+function effortsOnAutoLoad(modelId: string, modelDefault: string | null): unknown[] {
+  const loadResp = {
+    model: modelId,
+    reasoning_style: "enable_thinking_effort",
+    reasoning_effort_levels: ["low", "medium", "high"],
+    reasoning_effort_default: modelDefault,
+  };
+  return commitCalls.flatMap((call) =>
+    descendants(
+      call,
+      (node) => ts.isPropertyAssignment(node) && node.name.getText(tree) === "reasoningEffort",
+    ).map((node) =>
+      compile(`return ${(node as ts.PropertyAssignment).initializer.getText(tree)};`, {
+        loadResp,
+        loadedModelId: modelId,
+        modelPath: modelId,
+        candidate: { id: modelId },
+        DEFAULT_CHAT_MODEL_REPO: modelId,
+        autoLoadReasoningEffort,
+      }),
+    ),
+  );
+}
+
+test("auto-loading a model runs at the effort picked for it, else at its own default", () => {
+  const qwen38 = "unsloth/Qwen3.8-27B-GGUF";
+  const muse = "unsloth/Muse-Glimmer-1.5-30B-GGUF";
+  const all = (level: string) => [level, level, level];
+  const newChat = (id: string) => {
+    live().setActiveThreadId(id);
+    live().applyThreadScopedSettings(id, null);
+  };
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "nothing picked yet");
+  live().setCheckpoint(muse, null);
+  live().setReasoningEffort("low");
+  live().clearCheckpoint();
+  newChat("effort-1");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "Low was picked for Muse");
+  assert.deepEqual(effortsOnAutoLoad(muse, null), all("low"));
+
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().setCheckpoint(qwen38, null);
+  live().setReasoningEffort("medium");
+  live().setCheckpoint(muse, null);
+  live().setReasoningEffort("low");
+  live().clearCheckpoint();
+  newChat("effort-2");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("medium"), "its own pick");
+
+  live().setActiveThreadId("effort-3");
+  live().applyThreadScopedSettings("effort-3", { reasoningEffort: "high" });
+  assert.deepEqual(effortsOnAutoLoad(muse, null), all("high"), "the chat's own level");
+
+  live().setActiveThreadId("effort-4");
+  live().applyThreadScopedSettings("effort-4", { reasoningEffort: "low" });
+  assert.equal(runtimeStore.threadScopedDefault("reasoningEffort"), "low");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("low"), "its own level equals the installation's");
+
+  newChat("effort-5");
+  live().setReasoningEffort("high");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "picked in this chat");
 });

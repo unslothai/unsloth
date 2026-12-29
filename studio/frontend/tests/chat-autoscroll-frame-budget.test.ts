@@ -29,7 +29,7 @@ test("a following frame re-arms only while layout is still moving", () => {
 test("a quiet pinned frame hands the rest of the window to the settle check", () => {
   const tick = tickBody();
   assert.match(tick, /scheduleSettleCheck\(\);/);
-  // Image decode, font swap, late KaTeX growth reach neither observer.
+  // Image decode, font swap, late KaTeX reach neither observer.
   assert.match(HOOK, /const SETTLE_CHECK_MS = 100;/);
   assert.match(
     HOOK,

@@ -2,27 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Switch mamba-ssm's CUDA build from -std=c++17 to -std=c++20, which torch 2.13 requires.
-
-state-spaces/mamba compiles its Mamba-1 selective-scan kernels at C++17. torch 2.13 raised its
-own headers to C++20, and nvcc stops at the first construct it cannot parse at 17, so the build
-fails before it produces anything. flash-attn already made the same change upstream
-(Dao-AILab/flash-attention#2899); mamba has not, which is why this file exists and there is no
-equivalent for the other two packages.
-
-Only the four `-std=c++17` occurrences inside setup.py's `if KEEP_CUDA_BUILD:` block are
-touched, in both the HIP and the CUDA branch, because both are inside it and leaving one behind
-would mean the patch silently stops applying if upstream reorders them.
-
-It is deliberately NOT a `git apply` of a diff. A diff carries line numbers and context, so an
-unrelated edit above it turns "upstream changed the flags" into "the hunk did not apply", and
-the two want different responses. This asserts on the text instead: every occurrence must be one
-of the two known states, an already-patched file is a success with nothing to do, and anything
-else -- a new flag, a third branch, a c++23 bump upstream -- fails loudly so a human decides,
-rather than building something nobody chose.
-
-Usage: patch_mamba_cxx20.py <path to mamba setup.py>
-"""
+"""torch 2.13 headers need C++20; mamba-ssm still passes -std=c++17 (flash-attn: Dao-AILab/flash-attention#2899)."""
 
 from __future__ import annotations
 

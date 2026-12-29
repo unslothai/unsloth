@@ -283,3 +283,64 @@ def test_dense_base_decodes_a_frozen_table_in_byte_bounded_tiles(tmp_path, monke
         assert sizes == want
         assert torch.equal(items["emb.weight"], table)
     module.frozen_table_store.close()
+
+
+@pytest.mark.parametrize("parts", [None, 1, 3, 8, 512])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_stream_frozen_table_needs_disk_for_one_copy(tmp_path, monkeypatch, parts, dtype):
+    import shutil
+    import types
+
+    from safetensors.torch import save_file
+    from transformers import LlamaConfig
+
+    from unsloth.models import gguf_packed as gp
+    from unsloth_zoo import frozen_table_store as fts
+
+    if sys.byteorder != "little" or not hasattr(fts, "decoded_table_buffer"):
+        pytest.skip("needs the little-endian table writer and disk-backed Zoo")
+    table = torch.arange(1031 * 16).reshape(1031, 16).to(dtype)
+    path = str(tmp_path / "table.safetensors")
+    save_file({"emb.weight": table}, path)
+    module = fts.UnslothFrozenTableEmbedding(len(table), 16, dtype = dtype, table_name = "emb")
+    module.frozen_table_store = fts.FrozenTableStore.from_checkpoint(
+        path, {"weight": ["emb.weight"]}, mode = "disk"
+    )
+    module.export_decoded = "weight"
+    base = torch.nn.Module()
+    base.config = LlamaConfig()
+    if parts is None:
+        base.emb = module
+    else:
+        base.config.split_ngram_parts = parts
+        base.model = torch.nn.Module()
+        base.model.ple_embedding = torch.nn.Module()
+        base.model.ple_embedding.ngram_embedding = module
+    monkeypatch.delenv("UNSLOTH_GGUF_STREAM_TABLES", raising = False)
+    monkeypatch.setattr(gp, "_FROZEN_STREAM_BYTES", 0, raising = False)
+    monkeypatch.setattr(gp, "_FROZEN_EXPORT_TILE_BYTES", 1024)
+    monkeypatch.setattr(fts, "_SMALL_TABLE_BYTES", 0)
+    monkeypatch.setattr(fts, "_available_host_bytes", lambda: 1000)
+    free = [table.nbytes + table.nbytes // 2]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: types.SimpleNamespace(free = free[0]))
+    out = tmp_path / "dense"
+    try:
+        gp.write_gguf_dense_base(base, out, dtype = dtype, max_shard_bytes = 8192)
+        saved = _saved(out)
+        if parts is None:
+            assert torch.equal(saved["emb.weight"], table)
+        else:
+            keys = _ngram_shards(saved, "model.ple_embedding.ngram_embedding.weight")
+            pieces = table.chunk(parts)
+            assert json.loads((out / "config.json").read_text())["split_ngram_parts"] == len(pieces)
+            assert len(keys) == len(pieces)
+            assert all(torch.equal(saved[k], piece) for k, piece in zip(keys, pieces))
+        assert all(t.dtype == dtype for t in saved.values())
+        index = json.loads((out / "model.safetensors.index.json").read_text())
+        assert index["metadata"]["total_size"] == table.nbytes
+        free[0] = table.nbytes - 1
+        with pytest.raises(RuntimeError, match = "free disk space"):
+            gp.write_gguf_dense_base(base, tmp_path / "short", dtype = dtype)
+        assert not list((tmp_path / "short").glob("*.safetensors"))
+    finally:
+        module.frozen_table_store.close()

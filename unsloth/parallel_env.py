@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Translates UNSLOTH_PARALLEL into env variables before transformers / accelerate read them.
-
-Gradients reduce over the flattened (dp, cp) mesh, since cp peers hold different tokens of the same rows; the data
-loader splits over dp only.
-"""
+"""Maps UNSLOTH_PARALLEL to env vars before HF reads them. Grads reduce over (dp, cp); data splits over dp only."""
 
 from __future__ import annotations
 
@@ -237,15 +233,13 @@ def translate(spec, environ = None):
         )
     ep = spec.get("ep", 1)
     if ep > 1:
-        # Experts are token-local, so cp shards dispatch like dp rows; with tp every rank keeps E / (ep x tp).
-        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k not in ("cp", "tp")]
-        if sizes["tp"] > 1:
-            others += [f"both tp={sizes['tp']} and {o}" for o in _ep_tp_extra(spec, sizes, environ)]
+        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k not in ("cp", "tp", "pp")]
+        for key in ("tp", "pp"):
+            if sizes[key] > 1:
+                extra = _ep_pair_extra(key, spec, sizes, environ)
+                others += [f"both {key}={sizes[key]} and {o}" for o in extra]
         if sizes["cp"] > 1 and (spec.get("fsdp") or _legacy_value("fsdp", environ)):
             others.append(f"both cp={sizes['cp']} and fsdp=1")
-        current = None if "pp" in spec else _legacy_value("pp", environ)
-        if current is not None and current != 1:
-            others.append(f"{_LEGACY['pp']}={environ.get(_LEGACY['pp'])}")
         if others:
             raise ValueError(
                 f'Unsloth: {FLAG}="{given}": expert parallel (ep) cannot be combined with {", ".join(others)} yet.'
@@ -253,15 +247,17 @@ def translate(spec, environ = None):
             )
         # ep ranks share one copy of the experts (replica groups when ep < world).
         cp = sizes["cp"]  # an exported UNSLOTH_CP_SIZE that disagrees is refused below
-        tp = sizes["tp"]
-        dp = spec.get("dp", None if world is None else world // (cp * tp))
+        inner = sizes["tp"] * sizes["pp"]
+        dp = spec.get("dp", None if world is None else world // (cp * inner))
         ranks = None if dp is None else dp * cp
-        if tp > 1 and world is not None:
-            if world % tp:
+        for key in ("tp", "pp"):
+            if world is None or sizes[key] == 1:
+                continue
+            if world % sizes[key]:
                 raise ValueError(
-                    f'Unsloth: {FLAG}="{given}": tp={tp} must divide the number of ranks (WORLD_SIZE={world}).'
+                    f'Unsloth: {FLAG}="{given}": {key}={sizes[key]} must divide the number of ranks (WORLD_SIZE={world}).'
                 )
-            world //= tp  # ep counts data parallel rows of tp ranks
+            world //= sizes[key]
         if (world is not None and (world % ep or (ranks is not None and ranks != world))) or (
             ranks is not None and ranks % ep
         ):
@@ -315,29 +311,33 @@ def apply_parallel_env(environ = None):
     return spec
 
 
-def _ep_tp_extra(spec, sizes, environ):
+def _ep_pair_extra(key, spec, sizes, environ):
     out = [f"cp={sizes['cp']}"] if sizes["cp"] > 1 else []
+    other = "pp" if key == "tp" else "tp"
+    value = max(sizes[other], _legacy_value(other, environ) or 1)
+    if value > 1:
+        out.append(f"{other}={value}")
     if spec.get("fsdp") or _legacy_value("fsdp", environ):
         out.append("fsdp=1")
     return out
 
 
 def refuse_ep_composition(environ = None, source = None):
-    """ValueError when UNSLOTH_EP_SIZE meets a refused layout, before any model loads; pp does not compose with ep."""
     environ = os.environ if environ is None else environ
     ep = _legacy_value("ep", environ)
     if not isinstance(ep, int) or ep <= 1:
         return  # ep_native.ep_env_size refuses a non-integer value
     others = []
-    if (_legacy_value("pp", environ) or 1) != 1:
-        others.append(f"{_LEGACY['pp']}={environ.get(_LEGACY['pp'])}")
-    if (_legacy_value("tp", environ) or 1) != 1:
+    for key in ("tp", "pp"):
+        if (_legacy_value(key, environ) or 1) == 1:
+            continue
         both = [
             ("cp", (_legacy_value("cp", environ) or 1) != 1),
             ("fsdp", _legacy_value("fsdp", environ)),
+            ("pp", key == "tp" and (_legacy_value("pp", environ) or 1) != 1),
         ]
         others += [
-            f"both {_LEGACY['tp']}={environ.get(_LEGACY['tp'])} and {_LEGACY[k]}={environ.get(_LEGACY[k])}"
+            f"both {_LEGACY[key]}={environ.get(_LEGACY[key])} and {_LEGACY[k]}={environ.get(_LEGACY[k])}"
             for k, on in both
             if on
         ]

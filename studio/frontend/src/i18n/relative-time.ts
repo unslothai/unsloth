@@ -31,7 +31,7 @@ export function formatRelativeTime(
   }
   const short = getFormatter(locale, "short");
   const formatted = short.format(value, unit);
-  // Some CLDR short forms drop tense; use long then.
+  // Some CLDR short forms drop tense; use long.
   if (value !== 0 && formatted === short.format(-value, unit)) {
     return getFormatter(locale, "long").format(value, unit);
   }

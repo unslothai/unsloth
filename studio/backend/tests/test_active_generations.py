@@ -308,6 +308,7 @@ def test_idempotent_load_neither_refuses_nor_cancels_running_chats(monkeypatch):
     from models.inference import LoadRequest
 
     inf_mod = _stub_load_route(monkeypatch, active_model_name = "org/A")
+    inf_mod.get_inference_backend().models["org/A"] = {"gguf_variant": "sr-48k/F16"}
 
     for force in (False, True):
         ev = threading.Event()
@@ -320,6 +321,7 @@ def test_idempotent_load_neither_refuses_nor_cancels_running_chats(monkeypatch):
                 )
             )
         assert response.status == "already_loaded"
+        assert response.gguf_variant == "sr-48k/F16"
         assert not ev.is_set()
 
 

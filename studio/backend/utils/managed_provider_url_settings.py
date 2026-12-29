@@ -13,7 +13,6 @@ from utils.bool_settings import coerce_bool as _coerce_bool
 MANAGED_PRIVATE_PROVIDER_URLS_SETTING_KEY = "managed_private_provider_urls_allowed"
 DEFAULT_MANAGED_PRIVATE_PROVIDER_URLS_ALLOWED = False
 
-# Blocks private addresses even for the owner; outranks the stored preference.
 BLOCK_PRIVATE_ENV = "UNSLOTH_STUDIO_BLOCK_PRIVATE_PROVIDER_URLS"
 
 _CACHE_TTL_SECONDS = 1.0
@@ -79,6 +78,5 @@ def set_managed_private_provider_urls_allowed(value: Any) -> bool:
     from utils.account_context import OWNER, run_as
 
     run_as(OWNER, upsert_app_settings, {MANAGED_PRIVATE_PROVIDER_URLS_SETTING_KEY: parsed})
-    # The write may not have landed.
     forget_cached_setting()
     return parsed

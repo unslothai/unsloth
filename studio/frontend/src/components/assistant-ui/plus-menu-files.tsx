@@ -6,7 +6,7 @@ import { useBrowserStore } from "@/features/browser";
 import { listProjectFiles, searchProjectFiles } from "@/features/chat/api/chat-api";
 import { attachProjectFile } from "@/features/chat/api/project-file";
 import { ChatFileIcon } from "@/features/chat/components/chat-file-icon";
-import { splitProjectPath } from "@/features/chat/utils/project-files";
+import { projectPlaceOf, splitProjectPath, withProjectPlace } from "@/features/chat/utils/project-files";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { toast } from "@/lib/toast";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useState } from "react";
@@ -83,7 +83,10 @@ export async function pickProjectFile(
     input?.setSelectionRange(next.length, next.length);
   });
   try {
-    await attachProjectFile(useBrowserStore.getState().chat, projectId, path, async (file) => (sameChat() ? attach(file) : undefined));
+    await attachProjectFile(useBrowserStore.getState().chat, projectId, path, async (file) => {
+      if (!sameChat()) return;
+      return attach(withProjectPlace(file, { ...projectPlaceOf(file)!, at: next.length - path.length - 1 }));
+    });
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));
   }

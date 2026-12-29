@@ -81,7 +81,7 @@ export const rehypeAutoDirection: Plugin<[], Root> =
           if (TEXT_BLOCKS.has(node.tagName)) {
             node.properties.dir = "auto";
           } else if (CONTAINERS.has(node.tagName)) {
-            // Set ltr too, or English lists inside RTL ones inherit rtl.
+            // Set ltr too, or English lists in RTL ones inherit rtl.
             const letter = firstLetter(node);
             if (letter) {
               node.properties.dir = RTL_LETTER.test(letter) ? "rtl" : "ltr";

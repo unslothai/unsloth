@@ -64,7 +64,7 @@ from tests.studio.studiobench.scoring.from_payload import (  # noqa: E402
 
 UNSTABLE_ACTIONS = frozenset(P.UNSTABLE_ACTIONS)
 
-# Literal strings, not imports: payloads may come from other checkouts.
+# Literals, not imports: payloads may be from other checkouts.
 WINDOWED_GATE = "windowed_readiness:"
 MODE_WINDOWED = "windowed"
 
@@ -128,15 +128,7 @@ def _keys(results: list[tuple]) -> frozenset[tuple[str, str, str]]:
 
 
 def coverage_shortfall(scored: int, of_pairs: int, min_compared: int) -> str:
-    """The TOO LITTLE COMPARED message, or `""`. One rule, one wording, three call sites.
-
-    NOT a detection threshold. This is the "did the film actually run" floor, and it is the
-    thing that replaces a slot-budget liveness gate for a job that reads no timings: a
-    missed slot costs COVERAGE, and coverage is what has to be defended, not punctuality.
-    Healthy runs measured here compared 22, 25 and 26 of 32 scheduled pairs; a payload
-    mutated until 24 slots were missed compared 9 and still produced a correct verdict, so
-    the floor sits between "lost some to a slow machine" and "did not run the film".
-    """
+    """Coverage floor, not a detection threshold."""
     if not min_compared or scored >= min_compared:
         return ""
     return (
@@ -157,7 +149,7 @@ def arm_of(cell_id: str) -> str:
 
 
 def rung_of(cell_id: str) -> str:
-    """A null control is its own output directory, so floors are scoped by rung."""
+    """A null control is its own output directory: floors are per rung."""
     return cell_id.split(".", 1)[0]
 
 
@@ -206,7 +198,7 @@ def collect(
     select: Optional[set] = None,
     require_complete: bool = False,
 ) -> dict:
-    """Rung and session stay in the key, or rungs overwrite and sessions mix."""
+    # Key keeps rung and session, else rungs overwrite and sessions mix.
     out: dict[tuple, dict] = collections.defaultdict(dict)
     attempted = missing = 0
     dropped_incomplete = 0
@@ -280,7 +272,7 @@ def declared_windowed(
 
 
 def _mount_measured(parity: Optional[dict]) -> bool:
-    """A 0 thread_total measured nothing; the treatment could be scored structurally."""
+    """0 total: the treatment is unmeasured."""
     if not isinstance(parity, dict) or not parity.get("parity_attempted"):
         return False
     mounted, total = parity.get("mounted_messages"), parity.get("thread_total")
@@ -302,7 +294,7 @@ def _cell_id_for(sides: dict, arm: str) -> str:
 
 
 def decide_modes(paths: list[Path]) -> dict[tuple, tuple[str, str]]:
-    """Declared windowing applies only to unmeasured pairs, e.g. when the slot was missed."""
+    """Declared mode is for unmeasured pairs, e.g. the slot was missed."""
     cells, arms = declared_windowed(paths)
     decided: dict[tuple, tuple[str, str]] = {}
     for key, sides in collect(paths)["pairs"].items():
@@ -848,7 +840,6 @@ def audit_null(
             if row["unstable"]:
                 differed.append(entry)
 
-    # An unmeasured scoped entry is undecided, not decided.
     missing = []
     if scope is not None:
         seen = set(decided) | set(undecided) | set(excused)
@@ -955,7 +946,7 @@ def unstable_set(paths: list[Path] | None) -> tuple[frozenset, dict, dict]:
     checks = P.cross_check(
         P.derive_unstable([(a, r) for a, _s, _c, r in results]), UNSTABLE_ACTIONS
     )
-    # Union: an unreachable action must not flip from unstable to stable.
+    # Union: unreachable actions must not flip unstable to stable.
     return frozenset(measured) | frozenset(UNSTABLE_ACTIONS), derived, checks
 
 
@@ -1105,7 +1096,7 @@ def report(
                 (action, shard, cell, [r.get("expect_reason", "")], r["expect_regressed"])
             )
         if r["verdict"] == P.NOT_APPLICABLE:
-            # Stay below the assertion collection: this branch `continue`s.
+            # Keep below assertion collection.
             inapplicable.append((action, shard, cell, [r.get("reason", "")]))
             continue
         if r["verdict"] == P.NOT_EXERCISED:
@@ -1116,7 +1107,7 @@ def report(
             else:
                 idle.append(entry)
             continue
-        # Collected before the structural refusal: the style probe is independent.
+        # Collect before the structural refusal.
         if r.get("style_verdict") == P.DIFFER:
             style_bad.append((action, shard, cell, [r.get("style_reason", "")]))
         if r["verdict"] == P.NOT_COMPARABLE:
@@ -1594,7 +1585,7 @@ def main(argv: list[str] | None = None) -> int:
             compared_pairs.setdefault(pattern, set()).update(windowed_compared)
             seen_pairs.setdefault(pattern, set()).update(windowed_seen)
 
-    # Audit before the structural early return, which windowed modes take.
+    # Audit before the structural early return.
     if args.audit_null:
         allow = frozenset(a.strip() for a in args.allow_undecided.split(",") if a.strip())
         scope = None
@@ -1690,7 +1681,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{len(select) + len(entry['windowed'])})"
             )
         scored_structural += len(select) if select is not None else 0
-        # No `min_compared` here: a per-report floor would split the coverage count.
+        # No `min_compared`: per-report floors split coverage.
         struct = report(
             paths,
             label,

@@ -118,7 +118,8 @@ def test_each_chat_queue_stays_sequential_and_targets_its_background_runtime():
         "async function targetHasIndexingDocuments(",
         "function getActivePromptQueueItem(",
     )
-    assert "const documents = await listThreadDocuments(threadId)" in indexing_probe
+    assert "for (const id of [threadId, item.target.getBesideThreadId?.()])" in indexing_probe
+    assert "const documents = await listThreadDocuments(id)" in indexing_probe
     assert "catch {\n    // A failed status probe" in indexing_probe
     assert "return true;" in indexing_probe
 
@@ -147,10 +148,11 @@ def test_saved_queues_survive_navigation_but_abandoned_temporary_queues_stop():
         "const hydratePersistedSettings",
     )
     assert "if (wasIncognito)" in temporary_toggle
-    assert "requestTemporaryPromptQueueStop()" in temporary_toggle
-    assert temporary_toggle.index("requestTemporaryPromptQueueStop()") < temporary_toggle.index(
-        "if (onEmptyScratchChat) return"
-    )
+    # Before every way out of the toggle, so no path leaves the abandoned queue running.
+    before_stop, found, after_stop = temporary_toggle.partition("requestTemporaryPromptQueueStop()")
+    assert found
+    assert not re.search(r"\breturn\b", before_stop)
+    assert re.search(r"\breturn\b", after_stop)
     cancel_registrar = _between(
         RUNTIME_PROVIDER,
         "function CancelRegistrar()",
@@ -465,8 +467,10 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "const visibleRoute = window.location.href" in CHAT_ADAPTER
     assert "window.location.href === visibleRoute" in CHAT_ADAPTER
     assert "trackQueuedSettings: false" in CHAT_ADAPTER
-    assert "await resolveQueuedEmptyLocalModel(transitionSignal)" in CHAT_ADAPTER
-    assert "await resolveQueuedEmptyLocalModel(abortSignal)" in CHAT_ADAPTER
+    for signal in ("transitionSignal", "abortSignal"):
+        assert re.search(
+            rf"await resolveQueuedEmptyLocalModel\(\s*{signal}\b", CHAT_ADAPTER
+        ), signal
     assert "persist: !options?.preserveVisibleSettings" in CHAT_ADAPTER
     assert 'beginModelLoading("loading")' in CHAT_ADAPTER
     assert "endModelLoading(lifecycleLease)" in CHAT_ADAPTER
@@ -478,7 +482,9 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     # A mid-replacement status names the outgoing model alongside the incoming one.
     probe = "await waitForSettledServerStatus({ abortSignal })"
     assert lifecycle.index('beginModelLoading("loading")') < lifecycle.index(probe)
-    assert lifecycle.index(probe) < lifecycle.index("await autoLoadSmallestModel(")
+    assert "if (!options?.skipAdoptServerModel) {" in CHAT_ADAPTER
+    skips = [m.start() for m in re.finditer(r"skipAdoptServerModel: true", lifecycle)]
+    assert skips and lifecycle.index(probe) < min(skips)
     assert "getInferenceStatus().catch(() => null)" not in lifecycle
     assert f"const settled = {probe};" in lifecycle
     assert "const status = settled.status;" in lifecycle
@@ -552,7 +558,10 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "loadedIsMultimodal: isMultimodalResponse(status)" in lifecycle
     assert "isAudio: status.is_audio ?? false" in lifecycle
     assert "hasAudioInput: status.has_audio_input ?? false" in lifecycle
-    assert CHAT_ADAPTER.count("models: mergeQueuedModelCapabilities(") == 2
+    for models in ("base.models", "runtimeAtSend.models", "liveRuntime.models"):
+        assert re.search(
+            rf"models: mergeQueuedModelCapabilities\(\s*{re.escape(models)},", CHAT_ADAPTER
+        ), models
     assert "modelIndex === index ? { ...model, ...capabilities } : model" in (
         QUEUED_MODEL_CAPABILITIES
     )

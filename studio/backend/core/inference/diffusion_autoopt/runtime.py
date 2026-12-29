@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Call-time checks on the request's runner; FBCache needs that runner to open cache_context."""
+"""Call-time checks on the request's runner; FBCache needs it to open cache_context."""
 
 from __future__ import annotations
 
 from typing import Any, Optional
 
-# Re-exported so the optimizer has one runtime entry point.
 from ..diffusion_multistage import encode_once, hold_denoiser_between_calls  # noqa: F401
 
 

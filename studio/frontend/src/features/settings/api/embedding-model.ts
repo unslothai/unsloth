@@ -21,22 +21,14 @@ export type EmbeddingModelSettings = {
 export type EmbeddingDevice = "auto" | "cpu" | "gpu";
 
 type ApiEmbeddingModelSettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_model: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_gguf_repo: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_embedding_model: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_embedding_gguf_repo: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   is_custom: boolean;
   loaded?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   backend_loaded?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_device?: EmbeddingDevice;
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_device_locked?: boolean;
 };
 
@@ -81,11 +73,8 @@ export async function updateEmbeddingModelSettings(
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      // biome-ignore lint/style/useNamingConvention: API schema
       embedding_model: embeddingModel,
-      // biome-ignore lint/style/useNamingConvention: API schema
       hf_token: options?.hfToken || null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       gguf_repo: options?.ggufRepo ?? null,
       backend: options?.backend ?? null,
       force: options?.force ?? false,
@@ -138,14 +127,11 @@ export type EmbeddingModelResolution = {
 };
 
 type ApiEmbeddingModelResolution = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_model: string;
   backend: "llama" | "sentence-transformers" | "connection";
-  // biome-ignore lint/style/useNamingConvention: API schema
   download_repo: string | null;
   files: string[] | null;
   cached: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   size_bytes: number | null;
   error: string | null;
 };

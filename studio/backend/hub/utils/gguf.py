@@ -24,6 +24,7 @@ from utils.paths.path_utils import (
     is_appledouble_metadata,
 )
 from utils.models.gguf_metadata import mmproj_accepts_image
+from utils.scan_listing import relative_name, scan_is_file, scan_stat
 from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
@@ -1500,7 +1501,7 @@ def _resolve_gguf_dir(path: Path) -> Optional[Path]:
 
 def _is_existing_file(path: Path) -> bool:
     try:
-        return path.is_file()
+        return scan_is_file(path)
     except OSError:
         return False
 
@@ -1545,7 +1546,7 @@ def list_local_gguf_variants(
         if is_mmproj_filename(file.name):
             # Only inspect complete local projectors: opening a Windows cloud placeholder recalls it.
             try:
-                info = file.stat()
+                info = scan_stat(file)
                 has_vision = has_vision or (
                     info.st_size > 0
                     and file_contents_available_locally(file, info)
@@ -1555,10 +1556,10 @@ def list_local_gguf_variants(
                 pass
             continue
         try:
-            size = file.stat().st_size
+            size = scan_stat(file).st_size
         except OSError:
             size = 0
-        rel = file.relative_to(root).as_posix()
+        rel = relative_name(file, root)
         if _is_local_mtp_drafter(file, custom_root, rel):
             continue
         from utils.models.model_config import _extract_quant_label as _loader_quant

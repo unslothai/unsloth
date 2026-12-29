@@ -85,7 +85,7 @@ def tool_error(
     *,
     tag: Optional[str] = None,
 ) -> ToolError:
-    """A scrubbed ToolError. ``hint`` is the tool's own guidance and goes on after the scrub, which would otherwise read a route like /v1/models as a path and drop it. ``tag`` (``code k=v``) leads the message in brackets."""
+    """``hint`` goes on after the scrub, which would read a route like /v1/models as a path and drop it."""
     text = _scrub(_brief(message)).strip() or "Unsloth Studio returned an error"
     if len(text) > _MAX_MESSAGE_CHARS:
         text = text[:_MAX_MESSAGE_CHARS] + "…"
@@ -260,7 +260,9 @@ def raise_for_route(
     payload: Any = None,
     hints: Optional[Mapping[int, str]] = None,
 ) -> Any:
-    """Raise a ToolError when the forwarded call failed; otherwise return its parsed JSON (or ``payload`` when the caller already parsed it, e.g. the last NDJSON line). ``hints`` maps a status to what the agent should do about it; an answer with its own guidance (gpu_busy, Keep multiple models loaded, running chats) keeps that instead."""
+    """``hints`` maps a status to what the agent should do; an answer with its own guidance
+    (gpu_busy, Keep multiple models loaded, running chats) keeps that instead.
+    """
     if resp.status_code >= 400:
         tag, message, own = _describe(resp.status_code, _body(resp), resp.headers)
         hint = own if own is not None else (hints or {}).get(resp.status_code)

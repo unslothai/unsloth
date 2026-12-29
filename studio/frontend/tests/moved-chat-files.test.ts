@@ -215,6 +215,7 @@ test("the row of a changed file says so", async () => {
     react: { ...react, memo: (component: unknown) => component },
     "react/jsx-runtime": jsxRuntime,
     "@/components/assistant-ui/sandbox-files": sandboxFiles,
+    "@/components/assistant-ui/use-side-session": { useSideSession: (sessionId: string) => sessionId },
     "./tool-arg-text": toolArgs,
     "@/lib/api-base": { isTauri: false },
     "@/i18n": { useT: () => (key: string) => key },
@@ -293,7 +294,8 @@ function storage(patchThread: (patch: Patch) => object) {
       },
     },
     "../db": { DEXIE_DB_NAME: "unsloth-chat", db: { threads: none, messages: none } },
-    "./chat-thread-tombstones": { isChatThreadDeleted: () => false },
+    "./chat-thread-tombstones": { isChatThreadDeleted: () => false, noteThreadsListed: () => {} },
+    "./incognito-threads": { isThreadIncognito: () => false },
     "./thread-record-write-coordinator": loadWithStubs(
       util("thread-record-write-coordinator"),
       {},

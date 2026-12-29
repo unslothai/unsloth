@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Chat rows whose content is a list of text blocks, [{"type": "text", "text": ...}]: Llama 3 trained on the printed Python
-list, Qwen's own Qwen3 template on empty turns, and most other templates stopped."""
-
 import copy
 
 import pytest
@@ -52,7 +49,7 @@ def _render(body, row):
 
 @pytest.mark.parametrize("body", STRINGS_ONLY.values(), ids = STRINGS_ONLY)
 def test_a_template_that_reads_strings_gets_strings(body):
-    # Datasets fills the keys of other blocks with None.
+    # Datasets fills other blocks' keys with None.
     row = [_turn("system", "S"), _turn("user", "Q", "more", image = None), _turn("assistant", "A")]
     assert _render(body, row) == "s:S|u:Q\nmore|a:A|"
     assert _render(body, row[:2]) == "s:S|u:Q\nmore|"
@@ -71,7 +68,7 @@ def test_each_role_is_looked_at():
 
 
 def test_calls_and_chats_with_tools_are_looked_at_on_their_own():
-    # Llama 3.2 Vision reads lists, but not in the message that it writes the tools into. Kimi K2 not in calls.
+    # Llama 3.2 Vision reads lists, but not in the message it writes tools into. Kimi K2 not in calls.
     body = "{%- if tools or m.tool_calls %}{{- m.content }}{%- else %}" + NATIVE + "{%- endif %}"
     call = {"type": "function", "function": {"name": "f", "arguments": {}}}
     row = [_turn("user", "Q"), {**_turn("assistant", "A"), "tool_calls": [call]}]
@@ -102,7 +99,7 @@ def test_rows_prepared_with_lost_text_are_prepared_again():
     both = NATIVE.replace("b.text or ''", "b.text or b.value")
     bodies = {**STRINGS_ONLY, "loses value": NATIVE, "reads both": both}
     marked = {name for name, b in bodies.items() if "_unsloth_text_blocks" in vars(_tokenizer(b))}
-    # Qwen2.5 stopped, so there is nothing to prepare again.
+    # Qwen2.5 stopped, so nothing to prepare again.
     assert marked == {"qwen3", "llama 3", "loses value"}
 
 

@@ -133,7 +133,7 @@ def test_grouped_experts_invalidates_when_a_weight_is_parametrized(monkeypatch):
 
 
 def test_experts_sharing_a_weight_keep_the_loop(monkeypatch):
-    # One Parameter cannot alias two stack slices; in-place updates would miss one.
+    # One Parameter cannot alias two stack slices.
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     block = _TinyMoE(num_experts = 4)
@@ -192,7 +192,7 @@ def test_a_wrapped_or_scripted_expert_keeps_the_loop(monkeypatch):
     assert type(block.experts[1].gate_proj) is nn.Linear
     assert rms._grouped_experts(block) is None
 
-    # torch.jit.script makes _modules a non-dict. torch 2.16 lacks ScriptModule; Unsloth restores only the decorator.
+    # torch.jit.script makes _modules a non-dict; torch 2.16 lacks ScriptModule.
     if hasattr(torch.jit, "trace"):
         block = _TinyMoE(num_experts = 4)
         block.experts[1] = torch.jit.script(nn.Sequential(block.experts[1].gate_proj))

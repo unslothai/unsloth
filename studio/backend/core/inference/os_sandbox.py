@@ -200,6 +200,7 @@ class ToolLaunchPlan:
     cancel_event: Any = None
     # Network only via a per-call proxy refusing metadata and local addresses; unhonoured if unsupported.
     egress_proxy: bool = False
+    egress_gate: Any = None
     # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
@@ -729,55 +730,84 @@ def trusted_tool_folder_roots() -> tuple[str, ...]:
         pass
     try:
         from core.inference.skills import enabled_skill_folders
-        folders.extend(enabled_skill_folders())
+        skills = enabled_skill_folders()
     except Exception:  # noqa: BLE001
-        pass
-    return grantable_trusted_roots(folders)
+        skills = ()
+    return grantable_trusted_roots(folders, skills = skills)
 
 
-_TRUSTED_FOLDER_SCAN_LIMIT = 5000
+_TRUSTED_FOLDER_SCAN_LIMIT = 100_000
+_TRUSTED_FOLDER_SCAN_SECONDS = 10.0
+_APPROVED_FOLDER_SCAN_LIMIT = 5000
 
 
-def grantable_trusted_roots(candidates) -> tuple[str, ...]:
+def grantable_trusted_roots(candidates, *, skills: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Granted whole, so any sandboxed call could read a credential anywhere inside."""
     from storage.studio_db import is_denied_system_path
 
     # Saved as real paths: one that now resolves elsewhere was swapped for a link since.
     stable = tuple(
         path
-        for path in candidates
+        for path in dict.fromkeys((*candidates, *skills))
         if path and os.path.realpath(path) == path and not is_denied_system_path(path)
     )
-    state = studio_state_roots()
     return tuple(
         root
-        for root in _grantable_read_roots(stable)
-        if not overlaps_studio_state(root, state) and not _holds_a_nested_credential(root)
+        for root in _grantable_read_roots(stable, trusted_skills = frozenset(skills))
+        if trusted_folder_problem(root) is None
     )
 
 
-def overlaps_studio_state(path: str, state = None) -> bool:
+def overlaps_studio_state(
+    path: str,
+    state = None,
+    *,
+    skill: bool = False,
+) -> bool:
     return any(
         _is_within(path, root) or _is_within(root, path)
         for root in (studio_state_roots() if state is None else state)
+        if not (skill and os.path.dirname(path) == os.path.join(root, "skills"))
     )
 
 
-_nested_credential_verdicts: dict[str, tuple[tuple, bool]] = {}
+class _TreeRefused(Exception):
+    """Message completes "it ..."."""
 
 
-def _tree_fingerprint(folder: str) -> "tuple | None":
+def _shown(path: str, folder: str) -> str:
+    # A POSIX name need not be UTF-8, and this text ends up in a JSON response.
+    relative = os.path.relpath(path, folder)
+    return relative.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _tree_rows(
+    folder: str,
+    limit: int,
+    seconds: "float | None" = None,
+) -> tuple:
     rows = []
     pending = [folder]
+    deadline = None if seconds is None else time.monotonic() + seconds
+
+    def check_time():
+        if deadline is not None and time.monotonic() > deadline:
+            raise _TreeRefused(f"takes more than {seconds:g} seconds to check")
+
     while pending:
+        check_time()
+        directory = pending.pop()
         try:
-            entries = os.scandir(pending.pop())
+            entries = os.scandir(directory)
         except OSError:  # an execute-only directory still opens its files by name
-            return None
+            raise _TreeRefused(
+                f"has a part that cannot be listed: {_shown(directory, folder)}"
+            ) from None
         with entries:
             for entry in entries:
-                if len(rows) >= _TRUSTED_FOLDER_SCAN_LIMIT:
-                    return None
+                if len(rows) >= limit:
+                    raise _TreeRefused(f"holds more than {limit:,} files and folders")
+                check_time()
                 target = nlink = None
                 try:
                     # is_symlink() misses a junction, and 3.11 has no DirEntry.is_junction.
@@ -792,15 +822,33 @@ def _tree_fingerprint(folder: str) -> "tuple | None":
                         info = os.lstat(_entry_path(entry.path))
                         # A socket, FIFO or device stays a host channel under a read-only bind.
                         if not stat.S_ISREG(info.st_mode):
-                            return None
+                            raise _TreeRefused(
+                                f"holds a socket, pipe or device: {_shown(entry.path, folder)}"
+                            )
                         nlink = info.st_nlink
                 except OSError:
-                    return None
+                    raise _TreeRefused(
+                        f"has a part that cannot be read: {_shown(entry.path, folder)}"
+                    ) from None
                 rows.append((entry.path, entry.name, target, nlink))
     return tuple(rows)
 
 
-def _holds_a_nested_credential(folder: str) -> bool:
+def _tree_fingerprint(folder: str) -> "tuple | None":
+    try:
+        return _tree_rows(folder, _APPROVED_FOLDER_SCAN_LIMIT)
+    except _TreeRefused:
+        return None
+
+
+_clean_tree_rows: "dict[str, tuple[tuple, frozenset]]" = {}
+
+
+def _credential_rows(
+    folder: str,
+    rows: tuple,
+    limit: int = 1,
+) -> "list[tuple[str, str]]":
     from . import tools
     from .tool_path_approval import _CREDENTIAL_BASENAMES as approval_names
     from .tool_path_approval import (
@@ -809,33 +857,63 @@ def _holds_a_nested_credential(folder: str) -> bool:
         _references_sensitive_path,
     )
 
-    rows = _tree_fingerprint(folder)
-    if rows is None:
-        return True
     # Casefolded: a case-insensitive volume opens TOKEN as token.
     names = frozenset(name.casefold() for name in (*_CREDENTIAL_BASENAMES, *approval_names))
-    fingerprint = (rows, names, repr(tools._studio_auth_dir_markers()))
-    cached = _nested_credential_verdicts.get(folder)
-    if cached is not None and cached[0] == fingerprint:
-        return cached[1]
-    verdict = any(
-        name.casefold() in names
-        # Separator-unified: the gate's patterns spell `.config/gh` with `/` inside.
-        or _references_sensitive_path(path.replace("\\", "/"))
-        or _credential_under_silent_root(_normalized_fs_text(path))
+    context = (names, repr(tools._studio_auth_dir_markers()))
+    cached = _clean_tree_rows.get(folder)
+    clean = cached[1] if cached is not None and cached[0] == context else frozenset()
+    found: "list[tuple[str, str]]" = []
+    passed = []
+    for row in rows:
+        if row in clean:
+            passed.append(row)
+            continue
+        path, name, target, nlink = row
+        if any(path.startswith(parent + os.sep) for parent, _ in found):
+            continue
+        if (
+            name.casefold() in names
+            # Separator-unified: the gate's patterns spell `.config/gh` with `/` inside.
+            or _references_sensitive_path(path.replace("\\", "/"))
+            or _credential_under_silent_root(_normalized_fs_text(path))
+        ):
+            found.append((path, "named like a credential"))
         # A link or junction out of the folder reads its target unchecked.
-        or (target is not None and not _is_within(target, folder))
+        elif target is not None and not _is_within(target, folder):
+            found.append((path, "a link out of the folder"))
         # A second name can alias a credential anywhere on the volume.
-        or (nlink is not None and nlink > 1)
-        for path, name, target, nlink in rows
-    )
-    if len(_nested_credential_verdicts) > 64:
-        _nested_credential_verdicts.clear()
-    _nested_credential_verdicts[folder] = (fingerprint, verdict)
-    return verdict
+        elif nlink is not None and nlink > 1:
+            found.append((path, "a hard-linked file"))
+        else:
+            passed.append(row)
+        if len(found) >= limit:
+            break
+    if len(_clean_tree_rows) > 64:
+        _clean_tree_rows.clear()
+    _clean_tree_rows[folder] = (context, frozenset(passed))
+    return found
 
 
-def _grantable_read_roots(candidates) -> tuple[str, ...]:
+def _holds_a_nested_credential(folder: str) -> bool:
+    rows = _tree_fingerprint(folder)
+    return rows is None or bool(_credential_rows(folder, rows))
+
+
+def trusted_folder_problem(folder: str, shown: int = 1) -> "str | None":
+    try:
+        rows = _tree_rows(folder, _TRUSTED_FOLDER_SCAN_LIMIT, _TRUSTED_FOLDER_SCAN_SECONDS)
+    except _TreeRefused as exc:
+        return str(exc)
+    found = _credential_rows(folder, rows, shown + 1)
+    if not found:
+        return None
+    listed = ", ".join(f"{_shown(path, folder)} ({what})" for path, what in found[:shown])
+    return f"holds {listed}{' and more' if len(found) > shown else ''}"
+
+
+def _grantable_read_roots(
+    candidates, *, trusted_skills: frozenset[str] | None = None
+) -> tuple[str, ...]:
     from . import tool_path_approval
 
     state = studio_state_roots()
@@ -855,7 +933,10 @@ def _grantable_read_roots(candidates) -> tuple[str, ...]:
             continue
         if any(_is_within(home, real) for home in hf_homes) or _holds_a_credential_file(real):
             continue
-        if any(_paths_overlap(real, root) for root in state):
+        if trusted_skills is not None:
+            if overlaps_studio_state(real, state, skill = real in trusted_skills):
+                continue
+        elif any(_paths_overlap(real, root) for root in state):
             continue
         if real not in kept:
             kept.append(real)
@@ -1376,6 +1457,23 @@ def has_tool_isolation_answer(tool: str) -> bool:
 def cached_tool_isolation(tool: str) -> bool | None:
     cached = cached_tool_capability(tool)
     return None if cached is None else cached[0]
+
+
+def network_confinement_available() -> bool:
+    if sys.platform == "win32" or not refresh_tool_isolation("python"):
+        return False
+    cached = cached_tool_capability("python")
+    if cached is None or cached[1] not in ("bubblewrap", "macos-seatbelt"):
+        return False
+    if sys.platform != "linux":
+        return True
+    from . import sandbox_linux
+
+    try:
+        bwrap = sandbox_linux._trusted_bwrap_path()
+        return sandbox_linux._private_network_works(bwrap, sandbox_linux.empty_proc_layout(bwrap))
+    except SandboxUnavailableError:
+        return False
 
 
 def _host_key() -> str:

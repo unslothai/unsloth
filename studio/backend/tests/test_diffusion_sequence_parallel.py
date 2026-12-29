@@ -309,6 +309,9 @@ def test_two_different_cards_still_split_a_wan_call(monkeypatch, query):
         return types.SimpleNamespace(name = f"card {index}", major = 12, minor = int(index))
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", props)
+    monkeypatch.setattr(
+        mg.card_trial, "applies", lambda card: False
+    )  # which way is faster: not asked here
     model = _model()
     router, _ = _router(model)
     router.primary, router.secondary = torch.device("cuda", 0), torch.device("cuda", 1)

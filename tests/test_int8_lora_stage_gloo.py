@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The automatic int8 LoRA base on two pipeline stages: each stage converts its own layers at the first step, keeps the
-same layers out of int8 as one process, and trains as one process with the int8 base does. CPU gloo, the int8 weight
-codes multiplied in float32."""
+"""Automatic int8 LoRA base on two CPU gloo pipeline stages; int8 codes multiply in float32."""
 
 import os
 import sys
@@ -74,7 +72,7 @@ def model(tmp_path, monkeypatch):
 
     file = os.path.join(path, "model.safetensors")
     weights = load_file(file)
-    # One MLP that writes a huge activation: its output layer stays out of int8.
+    # Huge activation: that output layer stays out of int8.
     weights["model.layers.2.mlp.down_proj.weight"] *= 3000
     save_file(weights, file, metadata = {"format": "pt"})
     return path
@@ -129,6 +127,27 @@ def test_small_micro_batches_keep_the_base(model, env, tmp_path):
     )
 
 
+def test_int8_by_name_converts_where_the_automatic_choice_would_not(model, tmp_path):
+    env = dict(ENV, UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS = "100000")
+    kw = dict(trainer = "sft", dtype = "auto", args = dict(max_steps = 2))
+    auto = script.train(str(tmp_path), "auto", model, "pp=2", 2, env = ENV, **kw)
+    named = script.train(
+        str(tmp_path),
+        "named",
+        model,
+        "pp=2",
+        2,
+        env = env,
+        loaded = True,
+        load = dict(float8_training = "int8_lora"),  # what load_in_8bit = "int8" becomes
+        **kw,
+    )
+    assert _layers(named) == _layers(auto) and sum(_layers(named)) == BASES - 1
+    for a, b in zip(named, auto):
+        assert a["loss"] == b["loss"]
+    assert _far(named, dict(grads = [script.merged(auto, "grads", 0)])) == 0.0
+
+
 def test_a_resumed_run_keeps_the_decision(model, tmp_path):
     args = dict(save_strategy = "steps", save_steps = 1, max_steps = 1)
     kw = dict(trainer = "sft", dtype = "auto")
@@ -169,7 +188,7 @@ def test_stages_convert_a_4bit_base(model, trainer, tmp_path):
     )
     logs = [(tmp_path / f"two.{rank}.log").read_text() for rank in (0, 1)]
     found = [log.split("CONVERTS ")[1].split()[0] for log in logs]
-    # Every target layer of a stage, minus the one MLP output with the huge activation on the first stage.
+    # All targets but the first stage's huge-activation MLP output.
     assert found == [str(LAYERS // 2 * 7 - 1), str(LAYERS // 2 * 7)]
 
 
@@ -203,7 +222,7 @@ def test_a_second_trainer_keeps_and_records_the_int8_base(monkeypatch):
         assert stages._recorded(trainer, stage) == [5, 3]
         assert trainer._unsloth_int8_lora_auto_settled
     assert converted == [None]
-    # A resumed run on a new model: the stage may choose as many layers as it had, not more.
+    # A resumed stage may choose no more layers than it had.
     model.__dict__.pop(stages._LAYERS)
     trainer.__dict__.pop(stages._SETTLED)
     stages.settle(trainer, stage, {})

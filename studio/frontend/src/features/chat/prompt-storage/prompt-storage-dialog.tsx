@@ -74,6 +74,7 @@ import {
 import { toast } from "sonner";
 import {
   type PromptEntry,
+  type PromptKind,
   type PromptListEntry,
   bulkSavePromptEntries,
   bulkSavePromptLists,
@@ -140,8 +141,12 @@ import {
 } from "../utils/conversation-html";
 import { renderConversationPdf } from "../api/chat-export-api";
 import { planChatItemSources } from "../utils/project-source-plan";
+import { withoutProjectPassages } from "../utils/reply-source-markdown";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
-import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
+import {
+  filesOutsideProject,
+  saveMarkdownAsProjectSource,
+} from "@/features/rag/api/save-markdown-source";
 
 const promptHaystack = createHaystackCache((entry: PromptEntry) => [entry.name, entry.text]);
 const listHaystack = createHaystackCache((entry: PromptListEntry) => [entry.name, ...entry.items]);
@@ -807,11 +812,16 @@ async function saveConversationAsProjectSource(
     includeInstructions: false,
   });
   if (!messages) return "skipped";
+  const outsideProject = await filesOutsideProject(projectId, messages);
   const markdown = buildConversationMarkdown(
     messages.map((msg) => ({
       role: String(msg.role ?? ""),
-      // Project sources are retrieved into context, so strip renderer tokens.
-      content: stripSearchImageTokens(messageToMarkdown(msg)),
+      content: stripSearchImageTokens(
+        messageToMarkdown({
+          ...msg,
+          content: withoutProjectPassages(msg.content, outsideProject),
+        }),
+      ),
     })),
   );
   if (!markdown) {
@@ -2063,6 +2073,7 @@ function PromptDetail({
         />
       ) : (
         <textarea
+          data-chat-prompt=""
           value={text}
           onChange={(e) => update({ text: e.target.value })}
           placeholder="Prompt text..."
@@ -2236,6 +2247,7 @@ function NewPromptForm({
         className="w-full shrink-0 rounded-full border-0 bg-background/80 px-3 py-2 text-sm font-medium ring-1 ring-border/60 outline-none focus:ring-ring transition-shadow"
       />
       <textarea
+        data-chat-prompt=""
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder="Write your prompt here..."
@@ -2587,16 +2599,25 @@ function NewPromptListForm({
 
 type Tab = "prompts" | "lists";
 
+const KIND_LABEL: Record<PromptKind, string> = {
+  image: "Image",
+  video: "Video",
+  audio: "Speech",
+  music: "Music",
+};
+
 export function PromptStorageDialog({
   open,
   onOpenChange,
   onUse,
   onRunList,
+  kind = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onUse: (text: string) => void;
   onRunList?: (items: string[]) => void;
+  kind?: PromptKind | null;
 }): ReactElement {
   const [activeTab, setActiveTab] = useState<Tab>("prompts");
   const [showNewPrompt, setShowNewPrompt] = useState(false);
@@ -2703,8 +2724,12 @@ export function PromptStorageDialog({
   );
 
   const refreshEntries = useCallback(async () => {
-    try { setPromptEntries(await listPromptEntries()); } catch {}
-  }, []);
+    try {
+      const entries = await listPromptEntries();
+      const away = (entry: PromptEntry) => Number((entry.kind ?? null) !== kind);
+      setPromptEntries(entries.sort((a, b) => away(a) - away(b)));
+    } catch {}
+  }, [kind]);
   const refreshLists = useCallback(async () => {
     try { setPromptLists(await listPromptLists()); } catch {}
   }, []);
@@ -3031,6 +3056,7 @@ export function PromptStorageDialog({
                       key={entry.id}
                       title={entry.name}
                       preview={entry.text.replace(/\s+/g, " ").trim()}
+                      badge={entry.kind ? KIND_LABEL[entry.kind] : undefined}
                       selected={!showNewPrompt && entry.id === selectedPromptId}
                       current={entry.id === selectedPromptId}
                       dirty={promptDrafts.has(entry.id)}

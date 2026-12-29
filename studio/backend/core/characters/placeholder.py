@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The avatar-less tile as a PNG, so an exported card looks like it does in the app."""
+"""PNG of the app's avatar-less tile."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _TITLES = frozenset(
 
 
 def _initials(name: str) -> str:
-    # Matches initials in features/characters/components/portrait-monogram.ts.
+    # Must match portrait-monogram.ts.
     words = name.split()
     start = next((i for i, word in enumerate(words) if word.lower().rstrip(".") not in _TITLES), 0)
     words = words[start:]

@@ -10,7 +10,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "core-repo-tests-ci.yml"
-SHARDS = ("saving", "rest", "rest-2", "rest-3", "rest-4")
+SHARDS = ("saving", "rest", "rest-2", "rest-3", "rest-4", "rest-5")
 
 # Reads studio/, and another workflow runs it when only studio/ changes.
 RUN_ELSEWHERE = {

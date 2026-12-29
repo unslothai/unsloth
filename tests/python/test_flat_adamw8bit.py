@@ -74,7 +74,7 @@ def _same(pa, pb, oa, ob):
         assert sa["step"] == sb["step"]
         assert sa.keys() == sb.keys()
         for key in ("state1", "state2", "absmax1", "absmax2"):
-            if key not in sa:  # 32-bit state has no absmax
+            if key not in sa:  # 32-bit: no absmax
                 continue
             assert sa[key].shape == sb[key].shape
             assert torch.equal(sa[key], sb[key]), key

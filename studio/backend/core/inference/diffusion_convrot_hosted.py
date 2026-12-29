@@ -9,6 +9,8 @@ import os
 import time
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 ROTATE_HOSTED_ENV = "UNSLOTH_DIFFUSION_INT8_ROTATE_HOSTED"
 _DEFAULT_CAPABILITIES = ((12, 1),)
 _SLICE_BYTES = 64 << 20
@@ -85,12 +87,12 @@ def _targets(transformer: Any, family: Optional[str]) -> tuple[list, list]:
 
 def _host_has_room(modules: list, *, copies: int) -> bool:
     """Codes kept in host RAM: rotated ones are private memory, the file's own pages were reclaimable."""
-    from .diffusion_memory import _available_system_memory_mib
+    from .diffusion_memory import _allocatable_host_memory_mib
 
     need = sum(m.weight.qdata.numel() for _n, m in modules if m.weight.qdata.device.type == "cpu")
     if not need:
         return True
-    free = _available_system_memory_mib()
+    free = _allocatable_host_memory_mib()
     return free is not None and free >= copies * (need >> 20) + _HOST_RESERVE_MIB
 
 
@@ -155,6 +157,7 @@ def rotate_hosted_int8(
     done = 0
     with torch.no_grad():
         for fqn, module in rotated:
+            raise_if_load_stopped()
             try:
                 _rotate_weight_(module.weight, group, work)
             except Exception as exc:  # noqa: BLE001 - a failure leaves that weight as published

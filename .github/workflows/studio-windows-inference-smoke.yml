@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# One job, three phases on one install.ps1 --local --no-torch: SDK chat (18888), tool
-# calling (18898), JSON + vision (18899).
-
 name: Windows Unsloth GGUF CI
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs below skip draft pull requests, so marking
-    # one ready has to start the run that tests it.
+    # ready_for_review: jobs skip draft PRs, so marking one ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       # studio/frontend/** stays: install.ps1 builds it and the dist cache key hashes it.
@@ -74,17 +70,12 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # One job, three phases: sharing the ~7 min Windows install saves runner slots. Each
-  # phase keeps its own cache, port, log and artifact and gates on the shared preamble.
   inference-smoke:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: GGUF inference smoke (API, tools, vision)
@@ -95,9 +86,7 @@ jobs:
       run:
         shell: bash
     env:
-      # Phase-specific vars go to $GITHUB_ENV per phase, never here: precedence against job env
-      # is not documented.
-      # Windows defaults to cp1252 and the tools print a non-ASCII checkmark.
+      # Phase-specific vars go to $GITHUB_ENV per phase, never here: precedence is undocumented.
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: '1'
     steps:
@@ -105,9 +94,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # GPU-free gate: parses install.ps1 and setup.ps1 and runs their PowerShell unit tests in the
-      # background, collected before Install Unsloth; not overlapped with the install, since
-      # test_mirror_fallback.ps1 asserts timings a CPU-bound install could skew.
+      # Not overlapped with the install: test_mirror_fallback.ps1 asserts timings it could skew.
       - name: PowerShell installer unit tests
         id: ps-installer-units
         background: true
@@ -183,11 +170,8 @@ jobs:
             }
           }
 
-      # No `if:`: a failed preamble must stop the job here, or phases gated on assert-prebuilt
-      # would hide the real failure.
+      # No `if:` on these preamble steps: a failure must stop the job here.
 
-      # The dist key hashes the paths setup.ps1 checks before rebuilding (see
-      # .github/actions/frontend-dist-restore). install.ps1 preserves the exported UV_CACHE_DIR.
       - name: Restore the uv download cache
         id: uv-cache
         uses: ./.github/actions/uv-cache-restore
@@ -258,8 +242,7 @@ jobs:
           echo "install.ps1 installed the Windows prebuilt llama.cpp:"
           cat "$INFO"
 
-      # Phases gate on this step: it only runs after assert-prebuilt succeeded, and also
-      # catches a missing shim.
+      # Phases gate on this step, which only runs after assert-prebuilt succeeded.
       - name: Add Unsloth shim to GITHUB_PATH
         id: shim
         if: ${{ !cancelled() && steps.assert-prebuilt.outcome == 'success' }}
@@ -288,9 +271,7 @@ jobs:
           echo "STUDIO_PORT=18888" >> "$GITHUB_ENV"
           echo "HF_HOME=${{ github.workspace }}/hf-cache" >> "$GITHUB_ENV"
 
-      # Split restore/save: actions/cache can report a hit and exit non-zero without extracting
-      # (actions/cache#1621), so restore is continue-on-error and Prime re-downloads.
-      # Cross-OS key: the hf-cache tree is byte-identical on every OS.
+      # actions/cache can report a hit without extracting (actions/cache#1621), so Prime re-downloads.
       - name: Restore HF_HOME cache for unsloth/gemma-3-270m-it-GGUF
         id: cache-hf
         timeout-minutes: 15
@@ -317,8 +298,7 @@ jobs:
 
       - name: Save HF_HOME cache for unsloth/gemma-3-270m-it-GGUF
         timeout-minutes: 15
-        # Save on main only: PR-scoped caches only serve that PR and evict main's shared copies
-        # from the near-full repo cache budget.
+        # Main only: PR caches serve one PR and evict main's shared copies.
         if: always() && github.ref == 'refs/heads/main' && steps.prime-hf.outcome == 'success' && hashFiles('hf-cache/**/*.gguf') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -369,9 +349,7 @@ jobs:
       - name: Load the GGUF (HF repo + variant, served from HF_HOME cache)
         timeout-minutes: 20
         run: |
-          # Retry the load: llama-server warm-up can drop TCP on Windows runners.
-          # speculative_type=off and n_parallel=1 make the determinism check valid: n-gram drafting
-          # and --kv-unified change batch shapes between runs. Other phases keep the defaults.
+          # speculative_type=off and n_parallel=1 keep batch shapes fixed for the determinism check.
           LOAD_OK=0
           for attempt in 1 2 3; do
             HTTP=$(curl -s -o /tmp/load.json -w '%{http_code}' \
@@ -396,9 +374,7 @@ jobs:
 
       - name: Stop Unsloth
         if: always()
-        # pwsh, not Git Bash (it exits 143 from kill/sleep blocks). Kill by listening port, since
-        # $! is an MSYS pid, then by command line for a server that never bound its port.
-        # Failures are swallowed so teardown never fails the job.
+        # pwsh: Git Bash exits 143 from kill blocks. Kill by port, since $! is an MSYS pid.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
@@ -454,11 +430,8 @@ jobs:
             logs/llama-server/*.log
           retention-days: 7
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
       - name: Phase 2 environment (tool calling)
-        # Without this gate the step would ride success() while gated steps ran with the
-        # previous phase's model, port and HF_HOME.
+        # Without this gate, gated steps could run with the previous phase's model, port and HF_HOME.
         if: ${{ !cancelled() && steps.shim.outcome == 'success' }}
         run: |
           echo "GGUF_REPO=unsloth/Qwen3.5-2B-GGUF" >> "$GITHUB_ENV"
@@ -466,8 +439,7 @@ jobs:
           echo "STUDIO_PORT=18898" >> "$GITHUB_ENV"
           echo "HF_HOME=${{ github.workspace }}/hf-cache-tools" >> "$GITHUB_ENV"
 
-      # Cross-OS key shared with the Linux tool-calling job. Bump the suffix whenever `path`
-      # changes: actions/cache versions entries by path, and a moved path misses and fails to save.
+      # Bump the key suffix whenever `path` changes: actions/cache versions entries by path.
       - name: Restore GGUF model cache
         if: ${{ !cancelled() && steps.shim.outcome == 'success' }}
         id: cache-gguf-tools
@@ -840,9 +812,7 @@ jobs:
 
       - name: Stop Unsloth
         if: always()
-        # pwsh, not Git Bash (it exits 143 from kill/sleep blocks). Kill by listening port, since
-        # $! is an MSYS pid, then by command line for a server that never bound its port.
-        # Failures are swallowed so teardown never fails the job.
+        # pwsh: Git Bash exits 143 from kill/sleep blocks.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
@@ -898,11 +868,8 @@ jobs:
             logs/llama-server/*.log
           retention-days: 7
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
       - name: Phase 3 environment (JSON + vision)
-        # Without this gate the step would ride success() while gated steps ran with the
-        # previous phase's model, port and HF_HOME.
+        # Without this gate, phase 3 steps could run with phase 2 settings.
         if: ${{ !cancelled() && steps.shim.outcome == 'success' && steps.sdks.outcome == 'success' }}
         run: |
           echo "GGUF_REPO=unsloth/Qwen3-VL-2B-Instruct-GGUF" >> "$GITHUB_ENV"
@@ -1198,9 +1165,7 @@ jobs:
 
       - name: Stop Unsloth
         if: always()
-        # pwsh, not Git Bash (it exits 143 from kill/sleep blocks). Kill by listening port, since
-        # $! is an MSYS pid, then by command line for a server that never bound its port.
-        # Failures are swallowed so teardown never fails the job.
+        # pwsh: Git Bash exits 143 from kill/sleep blocks.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
@@ -1256,8 +1221,6 @@ jobs:
             logs/llama-server/*.log
           retention-days: 7
 
-  # ── folded from studio-windows-no-vs-smoke.yml: install + run with no Visual Studio ──
-  # Folded in from studio-windows-no-vs-smoke.yml: install and run with no Visual Studio.
   no-vs-cpu:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Unsloth install + inference without Visual Studio
@@ -1424,8 +1387,7 @@ jobs:
           ${env:ProgramFiles(x86)} = $env:NO_BUILD_TOOLS_PROGRAMFILES_X86
           $env:Path = $env:NO_BUILD_TOOLS_PATH
           New-Item -ItemType Directory -Force -Path logs | Out-Null
-          # Child process so output reaches the log; -Command because $ProgressPreference is not
-          # inherited.
+          # -Command because $ProgressPreference is not inherited by the child process.
           $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
           # Timestamps go to the step log only; logs/install.log keeps raw output.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()

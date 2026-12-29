@@ -56,7 +56,7 @@ def _strictify(text: str) -> Optional[str]:
             buf = ['"']
             while True:
                 if j >= n:
-                    return None  # unterminated string: truncated, never guessed
+                    return None  # truncated string: never guessed
                 ch = text[j]
                 if ch == quote:
                     break
@@ -110,7 +110,7 @@ def _strictify(text: str) -> Optional[str]:
 
 
 def relaxed_object_end(text: str, start: int) -> Optional[int]:
-    """Index of the } closing the object at start; braces in single- or double-quoted strings don't count."""
+    """Index of the } closing the object at start; braces in quoted strings don't count."""
     depth = 0
     quote = None
     i, n = start, len(text)

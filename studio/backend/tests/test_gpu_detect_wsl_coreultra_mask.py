@@ -60,6 +60,70 @@ def test_wsl_nvidia_smi_off_path_answers_every_query(monkeypatch):
     assert set(calls) == {nvidia._WSL_NVIDIA_SMI}
 
 
+def test_wsl_nvidia_smi_off_path_answers_the_gguf_load_queries(monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    answers = {
+        "index,compute_cap": "0, 8.9\n1, 6.1\n",
+        "index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current": (
+            "0, 4, 16, 16\n1, 3, 16, 8\n"
+        ),
+    }
+
+    def run(argv, **_kwargs):
+        if argv[0] != nvidia._WSL_NVIDIA_SMI:
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, stdout = answers[argv[1].partition("=")[2]])
+
+    _host(monkeypatch, system = "Linux", which = None, wsl_file = True)
+    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_MIG_DEVICE_SNAPSHOT", None, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_installed_llama_cuda_sms",
+        staticmethod(lambda _binary: frozenset({75, 86, 89})),
+    )
+    gpus = [(0, 20000, 24564), (1, 5000, 6144)]
+    assert LlamaCppBackend._cuda_sm_gate_keep("llama-server", gpus) == gpus[:1]
+    assert LlamaCppBackend._nvidia_host_links() == pytest.approx({0: 31.504, 1: 7.88})
+
+
+def test_the_image_offload_query_opens_no_console_window(monkeypatch):
+    from core.inference import sd_cpp_backend
+
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs.get("creationflags"))
+        return subprocess.CompletedProcess(argv, 0, stdout = "16376, 576, [N/A]\n")
+
+    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+    monkeypatch.setattr(
+        nvidia, "_windows_hidden_subprocess_kwargs", lambda: {"creationflags": 0x08000000}
+    )
+    assert sd_cpp_backend._sole_nvidia_card_mib() == (15800, 16376)
+    assert seen == [0x08000000]
+
+
+def test_a_hung_nvidia_smi_is_a_warning_and_an_absent_one_is_not(monkeypatch):
+    logged = []
+    monkeypatch.setattr(nvidia.logger, "warning", lambda *a, **_k: logged.append(a), raising = False)
+    monkeypatch.setattr(nvidia.logger, "debug", lambda *_a, **_k: None, raising = False)
+    for error in (FileNotFoundError("nvidia-smi"), subprocess.TimeoutExpired("nvidia-smi", 5)):
+
+        def run(
+            argv,
+            _error = error,
+            **_kwargs,
+        ):
+            raise _error
+
+        monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+        assert nvidia.query_rows("index,uuid") is None
+    assert len(logged) == 1
+
+
 def test_nvidia_smi_on_path_is_still_the_one_spawned(monkeypatch):
     calls = []
     _host(monkeypatch, system = "Linux", which = "/usr/bin/nvidia-smi", wsl_file = True)
@@ -83,10 +147,10 @@ def test_no_nvidia_smi_anywhere_still_reports_unavailable(monkeypatch, system):
 @pytest.mark.parametrize(
     ("device_id", "xpu_class"),
     [
-        ("0x7d55", True),  # Core Ultra (Meteor Lake-H) Arc Graphics
-        ("0x7d51", True),  # Core Ultra 200H (Arrow Lake-H) Arc Graphics
-        ("0x64a0", True),  # Core Ultra 200V (Lunar Lake) Arc 140V
-        ("0xb080", True),  # Core Ultra Series 3 (Panther Lake) Arc B390
+        ("0x7d55", True),  # Meteor Lake-H Arc
+        ("0x7d51", True),  # Arrow Lake-H Arc
+        ("0x64a0", True),  # Lunar Lake Arc 140V
+        ("0xb080", True),  # Panther Lake Arc B390
         ("0x56a0", True),
         ("0xe20b", True),
         ("0x7d45", False),

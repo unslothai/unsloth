@@ -652,6 +652,40 @@ def rloo_trainer_safe_sequence_ratio(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
 
 
+def _unsloth_rloo_mark_scored(trainer):
+    """Store the scored step on state (None when off or stochastic): a second train() replaces state while buffered answers carry over."""
+    import os
+    from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
+
+    on = os.environ.get("UNSLOTH_RLOO_ON_POLICY_RATIO", "1") != "0"
+    on = on and not grpo_policy_is_stochastic(trainer.model)
+    trainer.state._unsloth_rloo_scored_at = trainer.state.global_step if on else None
+
+
+def rloo_trainer_on_policy_ratio(function_name, function):
+    """Keep the ratio exactly 1 until the first update: bf16 rounds scoring and training batches differently."""
+    if function_name == "_prepare_inputs":
+        return re.sub(
+            r"^([ \t]*)generation_batch = self\._generate_and_score_completions\(generation_batch\)$",
+            r"\g<0>\n\1_unsloth_rloo_mark_scored(self)",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_compute_loss":
+        return re.sub(
+            r"^([ \t]*)log_ratio = logps - old_logps$",
+            r"\1if self.model.training and getattr(self.state, '_unsloth_rloo_scored_at', None) == self.state.global_step:\n"
+            r"\1    old_logps = logps.detach()\n\g<0>",
+            function,
+            flags = re.MULTILINE,
+        )
+    return function
+
+
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_rloo_mark_scored))
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_on_policy_ratio)
+
+
 def dpo_trainer_fix_columns(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_dpo = (
@@ -898,8 +932,7 @@ def _dpo_trainer_extend_vision_model_kwargs(function):
 
 
 def _unsloth_dpo_set_token_types(config, model_kwargs, input_ids, loss_mask):
-    # Gemma 3 (1 = image) and PaliGemma (0 = prefix, 1 = completion) build attention masks from token_type_ids.
-    # TRL < 0.24 drops them and TRL 0.24 - 0.28 marks PaliGemma's completion as prefix, so label the final ids here.
+    # TRL < 0.24 drops token_type_ids, 0.24 - 0.28 mislabels PaliGemma's completion: set them on the final ids.
     if "pixel_values" not in model_kwargs:
         return
     model_type = getattr(config, "model_type", None)
@@ -992,27 +1025,46 @@ def dpo_trainer_data_collator_vision_keys(call_args, extra_args):
     )
 
 
-def _unsloth_dpo_is_vision_model(model, processing_class):
-    # TRL 0.22 checks MODEL_FOR_VISION_2_SEQ only, which on transformers 4.x leaves out models such as Gemma3.
+def _unsloth_dpo_is_vision_model(
+    model,
+    processing_class,
+    train_dataset = None,
+):
+    # TRL before 0.29 asks the model type alone, but a vision model can come with a plain tokenizer for text rows.
     from transformers.models.auto import modeling_auto
 
     model_type = getattr(getattr(model, "config", None), "model_type", None)
-    if model_type in getattr(modeling_auto, "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES", {}):
-        return True
-    if model_type not in getattr(modeling_auto, "MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES", {}):
+    if not any(
+        model_type in getattr(modeling_auto, names, {})
+        for names in (
+            "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES",
+            "MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES",
+        )
+    ):
         return False
-    return (
+    if (
         getattr(processing_class, "image_processor", None) is not None
         and getattr(processing_class, "tokenizer", None) is not None
-    )
+    ):
+        return True
+    if train_dataset is not None:
+        columns = getattr(train_dataset, "column_names", None) or next(iter(train_dataset), {})
+        if "image" in columns or "images" in columns:
+            raise ValueError(
+                "Unsloth: the dataset has an `image` or `images` column, but the trainer got a plain tokenizer, so the "
+                "model would not see the pictures. Pass the model's processor as `processing_class`, or remove the "
+                "column to train on text only."
+            )
+    return False
 
 
 def dpo_trainer_vision_model_detection(function_name, function):
     if function_name != "__init__":
         return function
-    return function.replace(
-        "self.is_vision_model = model.config.model_type in MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES.keys()",
-        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class)",
+    return re.sub(
+        r"self\.is_vision_model = model\.config\.model_type in MODEL_FOR_(?:VISION_2_SEQ|IMAGE_TEXT_TO_TEXT)_MAPPING_NAMES\.keys\(\)",
+        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class, train_dataset)",
+        function,
     )
 
 
@@ -1214,11 +1266,23 @@ def _unsloth_dpo_copy_policy_into_reference(
 
 
 def _unsloth_complete_reference_adapter(model):
-    # TRL fills its "ref" adapter by matching ".default.", missing PEFT ParameterDict names ending in ".default".
+    # PEFT gives "ref" per-expert Linears, not a stack, so copy the policy's stack slice by slice.
     if "ref" not in (getattr(model, "peft_config", None) or {}):
         return
     with torch.no_grad():
         for name, param in model.named_parameters():
+            if name.endswith((".lora_A.default.weight_stack", ".lora_B.default.weight_stack")):
+                owner = model.get_submodule(name.rsplit(".", 1)[0])
+                projs = getattr(owner, "_unsloth_stack_projs", None)
+                if projs is not None:
+                    attr = name.rsplit(".", 3)[1]
+                    for i, proj in enumerate(projs):
+                        getattr(proj, attr)["ref"].weight.copy_(param[i])
+                    continue
+            if ".default." in name:
+                model.get_parameter(name.replace(".default.", ".ref.")).copy_(param)
+                continue
+            # PEFT ParameterDict names end in ".default".
             if not name.endswith(".default"):
                 continue
             try:
@@ -1227,18 +1291,50 @@ def _unsloth_complete_reference_adapter(model):
                 continue
             if ref is not param and ref.shape == param.shape:
                 ref.copy_(param)
+    model._unsloth_trainer_ref = True
+
+
+def _unsloth_drop_trainer_reference(model):
+    # Their reference is the base model; a DPO / KTO copy would also enter the checkpoints and come back on resume.
+    if getattr(model, "_unsloth_trainer_ref", False) and "ref" in model.peft_config:
+        model.delete_adapter("ref")
+
+
+def rl_trainer_drop_trainer_reference(call_args, extra_args):
+    return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
+
+
+def preference_trainer_private_reference_scores(function_name, function):
+    """Every rank reads the scores, so the first rank of each distinct cache path must write them, not just rank 0."""
+    if function_name != "_precompute_ref_logps" or "Dataset.from_file(cache_file)" not in function:
+        return function
+    if "cache_file_name" not in function:  # TRL 1.6 - 1.8: the writer picks another private path
+        path = "new_fingerprint=fingerprint, cache_file_name=cache_file,"
+        function = function.replace("new_fingerprint=fingerprint,", path)
+    return re.sub(
+        r"(?m)^([ \t]*)if self\.accelerator\.is_main_process:(?=\s+def add_ref_logps\()",
+        r"\1from accelerate.utils import gather_object\n"
+        r"\1if gather_object([cache_file]).index(cache_file) == self.accelerator.process_index:",
+        function,
+    )
 
 
 def preference_trainer_complete_reference_adapter(function_name, function):
     # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
-    if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
+    if function_name != "__init__":
+        return re.sub(
+            r"(adapter_name\s*=\s*[\"']ref[\"'] if )(?=[\"']ref[\"'] in )",
+            r'\1not getattr(self, "_unsloth_base_reference", False) and ',
+            function,
+        )
+    if "_unsloth_complete_reference_adapter(model)" in function:
         return function
     return re.sub(
-        r"(?m)^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n"
+        r"(?m)^(?P<add>(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n)"
         r"(?P=indent)for name, param in model\.named_parameters\(\):\n"
         r"(?:(?P=indent)[ \t]+[^\n]*\n)*?"
         r"(?P=indent)[ \t]+ref_param\.data\.copy_\(param\.data\)[ \t]*\n",
-        lambda m: m[0] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
+        lambda m: m["add"] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
         function,
         count = 1,
     )
@@ -1338,7 +1434,11 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_resize_reference_vocab))
 for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
+    RL_FUNCTIONS[_preference_trainer].append(preference_trainer_private_reference_scores)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
+for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
+    RL_PRE_ITEMS[_rl_trainer].append(inspect.getsource(_unsloth_drop_trainer_reference))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)
@@ -2051,11 +2151,8 @@ def sft_trainer_compute_loss(function_name, function):
                 )
                 loss = per_token_loss.sum() / torch.as_tensor(num_tokens).clamp(min = 1)
                 if self.args.average_tokens_across_devices and num_items_in_batch is not None:
-                    # As TRL / Trainer: tensor parallel ranks share one batch, so they do not count.
-                    tp_size = (
-                        self.get_tp_size() if callable(getattr(self, "get_tp_size", None)) else 1
-                    )
-                    loss = loss * (self.accelerator.num_processes // max(int(tp_size or 1), 1))
+                    from unsloth.models._utils import counted_processes
+                    loss = loss * counted_processes(self)
                 aux_loss = getattr(outputs, "aux_loss", None)
                 if getattr(self, "aux_loss_enabled", False) and aux_loss is not None:
                     # Eval accumulates nothing, and Trainer sets the attribute only inside the training loop (#2464).
@@ -2367,8 +2464,7 @@ def _unsloth_grpo_autocast_forced_float32(self):
 
 
 def _unsloth_seq_packing_verify_verdict(model, kind, diff, result, ref, cmask):
-    """Return "kill", "cap" or "skip"; one narrow mismatch on verified packing only skips (bf16 token outliers).
-    Narrow is also a share: one bad token of two one-token rollouts is contamination, not an outlier."""
+    """Returns kill/cap/skip; one narrow mismatch (few tokens, small share) on verified packing only skips."""
     strikes_attr = f"_unsloth_seq_packing_{kind}_strikes"
     strikes = int(getattr(model, strikes_attr, 0) or 0)
     verified_T_attr = f"_unsloth_seq_packing_{kind}_verified_T"
@@ -2467,6 +2563,67 @@ def _unsloth_seq_packing_shape_noise(model, result, ref, cmask):
     return True
 
 
+def _unsloth_seq_packing_rows_agree(result, ref, cmask):
+    live = cmask > 0
+    if int(live.sum()) < 64:
+        return False
+    d = (result.detach().float() - ref.detach().float()).abs().masked_fill(~live, 0.0)
+    if not bool(d.isfinite().all()):
+        return False
+    row_n = live.sum(dim = -1)
+    row_bad = (d >= 0.25).sum(dim = -1)
+    return not bool(((row_n >= 8) & (row_bad * 2 >= row_n)).any())
+
+
+def _unsloth_seq_packing_rounding(
+    model,
+    input_ids,
+    keep,
+    lengths,
+    bins,
+    result,
+    ref,
+    cmask,
+    autocast = None,
+):
+    """Rounding, not a leak: bf16 MoE moved one token 6.9 nats packed against alone (gpt-oss-20b)."""
+    import os
+
+    if os.environ.get("UNSLOTH_GRPO_PACKING_ROUNDING", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    try:
+        from unsloth.models.rl_replacements import _unsloth_seq_packing_rows_agree
+        from unsloth.utils.packing import packed_texts_stay_apart
+
+        if not _unsloth_seq_packing_rows_agree(result, ref, cmask):
+            return False
+        lo, hi = max(
+            bins or [(0, len(lengths))], key = lambda b: sum(1 for n in lengths[b[0] : b[1]] if n > 0)
+        )
+        flat = input_ids[lo:hi][keep[lo:hi]].unsqueeze(0)
+        apart = packed_texts_stay_apart(model, flat, [n for n in lengths[lo:hi] if n > 0], autocast)
+        if UNSLOTH_ENABLE_LOGGING:
+            print(f"[Unsloth] GRPO seq-packing: only rounding = {apart}", flush = True)
+        if not apart:
+            return False
+    except Exception as error:
+        if UNSLOTH_ENABLE_LOGGING:
+            print(
+                f"[Unsloth] GRPO seq-packing: the check for rounding could not run ({error!r})",
+                flush = True,
+            )
+        return False
+    model._unsloth_seq_packing_rounding_passes = (
+        int(getattr(model, "_unsloth_seq_packing_rounding_passes", 0) or 0) + 1
+    )
+    return True
+
+
 def _unsloth_seq_packing_verify_rows(
     lengths,
     completion_counts,
@@ -2474,8 +2631,7 @@ def _unsloth_seq_packing_verify_rows(
     limit = 3,
     model = None,
 ):
-    """A trusted re-verify scores the last row because a leak from any earlier document reaches it.
-    Every row for RoPE that switches with length: rows on either side of the switch use other frequencies alone."""
+    """A trusted re-verify scores the last row (leaks reach it); every row if RoPE switches with length."""
     import os
 
     rows = [i for i, (n, c) in enumerate(zip(lengths, completion_counts)) if n >= 2 and c > 0]
@@ -2554,8 +2710,7 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 
 
 def _unsloth_grpo_packing_leaks(self, unwrapped):
-    """True if a packed document sees an earlier one (the self-verify misses such leaks). None = no answer; an error that
-    stopped the check is left in `unwrapped._unsloth_packing_check_error`."""
+    """True if a packed doc sees an earlier one (self-verify misses it); None = no answer, see check_error attribute."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2898,8 +3053,7 @@ def _unsloth_grpo_refuse_unscored_support(self):
 
 
 def _unsloth_grpo_support_mismatch(self):
-    """Kept-set scoring is valid only while the scored weights are the rollout's; [] means it can score.
-    Otherwise a token outside the rebuilt set gets a denominator that depends on it, and the ratio / KL are wrong."""
+    """[] means kept-set scoring can run: it is valid only while the scored weights are the rollout's."""
     reasons = []
     # Body-local: this source is copied out without this module's imports.
     from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
@@ -2991,8 +3145,7 @@ def _unsloth_grpo_split_vision_by_sample(batch):
     num_images = _counts(batch.get("num_images", None))
 
     if isinstance(pixel_values, list):
-        # TRL 0.22.x-0.23.x splits by grid row and leaves image_grid_thw flat, so regroup multi-image rows.
-        # Equal lengths prove nothing: num_images = [0, 2] has 2 images for 2 samples.
+        # TRL 0.22.x-0.23.x splits by grid row, leaving image_grid_thw flat: regroup even if lengths match.
         _prompt_ids = batch.get("prompt_ids", None)
         if (
             image_grid_thw is None
@@ -3551,6 +3704,12 @@ def grpo_trainer__generate_single_turn(function_name, function):
 
     function = _guard_vllm_sync_reload_for_shared_weights(function)
 
+    # Without add_special_tokens = False, taken out below, a rendered prompt would get a second BOS.
+    function = re.sub(
+        r"self\.processing_class\((\s*)text=(prompts_text(?=,\s*return_tensors=)|prompts(?=, \*\*processor_kwargs\)))",
+        r"_unsloth_tokenize_prompts(\1self.processing_class, \2",
+        function,
+    )
     # TRL 0.24.0-0.25.1 passes these to the tokenizer, whose truncation does not protect vision tokens.
     for pattern in [
         r'["\']?max_length["\']?\s*[:=]\s*self\.max_prompt_length\s*,\s*\n?',
@@ -3641,12 +3800,53 @@ RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
 def rl_trainer_row_tools_prompts(function_name, function):
     if function_name == "_generate_and_score_completions":
         batch = 'prompts = [x["prompt"] for x in inputs]'
-        return function.replace(
+        function = function.replace(
             batch,
             f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
         )
+        # The text behind the picture token types must be the text the rollout answered.
+        return re.sub(
+            r'^( *)prompts_text = \[(\s*)apply_chat_template\((\s*)\{"prompt": prompt\}',
+            r"\1_unsloth_prompt_text = _unsloth_row_prompt_text(self, prompts)\n"
+            r'\1prompts_text = [\2_unsloth_prompt_text(\3{"prompt": prompt}',
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_tool_call_loop":
+        # TRL 0.26 to 0.29 renders the unfinished rows again: to measure and cut overlong ones, then to answer.
+        rows = "_unsloth_tool_loop_rows(prompt_completion_tools, idxs_with_tool)"
+        function = re.sub(
+            r"self\.processing_class\.apply_chat_template\((\s*)prompt_completion_tools,",
+            rf"_unsloth_grpo_chat_template(self, {rows})(\1prompt_completion_tools,",
+            function,
+        )
+        function = re.sub(
+            r"(self\._generate_single_turn\(\s*)prompt_completion_tools\b",
+            rf"\1{rows}",
+            function,
+        )
+        return function.replace(
+            "self._get_tool_suffix_ids(tool_messages)",
+            "_unsloth_row_tool_suffix_ids(self, tool_messages, idx_with_tool)",
+        )
     if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
+    if ".chat(" in function or re.search(
+        r"vllm_generation\.generate\(\s*prompts=prompts,", function
+    ):
+        function = re.sub(
+            r"^( *)if self\.use_vllm:\n",
+            r"\g<0>\1    _unsloth_drop_row_settings(self)\n",
+            function,
+            count = 1,
+            flags = re.MULTILINE,
+        )
+    # TRL with environments renders the batch prompt by prompt.
+    function = re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=\[prompt\],",
+        r"_unsloth_grpo_chat_template(self, prompts, len(prompt_ids))(\1conversation=[prompt],",
+        function,
+    )
     return re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
         r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
@@ -3654,15 +3854,63 @@ def rl_trainer_row_tools_prompts(function_name, function):
     )
 
 
+_ROW_TOOLS_IMPORT = (
+    "from unsloth._row_tools import (\n"
+    "    drop_row_settings as _unsloth_drop_row_settings,\n"
+    "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
+    "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
+    "    prompts_with_tools as _unsloth_prompts_with_tools,\n"
+    "    row_prompt_text as _unsloth_row_prompt_text,\n"
+    "    row_template_options as _unsloth_row_template_options,\n"
+    "    row_tool_suffix_ids as _unsloth_row_tool_suffix_ids,\n"
+    "    row_tools as _unsloth_row_tools,\n"
+    "    tool_loop_rows as _unsloth_tool_loop_rows,\n"
+    ")\n"
+)
+
 for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
     RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
-    RL_PRE_ITEMS[_row_tools_trainer].append(
-        "from unsloth._row_tools import (\n"
-        "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
-        "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
-        "    row_tools as _unsloth_row_tools,\n"
-        ")\n"
-    )
+    RL_PRE_ITEMS[_row_tools_trainer].append(_ROW_TOOLS_IMPORT)
+
+
+def sdft_trainer_row_options(function_name, function):
+    if function_name == "sample_rollouts":
+        batch = 'prompts = [example["prompt"] for example in inputs]'
+        return function.replace(
+            batch,
+            f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
+        )
+    return rl_trainer_row_tools_prompts(function_name, function)
+
+
+RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_row_options)
+RL_PRE_ITEMS["sdft_trainer"].append(_ROW_TOOLS_IMPORT)
+
+
+def online_dpo_trainer_row_options(function_name, function):
+    """OnlineDPO reads only the prompt column, so a row's tools and template options never reached the template."""
+    if function_name == "training_step":
+        return re.sub(
+            r'^( *)prompts = inputs\["prompt"\]\n(?= *batch_size = len\(prompts\)\n)',
+            r"\g<0>\1self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)\n",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name in ("_generate_vllm_server", "_generate_vllm_colocate"):
+        return function.replace(
+            'apply_chat_template({"prompt": p}, self.processing_class)["prompt"] for p in prompts]',
+            'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)]',
+        )
+    if function_name == "_generate":
+        return function.replace(
+            'inputs = [{"prompt": prompt} for prompt in prompts]',
+            "inputs = _unsloth_prompts_with_tools(self, prompts)",
+        )
+    return function
+
+
+RL_FUNCTIONS["online_dpo_trainer"].append(online_dpo_trainer_row_options)
+RL_PRE_ITEMS["online_dpo_trainer"].append(_ROW_TOOLS_IMPORT)
 
 
 def rloo_trainer_row_tools_text_prompts(function_name, function):
@@ -3675,9 +3923,6 @@ def rloo_trainer_row_tools_text_prompts(function_name, function):
 
 
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_row_tools_text_prompts)
-RL_PRE_ITEMS["rloo_trainer"].append(
-    "from unsloth._row_tools import prompts_with_tools as _unsloth_prompts_with_tools\n"
-)
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
@@ -3700,6 +3945,12 @@ def rl_trainer_align_vision_prompts(function_name, function):
         layout = 'padding_side="left", '
         if "add_special_tokens=False" in function:
             layout += "add_special_tokens=self.use_vllm or self.use_transformers_paged, "
+        elif "_unsloth_tokenize_prompts(" in function:
+            function = function.replace(
+                "prompt_inputs = self.processing_class(text=prompts_text, padding=True, ",
+                "prompt_inputs = _unsloth_tokenize_prompts(self.processing_class, prompts_text, padding=True, "
+                'padding_side="left", add_special_tokens=self.use_vllm or self.use_transformers_paged or None, ',
+            )
     elif function_name == "_generate_and_score_completions":
         layout = "**_unsloth_vision_prompt_kwargs(self.processing_class, prompts_text), "
     else:
@@ -4205,6 +4456,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         "                        _kw_[_k_] = _inp_[_k_]\n"
         "                if 'tools' in _ct_ and _unsloth_row_tools(_inp_.get('tools')):\n"
         "                    _kw_['tools'] = _unsloth_row_tools(_inp_['tools'])\n"
+        "                _kw_.update(_unsloth_row_template_options(_inp_, _ct_))\n"
         "            self._unsloth_batch_chat_kwargs.append(_kw_)\n"
     )
     _target_line = 'prompts = [x["prompt"] for x in inputs]'
@@ -4602,13 +4854,24 @@ for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_traine
     )
 
 
-def _unsloth_rollout_copies(self):
+def _unsloth_own_rollouts(self):
     rollout = getattr(self, "rollout_func", None)
-    if getattr(self, "use_vllm", False) or (
+    return getattr(self, "use_vllm", False) or (
         rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
-    ):
+    )
+
+
+def _unsloth_rollout_copies(self):
+    if _unsloth_own_rollouts(self):
         return 1
     return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
+
+
+def _unsloth_pipeline_peers(self):
+    """The tensor parallel peers of a pipeline stage: its gathers leave them out."""
+    if _unsloth_own_rollouts(self):
+        return None
+    return getattr(self.accelerator, "_unsloth_tp_reward_group", None)
 
 
 def _unsloth_rollout_copy(self, rows):
@@ -4622,6 +4885,13 @@ def _unsloth_rollout_copy(self, rows):
 
 def _unsloth_rollout_share(self, rows):
     """Peers take their replica's first-rank rewards, so stochastic rewards cannot split advantages."""
+    peers = _unsloth_pipeline_peers(self)
+    if peers is not None:
+        rows = rows.contiguous()
+        torch.distributed.broadcast(
+            rows, src = torch.distributed.get_global_rank(peers, 0), group = peers
+        )
+        return rows
     copies = _unsloth_rollout_copies(self)
     world = self.accelerator.num_processes
     if copies == 1 or rows.dim() == 0 or rows.size(0) % world:
@@ -4630,7 +4900,44 @@ def _unsloth_rollout_share(self, rows):
     return one.expand(-1, copies, *one.shape[2:]).reshape(rows.shape)
 
 
+def _unsloth_keep_shared_rng(self):
+    """Called before the rewards. Context parallel broadcasts its shuffled batch, so it needs no state."""
+    if (
+        self.model.training
+        and getattr(self, "_context_parallel_manager", None) is None
+        and (_unsloth_rollout_copies(self) > 1 or _unsloth_pipeline_peers(self) is not None)
+    ):
+        self._unsloth_shared_rng = torch.get_rng_state()
+
+
+def _unsloth_shuffle_like_peers(self):
+    """A reward can draw more random numbers on one peer: go back to the shared state, return the own one for afterwards."""
+    shared = self.__dict__.pop("_unsloth_shared_rng", None)
+    if shared is None:
+        return None
+    own = torch.get_rng_state()
+    if torch.equal(own, shared):
+        return None
+    torch.set_rng_state(shared)
+    return own
+
+
 def grpo_trainer_tp_rollout_statistics(function_name, function):
+    if function_name == "_prepare_inputs":
+        return re.sub(
+            r"^([ \t]+)generation_batch = shuffle_sequence_dict\(generation_batch\)\n",
+            r"\1_unsloth_own_rng = _unsloth_shuffle_like_peers(self)\n\g<0>"
+            r"\1if _unsloth_own_rng is not None: torch.set_rng_state(_unsloth_own_rng)\n",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_generate_and_score_completions":
+        function = re.sub(
+            r"^([ \t]+)rewards_per_func = self\._calculate_rewards\(",
+            r"\1_unsloth_keep_shared_rng(self)\n\g<0>",
+            function,
+            flags = re.MULTILINE,
+        )
     if function_name not in ("_generate", "_generate_and_score_completions", "_calculate_rewards"):
         return function
     # The reward gather lives in _calculate_rewards on newer TRL, inline on older TRL.
@@ -4657,9 +4964,13 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
 
 
 for _trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_own_rollouts))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copies))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_pipeline_peers))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_share))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_keep_shared_rng))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_shuffle_like_peers))
     RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)
 
 
@@ -4686,9 +4997,7 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
                     if type(v) is str or (k == "tools" and v):
                         _tokenizer_kwargs_[k] = v
             if _batch_chat_kwargs_ is not None and _idx_ < len(_batch_chat_kwargs_):
-                for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
-                    if _bk_ not in _tokenizer_kwargs_:
-                        _tokenizer_kwargs_[_bk_] = _bv_
+                _tokenizer_kwargs_.update(_batch_chat_kwargs_[_idx_])
             # TRL before 0.26 refuses a prompt that ends on a tool result; later TRL answers it like a user turn.
             if is_conversational(_example_) and _example_["prompt"][-1]["role"] == "tool":
                 _x_ = self.processing_class.apply_chat_template(
@@ -5461,7 +5770,6 @@ def _unsloth_vllm_sync_kind(trainer):
         f"one base weight shared by {names}" for names in _unsloth_vllm_shared_targets(model)
     )
     # Unsharded merges out of place so the base never moves; ZeRO-3's GatheredParameters drops in-place edits.
-    # FSDP is refused: TRL merges before gathering shards.
     kind = "peft_merged" if not sharded else "trl"
     if sharded and _unsloth_vllm_gguf_modules(model):
         problems.append("a packed GGUF base under FSDP or DeepSpeed ZeRO-3")
@@ -5606,8 +5914,7 @@ def _unsloth_vllm_peft_merge_out_of_place(base, layers):
             param.data = data.clone()
         for layer in layers:
             layer.train(False)
-        # In model.modules() order, as PeftModel.merge_adapter merges them.
-        # A disabled layer adds nothing in training, but PEFT's merge ignores disable_adapters.
+        # Merge in model.modules() order like PEFT, but skip disabled layers: PEFT's merge ignores disable_adapters.
         for layer in layers:
             if not getattr(layer, "disable_adapters", False):
                 layer.merge()
@@ -5710,8 +6017,7 @@ def _unsloth_vllm_reload_takes_iterator(reload, depth = 0):
 
 
 def _unsloth_vllm_reload_runner(llm, vllm_model):
-    """vLLM's runner if sync must reload in place (re-laid-out MoE experts or UNSLOTH_VLLM_SYNC_RELOAD=1), else None.
-    A plain load_weights would write the checkpoint layout into re-laid-out experts and corrupt them."""
+    """vLLM runner to reload in place (UNSLOTH_VLLM_SYNC_RELOAD=1, or MoE experts load_weights would corrupt)."""
     choice = os.environ.get("UNSLOTH_VLLM_SYNC_RELOAD", "auto").strip().lower()
     if choice in ("0", "false", "off", "no") or vllm_model is None:
         return None
@@ -6236,6 +6542,12 @@ def _unsloth_trl_vllm_init_error(error):
     )
 
 
+def _unsloth_bind_adapter_request(model):
+    if getattr(model, "peft_config", None) and not hasattr(model, "load_lora"):
+        from ._utils import patch_peft_fast_inference
+        patch_peft_fast_inference(model)
+
+
 def _unsloth_trl_vllm_engine_check(generation, model):
     """TRL >= 1.19 sends dequantized weights, which a pre-quantized bitsandbytes engine cannot load: record it."""
     llm = getattr(generation, "llm", None)
@@ -6260,8 +6572,7 @@ def _unsloth_trl_vllm_engine_check(generation, model):
 
 
 def _unsloth_vllm_generation_refuses_quantized(generation, original):
-    """TRL 0.28 to 1.18 sends param.data of a quantized base: packed storage bytes, not weights. TRL >= 1.19 dequantizes
-    bitsandbytes 4-bit, but a colocated engine built quantized still cannot take that."""
+    """TRL 0.28-1.18 sends a quantized base's packed bytes; from 1.19 a quantized colocated engine can't take 4-bit."""
     model = getattr(generation, "model", None)
     if model is None or not _unsloth_vllm_quantized(model):
         return False
@@ -6666,8 +6977,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 chunked_selective_log_softmax,
             )
 
-            # Old / ref logps must use the policy pass's scorer, else the ratio starts away from 1 and the KL is biased.
-            # no_grad, not inference_mode: there the compiled packed forward is not bit-equal to the loss's.
+            # Old/ref logps need the policy pass's scorer (else biased KL) and no_grad: inference_mode isn't bit-equal.
             try:
                 if os.environ.get("UNSLOTH_GRPO_LOGPROB_RECOMPUTE", "0") == "1":
                     from unsloth_zoo.rl_replacements import grpo_truncated_support_kwargs
@@ -6688,7 +6998,10 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 pass
 
             output_embeddings = unwrapped_model.get_output_embeddings()
-            lm_head = output_embeddings.weight
+            _head_weight = getattr(
+                output_embeddings, "unsloth_scoring_weight", lambda: output_embeddings.weight
+            )
+            lm_head = _head_weight()
             lm_head_bias = getattr(output_embeddings, "bias", None)
             if lm_head_bias is not None and not UNSLOTH_ZOO_HAS_HEAD_BIAS:
                 import warnings
@@ -6728,7 +7041,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 if _zero3_head is not None:
                     head_weight, head_bias = _zero3_head
                 else:
-                    head_weight = output_embeddings.weight
+                    head_weight = _head_weight()
                     head_bias = getattr(output_embeddings, "bias", None)
                 if UNSLOTH_ZOO_HAS_HEAD_BIAS:
                     kwargs["lm_head_bias"] = head_bias
@@ -7464,6 +7777,21 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 or _unsloth_seq_packing_shape_noise(
                                     unwrapped_model, _pk_result, _pk_ref, _pk_cm
                                 )
+                                or _unsloth_seq_packing_rounding(
+                                    unwrapped_model,
+                                    input_ids,
+                                    _pk_keep,
+                                    _pk_len_cpu,
+                                    _pk_bins,
+                                    _pk_result,
+                                    _pk_ref,
+                                    _pk_cm,
+                                    torch.amp.autocast(
+                                        device_type = DEVICE_TYPE_TORCH,
+                                        dtype = self._autocast_dtype,
+                                        enabled = getattr(self, "_autocast_enabled", True),
+                                    ),
+                                )
                             ):
                                 unwrapped_model._unsloth_seq_packing_nograd_ok = True
                                 unwrapped_model._unsloth_seq_packing_nograd_strikes = 0
@@ -7888,7 +8216,12 @@ def _unsloth_grpo_head_hooked(model):
         return False
     if not isinstance(head, torch.nn.Module):
         return False
-    weight = getattr(head, "weight", None)
+    if isinstance(getattr(head, "token_adapter", None), torch.nn.Module):
+        # Its `.weight` writes the trained rows into a copy of the table, which fails on an FSDP2 shard.
+        for _unit in (model, head):  # accelerate shards the head outside the root's unit
+            if callable(getattr(_unit, "unshard", None)):
+                _unit.unshard()
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
     if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
         return True
@@ -8220,8 +8553,7 @@ _GRPO_PREFIX_GROUPER_GATE = re.compile(r"\b_pg_enabled_fn\(\s*\)")
 
 
 def _patch_grpo_accumulated_loss_prefix_grouper_gate(source):
-    """Pass the model so the gate rejects forwards ignoring prefix_seg_info, which leak across completions yet pass the
-    self-verify."""
+    """Pass the model so the gate rejects forwards ignoring prefix_seg_info: they leak yet pass the self-verify."""
     if "prefix_seg_info" not in source:
         return source
     source, replacements = _GRPO_PREFIX_GROUPER_GATE.subn("_pg_enabled_fn(unwrapped_model)", source)
@@ -8294,7 +8626,9 @@ def _patch_grpo_accumulated_loss_moe_noise(source):
         source = _GRPO_SEQ_PACKING_GRAD_TOL.sub(
             "if _pack_diff < 7e-1 or _unsloth_seq_packing_moe_noise("
             "unwrapped_model, _pack_result, _pack_ref, _pack_cm) or _unsloth_seq_packing_shape_noise("
-            "unwrapped_model, _pack_result, _pack_ref, _pack_cm):",
+            "unwrapped_model, _pack_result, _pack_ref, _pack_cm) or _unsloth_seq_packing_rounding("
+            "unwrapped_model, input_ids, _pack_keep, _pack_lengths_cpu, _pack_bins, "
+            "_pack_result, _pack_ref, _pack_cm, autocaster):",
             source,
             count = 1,
         )
@@ -8376,6 +8710,41 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
         # No chat template, or a template that needs more than a plain user / assistant turn.
         return None
     return token_id if token_id in added else None
+
+
+def _paged_generation_takes_id_lists():
+    try:
+        from transformers.generation.continuous_batching import RequestState
+    except ImportError:
+        return False
+    return "_eos_token_ids" in getattr(RequestState, "__dataclass_fields__", {})
+
+
+def rollout_stop_ids(
+    trainer,
+    tokenizer,
+    model = None,
+):
+    import os
+
+    ids = getattr(getattr(trainer, "generation_config", None), "eos_token_id", None)
+    if ids is None:
+        ids = [tokenizer.eos_token_id]
+        if os.environ.get("UNSLOTH_RL_MODEL_STOPS", "1") != "0":
+            config = getattr(trainer.model if model is None else model, "generation_config", None)
+            own = getattr(config, "eos_token_id", None)
+            ids += own if isinstance(own, (list, tuple)) else [own]
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    ids = list(dict.fromkeys(i for i in ids if i is not None))
+    if model is None:
+        # The loss masks read this on every route, vLLM included.
+        trainer.eos_token_ids = ids
+        return ids
+    if len(ids) < 2:
+        return ids[0] if ids else None
+    if getattr(trainer, "use_transformers_paged", False) and not _paged_generation_takes_id_lists():
+        return tokenizer.eos_token_id
+    return ids
 
 
 def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_dataset, args):
@@ -8527,8 +8896,7 @@ def _unsloth_grpo_rollout_logps_as_old(
     completion_mask,
     tool_mask = None,
 ):
-    """Opt-in: rollout logprobs as pi_old; the PPO clip is the correction, so no vLLM importance weight is applied.
-    As verl rollout_correction bypass_mode (ppo_clip) and vime --use-rollout-logprobs do."""
+    """Opt-in: rollout logprobs as pi_old; the PPO clip is the correction, so no vLLM IS weight (verl bypass_mode)."""
     import os
 
     if os.environ.get("UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD", "0") != "1":
@@ -8593,7 +8961,7 @@ def _unsloth_grpo_rollout_logps_as_old(
 def _unsloth_grpo_old_logps_from_new(trainer):
     """Skip TRL's old-policy forward under vLLM IS when generation is aligned to the optimizer step:
     pi_old is then the policy the loss scores (TRL uses per_token_logps.detach() too). Not with a
-    stochastic forward (dropout), where two passes score different policies."""
+    stochastic forward (dropout, NEFTune), where two passes score different policies."""
     import os
     from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
 
@@ -8622,7 +8990,10 @@ def _unsloth_grpo_old_logps_from_new(trainer):
         try:
             from unsloth_zoo.rl_replacements import grpo_old_logps_from_new  # noqa: F401
             from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
-            supported = not grpo_policy_is_stochastic(getattr(trainer, "model", None))
+            supported = not (
+                grpo_policy_is_stochastic(getattr(trainer, "model", None))
+                or getattr(trainer.args, "neftune_noise_alpha", None)
+            )
         except Exception:
             supported = False
         trainer._unsloth_old_logps_from_new_ok = supported
@@ -8641,8 +9012,7 @@ def _unsloth_grpo_policy_micro_batches(
     attention_mask = None,
     logits_to_keep = None,
 ):
-    """The loss's micro-batch rows if a no-grad pass scores a whole training batch, else None. Row order matters even at
-    steps_per_generation=1: Gemma 3's packed flex attention rounds by row offset."""
+    """The loss's micro-batch rows, or None; row order matters: Gemma 3's packed flex attention rounds by row offset."""
     import os
     import torch
 
@@ -8772,7 +9142,7 @@ def _unsloth_grpo_score_micro_batches(
 
 def _unsloth_grpo_old_logps_store(trainer):
     """num_iterations > 1, generation aligned to an optimizer step: the first loss pass of each micro-batch
-    scores the rollout policy (pi_old), so reuse it. Not with dropout or a zoo that cannot return logps."""
+    scores the rollout policy (pi_old), so reuse it."""
     import os
     from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
 
@@ -8801,7 +9171,10 @@ def _unsloth_grpo_old_logps_store(trainer):
         try:
             from unsloth_zoo.rl_replacements import grpo_old_logps_store  # noqa: F401
             from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
-            supported = not grpo_policy_is_stochastic(getattr(trainer, "model", None))
+            supported = not (
+                grpo_policy_is_stochastic(getattr(trainer, "model", None))
+                or getattr(trainer.args, "neftune_noise_alpha", None)
+            )
         except Exception:
             supported = False
         trainer._unsloth_old_logps_store_ok = supported
@@ -8836,8 +9209,7 @@ def _unsloth_trl_masks_unscorable():
 
 
 def _unsloth_grpo_zero_constant_objectives(grouped, reward_k):
-    """Zero each objective whose rewards are equal within a group: float32 mean residue over a tiny std would become an
-    advantage. NaN stays NaN."""
+    """Zero objectives equal within a group (NaN stays): float32 mean residue over a tiny std becomes an advantage."""
     missing = torch.isnan(grouped)
     largest = grouped.masked_fill(missing, -float("inf")).amax(dim = 1, keepdim = True)
     smallest = grouped.masked_fill(missing, float("inf")).amin(dim = 1, keepdim = True)
@@ -8905,11 +9277,14 @@ def _unsloth_grpo_sample_weight(
     if _unsloth_trl_masks_unscorable():
         # TRL >= 1.6 leaves a completion no reward function scored out of its group's statistics; older TRL scores it 0.
         rewards[torch.isnan(rewards_per_func).all(dim = 1)] = torch.nan
-    variance = nan_variance(rewards.view(-1, num_generations), 1).squeeze(1)
-    group_keep = torch.ones_like(variance, dtype = torch.bool)
+    grouped = rewards.view(-1, num_generations)
     if exclude:
-        # TRL's frac_reward_zero_std test, per group.
-        group_keep = ~torch.isclose(variance.sqrt(), torch.zeros_like(variance))
+        grouped = _unsloth_grpo_zero_constant_objectives(grouped, grouped)
+        variance = nan_variance(grouped, 1).squeeze(1)
+        # nan, fewer than two scored completions, is dropped: TRL gives such a group no advantage.
+        group_keep = variance.sqrt() > 1e-8
+    else:
+        group_keep = torch.ones(grouped.shape[0], dtype = torch.bool, device = grouped.device)
     keep = group_keep.repeat_interleave(num_generations).to(torch.float32).to(lengths.device)
     if prompt_level:
         group_tokens = (lengths * keep).view(-1, num_generations).sum(dim = 1)
@@ -9416,8 +9791,7 @@ def _unsloth_grpo_defer_metric(trainer, target, value):
 
 
 def _unsloth_grpo_is_sequence_level(args_mode):
-    # Whether the mode uses one IS ratio per sequence (TRL's sequence_*, zoo's geometric_* as verl seq_mean_k1); env
-    # override as in unsloth_zoo's grpo_accumulated_loss.
+    # True if the mode uses one IS ratio per sequence; env override as in unsloth_zoo's grpo_accumulated_loss.
     import os as _os
     mode = _os.environ.get("UNSLOTH_GRPO_VLLM_IS_MODE", "") or args_mode or "token_truncate"
     return str(mode).startswith(("sequence_", "geometric_"))
@@ -9504,6 +9878,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(_class_source(UnslothEfficientGRPO))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_verify_verdict))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_moe_noise))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_shape_noise))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_rounding))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_rope_switch))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_verify_rows))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_trusted_bound))
@@ -10195,6 +10570,11 @@ def kto_trainer_align_completion_logps(function_name, function):
 RL_FUNCTIONS["kto_trainer"].append(kto_trainer_align_completion_logps)
 
 
+from .._kto_row_order import kto_trainer_shuffle_rows_once
+
+RL_FUNCTIONS["kto_trainer"].append(kto_trainer_shuffle_rows_once)
+
+
 def grpo_trainer_fix_batch_size(RLTrainer_source, RLConfig_source):
     if "divisible by the number of generations" not in RLTrainer_source:
         return ""
@@ -10498,8 +10878,10 @@ def vllm_generation_init_patch():
                 f"{indent}    # Unsloth already inits vLLM in fast inference mode. Do not redo :)\n"
                 f"{indent}    self.llm = model.vllm_engine\n"
                 f"{indent}    self.unsloth_fast_inference_lora = getattr(self.llm, 'shared_weights', False)\n"
-                f"{indent}    if getattr(self.llm, 'shared_weights', False) and hasattr(model, 'load_lora'):\n"
-                f"{indent}        self._unsloth_load_lora = model.load_lora\n"
+                f"{indent}    if getattr(self.llm, 'shared_weights', False):\n"
+                f"{indent}        _unsloth_bind_adapter_request(model)\n"
+                f"{indent}        if hasattr(model, 'load_lora'):\n"
+                f"{indent}            self._unsloth_load_lora = model.load_lora\n"
                 f"{indent}    # TRL >= 1.18 reads output.sampling_mask when it asked for it; this engine was built\n"
                 f"{indent}    # before the trainer existed, so only keep the request if the engine returns masks.\n"
                 f"{indent}    if getattr(self, 'return_sampling_mask', False) and not _unsloth_engine_returns_sampling_mask(self.llm):\n"
@@ -10525,6 +10907,7 @@ def vllm_generation_init_patch():
             _unsloth_engine_returns_sampling_mask
         )
         vllm_generation._unsloth_trl_vllm_engine_check = _unsloth_trl_vllm_engine_check
+        vllm_generation._unsloth_bind_adapter_request = _unsloth_bind_adapter_request
         vllm_generation._unsloth_trl_vllm_init_error = _unsloth_trl_vllm_init_error
         return patched_src
 
@@ -10823,6 +11206,9 @@ def _unsloth_gkd_layout(source):
         return None
     if "return (loss, student_outputs) if return_outputs else loss" not in source:
         return None
+    # A TRL that already scales by processes must not also get _unsloth_gkd_token_share's factor.
+    if "num_processes" in source or "average_tokens_across_devices" in source:
+        return None
     calls = re.findall(
         r"self\.generalized_jsd_loss\(student_logits=shifted_student_logits, "
         r"teacher_logits=shifted_teacher_logits, labels=shifted_labels, beta=self\.beta"
@@ -10882,8 +11268,7 @@ def _unsloth_gkd_head_hooks(head):
 
 
 def _unsloth_gkd_dense_head(model):
-    """The output head if it is a plain dense [vocab, hidden] projection the chunked loss can read, else None (bnb heads
-    subclass nn.Linear but hold packed weights)."""
+    """The plain dense [vocab, hidden] output head, else None; bnb heads subclass nn.Linear but hold packed weights."""
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     if not callable(get_output_embeddings):
         return None
@@ -11093,8 +11478,7 @@ def _unsloth_gkd_right_align(
     layout,
     liger = False,
 ):
-    """Roll left-padded rows to start at column 0: Unsloth's training forward drops the 2D mask (#11885).
-    TRL's Liger branch scores every label with no prompt slice, so it only rolls."""
+    """Roll left-padded rows to column 0: Unsloth's training forward drops the 2D mask (#11885)."""
     try:
         attention_mask = inputs["attention_mask"]
         left_pad = (attention_mask.cumsum(dim = 1) == 0).sum(dim = 1, keepdim = True)
@@ -11104,7 +11488,7 @@ def _unsloth_gkd_right_align(
         return inputs
     aligned = dict(inputs)
     labels = inputs["labels"]
-    if layout["shift"] == "prompt" and not liger:
+    if layout["shift"] == "prompt" and not liger:  # TRL's Liger branch scores every label
         labels = labels.clone()
         labels[:, : inputs["prompts"].shape[1]] = -100
         aligned["prompts"] = inputs["prompts"][:, :1]
@@ -11117,6 +11501,61 @@ def _unsloth_gkd_right_align(
     ):
         aligned[key] = value.gather(1, index)
     return aligned
+
+
+def _unsloth_gkd_jsd_counts(self, device):
+    counts = self.__dict__.get("_unsloth_gkd_jsd_counts_cache", None)
+    if counts is None:
+        logits = torch.eye(2, 1024, device = device).unsqueeze(0)
+        labels = torch.zeros((1, 2), dtype = torch.long, device = device)
+        try:
+            one, two = (
+                self.generalized_jsd_loss(
+                    student_logits = logits,
+                    teacher_logits = logits.flip(-1),
+                    labels = labels,
+                    beta = self.beta,
+                    num_items_in_batch = torch.tensor(items, device = device),
+                )
+                for items in (1, 2)
+            )
+            counts = bool(one != 0) and bool(torch.isclose(one, 2 * two))
+        except Exception:
+            counts = False
+        self._unsloth_gkd_jsd_counts_cache = counts
+    return counts
+
+
+def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
+    """Factor for a GKD loss when tokens are counted: TRL skips Trainer.compute_loss, which would apply it."""
+    labels = inputs["labels"] if "labels" in inputs else None
+    if labels is None or num_items_in_batch is None or getattr(self.args, "n_gpu", 1) > 1:
+        return inputs, None
+    processes = 1
+    if getattr(self.args, "average_tokens_across_devices", False):
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
+    if layout["num_items_in_batch"]:
+        if processes == 1 or not (
+            getattr(self, "use_liger_gkd_loss", False)
+            or _unsloth_gkd_jsd_supported(type(self))
+            or _unsloth_gkd_jsd_counts(self, labels.device)
+        ):
+            return inputs, None
+        return inputs, torch.tensor(float(processes))
+    if (
+        not getattr(self, "model_accepts_loss_kwargs", False)
+        or not _unsloth_gkd_jsd_supported(type(self))
+        or bool((labels[:, 0] != -100).any())  # a collator that leaves the prompts in the labels
+    ):
+        return inputs, None
+    if layout["shift"] == "prompt" and labels.shape[0] > 1:
+        # TRL cuts every row at the longest prompt and loses the first answer tokens of the others.
+        inputs = dict(inputs, prompts = inputs["input_ids"][:, :1])
+    share = (labels[:, 1:] != -100).sum() / torch.as_tensor(
+        num_items_in_batch, device = labels.device
+    ).clamp_min(1)
+    return inputs, share * processes
 
 
 def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
@@ -11480,18 +11919,24 @@ def gkd_trainer_compute_loss(function_name, function):
     wrapper = textwrap.indent(
         "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
         "    # Unsloth: chunked generalized JSD over hidden states; TRL's own loss below is the fallback.\n"
-        "    if not return_outputs:\n"
-        f"        inputs = _unsloth_gkd_right_align(\n"
-        f"            inputs, {layout!r}, getattr(self, 'use_liger_gkd_loss', False),\n"
+        f"    layout = {layout!r}\n"
+        "    if return_outputs:\n"
+        "        share = None\n"
+        "        if layout['num_items_in_batch']:\n"
+        "            share = _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout)[1]\n"
+        "        if share is not None and not torch.is_grad_enabled():\n"
+        "            # evaluate() averages the ranks' losses: each returns the mean of its own batch.\n"
+        "            share = num_items_in_batch = None\n"
+        "        loss, outputs = self._unsloth_trl_compute_loss(\n"
+        "            model, inputs, return_outputs=True, num_items_in_batch=num_items_in_batch,\n"
         "        )\n"
-        "        loss = _unsloth_gkd_chunked_loss(\n"
-        f"            self, model, inputs, num_items_in_batch, {layout!r},\n"
-        "        )\n"
-        "        if loss is not None:\n"
-        "            return loss\n"
-        "    return self._unsloth_trl_compute_loss(\n"
-        "        model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch,\n"
-        "    )\n",
+        "        return (loss if share is None else loss * share.to(loss.device)), outputs\n"
+        "    inputs, share = _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout)\n"
+        "    inputs = _unsloth_gkd_right_align(inputs, layout, getattr(self, 'use_liger_gkd_loss', False))\n"
+        "    loss = _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout)\n"
+        "    if loss is None:\n"
+        "        loss = self._unsloth_trl_compute_loss(model, inputs, num_items_in_batch=num_items_in_batch)\n"
+        "    return loss if share is None else loss * share.to(loss.device)\n",
         indent,
     )
     return wrapper + "\n" + renamed
@@ -11517,6 +11962,8 @@ for _gkd_item in (
     _unsloth_gkd_project,
     _unsloth_gkd_chunk_size,
     _unsloth_gkd_right_align,
+    _unsloth_gkd_jsd_counts,
+    _unsloth_gkd_token_share,
     _unsloth_no_kv_cache_kwargs,
     _unsloth_gkd_chunked_loss,
     _unsloth_prepare_frozen_teacher,
@@ -11538,6 +11985,70 @@ RL_PRE_ITEMS["gkd_trainer"].append(
     "except Exception:\n"
     "    _unsloth_fused_linear_jsd = None\n"
 )
+
+
+def _unsloth_gold_share(self, inputs, num_items_in_batch):
+    """Factor for GOLD's mean loss of a micro-batch, which the Trainer adds up undivided once it counts tokens."""
+    if (
+        num_items_in_batch is None
+        or not torch.is_grad_enabled()
+        or getattr(self, "xtoken_loss_fn", None) is not None
+        or "labels" not in inputs
+        or getattr(self.args, "n_gpu", 1) > 1
+    ):
+        return None
+    window = getattr(self, "_buffered_inputs", None)
+    # Before TRL 1.0 each step writes its own answers, so nothing knows the total of the update in advance.
+    unknown_total = not window and (self.lmbda > 0 or self.seq_kd)
+    if unknown_total or (self.use_uld_loss and self.teacher_tokenizer is not None):
+        return 1 / getattr(
+            self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
+        )
+    count = lambda x: (x["labels"][:, 1:] != -100).sum()
+    processes = self.accelerator.num_processes
+    # TRL repeats each batch per step, so the Trainer's count is too high and does not know the student's answers.
+    if window and all("labels" in x for x in window):
+        cached = self.__dict__.get("_unsloth_gold_window")
+        if cached is None or cached[0] is not window:
+            total = sum(count(x) for x in window)
+            if self.args.average_tokens_across_devices:
+                total = self.accelerator.reduce(total, reduction = "sum")
+            cached = self._unsloth_gold_window = (window, total)
+        num_items_in_batch = cached[1]
+    else:
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
+    share = count(inputs) / torch.as_tensor(
+        num_items_in_batch, device = inputs["labels"].device
+    ).clamp_min(1)
+    return share * (processes if self.args.average_tokens_across_devices else 1)
+
+
+def gold_trainer_compute_loss(function_name, function):
+    if function_name != "compute_loss" or "_unsloth_trl_compute_loss" in function:
+        return function
+    renamed, n = re.subn(
+        r"\bdef compute_loss\(", "def _unsloth_trl_compute_loss(", function, count = 1
+    )
+    if n != 1:
+        return function
+    indent = re.search(r"^([ \t]*)def compute_loss\(", function, flags = re.MULTILINE).group(1)
+    wrapper = textwrap.indent(
+        "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
+        "    share = _unsloth_gold_share(self, inputs, num_items_in_batch)\n"
+        "    if share is None:\n"
+        "        return self._unsloth_trl_compute_loss(model, inputs, return_outputs, num_items_in_batch)\n"
+        "    result = self._unsloth_trl_compute_loss(model, inputs, return_outputs)\n"
+        "    loss = result[0] if return_outputs else result\n"
+        "    loss = loss * (share.to(loss.device) if torch.is_tensor(share) else share)\n"
+        "    return (loss, result[1]) if return_outputs else loss\n",
+        indent,
+    )
+    return wrapper + "\n" + renamed
+
+
+RL_FUNCTIONS["gold_trainer"].append(gold_trainer_compute_loss)
+RL_PRE_ITEMS["gold_trainer"].append(inspect.getsource(_unsloth_gold_share))
 
 
 # ORPO / CPO: anything the chunked head does not reproduce exactly runs TRL's body.
@@ -12914,12 +13425,16 @@ def _unsloth_fused_pass_logps(
     _, head, (multiply, divide, softcap) = chunked
     width = labels.shape[1]
     n = min(hidden_states.shape[1], width)
+    weight, bias = head.weight, head.bias
+    if hasattr(weight, "full_tensor") and not hasattr(hidden_states, "full_tensor"):
+        weight = weight.full_tensor()
+        bias = None if bias is None else bias.full_tensor()
     with torch.set_grad_enabled(grad and torch.is_grad_enabled()):
         out = _unsloth_fused_linear_logprobs(
             hidden_states[:, :n],
-            head.weight,
+            weight,
             labels[:, :n],
-            bias = head.bias,
+            bias = bias,
             mask = mask[:, :n].bool(),
             logit_scale_multiply = multiply,
             logit_scale_divide = divide,
@@ -13512,6 +14027,30 @@ RL_PRE_ITEMS["kto_trainer"].append(
     "except Exception:\n"
     "    _unsloth_fused_linear_logprobs = None\n"
 )
+
+
+class _unsloth_no_grad_pass(torch.no_grad):
+    """The weights autocast cast in this pass have no gradient: older torch reuses them in the pass that trains."""
+
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        if self.prev:
+            torch.clear_autocast_cache()
+
+
+def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
+    # Must run last: earlier patches match TRL's own text. No training pass follows the ones skipped here.
+    if function_name in (
+        "compute_reference_log_probs",
+        "compute_ref_log_probs",
+        "prediction_step",
+    ):
+        return function
+    return function.replace("with torch.no_grad()", "with _unsloth_no_grad_pass()")
+
+
+RL_FUNCTIONS["kto_trainer"].append(kto_trainer_kl_pass_keeps_lora_grads)
+RL_PRE_ITEMS["kto_trainer"].append(_class_source(_unsloth_no_grad_pass))
 
 
 # BCO (TRL 0.22 - 1.10) shares the forward and precompute layout of KTO in TRL < 1.6.

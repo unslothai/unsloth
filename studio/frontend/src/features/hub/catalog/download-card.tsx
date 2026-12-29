@@ -94,6 +94,14 @@ export function DownloadCard({
   );
 }
 
+export function HostNote({ text }: { text: string }) {
+  return (
+    <p role="note" className="px-3 pb-2 pt-1 text-ui-12 text-amber-700 dark:text-amber-300">
+      {text}
+    </p>
+  );
+}
+
 export function CardDivider() {
   return (
     <div

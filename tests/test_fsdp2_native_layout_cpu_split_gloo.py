@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo rank
 
 
 def _layout_flags(calls):
-    # Only the layout agreement has several flags; other agreements are single flags.
+    # Only the layout agreement has several flags; others are single flags.
     layout = [c for c in calls if len(c) >= 4]
     assert len(layout) == 1, calls
     return layout[0]

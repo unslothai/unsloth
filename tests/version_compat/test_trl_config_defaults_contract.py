@@ -86,7 +86,7 @@ GRPO_TRL_FLOOR = "0.20.0"
 
 
 def _skip_if_trl_is_the_mlx_shim(trl):
-    # On Apple Silicon unsloth aliases trl.SFTConfig to MLX, so TRL defaults are gone.
+    # On Apple Silicon unsloth aliases trl.SFTConfig to MLX, losing TRL defaults.
     if getattr(getattr(trl, "SFTConfig", None), "__name__", "") == "_MLXSFTConfig":
         pytest.skip("trl is unsloth's MLX shim on this platform")
 

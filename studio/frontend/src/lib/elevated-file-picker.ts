@@ -79,7 +79,7 @@ export function installNativeFilePicker(
         return;
       }
       input.files = transfer.files;
-      // FileList returns its own File objects, so set folder paths there.
+      // FileList has its own File objects, so set folder paths there.
       kept.forEach((file, index) => {
         const held = input.files?.[index];
         if (file.relativePath && held) {

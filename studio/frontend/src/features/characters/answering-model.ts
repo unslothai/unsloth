@@ -4,17 +4,20 @@
 import { resolveExternalRouting } from "@/features/chat/utils/chat-title";
 import type { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { castOf } from "./prompt/round";
-import { routeSpeakerModel, speakerModelOf } from "./speaker-model";
+import { routeSpeakerModel, speakerModelOf, speakerModelValue } from "./speaker-model";
 import { useCharactersStore } from "./store";
-import type { Character } from "./types";
+import type { Character, CharacterModel } from "./types";
 
 type ChatRuntime = Pick<
   ReturnType<typeof useChatRuntimeStore.getState>,
   "activeThreadId" | "activeGgufVariant" | "loadedModels" | "params"
 >;
 
-/** Null when the chat's model answers for the character. */
-export function ownAnsweringModel(character: Character | undefined, runtime: ChatRuntime): string | null {
+export function ownAnsweringModel(
+  character: Pick<Character, "model" | "assistant"> | undefined,
+  runtime: Pick<ChatRuntime, "activeGgufVariant" | "loadedModels"> & { params: { checkpoint: string } },
+  failed?: ReadonlySet<string>,
+): CharacterModel | null {
   const own = speakerModelOf(character);
   if (!own) return null;
   const { kind } = routeSpeakerModel(own.model, {
@@ -23,7 +26,8 @@ export function ownAnsweringModel(character: Character | undefined, runtime: Cha
     loadedModels: runtime.loadedModels,
     externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
   });
-  return kind === "local" || kind === "external" || (kind === "load" && !own.preferred) ? own.model.id : null;
+  if (kind === "load" && (own.preferred || failed?.has(speakerModelValue(own.model) ?? ""))) return null;
+  return kind === "local" || kind === "external" || kind === "load" ? own.model : null;
 }
 
 export function characterModelAnswers(runtime: ChatRuntime): boolean {

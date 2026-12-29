@@ -50,7 +50,6 @@ export function apiUrl(path: string): string {
 export function isStudioUrl(url: string): boolean {
   const page = typeof window === 'undefined' ? 'http://localhost/' : window.location.href
   try {
-    // Resolve, as //x is another host.
     const studio = new URL(apiBase || page)
     return new URL(url, studio).origin === studio.origin
   } catch {
@@ -75,7 +74,7 @@ export function protectedBackendPath(url: string): string | null {
     : null
 }
 
-// Never allow routes that forward or act on the query (Hub relay).
+// Never allow routes that forward or act on the query.
 export function protectedBackendMediaPath(url: string): string | null {
   const path = protectedBackendPath(url)
   if (path === null) return null
@@ -88,7 +87,7 @@ export function protectedBackendMediaPath(url: string): string | null {
     : null
 }
 
-// The signed URL is the credential, so a plain <img> may load it.
+// URL is the credential: <img> may load it.
 export function isSignedGalleryMediaUrl(url: string): boolean {
   if (!isStudioUrl(url)) return false
   const page = typeof window === 'undefined' ? 'http://localhost/' : window.location.href

@@ -112,6 +112,12 @@ def test_a_resident_load_frees_pages_again_once_its_files_are_read(h3i, release,
     plan = pipe._unsloth_h3_plan
     mib = lambda gb: round(gb * 1e9 / 2**20)  # noqa: E731
     assert plan.placement == h3i.PLACE_RESIDENT
+    dit = {
+        (type(m).__name__, False)
+        for m in (pipe.transformer, pipe.transformer.transformer_blocks[0])
+    }
+    assert dit & set(events)
+    events[:] = [event for event in events if event not in dit]
     assert events[1:] == [
         (type(te).__name__, True),
         mib(plan.vae_gb + h3i.activation_gb(2048, 2048)),

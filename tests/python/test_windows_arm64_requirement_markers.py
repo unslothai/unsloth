@@ -115,11 +115,19 @@ ALL_SOURCES: list[tuple[str, list[Requirement]]] = [(p.name, _rows(p)) for p in 
 per_source = pytest.mark.parametrize("label,reqs", ALL_SOURCES, ids = [s[0] for s in ALL_SOURCES])
 
 
+def _one_pin_within_the_other_rows(live) -> bool:
+    """Installers apply every constraint, so an exact version may sit on top of a floor that allows it."""
+    pins = [s.version for r in live for s in r.specifier if s.operator == "=="]
+    return len(pins) == 1 and all(r.specifier.contains(pins[0], prereleases = True) for r in live)
+
+
 @per_source
 def test_split_rows_never_overlap(label, reqs):
     for name, group in _multi_row_groups(reqs):
         for plat, py, env in ENVS:
             live = _live(group, env)
+            if label == "constraints.txt" and _one_pin_within_the_other_rows(live):
+                continue
             assert len(live) <= 1, (
                 f"{label}: {name} has {len(live)} live rows on "
                 f"{plat[0]}/{plat[2]}/py{py}: {[str(r) for r in live]}"

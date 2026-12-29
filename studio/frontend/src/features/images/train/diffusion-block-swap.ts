@@ -31,7 +31,6 @@ export function diffusionBlockSwapPayload(
   return n > 0 ? n : undefined;
 }
 
-/** "14 of 57 blocks from host RAM (5.5 GiB pinned)" for the run status, or null when nothing was swapped. */
 export function diffusionBlockSwapSummary(
   swap: { swapped_blocks?: number; total_blocks?: number; pinned_gib?: number } | null | undefined,
 ): string | null {

@@ -327,7 +327,7 @@ function routeAbsentStatus(status: number): boolean {
   return status === 404 || status === 405 || status === 501;
 }
 
-/** The TTL re-probes after Studio replaces its backend. */
+/** The TTL re-probes after a backend swap. */
 const ROUTE_ABSENT_TTL_MS = 5 * 60 * 1000;
 let routeAbsentAt: number | null = null;
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
 from utils.child_stdio import utf8_child_env
+from utils.code_integrity import code_integrity_block_reason
 from utils.wheel_utils import (
     CAUSAL_CONV1D_PACKAGE_VERSION,
     CAUSAL_CONV1D_RELEASE_BASE_URL,
@@ -516,10 +517,23 @@ def _probe_gpu_capability(
     return major, minor
 
 
-def _loads(check: str, run: Callable[..., subprocess.CompletedProcess]) -> bool:
-    result = run(
-        [sys.executable, "-c", check], stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL
-    )
+def _loads(
+    check: str,
+    run: Callable[..., subprocess.CompletedProcess],
+    errors: list[str] | None = None,
+) -> bool:
+    """`errors` gets what a failed check said. Asking again would show one more Smart App Control notice."""
+    keep = {"stderr": subprocess.DEVNULL}
+    if errors is not None:
+        keep = {
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+    result = run([sys.executable, "-c", check], stdout = subprocess.DEVNULL, **keep)
+    if errors is not None and result.returncode != 0:
+        errors.append(str(getattr(result, "stderr", None) or ""))
     return result.returncode == 0
 
 
@@ -666,11 +680,16 @@ def install_kernel(
             print(f"Unsloth: {name} already installed and loads.")
             return 0
         failures: list[subprocess.CompletedProcess] = []
+        errors: list[str] = []
         outcome = install_prebuilt(
             url,
             install = install_wheel,
-            verify = lambda: _loads(check, run)
-            or (name == "xformers" and _install_mslk(env, run, exists) and _loads(check, run)),
+            verify = lambda: _loads(check, run, errors)
+            or (
+                name == "xformers"
+                and _install_mslk(env, run, exists)
+                and _loads(check, run, errors)
+            ),
             on_failed = lambda _installer, result: failures.append(result),
             use_uv = True,
             uv_needs_system = _outside_venv(),
@@ -690,9 +709,12 @@ def install_kernel(
                 if _uninstall(distribution, run)
                 else f"run `pip uninstall {distribution}`"
             )
-            print(
-                f"Unsloth: {name} from {shown} does not load with {torch_desc}; {removed}, using the torch fallback."
+            why = (
+                "is blocked by Windows Smart App Control, which may allow it later"
+                if errors and code_integrity_block_reason(errors[-1])
+                else f"does not load with {torch_desc}"
             )
+            print(f"Unsloth: {name} from {shown} {why}; {removed}, using the torch fallback.")
             return 1
         print(f"Unsloth: installed {name} ({shown.rsplit('/', 1)[-1]}).")
         return 0

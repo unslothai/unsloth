@@ -6,12 +6,14 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { usePacedCommit } from "@/hooks/use-paced-commit";
 import { useTouchRange } from "@/hooks/use-touch-slide";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ColorPickerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+
 /* ------------------------- HSV ↔ hex conversions ------------------------- */
 
 type Hsv = { h: number; s: number; v: number };
@@ -91,11 +93,22 @@ export function ColorPickerSwatch({
     }
   }, [open, value]);
 
+  const paced = usePacedCommit();
+  const owner = useRef(value);
+  useLayoutEffect(() => {
+    owner.current = value;
+  }, [value]);
+
   const emit = (next: Hsv) => {
     setHsv(next);
     const hex = hsvToHex(next);
     setHexDraft(hex);
-    onChange(hex);
+    const base = owner.current;
+    paced.next(() => {
+      if (owner.current !== base) return;
+      owner.current = hex;
+      onChange(hex);
+    });
   };
 
   const hueRange = useTouchRange((h) => emit({ ...hsv, h }));
@@ -111,6 +124,7 @@ export function ColorPickerSwatch({
   };
 
   const commitHex = () => {
+    paced.end();
     const match = HEX_PATTERN.exec(hexDraft.trim());
     if (!match) {
       setHexDraft(hsvToHex(hsv));
@@ -128,6 +142,7 @@ export function ColorPickerSwatch({
 
   const pickFromScreen = async () => {
     if (!eyeDropperCtor) return;
+    paced.end();
     try {
       const result = await new eyeDropperCtor().open();
       const hex = result.sRGBHex.toLowerCase();
@@ -170,7 +185,11 @@ export function ColorPickerSwatch({
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-60 rounded-xl p-3">
-        <div className="flex flex-col gap-3">
+        <div
+          className="flex flex-col gap-3"
+          onPointerUp={paced.end}
+          onKeyUp={paced.end}
+        >
           <div
             ref={areaRef}
             role="slider"

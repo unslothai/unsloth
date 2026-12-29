@@ -48,6 +48,7 @@ function loadRecipeApi(response: Response): RecipeApi {
         DATA_DESIGNER_API_BASE: "/api/data-recipe",
         packagesGate: { send: (request: () => unknown) => request() },
       },
+      "./command-approval": { commandGate: {}, postCommandApproval: async () => null },
       "@/features/auth": { authFetch: async () => response },
       "@/lib/api-base": { apiUrl: (path: string) => path },
       "@/lib/format-fastapi-error": {

@@ -28,6 +28,7 @@ export type McpPermission = "allow" | "ask" | "changes";
 export interface McpServerConfig {
   program?: string | null;
   tool_permissions?: Record<string, McpPermission>;
+  shared_with_agents?: boolean;
   id: string;
   builtin_id: string | null;
   display_name: string;
@@ -60,6 +61,9 @@ export interface McpServerProbeResult {
   ok: boolean;
   tool_count: number;
   error: string | null;
+  reason?: string | null;
+  log?: string | null;
+  missing_keys?: string[];
   probe_id?: string | null;
 }
 
@@ -168,13 +172,21 @@ export function installUnrealTools(
   });
 }
 
+export interface McpPasteBlank {
+  text: string;
+  kind: "folder" | "path" | "value";
+}
+
 export interface McpPasteServer {
   name: string;
   url: string;
   local: boolean;
   program: string;
+  package?: string | null;
+  registry?: string | null;
   headers: Record<string, string>;
   missing: string[];
+  blanks?: McpPasteBlank[];
   use_oauth: boolean;
   client_id: string | null;
   client_secret: string | null;
@@ -186,13 +198,16 @@ export interface McpPasteServer {
   turned_off: boolean;
   from_env: boolean;
   exists: boolean;
+  cannot_start?: string | null;
+  install_url?: string | null;
 }
 
 export function parseMcpPaste(
   text: string,
   suggested = false,
-): Promise<{ servers: McpPasteServer[]; errors: string[] }> {
-  return mcpRequest("/parse", { method: "POST", body: { text, suggested } });
+  fill: Record<string, string> = {},
+): Promise<{ servers: McpPasteServer[]; errors: string[]; text?: string | null }> {
+  return mcpRequest("/parse", { method: "POST", body: { text, suggested, fill } });
 }
 
 export interface McpStdioCommand {
@@ -349,6 +364,7 @@ export function updateMcpServer(
     enableTools?: string[];
     disableTools?: string[];
     toolPermissions?: Record<string, McpPermission>;
+    sharedWithAgents?: boolean;
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -371,6 +387,7 @@ export function updateMcpServer(
   if (payload.enableTools) body.enable_tools = payload.enableTools;
   if (payload.disableTools) body.disable_tools = payload.disableTools;
   if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
+  if (payload.sharedWithAgents !== undefined) body.shared_with_agents = payload.sharedWithAgents;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
   const stricter = Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow");

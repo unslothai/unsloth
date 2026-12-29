@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections.abc
 import functools
 import gc
+import itertools
 import os
 import types
 
@@ -25,6 +26,8 @@ __all__ = [
     "pp_for_inference",
     "pp_for_training",
     "pp_collective",
+    "pp_copy_saved_adapter",
+    "pp_push_adapter",
     "pp_save_adapter",
     "pp_trainer_refusals",
     "pp_trainer_setup",
@@ -136,6 +139,8 @@ def pipeline_parallel_env_apply(model, layout):
                     keep_replica = keep,
                     text_only = text_only,
                     stages_per_rank = getattr(layout, "stages_per_rank", None),
+                    replicas = layout.tp == 1 and not layout.fsdp2,
+                    sync_tied = layout.tp == 1 and not layout.fsdp2,
                 ),
             )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
@@ -149,6 +154,15 @@ def pipeline_parallel_env_apply(model, layout):
         dp_mesh = layout.dp_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
+        from .ep_native import ep_env_apply, ep_env_size
+
+        if ep_env_size() > 1:
+            import torch.distributed as dist
+
+            ep_env_apply(model)
+            split = [None] * dist.get_world_size()
+            dist.all_gather_object(split, stage.expert_parallel > 1)
+            stage.shared_experts = any(split)
     return stage
 
 
@@ -357,10 +371,12 @@ def replica_refusal(stage, what):
             "UNSLOTH_PP_KEEP_REPLICA=0). Save the adapter (model.save_pretrained / PipelineParallel.save_adapter) "
             f"and run `{what}` on one GPU.{hint}"
         )
-    if stage.tp_mesh is not None or stage.dp_mesh is not None:
+    if stage.tp_mesh is not None or stage.dp_mesh is not None or stage.shared_experts:
         dim = (
             "tensor parallel (UNSLOTH_TP_SIZE)"
             if stage.tp_mesh is not None
+            else "expert parallel (UNSLOTH_EP_SIZE)"
+            if stage.dp_mesh is None
             else "native FSDP2 data parallel"
         )
         return (
@@ -616,6 +632,39 @@ def pp_save_adapter(
         extra["_unsloth_cast_lora"] = True
     stage.save_adapter(directory, **values, **extra)
     return None
+
+
+def pp_push_adapter(model, push, options):
+    """Collective: every rank calls it; agreeing the folder keeps a rank without room from hanging the gather."""
+    import tempfile
+
+    from . import tp_replica
+    from .tp_native import _agree_write
+
+    stage = _stage_of(model)
+    with _agree_write(tempfile.TemporaryDirectory) as directory:
+        pp_save_adapter(model, (directory,), options)
+        stage._saved_adapter = directory
+        try:
+            key = tp_replica._key("pp_save")
+            return tp_replica._on_rank0(key, "push_to_hub", push, model)
+        finally:
+            stage._saved_adapter = None
+
+
+def pp_copy_saved_adapter(model, directory):
+    saved = getattr(_stage_of(model), "_saved_adapter", None)
+    if saved is None:
+        return False
+    import shutil
+
+    shutil.copytree(saved, directory, dirs_exist_ok = True)
+    return True
+
+
+def pp_saves_whole(model):
+    stage = _stage_of(model)
+    return stage is not None and stage.dp_mesh is None and stage.full_finetuning
 
 
 def _model_levels(model):
@@ -2038,6 +2087,19 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _add_tied_exchange(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPTiedExchange(TrainerCallback):
+        # Not optimizer hooks: stochastic rounding runs those once per weight, and stages hold different numbers.
+        def on_pre_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_grad()
+
+        def on_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_weight()
+
+    trainer.add_callback(_UnslothPPTiedExchange())
+
+
 def _pp_training_step(
     self,
     model,
@@ -2309,13 +2371,15 @@ def _pp_save_model(
     output_dir = output_dir if output_dir is not None else self.args.output_dir
     model = stage.model
     if not hasattr(model, "peft_config"):
-        raise NotImplementedError(
-            f"Unsloth: {_env_vars(stage)} (pipeline parallel) saves LoRA adapters only.{_hint()}"
-        )
-    stage.save_adapter(output_dir)
+        stage.save_model(output_dir)
+    else:
+        stage.save_adapter(output_dir)
     processing = getattr(self, "processing_class", None) or getattr(self, "tokenizer", None)
     if processing is not None and self.args.should_save:
         processing.save_pretrained(output_dir)
+    if self.args.should_save:
+        from transformers.trainer import TRAINING_ARGS_NAME
+        torch.save(self.args, os.path.join(output_dir, TRAINING_ARGS_NAME))
 
 
 def _dp_gather(accelerator, stage):
@@ -2352,7 +2416,9 @@ def _unwrap_optimizer(opt):
 
 
 def _pp_clip(accelerator, stage):
+    from .ep_native import ep_sync_expert_grads
     from .tp_native import _DP_SYNC, _dp_average
+
     def clip_grad_norm_(
         parameters,
         max_norm,
@@ -2363,9 +2429,11 @@ def _pp_clip(accelerator, stage):
                 "Unsloth: pipeline parallel gradient clipping supports the 2-norm only."
             )
         params = [p for p in parameters if p.requires_grad]
+        stage.send_tied_grad()
         sync = accelerator.__dict__.get(_DP_SYNC)
         if sync is not None:
             _dp_average(params, sync["mesh"])
+            ep_sync_expert_grads(stage.model)
             sync["synced"] = True
         scaler = getattr(accelerator, "scaler", None)
         if scaler is not None and scaler.is_enabled():
@@ -2399,6 +2467,8 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
     checkpoint = args[0] if args else kwargs.get("resume_from_checkpoint")
     if stage is not None and checkpoint is not None and stage._tower_trainables:
         stage.restore_tower_adapter(checkpoint)
+    if stage is not None:
+        stage.send_tied_weight()  # the checkpoint holds the first stage's copy only
     return out
 
 
@@ -2435,7 +2505,7 @@ def pp_trainer_setup(trainer):
     from .tp_native import (
         _DP_SYNC,
         _TP_DATA,
-        _dp_sync_before_step,
+        _add_dp_sync,
         _install_tp_accelerate_hooks,
         _tp_load_best_model,
         _tp_load_optimizer_and_scheduler,
@@ -2457,6 +2527,13 @@ def pp_trainer_setup(trainer):
     accelerator.__dict__["clip_grad_norm_"] = _pp_clip(accelerator, stage)
     if stage.ddp_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
         accelerator.__dict__[_DP_SYNC] = {"mesh": stage.ddp_mesh, "synced": False}
+        if stage.expert_parallel > 1:
+            from .ep_native import _reset_keep_state
+
+            # Its experts' gradients are summed over the stages' replicas.
+            accelerator.__dict__[_DP_SYNC].update(
+                model = stage.model, keep_state = _reset_keep_state(stage.model)
+            )
     sync = accelerator.__dict__.get(_DP_SYNC)
     # The generated TRL trainers skip their post-init for_inference() (it would gather the whole model).
     trainer.__dict__["_unsloth_tensor_parallel"] = True
@@ -2489,25 +2566,28 @@ def pp_trainer_setup(trainer):
             accelerator.scaler._init_scale = (
                 2.0**16 / dp
             )  # the loss scale grows with dp, never with pp
-    if sync is not None and sync.get("_unsloth_pp_hooked") is None:
-        create_optimizer = trainer.create_optimizer
+    if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
+        make_optimizer = trainer.create_optimizer
 
-        def create_optimizer_pp(*args, **kwargs):
-            # DDP-style dp without clipping: average the gradients at the optimizer step instead.
-            optimizer = create_optimizer(*args, **kwargs)
-            if optimizer is None:
-                # An override may set self.optimizer and return nothing (the Trainer reads self.optimizer).
-                optimizer = trainer.optimizer
+        def create_optimizer_tied(*args, **kwargs):
             from .fsdp2_native import _inner_optimizer
 
-            inner = _inner_optimizer(optimizer)
-            if not getattr(inner, "_unsloth_tp_dp_hooked", False):
-                inner.register_step_pre_hook(functools.partial(_dp_sync_before_step, sync))
-                inner._unsloth_tp_dp_hooked = True
+            optimizer = make_optimizer(*args, **kwargs)
+            inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
+            if not getattr(inner, "_unsloth_pp_tied_split", False):
+                copy = stage.tied_copy()
+                for group in inner.param_groups if copy is not None else ():
+                    keep = [p is not copy for p in group["params"]]
+                    for key in {"params", "param_names"} & set(group):
+                        group[key] = list(itertools.compress(group[key], keep))
+                inner._unsloth_pp_tied_split = True
             return optimizer
 
-        trainer.__dict__["create_optimizer"] = create_optimizer_pp
-        sync["_unsloth_pp_hooked"] = True
+        trainer.__dict__["create_optimizer"] = create_optimizer_tied
+        _add_tied_exchange(trainer, stage)
+        trainer.__dict__["_unsloth_pp_tied_hooked"] = True
+    if sync is not None:
+        _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
     if needs is not None:
         from .pp_driver import install

@@ -33,77 +33,43 @@ export interface ApiModelOverride {
   engine_gpu_memory_utilization?: number | null;
   engine_mtp?: "auto" | "on" | "off";
   engine_parallel_requests?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_seq_length?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   custom_context_length?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   kv_cache_dtype?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mlx_kv_quant?: string;
   mlx_kv_bits?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mlx_int8_prefill?: boolean;
   mlx_ane_prefill?: boolean;
   mlx_fast_verify?: boolean;
   mlx_preserve_dtype?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mlx_ple_offload?: "off" | number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mlx_expert_offload?: "off" | number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   npu_power_mode?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   npu_prefill_chunk_len?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   npu_img_pre_resize?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   load_in_4bit?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   speculative_type?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   spec_draft_n_max?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   spec_draft_model?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   n_parallel?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   reasoning_budget?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   reasoning_budget_message?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   n_batch?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   n_ubatch?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   load_mode?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   spec_draft_cache_type?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   ctx_checkpoints?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   cache_ram?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   tensor_parallel?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   disable_vision?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   engram_precision?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   chat_template_override?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   gpu_memory_mode?: "auto" | "manual";
-  // biome-ignore lint/style/useNamingConvention: API schema
   gpu_layers?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   n_cpu_moe?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   tensor_split?: number[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   gpu_ids?: number[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   gpu_index_kind?: GpuIndexKind;
 }
 
@@ -241,7 +207,6 @@ export async function fetchLoadModelOverride(
   const body = (await res.json()) as {
     overrides?: ApiModelOverrides;
     resolved?: ApiModelOverride | null;
-    // biome-ignore lint/style/useNamingConvention: API schema
     resolved_key?: string | null;
   };
   if (body.resolved !== undefined) {
@@ -593,37 +558,28 @@ async function sendModelOverride(
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      // biome-ignore lint/style/useNamingConvention: API schema
       model_id: modelOverrideKey(modelId, ggufVariant),
-      // biome-ignore lint/style/useNamingConvention: API schema
       mirrors_server_tuning: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       mirrors_reasoning_budget: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       mirrors_spec_draft_model: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       mirrors_engram_precision: true,
       ...(options?.fillAbsentFields
-        ? // biome-ignore lint/style/useNamingConvention: API schema
-          { fill_absent_fields: true }
+        ? { fill_absent_fields: true }
         : {}),
       remove: config === null && !options?.keepLaunchFlags,
       ...(config === null && !options?.keepLaunchFlags
-        ? // biome-ignore lint/style/useNamingConvention: API schema
-          { llama_extra_args: [] }
+        ? { llama_extra_args: [] }
         : {}),
       ...toApiOverride(
         config ?? (options?.keepLaunchFlags ? DEFAULT_PER_MODEL_CONFIG : null),
       ),
       ...(options?.resetReasoningBudget && config?.reasoningBudget === -1
         ? {
-            // biome-ignore lint/style/useNamingConvention: API schema
             reasoning_budget: -1,
           }
         : {}),
       ...(options?.resetReasoningBudgetMessage && config?.reasoningBudgetMessage === ""
         ? {
-            // biome-ignore lint/style/useNamingConvention: API schema
             reasoning_budget_message: "",
           }
         : {}),
@@ -636,7 +592,6 @@ async function sendModelOverride(
   }
   const body = (await res.json()) as {
     overrides?: ApiModelOverrides;
-    // biome-ignore lint/style/useNamingConvention: API schema
     removed_keys?: unknown;
   };
   return {

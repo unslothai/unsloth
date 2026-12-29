@@ -101,7 +101,6 @@ export function useActionBarFocusReveal() {
       const el = rootRef.current;
       const target = event.target as Node | null;
       if (el && target && !el.contains(target)) {
-        // Portaled focus must keep the pending popup-close check.
         scheduleClear(false);
         return;
       }

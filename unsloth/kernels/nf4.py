@@ -12,8 +12,8 @@ from typing import List, Optional
 import torch
 import triton
 import triton.language as tl
+from packaging.version import Version
 from triton.language.extra import libdevice
-from unsloth_zoo.utils import Version
 
 from ..rocm_build import is_rocm_torch
 from .triton_launch import launch, relaunch, tag_compile_cache
@@ -419,7 +419,7 @@ def dequantize_nf4(
 
 
 def dequantize_nf4_planned(W, absmax, code2, absmax2, offset, code, blocksize, blocksize2, out):
-    """Dequantizes into out now; returns a function repeating it into a buffer like out, or None if unavailable."""
+    """Dequantizes into out now; returns a function repeating it into a buffer like out, or None."""
     return _launch(
         _nf4_dequant_kernel,
         W,

@@ -597,9 +597,10 @@ def _rloo_packed_scores(
     return scatter(out[0]), (scatter(out[1]) if compute_entropy else None)
 
 
-def _rloo_verify(unwrapped, layout, packed, reference, cmask):
+def _rloo_verify(unwrapped, layout, packed, reference, cmask, input_ids):
     from .rl_replacements import (
         _unsloth_seq_packing_moe_noise,
+        _unsloth_seq_packing_rounding,
         _unsloth_seq_packing_shape_noise,
         _unsloth_seq_packing_trusted_bound,
         _unsloth_seq_packing_verify_verdict,
@@ -613,11 +614,24 @@ def _rloo_verify(unwrapped, layout, packed, reference, cmask):
             f"[Unsloth] RLOO seq-packing verify: T={total} maxseg={longest} packed-vs-padded max|d|={diff:.4f}",
             flush = True,
         )
-    if (
-        diff < 7e-1
-        or _unsloth_seq_packing_moe_noise(unwrapped, packed, reference, cmask)
-        or _unsloth_seq_packing_shape_noise(unwrapped, packed, reference, cmask)
-    ):
+    # Hidden states avoid full-vocabulary logits, which could run out of memory.
+    with hidden_states_forward():
+        accepted = (
+            diff < 7e-1
+            or _unsloth_seq_packing_moe_noise(unwrapped, packed, reference, cmask)
+            or _unsloth_seq_packing_shape_noise(unwrapped, packed, reference, cmask)
+            or _unsloth_seq_packing_rounding(
+                unwrapped,
+                input_ids,
+                layout[0],
+                layout[0].sum(dim = 1).tolist(),
+                None,
+                packed,
+                reference,
+                cmask,
+            )
+        )
+    if accepted:
         unwrapped._unsloth_seq_packing_rloo_ok = True
         unwrapped._unsloth_seq_packing_rloo_strikes = 0
         # One scored row cannot show a cross-document leak, so it does not widen the trusted shape.
@@ -774,7 +788,7 @@ def rloo_fused_logps(
                     reference = padded(input_ids_batch, attention_mask_batch)
                     cmask = attention_mask_batch[:, -logits_to_keep:].float()
                     packed_used = reference is not None and _rloo_verify(
-                        unwrapped, layout, out[0], reference[0], cmask
+                        unwrapped, layout, out[0], reference[0], cmask, input_ids_batch
                     )
                     if not packed_used:
                         out = reference

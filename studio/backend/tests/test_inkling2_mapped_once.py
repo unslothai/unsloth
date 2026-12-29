@@ -100,4 +100,4 @@ def test_override_sits_before_the_spawn_and_after_the_guard():
     assert guard < once < spawn
     gate = src[src.rindex("if (", 0, once) : once]
     assert 'self._architecture == "inkling2_loop"' in gate
-    assert "_moe_cache_on_mmap" in gate and "not extra_args" in gate
+    assert "_moe_cache_on_mmap" in gate and "not args_that_plan(extra_args)" in gate

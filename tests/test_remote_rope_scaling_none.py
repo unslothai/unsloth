@@ -115,7 +115,7 @@ def test_a_native_default_rope_is_not_replaced_on_load(tmp_path):
 
 @only_v5
 def test_remote_scaling_dict_does_not_repeat_the_base_its_config_keeps():
-    # InternLM2's 4.x config rejects rope_scaling unless it is exactly {type, factor}.
+    # InternLM2's 4.x config needs rope_scaling exactly {type, factor}.
     from transformers import PretrainedConfig
 
     class InternLM2LikeConfig(PretrainedConfig):

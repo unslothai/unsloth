@@ -18,7 +18,7 @@ $fn = $ast.FindAll({ param($n)
 if ($fn.Count -ne 1) { throw "expected exactly one Get-UvSafeRequirementsPath in install.ps1, found $($fn.Count)" }
 Invoke-Expression $fn[0].Extent.Text
 
-# Captured, not stubbed: the give-up warning is part of the contract.
+# Captured: the give-up warning is part of the contract.
 $script:Warnings = @()
 function substep { param([string]$Text, [string]$Colour) $script:Warnings += $Text }
 
@@ -48,7 +48,7 @@ try {
     Check "a spaced path never comes back containing a space" (-not $r2.Path.Contains(" "))
     Check "the space-free path carries the same content" ((Get-Content -Raw -LiteralPath $r2.Path).Trim() -eq "typer")
 
-    # 8.3 aliases give Temporary = $false for the user's file: compare identity, not spelling.
+    # 8.3 aliases give Temporary = $false for the user's file: compare identity.
     function Test-SameUnderlyingFile([string]$a, [string]$b) {
         try {
             if ((Get-Item -LiteralPath $a -Force).FullName -eq (Get-Item -LiteralPath $b -Force).FullName) { return $true }
@@ -75,7 +75,7 @@ try {
     }
 
     $script:Warnings = @()
-    # .NET GetTempPath reads TMPDIR off Windows.
+    # Off Windows .NET reads TMPDIR.
     $savedTemp = $env:TEMP; $savedTmp = $env:TMP; $savedTmpDir = $env:TMPDIR
     try {
         $env:TEMP = $spacedDir
@@ -93,7 +93,7 @@ try {
     } finally {
         $env:TEMP = $savedTemp; $env:TMP = $savedTmp; $env:TMPDIR = $savedTmpDir
     }
-    # Copy-Item fails before creating anything here, so partial-copy cleanup is not exercised.
+    # Copy-Item fails before creating anything, so partial-copy cleanup is untested.
     $script:Warnings = @()
     $blocker = Join-Path $root "blocker"
     "not a directory" | Set-Content -LiteralPath $blocker

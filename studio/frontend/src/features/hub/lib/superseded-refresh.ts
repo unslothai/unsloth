@@ -5,7 +5,7 @@ export interface RefreshSupersession {
   latest: { seq: number; settled: Promise<void> } | null;
 }
 
-/** Call in start order, synchronously with taking `seq`, so `latest` is the newest read. */
+/** In start order */
 export function registerRefresh(
   supersession: RefreshSupersession,
   seq: number,

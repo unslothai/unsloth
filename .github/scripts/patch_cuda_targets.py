@@ -4,22 +4,8 @@
 
 """Trim the device code each package's setup.py compiles to what a GPU can actually run.
 
-Device code is almost all of every wheel, and part of it is dead weight:
-
-- causal-conv1d and mamba-ssm pass -lineinfo, which only feeds profilers and sanitizers a source
-  line table. The generated SASS is identical without it (checked with cuobjdump -sass), and it is
-  more than half of every cubin.
-- They also hardcode SASS for sm_87 (Jetson Orin), sm_110 (Jetson Thor) and sm_121 (GB10 / DGX
-  Spark, N1X). Those are integrated Arm GPUs, so the x86 wheels drop them; the Arm wheels keep the
-  full list. Whatever a platform can reach keeps SASS compiled for its own arch.
-- flash-attn's setup.py (at our pin) embeds compute_<newest> PTX next to the SASS so an unlisted
-  future GPU can JIT. Upstream's 2.8.1 wheels ship SASS only, every GPU flash-attn targets has
-  SASS here, and compute_120 PTX cannot JIT for anything older than sm_120, so it is a second copy
-  of every kernel for hardware that does not exist yet.
-
-Like patch_mamba_cxx20.py this asserts on text rather than applying a diff: every line it touches
-must be in one of two known states, an already-trimmed file is a success, and anything else fails
-loudly so a pin bump is re-read by a human instead of building something nobody chose.
+Drops -lineinfo (same SASS), SASS for Arm GPUs (sm_87, sm_110, sm_121) on x86 and flash-attn's
+compute_<newest> PTX. A line in no known state fails.
 
 Usage: patch_cuda_targets.py --package NAME --archs "75;80;90;100;103;120" [--ptx 80] <setup.py>
 """
@@ -31,11 +17,9 @@ import re
 import sys
 from pathlib import Path
 
-# The SASS targets causal-conv1d's and mamba-ssm's setup.py emit on CUDA 13. A pin that adds or
-# removes one is a different build and fails here.
+# causal-conv1d's and mamba-ssm's CUDA 13 SASS targets
 SSM_KNOWN_ARCHS = frozenset({"75", "80", "87", "90", "100", "103", "110", "120", "121"})
 SSM_PACKAGES = ("causal-conv1d", "mamba-ssm")
-# One in the CUDA branch of each; the HIP branch does not pass it.
 LINEINFO = '"-lineinfo",'
 LINEINFO_OCCURRENCES = 1
 
@@ -81,13 +65,11 @@ def trim_ssm(
     missing = archs - present
     if missing:
         return None, f"requested SASS {sorted(missing)} is not in setup.py ({sorted(present)})"
-    # Already trimmed: only requested archs left. Untrimmed: exactly the known CUDA 13 set.
     if present != archs and present != SSM_KNOWN_ARCHS:
         return None, (
             f"setup.py emits {sorted(present, key = int)}, neither the known CUDA 13 set nor the "
             f"requested one; re-read it before bumping the pin"
         )
-    # A dropped pair becomes `pass`, so an `if` whose every target went keeps a body.
     trimmed = _GENCODE.sub(
         lambda m: m.group(0)
         if m.group("arch") in archs

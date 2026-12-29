@@ -236,7 +236,6 @@ def _without_hooks(vae: Any):
 
 
 def _partner_free_mib(torch: Any, partner: int) -> int:
-    """Counts the caching allocator's reusable blocks as free."""
     free, _total = torch.cuda.mem_get_info(partner)
     try:
         from .diffusion_memory import cuda_reusable_cache_bytes

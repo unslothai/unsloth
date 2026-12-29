@@ -15,7 +15,7 @@ import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.t
 const H3 = "MiniMaxAI/MiniMax-H3";
 const H3_IMAGE = "MiniMaxAI/MiniMax-H3-Image";
 const LTX = "Lightricks/LTX-2.5-Diffusers";
-// What /api/system reports on a Ryzen AI Max (media_fit_rows.py).
+// /api/system on a Ryzen AI Max (media_fit_rows.py).
 const EXTRA = normalizeReportedOffloadFitTiers({
   "minimaxai/minimax-h3": [
     { gpu_gb: 32, system_ram_gb: 48, requires_quantised_streaming: true },
@@ -47,7 +47,7 @@ const status = (b: ReturnType<typeof budget>) => {
 test("a Ryzen AI Max with 128 GB is offered the rows it was run on", () => {
   assert.equal(status(budget(76.8)), null); // Windows
   assert.equal(status(budget(76.1)), null); // Windows
-  assert.equal(status(budget(108)), null); // Linux
+  assert.equal(status(budget(108)), null);
 });
 
 test("the full MiniMax rows are Fast and lead, their GGUF rows are Slow and trail", () => {

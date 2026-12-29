@@ -55,7 +55,7 @@ _TERNARY = re.compile(r"(.+?)&&(.+?)\|\|(.+)")
 
 
 class Unparsed(Exception):
-    """Raised rather than guessed: a guessed answer would silently misreport how a group behaves on main."""
+    """Raised, not guessed: a guess would misreport how a group behaves on main."""
 
 
 def _term(text: str, context: dict[str, str]) -> str:
@@ -104,7 +104,7 @@ def _render(
 
 
 def _is_per_commit_on_main(group: str) -> bool:
-    """Rendered, not grepped: a substring check passes with the SHA on the wrong branch."""
+    """Rendered: a substring check passes with the SHA on the wrong branch."""
     return _render(group, ref = MAIN, sha = "a" * 40) != _render(group, ref = MAIN, sha = "b" * 40)
 
 

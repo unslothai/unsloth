@@ -32,6 +32,7 @@ def _env(monkeypatch):
 def _host(monkeypatch, *, rocm, available_mib, total_mib):
     monkeypatch.setattr(dm, "is_rocm_torch", lambda torch: rocm)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: available_mib)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: available_mib)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: total_mib)
 
 

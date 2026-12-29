@@ -12,6 +12,7 @@ import {
 } from "../src/features/images/image-generation-defaults.ts";
 import {
   INPAINT_PADDING_DEFAULT,
+  INPAINT_STRENGTH,
   inpaintMaskRequestFields,
   MASK_BLUR_DEFAULT,
   inpaintOptionsNotApplied,
@@ -22,6 +23,9 @@ import {
   reusableSeed,
 } from "../src/features/images/lib/seed-controls.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 test("the Steps slider reaches every model's default: Krea-2-raw ships 52", () => {
   const krea2Raw = defaultsFor("krea/Krea-2-raw").steps;
@@ -51,7 +55,7 @@ test("the Steps slider reaches every model's default: Krea-2-raw ships 52", () =
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /max=\{maxSteps \?\? stepsSliderMax\(pendingModelDefaults\?\.steps \?\? residentSteps, steps\)\}/,
+    /max=\{maxSteps \?\? stepsSliderMax\(startSteps, steps\)\}/,
   );
   assert.doesNotMatch(page, /label="Steps"[\s\S]{0,300}max=\{50\}/);
 });
@@ -82,20 +86,15 @@ test("Reuse last seed takes this session's run base seed, else the newest record
 
 test("the Seed field has Random and Reuse last seed buttons", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(
-    page,
-    /aria-label="Random seed"[\s\S]{0,200}onClick=\{\(\) => setSeed\(""\)\}/,
-  );
-  assert.match(
-    page,
-    /aria-label="Reuse last seed"[\s\S]{0,300}if \(lastSeed !== null\) setSeed\(String\(lastSeed\)\);/,
-  );
+  assert.match(page, /<PanelSeed value=\{seed\} last=\{lastSeed\} onChange=\{setSeed\} \/>/);
+  const field = readSrc("features/create/panel-parts.tsx");
+  assert.match(field, /aria-label=\{random \? "Reuse last seed" : "Random seed"\}/);
+  assert.match(field, /onChange\(random \? String\(last\) : ""\)/);
+  assert.match(field, /!\(random && last === null\)/);
   assert.match(
     page,
     /const runSeed = lastSeedOf\(res\.images\);[\s\S]{0,300}if \(runSeed !== null && runAt >= sessionSeedAt\.current\) \{[\s\S]{0,120}setSessionSeed\(runSeed\);/,
   );
-  assert.match(page, /<Shuffle className="size-4" strokeWidth=\{1\.5\} \/>/);
-  assert.match(page, /<HugeiconsIcon icon=\{HistoryIcon\} className="size-4" strokeWidth=\{1\.5\} \/>/);
   assert.doesNotMatch(page, /Recycle01Icon/);
 });
 
@@ -140,10 +139,14 @@ test("inpaint mask options send nothing at their defaults", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /condStrength = strength;\n\s+condInpaint = inpaintMaskRequestFields\(/,
+    /condStrength = inpaintStrength;\n\s+condInpaint = inpaintMaskRequestFields\(/,
   );
+  // The API's own default differs by engine and model, so the page always names a strength.
+  assert.equal(INPAINT_STRENGTH, 0.8);
+  assert.match(page, /\[inpaintStrength, setInpaintStrength\] = useState\(INPAINT_STRENGTH\)/);
+  assert.match(page, /\n\s+strength: condStrength,/);
   assert.match(page, /\.\.\.condInpaint,/);
-  assert.match(page, /\{status\?\.supports_inpaint_only_masked && \(/);
+  assert.match(page, /\{onlyMaskedSupported && \(/);
 });
 
 test("restoring an inpaint record resets mask options it omitted at their defaults", () => {
@@ -176,7 +179,7 @@ test("a run whose response was lost still becomes the seed Reuse last seed picks
   assert.match(page, /seed: runBaseSeed,/);
   assert.match(
     page,
-    /if \(!\(err instanceof GenerateResponseLostError\)\) throw err;[\s\S]*?if \(!external && gainedAt >= sessionSeedAt\.current\) \{[\s\S]{0,120}setSessionSeed\(compare\?\.sentSeed\(i\) \?\? runBaseSeed\);\n\s+\}\n\s+setGenDone\(i \+ 1\);\n\s+continue;/,
+    /if \(!\(err instanceof GenerateResponseLostError\)\) throw err;[\s\S]*?if \(!cloud && gainedAt >= sessionSeedAt\.current\) \{[\s\S]{0,120}setSessionSeed\(compare\?\.sentSeed\(i\) \?\? runBaseSeed\);\n\s+\}\n\s+setGenDone\(i \+ 1\);\n\s+continue;/,
   );
 });
 
@@ -229,7 +232,7 @@ test("Only masked on with a model that cannot crop is reported once per model, h
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /const key =\n\s+status\?\.loaded && inpaintOnlyMasked && status\.supports_inpaint_only_masked !== true\n\s+\? onlyMaskedKeyOf\(status\)\n\s+: null;\n\s+if \(key === null\) \{\n\s+onlyMaskedNotified\.current = null;\n\s+return;\n\s+\}\n\s+if \(onlyMaskedNotified\.current === key\) return;\n\s+onlyMaskedNotified\.current = key;/,
+    /const key =\n\s+!external && status\?\.loaded && inpaintOnlyMasked && status\.supports_inpaint_only_masked !== true\n\s+\? onlyMaskedKeyOf\(status\)\n\s+: null;\n\s+if \(key === null\) \{\n\s+onlyMaskedNotified\.current = null;\n\s+return;\n\s+\}\n\s+if \(onlyMaskedNotified\.current === key\) return;\n\s+onlyMaskedNotified\.current = key;/,
   );
   assert.match(page, /\}, \[status, inpaintOnlyMasked, inpaintPadding\]\);/);
   assert.match(

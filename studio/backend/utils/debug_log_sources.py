@@ -28,7 +28,7 @@ MANAGED_ENGINE_LOG_FAMILIES = {
     "vllm": ("logs/vllm", "vllm-*.log"),
     **_server_engine_log_families(),
 }
-# backend-* is Tauri's capture of backend stdout, the only log if the backend dies before disk logging starts.
+# backend-* is Tauri's stdout capture, the only log if the backend dies before disk logging.
 FAMILIES: dict[str, tuple[str, str]] = {
     "server": ("logs/server", "server-*.log"),
     "llama-server": ("logs/llama-server", "llama-*.log"),
@@ -102,7 +102,6 @@ def _family_files(family: str) -> list[Path]:
             names = fnmatch.filter(os.listdir(directory), pattern)
         except OSError:
             continue
-        # Names embed creation time, so sorting by name limits costly stats.
         names.sort(reverse = True)
         entries = [directory / name for name in names[: limit * 3]]
         for entry in entries:
@@ -125,7 +124,7 @@ def _family_files(family: str) -> list[Path]:
 
 def _is_current(family: str, path: Path, newest: Optional[Path]) -> bool:
     if family == "server":
-        # Match the suffix: a substring test for pid1234 would also match pid12345.
+        # A substring test for pid1234 would also match pid12345.
         return path.name.endswith(f"-pid{os.getpid()}.log")
     return newest is not None and path == newest
 
@@ -155,7 +154,7 @@ def list_sources() -> list[LogSource]:
     return sources
 
 
-# Matches a rebuilt allowlist, never decodes: caller input must not become a path.
+# Never decodes ids: caller input must not become a path.
 def resolve_source_id(source_id: str) -> Optional[Path]:
     if not isinstance(source_id, str):
         return None
@@ -207,7 +206,7 @@ def file_logging_disabled() -> bool:
 
 
 def source_is_frozen(source_id: Optional[str]) -> bool:
-    """UNSLOTH_STUDIO_NO_FILE_LOG stops only the server log; other writers keep appending."""
+    """UNSLOTH_STUDIO_NO_FILE_LOG stops only the server log."""
     if not file_logging_disabled():
         return False
     family = (source_id or "").partition(":")[0]

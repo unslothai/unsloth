@@ -270,22 +270,17 @@ test("every pipeline tag the Images picker lists reads as image generation", () 
   }
 });
 
-for (const declaration of ["recommendedMeta", "recommendedVramMap"]) {
-  test(`${declaration} asks the catalog about a curated pipeline`, () => {
-    const text = declarationText(declaration);
-    // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads diffusion pipelines.
-    const curatedAt = text.indexOf("catalogFit(");
-    const estimatorAt = text.indexOf("estimateLoadingVram");
-    assert.ok(curatedAt >= 0, `${declaration} ignores the curated fit`);
-    assert.ok(estimatorAt >= 0, `${declaration} no longer estimates VRAM at all`);
-    assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
-    // A task load uses one device and torch's inventory.
-    assert.match(
-      text,
-      /rowGpu = gpuFor\((r\.)?id\);[\s\S]*artifactBudget\(rowGpu\)/,
-    );
-  });
-}
+test("recommendedMeta asks the catalog about a curated pipeline", () => {
+  const text = declarationText("recommendedMeta");
+  // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads diffusion pipelines.
+  const curatedAt = text.indexOf("catalogFit(");
+  const estimatorAt = text.indexOf("estimateLoadingVram");
+  assert.ok(curatedAt >= 0, "recommendedMeta ignores the curated fit");
+  assert.ok(estimatorAt >= 0, "recommendedMeta no longer estimates VRAM at all");
+  assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
+  // A task load uses one device and torch's inventory.
+  assert.match(text, /rowGpu = gpuFor\(r\.id\);[\s\S]*artifactBudget\(rowGpu\)/);
+});
 
 test("every list that judges a row against the device asks the same helper", () => {
   assert.match(
@@ -320,8 +315,9 @@ test("capabilities fall back to the curated catalog", () => {
 });
 
 test("the search fit check falls back to the curated param count", () => {
+  assert.match(declarationText("searchRowFits"), /totalParams: rowTotalParams\(row\)/);
   assert.match(
-    declarationText("searchRowFits"),
+    declarationText("rowTotalParams"),
     /curatedTotalParamsFor\(row\.id, catalog\)/,
   );
 });

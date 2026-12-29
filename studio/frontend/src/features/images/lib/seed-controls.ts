@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-interface SeededImage {
+import { type ConnectionRun, isCloudRun } from "./connection-run.ts";
+
+interface SeededImage extends ConnectionRun {
   seed: number;
   batch_seed?: number | null;
   created_at: number;
-  model_kind?: string | null;
 }
 
 const seedOf = (image: SeededImage): number | null => {
-  if (image.model_kind === "connection") return null;
+  if (isCloudRun(image)) return null;
   const seed = image.batch_seed ?? image.seed;
   return Number.isSafeInteger(seed) && seed >= 0 ? seed : null;
 };

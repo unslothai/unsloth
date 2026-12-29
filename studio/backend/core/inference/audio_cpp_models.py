@@ -10,7 +10,6 @@ import io
 import json
 import os
 import re
-import struct
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -201,9 +200,20 @@ _STABLE_AUDIO_EDIT = MusicMode(
 MUSIC_SPECS: dict[str, MusicSpec] = {
     "ace_step": MusicSpec(
         (
-            MusicMode("song", lyrics = "optional", instrumental = "toggle", section_case = "lower"),
+            MusicMode(
+                "song",
+                lyrics = "optional",
+                instrumental = "toggle",
+                section_case = "lower",
+                duration = (5.0, 600.0, 30.0),
+            ),
             # "continue" (the runtime's "complete") is base-only upstream; with_variant adds it.
-            MusicMode("edit", actions = ("repaint", "extend", "cover"), max_ranges = 1),
+            MusicMode(
+                "edit",
+                actions = ("repaint", "extend", "cover"),
+                max_ranges = 1,
+                max_source_s = 600.0,
+            ),
         ),
         instrumental_lyrics = "[Instrumental]",
         edit_rate = 48000,
@@ -237,6 +247,7 @@ MUSIC_SPECS: dict[str, MusicSpec] = {
                 lyrics = "required",
                 instrumental = "never",
                 section_case = "lower",
+                duration = (5.0, 360.0, 30.0),
                 approximate = True,
             ),
         ),
@@ -267,12 +278,13 @@ def _stable_audio_music(names: Iterable[str]) -> MusicSpec:
     if re.search(r"(^|[-_ /.])sfx([-_ /.]|$)", text):
         return replace(spec, modes = (_STABLE_AUDIO_SFX,), edit_rate = None)
     if "medium" in text:
+        # arXiv 2605.17991, table 1.
         return replace(
             spec,
             modes = (
-                replace(_STABLE_AUDIO_SONG, duration = (1.0, 240.0, 30.0)),
-                replace(_STABLE_AUDIO_SFX, duration = (1.0, 240.0, 8.0)),
-                replace(_STABLE_AUDIO_EDIT, max_source_s = 240.0),
+                replace(_STABLE_AUDIO_SONG, duration = (1.0, 380.0, 30.0)),
+                replace(_STABLE_AUDIO_SFX, duration = (1.0, 380.0, 8.0)),
+                replace(_STABLE_AUDIO_EDIT, max_source_s = 380.0),
             ),
         )
     return spec
@@ -723,6 +735,8 @@ _RUNTIME_GATED_FAMILIES = frozenset(
         "sopro_tts",
         "xtts_v2",
         "zonos3",
+        "ming3_tts",
+        "cohere_asr2",
         "voice_isolator",
         "sidon",
         "apollo",
@@ -754,6 +768,13 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
         voices = ("M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"),
     ),
     AudioCppFamily("qwen3_tts", "tts"),
+    AudioCppFamily(
+        "ming3_tts",
+        "tts",
+        request_defaults = {"voice": "US_Emma"},
+        voices = ("US_Emma", "US_James", "UK_Charlotte", "UK_George"),
+        clone = CloneSpec("optional"),
+    ),
     *_CLONE_FAMILIES,
     *_CONVERT_FAMILIES,
     *(
@@ -955,6 +976,7 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "canary_asr",
             "citrinet_asr",
             "cohere_asr",
+            "cohere_asr2",
             "higgs_audio_stt",
             "granite5asr",
             "kroko_asr",
@@ -1278,6 +1300,10 @@ def parse_identifier(identifier: Optional[str]) -> Optional[AudioCppRef]:
             hint = _LEGACY_SUBFOLDER_VARIANTS.get(f"{folder}/{sub}".lower(), sub)
         return AudioCppRef(f"{AUDIO_CPP_REPO}/{folder}", AUDIO_CPP_REPO, folder, hint)
     if text.lower().endswith(".gguf"):
+        from utils.paths.storage_roots import share_outside_account
+
+        if share_outside_account(text):
+            return None
         path = Path(text).expanduser()
         try:
             if path.is_file():
@@ -1299,7 +1325,6 @@ def split_variant_ref(identifier: str) -> tuple[str, Optional[str]]:
     return text, None
 
 
-_FIXED_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _WANTED_KEYS = (
     "general.architecture",
     "audiocpp.model_spec.family",
@@ -1327,77 +1352,22 @@ class AudioCppHeader:
 
 def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
     """A prefix that ends early returns what was read, with complete=False."""
+    from utils.models.gguf_metadata import iter_gguf_kv, read_gguf_counts, read_gguf_string
+
     try:
-        head = stream.read(24)
-        if len(head) < 24:
-            return None
-        magic, _version, _tensors, kv_count = struct.unpack("<IIQQ", head)
-        if magic != 0x46554747 or kv_count > 1 << 20:
-            return None
-        found: dict[str, str] = {}
-        for _ in range(kv_count):
-            raw = stream.read(8)
-            if len(raw) < 8:
-                return _header(found, complete = False)
-            (klen,) = struct.unpack("<Q", raw)
-            if klen > 1 << 16:
-                return _header(found, complete = False)
-            key_bytes = stream.read(klen)
-            type_bytes = stream.read(4)
-            if len(key_bytes) < klen or len(type_bytes) < 4:
-                return _header(found, complete = False)
-            key = key_bytes.decode("utf-8", "replace")
-            (vtype,) = struct.unpack("<I", type_bytes)
-            if key in _WANTED_KEYS and vtype == 8:
-                raw = stream.read(8)
-                if len(raw) < 8:
-                    return _header(found, complete = False)
-                (slen,) = struct.unpack("<Q", raw)
-                if slen > 1 << 26:
-                    return _header(found, complete = False)
-                value = stream.read(slen)
-                if len(value) < slen:
-                    return _header(found, complete = False)
-                found[key] = value.decode("utf-8", "replace")
-                if all(k in found for k in _WANTED_KEYS):
-                    break
-                continue
-            if not _skip_value(stream, vtype):
-                return _header(found, complete = False)
-        return _header(found, complete = True)
-    except (OSError, struct.error, ValueError):
+        _, kv_count = read_gguf_counts(stream)
+    except ValueError:
         return None
-
-
-def _skip_value(stream: BinaryIO, vtype: int) -> bool:
-    if vtype == 8:
-        raw = stream.read(8)
-        if len(raw) < 8:
-            return False
-        stream.seek(struct.unpack("<Q", raw)[0], 1)
-        return True
-    if vtype == 9:
-        raw = stream.read(12)
-        if len(raw) < 12:
-            return False
-        atype, alen = struct.unpack("<IQ", raw)
-        if atype == 8:
-            for _ in range(alen):
-                raw = stream.read(8)
-                if len(raw) < 8:
-                    return False
-                stream.seek(struct.unpack("<Q", raw)[0], 1)
-            return True
-        size = _FIXED_SIZES.get(atype)
-        if size is None:
-            return False
-        stream.seek(size * alen, 1)
-        return True
-    size = _FIXED_SIZES.get(vtype)
-    if size is None:
-        return False
-    stream.seek(size, 1)
-    return True
+    found: dict[str, str] = {}
+    try:
+        for key, vtype in iter_gguf_kv(stream, kv_count):
+            if key in _WANTED_KEYS and vtype == 8:
+                found[key] = read_gguf_string(stream, 1 << 26).decode("utf-8", "replace")
+                if len(found) == len(_WANTED_KEYS):
+                    break
+    except ValueError:
+        return _header(found, complete = False)
+    return _header(found, complete = True)
 
 
 def _header(found: dict[str, str], *, complete: bool) -> AudioCppHeader:
@@ -2192,22 +2162,35 @@ def option_schema(
         # One voice is no choice: the request's own default speaks it.
         if isinstance(voices, list) and len(voices) > 1 and all(isinstance(v, str) for v in voices):
             default = policy.request_defaults.get("voice") or ui.get("default_voice")
-            out.insert(
-                0,
-                {
-                    "name": "voice",
-                    "type": "enum",
-                    "description": "Built-in speaker.",
-                    "required": False,
-                    "default": str(default) if default in voices else None,
-                    "min": None,
-                    "max": None,
-                    "values": list(voices),
-                },
-            )
+            out.insert(0, _voice_option(voices, default))
             # The built-in voice row is the one voice control; the server reads it for these too.
             out = [o for o in out if o["name"] not in ("voice_id", "speaker")]
     return tuple(out)
+
+
+def _voice_option(voices: Sequence[str], default: Optional[str]) -> dict[str, Any]:
+    return {
+        "name": "voice",
+        "type": "enum",
+        "description": "Built-in speaker.",
+        "required": False,
+        "default": str(default) if default in voices else None,
+        "min": None,
+        "max": None,
+        "values": list(voices),
+    }
+
+
+_VOICE_FILE_RE = re.compile(r"(?:^|/)embeddings/([A-Za-z0-9][A-Za-z0-9_-]*)\.safetensors$")
+
+
+def _voices_beside(model: "AudioCppModel", variant: AudioCppVariant) -> dict[str, Any]:
+    """PocketTTS lists no voices in its spec."""
+    voices = sorted(m[1] for f in variant.files if (m := _VOICE_FILE_RE.search(f.path)))
+    rest = tuple(o for o in model.spec_options if o["name"] != "voice")
+    if len(voices) < 2:
+        return {"spec_options": rest}
+    return {"spec_options": (_voice_option(voices, model.request_defaults.get("voice")), *rest)}
 
 
 def _is_alias_or_json_row(option: dict) -> bool:
@@ -2312,6 +2295,13 @@ class AudioCppModel:
         return not self.variant.primary
 
     @property
+    def exact_file(self) -> Optional[str]:
+        """None for a package: its variants can share a primary file, so only the key tells them apart."""
+        if self.spec_packaged or not self.repo_id:
+            return None
+        return self.variant.primary or None
+
+    @property
     def files(self) -> tuple[str, ...]:
         return tuple(f.path for f in self.variant.files)
 
@@ -2373,6 +2363,8 @@ class AudioCppModel:
                 **variant.session_options,
             }
         changes = _ace_step_variant(self, variant) if self.family == "ace_step" else {}
+        if self.family == "pocket_tts":
+            changes = _voices_beside(self, variant)
         if self.family in VARIANT_TASKS:
             changes = VARIANT_TASKS[self.family](variant)
         model = replace(self, variant = variant, model_options = model_options, **changes)
@@ -2627,6 +2619,8 @@ def family_from_names(names: Iterable[str]) -> Optional[str]:
         (r"parakeet", "parakeet_tdt"),
         (r"canary", "canary_asr"),
         (r"nemotron.*asr", "nemotron_asr"),
+        (r"cohere[-_]?transcribe[-_]?2", "cohere_asr2"),
+        (r"ming[-_]?30[-_]?tts", "ming3_tts"),
         (r"pocket[-_]?tts", "pocket_tts"),
         (r"kokoro", "kokoro_tts"),
         (r"kitten(?![-_]?tts[-_]?2)", "kitten_tts"),
@@ -2731,8 +2725,10 @@ def resolve(
     with _resolve_lock:
         hit = _resolve_cache.get(key)
         generation = _forget_generation
-    if hit is not None and time.monotonic() - hit[0] < (_RESOLVE_TTL_SECONDS if network else 20.0):
-        return hit[1]
+    if hit is not None:
+        unsure = not network or (hit[1] is None and is_umbrella_id(ref.id))
+        if time.monotonic() - hit[0] < (20.0 if unsure else _RESOLVE_TTL_SECONDS):
+            return hit[1]
     if gguf_hint and ref.repo_id and not is_umbrella_id(ref.id):
         header = _probe_header(ref, [RepoFile(gguf_hint)], hf_token, network)
         if header is not None and not header.is_audio_cpp and not spec_vouched_family(ref.repo_id):

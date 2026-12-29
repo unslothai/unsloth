@@ -7,7 +7,7 @@ import io
 import os
 from typing import Any
 
-_HEAD_BYTES = 1 << 20  # FFmpeg probes past a few KB.
+_HEAD_BYTES = 1 << 20
 _PLAYLIST_MARKS = (b"#EXTM3U", b"ffconcat")
 
 
@@ -35,7 +35,6 @@ def _head(source: Any) -> bytes:
 
 def refuse_playlist(source: Any) -> None:
     raw = _head(source)
-    # FFmpeg skips leading ID3v2 tags before probing.
     while raw[:3] == b"ID3" and len(raw) >= 10:
         size = 10 + (
             (raw[6] & 0x7F) << 21 | (raw[7] & 0x7F) << 14 | (raw[8] & 0x7F) << 7 | (raw[9] & 0x7F)

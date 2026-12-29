@@ -155,16 +155,21 @@ def back_to_list(page) -> None:
     page.get_by_role("button", name = "Back", exact = True).first.click()
 
 
-def open_add(page, option: str) -> None:
-    page.locator("[data-add-menu]").click()
-    page.get_by_role("menuitem", name = option).click()
-    expect(page.locator("[data-add-dialog]")).to_be_visible()
+def open_paste(page) -> None:
+    page.locator("[data-apps-tab=servers]").click()
+    page.locator("[data-add-button]").click()
+    expect(page.locator("[data-paste-field]")).to_be_focused()
 
 
 def paste(page, text: str) -> None:
-    open_add(page, "Add MCP server")
-    page.get_by_role("textbox", name = "Link, command or config").fill(text)
-    page.locator("[data-add-read]").click()
+    open_paste(page)
+    page.locator("[data-paste-field]").fill(text)
+    page.locator("[data-paste-read]").click()
+
+
+def open_settings_when_ready(page) -> None:
+    expect(page.locator("[data-ready]")).to_be_visible(timeout = 30_000)
+    page.locator("[data-ready-more]").click()
 
 
 def assert_arguments(form, expected: list[str]) -> None:
@@ -211,6 +216,11 @@ def check_connector_sign_in(page, token: str) -> None:
         token,
     )
     server_id = server["id"]
+    # Leaving the page sends the apps picked last, which would undo the PUT below: leave it first.
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/chat/settings") and r.request.method == "GET"
+    ):
+        page.goto(BASE + "/chat", wait_until = "domcontentloaded")
     api(
         "/api/chat/settings",
         {"mcpEnabledForChat": True, "mcpChatServerIds": []},
@@ -272,7 +282,8 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     card = page.locator('[data-add-draft="Playwright argument echo"]')
     expect(card).to_contain_text("Runs on this computer")
     assert not launch_log.exists()
-    card.locator("[data-add-submit]").click()
+    page.locator("[data-add-submit]").click()
+    open_settings_when_ready(page)
     detail = page.locator("[data-connector-detail]")
     expect(detail).to_be_visible(timeout = 30_000)
     expect(detail.locator("[data-connector-tool]")).to_have_count(1, timeout = 30_000)
@@ -333,8 +344,8 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
 
     step("a config file is read like a paste")
     imported_arguments = ["imported", "", "with spaces", 'say "hello"']
-    open_add(page, "Import a file")
-    page.locator('[data-add-box] input[type="file"]').set_input_files(
+    open_paste(page)
+    page.locator("[data-paste-file]").set_input_files(
         {
             "name": "mcp-config.json",
             "mimeType": "application/json",
@@ -343,19 +354,21 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
             ).encode(),
         }
     )
-    page.locator('[data-add-draft="Playwright imported echo"] [data-add-submit]').click()
+    expect(page.locator('[data-add-draft="Playwright imported echo"]')).to_be_visible()
+    page.locator("[data-add-submit]").click()
+    open_settings_when_ready(page)
     expect(detail).to_contain_text("Playwright imported echo", timeout = 30_000)
     detail.get_by_role("button", name = "Edit", exact = True).click()
     assert_arguments(form, [str(fixture), *imported_arguments])
     form.get_by_role("button", name = "Cancel").click()
     back_to_list(page)
 
-    step("a program that is not there says so and is not saved")
-    paste(page, "no-such-program-for-playwright --serve")
+    step("a program that is not there says so before anything runs")
+    paste(page, "no_such_program serve")
     card = page.locator("[data-add-draft]")
-    card.locator("[data-add-submit]").click()
-    expect(card.get_by_role("alert")).to_contain_text("Could not find", timeout = 30_000)
-    card.get_by_role("button", name = "Cancel").click()
+    expect(card.get_by_role("alert")).to_contain_text("no program called no_such_program")
+    expect(page.locator("[data-add-submit]")).to_be_disabled()
+    page.locator("[data-flow-back]").click()
     page.keyboard.press("Escape")
 
     step("a failed decode is shown instead of an empty form that could be saved")

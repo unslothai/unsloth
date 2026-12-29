@@ -156,7 +156,7 @@ def graphs_disabled():
 
 
 def host_synced_moe(base):
-    """True if an MoE expert loop copies counts to the host, so it cannot be captured as a CUDA graph."""
+    """True if an MoE expert loop copies counts to the host, so no CUDA graph can capture it."""
     for module in base.modules():
         experts = getattr(module, "experts", None)
         if isinstance(experts, torch.nn.ModuleList) and len(experts):
@@ -259,7 +259,7 @@ class BlockHead:
 
     def logits(self, x, start, end):
         if self.cuda_graphs:
-            # The previous step's outputs are dead by now, so each step may reuse the graphs' output buffers.
+            # The previous step's outputs are dead, so each step may reuse the graphs' output buffers.
             torch.compiler.cudagraph_mark_step_begin()
         out = self.graphed(x) if self.graphed is not None else self._forward(x)
         out = out[:, start:end]
@@ -277,7 +277,7 @@ def resolve_compile(compile, device):
 
 @contextlib.contextmanager
 def inference_compile(base, mode):
-    """Restores the layers afterwards so training never runs compiled graphs."""
+    """Restores the layers after, so training never runs compiled graphs."""
     if mode is None or mode == "graphs":
         yield 0
         return

@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
 import re
 import shutil
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -29,6 +31,20 @@ logger = get_logger(__name__)
 # ids are file stems; restrict to safe chars so a crafted id cannot escape the directory
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
+PART_ROLE = "part"
+_PART_ID_RE = re.compile(r"part-[0-9a-f]{32}")
+_PART_KEEP_SECONDS = 7 * 24 * 3600
+_PART_MAX_BYTES = 2 * 1024 * 1024 * 1024
+_PART_SPARE_SECONDS = 3600
+
+
+def _new_id(meta: dict[str, Any]) -> str:
+    return ("part-" if meta.get("role") == PART_ROLE else "") + uuid.uuid4().hex
+
+
+def _is_part(audio_id: str) -> bool:
+    return _PART_ID_RE.fullmatch(audio_id) is not None
+
 
 def gallery_dir() -> Path:
     if is_owner_context():
@@ -42,8 +58,8 @@ def save(
     meta: dict[str, Any],
     source_wav: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """The WAV is written before the sidecar, which is the commit marker; any failure removes every artifact."""
-    audio_id = uuid.uuid4().hex
+    """The WAV is written before its sidecar, the commit marker; any failure removes every artifact."""
+    audio_id = _new_id(meta)
     directory = gallery_dir()
     wav_path = directory / f"{audio_id}.wav"
     wav_tmp = directory / f".{audio_id}.wav.tmp"
@@ -70,7 +86,7 @@ def save(
             except OSError:
                 pass
         raise
-    _prune_to_cap()
+    _after_save(audio_id)
     return _record(audio_id, meta, directory = directory)
 
 
@@ -81,7 +97,7 @@ def save_file(
     prune: bool = True,
 ) -> dict[str, Any]:
     """Multi-file runs pass prune=False and prune once at the end."""
-    audio_id = uuid.uuid4().hex
+    audio_id = _new_id(meta)
     directory = gallery_dir()
     wav_path = directory / f"{audio_id}.wav"
     wav_tmp = directory / f".{audio_id}.wav.tmp"
@@ -106,7 +122,7 @@ def save_file(
                 pass
         raise
     if prune:
-        _prune_to_cap()
+        _after_save(audio_id)
     return _record(audio_id, meta, directory = directory)
 
 
@@ -170,25 +186,56 @@ def _under_caps(directory: Path, cap: int, byte_cap: int) -> bool:
     return True
 
 
+def _after_save(audio_id: str) -> None:
+    if _is_part(audio_id):
+        _drop_old_parts(gallery_dir())
+    else:
+        _prune_to_cap()
+
+
+def _drop_old_parts(directory: Path) -> None:
+    try:
+        parts = []
+        for path in _clip_wavs(directory, parts = True):
+            if _is_part(path.stem):
+                with contextlib.suppress(OSError):
+                    info = path.stat()
+                    parts.append((info.st_mtime, path.stem, info.st_size))
+        now, total = time.time(), 0
+        for made, part_id, size in sorted(parts, reverse = True):
+            total += size
+            spare = now - made < _PART_SPARE_SECONDS or total <= _PART_MAX_BYTES
+            if now - made > _PART_KEEP_SECONDS or not spare:
+                _delete_in(directory, part_id, True)
+    except Exception as exc:  # noqa: BLE001 - never fail the save that triggered this
+        logger.warning("audio_gallery.old_parts_left: %s", exc)
+
+
 def _prune_to_cap() -> int:
     """Archived and pinned clips are exempt; an unreadable flag store skips the prune."""
+    directory = gallery_dir()
+    _drop_old_parts(directory)
     cap = _max_clips()
     byte_cap = _max_bytes()
     if cap <= 0 and byte_cap <= 0:
         return 0
-    directory = gallery_dir()
+    from storage import library_db
+
     removed = 0
     try:
         # Select and delete under one lock, or a clip archived in between is deleted anyway.
         with gallery_flags.exclusive(directory, require_file_lock = True):
             if _under_caps(directory, cap, byte_cap):
                 return 0
-            # By age, not display order: a clip dragged down is not older.
-            entries = [
-                e
-                for e in _list_audio_entries(directory = directory, include_held = True)
-                if not e[0].get("pinned")
-            ]
+            gallery_flags.pins_to_favorites(directory, "audio")
+            favorites = library_db.favorite_fingerprints()
+            listed = _list_audio_entries(directory = directory, include_held = True)
+            entries = [e for e in listed if f"audio:{e[0]['id']}" not in favorites]
+            starred_groups = {
+                r["group_id"]
+                for r, _ in listed
+                if r.get("group_id") and f"audio:{r['id']}" in favorites
+            }
             entries.sort(key = lambda e: _mtime(directory / f"{e[0]['id']}.wav"), reverse = True)
 
             # The newest clip is always kept, even above the byte cap.
@@ -201,7 +248,9 @@ def _prune_to_cap() -> int:
                         keep = index
                         break
             # A run's clips (a separation's stems) go together: a kept clip keeps its siblings.
-            kept_groups = {r["group_id"] for r, _ in entries[:keep] if r.get("group_id")}
+            kept_groups = starred_groups | {
+                r["group_id"] for r, _ in entries[:keep] if r.get("group_id")
+            }
             if keep >= len(entries):
                 return 0
 
@@ -212,9 +261,12 @@ def _prune_to_cap() -> int:
                 for record, _cursor in entries[keep:]
                 if record.get("group_id") not in kept_groups
                 and not gallery_flags.is_archived(flags, record["id"])
-                and gallery_flags.pin_rank(flags, record["id"]) == float("-inf")
             ]
             in_use = _sources_in_use(directory, set(victims))
+            # A new favorite can also protect its siblings and original. Replan on the next save.
+            current = library_db.favorite_fingerprints()
+            if any(f"audio:{item_id}" in current for item_id in victims):
+                return 0
             pruned: list[str] = []
             for audio_id in victims:
                 if audio_id in in_use:
@@ -311,8 +363,12 @@ def _remove_source(audio_id: str, directory: Optional[Path] = None) -> None:
         pass
 
 
-def _clip_wavs(directory: Path) -> list[Path]:
-    return [p for p in directory.glob("*.wav") if _ID_RE.match(p.stem)]
+def _clip_wavs(directory: Path, parts: bool = False) -> list[Path]:
+    return [
+        p
+        for p in directory.glob("*.wav")
+        if _ID_RE.match(p.stem) and (parts or not _is_part(p.stem))
+    ]
 
 
 # Path.glob folds case on Windows only.
@@ -332,7 +388,7 @@ def _clip_mtimes(directory: Path) -> list[tuple[str, float]]:
                 if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".wav"):
                     continue
                 stem = name[:-4]
-                if not _ID_RE.match(stem):
+                if not _ID_RE.match(stem) or _is_part(stem):
                     continue
                 try:
                     mtime = entry.stat().st_mtime
@@ -430,20 +486,11 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-# (pin rank, order key, id), newest first; an unpinned clip's pin rank is -inf.
-GalleryCursor = tuple[float, float, str]
-
-
-def pin_rank(audio_id: str) -> float:
-    return gallery_flags.pin_rank(gallery_flags.read(gallery_dir()), audio_id)
+GalleryCursor = tuple[float, str]
 
 
 def _sort_key(flags: dict[str, dict[str, Any]], path: Path) -> GalleryCursor:
-    return (
-        gallery_flags.pin_rank(flags, path.stem),
-        gallery_flags.order_rank(flags, path.stem, _mtime(path)),
-        path.stem,
-    )
+    return (gallery_flags.order_rank(flags, path.stem, _mtime(path)), path.stem)
 
 
 def _list_audio_entries(
@@ -460,18 +507,8 @@ def _list_audio_entries(
         directory = gallery_dir()
     clips = _clip_mtimes(directory)
     flags = gallery_flags.read(directory)
-    unpinned = float("-inf")
     keyed = [
-        ((unpinned, mtime, stem), mtime)
-        if stem not in flags
-        else (
-            (
-                gallery_flags.pin_rank(flags, stem),
-                gallery_flags.order_rank(flags, stem, mtime),
-                stem,
-            ),
-            mtime,
-        )
+        ((gallery_flags.order_rank(flags, stem, mtime), stem), mtime)
         for stem, mtime in clips
         if gallery_flags.is_archived(flags, stem) == archived
         and (include_held or not gallery_flags.is_held(flags, stem))
@@ -480,7 +517,7 @@ def _list_audio_entries(
     want = None if limit is None else offset + limit
     entries = []
     for cursor, mtime in keyed:
-        stem = cursor[2]
+        stem = cursor[1]
         if before is not None and cursor >= before:
             continue
         meta = _listed_meta(_sidecar_path(stem, directory))
@@ -493,6 +530,17 @@ def _list_audio_entries(
         if want is not None and len(entries) >= want:
             break
     return entries[offset:] if limit is None else entries[offset : offset + limit]
+
+
+_LISTED_LINES_MAX = 200
+
+
+def listed(record: dict[str, Any]) -> dict[str, Any]:
+    settings = record.get("settings")
+    lines = settings.get("lines") if isinstance(settings, dict) else None
+    if not isinstance(lines, list) or len(lines) <= _LISTED_LINES_MAX:
+        return record
+    return {**record, "settings": {**settings, "lines": None}}
 
 
 def list_audio(
@@ -523,17 +571,12 @@ def list_audio_page(
     return _list_audio_entries(limit, offset, before = before, valid = valid, archived = archived)
 
 
-def set_flags(
-    audio_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
+def set_flags(audio_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     directory = gallery_dir()
     with gallery_flags.exclusive(directory):
         if owned_audio_path(audio_id, directory) is None:
             return None
-        gallery_flags.set_flags_locked(directory, audio_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(directory, audio_id, archived = archived)
         meta = _read_meta(_sidecar_path(audio_id, directory))
     if meta is None:
         return None
@@ -549,7 +592,7 @@ def move(audio_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         flags = gallery_flags.read(directory)
         if gallery_flags.is_archived(flags, audio_id):
             return None
-        # The whole shelf, so neighbours past the client's loaded window are known.
+        # The whole shelf: neighbours may lie past the client's loaded window.
         try:
             paths = [
                 p for p in _clip_wavs(directory) if not gallery_flags.is_archived(flags, p.stem)
@@ -605,7 +648,7 @@ def delete_group(group_id: str) -> int:
     if not group_id:
         return 0
     directory = gallery_dir()
-    # Locked and trusted like clear(): a racing archive or unreadable store never loses a clip.
+    # A racing archive or unreadable store must never lose a clip.
     with gallery_flags.exclusive(directory, require_file_lock = True):
         flags = gallery_flags.read_trusted(directory)
         try:
@@ -639,7 +682,7 @@ def clear(include_archived: bool = False, workflow: Optional[str] = None) -> int
     with gallery_flags.exclusive(directory, require_file_lock = not include_archived):
         flags = {} if include_archived else gallery_flags.read_trusted(directory)
         try:
-            paths = _clip_wavs(directory)
+            paths = _clip_wavs(directory, parts = include_archived)
         except OSError:
             return 0
         doomed = []

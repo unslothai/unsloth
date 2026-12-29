@@ -16,7 +16,7 @@ export function useThrottledLiveGeneration(
 ): LiveGenerationProgress | undefined {
   const read = () =>
     useChatRuntimeStore.getState().liveGenerationByThreadId[threadKey];
-  // Keyed so a thread switch never shows the last thread's figures.
+  // Keyed so a thread switch never shows stale figures.
   const [shown, setShown] = useState(() => ({ key: threadKey, live: read() }));
   useEffect(() => {
     const show = () =>

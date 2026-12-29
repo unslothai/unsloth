@@ -14,6 +14,7 @@ from ..fake_tensors import cpp_is_fake
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 
 from .fp8 import _fp8_triton_device_context, _is_transposed_view, _opaque_under_compile
+from .triton_launch import launch_eager
 
 __all__ = [
     "NVFP4_GROUP_SIZE",
@@ -174,19 +175,18 @@ def _nvfp4_dequantize_triton(
     if e4m3:
         scale = scale.view(torch.uint8)
     with _fp8_triton_device_context(packed):
-        _nvfp4_dequant_kernel[(triton.cdiv(rows, BLOCK_R), triton.cdiv(half, BLOCK_C))](
-            packed,
-            scale,
-            global_scale,
-            out,
-            rows,
-            half,
-            scale.shape[1],
-            BLOCK_R = BLOCK_R,
-            BLOCK_C = BLOCK_C,
-            SCALE_E4M3_BYTES = e4m3,
-            # int32 offsets wrap past 2^31 elements.
-            INT64_OFFSETS = rows * half * 2 >= 2**31,
+        launch_eager(
+            _nvfp4_dequant_kernel,
+            (triton.cdiv(rows, BLOCK_R), triton.cdiv(half, BLOCK_C)),
+            (packed, scale, global_scale, out, rows, half, scale.shape[1]),
+            4,
+            dict(
+                BLOCK_R = BLOCK_R,
+                BLOCK_C = BLOCK_C,
+                SCALE_E4M3_BYTES = e4m3,
+                INT64_OFFSETS = rows * half * 2 >= 2**31,
+            ),
+            packed.device,
             num_warps = 4,
             enable_fp_fusion = True,
         )
@@ -704,8 +704,14 @@ def _split_sum(partial, out):
     if partial is out:
         return out
     numel = out.numel()
-    _split_sum_kernel[(triton.cdiv(numel, 1024),)](
-        partial, out, numel, SPLIT = partial.shape[0], BLOCK = 1024, enable_fp_fusion = True
+    launch_eager(
+        _split_sum_kernel,
+        (triton.cdiv(numel, 1024),),
+        (partial, out, numel),
+        2,
+        dict(SPLIT = partial.shape[0], BLOCK = 1024),
+        out.device,
+        enable_fp_fusion = True,
     )
     return out
 
@@ -747,14 +753,18 @@ def _nvfp4_matmul_fwd_fused(
     int64 = _needs_int64(X2, buf, packed, scale)
     grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN), split)
     with _fp8_triton_device_context(packed):
-        _nvfp4_matmul_fwd_kernel[grid](
-            X2, packed, scale, global_scale, buf,
-            M, N, K, packed.shape[1], _scale_groups(packed, scale),
-            X2.stride(0), X2.stride(1), packed.stride(0), packed.stride(1),
-            scale.stride(0), scale.stride(1), buf.stride(-2), buf.stride(-1), stride_s,
-            _per_split(K, split, BK),
-            BLOCK_M = BM, BLOCK_N = BN, BLOCK_K = BK, GROUP_M = 8,
-            SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0,
+        launch_eager(
+            _nvfp4_matmul_fwd_kernel,
+            grid,
+            (X2, packed, scale, global_scale, buf,
+             M, N, K, packed.shape[1], _scale_groups(packed, scale),
+             X2.stride(0), X2.stride(1), packed.stride(0), packed.stride(1),
+             scale.stride(0), scale.stride(1), buf.stride(-2), buf.stride(-1), stride_s,
+             _per_split(K, split, BK)),
+            5,
+            dict(BLOCK_M = BM, BLOCK_N = BN, BLOCK_K = BK, GROUP_M = 8,
+                 SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0),
+            X2.device,
             num_warps = warps, num_stages = stages, enable_fp_fusion = True,
         )  # fmt: skip
         Y = _split_sum(buf, Y)
@@ -949,12 +959,16 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     grid = (triton.cdiv(N, BN), triton.cdiv(M, ROWS))
     try:
         with _fp8_triton_device_context(packed):
-            _nvfp4_gemv_rows_kernel[grid](
-                X2, packed, scale, global_scale, Y,
-                M, N, K, packed.shape[1], _scale_groups(packed, scale),
-                X2.stride(0), packed.stride(0), packed.stride(1), scale.stride(0), scale.stride(1), Y.stride(0),
-                ROWS = ROWS, BLOCK_N = BN, BLOCK_K = BK,
-                SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0,
+            launch_eager(
+                _nvfp4_gemv_rows_kernel,
+                grid,
+                (X2, packed, scale, global_scale, Y,
+                 M, N, K, packed.shape[1], _scale_groups(packed, scale),
+                 X2.stride(0), packed.stride(0), packed.stride(1), scale.stride(0), scale.stride(1), Y.stride(0)),
+                5,
+                dict(ROWS = ROWS, BLOCK_N = BN, BLOCK_K = BK,
+                     SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0),
+                X2.device,
                 num_warps = warps, enable_fp_fusion = True,
             )  # fmt: skip
     except torch.cuda.OutOfMemoryError:
@@ -984,14 +998,18 @@ def _nvfp4_matmul_dx_fused(grad, packed, scale, global_scale):
     int64 = _needs_int64(G, buf, packed, scale)
     grid = (triton.cdiv(M, BM) * triton.cdiv(K, BK), split)
     with _fp8_triton_device_context(packed):
-        _nvfp4_matmul_dx_kernel[grid](
-            G, packed, scale, global_scale, buf,
-            M, N, K, packed.shape[1], _scale_groups(packed, scale),
-            G.stride(0), G.stride(1), packed.stride(0), packed.stride(1),
-            scale.stride(0), scale.stride(1), buf.stride(-2), buf.stride(-1), stride_s,
-            _per_split(N, split, BN),
-            BLOCK_M = BM, BLOCK_N = BN, BLOCK_K = BK, GROUP_M = 8,
-            SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0,
+        launch_eager(
+            _nvfp4_matmul_dx_kernel,
+            grid,
+            (G, packed, scale, global_scale, buf,
+             M, N, K, packed.shape[1], _scale_groups(packed, scale),
+             G.stride(0), G.stride(1), packed.stride(0), packed.stride(1),
+             scale.stride(0), scale.stride(1), buf.stride(-2), buf.stride(-1), stride_s,
+             _per_split(N, split, BN)),
+            5,
+            dict(BLOCK_M = BM, BLOCK_N = BN, BLOCK_K = BK, GROUP_M = 8,
+                 SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0),
+            G.device,
             num_warps = warps, num_stages = stages, enable_fp_fusion = True,
         )  # fmt: skip
         dX = _split_sum(buf, dX)
@@ -1248,8 +1266,7 @@ def _nvfp4_matmul_add_fwd(
     scale: torch.Tensor,
     global_scale: torch.Tensor,
 ) -> torch.Tensor:
-    """delta + X @ W.t() for X [M, K], rounded once. Where UNSLOTH_NVFP4_FUSED_MAX_ROWS lets the packed kernel run for
-    that many rows it still does, and hands over its float32 sum."""
+    """delta + X @ W.t() for X [M, K], rounded once."""
     raw = not _fake_or_dispatched(delta, X, packed, scale, global_scale)
     if raw and _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
         Y = _nvfp4_matmul_fwd_fused(

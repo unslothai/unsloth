@@ -34,19 +34,17 @@ export interface ExternalProviderConfig {
   reasoningConfig?: CustomReasoningConfig;
   requestUsage?: boolean;
   remoteToolsOnly?: boolean;
+  holdMcpTools?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
-  /** Ids typed into the manual box, kept whether or not the endpoint lists them. */
   manualModels?: string[];
-  /** The type as the backend stores it; absent means unknown. */
   backendProviderType?: string;
   maxOutputTokens?: number;
   /** Tokens before chats compact; unset uses 75% of the model's window. */
   autoCompactTokens?: number;
-  /** Minutes to wait for the first token; 0 = unlimited, unset uses the Settings limit. */
+  /** Minutes to await first token; 0 = unlimited, unset uses the Settings limit. */
   firstTokenTimeoutMinutes?: number;
-  /** Percent of the model's window; replaces autoCompactTokens. */
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
   compactionMode?: ProviderCompactionMode;
@@ -63,14 +61,13 @@ export interface ExternalProviderConfig {
   promptCacheTtl?: "5m" | "1h";
   isReasoningModel?: boolean;
   autoReloadModels?: boolean;
-  /** Unset = daily. */
   newModelCheck?: NewModelCheckInterval;
   openaiContainerTtlMinutes?: number;
   createdAt: number;
   updatedAt: number;
 }
 
-// Gemini excluded: its caching needs a separate cachedContents POST not yet implemented.
+// Gemini excluded: caching needs a separate, unimplemented cachedContents POST.
 const PROMPT_CACHING_PROVIDER_TYPES = new Set(["openai", "anthropic", "openrouter"]);
 
 export function supportsProviderPromptCaching(
@@ -163,10 +160,9 @@ export function parseServerTime(value: string): number {
   return Number.isFinite(time) ? time : Date.now();
 }
 
-/** Takes the server's row as it is; models, headers, reasoning and this browser's own options differ between add, edit and sync, so they stay with the caller. */
 export function savedConnectionFields(row: ProviderConfig) {
   return {
-    // Only the stored type decides what the backend accepts (legacy rows differ from the UI type).
+    // Only the stored type decides what the backend accepts (legacy rows' UI type differs).
     backendProviderType: row.provider_type,
     name: row.display_name,
     baseUrl: row.base_url ?? "",
@@ -182,6 +178,7 @@ export function savedConnectionFields(row: ProviderConfig) {
     requestUsage:
       row.provider_type === "custom" ? row.request_usage === true : undefined,
     remoteToolsOnly: row.remote_tools_only === true,
+    holdMcpTools: row.hold_mcp_tools === true,
     hasApiKey: row.has_api_key,
     shared: row.shared === true,
     updatedAt: parseServerTime(row.updated_at),
@@ -244,7 +241,6 @@ function hydrateProviderModelCapabilities(): void {
       }
     }
   } catch {
-    // Ignore invalid browser state; the backend registry will repopulate it.
   }
 }
 
@@ -256,7 +252,6 @@ function persistProviderModelCapabilities(): void {
       JSON.stringify(Object.fromEntries(REGISTRY_MODEL_CAPABILITIES)),
     );
   } catch {
-    // Ignore storage failures; capabilities remain valid for this session.
   }
 }
 
@@ -267,7 +262,6 @@ export function getProviderModelCapabilities(
   return REGISTRY_MODEL_CAPABILITIES.get(providerType);
 }
 
-/** SGLang and Vertex save their own type, but the registry lists them as custom and gemini. */
 function registryCapabilitiesFor(
   providerType: string,
 ): Record<string, ProviderModelCapability> | undefined {
@@ -287,7 +281,7 @@ export function setProviderModelCapabilities(
   persistProviderModelCapabilities();
 }
 
-/** Drop types the registry no longer lists, or stale capability flags latch forever. */
+/** Drop types the registry no longer lists, or stale capability flags never clear. */
 export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<string>): void {
   hydrateProviderModelCapabilities();
   const known = new Set(knownProviderTypes);
@@ -347,7 +341,7 @@ const CATALOG_VISION_PROVIDER_TYPES = new Set([
   "bedrock",
 ]);
 
-/** Same rule as the backend's _external_takes_mcp_images, so stripped images are not resent. */
+/** Matches backend _external_takes_mcp_images, so stripped images are not resent. */
 export function providerModelTakesMcpImages(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -645,7 +639,6 @@ export function connectionCheckNeedsModel(
   return providerType != null && CHAT_PROBED_PROVIDER_TYPES.has(providerType);
 }
 
-/** The /endpoints/openapi path is OpenAI-compatible, not native Vertex. */
 export function isVertexBaseUrl(baseUrl: string | null | undefined): boolean {
   const url = vertexUrl(baseUrl);
   return url != null && !url.pathname.toLowerCase().includes("/endpoints/openapi");
@@ -756,7 +749,7 @@ export function toExternalBackendProviderType(
   providerType: string | null | undefined,
 ): string | undefined {
   if (!providerType) return undefined;
-  // vLLM /v1/responses 400s on strict-alternation templates; route it to chat completions.
+  // vLLM /v1/responses 400s on strict-alternation templates; use chat completions.
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
   if (providerType === "llama_cpp") return "llama_cpp";
@@ -764,7 +757,6 @@ export function toExternalBackendProviderType(
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // "openai" would send SGLang to /v1/responses.
   if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
-  // Vertex speaks the native Gemini API at another host.
   if (providerType === "vertex") return "gemini";
   if (providerType === LEGACY_CUSTOM_PROVIDER_TYPE) {
     return LEGACY_CUSTOM_PROVIDER_TYPE;
@@ -776,7 +768,6 @@ export function toExternalBackendProviderType(
 
 export const EXTERNAL_PROVIDERS_KEY = "unsloth_chat_external_providers";
 const EXTERNAL_PROVIDER_KEYS_KEY = "unsloth_chat_external_provider_keys";
-export const CONNECTIONS_ENABLED_KEY = "unsloth_chat_connections_enabled";
 const EXTERNAL_MODEL_PREFIX = "external::";
 
 function canUseStorage(): boolean {
@@ -929,26 +920,6 @@ function fromUnknownProvider(value: unknown): ExternalProviderConfig | null {
   };
 }
 
-export function loadConnectionsEnabled(): boolean {
-  if (!canUseStorage()) return true;
-  try {
-    const raw = localStorage.getItem(CONNECTIONS_ENABLED_KEY);
-    if (raw == null) return true;
-    return raw === "true";
-  } catch {
-    return true;
-  }
-}
-
-export function saveConnectionsEnabled(enabled: boolean): void {
-  if (!canUseStorage()) return;
-  try {
-    localStorage.setItem(CONNECTIONS_ENABLED_KEY, enabled ? "true" : "false");
-  } catch {
-    // ignore
-  }
-}
-
 const NEW_CONNECTION_PREFIX = "new:";
 
 export function newConnectionRequest(providerType?: string | null): string {
@@ -1005,7 +976,6 @@ export function saveNewModelCheckAt(providerId: string, at: number): void {
   }
 }
 
-// Switched-off rows, kept so their browser-only options survive a reload.
 export const DISABLED_EXTERNAL_PROVIDERS_KEY = "unsloth_chat_external_providers_disabled";
 
 export function loadExternalProviders(
@@ -1090,7 +1060,7 @@ export function pruneExternalProviderApiKeys(providerIds: Iterable<string>): voi
     }
     if (changed) saveRawKeyMap(keys);
   } catch {
-    // Keep legacy data untouched when storage is unavailable.
+    // Keep legacy data as is if storage is unavailable.
   }
 }
 

@@ -1197,6 +1197,8 @@ def test_compiled_blocks_under_group_offload_skip_hook_tracing():
         def __init__(self):
             super().__init__()
             self.blocks = blocks
+            # A tensor outside the blocks: without one diffusers never waits for a streamed block.
+            self.register_buffer("outside", torch.ones(1))
 
         def forward(self, x):
             for block in self.blocks:

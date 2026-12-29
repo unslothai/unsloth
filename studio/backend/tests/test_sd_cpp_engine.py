@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 import sys
 import time
@@ -103,6 +104,7 @@ def test_find_rejects_unrelated_ubuntu_sd_on_path(tmp_path, monkeypatch, caplog)
 
     monkeypatch.setattr(eng.subprocess, "run", _run)
     monkeypatch.setattr(eng, "windows_hidden_subprocess_kwargs", lambda: {"startupinfo": hidden})
+    monkeypatch.setattr(eng, "logger", logging.getLogger(eng.__name__))
 
     assert find_sd_cpp_binary() is None
     assert "does not identify stable-diffusion.cpp" in caplog.text
@@ -681,6 +683,7 @@ def test_default_run_log_is_compact_and_omits_user_text_and_paths(
 ):
     monkeypatch.setattr(eng, "_verbose_native_logs", lambda: False)
     caplog.set_level("INFO", logger = eng.__name__)
+    monkeypatch.setattr(eng, "logger", logging.getLogger(eng.__name__))
     e = _engine(tmp_path)
     out = tmp_path / "private-output.png"
     _patch_popen(monkeypatch, lines = ["done"], returncode = 0, out_file = out)
@@ -718,6 +721,7 @@ def test_default_run_log_is_compact_and_omits_user_text_and_paths(
 def test_verbose_run_log_keeps_argv_but_redacts_prompts(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(eng, "_verbose_native_logs", lambda: True)
     caplog.set_level("INFO", logger = eng.__name__)
+    monkeypatch.setattr(eng, "logger", logging.getLogger(eng.__name__))
     e = _engine(tmp_path)
     out = tmp_path / "img.png"
     _patch_popen(monkeypatch, lines = ["done"], returncode = 0, out_file = out)

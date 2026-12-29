@@ -41,11 +41,12 @@ def test_listing_takes_over_each_id_once_it_reports_it():
     rows = source[rows_start:rows_end]
 
     call = rows[rows.index("orderRecommendedRows({") :]
-    call = call[: call.index("\n    });")]
-    # Arguments compare as a set, so additions don't break this.
+    call = call[: call.index("\n    })")]
     args = {line.strip() for line in call.splitlines()[1:]}
+    # Small shared GPUs reorder the seeds, so only their source is fixed.
+    seeds = [arg for arg in args if re.match(r"seeds: .*\bcatalogSeedRows,$", arg)]
+    assert seeds, f"orderRecommendedRows no longer gets the catalog rows as seeds: {sorted(args)}"
     for arg in (
-        "seeds: catalogSeedRows,",
         "results: recommendedSearch.results,",
         "keep,",
         "deviceFiltered,",

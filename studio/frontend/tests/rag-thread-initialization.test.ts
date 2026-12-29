@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as ragSourceUtils from "../src/features/chat/utils/rag-source.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
 import * as sourceDropPolicy from "../src/features/rag/components/source-drop-policy.ts";
 import {
@@ -34,7 +35,7 @@ function harness(
     itemId?: string;
     storedIds?: string[];
     row?: AnnouncedRow;
-    ragSource?: { type: "thread" } | { type: "kb"; kbId: string };
+    ragSource?: ragSourceUtils.RagSource;
   } = {},
 ) {
   let initialized = options.initialized ?? false;
@@ -189,6 +190,7 @@ function harness(
           select: (s: { filesPanelCollapsed: boolean; setFilesPanelCollapsed: () => void }) => unknown,
         ) => select({ filesPanelCollapsed: false, setFilesPanelCollapsed: () => {} }),
       },
+      "@/features/chat/utils/rag-source": ragSourceUtils,
       "@/features/chat/hooks/use-rag-tool-disabled": {
         useRagToolDisabled: () => false,
       },
@@ -326,7 +328,7 @@ function harness(
     unmount() {
       cleanups.splice(0).forEach((cleanup) => cleanup());
     },
-    setRagSource(source: { type: "thread" } | { type: "kb"; kbId: string }) {
+    setRagSource(source: ragSourceUtils.RagSource) {
       state.ragSource = source;
     },
     get tree() {

@@ -53,7 +53,7 @@ export function isHubFetchError(error: unknown): error is HubFetchError {
 }
 
 const remoteOfflineUntilByOrigin = new Map<string, number>();
-// Cleared only by a success, so the cause outlives the backoff window.
+// Cleared only by success, so the cause outlives the backoff window.
 const lastFailureByOrigin = new Map<string, HubFailure>();
 
 function isNavigatorOffline(): boolean {

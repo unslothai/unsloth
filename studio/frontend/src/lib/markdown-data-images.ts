@@ -209,6 +209,5 @@ export function withDataImageSupport(
   allowedTags: Record<string, string[]>,
   beforeHarden: Pluggable[] = [],
 ): Pluggable[] {
-  // Replies mention tags in prose, so none are unwrapped.
   return literalTagPipeline(allowedTags, ["data"], beforeHarden, false);
 }

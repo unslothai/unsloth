@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import functools
 import os
 import threading
 import time
 from typing import Any, Callable, Optional
 
+from core.inference import media_load_ids
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -203,7 +205,8 @@ def plan_for_load(
     if not accelerator_ok(binary):
         return None
     if limit_of is None:
-        from .sd_cpp_multigpu import card_limit_mib as limit_of
+        from .sd_cpp_multigpu import card_limit_mib
+        limit_of = functools.partial(card_limit_mib, capped = True)
     host_room = host_room or host_room_mib
     diffusion, encoders, vae = model_sizes(files)
     cards = [int(o) for o in selection.secondaries if int(o) != int(primary)]
@@ -464,6 +467,7 @@ class ReplicaPool:
                     raise
                 # Retired even past the one retry, so later requests stop landing on a server that failed.
                 self._retire(lane, f"failed a render: {str(exc)[:300]}")
+                media_load_ids.forget_key("diffusion")
                 if retried:
                     raise
                 with self._cond:
@@ -476,6 +480,7 @@ class ReplicaPool:
                 )
                 retried = True
                 front = True
+                primary_only = primary_only or self._retry_on_primary(exc)
             finally:
                 self._release(lane)
 
@@ -577,6 +582,9 @@ class ReplicaPool:
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)
+
+    def _retry_on_primary(self, exc: BaseException) -> bool:
+        return False
 
     def _acquire(
         self,
@@ -683,6 +691,25 @@ class ReplicaPool:
             return lane
         return None
 
+    def lost_a_server(self) -> bool:
+        with self._cond:
+            if self.closed:
+                return False
+            lost = [
+                lane
+                for lane in self.lanes
+                if lane.status in ("refused", "dead")
+                or lane.status == "ready"
+                and (lane.server is None or not lane.server.is_alive())
+            ]
+        return any(
+            self._room_is_back(lane) and self._price_lane(lane, host_room_mib()).fits
+            for lane in lost
+        )
+
+    def _room_is_back(self, lane: Any) -> bool:
+        return True
+
     def _release(self, target: Any) -> None:
         with self._cond:
             if target == PRIMARY:
@@ -764,7 +791,10 @@ class ReplicaPool:
         diffusion, encoders, vae = model_sizes(self.state.files)
         return price_replica(
             ordinal = lane.ordinal,
-            limit_mib = card_limit_mib(lane.ordinal),
+            # The load's own budget, as in its server's --max-vram: the slider may have moved since.
+            limit_mib = card_limit_mib(
+                lane.ordinal, capped = True, fraction = getattr(self.state, "vram_fraction", None)
+            ),
             diffusion_mib = diffusion,
             text_encoder_mib = encoders,
             vae_mib = vae,

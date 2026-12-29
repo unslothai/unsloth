@@ -181,7 +181,7 @@ if platform.system() == "Windows":
 
 
 def _hip_sdk_hipinfo() -> str | None:
-    """AMD torch wheels ship an unsigned hipinfo.exe that Smart App Control blocks; skip our own."""
+    """AMD torch wheels' unsigned hipinfo.exe trips Smart App Control; skip ours."""
     _own = [
         os.path.normcase(os.path.abspath(d)) + os.sep
         for d in (sys.prefix, os.path.dirname(sys.executable or ""))
@@ -7600,11 +7600,14 @@ def load_prebuilt_metadata(install_dir: Path) -> dict[str, Any] | None:
 
 def default_managed_llama_dir() -> Path:
     """The managed llama.cpp install root, mirroring setup.sh and the updater:
-    the UNSLOTH_LLAMA_CPP_PATH override, else <custom studio home>/llama.cpp,
-    else the legacy ~/.unsloth/llama.cpp."""
+    the UNSLOTH_LLAMA_CPP_PATH override, else $UNSLOTH_HOME/llama.cpp, else
+    <custom studio home>/llama.cpp, else the legacy ~/.unsloth/llama.cpp."""
     override = (os.environ.get("UNSLOTH_LLAMA_CPP_PATH") or "").strip()
     if override:
         return Path(override).expanduser()
+    master = (os.environ.get("UNSLOTH_HOME") or "").strip()
+    if master:
+        return Path(master).expanduser() / "llama.cpp"
     home = (os.environ.get("UNSLOTH_STUDIO_HOME") or os.environ.get("STUDIO_HOME") or "").strip()
     if home:
         root = Path(home).expanduser()
@@ -10451,14 +10454,15 @@ def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
 
 
 def _rocm_torch_preferred() -> bool:
-    if (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
+    installed = _installed_torch_is_rocm()
+    if installed is not None:
+        return installed
+    return (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
         "1",
         "true",
         "yes",
         "on",
-    ):
-        return True
-    return _installed_torch_is_rocm() is True
+    )
 
 
 def _auto_host_following_rocm_torch(host: HostInfo) -> HostInfo:
@@ -11174,8 +11178,8 @@ def parse_args() -> argparse.Namespace:
         action = "store_true",
         help = (
             "Exit 0 when Automatic selection follows ROCm torch on a mixed NVIDIA+AMD "
-            "host (UNSLOTH_FORCE_ROCM_TORCH set or the installed torch is a ROCm build, "
-            "and no backend named), else 1. Lets setup.sh build llama.cpp by the same rule."
+            "host: no explicit backend and a ROCm build of torch, or "
+            "UNSLOTH_FORCE_ROCM_TORCH if torch is absent. Otherwise exit 1."
         ),
     )
     resolve_group.add_argument(

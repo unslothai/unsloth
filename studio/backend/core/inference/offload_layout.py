@@ -131,7 +131,7 @@ def layout_from_gguf(
         from gguf import GGUFEndian, GGUFReader, GGUFValueType
 
         class _LayoutReader(GGUFReader):
-            # GGUFReader makes a numpy view per array element, which takes seconds for a vocabulary.
+            # GGUFReader makes a numpy view per array element, slow for a vocabulary.
             def _get_field_parts(self, orig_offs, raw_type):
                 if raw_type != GGUFValueType.ARRAY:
                     return super()._get_field_parts(orig_offs, raw_type)

@@ -63,6 +63,7 @@ export interface ListLorasResponse {
 }
 
 export interface LoadModelRequest {
+  strata_local_only?: boolean;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";
@@ -111,9 +112,9 @@ export interface LoadModelRequest {
   load_mode?: string | null;
   spec_draft_cache_type?: string | null;
   ctx_checkpoints?: number | null;
-  /** MiB; null = default 8192, 0 disables, -1 unlimited */
+  /** MiB; null = 8192, 0 off, -1 unlimited */
   cache_ram?: number | null;
-  /** Managed flags get a 4xx; null inherits, [] means none. */
+  /** Managed flags get a 4xx; null inherits, [] none. */
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[] | null;
   tensor_parallel?: boolean | null;
@@ -137,7 +138,7 @@ export interface ValidateModelResponse {
   display_name?: string | null;
   is_gguf?: boolean;
   is_diffusion?: boolean;
-  /** When true, is_diffusion false means unknown. */
+  /** True means is_diffusion false is unknown. */
   diffusion_unknown?: boolean;
   is_lora?: boolean;
   is_vision?: boolean;
@@ -145,7 +146,7 @@ export interface ValidateModelResponse {
   custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
   context_length?: number | null;
-  /** Max gpu-layers is this + 1, for the output layer. */
+  /** Max gpu-layers is this + 1 (output layer). */
   layer_count?: number | null;
   moe_layer_count?: number | null;
   chat_template?: string | null;
@@ -194,7 +195,7 @@ export interface GgufVariantsResponse {
   variant_format?: string | null;
   engram_tables?: EngramTableDetail[];
   engram_supported?: boolean | null;
-  /** Separate-file drafters the repo or cache has; null when the Hub's list was not available. */
+  /** Separate-file drafters; null if the Hub list was unavailable. */
   drafter_kinds?: string[] | null;
   extras_pending?: boolean;
 }
@@ -238,7 +239,7 @@ export interface LoadModelResponse {
   is_gguf?: boolean;
   gguf_variant?: string | null;
   is_local_model?: boolean;
-  /** Typed unknown so an older backend cannot render "undefined GB"; see parseCarveoutAdvice. */
+  /** Typed unknown so an older backend can't render "undefined GB"; see parseCarveoutAdvice. */
   carveout_advice?: unknown;
   memory_warning?: string | null;
   is_diffusion?: boolean;
@@ -327,7 +328,7 @@ export interface LoadModelResponse {
   requested_parallel_slots?: number | null;
   reasoning_budget?: number;
   reasoning_budget_message?: string;
-  /** Value before LLAMA_ARG_THINK_BUDGET*; clients can resend it. */
+  /** Pre-LLAMA_ARG_THINK_BUDGET* value; clients can resend it. */
   // biome-ignore lint/style/useNamingConvention: API schema
   requested_reasoning_budget?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -373,7 +374,9 @@ export interface InferenceStatusResponse {
   is_diffusion?: boolean;
   diffusion_requested_ngl?: number | null;
   gguf_variant?: string | null;
+  audio_gguf_file?: string | null;
   memory_warning?: string | null;
+  gpu_memory_squeezed?: boolean | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;
@@ -565,6 +568,12 @@ export interface ApiMonitorQueue {
   free: number;
 }
 
+export interface ApiMonitorModel {
+  model: string;
+  context_length?: number | null;
+  queue?: ApiMonitorQueue | null;
+}
+
 export interface ApiMonitorResponse {
   status: "idle" | "ready" | "generating";
   server_time?: number;
@@ -572,7 +581,9 @@ export interface ApiMonitorResponse {
   context_length?: number | null;
   active_requests: number;
   queue?: ApiMonitorQueue | null;
-  /** Only explicit false means disabled; older backends omit it. */
+  /** Can serve while `active_model` is null; older backends omit it. */
+  additional_models?: ApiMonitorModel[];
+  /** Only false means disabled; older backends omit it. */
   logging_enabled?: boolean;
   entries: ApiMonitorEntry[];
 }
@@ -688,9 +699,10 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  confirm_paid_images?: boolean;
   create_image_server?: string;
-  /** Temporary chats' tool outputs stay unlisted until the chat is saved. */
   temporary_chat?: boolean;
+  temporary_chat_draft?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
@@ -699,8 +711,10 @@ export interface OpenAIChatCompletionsRequest {
   bypass_permissions?: boolean;
   rag_scope?: {
     kb_id?: string;
+    kb_ids?: string[];
     project_id?: string;
     thread_id?: string;
+    main_thread_id?: string;
     default_top_k: number;
     mode: "hybrid" | "lexical" | "dense";
     autoinject?: boolean;
@@ -719,6 +733,7 @@ export interface OpenAIChatCompletionsRequest {
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
   background_tool_calls?: boolean;
+  no_questions?: "skipped" | "queued";
   session_id?: string;
   user_message_id?: string;
   cancel_id?: string;
@@ -762,6 +777,7 @@ export interface OpenAIChatChunk {
   timings?: Record<string, number>;
   quote_cut?: boolean;
   repeating?: boolean;
+  token_limit?: boolean;
   reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
@@ -782,7 +798,7 @@ export interface OpenAIChatChunk {
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;
-    summary_source?: "unsloth";
+    summary_source?: "unsloth" | "provider";
     summary_failed?: boolean;
     summary_covered?: number;
     boundary_anchor?: string;

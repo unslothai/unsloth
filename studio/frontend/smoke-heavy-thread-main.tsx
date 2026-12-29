@@ -34,6 +34,7 @@ const STUBBED_API: ReadonlyArray<readonly [RegExp, string]> = [
   [/\/api\/rag\/knowledge-bases(\?|$)/, '{"knowledge_bases":[]}'],
   [/\/api\/mcp\/servers\/?(\?|$)/, "[]"],
   [/\/api\/settings\/systemone$/, "{}"],
+  [/\/api\/settings\/token-limit$/, '{"enabled":false,"meters":[]}'],
 ];
 
 const stubbedApiCalls: string[] = [];

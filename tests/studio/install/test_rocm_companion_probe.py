@@ -111,6 +111,14 @@ class TestCompanionProbe:
         _install(venv, "torchaudio", "2.8.0+rocm6.4.2")
         assert _run(venv) == "torchvision==0.23.0+rocm6.4.2 (payload damaged)"
 
+    def test_a_signed_library_keeps_the_fast_path(self, venv):
+        # A certificate makes the file larger than its RECORD row.
+        _install(venv, "torch", "2.8.0+rocm6.4.2")
+        _install(venv, "torchvision", "0.23.0+rocm6.4.2")
+        with (venv / "torchvision" / "__init__.py").open("a", encoding = "utf-8") as handle:
+            handle.write("# certificate\n")
+        assert _run(venv) == ""
+
     def test_absent_companion_is_not_a_mismatch(self, venv):
         _install(venv, "torch", "2.8.0+rocm6.4.2")
         _install(venv, "torchvision", "0.23.0+rocm6.4.2")

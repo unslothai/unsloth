@@ -852,7 +852,7 @@ def test_tp_still_refuses_mla_key_value_expansion():
     model = build(lora = False)
     attn = model.model.layers[0].self_attn
     attn.kv_b_proj = torch.nn.Linear(8, 8, bias = False)
-    with pytest.raises(ValueError, match = "multi-head latent attention"):
+    with pytest.raises(ValueError, match = "latent attention layout"):
         tpn.derive_tp_plan(model, 2)
 
 

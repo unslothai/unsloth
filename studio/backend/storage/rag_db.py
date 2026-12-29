@@ -158,6 +158,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             name TEXT NOT NULL,
             root_device INTEGER,
             root_inode INTEGER,
+            root_stable_identity TEXT,
             delete_remove_index INTEGER,
             auto_sync INTEGER NOT NULL DEFAULT 1,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -211,6 +212,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             checked INTEGER NOT NULL DEFAULT 0,
             error TEXT,
             successor_kind TEXT,
+            periodic INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             started_at TEXT,
             completed_at TEXT
@@ -265,6 +267,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Not backfilled: created_at cannot recover order within a compaction epoch.
     if "archive_ordinal" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN archive_ordinal INTEGER")
+    if "unread_pages" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN unread_pages TEXT")
     chunk_cols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)").fetchall()}
     if "page_char_start" not in chunk_cols:
         conn.execute("ALTER TABLE chunks ADD COLUMN page_char_start INTEGER")
@@ -346,11 +350,18 @@ def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE linked_folder_sync_jobs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0"
         )
+    # 1 while only the rescan timer wants the job; 0 once a user asked for it
+    if job_cols and "periodic" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN periodic INTEGER NOT NULL DEFAULT 0"
+        )
     folder_cols = {r[1] for r in conn.execute("PRAGMA table_info(linked_folders)").fetchall()}
     if folder_cols and "withheld_paths" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN withheld_paths TEXT")
     if folder_cols and "failed_files" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN failed_files TEXT")
+    if folder_cols and "root_stable_identity" not in folder_cols:
+        conn.execute("ALTER TABLE linked_folders ADD COLUMN root_stable_identity TEXT")
     if folder_cols and "scan_report" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN scan_report TEXT")
     if folder_cols and "last_change_at" not in folder_cols:

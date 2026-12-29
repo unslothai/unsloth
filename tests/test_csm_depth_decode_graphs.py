@@ -47,7 +47,7 @@ def csm():
         head_dim = 16,
     )
     config = CsmConfig(
-        # input_ids' last dim must not pass for the sequence length.
+        # input_ids' last dim must not pass for sequence length.
         **small,
         num_codebooks = 16,
         vocab_size = 64,

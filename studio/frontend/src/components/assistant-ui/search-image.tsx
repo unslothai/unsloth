@@ -3,7 +3,8 @@
 
 "use client";
 
-import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
 import { authFetch } from "@/features/auth";
 import { type SearchImageEntry, searchImagePath } from "@/features/chat";
 import { openLink } from "@/lib/open-link";
@@ -13,6 +14,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -127,6 +129,9 @@ export function SearchImageThumb({
   const href = image.status === "loaded" ? entry.source : undefined;
   const label = entry.title || entry.domain || "Image";
 
+  const listed = useMemo(() => (image.status === "failed" ? [] : [viewerImage(entry)]), [entry, image.status]);
+  useSessionImages(ref, listed);
+
   if (image.status === "failed") return null;
 
   return (
@@ -150,7 +155,8 @@ export function SearchImageThumb({
         ];
         const images =
           entries.length > 0 ? entries.map(viewerImage) : [viewerImage(entry)];
-        openImageViewer(
+        openSessionImage(
+          event.currentTarget,
           images,
           Math.max(
             0,
