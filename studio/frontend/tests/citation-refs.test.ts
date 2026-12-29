@@ -171,6 +171,8 @@ test("a copied reply loses its source marks", () => {
     ["Due [1]  \nand £25 [2]\r\nlate.", "Due  \nand £25\r\nlate."],
     ["| Rent |\n| --- |\n| £950 [1] |", "| Rent |\n| --- |\n| £950 |"],
     ["Bins 【1】free, 家賃【2】です", "Bins free, 家賃です"],
+    ["Pay the rent[1].The fee is £25[2].", "Pay the rent.The fee is £25."],
+    ["£950 [1], [9]. £25 [9] [2]. Due ([1]; [9]; [2]).", "£950 [9]. £25 [9]. Due ([9])."],
     ["<b>Rent [1]</b>, the <code> tag [2].", "<b>Rent</b>, the <code> tag."],
     ["A <code>b</code> c [1], <code>d</code>.", "A <code>b</code> c, <code>d</code>."],
   ])
@@ -189,6 +191,9 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "https://a.example/?q=[1]",
     "See [1].\n\n[1]: https://a.example",
     "Under clause [7].",
+    "Open report[1].pdf or Müllplan-2024[1].docx.",
+    "Under clauses [7], [8] and [1, 9].",
+    "Read grid[1][9].",
     "| No. | Rule |\n| --- | --- |\n| [1] | Noise |",
     "| Files |\n| --- |\n| [1] lease.pdf<br>[2] rota.pdf |",
     "[2] lease.pdf\n1. [3] rota.pdf",

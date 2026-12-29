@@ -299,8 +299,20 @@ function untouchable(markdown: string) {
   return { codeLines, spans };
 }
 
-const MARKS = `(?:${MARKER.source})(?:[ \\t,;،、，]*(?:${MARKER.source}))*`;
+const BETWEEN = String.raw`[ \t,;،、，]*`;
+const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
 const MARKS_IN_TEXT = new RegExp(String.raw`\(${MARKS}\)|${MARKS}`, "gi");
+const MARK_AND_GAP = new RegExp(`(?:${MARKER.source})${BETWEEN}`, "gi");
+const LAST_GAP = new RegExp(String.raw`${BETWEEN}(?=\)?$)`);
+
+function unknownMarks(marks: string, known: ReadonlySet<number>): string {
+  const left = marks
+    .replace(MARK_AND_GAP, (...match) =>
+      citedNumbers(match).every((number) => known.has(number)) ? "" : match[0],
+    )
+    .replace(LAST_GAP, "");
+  return left === "()" ? "" : left;
+}
 
 /** "Rule [1] covers", or a line or cell that starts with "[1]", is not about a source. */
 function belongsToText(
@@ -311,6 +323,8 @@ function belongsToText(
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
+  // report[1].pdf
+  if (/[\p{L}\p{N}_-]$/u.test(before) && /^\.[a-z]/.test(after)) return true;
   return (
     (writtenInFile || /[A-Za-z_]$/.test(before)) &&
     /^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) &&
@@ -377,16 +391,18 @@ export function withoutSourceMarks(
     const line = markdown.lastIndexOf("\n", from - 1) + 1;
     const before = markdown.slice(line, from);
     const after = markdown.slice(to, to + 8);
+    const left = unknownMarks(marks, known);
     if (
-      numbers.every((number) => known.has(number)) &&
+      left !== marks &&
+      !(left && /[A-Za-z_]$/.test(before)) &&
       !belongsToText(
         before,
         after,
         numbers.some((number) => inFiles.has(number)),
       )
     ) {
-      const gap = /^[\p{L}\p{N}]/u.test(after);
-      kept += markdown.slice(at, gap ? from : line + before.trimEnd().length);
+      const gap = left || /^[\p{L}\p{N}]/u.test(after);
+      kept += markdown.slice(at, gap ? from : line + before.trimEnd().length) + left;
       at = to;
     }
   }
