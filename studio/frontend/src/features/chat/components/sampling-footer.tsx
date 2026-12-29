@@ -8,7 +8,7 @@ import { authFetch } from "@/features/auth";
 import { type TranslationKey, translate, useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { toast } from "@/lib/toast";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   readSavedSampling,
   writeSavedSampling,
@@ -21,8 +21,8 @@ import {
   samplingPayload,
   samplingSaveStatus,
 } from "../lib/sampling-memory";
-import type { modelOnPage, threadCapturesSampling } from "../stores/chat-runtime-store";
-import type { useRunSettingsStore } from "../stores/compare-settings-store";
+import type { modelOnPage } from "../stores/chat-runtime-store";
+import type { threadCapturesSampling, useRunSettingsStore } from "../stores/compare-settings-store";
 import type { InferenceStatusResponse } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import type { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
@@ -65,6 +65,7 @@ export default function SamplingFooter({
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveAfterLoad, setSaveAfterLoad] = useState(false);
+  const waitingSave = useRef<object | null>(null);
   // Until the first read lands, its older result would overwrite an edit or save.
   const [loaded, setLoaded] = useState(false);
   const rememberId = useId();
@@ -208,8 +209,17 @@ export default function SamplingFooter({
 
   // What the untouched sliders will show is known only once the model is loaded.
   const saveOnceLoaded = async () => {
+    const waiting = (waitingSave.current = {});
     setSaveAfterLoad(true);
-    if (await whenLoaded()) await save();
+    const arrived = await whenLoaded();
+    if (waitingSave.current !== waiting) return;
+    if (arrived) await save();
+    setSaveAfterLoad(false);
+  };
+
+  const changeRemember = (checked: boolean) => {
+    setRemember(checked);
+    waitingSave.current = null;
     setSaveAfterLoad(false);
   };
 
@@ -247,7 +257,7 @@ export default function SamplingFooter({
             aria-describedby={statusId}
             checked={remember}
             disabled={!loaded}
-            onCheckedChange={(checked) => setRemember(checked === true)}
+            onCheckedChange={(checked) => changeRemember(checked === true)}
           />
           <label
             htmlFor={rememberId}

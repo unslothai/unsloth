@@ -34,6 +34,7 @@ import {
   mergeThreadScopedSettingsIntoRow,
   sendThreadScopedSettingsBeacon,
   settleThreadScopedSettingsForCopy as settleChatSettingsForCopy,
+  threadCapturesSampling as chatCapturesSampling,
   threadScopedDefault,
   useChatRuntimeStore,
 } from "./chat-runtime-store";
@@ -214,6 +215,10 @@ function presetIn(
 
 function maxTokensIn(threadId: string | null | undefined): number | undefined {
   return useCompareSettingsStore.getState().maxTokensByChat[threadId ?? ""];
+}
+
+export function threadCapturesSampling(): boolean {
+  return useCompareSettingsStore.getState().openId !== null || chatCapturesSampling();
 }
 
 export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {

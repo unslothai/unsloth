@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import { installLocalStorageFake } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { jsxRuntime, open as openView, react } from "./helpers/component-view.ts";
 import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -425,3 +427,83 @@ test("a chat opened before the model arrives does not hand the text to the one b
   arrive(B);
   assert.deepEqual([A, B].map((id) => live().paramsByModel[id].systemPrompt), ["Review.", "Be a teacher."]);
 });
+
+const { useRunSettingsStore, openCompareSettings, closeCompareSettings, threadCapturesSampling: holdsSampling } = await import("../src/features/chat/stores/compare-settings-store.ts");
+
+/** The real footer, as chat-settings-sheet shows it. */
+async function footer(kept: Params | null) {
+  const samplingMemory = await import("../src/features/chat/lib/sampling-memory.ts");
+  const writes: Array<[string, Params | null]> = [];
+  const { default: SamplingFooter } = loadWithStubs<{ default: (props: Record<string, unknown>) => unknown }>(
+    new URL("../src/features/chat/components/sampling-footer.tsx", import.meta.url),
+    {
+      react,
+      "react/jsx-runtime": jsxRuntime,
+      "@/components/ui/button": { Button: "Button" },
+      "@/features/auth": { authFetch: async () => Response.json({ inference: RECOMMENDED[live().params.checkpoint] }) },
+      "@/i18n": { translate: (key: string) => key, useT: () => (key: string) => key },
+      "@/lib/format-fastapi-error": {},
+      "../api/model-sampling-defaults-api": {
+        readSavedSampling: async () => kept,
+        writeSavedSampling: async (id: string, values: Params | null) => void writes.push([id, values]),
+      },
+      "../api/recommended-sampling": { readUnloadedRecommendedSampling: async () => ({ temperature: 1, topP: 0.95, topK: 64 }) },
+      "../lib/sampling-memory": samplingMemory,
+    },
+  );
+  const view = openView(SamplingFooter, () => ({
+    store: Object.assign((select: (state: ReturnType<typeof useRunSettingsStore.getState>) => unknown) => select(useRunSettingsStore.getState()), {
+      getState: useRunSettingsStore.getState,
+    }),
+    notify: { success() {}, error() {} },
+    Checkbox: "Checkbox",
+    defaults: DEFAULT_INFERENCE_PARAMS,
+    qwenThinking: () => null,
+    modelOf: modelOnPage,
+    chatHoldsSampling: holdsSampling,
+    readsThinking: async () => null,
+  }));
+  await view.settle();
+  return { ...view, writes, remember: async (on: boolean) => {
+    view.find("Checkbox")[0].props.onCheckedChange(on);
+    await view.settle();
+  } };
+}
+
+test("Reset in a Compare while a model loads leaves that model's own settings alone", async () => {
+  useBoth();
+  pick(B);
+  openCompareSettings("compare");
+  const view = await footer(null);
+  await view.click("chatExtras.samplingFooter.reset");
+  closeCompareSettings();
+  assert.deepEqual(remembered(B, ALL), OF_B);
+  assert.match(
+    readSrc("features/chat/chat-settings-sheet.tsx"),
+    /import \{[^}]*\bthreadCapturesSampling\b[^}]*\} from "\.\/stores\/compare-settings-store"/,
+  );
+});
+
+for (const [then, expected] of [["nothing", 1], ["forget", 0], ["untick", 0], ["untick, tick and save", 1]] as const) {
+  test(`Save during a load, then ${then}: saved ${expected} time(s) when the model is there`, async () => {
+    const [saveLabel, forgetLabel] = ["saveSettings", "forgetSettings"].map((name) => `chatExtras.samplingFooter.${name}`);
+    useBoth();
+    const lease = live().beginModelLoading("loading")!;
+    pick(B);
+    const view = await footer({ temperature: 0.6 });
+    await view.click(saveLabel);
+    assert.equal(view.has(saveLabel), false);
+    if (then !== "nothing") await view.remember(false);
+    if (then === "forget") await view.click(forgetLabel);
+    if (then === "untick, tick and save") {
+      await view.remember(true);
+      await view.click(saveLabel);
+    }
+    arrive(B);
+    live().endModelLoading(lease);
+    await elapse(600);
+    await view.settle();
+    assert.equal(view.writes.filter(([id, values]) => id === B && values).length, expected);
+    if (then === "forget") assert.deepEqual(view.writes, [[B, null]]);
+  });
+}
