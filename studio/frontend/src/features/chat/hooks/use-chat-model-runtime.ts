@@ -1731,6 +1731,12 @@ export function useChatModelRuntime() {
             // Adopt this pick's own pin, or Apply would reload an earlier resident.
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
+              // The previous model's file access must not follow, or Reload opens that file.
+              ...(modelId !== selectedCheckpoint ||
+              (previousGgufVariant &&
+                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null))
+                ? { activeNativePathToken: null, activeNativePathExpiresAtMs: null }
+                : {}),
             });
             useChatRuntimeStore
               .getState()
@@ -1738,6 +1744,7 @@ export function useChatModelRuntime() {
             applyActiveModelStatusToStore(confirmedStatus, {
               previousCheckpoint: selectedCheckpoint,
               previousGgufVariant,
+              openingChat: adoptOnly,
             });
             syncModelCapabilities(modelId, confirmedStatus);
             // Keep the pick's GPU selection; hydration would widen it back.

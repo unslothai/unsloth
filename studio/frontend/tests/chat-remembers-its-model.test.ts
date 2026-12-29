@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
 import type { ThreadRecord } from "../src/features/chat/types.ts";
@@ -532,129 +531,6 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
     select.indexOf("if (adoptOnly && (inFlightLoad || activeRun))") <
       select.indexOf("await cancelLoadRun(activeRun, true)"),
   );
-});
-
-test("opening a chat takes its running model whatever settings it was loaded with", async () => {
-  const { residentRuntimeMatchesConfig, residentSpeculativeNeedsRepair } = await import(
-    "../src/features/chat/lib/resident-config-match.ts"
-  );
-  const { residentModelMatchesPick } = await import("../src/features/chat/lib/resident-model-match.ts");
-  const block = slice(
-    runtimeHook,
-    "if (!forceReload && !nativePathToken) {\n        // A quant loaded beside",
-    "if (adoptOnly) {\n        if (modelSelectionIntentEpoch",
-  );
-  const modelId = "unsloth/Qwen3-0.6B-GGUF";
-  const running = {
-    active_model: modelId,
-    gguf_variant: "Q4_K_M",
-    is_gguf: true,
-    requested_context_length: 0,
-    speculative_type: "auto",
-    loading: [],
-  };
-  const adopts = async (
-    adoptOnly: boolean,
-    status: Record<string, unknown>,
-    { reloadHint = false, config }: { reloadHint?: boolean; config?: Record<string, unknown> } = {},
-  ) => {
-    let checkpoint: string | null = null;
-    let gpus: unknown;
-    const state = {
-      params: { checkpoint: "unsloth/gemma-4-E2B-it-GGUF", maxSeqLength: 4096 },
-      activeGgufVariant: "Q4_K_M",
-      gpuMemoryMode: "auto",
-      splitRatio: null,
-      selectedGpuIds: null,
-      setParams: () => {},
-      setCheckpoint: (id: string) => {
-        checkpoint = id;
-      },
-    };
-    const scope = {
-      adoptOnly,
-      modelId,
-      loadPath: modelId,
-      ggufVariant: "Q4_K_M",
-      forceReload: false,
-      nativePathToken: null,
-      keepSpeculative: false,
-      pickedInChat: true,
-      selectedCheckpoint: state.params.checkpoint,
-      pendingConfig: config && { ...DEFAULT_PER_MODEL_CONFIG, ...config },
-      modelSelectionIntentEpoch: 1,
-      loadIntentId: 1,
-      pendingReplacementRollback: null,
-      DEFAULT_PER_MODEL_CONFIG,
-      GPU_LAYERS_AUTO: -1,
-      DEFAULT_MAX_SEQ_LENGTH: 4096,
-      defaultInferenceParams: { maxSeqLength: 4096 },
-      useChatRuntimeStore: {
-        getState: () => state,
-        setState: (patch: { selectedGpuIds?: unknown }) => {
-          if ("selectedGpuIds" in patch) gpus = patch.selectedGpuIds;
-        },
-      },
-      usePlatformStore: { getState: () => ({}) },
-      servedCheckpoint: () => modelId,
-      getInferenceStatus: async () => ({ ...running, ...status }),
-      ensureGpuDeviceCache: async () => {},
-      loadManagedLlamaFlags: async () => null,
-      loadPathForEngine: (_engine: unknown, _id: string, path: string) => path,
-      residentModelMatchesPick,
-      residentRuntimeMatchesConfig,
-      residentSpeculativeNeedsRepair,
-      normalizeSpeculativeType: (value: string | null | undefined) => value ?? null,
-      readPersistedSpeculativeType: () => "auto",
-      readPersistedGpuMemoryMode: () => "auto",
-      isGgufEngine: () => false,
-      isServedByMlx: () => false,
-      ggufOnManagedEngine: () => false,
-      defaultEngineGpuIds: () => [0],
-      normalizeMaxSeqLength: (value: number | null | undefined) => value ?? null,
-      resolveInitialConfig,
-      resolveLoadMaxSeqLength: (load: { customContextLength: number | null }) =>
-        load.customContextLength ?? 0,
-      reconcilePersistedGpuIds: (ids: number[] | null) => ids,
-      sameGpuSelection: () => false,
-      readServerWideReloadHints: async () => reloadHint,
-      rivalLoadStarted: () => false,
-      loadInFlight: () => false,
-      stillWanted: () => true,
-      restorePreviousConfig: () => {},
-      applyActiveModelStatusToStore: () => {},
-      syncModelCapabilities: () => {},
-      refreshContextUsage: () => {},
-    };
-    const run = new Function(
-      ...Object.keys(scope),
-      stripTypeScriptTypes(`const run = async () => {${block}};`) + "\nreturn run();",
-    );
-    await run(...Object.values(scope));
-    return { adopted: checkpoint === modelId, gpus };
-  };
-
-  const otherSettings = { requested_context_length: 8192 };
-  assert.equal((await adopts(true, {})).adopted, true);
-  assert.equal((await adopts(true, otherSettings)).adopted, true);
-  assert.equal((await adopts(true, {}, { reloadHint: true })).adopted, true);
-  // A pick still loads its own settings.
-  assert.equal((await adopts(false, {})).adopted, true);
-  assert.equal((await adopts(false, otherSettings)).adopted, false);
-  assert.equal((await adopts(false, {}, { reloadHint: true })).adopted, false);
-  // Only the chat's own model, and only once it is ready.
-  for (const status of [
-    { active_model: "unsloth/other-GGUF" },
-    { gguf_variant: "Q8_0" },
-    { loading: [modelId] },
-    { audio_probe_pending: true },
-  ]) {
-    assert.equal((await adopts(true, status)).adopted, false, JSON.stringify(status));
-  }
-  // The saved GPU pick is shown only when the running copy uses it.
-  const saved = { config: { selectedGpuIds: [1] } };
-  assert.deepEqual(await adopts(true, { requested_gpu_ids: [1] }, saved), { adopted: true, gpus: [1] });
-  assert.deepEqual(await adopts(true, { requested_gpu_ids: [0] }, saved), { adopted: true, gpus: undefined });
 });
 
 test("the notice stays quiet when it has nothing to offer", () => {

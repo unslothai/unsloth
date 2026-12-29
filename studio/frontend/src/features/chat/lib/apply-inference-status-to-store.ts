@@ -45,6 +45,7 @@ import {
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
   reasoningEffortSaved,
+  savedInOpenChat,
   threadScopedOverride,
   resolveLoadedSpeculativeSettings,
   resolvePreserveThinkingOnLoad,
@@ -224,6 +225,8 @@ export type ApplyInferenceStatusOptions = {
   previousGgufVariant?: string | null;
   seedLoadParams?: boolean;
   adoptingExistingServerModel?: boolean;
+  /** Set when opening a chat selects its model: the chat's saved thinking wins over the model's. */
+  openingChat?: boolean;
 };
 
 /** loadIn4bit is the requested choice (only a status reports it): --no-load-in-4bit reloads in 16-bit too. */
@@ -318,7 +321,9 @@ export function applyActiveModelStatusToStore(
   // Adoption keeps the restored thinking value; the pin seeds loads only.
   const pinnedThinking = options.adoptingExistingServerModel
     ? null
-    : pinnedReasoningEnabled(checkpointId);
+    : ((options.openingChat ? savedInOpenChat("reasoningEnabled") : undefined) ??
+      pinnedReasoningEnabled(checkpointId));
+  const chatEffort = options.openingChat ? savedInOpenChat("reasoningEffort") : undefined;
   const currentSpecType = normalizeSpeculativeType(status.speculative_type);
   const incomingMlxKvQuant = normalizeMlxKvQuant(status.mlx_kv_quant_requested);
   const incomingMlxInt8Prefill = status.mlx_int8_prefill_requested === true;
@@ -335,6 +340,7 @@ export function applyActiveModelStatusToStore(
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
       ? ((hydratingExistingModel &&
+        chatEffort === undefined &&
         !(options.adoptingExistingServerModel && threadScopedOverride("reasoningEffort"))
           ? localReasoningEffort(
               [checkpointId],
@@ -343,10 +349,11 @@ export function applyActiveModelStatusToStore(
             )
           : null) ??
         reasoningEffortOnLoad(
-          effortToClamp,
+          chatEffort ?? effortToClamp,
           reasoningEffortLevels,
           status.reasoning_effort_default,
           hydratingExistingModel &&
+            chatEffort === undefined &&
             (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
         ))
       : clampLocalReasoningEffort(effortToClamp);

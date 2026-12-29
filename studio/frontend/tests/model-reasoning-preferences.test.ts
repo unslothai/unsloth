@@ -410,7 +410,7 @@ test("adopting a resident model at page start does not read the thinking pin", (
   );
   assert.match(
     source,
-    /const pinnedThinking = options\.adoptingExistingServerModel\s*\?\s*null\s*:\s*pinnedReasoningEnabled\(checkpointId\);/,
+    /const pinnedThinking = options\.adoptingExistingServerModel\s*\?\s*null\s*:\s*\([\s\S]{0,120}\?\?\s*pinnedReasoningEnabled\(checkpointId\)\);/,
   );
 });
 

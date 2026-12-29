@@ -1445,6 +1445,13 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
 
 let globalReasoningEffortSaved = false;
 
+/** Undefined when the open chat only inherits the setting. */
+export function savedInOpenChat<K extends "reasoningEnabled" | "reasoningEffort">(
+  key: K,
+): ThreadScopedSettings[K] | undefined {
+  return activeThreadScopedSettings?.[key];
+}
+
 export function reasoningEffortSaved(): boolean {
   return (
     globalReasoningEffortSaved ||
