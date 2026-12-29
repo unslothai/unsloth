@@ -288,7 +288,10 @@ def test_no_sign_in_of_a_skill_is_in_a_backup(root, tmp_path, monkeypatch, layou
     kept = ("SKILL.md", "ca.pem", "deck.key", "references/tokens.json", "references/secrets.md")
     for name in kept:
         _write(skill / name, b"PK text")
+    certificates = b"-----BEGIN CERTIFICATE-----\n" * 9000
+    _write(skill / "ca.pem", certificates)
     secret = b"-----BEGIN PRIVATE KEY-----"
+    _write(skill / "bundle.pem", certificates + secret)
     for name in (
         ".env",
         ".git/config",

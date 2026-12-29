@@ -171,13 +171,14 @@ def left_out(entry: os.DirEntry) -> bool:
     suffix = os.path.splitext(name)[1].lower()
     if suffix not in (".pem", ".key"):
         return _SIGN_IN_FILE.fullmatch(name) is not None
+    # A .pem can hold certificates only, and a Keynote file is a ZIP named .key.
     try:
         with open(entry.path, "rb") as handle:
-            head = handle.read(65536)
+            if suffix == ".key":
+                return handle.read(2) != b"PK"
+            return any(b"PRIVATE KEY" in line for line in handle)
     except OSError:
         return True
-    # A .pem can hold certificates only, and a Keynote file is a ZIP named .key.
-    return b"PRIVATE KEY" in head or (suffix == ".key" and not head.startswith(b"PK"))
 
 
 def _is_clutter(name: str) -> bool:
