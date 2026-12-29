@@ -262,11 +262,12 @@ class EncoderFill:
             and self._file_slots
             and not h3i._env_off("UNSLOTH_H3_IMAGE_EARLY_EDIT")
         ):
-            # An edit needs the RAM now. Finish the current layer and publish a shorter
-            # streamer as when RAM runs low. Join before touching hooks or weights.
+            # As when RAM runs low: the thread ends its layer and publishes a shorter streamer.
             self._finish_early.set()
-            thread.join()
-            self._finish_early.clear()
+            try:
+                self.wait()  # Stop ends this wait; the copies then go on
+            finally:
+                self._finish_early.clear()
         if thread is None or thread.is_alive() or self.error is not None or not self._file_slots:
             return False
         streamers = self.pipe._unsloth_h3_streamers

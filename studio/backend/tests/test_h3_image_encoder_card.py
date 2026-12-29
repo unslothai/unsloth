@@ -642,6 +642,7 @@ def test_an_encoder_that_cannot_give_up_its_copies_is_read_again(
         elif fails == "error":
             fill.error = RuntimeError("no room")
         else:
+            monkeypatch.setenv("UNSLOTH_H3_IMAGE_EARLY_EDIT", "0")
             monkeypatch.setattr(fill._thread, "is_alive", lambda: True)
         assert h3i.demote_dit_blocks(pipe, 0, "a larger canvas")
         assert pipe._unsloth_h3_te_kept is None and pipe._unsloth_h3_te_fill is None
@@ -750,3 +751,33 @@ def test_an_edit_during_the_host_copies_keeps_the_second_card(release, monkeypat
     with monkeypatch.context() as mp:
         want = run(mp, False)
     assert run(monkeypatch, True) == want
+
+
+def test_stop_ends_an_edit_that_waits_for_a_slow_layer(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_EARLY_EDIT", raising = False)
+    fill = object.__new__(cards.EncoderFill)
+    fill.error, fill._file_slots = None, [object()]
+    fill._finish_early = threading.Event()
+    layer, stop, errors = threading.Event(), threading.Event(), []
+    fill._thread = threading.Thread(target = layer.wait, args = (30,), daemon = True)
+    fill._thread.start()
+
+    def edit():
+        with h3i.deferred_te_stop_scope(stop):
+            try:
+                fill.release_host_copies()
+            except RuntimeError as exc:
+                errors.append(exc)
+
+    waiting = threading.Thread(target = edit, daemon = True)
+    waiting.start()
+    try:
+        assert fill._finish_early.wait(5)
+        stop.set()
+        waiting.join(5)
+        assert not waiting.is_alive() and len(errors) == 1
+        assert fill._thread.is_alive() and not fill._finish_early.is_set()
+        assert len(fill._file_slots) == 1
+    finally:
+        layer.set()
+        fill._thread.join(5)
