@@ -170,7 +170,6 @@ def run_second_trainer(rank, port, queue):
         model.set_adapter("default")
         out["added_again"] = step(*trainer(model, True), "default")
 
-        # Nothing but a tower trains, as with finetune_language_layers = False.
         for tower in ("vision_tower", "audio_tower", "multi_modal_projector"):
             model, _ = build_towers(0, tower, [tower])
             out[f"only_{tower}"] = step(*trainer(model, False), "default")

@@ -443,7 +443,7 @@ def _exclude_towers_from_ddp(model):
     model._unsloth_ddp_tower_params = params
     seen.update(added)
     if not any(p.requires_grad and n not in seen for n, p in model.named_parameters()):
-        # DDP refuses a model with nothing to reduce. Never used, this weight never starts a reduction.
+        # DDP refuses a model with nothing to reduce; this unused weight never starts a reduction.
         model.register_parameter(
             _DDP_PLACEHOLDER, torch.nn.Parameter(torch.zeros(1, device = params[0].device))
         )

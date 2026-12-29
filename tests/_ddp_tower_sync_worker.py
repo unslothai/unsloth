@@ -28,7 +28,7 @@ class TinyVLM(torch.nn.Module):
         super().__init__()
         self.config = SimpleNamespace(model_type = "gemma4", vision_config = SimpleNamespace())
         self.vision_tower = torch.nn.Linear(8, 16)
-        self.vision_unused = torch.nn.Linear(8, 8)  # like CLIP's post_layernorm in LLaVA
+        self.vision_unused = torch.nn.Linear(8, 8)
         self.embed_vision = torch.nn.Linear(16, 16)
         self.embed_tokens = torch.nn.Embedding(32, 16)
         self.layers = torch.nn.ModuleList(torch.nn.Linear(16, 16) for _ in range(2))
