@@ -5,7 +5,6 @@ import { formulaText } from "./formula-text.ts";
 
 const MARK = "\uFFFF";
 const MARKS = String.raw`${MARK}\[\d+\](?:[ \t,;،、，&+/–-]*${MARK}\[\d+\])*`;
-// "[1] and [2]", in any language.
 const LABEL = String.raw`${MARKS}(?:[ \t]*\p{L}{1,3}[ \t]*${MARKS})*`;
 const MARKS_IN_CELL = new RegExp(
   String.raw`(^[ \t]*\(?${LABEL})|[ \t]*(?:\(${MARKS}\)|${MARKS})`,
@@ -23,7 +22,7 @@ function removeMarks(cell: Element, marks: Iterable<Element>): void {
     leaf,
     text: leaf.nodeName === "BR" ? "\n" : (leaf.textContent ?? ""),
   }));
-  // Every removed character becomes a MARK first, so each text keeps its place.
+  // Overwrite removed text in place so each leaf keeps its length for the loop below.
   const cleaned = texts
     .map(({ text }) => text)
     .join("")
