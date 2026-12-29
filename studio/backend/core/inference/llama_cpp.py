@@ -6503,6 +6503,8 @@ def _plan_again_whole_on_card(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         with self._serial_load_lock:
+            # The load again for the CPU runs inside this one.
+            _WHOLE_CARD_PLAN.plan = None
             try:
                 while True:
                     try:
@@ -7650,6 +7652,16 @@ _WINDOWS_WHOLE_CARD_ENV = "UNSLOTH_WINDOWS_WHOLE_CARD"
 _WINDOWS_SYSMEM_FIT_MARGIN_MIB = 2048.0
 _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
+
+
+def _user_sized_fit(extra_args: Optional[Iterable[str]]) -> bool:
+    """Whether the user set llama.cpp's fitter or the memory it leaves free."""
+    return bool(
+        last_flag_text(extra_args, ("-fit", "--fit")) is not None
+        or os.environ.get("LLAMA_ARG_FIT", "").strip()
+        or fit_target_margin_in(extra_args or (), os.environ) is not None
+        or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
+    )
 
 
 def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True) -> float:
@@ -62587,6 +62599,8 @@ class LlamaCppBackend:
                         and gguf_size - _host_input_embd
                         < (_detected_gpus[0][1] - _WINDOWS_WHOLE_CARD_RESERVE_MIB) * 1024 * 1024
                         and not _env_switch_off(_WINDOWS_WHOLE_CARD_ENV)
+                        # A trial plan as Auto has them taken out of extra_args.
+                        and not _user_sized_fit(intent.extra_args)
                     ):
                         raise _WholeCardPlan(_this_plan)
                     if (

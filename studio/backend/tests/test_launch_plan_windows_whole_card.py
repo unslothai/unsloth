@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,6 +85,65 @@ def test_every_other_plan_stays(tmp_path):
     for cid in cids:
         assert new[cid][2] == off[cid][2], (cid, new[cid][1], off[cid][1])
         assert new[cid][0]["env_added"] == off[cid][0]["env_added"], cid
+
+
+@linux_only
+def test_a_fit_or_reserve_set_by_hand_stays(tmp_path):
+    by_hand = {
+        "fit": {"extra_args": ["--fit", "on"]},
+        "target": {"extra_args": ["--fit-target", "2048"]},
+        "env_fit": {"env": {"LLAMA_ARG_FIT": "on"}},
+        "env_target": {"env": {"LLAMA_ARG_FIT_TARGET": "2048"}},
+        "reserve": {"env": {"UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB": "3000"}},
+    }
+    profiles = {k: {"total_mib": 8151, "free_mib": 7120, **v} for k, v in by_hand.items()}
+    cids = [_cell(Q9, name) for name in by_hand]
+    new, off = H.plan_variants(tmp_path, [(cids, {}), (cids, {ENV: "0"})], profiles = profiles)
+    for cid in cids:
+        assert new[cid][2] == off[cid][2], (cid, new[cid][1], off[cid][1])
+
+
+def _backend():
+    return SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+
+
+@pytest.mark.parametrize("by", ["unload", "request"])
+def test_a_cancelled_load_does_not_plan_again(by):
+    backend, request, passes = _backend(), threading.Event(), []
+
+    @L._plan_again_whole_on_card
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        passes.append(L._WHOLE_CARD_PLAN.plan)
+        (self._cancel_event if by == "unload" else request).set()
+        raise L._WholeCardPlan(L._one_card.Plan(32768, 1, False, True, False))
+
+    assert load(backend, None, load_cancel_event = request) is False
+    assert passes == [None] and L._WHOLE_CARD_PLAN.plan is None
+
+
+def test_the_load_again_for_the_cpu_starts_without_the_second_plan():
+    seen = []
+
+    @L._plan_again_whole_on_card
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        plan = L._WHOLE_CARD_PLAN.plan
+        seen.append(None if plan is None else plan.on)
+        if intent == "cpu":
+            return True
+        if plan is None:
+            raise L._WholeCardPlan(L._one_card.Plan(32768, 1, False, True, False))
+        return load(self, "cpu")
+
+    assert load(_backend(), "card") is True
+    assert seen == [None, True, None]
 
 
 def test_only_the_second_plan_leaves_768_free(monkeypatch):
