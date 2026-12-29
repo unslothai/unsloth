@@ -7138,6 +7138,81 @@ def _read_messages_for_threads(
     )
 
 
+def _may_hold_a_term(column: str) -> str:
+    return (
+        f"(EXISTS (SELECT 1 FROM json_each(?1) WHERE {column} LIKE value ESCAPE '!')"
+        f" OR length({column}) <> length(CAST({column} AS BLOB)))"
+    )
+
+
+_SEARCH_MESSAGES_SQL = f"""
+    SELECT m.thread_id, m.role, m.content_json,
+           CASE WHEN m.attachments_json LIKE ?2 ESCAPE '!' THEN m.attachments_json END
+               AS attachments_json
+    FROM chat_threads AS t JOIN chat_messages AS m ON m.thread_id = t.id
+    WHERE t.archived = 0
+      AND ({_may_hold_a_term("m.content_json")}
+           OR (m.attachments_json LIKE ?2 ESCAPE '!'
+               AND {_may_hold_a_term("m.attachments_json")}))
+"""
+_SEARCH_PATTERN_CHARS = 100
+_SEARCH_STOP_CHECK_STEPS = 10_000
+
+
+def _like_pattern(term: str) -> str:
+    # An MCP call is also found by its label, "server · tool", which its JSON spells mcp__server__tool.
+    needle = json.dumps(term)[1:-1][:_SEARCH_PATTERN_CHARS] if term.isascii() else "mcp__"
+    return "%" + re.sub("[!%_]", r"!\g<0>", needle) + "%"
+
+
+def find_terms_in_chats(
+    terms: list[str],
+    searchable_text: Callable[[list, Any], str],
+    attachment_marker: str,
+    stopped: Callable[[], bool],
+    thread_ids: list[str] | None = None,
+) -> list[tuple[list[str], list[str]]]:
+    """Per term: the unarchived chats with it in a user message, and those with it only elsewhere."""
+    user: dict[str, set[str]] = {}
+    other: dict[str, set[str]] = {}
+    conn = get_connection()
+    try:
+        conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
+        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms)])
+        sql = _SEARCH_MESSAGES_SQL
+        params = [patterns, _like_pattern(attachment_marker)]
+        if thread_ids is not None:
+            sql += " AND m.thread_id IN (SELECT value FROM json_each(?3))"
+            params.append(json.dumps(thread_ids))
+        for row in conn.execute(sql, params):
+            if stopped():
+                break
+            thread_id = row["thread_id"]
+            found = user.setdefault(thread_id, set())
+            wanted = [term for term in terms if term not in found]
+            if row["role"] != "user":
+                found = other.setdefault(thread_id, set())
+                wanted = [term for term in wanted if term not in found]
+            if wanted:
+                text = searchable_text(
+                    _json_loads(row["content_json"], []), _json_loads(row["attachments_json"], None)
+                )
+                found.update(term for term in wanted if term in text)
+    finally:
+        conn.close()
+    return [
+        (
+            [thread_id for thread_id, found in user.items() if term in found],
+            [
+                thread_id
+                for thread_id, found in other.items()
+                if term in found and term not in user[thread_id]
+            ],
+        )
+        for term in terms
+    ]
+
+
 # Counters compare only within one database file and one server run; a restored copy counts again.
 _revision_sources: dict[tuple, str] = {}
 

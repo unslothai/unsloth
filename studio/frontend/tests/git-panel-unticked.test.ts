@@ -360,3 +360,60 @@ test("a left out file pushed past the end of a long list stops a commit of every
   await studio.change("repo", { changed: ["one.txt", "two.txt"], truncated: true });
   assert.deepEqual(studio.commit().paths, ["one.txt", "two.txt"]);
 });
+
+test("Git suggests only with a ready model in the chat that requested the diff", async () => {
+  const store = { params: { checkpoint: "external::conn-1::gpt" }, modelLoading: false, activeThreadId: "a" };
+  const requests: string[] = [];
+  const { GitDock } = loadWithStubs<{ GitDock: (props: object) => StubElement }>(
+    new URL("../src/features/chat/components/git-dock.tsx", import.meta.url),
+    {
+      react: { useState: (value: unknown) => [value, () => {}], useRef: () => ({}), useEffect: () => {} },
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@hugeicons/core-free-icons": named,
+      "@hugeicons/react": named,
+      "@/components/ui/button": named,
+      "@/components/ui/dropdown-menu": named,
+      "@/components/ui/spinner": named,
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/lib/chevron-icons": named,
+      "@/lib/open-link": named,
+      "@/lib/toast": named,
+      "@/lib/utils": { cn: () => "" },
+      "../api/project-git-api": { gitDraft: async () => ({ text: "change" }) },
+      "../lib/git-actions": { commitBlock: () => null, syncStep: () => null, draftedMessage: String },
+      "../prompt-enhance": { askChatModel: async () => {
+        requests.push(store.activeThreadId);
+        return "Update";
+      } },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: Object.assign(
+        (pick: (state: object) => unknown) => pick(store), { getState: () => store },
+      ) },
+      "./branch-menu": named,
+      "./edits": named,
+      "./git-common": { useCommitDrafts: Object.assign(() => "", { setState() {} }), useGitAction: () => ({}) },
+      "./git-sign-in": named,
+    },
+  );
+  const offered = () => {
+    const state = { identity: true, changed: 1 };
+    const queue: unknown[] = [GitDock({ projectId: "repo", state, choice: { count: 1, paths: null, listed: [], privateCount: 0 } })];
+    for (const node of queue) {
+      if (Array.isArray(node)) queue.push(...node);
+      const { type, props } = (node ?? {}) as Partial<StubElement>;
+      if (props?.label === "chatExtras.git.suggest") return props.onClick as () => void;
+      if (typeof type === "function" && type.name === "CommitBox") queue.push(type(props));
+      if (props) queue.push(...Object.values(props));
+    }
+    return undefined;
+  };
+  const suggest = offered();
+  assert.ok(suggest);
+  suggest();
+  await new Promise((resolve) => setImmediate(resolve));
+  suggest();
+  store.activeThreadId = "b";
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, ["a"]);
+  store.modelLoading = true;
+  assert.equal(offered(), undefined);
+});

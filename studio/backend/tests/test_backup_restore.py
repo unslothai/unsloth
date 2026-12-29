@@ -332,6 +332,275 @@ def test_a_database_in_use_is_copied_with_what_only_its_wal_holds(root):
     assert row == ('"wal"',)
 
 
+_STRICT = (
+    {
+        "network_firewall": {
+            "mode": "allowlist",
+            "allowed_sites": ["a.example"],
+            "blocked_sites": ["b.example"],
+        },
+        "web_search_blocked_sites": ["b.example"],
+        "sandbox_memory_limit_gb": 2,
+        "sandbox_file_size_limit_mb": 10,
+        "openai_api_auto_switch_model": False,
+        "openai_api_auto_download_model": False,
+        "chat_memory_enabled": False,
+        "learned_memory_enabled": False,
+        "hub_repos_fetched_with_a_request_token": {"model:me/private": {"at": 1, "by": "x"}},
+        "hub_hf_credential_identities_seen": {"x": {"at": 1}},
+    },
+    {
+        "permissionMode": "ask",
+        "confirmToolCalls": True,
+        "sandboxLevel": "high",
+        "researchWebsitePolicy": {"allowedDomains": [], "blockedDomains": ["b.example"]},
+        "allowArtifactNetworkAccess": False,
+    },
+)
+_LOOSE = (
+    {
+        "network_firewall": {"mode": "open", "allowed_sites": [], "blocked_sites": []},
+        "web_search_blocked_sites": [],
+        "sandbox_memory_limit_gb": None,
+        "sandbox_file_size_limit_mb": 4096,
+        "openai_api_auto_switch_model": True,
+        "openai_api_auto_download_model": True,
+        "chat_memory_enabled": True,
+        "learned_memory_enabled": True,
+        "hub_repos_fetched_with_a_request_token": {},
+        "hub_hf_credential_identities_seen": {},
+    },
+    {
+        "permissionMode": "off",
+        "confirmToolCalls": False,
+        "sandboxLevel": "low",
+        "researchWebsitePolicy": {"allowedDomains": [], "blockedDomains": []},
+        "allowArtifactNetworkAccess": True,
+    },
+)
+_UNSET = ({}, {})
+_DEFAULT = (
+    {
+        **_LOOSE[0],
+        "openai_api_auto_switch_model": False,
+        "openai_api_auto_download_model": False,
+        "learned_memory_enabled": False,
+    },
+    {
+        **_LOOSE[1],
+        "permissionMode": "auto",
+        "confirmToolCalls": True,
+        "sandboxLevel": "high",
+        "allowArtifactNetworkAccess": False,
+    },
+)
+
+
+def _limit(app, chat):
+    studio_db.upsert_app_settings(app, read_back = False)
+    studio_db.upsert_chat_settings(chat)
+
+
+def _limits():
+    app, chat = studio_db.get_app_settings(list(_STRICT[0])), studio_db.list_chat_settings()
+    return app, {key: chat[key] for key in _STRICT[1] if key in chat}
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize(
+    "saved, here, after",
+    [
+        (_LOOSE, _STRICT, _STRICT),
+        (_UNSET, _STRICT, _STRICT),
+        (_STRICT, _LOOSE, _STRICT),
+        (_STRICT, _UNSET, _STRICT),
+        (_LOOSE, _UNSET, _LOOSE),
+        (_UNSET, _LOOSE, _DEFAULT),
+    ],
+    ids = [
+        "set since",
+        "first set since",
+        "lifted since",
+        "new here",
+        "new here, loose",
+        "loose since",
+    ],
+)
+def test_a_restore_keeps_the_stricter_limits(
+    root, tmp_path, monkeypatch, managed, saved, here, after
+):
+    account = _account("alice") if managed else OWNER
+    run_as(account, _limit, *saved)
+    run_as(account, studio_db.upsert_chat_settings, {"searchImages": True})
+    made = _back_up(root)
+    if managed:
+        _let_go()
+        shutil.rmtree(root / "accounts")
+    else:
+        _use_home((tmp_path / "other").resolve(), monkeypatch)
+        storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    run_as(account, _limit, *here)
+    run_as(account, studio_db.upsert_chat_settings, {"searchImages": False})
+    for _ in range(2):
+        restore.stage(made)
+        assert _restart()["ok"]
+        assert run_as(account, _limits) == after
+        assert run_as(account, studio_db.list_chat_settings)["searchImages"] is True
+
+
+def _access(
+    mode,
+    allowed = (),
+    blocked = (),
+):
+    return {"mode": mode, "allowed_sites": list(allowed), "blocked_sites": list(blocked)}
+
+
+@pytest.mark.parametrize(
+    "key, here, saved, after",
+    [
+        (
+            "network_firewall",
+            _access("allowlist", ["a.com", "docs.b.com"], ["x.com"]),
+            _access("allowlist", ["b.com", "c.com"], ["y.com"]),
+            _access("allowlist", ["docs.b.com"], ["x.com", "y.com"]),
+        ),
+        (
+            "network_firewall",
+            _access("ask", ["a.com", "b.com"]),
+            _access("allowlist", ["b.com"]),
+            _access("allowlist", ["b.com"]),
+        ),
+        (
+            "network_firewall",
+            _access("open", ["a.com"], ["x.com"]),
+            _access("ask", ["b.com"]),
+            _access("ask", ["b.com"], ["x.com"]),
+        ),
+        ("network_firewall", _access("newer"), _access("ask"), _access("ask")),
+        ("network_firewall", "damaged", _access("ask"), _access("ask")),
+        ("web_search_blocked_sites", list("abc"), list("cd"), list("abcd")),
+        ("sandbox_memory_limit_gb", 4096, None, None),
+        ("sandbox_memory_limit_gb", None, 1, 1),
+        ("chat_memory_enabled", "newer", False, False),
+        ("permissionMode", "newer", "off", "auto"),
+        ("permissionMode", "ask", "newer", "ask"),
+        (
+            "researchWebsitePolicy",
+            {"allowedDomains": ["a.com"], "blockedDomains": ["x.com"]},
+            {"allowedDomains": [], "blockedDomains": ["y.com"]},
+            {"allowedDomains": ["a.com"], "blockedDomains": ["x.com", "y.com"]},
+        ),
+        (
+            "researchWebsitePolicy",
+            {"allowedDomains": ["a.com"], "blockedDomains": []},
+            {"allowedDomains": ["b.com"], "blockedDomains": []},
+            {"allowedDomains": ["invalid"], "blockedDomains": []},
+        ),
+    ],
+)
+def test_the_stricter_value_of_a_limit(key, here, saved, after):
+    settings = restore.limits.SETTINGS
+    assert {**settings["app_settings"], **settings["chat_settings"]}[key](here, saved) == after
+
+
+def _chat(
+    name,
+    settings,
+    memory_off = False,
+):
+    studio_db.upsert_chat_thread(
+        {"id": name, "title": name, "modelType": "base", "createdAt": 1, "settings": settings}
+    )
+    studio_db.upsert_app_settings({f"memory_disabled:{name}": memory_off}, read_back = False)
+
+
+def test_a_restore_keeps_the_stricter_limits_of_a_chat(root):
+    studio_db.upsert_chat_settings({"permissionMode": "off"})
+    loose = {"permissionMode": "off", "fullAccess": True, "temperature": 0.3}
+    strict = {"permissionMode": "ask", "fullAccess": False, "temperature": 0.9}
+    _chat("limited", loose)
+    _chat("lifted", strict, True)
+    _chat("deleted", loose)
+    _chat("plain", None)
+    made = _back_up(root)
+    _chat("limited", strict, True)
+    _chat("lifted", loose)
+    studio_db.delete_chat_threads(["deleted"])
+    _chat("plain", {"permissionMode": "auto"})
+    restore.stage(made)
+    assert _restart()["ok"]
+    after = {
+        "limited": ({**strict, "temperature": 0.3}, True),
+        "lifted": (strict, True),
+        "deleted": (loose, False),
+        "plain": ({"permissionMode": "auto"}, False),
+    }
+    for name, (settings, memory_off) in after.items():
+        assert studio_db.get_chat_thread(name)["settings"] == settings
+        assert studio_db.get_app_setting(f"memory_disabled:{name}") is memory_off
+
+
+def test_a_chat_new_here_still_follows_the_restored_default(root, tmp_path, monkeypatch):
+    studio_db.upsert_chat_settings({"permissionMode": "off"})
+    _chat("inherited", {"temperature": 0.3})
+    made = _back_up(root)
+    _use_home(tmp_path / "other", monkeypatch)
+    storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    _setting("fresh")
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert studio_db.list_chat_settings()["permissionMode"] == "off"
+    assert studio_db.get_chat_thread("inherited")["settings"] == {"temperature": 0.3}
+
+
+def test_a_restore_keeps_the_stricter_limits_of_a_project(root):
+    loose = {"memoryMode": "default", "sandboxWorkingFolder": False, "folderSkills": True}
+    strict = {"memoryMode": "off", "sandboxWorkingFolder": True, "folderSkills": False}
+    projects = {"limited": (loose, strict), "lifted": (strict, loose), "loose": (loose, loose)}
+    for name in projects:
+        studio_db.upsert_chat_project({"id": name, "name": name, "createdAt": 1, "updatedAt": 1})
+        studio_db.update_chat_project(name, projects[name][0])
+    made = _back_up(root)
+    for name in projects:
+        studio_db.update_chat_project(name, projects[name][1])
+    restore.stage(made)
+    assert _restart()["ok"]
+    for name in projects:
+        project = studio_db.get_chat_project(name)
+        assert {key: project[key] for key in loose} == (loose if name == "loose" else strict)
+
+
+@pytest.mark.parametrize("damaged", ["older version here", "older version saved", "damaged here"])
+def test_unreadable_chats_do_not_stop_a_restore(root, damaged):
+    def _older():
+        with closing(studio_db.get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE chat_threads RENAME COLUMN settings_json TO older")
+
+    _limit(*_LOOSE)
+    _setting("before")
+    if damaged == "older version saved":
+        _older()
+    made = _back_up(root)
+    _limit(*_STRICT)
+    if damaged == "older version here":
+        _older()
+    restore.stage(made)
+    _let_go()
+    if damaged == "damaged here":
+        with closing(sqlite3.connect(root / "studio.db")) as conn:
+            page = conn.execute(
+                "SELECT rootpage FROM sqlite_master WHERE name = 'chat_threads'"
+            ).fetchone()[0]
+            size = conn.execute("PRAGMA page_size").fetchone()[0]
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        with open(root / "studio.db", "r+b") as handle:
+            handle.seek((page - 1) * size)
+            handle.write(b"\xff" * size)
+    assert _restart()["ok"] and _setting() == "before"
+    assert _limits() == _STRICT
+
+
 @pytest.mark.parametrize("media", [False, True])
 def test_restore_keeps_external_files_and_resets_only_restored_locations(root, tmp_path, media):
     _setting("original")

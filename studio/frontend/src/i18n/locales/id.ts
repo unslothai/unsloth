@@ -5111,7 +5111,7 @@ export const id = {
         automatic: "Otomatis",
         restore: "Pulihkan",
         restoreTitle: "Pulihkan cadangan ini?",
-        restoreDescription: "Chat, file, dan pengaturan Anda akan diganti saat Unsloth dimulai lagi. File dipulihkan ke folder default. File di folder penyimpanan khusus tetap di tempatnya.",
+        restoreDescription: "Chat, file, dan pengaturan Anda akan diganti saat Unsloth dimulai lagi. File dipulihkan ke folder default. File di folder penyimpanan khusus tetap di tempatnya. Batasan yang lebih ketat di komputer ini, seperti persetujuan dan akses situs web, tetap berlaku.",
         pending: "Mulai ulang Unsloth untuk memulihkan {name}.",
         cancelRestore: "Batalkan pemulihan",
         restored: "{name} telah dipulihkan. Data Anda sebelumnya ada di {folder}. File dari folder penyimpanan khusus masih ada di sana.",

@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 
 import {
+  dismissEnded,
   playbackSeconds,
   usePlayback,
 } from "@/features/library/audio-playback";
@@ -20,6 +21,23 @@ export function useClock(playing: boolean): number {
     return () => clearInterval(timer);
   }, [playing, playback]);
   return now;
+}
+
+const AFTER_END_MS = 8000;
+const IN_USE =
+  ":is(.now-playing, .simple-player):hover, :is(.now-playing, .simple-player) :focus-visible";
+
+export function useGoneAfterEnd(): boolean {
+  const { ended, dismissed } = usePlayback();
+  const gone = ended && dismissed;
+  useEffect(() => {
+    if (!ended || gone) return;
+    const timer = setInterval(() => {
+      if (!document.querySelector(IN_USE)) dismissEnded();
+    }, AFTER_END_MS);
+    return () => clearInterval(timer);
+  }, [ended, gone]);
+  return gone;
 }
 
 export function useElapsed(startedAt: number): number {

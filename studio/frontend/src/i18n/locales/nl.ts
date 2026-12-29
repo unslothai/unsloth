@@ -5155,7 +5155,7 @@ export const nl = {
         automatic: "Automatisch",
         restore: "Herstellen",
         restoreTitle: "Deze back-up herstellen?",
-        restoreDescription: "Hiermee worden je chats, bestanden en instellingen vervangen zodra Unsloth opnieuw start. Bestanden worden teruggezet in de standaardmappen. Bestanden in zelfgekozen mappen blijven staan.",
+        restoreDescription: "Hiermee worden je chats, bestanden en instellingen vervangen zodra Unsloth opnieuw start. Bestanden worden teruggezet in de standaardmappen. Bestanden in zelfgekozen mappen blijven staan. Strengere limieten op deze computer, zoals voor goedkeuringen en websites, blijven gelden.",
         pending: "Herstart Unsloth om {name} te herstellen.",
         cancelRestore: "Herstel annuleren",
         restored: "{name} is hersteld. Je eerdere gegevens staan in {folder}. Bestanden uit zelfgekozen mappen staan daar nog steeds.",

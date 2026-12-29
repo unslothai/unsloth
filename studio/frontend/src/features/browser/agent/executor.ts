@@ -108,9 +108,9 @@ const whole = (value: unknown): number | undefined =>
 const MAX_EDIT_CHARS = 500_000;
 // browser_agent._MAX_WORKSPACE_FILE_BYTES, as base64
 const MAX_WORKSPACE_DATA_CHARS = Math.ceil((2 * 1024 * 1024) / 3) * 4;
-// A chat's 100 sites plus the installation's 200 (network_firewall.MAX_SITES).
+// Uncapped: the server limits each list, and a cut would let a blocked site through.
 const strings = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").slice(0, 300) : [];
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 
 export function parseBrowserAction(value: unknown): BrowserAction | null {
   if (!value || typeof value !== "object") return null;

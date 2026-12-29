@@ -5157,7 +5157,7 @@ export const pl = {
         automatic: "Automatyczna",
         restore: "Przywróć",
         restoreTitle: "Przywrócić tę kopię?",
-        restoreDescription: "Zastąpi Twoje czaty, pliki i ustawienia przy następnym uruchomieniu Unsloth. Pliki zostaną przywrócone do domyślnych folderów. Pliki w niestandardowych folderach pozostaną na swoim miejscu.",
+        restoreDescription: "Zastąpi Twoje czaty, pliki i ustawienia przy następnym uruchomieniu Unsloth. Pliki zostaną przywrócone do domyślnych folderów. Pliki w niestandardowych folderach pozostaną na swoim miejscu. Surowsze ograniczenia na tym komputerze, na przykład dotyczące zgód i stron internetowych, pozostaną.",
         pending: "Uruchom ponownie Unsloth, aby przywrócić {name}.",
         cancelRestore: "Anuluj przywracanie",
         restored: "Przywrócono {name}. Twoje wcześniejsze dane są w {folder}. Pliki z niestandardowych folderów nadal się w nich znajdują.",
