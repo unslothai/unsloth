@@ -9,7 +9,7 @@ import {
   VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { WallTileMenu } from "@/features/create";
@@ -74,6 +74,8 @@ export const members = (item: LibraryItem, items: readonly LibraryItem[]) => {
   const run = runSiblings(items, item).filter(({ archived }) => !archived);
   return run.length > 1 ? run : [item];
 };
+
+const lengthOf = (item: LibraryItem) => item.audio?.durationS ?? item.media?.durationS ?? null;
 
 export const voiceOf = (item: LibraryItem) =>
   (item.audio?.voiceName ? voiceNamed(item.audio.voiceName) : null) ??
@@ -205,10 +207,11 @@ export function ClipList({
   const setPicked = useCreateView((state) => state.setPicked);
   const words = query.trim();
   if (items.length === 0 && waiting.length === 0) return empty;
+  const time = Math.max(0, ...found.slice(0, shown).map((item) => formatSeconds(lengthOf(item)).length));
   const away = openId !== null && !found.slice(0, shown).some(({ id }) => id === openId);
   return (
     <div className="grid min-w-0 content-start gap-1">
-      <ul className="grid min-w-0 gap-0.5" aria-label={name}>
+      <ul className="grid min-w-0 gap-0.5" aria-label={name} style={{ "--time": `${time}ch` } as CSSProperties}>
         {!words && waiting.map((one) => <WaitingRow key={one.id} one={one} />)}
         {away && <li className="my-2">{details}</li>}
         {found.slice(0, shown).map((item, i) => {
@@ -244,7 +247,7 @@ export function ClipList({
         })}
       </ul>
       {words && found.length === 0 && (
-        <p className="px-2.5 py-6 text-ui-14 text-muted-foreground">
+        <p className="px-2.5 py-6 text-ui-14 text-muted-foreground [overflow-wrap:anywhere]">
           Nothing called “{words}”.
         </p>
       )}
@@ -323,7 +326,7 @@ function ClipRow({
   const plainArt = usePlainArt();
   const by = toolOf(item);
   const says = plainArt || (by !== null && WITH_ICON.has(by));
-  const length = item.audio?.durationS ?? item.media?.durationS ?? null;
+  const length = lengthOf(item);
   const next = steps(item);
   return (
     <li
@@ -379,7 +382,7 @@ function ClipRow({
         says={formatSeconds(length)}
         held={menu}
         off={ticked !== null}
-        className="min-w-10"
+        className="min-w-[max(2.5rem,calc(var(--time)+0.375rem))]"
         quick={
           <SmallButton
             icon={Download01Icon}

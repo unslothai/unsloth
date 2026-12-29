@@ -92,6 +92,9 @@ const blend = ([light, main, next, last]: Four, hash: number) => {
   ].join(", ");
 };
 
+// charAt(0) cuts an emoji in half.
+const firstLetter = (name: string) => [...name.trim()][0]?.toUpperCase();
+
 export function Voice({
   name,
   size,
@@ -116,7 +119,7 @@ export function Voice({
         )}
         style={{ ...boxOf(size), ...letterOf(size) }}
       >
-        {name.trim().charAt(0).toUpperCase()}
+        {firstLetter(name)}
       </span>
     ) : (
       <IconTile icon={UserIcon} size={size} className={className} />
@@ -139,7 +142,7 @@ export function Voice({
         background: blend(colours, hashOf(name ?? "")),
       }}
     >
-      {letter && name ? name.trim().charAt(0).toUpperCase() : null}
+      {letter && name ? firstLetter(name) : null}
     </span>
   );
 }
@@ -345,6 +348,21 @@ export function FindField({
           <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
         </button>
       )}
+    </div>
+  );
+}
+
+export function LoadFailed({
+  busy = false,
+  onRetry,
+  children,
+}: { busy?: boolean; onRetry: () => void; children: ReactNode }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[20px] bg-wash-4 p-4">
+      <p className="flex-1 text-ui-14 text-muted-foreground">{children}</p>
+      <button type="button" disabled={busy} onClick={onRetry} className={SOFT}>
+        Try again
+      </button>
     </div>
   );
 }

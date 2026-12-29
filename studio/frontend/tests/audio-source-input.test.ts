@@ -367,7 +367,7 @@ test("a long history prompt or voice name truncates and keeps the duration visib
   // Grid items default to min-width: auto, so a minmax(0, 1fr) column is needed for long prompts.
   const names = card.slice(card.indexOf("function Names("));
   assert.match(names, /"grid min-w-0 flex-1"/);
-  assert.equal(names.match(/className="truncate /g)?.length, 2);
+  assert.equal(names.match(/"truncate /g)?.length, 2);
   assert.match(card, /line: `\$\{recordKind\(item, \[item\]\)\} · \$\{formatSeconds\(clip\.duration_s\)\}`/);
 });
 

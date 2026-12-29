@@ -41,7 +41,7 @@ export function PopupList({
         tabIndex={-1}
         className="min-h-0 overscroll-contain pr-2.5 outline-none [&>div]:block!"
       >
-        <div className={cn("grid gap-0.5", between && "py-2")} {...list}>
+        <div className={cn("grid grid-cols-1 gap-0.5", between && "py-2")} {...list}>
           {children}
         </div>
       </ScrollArea.Viewport>

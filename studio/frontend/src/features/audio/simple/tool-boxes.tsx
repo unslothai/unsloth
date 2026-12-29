@@ -22,6 +22,12 @@ import {
 } from "react";
 
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -847,7 +853,7 @@ export function StartChips({
         <span className="min-w-0 truncate">{hint.label}</span>
       </button>
     );
-  return [
+  const ways = [
     {
       label: "Story",
       title: "Read a story or a book, everyone in it with their own voice",
@@ -859,25 +865,46 @@ export function StartChips({
       title: "Two or more people talking to each other",
       icon: PodcastIcon,
       run: onPodcast,
-      also: true,
     },
-  ].map(({ label, title, icon, run, also }) => (
-    <button
-      key={label}
-      type="button"
-      aria-label={label}
-      title={title}
-      onClick={run}
-      className={cn(
-        SOFT,
-        tight ? BARE.wide : BARE.middle,
-        also && "@max-[27rem]/composer:hidden",
-      )}
-    >
-      <HugeiconsIcon icon={icon} strokeWidth={1.75} />
-      <span>{label}</span>
-    </button>
-  ));
+  ];
+  return (
+    <>
+      {ways.map(({ label, title, icon, run }) => (
+        <button
+          key={label}
+          type="button"
+          aria-label={label}
+          title={title}
+          onClick={run}
+          className={cn(SOFT, tight ? BARE.wide : BARE.middle, "@max-[27rem]/composer:hidden")}
+        >
+          <HugeiconsIcon icon={icon} strokeWidth={1.75} />
+          <span>{label}</span>
+        </button>
+      ))}
+      {/* A narrow box has room for one of them. */}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild={true}>
+          <button
+            type="button"
+            aria-label="Story or podcast"
+            title="Story or podcast"
+            className={cn(SOFT, "w-9 px-0 @min-[27rem]/composer:hidden")}
+          >
+            <HugeiconsIcon icon={BookOpen02Icon} strokeWidth={1.75} />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="create-menu w-44">
+          {ways.map(({ label, icon, run }) => (
+            <DropdownMenuItem key={label} onSelect={run}>
+              <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
+              {label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
+  );
 }
 
 export function MannerChip({ says, onClear }: { says: string; onClear: () => void }) {
@@ -961,7 +988,7 @@ export function VoiceChip({
       className={cn("shrink-[999] pl-1.5 @min-[41rem]/composer:shrink-0", tight || !voice.name ? BARE.phone : BARE.small)}
     >
       <Voice name={voice.name} size={26} />
-      <span className="min-w-0 max-w-40 truncate @max-[25rem]/composer:max-w-18">
+      <span dir="auto" className="min-w-0 max-w-40 truncate @max-[25rem]/composer:max-w-18">
         {voice.name ?? "Its own voice"}
       </span>
     </Chip>

@@ -43,7 +43,8 @@
   margin-inline: -0.06em;
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 46%, transparent);
   cursor: pointer;
-  white-space: nowrap;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 .story-odd:hover,
 .story-odd[data-on] {

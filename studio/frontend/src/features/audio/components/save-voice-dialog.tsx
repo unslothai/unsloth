@@ -214,12 +214,12 @@ export function SaveVoiceForm({
         </p>
       )}
       {taken ? (
-        <p className="text-ui-13 leading-snug text-muted-foreground">
+        <p className="text-ui-13 leading-snug text-muted-foreground [overflow-wrap:anywhere]">
           You already have a voice named {clean}. Pick another name.
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="text-ui-13 leading-snug text-destructive">
+        <p role="alert" className="text-ui-13 leading-snug text-destructive [overflow-wrap:anywhere]">
           {error}
         </p>
       ) : null}
