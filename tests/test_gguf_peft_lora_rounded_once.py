@@ -120,10 +120,128 @@ def test_eval_declines_on_radeon_and_with_an_older_zoo(training, monkeypatch):
     monkeypatch.setattr(gp, "_ON_ROCM", False)
     assert layer._unsloth_lora_add(x) is not None
     monkeypatch.setattr(gp, "_ON_ROCM", True)
-    assert (layer._unsloth_lora_add(x) is not None) == training
+    for timed in (False, True):
+        monkeypatch.setattr(gp, "_eval_joins_lora", lambda device, timed = timed: timed)
+        assert (layer._unsloth_lora_add(x) is not None) == (training or timed)
     monkeypatch.setattr(gp, "_ON_ROCM", False)
     ops.fused_bias_per_value = False
     assert (layer._unsloth_lora_add(x) is not None) == training
+
+
+@pytest.mark.parametrize(
+    "arch, rocm, switch, joins",
+    [
+        ("gfx1201", True, None, True),
+        ("gfx1201:xnack-", True, "1", True),
+        ("gfx1151", True, None, True),
+        ("gfx1200", True, None, True),
+        ("gfx1201", True, "0", False),
+        ("gfx1100", True, None, False),
+        ("", False, None, False),
+    ],
+)
+def test_which_cards_join_in_evaluation(arch, rocm, switch, joins, monkeypatch):
+    monkeypatch.setattr(gp, "_ON_ROCM", rocm)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda device: types.SimpleNamespace(gcnArchName = arch)
+    )
+    monkeypatch.delenv("UNSLOTH_GGUF_EVAL_LORA_FIRST", raising = False)
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_GGUF_EVAL_LORA_FIRST", switch)
+    gp._timed_radeon.cache_clear()
+    assert gp._eval_joins_lora.__wrapped__(torch.device("cuda", 0)) is joins
+    assert gp._eval_joins_lora.__wrapped__(torch.device("cpu")) is False
+    gp._timed_radeon.cache_clear()
+
+
+@pytest.mark.parametrize("permute", [False, True])
+@pytest.mark.parametrize("timed", [False, True])
+def test_fused_kernels_outside_training(timed, permute, monkeypatch):
+    layer = _gguf("Q4_K", permute).eval()
+    monkeypatch.setattr(gp, "_eval_joins_lora", lambda device: timed)
+    joined, dense = [], gp._cached_weight
+    monkeypatch.setattr(gp, "_cached_weight", lambda *args: joined.append(1) or dense(*args))
+    _, x, _, exact, dy = _tensors(layer)
+    g = torch.Generator().manual_seed(2)
+    XA, Bt = (torch.randn(*s, generator = g) for s in ((M, 8), (8, N)))
+    delta = XA @ Bt
+    XA = (XA * exact.abs().mean() * 4e-4 / delta.std()).to(BF16)
+    delta = XA.float() @ Bt.float()
+    state, W = layer.mxfp4_quant_state(), layer.weight_packed
+    with torch.no_grad():
+        y = state.lora_first(x, W, XA, Bt.to(BF16), 1.0)
+        out = torch.empty_like(y)
+        assert state.lora_first(x, W, XA, Bt.to(BF16), 1.0, out = out) is out and torch.equal(out, y)
+    assert len(joined) == (2 if timed else 0)
+    kept = _kept(y, exact, delta)
+    assert (0.8 < kept < 1.2) if timed else kept < 0.6
+    with torch.no_grad():
+        state.lora_first(dy, W.t(), XA, torch.randn(8, K).to(BF16), 1.0)
+    state.lora_first(x, W, XA, Bt.to(BF16), 1.0)
+    assert len(joined) == (2 if timed else 0)
+
+
+class _OnCard(torch.Tensor):
+    is_cuda = True
+
+
+@pytest.mark.parametrize("timed", [False, True])
+def test_every_layer_of_a_chain_joins_and_compiled_ones_do_not(timed, monkeypatch, tmp_path):
+    peft = pytest.importorskip("peft")
+    from unsloth_zoo import compiler
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
+    asked, bias_rows, real = [], [], gp.UnslothGGUFLinear._packed_forward
+    monkeypatch.setattr(gp, "_eval_joins_lora", lambda device: asked.append(1) or timed)
+    monkeypatch.setattr(
+        gp.UnslothGGUFLinear,
+        "_packed_forward",
+        lambda self, x, bias: bias_rows.append(bias is not None) or real(self, x, bias),
+    )
+    saved = [(cls, cls.__dict__.get("forward")) for cls, _, _ in compiler.get_lora_layer_modules()]
+    compiler.patch_lora_forwards({})
+    try:
+        model = torch.nn.Sequential()
+        for _ in range(4):
+            model.append(_gguf("Q4_K"))
+            model.append(torch.nn.Linear(N, K, bias = False, dtype = BF16))
+        config = peft.LoraConfig(r = 8, target_modules = ["0", "2", "4", "6"], lora_dropout = 0.0)
+        model = peft.get_peft_model(model, config, autocast_adapter_dtype = False).to(BF16).eval()
+        x = torch.randn(1, 300, K, generator = torch.Generator().manual_seed(1)).to(BF16)
+        for mode in (torch.inference_mode, torch.no_grad):
+            bias_rows.clear()
+            with mode():
+                model(x.as_subclass(_OnCard))
+            assert bias_rows == [timed] * 4
+        asked.clear(), bias_rows.clear()
+        monkeypatch.setattr(gp, "_compiling", lambda: True)
+        with torch.no_grad():
+            model(x.as_subclass(_OnCard))
+        assert bias_rows == [False] * 4 and not asked
+    finally:
+        for cls, forward in saved:
+            if forward is not None:
+                cls.forward = forward
+
+
+def test_compiled_evaluation_does_not_ask_for_the_card(monkeypatch):
+    layer = _gguf("Q4_K").eval()
+    asked = []
+    monkeypatch.setattr(gp, "_eval_joins_lora", lambda device: asked.append(1) or True)
+    _, x, _, _, _ = _tensors(layer)
+    g = torch.Generator().manual_seed(2)
+    XA, Bt = (torch.randn(*s, generator = g).to(BF16) for s in ((M, 8), (8, N)))
+    state, W = layer.mxfp4_quant_state(), layer.weight_packed
+    run = torch.compile(
+        lambda x, XA, Bt: state.lora_first(x, W, XA, Bt, 1.0), backend = "aot_eager", fullgraph = True
+    )
+    with torch.no_grad():
+        y = run(x, XA, Bt)
+        assert not asked
+        assert torch.equal(y, state.matmul(x, W).addmm_(XA, Bt))
+        state.lora_first(x, W, XA, Bt, 1.0)
+    assert asked
 
 
 def test_peft_forward_uses_it(tmp_path, monkeypatch):

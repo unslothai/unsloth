@@ -16,6 +16,7 @@ from functools import partial
 from typing import Any, Callable, Optional
 
 from core.inference import claude_agent_sessions as sessions
+from core.inference import usage_cap
 from core.inference.claude_agent import (
     CLI_MISSING,
     EFFORTS,
@@ -218,6 +219,7 @@ class ClaudeAgentTransport:
         self._completed = False
         self._emitted = False
 
+    @usage_cap.meters_chat_lines(usage_cap.CLOUD)
     def stream(
         self,
         *,
@@ -612,6 +614,11 @@ class ClaudeAgentTransport:
                     event = message.event
                     kind = event.get("type")
                     if kind == "message_start":
+                        if usage and usage_cap.enabled():
+                            usage_cap.charge_finished(
+                                usage_cap.CLOUD,
+                                _build_usage_chunk(self._completion_id, "anthropic", usage),
+                            )
                         usage = dict((event.get("message") or {}).get("usage") or {})
                         calls = []
                         finish_reason = None

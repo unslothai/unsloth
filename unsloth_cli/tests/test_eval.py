@@ -1812,3 +1812,178 @@ def test_gpu_memory_utilization_says_it_only_applies_to_vllm(env, monkeypatch, t
     assert result.exit_code == 0, result.output
     assert "--gpu-memory-utilization applies to --backend vllm" in result.output
     assert "gpu_memory_utilization" not in (env["model_args"] or {})
+
+
+@pytest.mark.parametrize("backend", ["unsloth", "hf"])
+def test_compare_base_scores_adapter_then_base(env, tmp_path, monkeypatch, backend):
+    adapter = str(_adapter(tmp_path))
+    seen = []
+    scores = {adapter: 0.75, "org/base": 0.5}
+
+    def score(model_args = None, **kw):
+        if backend == "hf":
+            assert model_args["pretrained"] == "org/base"
+            name = model_args.get("peft", model_args["pretrained"])
+        else:
+            name = env["model_name"]
+            assert env["load_kwargs"]["load_in_4bit"] is False
+        seen.append(name)
+        return {
+            "results": {
+                "gsm8k": {"exact_match,strict": scores[name], "exact_match_stderr,strict": 0.01}
+            }
+        }
+
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", score)
+    out = tmp_path / "out"
+    result = _run(
+        adapter,
+        "--tasks",
+        "gsm8k",
+        "--backend",
+        backend,
+        "--no-load-in-4bit",
+        "--compare-base",
+        "-o",
+        str(out),
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [adapter, "org/base"]
+    assert env["task_managers"] == 1
+    for filename, name in [("results.json", adapter), ("base_results.json", "org/base")]:
+        saved = json.loads((out / filename).read_text(encoding = "utf-8"))
+        assert saved["results"]["gsm8k"]["exact_match,strict"] == scores[name]
+        assert saved["config"]["apply_chat_template"] is False
+    (row,) = json.loads((out / "comparison.json").read_text(encoding = "utf-8"))
+    assert row["task"] == "gsm8k" and row["metric"] == "exact_match,strict"
+    assert row["base"] == 0.5 and row["fine_tuned"] == 0.75 and row["delta"] == pytest.approx(0.25)
+    csv_lines = (out / "comparison.csv").read_text(encoding = "utf-8").splitlines()
+    assert csv_lines == [
+        "task,metric,base,base_stderr,fine_tuned,fine_tuned_stderr,delta",
+        'gsm8k,"exact_match,strict",0.5,0.01,0.75,0.01,0.25',
+    ]
+    assert "Base vs fine-tuned" in result.output
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        {"revision": "v1"},
+        {"gguf_file": "q4/model.gguf", "gguf_packed": True},
+        {"gguf_file": "model.gguf", "gguf_packed": False},
+    ],
+)
+def test_compare_base_reuses_loaded_base(env, tmp_path, monkeypatch, expected):
+    adapter = str(_adapter(tmp_path))
+    flm = sys.modules["unsloth"].FastLanguageModel
+    load = flm.from_pretrained
+    calls = []
+
+    def pinned(model_name, **kwargs):
+        calls.append({k: kwargs[k] for k in expected if k in kwargs})
+        model, tokenizer = load(model_name, **kwargs)
+        if model_name == adapter:
+            if "revision" in expected:
+                model._unsloth_fp8_source = {"model_name": "org/base", **expected}
+            else:
+                model._unsloth_gguf_load_args = expected
+        return model, tokenizer
+
+    monkeypatch.setattr(flm, "from_pretrained", staticmethod(pinned))
+    result = _run(
+        adapter, "-t", "gsm8k", "--compare-base", "--no-load-in-4bit", "-o", str(tmp_path)
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [{}, expected]
+
+
+@pytest.mark.parametrize("revision", [None, "v1"])
+def test_compare_base_follows_legacy_fp8_source(env, tmp_path, monkeypatch, revision):
+    adapter = _adapter(tmp_path)
+    copy = tmp_path / "model-fp8-row"
+    copy.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": str(copy)}), encoding = "utf-8"
+    )
+    (copy / "unsloth_fp8_source.json").write_text(
+        json.dumps({"model_name": "org/original", "revision": revision}), encoding = "utf-8"
+    )
+    fp8 = runpy.run_path(str(_REPO_ROOT / "unsloth" / "_fp8_adapter.py"))
+    monkeypatch.setitem(sys.modules, "unsloth._fp8_adapter", SimpleNamespace(**fp8))
+    result = _run(
+        str(adapter), "-t", "gsm8k", "--compare-base", "--no-load-in-4bit", "-o", str(tmp_path)
+    )
+    assert result.exit_code == 0, result.output
+    assert env["model_name"] == "org/original"
+    assert env["load_kwargs"].get("revision") == revision
+
+
+def test_compare_base_workers_run_both_models_without_writing(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    seen = []
+
+    def score(model_args, **kwargs):
+        seen.append(model_args.get("peft") or model_args["pretrained"])
+
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", score)
+    out = tmp_path / "out"
+    result = _run(
+        str(_adapter(tmp_path)),
+        "--tasks",
+        "gsm8k",
+        "--backend",
+        "hf",
+        "--base-model",
+        "org/moved",
+        "--compare-base",
+        "-o",
+        str(out),
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [str(tmp_path / "lora"), "org/moved"]
+    assert not out.exists()
+
+
+def test_compare_base_keeps_adapter_results_when_base_fails(env, tmp_path, monkeypatch):
+    adapter = str(_adapter(tmp_path))
+    args = (adapter, "--tasks", "gsm8k", "--compare-base", "-o", str(tmp_path))
+    assert _run(*args).exit_code == 0
+    previous = (tmp_path / "results.json").read_bytes()
+    responses = iter([{"results": {}}, None])
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", lambda **kw: next(responses))
+    result = _run(*args)
+    assert result.exit_code == 1
+    assert "evaluation returned no results" in result.output
+    assert (tmp_path / "results.json").read_bytes() == previous
+    (new_run,) = tmp_path.glob("run_*")
+    assert {p.name for p in new_run.iterdir()} == {"results.json"}
+
+
+def test_compare_base_without_an_adapter_is_refused(env, tmp_path):
+    result = _run("fake/model", "--tasks", "gsm8k", "--compare-base", "-o", str(tmp_path))
+    assert result.exit_code == 2
+    assert "--compare-base needs a LoRA adapter" in result.output
+    assert "tasks" not in env
+
+
+def test_compare_base_refuses_vllm(env, tmp_path):
+    adapter = _adapter(tmp_path)
+    result = _run(str(adapter), "--tasks", "gsm8k", "--backend", "vllm", "--compare-base")
+    assert result.exit_code == 2
+    assert "--compare-base is not supported with --backend vllm" in result.output
+
+
+def test_compare_results_keeps_metrics_only_one_run_reports():
+    base = {
+        "results": {"a": {"sample_len": 10, "acc,none": 0.9}},
+        "groups": {"b": {"acc,none": 0.1}},
+    }
+    tuned = {"results": {"a": {"acc,none": 0.7, "acc_stderr,none": 0.02}, "c": {"f1,none": 0.3}}}
+    rows = {(r["task"], r["metric"]): r for r in evalmod.compare_results(base, tuned)}
+    assert list(rows) == [("a", "acc,none"), ("c", "f1,none"), ("b", "acc,none")]
+    assert rows[("a", "acc,none")]["delta"] == pytest.approx(-0.2)
+    assert rows[("a", "acc,none")]["fine_tuned_stderr"] == 0.02
+    assert rows[("a", "acc,none")]["base_stderr"] is None
+    assert rows[("c", "f1,none")]["base"] is None and rows[("c", "f1,none")]["delta"] is None
+    assert rows[("b", "acc,none")]["fine_tuned"] is None

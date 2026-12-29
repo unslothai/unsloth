@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import threading
@@ -64,6 +65,9 @@ PROFILES = {
     "ub_1536": {"n_ubatch": 1536},
     "b_3072": {"n_batch": 3072},
     "drafter": {"spec": "mtp"},
+    "drafter_4slots": {"spec": "mtp", "n_parallel": 4},
+    "drafter_server8": {"spec": "mtp", "server_slots": 8},
+    "dflash": {"spec": "dflash"},
     "drafter_ctx": {"spec": "mtp", "depth": 2, "ctx": 32768},
     "gemma": GEMMA,
     "runs_auto": {"server_runs": 1},
@@ -82,6 +86,9 @@ SAME = (
     (QWEN4_12, "b_3072"),
     (IQ3_12, "ub_1536"),
     (IQ3_12_R32, "b_3072"),
+    # Without the repair both start a larger micro-batch with fewer switches.
+    (IQ3_12_R32, "ctx"),
+    (QWEN4_WIN, "ctx"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -113,6 +120,7 @@ def plans(tmp_path_factory):
             MUSE,
             QWEN4_16,
             IQ3_24,
+            QWEN4_24,
             *{c for c, _ in SAME[2:]},
         )
     ] + [GEMMA_AMD + "gemma"]
@@ -121,7 +129,6 @@ def plans(tmp_path_factory):
         *(
             p
             for p in (
-                QWEN4_WIN + "ctx",
                 QWEN38 + "double",
                 QWEN38 + "ctx_4slots",
                 R9700 + "ub_1024",
@@ -132,6 +139,9 @@ def plans(tmp_path_factory):
         MUSE + "kv",
         MUSE + "kv_4slots",
         IQ3_24 + "drafter",
+        IQ3_24 + "drafter_4slots",
+        IQ3_24 + "drafter_server8",
+        QWEN4_24 + "dflash",
     ]
     runs = [IQ3 + f"runs_{k}" for k in ("auto", "both", "half", "drafter")]
     work = tmp_path_factory.mktemp("own_values")
@@ -198,11 +208,16 @@ def test_a_batch_by_hand_gets_autos_prompt_cache(plans):
     assert hand == auto < before
 
 
-def test_a_drafter_by_hand_keeps_the_slots(plans):
+def test_autos_drafter_by_hand_gets_autos_slots(plans):
     on, off = plans
-    cell = IQ3_24 + "drafter"
-    assert _facts(on[IQ3_24 + "auto"])[1:3] == (186112, 1)
-    assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == 4
+    for cell, name in ((IQ3_24, "drafter"), (QWEN4_24, "dflash")):
+        auto, hand, before = on[cell + "auto"], on[cell + name], off[cell + name]
+        assert (hand[2], hand[0]["env_added"]) == (auto[2], auto[0]["env_added"])
+        assert before[2] != auto[2]
+    assert _facts(on[IQ3_24 + "drafter"])[1:3] == (186112, 1)
+    for name, slots in (("drafter_4slots", 4), ("drafter_server8", 8)):
+        cell = IQ3_24 + name
+        assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == slots
 
 
 def test_more_context_is_not_worth_slots(plans):
@@ -215,13 +230,14 @@ def test_more_context_is_not_worth_slots(plans):
 
 def test_own_slots_and_a_longer_context_are_not_touched(plans):
     on, off = plans
-    for cell in (MUSE + "kv_4slots", QWEN38 + "double", R9700 + "ub_1024", QWEN4_WIN + "ctx"):
+    for cell in (MUSE + "kv_4slots", QWEN38 + "double"):
         assert on[cell][2] == off[cell][2]
         assert on[cell][1] == off[cell][1]
     assert _facts(on[MUSE + "kv_4slots"])[2] == 4
     assert _facts(on[QWEN38 + "ctx_4slots"])[1:3] == (32768, 4)
     assert _facts(on[QWEN38 + "double"])[1] == 65536
     assert H.flag(on[R9700 + "ub_1024"][2], "--ubatch-size") == "1024"
+    assert H.flag(on[R9700 + "ub_1024"][2], "-c") == H.flag(on[R9700 + "auto"][2], "-c")
 
 
 def test_two_slots_with_the_same_arguments_get_autos_prompt_kernels(plans):
@@ -239,7 +255,8 @@ def test_two_slots_with_the_same_arguments_get_autos_prompt_kernels(plans):
 
 def test_more_than_one_slot_keeps_every_argument(plans):
     on, off = plans
-    cells = [c for c in off if _facts(off[c])[2] > 1]
+    autos_drafter = (IQ3_24 + "drafter", QWEN4_24 + "dflash")
+    cells = [c for c in off if _facts(off[c])[2] > 1 and c not in autos_drafter]
     changed = set()
     for cell in cells:
         env, before = on[cell][0]["env_added"], off[cell][0]["env_added"]
@@ -303,14 +320,23 @@ def _verdict(
         ({}, 32768, "q8_0", "auto"),
         ({}, 0, "q8_0", "auto"),
         ({}, 0, "f16", "own"),
-        ({}, 32768, "f16", [(32768, True, 0)]),
+        ({}, 32768, "f16", [(32768, True, 0), (0, True, 0)]),
         ({}, 16384, None, [(16384, False, 0)]),
-        ({}, 16384, "f16", [(16384, False, 0), (16384, True, 0)]),
+        ({}, 16384, "f16", [(16384, False, 0), (16384, True, 0), (0, True, 0)]),
         ({}, 65536, None, "own"),
     ],
 )
 def test_which_plan_starts(changes, ctx, kv, want):
     assert _verdict(L._AsAutoPlan(OWN), AUTO_FACTS._replace(**changes), ctx, kv) == want
+
+
+def test_a_kv_type_beside_extra_arguments_drops_no_other_try():
+    args = ("--top-k", "20")
+    rest = (L._AsAutoTry(auto_batch = True), L._AsAutoTry())
+    first = L._AsAutoTry(extra_args = args)
+    with pytest.raises(L._AsAutoPlan) as again:
+        L._AsAutoPlan(OWN, (first, *rest)).settle(AUTO_FACTS._replace(argv = args), 65536, "f16")
+    assert again.value.tries == (first._replace(keep_kv = True), *rest)
 
 
 def test_a_plan_made_again_for_its_start_still_has_the_users_values():
@@ -393,7 +419,13 @@ def test_a_blank_batch_field_is_autos_to_fill(setting):
     for size in ("batch", "ubatch"):
         for other in (auto._replace(**{size: 4096}), auto._replace(**{size: 1024})):
             keeps = bool(setting) and size not in typed
-            assert _verdict(plan, other, 0) == ("auto" if keeps else "own"), (size, other)
+            asked = plan
+            if other.ubatch > own.ubatch > 512 and "ubatch" in typed:
+                with pytest.raises(L._AsAutoPlan) as capped:
+                    plan.settle(other, 0, None)
+                asked = capped.value
+                assert asked.now.ubatch_cap == own.ubatch
+            assert _verdict(asked, other, 0) == ("auto" if keeps else "own"), (size, other)
             assert plan.starts(other, 0, None) == keeps
 
 
@@ -409,6 +441,24 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
         for other in ({"draft_kind": "draft-dflash"}, {"drafter": False, "draft_kind": ""}):
             assert _verdict(L._AsAutoPlan(own, tries), auto._replace(**other), 0) == "own"
             assert not L._AsAutoPlan(own, tries).starts(auto._replace(**other), 0, None)
+    more = own._replace(slots = 4, ctx = 2 * own.ctx, ubatch = own.ubatch // 2)
+    whole = L._AsAutoTry(auto_draft = True, all_auto = True, studio_slots = True)
+    assert _verdict(L._AsAutoPlan(more, (whole,)), auto, 0) == "auto"
+    assert L._AsAutoPlan(more, (whole,)).starts(auto, 0, None)
+    for tried in (
+        whole._replace(all_auto = False),
+        whole._replace(ubatch_cap = 512),
+        whole._replace(studio_slots = False),
+    ):
+        assert _verdict(L._AsAutoPlan(more, (tried,)), auto, 0) == "own"
+        assert not L._AsAutoPlan(more, (tried,)).starts(auto, 0, None)
+    for gains, want in (
+        (more._replace(ubatch = own.ubatch), "own"),
+        (own._replace(slots = 4, ctx = 1), "auto"),
+    ):
+        assert _verdict(L._AsAutoPlan(gains, (whole,)), auto, 0) == want
+    slots = whole._replace(auto_slots = True, studio_slots = False)
+    assert _verdict(L._AsAutoPlan(more, (slots,)), auto, 0) == "own"
     none = {"drafter": False, "draft_kind": ""}
     assert _verdict(L._AsAutoPlan(own._replace(**none), kind), auto._replace(**none), 0) == "own"
     one = auto._replace(draft_depth = 1)
@@ -417,6 +467,16 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
     with pytest.raises(L._AsAutoPlan) as again:
         L._AsAutoPlan(own, (*depth, L._AsAutoTry())).settle(auto, 16384, None)
     assert again.value.tries == (L._AsAutoTry(),)
+
+
+def test_values_that_are_all_autos_own_start_its_launch():
+    own = OWN._replace(drafter = True, draft_depth = 2, ubatch = 2048)
+    whole = (L._AsAutoTry(all_auto = True),)
+    assert _verdict(L._AsAutoPlan(own, whole), AUTO_FACTS) == "auto"
+    assert _verdict(L._AsAutoPlan(own), AUTO_FACTS) == "own"
+    switches = {"launch": ((), frozenset({"LLAMA_KV_LEND": "8192"}.items()))}
+    for more in ({"slots": 4}, {"drafter_declined": True}, {"resident": True}, switches):
+        assert _verdict(L._AsAutoPlan(own._replace(**more), whole), AUTO_FACTS) == "own", more
 
 
 def test_todays_launch_stays_unless_autos_gives_something_back():
@@ -1006,3 +1066,286 @@ def test_a_drafter_file_in_the_arguments_is_one_auto_can_use():
     assert L._drafters_named_in(named, ("a", None, "b")) == ("a", None, "b")
     assert L._drafters_named_in(named[2:], (None, None, None)) == (None, None, None)
     assert L._drafters_named_in(("-c", "8192"), ("a", None, None)) == ("a", None, None)
+
+
+IQ3_16_R16 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r16|"
+CACHE_RAM_FORMS = {
+    "long": ["--cache-ram", "auto"],
+    "short": ["-cram", "auto"],
+    "inline": ["--cache-ram=auto"],
+    "no_limit": ["-cram", "-1"],
+    "off": ["-cram", "0"],
+    "number": ["-cram=900"],
+}
+
+
+def test_every_form_of_the_prompt_cache_size_loads(tmp_path):
+    H.needs_fork()
+    profiles = {
+        **{
+            name: {**AUTO, "avail_mib": 9216, "extra_args": args}
+            for name, args in CACHE_RAM_FORMS.items()
+        },
+        "none": {**AUTO, "avail_mib": 9216},
+        "ctx_long": {**AUTO, "ctx": 65536, "extra_args": ["--cache-ram", "auto"]},
+    }
+    cells = [IQ3_16_R16 + name for name in ("none", *CACHE_RAM_FORMS)] + [QWEN4_16 + "ctx_long"]
+    typed, by_env = H.plan_variants(
+        tmp_path,
+        [(cells, {}, RELEASE), ([IQ3_16_R16 + "none"], {"LLAMA_ARG_CACHE_RAM": "auto"}, RELEASE)],
+        profiles,
+    )
+    auto = typed[IQ3_16_R16 + "none"][2]
+    assert H.flag(auto, "--spec-type") == "draft-dflash"
+    assert by_env[IQ3_16_R16 + "none"][0]["argv"]
+    for name, args in CACHE_RAM_FORMS.items():
+        argv = typed[IQ3_16_R16 + name][0]["argv"]
+        assert args_repeat(args, argv), (name, argv)
+        assert H.flag(argv, "--spec-type") == "draft-dflash", (name, argv)
+    assert args_repeat(["--cache-ram", "auto"], typed[QWEN4_16 + "ctx_long"][0]["argv"])
+
+
+def test_launch_facts_read_every_spelling():
+    base = ["llama-server", "-c", "8192", "--spec-type", "draft-mtp"]
+
+    def facts(*args, **env):
+        return L._LaunchFacts.read([*base, *args], env, False, 0.35)
+
+    sizes = {name: facts(*args).prompt_cache_mib for name, args in CACHE_RAM_FORMS.items()}
+    default = L._LLAMA_CACHE_RAM_DEFAULT_MIB
+    assert sizes == {
+        "long": default,
+        "short": default,
+        "inline": default,
+        "no_limit": math.inf,
+        "off": 0,
+        "number": 900,
+    }
+    assert facts(LLAMA_ARG_CACHE_RAM = "auto").prompt_cache_mib == default
+    assert facts(LLAMA_ARG_CACHE_RAM = "-1").prompt_cache_mib == math.inf
+    switched = facts("--cache-ram", "0", LLAMA_KV_LEND = "1")
+    assert switched.gives_back(facts("-cram", "0"))
+    assert not switched.gives_back(facts("-cram", "-1"))
+    short = facts("-ctk", "q8_0", "-ctv=q8_0", "-cram=900", "-fitt", "608")
+    assert short.args == tuple(base) and short.fit_target_mib == 608
+    odd = facts("--spec-draft-n-max", "x", **{L._LM_BATCH_ENV: "auto"})
+    assert odd.draft_depth == odd.prompt_group == 0
+
+
+def test_a_smaller_micro_batch_in_the_extra_arguments_keeps_lending(tmp_path):
+    H.needs_fork()
+    profiles = {"ub_args": {**AUTO, "extra_args": ["--ubatch-size", "1024"]}}
+    rows = H.plan_variants(
+        tmp_path, [([QWEN4_12 + n for n in ("auto", "ub_args")], {}, RELEASE)], profiles
+    )[0]
+    auto, small = (rows[QWEN4_12 + n] for n in ("auto", "ub_args"))
+    assert (H.flag(auto[2], "--ubatch-size"), H.flag(small[2], "--ubatch-size")) == ("1536", "1024")
+    assert H.flag(small[2], "-c") == H.flag(auto[2], "-c") == "131072"
+    assert small[0]["env_added"]["LLAMA_KV_LEND"] == auto[0]["env_added"]["LLAMA_KV_LEND"]
+
+
+@pytest.mark.parametrize(
+    "cap, raised, held, wants",
+    [
+        (0, (2048, 2048), (None, None), (2048, 2048)),
+        (2048, (2048, 2048), (None, None), (2048, 2048)),
+        (1300, (2048, 2048), (None, None), (2048, 1300)),
+        (1024, (4096, 4096), (None, 512), (4096, 1024)),
+        (1024, (2048, 2048), (2048, 1120), (2048, 1120)),
+        (1024, (None, None), (None, None), (None, None)),
+    ],
+)
+def test_a_raise_stops_at_the_users_micro_batch(cap, raised, held, wants):
+    assert L._raise_up_to(cap, raised, held) == wants
+
+
+SMALLER = {
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|": 1536,
+    "cuda-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|": 1300,
+    "cuda-win|inkling2_mini_q4kxl|v8|g4|r64|": 1024,
+    "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|": 1536,
+}
+
+
+@pytest.fixture(scope = "module")
+def smaller(tmp_path_factory):
+    H.needs_fork()
+    profiles = {"auto": AUTO, **{f"ub{n}": {**AUTO, "n_ubatch": n} for n in SMALLER.values()}}
+    cells = [cell + name for cell, n in SMALLER.items() for name in ("auto", f"ub{n}")]
+    return H.plan_variants(tmp_path_factory.mktemp("smaller"), [(cells, {}, RELEASE)], profiles)[0]
+
+
+@pytest.mark.parametrize("cell", SMALLER)
+def test_a_smaller_micro_batch_keeps_autos_context(smaller, cell):
+    auto, small = (smaller[cell + name][2] for name in ("auto", f"ub{SMALLER[cell]}"))
+    assert H.flag(small, "--ubatch-size") == str(SMALLER[cell])
+    assert int(H.flag(auto, "--ubatch-size")) > SMALLER[cell]
+    assert int(H.flag(small, "-c")) >= int(H.flag(auto, "-c"))
+    assert H.flag(small, "--parallel") == H.flag(auto, "--parallel")
+    assert H.flag(small, "--spec-type") == H.flag(auto, "--spec-type")
+
+
+RTX5060TI = {
+    "cuda_card": ("NVIDIA GeForce RTX 5060 Ti", "12.0"),
+    "total_mib": 16311,
+    "free_mib": 15850,
+    "width": 8,
+}
+KV_8_BIT = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+TYPED_KV = {
+    "auto": {},
+    "q8": {"kv": "q8_0"},
+    "q5": {"kv": "q5_1"},
+    "q4": {"kv": "q4_0"},
+    "q8_args": {"extra_args": KV_8_BIT},
+    "q8_saved": {"kv": "q8_0", "ctx": 65536, "n_ubatch": 1024, "n_parallel": 2},
+    "bf16": {"kv": "bf16"},
+    "x16": {"width": 16},
+    "x16_q8": {"width": 16, "kv": "q8_0"},
+}
+RTX4060TI = {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "total_mib": 16380}
+RTX40 = {"rtx40": RTX4060TI, "rtx40_q8": {**RTX4060TI, "kv": "q8_0"}}
+OTHER_16GB = {
+    "rtx40_q5": {**RTX4060TI, "kv": "q5_1"},
+    "rtx40_q4": {**RTX4060TI, "kv": "q4_0"},
+    "rtx_a4000_q8": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16376, "kv": "q8_0"},
+}
+
+
+@pytest.fixture(scope = "module")
+def typed_kv(tmp_path_factory):
+    H.needs_fork()
+    more = {**TYPED_KV, **RTX40, **OTHER_16GB}
+    profiles = {name: {**RTX5060TI, **card} for name, card in more.items()}
+    cells = [QWEN4_16 + name for name in profiles]
+    on, off = H.plan_variants(
+        tmp_path_factory.mktemp("typed_kv"),
+        [(cells, {}, RELEASE), (cells, {"UNSLOTH_QWEN4_16GB_LEND": "off"}, RELEASE)],
+        profiles,
+    )
+    return {name: (on[QWEN4_16 + name], off[QWEN4_16 + name]) for name in profiles}
+
+
+def _without_kv(argv):
+    out, skip = [], ("--cache-type-k", "--cache-type-v", "--preempt-ram")
+    for i, arg in enumerate(argv):
+        if arg not in skip and (not i or argv[i - 1] not in skip):
+            out.append(arg)
+    return out
+
+
+@pytest.mark.parametrize("name", ["q8", "q8_args", "q8_saved", "q5"])
+def test_8_and_5_bit_kv_keep_the_launch_that_lends_chat_memory(typed_kv, name):
+    (auto, _), (own, _) = typed_kv["auto"], typed_kv[name]
+    kv = (H.flag(own[2], "--cache-type-k"), H.flag(own[2], "--cache-type-v"))
+    assert kv == (("q5_1", "q5_1") if name == "q5" else ("q8_0", "q8_0"))
+    assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192" and "--cpu-moe" in auto[2]
+    assert own[0]["env_added"] == auto[0]["env_added"]
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+
+
+@pytest.mark.parametrize("name", ["q8", "q8_saved", "q5"])
+def test_8_and_5_bit_kv_have_no_less_context_and_an_off_switch(typed_kv, name):
+    on, off = typed_kv[name]
+    assert int(H.flag(on[2], "-c")) >= int(H.flag(off[2], "-c"))
+    assert H.flag(on[2], "--parallel") == H.flag(off[2], "--parallel")
+    assert "LLAMA_KV_LEND" not in off[0]["env_added"] and "--cpu-moe" not in off[2]
+    assert off[0]["env_added"]["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == "192"
+    assert H.flag(off[2], "--fit-target") == "512"
+
+
+BESIDE_KV = {
+    "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|": {"n_ubatch": 2048},
+    "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|": {"ctx": 65536},
+    "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|": {"n_ubatch": 2048},
+}
+
+
+@pytest.fixture(scope = "module")
+def beside_kv(tmp_path_factory):
+    H.needs_fork()
+    profiles = {"kv_alone": {"kv": "q8_0"}}
+    cells = []
+    for i, (cell, value) in enumerate(BESIDE_KV.items()):
+        profiles[f"kv_and_{i}"] = {"kv": "q8_0", **value}
+        cells += [cell + "kv_alone", f"{cell}kv_and_{i}"]
+    work = tmp_path_factory.mktemp("beside_kv")
+    rows = H.plan_variants(work, [(cells, {}, RELEASE)], profiles)[0]
+    return [(rows[c + "kv_alone"], rows[f"{c}kv_and_{i}"]) for i, c in enumerate(BESIDE_KV)]
+
+
+@pytest.mark.parametrize("i", range(len(BESIDE_KV)))
+def test_a_value_of_auto_beside_a_kv_type_costs_nothing(beside_kv, i):
+    alone, both = beside_kv[i]
+    assert both[2] == alone[2] and both[0]["env_added"] == alone[0]["env_added"]
+
+
+def test_8_bit_kv_keeps_autos_launch_without_lending(typed_kv):
+    (auto, _), (own, _) = typed_kv["x16"], typed_kv["x16_q8"]
+    assert "LLAMA_KV_LEND" not in auto[0]["env_added"]
+    assert own[0]["env_added"] == auto[0]["env_added"]
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+
+
+def test_8_bit_kv_keeps_autos_launch_on_a_16_gb_rtx_40(typed_kv):
+    (auto, _), (own, off) = typed_kv["rtx40"], typed_kv["rtx40_q8"]
+    assert own[0]["env_added"] == auto[0]["env_added"]
+    assert own[0]["env_added"]["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+    assert "LLAMA_MOE_PROMPT_CHAIN" not in off[0]["env_added"]
+    assert [H.flag(r[2], "--fit-target") for r in (own, off)] == ["608", "512"]
+    assert H.flag(own[2], "-c") == H.flag(off[2], "-c") == "65536"
+
+
+@pytest.mark.parametrize("name", ["bf16", "q4", *OTHER_16GB])
+def test_other_kv_types_and_cards_do_not_move(typed_kv, name):
+    on, off = typed_kv[name]
+    assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+
+
+def test_the_trials_use_what_the_own_plan_read_after_its_wait(monkeypatch):
+    asked, seen, free, notes = [], [], [1000], []  # a trial swallows a failed assert
+
+    @L._cards_once_for_trials
+    def read(binary = None, *, for_llama_server = False):
+        asked.append(for_llama_server)
+        L.LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = for_llama_server
+        L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB[0] = free[0] if for_llama_server else 1
+        return [(0, free[0], 16000)]
+
+    def plan(self, _intent, **_kwargs):
+        if L._AS_AUTO_PLAN.silent:
+            notes.append(self._last_kill_monotonic)
+            seen.append(read("server", for_llama_server = True)[0][1])
+            notes.append(L.LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES)
+            notes.append(dict(L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB))
+            L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB[0] = 1
+            read("server", for_llama_server = True).clear()
+            notes.append(dict(L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB))
+            raise L._AsAutoFacts(None)
+        read("server", for_llama_server = True)
+        L._AS_AUTO_PLAN.cards.clear()  # as the load does behind its wait
+        free[0] = 9000
+        seen.append(read("server", for_llama_server = True)[0][1])
+        read("server")  # a reading of another kind leaves its own commit figure
+        notes.append(dict(L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB))
+        L._AS_AUTO_PLAN.compare(SimpleNamespace(now = True, settle = lambda *_a: None))
+        return "started"
+
+    monkeypatch.setattr(L.LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", None)
+    monkeypatch.setattr(L.LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {})
+    monkeypatch.setattr(L, "_own_values_as_auto", lambda _intent: True)
+    backend = SimpleNamespace(
+        _last_kill_monotonic = 12.0,
+        _cpu_fallback_runtime = None,
+        _cpu_fallback_reason = None,
+        _cancel_event = threading.Event(),
+        _serial_load_lock = threading.RLock(),
+    )
+    intent = SimpleNamespace(n_ctx = 4096, cache_type_kv = None)
+    assert L._plan_again_as_auto(plan)(backend, intent) == "started"
+    assert notes == [{0: 1}, 0.0, True, {0: 9000}, {0: 9000}]
+    assert seen == [9000, 9000] and asked == [True, True, False]
+    assert backend._last_kill_monotonic == 12.0 and L._AS_AUTO_PLAN.cards is None
+    read("server", for_llama_server = True)
+    assert len(asked) == 4

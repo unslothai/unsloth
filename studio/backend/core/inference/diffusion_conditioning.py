@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import math
 import os
+import sys
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from functools import wraps
+from typing import Any, Iterator, Optional, Sequence
 
 LOCALIZED_EDIT_MODES = ("annotate", "paint", "mask")
 
@@ -109,6 +113,32 @@ def match_source_size(fam: Any, source_size: tuple[int, int], resolution: int) -
             long_side -= multiple
         w, h = (long_side, short_min) if ratio >= 1.0 else (short_min, long_side)
     return w, h
+
+
+def fitted_photo_size(
+    source: tuple[int, int],
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> tuple[int, int]:
+    """The output's size for a photo of its shape, else the photo's own shape at the output's area."""
+    sw, sh = source
+    scale = math.sqrt(width * height / float(sw * sh))
+    if max(abs(sw * scale - width), abs(sh * scale - height)) > multiple:
+        w, h = (max(multiple, round(side * scale / multiple) * multiple) for side in (sw, sh))
+        return w, h
+    return int(width), int(height)
+
+
+def fit_photo_to_output(
+    image: Any,
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> Any:
+    from PIL import Image, ImageOps
+    size = fitted_photo_size(image.size, width, height, multiple)
+    return image if image.size == size else ImageOps.fit(image, size, Image.LANCZOS)
 
 
 def omitted_txt2img_size(family_name: Optional[str]) -> Optional[tuple[int, int]]:
@@ -270,6 +300,78 @@ def decode_condition_images(
 
 # Area in pixels at which each image of a multi-image edit is VAE-encoded (QwenImageEditPlus VAE_IMAGE_SIZE).
 EDIT_EXTRA_IMAGE_AREA = 1024 * 1024
+
+
+QWEN_EDIT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_QWEN_EDIT_REFERENCE_MATCH"
+_QWEN_EDIT_GRID = 32
+
+
+def qwen_edit_reads_at_output(fam: Any, source: Any, width: Any, height: Any) -> bool:
+    """Only for an output below 1 MP and a photo of its shape; larger outputs keep the pipeline's 1 MP."""
+    value = (os.environ.get(QWEN_EDIT_REFERENCE_MATCH_ENV) or "").strip().lower()
+    if value in ("0", "off", "false", "no") or not source or not width or not height:
+        return False
+    if getattr(fam, "pipeline_class", None) != "QwenImageEditPlusPipeline":
+        return False
+    size = (int(width), int(height))
+    if size[0] * size[1] >= 1024 * 1024:
+        return False
+    if fitted_photo_size(source, *size, _QWEN_EDIT_GRID) != size:
+        return False
+    # A default output can lie a little below 1 MP; the pipeline already reads the photo at that size.
+    return size != match_source_size(fam, source, 1024)
+
+
+def qwen_edit_photo(photo: Any, width: int, height: int) -> Any:
+    """A photo of exactly the output's shape is left to the pipeline: the text encoder keeps its detail."""
+    if photo.width * height == photo.height * width:
+        return photo
+    return fit_photo_to_output(photo, width, height, _QWEN_EDIT_GRID)
+
+
+_QWEN_EDIT_CALL = threading.local()
+_QWEN_EDIT_WRAP_LOCK = threading.Lock()
+
+
+def _wrap_calculate_dimensions(module: Any) -> None:
+    """Installed once and kept: removing it per call would let two overlapping edits undo each other's."""
+    with _QWEN_EDIT_WRAP_LOCK:
+        stock = module.calculate_dimensions
+        if getattr(stock, "_unsloth_photo_size", False):
+            return
+        areas = (module.CONDITION_IMAGE_SIZE, module.VAE_IMAGE_SIZE)
+
+        @wraps(stock)
+        def calculate_dimensions(target_area, ratio):
+            call = getattr(_QWEN_EDIT_CALL, "value", None)
+            if call is not None:
+                size, seen = call
+                seen.append((target_area, ratio))
+                # Upstream order: output, then text encoder and VAE per photo. Any other order stays stock.
+                if len(seen) == 3 and seen[0][0] != areas[0]:
+                    if seen[1:] == [(area, ratio) for area in areas]:
+                        return size
+            return stock(target_area, ratio)
+
+        calculate_dimensions._unsloth_photo_size = True
+        module.calculate_dimensions = calculate_dimensions
+
+
+@contextmanager
+def qwen_edit_first_photo_size(pipe: Any, size: Optional[tuple[int, int]]) -> Iterator[None]:
+    """QwenImageEditPlus reads every photo at 1 MP; at another output size the scene comes back zoomed."""
+    module = sys.modules.get(type(pipe).__module__)
+    names = ("calculate_dimensions", "CONDITION_IMAGE_SIZE", "VAE_IMAGE_SIZE")
+    if size is None or not all(hasattr(module, name) for name in names):
+        yield
+        return
+    _wrap_calculate_dimensions(module)
+    before = getattr(_QWEN_EDIT_CALL, "value", None)
+    _QWEN_EDIT_CALL.value = (size, [])
+    try:
+        yield
+    finally:
+        _QWEN_EDIT_CALL.value = before
 
 
 def edit_takes_extra_images(fam: Any) -> bool:

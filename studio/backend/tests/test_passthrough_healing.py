@@ -20,6 +20,7 @@ from core.inference.passthrough_healing import (  # noqa: E402
     StreamToolCallHealer,
     heal_gate,
     heal_openai_message,
+    minimax_m3_format,
     nudge_enabled,
     nudge_messages,
     native_tool_format,
@@ -283,6 +284,14 @@ class TestHealOpenaiMessage:
 
 
 class TestStreamHealer:
+    def test_partial_markers_after_unrelated_brackets(self):
+        from core.inference.passthrough_healing import _HEAL_SIGNALS
+        for marker in _HEAL_SIGNALS:
+            for i in range(1, len(marker)):
+                healer = StreamToolCallHealer({"Bash"})
+                assert healer.feed("foo<bar[" + marker[:i]) == [("text", "foo<bar[")]
+                assert healer.finalize() == [("text", marker[:i])]
+
     def test_plain_text_passes_through(self):
         healer = StreamToolCallHealer({"Bash"})
         events = healer.feed("hello ") + healer.feed("world") + healer.finalize()
@@ -1873,6 +1882,11 @@ _MINIMAX = (
     '<minimax:tool_call><invoke name="Bash"><parameter name="command">ls</parameter></invoke>'
     "</minimax:tool_call>"
 )
+_M3_NS = "]<]minimax[>["
+_MINIMAX_M3 = (
+    f'{_M3_NS}<tool_call>\n{_M3_NS}<invoke name="Bash">{_M3_NS}<command>ls{_M3_NS}</command>'
+    f"{_M3_NS}</invoke>\n{_M3_NS}</tool_call>"
+)
 _SEED = f"<seed:tool_call>\n{_XML_BASH}\n</seed:tool_call>"
 _DEEPSEEK = (
     '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>Bash<｜tool▁sep｜>{"command": "ls"}'
@@ -1901,7 +1915,7 @@ def _heal_native(
     tools = None,
 ):
     """Calls and text from the stream at several chunk sizes and from the message path, which agree."""
-    native = native_tool_format(_NATIVE[name][0])
+    native = native_tool_format(_NATIVE[name][0]) if isinstance(name, str) else name
     results = []
     for step in (1, 7, len(text)):
         healer = StreamToolCallHealer(set(allowed), tools, native = native)
@@ -2083,6 +2097,180 @@ class TestNativeToolFormats:
         events = [e for i in range(0, len(text), 4096) for e in healer.feed(text[i : i + 4096])]
         assert _events_text(events + healer.finalize()) == text
         assert heal_openai_message({"content": text}, {"Bash", "Write"}, native = native)
+
+
+def _m3(tag, value):
+    return f"{_M3_NS}<{tag}>{value}{_M3_NS}</{tag}>"
+
+
+def _m3_block(*invokes):
+    body = "".join(
+        f'{_M3_NS}<invoke name="{name}">{args}{_M3_NS}</invoke>\n' for name, args in invokes
+    )
+    return f"{_M3_NS}<tool_call>\n{body}{_M3_NS}</tool_call>"
+
+
+class TestMinimaxM3:
+    def test_m3_template_alone_cannot_opt_in_a_different_model(self, monkeypatch):
+        backend = _llama_backend()
+        backend.chat_template = _M3_NS
+        backend.passthrough_tool_format = None
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        payload = _payload(tools = [BASH_COMMAND_TOOL])
+        _, data = asyncio.run(
+            _drive_non_streaming(monkeypatch, payload, [_upstream_message(_MINIMAX_M3)])
+        )
+        message = data["choices"][0]["message"]
+        assert message["content"] == _MINIMAX_M3 and not message.get("tool_calls")
+
+    def _heal(
+        self,
+        text,
+        tools = (BASH_COMMAND_TOOL,),
+    ):
+        native = minimax_m3_format(_M3_NS)
+        return _heal_native(native, text, {t["function"]["name"] for t in tools}, list(tools))
+
+    def test_nested_arguments_in_any_order_are_typed_by_the_schema(self):
+        tool = _client_tool(
+            "edit",
+            {
+                "path": {"type": "string"},
+                "edits": {"type": "array", "items": {"type": "object"}},
+                "replaceAll": {"type": "boolean"},
+                "count": {"type": "integer"},
+            },
+        )
+        value = f"{_M3_NS} reload the session to pick up the new MCP server\n"
+        item = _m3("item", _m3("newText", value) + _m3("oldText", "a <b>"))
+        args = _m3("count", "2") + _m3("edits", item) + _m3("replaceAll", "false")
+        args += _m3("path", "README.md")
+        calls, relayed = self._heal("Editing.\n" + _m3_block(("edit", args)), [tool])
+        assert calls == [
+            (
+                "edit",
+                {
+                    "count": 2,
+                    "edits": [{"newText": value, "oldText": "a <b>"}],
+                    "replaceAll": False,
+                    "path": "README.md",
+                },
+            )
+        ]
+        assert relayed == "Editing.\n"
+
+    def test_multiple_invocations_after_reasoning(self):
+        reasoning = f"<mm:think>{_MINIMAX_M3}</mm:think>"
+        text = reasoning + _m3_block(
+            ("Bash", _m3("command", "ls")), ("Bash", _m3("command", "pwd"))
+        )
+        assert self._heal(text) == ([_LS, ("Bash", {"command": "pwd"})], reasoning)
+
+    def test_missing_close_cannot_consume_the_next_invocation(self):
+        tool = _client_tool("Write", {"content": {"type": "string"}})
+        block = _m3_block(("Write", _m3("content", "one")), ("Write", _m3("content", "two")))
+        text = block.replace(f"{_M3_NS}</content>", "", 1)
+        assert self._heal(text, [tool]) == ([], text)
+
+    @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+    @pytest.mark.parametrize("key", ["item", "count"])
+    def test_unresolved_union_is_not_guessed(self, union, key):
+        obj = {"type": "object", "properties": {key: {"type": "integer"}}}
+        spec = {union: [{"type": "string"}, obj]}
+        tool = _client_tool("edit", {"options": spec})
+        text = _m3_block(("edit", _m3("options", _m3(key, "2"))))
+        assert self._heal(text, [tool]) == ([], text)
+
+    @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+    def test_markup_in_nullable_string_is_not_an_object(self, union):
+        spec = {union: [{"type": "string"}, {"type": "null"}]}
+        tool = _client_tool("Write", {"content": spec})
+        text = _m3_block(("Write", _m3("content", _m3("value", "hello"))))
+        assert self._heal(text, [tool]) == ([], text)
+
+    @pytest.mark.parametrize("schema", [True, {}, False])
+    def test_free_form_children(self, schema):
+        tool = _client_tool(
+            "edit",
+            {
+                "options": {"type": "object", "additionalProperties": schema},
+                "paths": {"type": "array", "items": schema},
+            },
+        )
+        args = _m3("options", _m3("key", "value")) + _m3("paths", _m3("item", "file"))
+        text = _m3_block(("edit", args))
+        expected = [("edit", {"options": {"key": "value"}, "paths": ["file"]})]
+        assert self._heal(text, [tool]) == (([], text) if schema is False else (expected, ""))
+
+    @pytest.mark.parametrize("value", ["", "true", "-12.5", "1e+20", _m3("key", "value")])
+    def test_untyped_ambiguous_values_stay_text(self, value):
+        tool = _client_tool("edit", {"options": {}})
+        text = _m3_block(("edit", _m3("options", value)))
+        assert self._heal(text, [tool]) == ([], text)
+
+    def test_empty_elements_keep_their_declared_types(self):
+        tool = _client_tool(
+            "edit",
+            {
+                "path": {"type": "string"},
+                "options": {"type": "object"},
+                "edits": {"type": "array", "items": {"type": "object"}},
+            },
+        )
+        first = _m3("path", "") + _m3("options", "") + _m3("edits", "")
+        second = _m3("edits", _m3("item", ""))
+        calls, text = self._heal(_m3_block(("edit", first), ("edit", second)), [tool])
+        assert text == ""
+        assert calls == [
+            ("edit", {"path": "", "options": {}, "edits": []}),
+            ("edit", {"edits": [{}]}),
+        ]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            _MINIMAX_M3.replace(f"ls{_M3_NS}</command>", "ls"),
+            _MINIMAX_M3.replace("<command>", "<command x>"),
+            _MINIMAX_M3.replace("</command>", f"</command>{_m3('command', 'pwd')}"),
+            _MINIMAX_M3.replace("</invoke>\n", "</invoke>\nmore\n"),
+            _MINIMAX_M3.replace('name="Bash"', 'name="Read"'),
+            _MINIMAX_M3.removesuffix(f"{_M3_NS}</tool_call>"),
+            f"<mm:think>{_MINIMAX_M3}",
+            f"Example:\n```\n{_MINIMAX_M3}\n```",
+            f"Example:\n```xml\n{_MINIMAX_M3}",
+            _m3_block(("Bash", _m3("command", "ls")), ("Read", "")),
+        ],
+    )
+    def test_unusable_blocks_stay_text(self, text):
+        assert self._heal(text) == ([], text)
+
+    @pytest.mark.parametrize("retry", [False, True])
+    def test_openai_route_uses_the_same_format_for_nudge_and_response(self, monkeypatch, retry):
+        backend = _llama_backend()
+        backend.passthrough_tool_format = minimax_m3_format(_M3_NS)
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        replies = [_upstream_message("<tool_call>???")] if retry else []
+        replies.append(_upstream_message(_MINIMAX_M3))
+        payload = _payload(tools = [BASH_COMMAND_TOOL], nudge_tool_calls = True)
+        client, data = asyncio.run(_drive_non_streaming(monkeypatch, payload, replies))
+        assert len(client.posts) == len(replies)
+        choice = data["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        assert _named(choice["message"]["tool_calls"]) == [_LS]
+
+    def test_stream_uses_launch_decision_without_rescanning(self, monkeypatch):
+        backend = _llama_backend()
+        backend.passthrough_tool_format = minimax_m3_format(_M3_NS)
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        lines = [
+            "data: " + json.dumps({"choices": [{"delta": {"content": c}}]}) for c in _MINIMAX_M3
+        ]
+        lines += ['data: {"choices":[{"delta":{},"finish_reason":"stop"}]}', "data: [DONE]"]
+        payload = _payload(tools = [BASH_COMMAND_TOOL])
+        chunks = asyncio.run(_drive_stream(monkeypatch, payload, lines))
+        choices = [c for p in _stream_payloads(chunks) for c in p.get("choices", [])]
+        assert _named([tc for c in choices for tc in c["delta"].get("tool_calls", [])]) == [_LS]
+        assert not any(c["delta"].get("content") for c in choices)
 
 
 def _client_tool(name, properties):

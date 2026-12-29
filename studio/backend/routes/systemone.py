@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject, security
+from core.inference import usage_cap
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.providers import answers_decisions_only, validate_provider_base_url
 from core.systemone import catalog, laya_runtime
@@ -176,9 +177,13 @@ async def system_one(
             )
     if checkpoint is None:
         raise _error(400, "api_usage_error", f"Unknown model: {payload.model}")
-    result = await _decide(
-        checkpoint, payload.state, payload.questions, payload.images, payload.audio
-    )
+    try:
+        result = await _decide(
+            checkpoint, payload.state, payload.questions, payload.images, payload.audio
+        )
+    except usage_cap.TokenLimitReached as exc:
+        exc.detail = {"error_type": "api_usage_error", "message": str(exc)}
+        raise
     headers = {"x-typesafe-request-id": str(uuid4())}
     if isinstance(checkpoint, catalog.Checkpoint):
         headers["x-unsloth-decision-backend"] = result.pop("_backend", "pytorch")
@@ -325,6 +330,21 @@ def _decodes(raw: bytes) -> bool:
     return True
 
 
+def _decision_call(
+    source,
+    state,
+    questions,
+    images,
+    audio = None,
+):
+    prompt = []
+    if usage_cap.enabled():
+        prompt.append(json.dumps({"state": state, "questions": questions}, ensure_ascii = False))
+        prompt.extend(images or ())
+        prompt.extend(audio or ())
+    return usage_cap.ModelCall(source, {"prompt": prompt})
+
+
 async def _decide(
     checkpoint: catalog.Checkpoint | catalog.Connection,
     state: JSONContent,
@@ -373,23 +393,21 @@ async def _decide(
             images or None,
         )
     try:
-        result = await run_in_threadpool(
-            laya_runtime.decide,
-            checkpoint,
-            state,
-            {name: q.model_dump() for name, q in questions.items()},
-            images or None,
-            audio or None,
-        )
+        asked = {name: q.model_dump() for name, q in questions.items()}
+        async with _decision_call(usage_cap.LOCAL, state, asked, images, audio) as metered:
+            result = await run_in_threadpool(
+                laya_runtime.decide, checkpoint, state, asked, images or None, audio or None
+            )
+            if result.pop("truncated"):
+                raise _error(
+                    422,
+                    "invalid_request_error",
+                    "State and questions exceed the Laya context window. "
+                    "Shorten the state or use fewer/shorter criteria.",
+                )
+            metered.read(result)
     except laya_runtime.Unavailable as exc:
         raise _error(exc.status, exc.error_type, exc.message, exc.retry_after) from None
-    if result.pop("truncated"):
-        raise _error(
-            422,
-            "invalid_request_error",
-            "State and questions exceed the Laya context window. "
-            "Shorten the state or use fewer/shorter criteria.",
-        )
     return result
 
 
@@ -433,17 +451,21 @@ async def _connection_decide(
         **({"extra_headers": headers} if headers else {}),
     )
     try:
-        result = await client.create_decision(connection.model, state, questions, images)
+        async with _decision_call(client.token_source(), state, questions, images) as metered:
+            result = await client.create_decision(connection.model, state, questions, images)
+            if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
+                raise _error(
+                    502,
+                    "api_error",
+                    f"'{config['display_name']}' did not answer in the System One format.",
+                )
+            metered.read(result)
     except httpx.HTTPStatusError as exc:
         raise _upstream_error(config["display_name"], exc.response) from None
     except (httpx.HTTPError, ValueError) as exc:
         raise _error(
             502, "api_error", f"Couldn't reach '{config['display_name']}': {type(exc).__name__}"
         ) from None
-    if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
-        raise _error(
-            502, "api_error", f"'{config['display_name']}' did not answer in the System One format."
-        )
     return result
 
 

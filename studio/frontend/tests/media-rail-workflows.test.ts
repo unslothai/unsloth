@@ -16,7 +16,7 @@ function block(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test("the collapsed rail opens the Images and Audio workflows from their icons", () => {
+test("the collapsed rail opens the Images workflows from their icon", () => {
   const inline = block(SIDEBAR, "{inlineNavIds.map((id) => {", "{/* Unpinned destinations");
   const flyout = block(inline, "flyout={", "\n                  >");
   assert.match(flyout, /sidebarRowsLabelled \|\|/);
@@ -25,18 +25,10 @@ test("the collapsed rail opens the Images and Audio workflows from their icons",
     flyout,
     /<ImagesRailFlyout\s+label=\{row\.label\}\s+active=\{row\.active\}\s+onPick=\{pickImagesWorkflow\}/,
   );
-  assert.match(
-    flyout,
-    /<AudioRailFlyout\s+label=\{row\.label\}\s+active=\{row\.active\}\s+onPick=\{pickAudioWorkflow\}/,
-  );
-  assert.match(
-    SIDEBAR,
-    /listed=\{!collapsed && \(active \? pageMode !== "train" : expanded\)\}/,
-  );
 });
 
 test("the rail flyout lists every workflow and greys out what the model cannot do", () => {
-  const images = block(SIDEBAR, "function ImagesRailFlyout(", "function AudioRailFlyout(");
+  const images = block(SIDEBAR, "function ImagesRailFlyout(", "const HolidayDialog");
   assert.match(images, /tabs=\{WORKFLOW_TABS\}/);
   assert.match(images, /enabled=\{\(id\) => isWorkflowEnabled\(id, supported\)\}/);
   assert.match(

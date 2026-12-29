@@ -13,14 +13,17 @@ import sqlite3
 import sys
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from core.backup import BackupBusy, BackupError, archive, contents
+from core.backup import BackupBusy, BackupError, archive, contents, limits
 from loggers import get_logger
-from utils.paths.storage_roots import studio_root
+from storage import sqlite_gate
+from utils import backup_settings
+from utils.paths.storage_roots import shared_project_workspaces_root, studio_root
+from utils.project_workspace_settings import PROJECT_FOLDER_NAMES_SETTING_KEY
 
 logger = get_logger(__name__)
 
@@ -173,6 +176,68 @@ def _point_documents_here(database: Path, uploads: Path) -> None:
         conn.commit()
 
 
+def _made_here(manifest: archive.Manifest) -> bool:
+    try:
+        return manifest.install_id == backup_settings.load()["install_id"]
+    except sqlite3.Error:
+        return True
+
+
+def _project_folders(database: Path) -> dict[str, str]:
+    if not database.is_file():
+        return {}
+    with closing(sqlite_gate.connect(f"{database.resolve().as_uri()}?mode=ro", uri = True)) as conn:
+        if "root_path" not in {row[1] for row in conn.execute("PRAGMA table_info(chat_projects)")}:
+            return {}
+        return dict(conn.execute("SELECT id, root_path FROM chat_projects WHERE root_path != ''"))
+
+
+def _surely_gone(folder: str, account_id: Optional[str]) -> bool:
+    account = ("Accounts", account_id) if account_id else ()
+    default_home = shared_project_workspaces_root().joinpath(*account, "Projects")
+    parent = os.path.dirname(folder)
+    try:
+        # An empty parent folder can be an unplugged drive's mount point; Studio's own never is.
+        return bool(os.listdir(parent)) or parent == os.path.realpath(default_home)
+    except OSError:
+        return False
+
+
+def _point_projects_here(
+    database: Path, current: Path, account_id: Optional[str], made_here: bool
+) -> None:
+    try:
+        here = _project_folders(current)
+    except sqlite3.Error as exc:
+        logger.warning("restore.current_projects_unreadable", error = str(exc))
+        return
+    moved, names = [], {}
+    for project_id, folder in _project_folders(database).items():
+        if os.path.isdir(folder):
+            continue
+        known = here.get(project_id)
+        if known and known != folder:
+            moved.append((known, project_id))
+        elif not made_here or (not known and _surely_gone(folder, account_id)):
+            moved.append((None, project_id))
+            names[project_id] = folder.replace("\\", "/").rsplit("/", 1)[-1]
+    if not moved:
+        return
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.executemany("UPDATE chat_projects SET root_path = ? WHERE id = ?", moved)
+        if names:
+            conn.execute(
+                "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value_json = json_patch(value_json, excluded.value_json)",
+                (
+                    PROJECT_FOLDER_NAMES_SETTING_KEY,
+                    json.dumps(names),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+
 def stage(
     path: Path,
     *,
@@ -196,6 +261,7 @@ def stage(
             progress = progress,
             cancelled = cancelled,
         )
+        made_here = _made_here(manifest)
         restored = [a for a in manifest.accounts if (staged / contents.ACCOUNTS / a).is_dir()]
         for account_id in (None, *restored):
             prefix = contents.account_prefix(account_id)
@@ -203,10 +269,14 @@ def stage(
             rag = staged / prefix / "rag" / "rag.db"
             if database.is_file():
                 archive.check_database(database)
+                _point_projects_here(database, root / prefix / "studio.db", account_id, made_here)
             if rag.is_file():
                 _point_documents_here(rag, root / prefix / "rag" / "uploads")
         if os.name != "nt":
             for directory, _, _ in os.walk(staged, topdown = False):
+                if contents.is_skill(Path(directory).relative_to(staged).as_posix()):
+                    with suppress(OSError):
+                        os.chmod(directory, 0o700)
                 _sync_folder(Path(directory))
         _write_json(
             folder / _MARKER,
@@ -242,6 +312,7 @@ def _copy_local_data(conn: sqlite3.Connection, database: Path) -> dict[str, tupl
         if table in tables:
             conn.execute(tables[table])
             conn.execute(f"INSERT INTO main.{table} SELECT * FROM live.{table}")
+    limits.keep_stricter(conn, database, tables)
     if "app_settings" not in tables:
         return {}
     keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
@@ -285,6 +356,48 @@ def _fold_log(database: Path) -> None:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     except sqlite3.Error as exc:
         logger.warning("restore.log_not_folded", error = str(exc))
+
+
+def _keep_left_out(
+    here: Path,
+    restored: Path,
+    staged: Path,
+    *,
+    in_skill: bool = False,
+) -> None:
+    try:
+        entries = list(os.scandir(here))
+    except OSError as exc:
+        logger.warning("restore.skill_file_not_kept", error = str(exc))
+        return
+    for entry in entries:
+        place = restored / entry.name
+        if not contents.left_out(entry):
+            wanted = place.is_dir() or (in_skill and not os.path.lexists(place))
+            if wanted and entry.is_dir() and not contents.is_junction(entry):
+                _keep_left_out(Path(entry.path), place, staged, in_skill = True)
+            continue
+        # Recovery treats an existing destination as complete.
+        if os.path.lexists(place):
+            continue
+        copy = staged / uuid.uuid4().hex
+        try:
+            if entry.is_dir(follow_symlinks = False):
+                shutil.copytree(entry.path, copy, symlinks = True)
+            else:
+                shutil.copy2(entry.path, copy, follow_symlinks = False)
+            restored.mkdir(mode = 0o700, parents = True, exist_ok = True)
+            os.rename(copy, place)
+        except OSError as exc:
+            logger.warning("restore.skill_file_not_kept", error = str(exc))
+            shutil.rmtree(copy, ignore_errors = True)
+
+
+def _switches(path: Path) -> dict:
+    try:
+        return _read_json(path) or {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _with_sidecars(name: str) -> tuple[str, ...]:
@@ -337,6 +450,7 @@ class _Swap:
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
                     _keep_current_settings(conn, current, media)
                 _fold_log(current)
+            self._plan_skills(contents.account_prefix(account_id), names)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
         while os.path.lexists(self.root / kept):
@@ -354,6 +468,32 @@ class _Swap:
             ],
             new = [name for name in names if os.path.lexists(self.staged / name)],
         )
+
+    def _plan_skills(self, prefix: str, names: list[str]) -> None:
+        name = prefix + "skills"
+        folder = self.staged / name
+        shared = None if prefix else contents.shared_skills(self.root)
+        switches = prefix + "skill-overrides.json"
+        current, saved = _switches(self.root / switches), _switches(self.staged / switches)
+        merged = saved.copy()
+        for skill, on in current.items():
+            if on is False and skill not in saved and not (folder / skill).is_dir():
+                merged[skill] = False
+        if not folder.is_dir():
+            names.remove(name)
+        elif shared is not None:
+            names.remove(name)
+            for skill in folder.iterdir():
+                if not os.path.lexists(shared / skill.name):
+                    continue
+                if skill.name in current:
+                    merged[skill.name] = current[skill.name]
+                else:
+                    merged.pop(skill.name, None)
+        elif (self.root / name).is_dir():
+            _keep_left_out(self.root / name, folder, self.staged)
+        if merged != saved:
+            _write_json(self.staged / switches, merged)
 
     def _set_aside(self, name: str, *, old_may_remain: bool) -> None:
         for part in _with_sidecars(name):
@@ -383,6 +523,36 @@ class _Swap:
                     _move(self.root / name, self.kept / name)
             self._sync()
         self._install(self.staged, self.marker["new"], old_may_remain = False)
+
+    def add_shared_skills(self) -> Optional[str]:
+        from core.inference.skills import _agents_root_linked
+
+        folder, missed = contents.shared_skills(self.root), []
+        if folder is None or not (self.staged / "skills").is_dir():
+            return None
+        for skill in sorted((self.staged / "skills").iterdir()):
+            place = folder / skill.name
+            scratch = folder / f".{skill.name}.{self.marker['token']}"
+            if skill.name.startswith(".") or not skill.is_dir() or os.path.lexists(place):
+                continue
+            try:
+                if _agents_root_linked(None):
+                    raise OSError(f"{folder} is a link")
+                folder.mkdir(mode = 0o700, parents = True, exist_ok = True)
+                try:
+                    os.rename(skill, place)
+                except OSError:
+                    shutil.rmtree(scratch, ignore_errors = True)
+                    shutil.copytree(skill, scratch)
+                    os.rename(scratch, place)
+            except OSError as exc:
+                logger.warning("restore.skill_not_added", name = skill.name, error = str(exc))
+                shutil.rmtree(scratch, ignore_errors = True)
+                missed.append(skill.name)
+        _sync_folder(folder)
+        if not missed:
+            return None
+        return f"These skills could not be added to {folder}: {', '.join(missed)}."
 
     def _install(self, source: Path, names: list[str], *, old_may_remain: bool) -> None:
         for name in names:
@@ -420,12 +590,18 @@ def _remove_empty(folder: Path) -> None:
             pass
 
 
-def _finish(root: Path, marker: dict, error: Optional[str]) -> dict:
+def _finish(
+    root: Path,
+    marker: dict,
+    error: Optional[str],
+    warning: Optional[str] = None,
+) -> dict:
     result = {
         "name": marker.get("name"),
         "finished_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
         "ok": error is None,
         "error": error,
+        "warning": warning,
         "previous_data": str(root / marker["kept"]) if error is None else None,
     }
     try:
@@ -475,7 +651,7 @@ def _apply(root: Path) -> Optional[dict]:
     try:
         if marker["state"] == _SWAPPING and marker.get("attempts", 0) < _MAX_ATTEMPTS:
             swap.forward()
-            return _finish(root, marker, None)
+            return _finish(root, marker, None, swap.add_shared_skills())
         logger.error("restore.gave_up", attempts = marker.get("attempts", 0))
     except Exception as exc:  # noqa: BLE001 -- any failure means the old data comes back
         logger.error("restore.swap_failed", error = str(exc))

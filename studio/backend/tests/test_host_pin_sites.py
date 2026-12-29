@@ -14,6 +14,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 # No own gate: reached only through one, or exempt for the reason given.
 _REACHED_THROUGH_A_GATE = {
     ("core/inference/diffusion_fast_load.py", "_ring_copy"): "fast_upload",
+    ("core/inference/diffusion_minimax_h3_image_te_read.py", "_page_locked"): "wanted",
+    ("core/inference/video_minimax_h3_vae_hosted.py", "_PinnedRoom.empty"): "_pin_while_reading",
     (
         "core/inference/diffusion_memory.py",
         "install_torchao_v1_int8_pin_ops._pinned",

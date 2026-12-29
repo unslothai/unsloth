@@ -754,19 +754,97 @@ def test_a_pretokenized_stream_is_truncated_without_num_proc(tmp_path, trl_has_g
     assert max(widths) == _MODEL_MAX_SEQ_LENGTH, "a row past the scan stayed long"
 
 
+@pytest.mark.parametrize("padding_free", [None, False])
+@pytest.mark.parametrize("answer_at_the_end", [False, True])
+def test_a_stream_without_column_names_is_truncated(
+    tmp_path, trl_has_guard, padding_free, answer_at_the_end
+):
+    from datasets import IterableDataset
+
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    cap = _MODEL_MAX_SEQ_LENGTH
+    read = []
+
+    def _rows():
+        for i in range(4096):
+            read.append(i)
+            n = cap * 2 if i % 2 else cap // 2
+            row = {"input_ids": list(range(3, n + 3)), "source": "a" * n}
+            if answer_at_the_end:
+                row["labels"] = [-100] * (n - 2) + row["input_ids"][-2:]
+            yield row
+
+    kwargs = {} if padding_free is None else {"padding_free": padding_free}
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: IterableDataset.from_generator(_rows),
+        eval_dataset = IterableDataset.from_generator(_rows),
+        **kwargs,
+    )
+    assert len(read) < 60, "the stream was read ahead"
+    for split in (trainer.train_dataset, trainer.eval_dataset):
+        kept = [len(row["input_ids"]) for row in split.take(4)]
+        assert kept == ([cap // 2] * 4 if answer_at_the_end else [cap // 2, cap] * 2)
+    assert "loss" in trainer.train().metrics or trainer.state.global_step == 1
+
+
+def test_a_shuffled_stream_fills_its_buffer_no_more_often_than_needed(tmp_path, trl_has_guard):
+    from datasets import IterableDataset
+
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    passes = []
+
+    def _rows():
+        passes.append(1)
+        for i in range(64):
+            yield {"input_ids": [3 + i] * (2 * _MODEL_MAX_SEQ_LENGTH)}
+
+    stream = IterableDataset.from_generator(_rows).shuffle(seed = 1, buffer_size = 32)
+    want = [row["input_ids"][:_MODEL_MAX_SEQ_LENGTH] for row in stream]
+    passes.clear()
+    trainer = _build(tmp_path, dataset = lambda tok: stream)
+    # One here; TRL and unsloth_zoo read it on their own.
+    assert len(passes) < 6
+    assert [row["input_ids"] for row in trainer.train_dataset] == want
+
+
+@pytest.mark.parametrize("column", ["labels", "assistant_masks"])
+def test_stream_rows_may_lack_a_column_of_the_first_row(tmp_path, trl_has_guard, column):
+    from datasets import IterableDataset
+    from unsloth_zoo import dataset_utils
+
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    if column == "assistant_masks" and not dataset_utils.trl_collator_applies_masks():
+        pytest.skip("this TRL builds labels from the masks and needs one in every row")
+
+    def _rows():
+        for i in range(8):
+            ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+            yield {"input_ids": ids} if i % 4 > 1 else {"input_ids": ids, column: ids}
+
+    trainer = _build(
+        tmp_path, dataset = lambda tok: IterableDataset.from_generator(_rows), padding_free = False
+    )
+    assert [len(row["input_ids"]) for row in trainer.train_dataset] == [_MODEL_MAX_SEQ_LENGTH] * 8
+    trainer.train()
+
+
 def test_an_unrewritable_stream_is_refused_not_assumed(tmp_path, trl_has_guard):
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
-    tok = _load_plain()[1]
 
-    def _opaque_stream(tok):
-        stream = _tokenized_stream(tok)
-        stream._unsloth_hide_columns = True
-        type(stream).column_names = property(lambda self: None)
-        return stream
+    class _Stream(torch.utils.data.IterableDataset):
+        column_names = None
+
+        def __iter__(self):
+            for _ in range(8):
+                yield {"input_ids": list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))}
 
     with pytest.raises(ValueError, match = "cannot be enforced"):
-        _build(tmp_path, dataset = _opaque_stream)
+        _build(tmp_path, dataset = lambda tok: _Stream())
 
 
 def test_keep_end_truncation_keeps_the_end(tmp_path, trl_has_guard):
@@ -941,6 +1019,27 @@ def test_assistant_masks_are_filtered_even_with_the_loss_mode_off(tmp_path, trl_
         assert _has_supervised_token(
             row, "assistant_masks"
         ), "a row TRL will label all -100 survived truncation"
+
+
+@pytest.mark.parametrize("applies", [True, False])
+@pytest.mark.parametrize("stream", [False, True])
+def test_masks_beside_labels_count_only_where_trl_applies_them(
+    tmp_path, trl_has_guard, monkeypatch, applies, stream
+):
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    from datasets import Dataset
+    from unsloth_zoo import dataset_utils
+
+    if not hasattr(dataset_utils, "trl_collator_applies_masks"):
+        pytest.skip("this unsloth_zoo cannot tell")
+    monkeypatch.setattr(dataset_utils, "trl_collator_applies_masks", lambda: applies)
+    n = _MODEL_MAX_SEQ_LENGTH + 8
+    ids = list(range(3, n + 3))
+    late = {"input_ids": ids, "labels": ids, "assistant_masks": [0] * (n - 4) + [1] * 4}
+    rows = Dataset.from_list([late, {**late, "assistant_masks": [1] * n}] * 2)
+    trainer = _build(tmp_path, dataset = lambda tok: rows.to_iterable_dataset() if stream else rows)
+    assert len(list(trainer.train_dataset)) == (2 if applies else 4)
 
 
 def test_a_cap_below_all_supervision_is_a_clear_error(tmp_path, trl_has_guard):
@@ -1128,10 +1227,7 @@ def test_the_codegen_carries_the_third_round_fixes():
         "_unsloth_supervision = (['labels'] if 'labels' in _unsloth_cols else []) + _unsloth_masks"
         in block
     )
-    assert (
-        "any(all((_x != -100) if _n == 'labels' else _x for _n, _x in zip(_c, _v)) "
-        "for _v in zip(*[_e[_n] for _n in _c]))" in block
-    )
+    assert "any(map(all, zip(*_cols)))" in block
 
     assert "if not _unsloth_skip_prepare and not (_unsloth_within_cap" not in block
     assert "if not (_unsloth_within_cap(train_dataset)" in block
@@ -1640,9 +1736,12 @@ def test_predict_caps_a_split_under_eval_packing():
     assert max(len(r) for r in seen["test"]["input_ids"]) <= _MODEL_MAX_SEQ_LENGTH
 
 
-def test_evaluate_intersects_labels_with_the_masks():
+@pytest.mark.parametrize("applies", [True, False])
+def test_evaluate_intersects_labels_with_the_masks(monkeypatch, applies):
     from datasets import Dataset
+    from unsloth_zoo import dataset_utils
 
+    monkeypatch.setattr(dataset_utils, "trl_collator_applies_masks", lambda: applies, raising = False)
     cap = _MODEL_MAX_SEQ_LENGTH
     length = cap + 8
     # Each filter alone says keep; the intersection says the row is empty.
@@ -1664,6 +1763,9 @@ def test_evaluate_intersects_labels_with_the_masks():
     stub.evaluate(eval_dataset = late)
 
     got = seen["ds"]
+    if not applies:
+        assert len(got) == 2
+        return
     assert len(got) == 1, "the row whose label and mask never agree should be gone"
     assert got[0]["assistant_masks"][0] == 1
 
@@ -2501,7 +2603,7 @@ def test_the_pretokenized_probe_does_not_eat_a_one_shot_row():
     assert (
         "_probe is _ds or _probe is iter(_ds)" in body
     ), "the pretokenized probe still reads a row off a one-shot stream"
-    assert body.index("column_names") < body.index(
+    assert body.index("_unsloth_names(_ds)") < body.index(
         "iter(_ds)"
     ), "the schema is not consulted before a row is taken"
 
@@ -2576,7 +2678,7 @@ def test_the_transform_rule_is_read_by_both_schema_probes():
     start = block.index("def _unsloth_pretokenized")
     body = block[start : block.index("def _unsloth_cap_split", start)]
     assert body.index("_unsloth_is_transformed(_ds)") < body.index(
-        "column_names"
+        "_unsloth_names(_ds)"
     ), "the late probe still trusts the backing columns of a transformed split"
 
 

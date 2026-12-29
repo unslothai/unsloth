@@ -1637,6 +1637,24 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
                 )
             if provider is not None:
                 vote["provider"] = provider
+            elif (
+                ddp is None
+                and mode == "auto"
+                and getattr(inner, "_unsloth_gguf_packed", False)
+                and _engine_provider()
+            ):
+                from ..kernels import dequant_cache
+                peak = _auto_state(trainer)["peak"]
+                if (
+                    peak
+                    and len(peak) == 1
+                    and dequant_cache.KEEPING[0]
+                    and dequant_cache._WINDOW_GGUF_ENABLED
+                ):
+                    device, transient = next(iter(peak.items()))
+                    room = int(0.9 * _usable_cuda_bytes(device)) - transient - need - (256 << 20)
+                    if room > 0:
+                        vote["provider"] = dequant_cache._WindowGGUF(device, room)
             part, why = run_layer_major(
                 layers, fns[start:end], swapper = swapper, model = inner, **vote
             )

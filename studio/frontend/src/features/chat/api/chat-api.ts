@@ -14,6 +14,8 @@ import {
   abortError,
   combineAbortSignals,
   disposableTimeoutSignal,
+  pollSignal,
+  withAbort,
 } from "@/features/hub/lib/abort-signals";
 // eslint-disable-next-line no-restricted-imports
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -189,6 +191,22 @@ type StreamErrorFrame = {
   retry_after?: string;
   metadata?: { retry_after?: string; terminal?: boolean };
 };
+
+export class TokenLimitReachedError extends Error {}
+
+const isTokenLimitError = (error?: { code?: unknown }) =>
+  error?.code === "token_limit_reached";
+
+export async function* endingAtTokenLimit(
+  chunks: AsyncIterable<OpenAIChatChunk>,
+): AsyncGenerator<OpenAIChatChunk> {
+  try {
+    yield* chunks;
+  } catch (error) {
+    if (!(error instanceof TokenLimitReachedError)) throw error;
+    yield { token_limit: true };
+  }
+}
 
 const NAMES_RATE_LIMIT =
   /(?:^|\()(?:rate_limit_(?:exceeded|error)|slow_down)(?:$|\)\.?$)/;
@@ -693,6 +711,20 @@ export async function resolveToolConfirmation(
     (!fullAccess || parsed.full_access_granted === true);
 }
 
+export async function resolveNetworkRequest(
+  sessionId: string,
+  requestId: string,
+  decision: "allow" | "always" | "deny",
+): Promise<boolean> {
+  const response = await authFetch("/api/inference/network-decision", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision }),
+  });
+  if (response.status === 404) throw new ToolApprovalGoneError();
+  return (await parseJsonOrThrow<{ resolved?: boolean }>(response)).resolved === true;
+}
+
 export interface CachedGgufRepo {
   repo_id: string;
   load_id?: string | null;
@@ -830,6 +862,21 @@ export async function listCachedGguf(
   const response = await authFetch("/api/hub/cached-gguf", { signal });
   const data = await parseJsonOrThrow<{ cached: CachedGgufRepo[] }>(response);
   return data.cached;
+}
+
+export async function listCachedStrataModels(
+  signal?: AbortSignal,
+): Promise<{ repo_id: string; quant: string }[]> {
+  const request = signal ? pollSignal(signal, 5000) : disposableTimeoutSignal(5000);
+  try {
+    return await withAbort(
+      authFetch("/api/engines/strata/cached-models", { signal: request.signal })
+        .then(parseJsonOrThrow<{ repo_id: string; quant: string }[]>),
+      request.signal,
+    );
+  } finally {
+    request.dispose();
+  }
 }
 
 export interface CachedModelRepo {
@@ -1438,6 +1485,21 @@ export async function getChatAgentsMd(
   return parseJsonOrThrow<AgentsMdRecord>(response);
 }
 
+export type ProjectInstructionsRecord = {
+  text: string;
+  source: "text" | "file";
+  fileError?: string | null;
+};
+
+export async function getChatProjectInstructions(
+  projectId: string,
+): Promise<ProjectInstructionsRecord> {
+  const response = await authFetch(
+    `/api/chat/projects/${encodeURIComponent(projectId)}/instructions`,
+  );
+  return parseJsonOrThrow<ProjectInstructionsRecord>(response);
+}
+
 export type ProjectFileEntry = {
   name: string;
   kind: "dir" | "file";
@@ -1797,6 +1859,31 @@ export async function batchListChatSearchMessages(
     confirmChatMessages(id, list ?? []);
   }
   return { messages, revisions };
+}
+
+interface TermMatches {
+  userThreadIds: string[];
+  otherThreadIds: string[];
+}
+
+export async function searchChatMessages(
+  terms: string[],
+  signal: AbortSignal,
+  threadIds?: string[],
+): Promise<TermMatches[]> {
+  const matches: TermMatches[] = [];
+  const batchSize = 64;
+  for (let i = 0; i < terms.length; i += batchSize) {
+    signal.throwIfAborted();
+    const response = await authFetch("/api/chat/messages:search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ terms: terms.slice(i, i + batchSize), threadIds }),
+      signal,
+    });
+    matches.push(...(await parseJsonOrThrow<{ matches: TermMatches[] }>(response)).matches);
+  }
+  return matches;
 }
 
 export async function batchCountChatMessages(
@@ -2313,12 +2400,13 @@ export function createReasoningOnlyLengthCheck({
   let promptTokens: number | null = null;
   let windowCount: number | null = null;
   let providerReportedWindow = false;
-  let repeating = false;
+  let endedByStudio = false;
 
   return {
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
-      repeating ||= (chunk as { repeating?: unknown }).repeating === true;
+      const { repeating, token_limit } = chunk as OpenAIChatChunk;
+      endedByStudio ||= repeating === true || token_limit === true;
       const {
         reasoning_checkpoint,
         usage: parsedUsage,
@@ -2364,7 +2452,7 @@ export function createReasoningOnlyLengthCheck({
       if (
         terminalFinishReason === "length" &&
         !checkpoint &&
-        !repeating &&
+        !endedByStudio &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
@@ -2465,7 +2553,10 @@ export async function* streamChatCompletions(
 
     if (!response.ok) {
       const body = await response.json().catch(() => null);
-      throw new Error(parseErrorText(response.status, body));
+      const message = parseErrorText(response.status, body);
+      throw isTokenLimitError(body?.error)
+        ? new TokenLimitReachedError(message)
+        : new Error(message);
     }
 
     if (!response.body) {
@@ -2561,7 +2652,10 @@ export async function* streamChatCompletions(
           | OpenAIChatChunk
           | { type?: string; content?: string; error?: StreamErrorFrame };
         if ("error" in parsed && parsed.error) {
-          throw new ProviderStreamError(parsed.error);
+          const error = new ProviderStreamError(parsed.error);
+          throw isTokenLimitError(parsed.error)
+            ? new TokenLimitReachedError(error.message)
+            : error;
         }
         const chunk = normalizeChatGenerationChunkPayload(parsed);
         if (chunk !== parsed) {

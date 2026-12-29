@@ -21,7 +21,6 @@ import { Switch } from "@/components/ui/switch";
 // Imported directly: the feature index re-exports the Audio page, kept out of this chunk.
 import { FieldLabel } from "@/features/audio/components/field";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
-import { CHAT_SETTINGS_WIDTH_DEFAULT } from "@/hooks/use-chat-settings-width";
 import { useIsCompact } from "@/hooks/use-mobile";
 import { layoutScale, subscribeLayoutScale } from "@/lib/layout-scale";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
@@ -425,7 +424,7 @@ export function TranslateSettingsPanel({
       )}
       style={
         {
-          "--translate-settings-width": `${CHAT_SETTINGS_WIDTH_DEFAULT * scale}px`,
+          "--translate-settings-width": `${280 * scale}px`,
           height: "calc(100dvh - var(--studio-custom-titlebar-height, 0px))",
         } as CSSProperties
       }

@@ -871,6 +871,72 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     )
 
 
+@pytest.mark.parametrize("keyword", [False, True])
+def test_an_export_after_a_generate_reads_whole_layers(monkeypatch, keyword):
+    from unsloth import save
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    sw, seen = _ExpertSwapper(layers = 12), []
+    sw.lift_experts({})
+    model = _Model(sw)
+    export = save._model_parallel_refuses_save("save_pretrained_merged")(
+        lambda model: seen.append(sw._experts)
+    )
+    export(model = model) if keyword else export(model)
+    assert seen == [None]
+
+
+def _tiny_llama():
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from unsloth.save import patch_saving_functions
+
+    config = LlamaConfig(
+        vocab_size = 8,
+        hidden_size = 8,
+        intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 1,
+    )
+    return patch_saving_functions(LlamaForCausalLM(config))
+
+
+def test_save_pretrained_of_a_whole_model_after_a_generate_reads_whole_layers(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    model = _tiny_llama()
+    model._unsloth_block_swap = sw = _ExpertSwapper(layers = 12)
+    sw.lift_experts({})
+    model.save_pretrained(tmp_path)
+    assert sw._experts is None
+
+
+@pytest.mark.parametrize("method", ["save_pretrained", "push_to_hub"])
+def test_a_tensor_parallel_save_has_whole_layers_before_the_gather(monkeypatch, method):
+    from unsloth import save
+    from unsloth.models import tp_replica
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    model, seen = _tiny_llama(), []
+    model._unsloth_block_swap = sw = _ExpertSwapper(layers = 12)
+    sw.lift_experts({})
+    monkeypatch.setattr(save, "_is_unsloth_tensor_parallel", lambda model: True)
+    monkeypatch.setattr(tp_replica, "collective_applies", lambda model: True)
+    monkeypatch.setattr(tp_replica, "tp_collective", lambda *a, **k: seen.append(sw._experts))
+    getattr(model, method)("name")
+    assert seen == [None]
+
+
+def test_save_pretrained_says_what_to_do_with_offloaded_gguf_experts(tmp_path):
+    model = _tiny_llama()
+    weight = torch.nn.Parameter(torch.empty(0), requires_grad = False)
+    weight.packed_format = "gguf"
+    model.experts = weight
+    with pytest.raises(ValueError, match = "Use save_pretrained_merged"):
+        model.save_pretrained(tmp_path)
+    assert not any(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize(
     "platform, hip, value, on",
     [

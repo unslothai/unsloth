@@ -37,7 +37,7 @@ from studio_mcp.tools import DESTRUCTIVE, READ_ONLY, as_dict, number, opt_text, 
 MediaKind = Literal["image", "audio", "video", "transcript", "voice"]
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _OFFSET = re.compile(r"^\d{1,9}$")
-_AUDIO_CURSOR = re.compile(r"^(-?[0-9.e+-]*)\|(-?[0-9.e+-]+)\|([A-Za-z0-9_-]{1,128})$")
+_AUDIO_CURSOR = re.compile(r"^(-?[0-9.e+-]+)\|([A-Za-z0-9_-]{1,128})$")
 # The transcripts route's own cursor: the last row's created_at and id.
 _TRANSCRIPT_CURSOR = re.compile(r"^[0-9A-Za-z:.+_-]{1,40}\|[A-Za-z0-9_-]{1,59}$")
 
@@ -71,7 +71,7 @@ def _cursor(kind: str, cursor: Optional[str]) -> Optional[str]:
         malformed = not _OFFSET.fullmatch(rest)
     elif kind == "audio":
         audio = _AUDIO_CURSOR.fullmatch(rest)
-        malformed = not audio or not all(_finite(n) for n in (audio[2], audio[1] or "0"))
+        malformed = not audio or not _finite(audio[1])
     else:
         malformed = not _TRANSCRIPT_CURSOR.fullmatch(rest)
     if malformed:
@@ -120,8 +120,8 @@ async def _audio(
 ) -> tuple[list[Any], Optional[str]]:
     params: dict[str, Any] = {"limit": limit}
     if cursor is not None:
-        pin, mtime, clip_id = cursor.split("|")
-        params.update(present(before_pin = pin or None, before_mtime = mtime, before_id = clip_id))
+        mtime, clip_id = cursor.split("|")
+        params.update(before_mtime = mtime, before_id = clip_id)
     payload = as_dict(
         await route_json("GET", "/api/inference/audio/gallery", caller = caller, params = params)
     )
@@ -134,14 +134,13 @@ async def _audio(
         for row, link in zip(rows, links)
     ]
     mtime, last = number(payload.get("next_before_mtime")), opt_text(payload.get("next_before_id"))
-    pin = number(payload.get("next_before_pin"))
     more = (
         payload.get("has_more") is True
         and mtime is not None
         and last is not None
         and _ID.match(last)
     )
-    return items, f"audio:{'' if pin is None else repr(pin)}|{mtime!r}|{last}" if more else None
+    return items, f"audio:{mtime!r}|{last}" if more else None
 
 
 async def _transcripts(

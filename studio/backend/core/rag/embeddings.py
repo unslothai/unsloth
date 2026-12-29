@@ -1499,14 +1499,22 @@ def encode_with_identity(
     *,
     model_name: str | None = None,
     normalize: bool = True,
+    prompt_tokens: int | None = None,
 ):
     """Take identity from the vectors' own encode: a concurrent swap could mislabel them."""
+    from core.inference import usage_cap
+
     _served_by.backend = None
     _served_by.llama_identity = None
-    vectors = encode(texts, model_name = model_name, normalize = normalize)
+    name = model_name or config.effective_embedding_model()
+    local = len(texts) and usage_cap.enabled() and not config.is_connection_model(name)
+    meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": texts}) if local else nullcontext()
+    with meter as call:
+        vectors = encode(texts, model_name = model_name, normalize = normalize)
+        if call and prompt_tokens:
+            call.read({"usage": {"prompt_tokens": prompt_tokens}})
     served = getattr(_served_by, "backend", None)
     served_identity = getattr(_served_by, "llama_identity", None)
-    name = model_name or config.effective_embedding_model()
     if served is None:
         return vectors, embedding_identity(name)
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
@@ -1518,31 +1526,38 @@ def media_embedding_possible(model_name: str | None = None) -> bool:
 
 
 def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    from core.inference import usage_cap
     from .media import MediaEmbeddingUnsupported
 
     name = model_name or config.effective_embedding_model()
     if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
         raise MediaEmbeddingUnsupported()
-    backend = _get_backend(model_name)
-    if not _is_llama_backend(backend):
-        raise MediaEmbeddingUnsupported()
-    try:
-        vectors = backend.encode_media(images, model_name = model_name)
-    except RuntimeError:
-        if not getattr(backend, "_closed", False):
-            raise
-        replacement = _get_backend(model_name)
-        if replacement is backend or not _is_llama_backend(replacement):
-            raise
-        backend = replacement
-        vectors = backend.encode_media(images, model_name = model_name)
-    return vectors, _identity(True, name, backend, backend.served_embedding_identity())
+    meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": images}) if images else nullcontext()
+    with meter:
+        backend = _get_backend(model_name)
+        if not _is_llama_backend(backend):
+            raise MediaEmbeddingUnsupported()
+        try:
+            vectors = backend.encode_media(images, model_name = model_name)
+        except RuntimeError:
+            if not getattr(backend, "_closed", False):
+                raise
+            replacement = _get_backend(model_name)
+            if replacement is backend or not _is_llama_backend(replacement):
+                raise
+            backend = replacement
+            vectors = backend.encode_media(images, model_name = model_name)
+        return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
 _CHEAP_LOAD_FREE_MIB = 4096
 
 
-def _cheap_to_load(name: str, in_process: bool) -> bool:
+def _cheap_to_load(
+    name: str,
+    in_process: bool,
+    any_memory: bool = False,
+) -> bool:
     from utils import host_memory
 
     device = config.embed_device_preference()
@@ -1575,6 +1590,8 @@ def _cheap_to_load(name: str, in_process: bool) -> bool:
         files = [path for path in folder.rglob("*") if is_st_weight_name(path.name)]
         if not files:
             return False
+    if any_memory:
+        return True
     # Twice the files: CPU widens a half-precision checkpoint to float32.
     needed = _CHEAP_LOAD_FREE_MIB + 2 * (sum(path.stat().st_size for path in files) >> 20)
     readings = [host_memory.system_available_mib(), host_memory.usable_host_ram_mib()]
@@ -1614,7 +1631,9 @@ def warm(model_name: str | None = None) -> None:
 
 
 def warm_if_cheap(
-    model_name: str | None = None, cancelled: Callable[[], bool] = lambda: False
+    model_name: str | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
+    any_memory: bool = False,
 ) -> bool:
     """Never a remote embedder: it is billed and is sent the text."""
     name = model_name or config.effective_embedding_model()
@@ -1627,7 +1646,7 @@ def warm_if_cheap(
         in_process = (
             not _identity_backend_is_llama(name) and find_spec("sentence_transformers") is not None
         )
-        if not _cheap_to_load(name, in_process):
+        if not _cheap_to_load(name, in_process, any_memory):
             return False
         if in_process and not _import_st_in_background(cancelled):
             return False

@@ -28,7 +28,7 @@ export function upsamplerRouteFor(route: string, family: string | null | undefin
   return family ? `${route}?family=${encodeURIComponent(family)}` : route;
 }
 
-export type PromptEnhancement = "applied" | "off" | "unavailable" | "failed";
+export type PromptEnhancement = "applied" | "off" | "unavailable" | "failed" | "token_limit";
 
 export interface PromptUpsamplerDownload {
   downloading: boolean;
@@ -249,7 +249,7 @@ export function enhanceRestoreFor(
   if (applied) return { prompt: image.prompt, enhance: true };
   // unavailable and failed ran as typed despite the user asking: keep enhancing.
   if (image.prompt_enhancement === "off") return { prompt: image.prompt, enhance: false };
-  if (image.prompt_enhancement === "unavailable" || image.prompt_enhancement === "failed") {
+  if (["unavailable", "failed", "token_limit"].includes(image.prompt_enhancement ?? "")) {
     return { prompt: image.prompt, enhance: true };
   }
   return { prompt: image.prompt, enhance: null };
@@ -300,6 +300,12 @@ export function enhancementNotice(
     return {
       title: "Prompt used as typed",
       description: "The prompt upsampler could not rewrite this prompt, so it ran unchanged.",
+    };
+  }
+  if (outcome === "token_limit") {
+    return {
+      title: "Prompt used as typed",
+      description: "Your token limit is reached, so the prompt was not rewritten.",
     };
   }
   return null;

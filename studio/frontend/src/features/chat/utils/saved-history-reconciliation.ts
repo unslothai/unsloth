@@ -385,13 +385,17 @@ export function subscribeThreadSwitchRecovery(
   },
   ownsThread: (threadId: string) => boolean,
   recover: () => void,
+  isLoading: () => boolean,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsubscribe = store.subscribe((state, prev) => {
     const next = state.activeThreadId;
     if (!next || next === prev.activeThreadId || !ownsThread(next)) return;
     clearTimeout(timer);
-    timer = setTimeout(recover, 0);
+    timer = setTimeout(() => {
+      // Initial history load already reads messages after checking for active runs.
+      if (!isLoading()) recover();
+    }, 0);
   });
   return () => {
     clearTimeout(timer);

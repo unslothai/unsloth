@@ -90,7 +90,7 @@ test("an open turn card reads its reply live while it streams", async () => {
   assert.match(nav, /\(liveReply \?\? preview\.reply\)/);
   assert.match(
     nav,
-    /role === "user"\) \{\s*return messages\[index\]\.id === previewOpenerId/,
+    /opensTurn\(messages\[index\]\)\) \{\s*return messages\[index\]\.id === previewOpenerId/,
   );
 });
 

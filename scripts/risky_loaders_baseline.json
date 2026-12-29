@@ -35,6 +35,14 @@
       "reason": "Loads unsloth/_linux_cc.py of the same tree, by a path relative to this file."
     },
     {
+      "file": "studio/backend/core/_lora_gguf_converter.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "0e4eee5c8e0eaab0",
+      "count": 1,
+      "reason": "Loads unsloth/_lora_gguf_converter.py of the same tree, by a path relative to this file."
+    },
+    {
       "file": "studio/backend/core/_torchao_stub.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -955,6 +963,14 @@
       "reason": "Loads our own unsloth/_plain_rpds.py from this package's folder by a constant name, in place of rpds while Smart App Control is on."
     },
     {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "c23613b43589811b",
+      "count": 1,
+      "reason": "Loads our own unsloth/_windows_signed_files.py from this package's folder by a constant name, before any other library loads."
+    },
+    {
       "file": "unsloth/_windows_without_scipy.py",
       "rule": "dynamic-import",
       "sink": "pkgutil.resolve_name",
@@ -1049,6 +1065,14 @@
       "digest": "e79cc5aade79e54d",
       "count": 1,
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."
+    },
+    {
+      "file": "unsloth/kernels/dequant_cache.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
       "file": "unsloth/kernels/dora.py",

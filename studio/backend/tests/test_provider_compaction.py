@@ -320,6 +320,19 @@ def test_the_provider_compacts_in_its_own_request_and_gets_its_block_back(provid
     assert "WROTE" not in _reply(chunks) and _reply(chunks) == "ok"
 
 
+def test_compacting_old_user_messages_does_not_consume_the_new_input_allowance():
+    from core.inference import usage_cap
+
+    usage_cap.change_plan({"active": True, "total_cap": 900, "counting": "new"})
+    chat = [
+        {"role": "user", "content": "background " * 6000},
+        {"role": "user", "content": "Summarize the background."},
+    ]
+    chunks, calls = _ask("openai", chat)
+    assert _kinds(calls) == ["compact", "chat"]
+    assert _reply(chunks) == "ok"
+
+
 @each
 def test_a_saved_block_is_reused_and_then_compacted_again(provider):
     thread = _saved_thread(f"reused-{provider}")

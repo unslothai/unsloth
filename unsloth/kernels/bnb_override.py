@@ -104,6 +104,14 @@ def _linear(x, weight, quant_state, bias):
             return _traced_linear(x, weight, quant_state, bias)
         return _apply(_NF4Linear, x, weight, quant_state, bias)
     K = x.shape[-1]
+    if (
+        _U._SHIM_ROWS
+        and quant_state.dtype is not torch.float32
+        and x.numel() <= _U.shim_most_rows(x) * K
+    ):
+        out = _U._shim_one_launch(x.reshape(-1, K), weight, quant_state, bias)
+        if out is not None:
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     if x.numel() == K and quant_state.dtype is not torch.float32:
         N = quant_state.shape[0]
         out = _U.fast_gemv(x.reshape(1, 1, K), weight, quant_state)
@@ -175,12 +183,19 @@ def _wanted():
     return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
-def _eligible(self, x, weight, quant_state):
+def _eligible(
+    self,
+    x,
+    weight,
+    quant_state,
+    lora_add = False,
+):
+    # On Radeon only the LoRA sum: blocks and DoRA also ask here and keep bitsandbytes.
     if (
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or _ROCM
+        or (_ROCM and not lora_add)
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -305,7 +320,8 @@ def _nf4_lora_add(self, x):
         not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
-        or not _eligible(self, x, weight, quant_state)
+        or not _eligible(self, x, weight, quant_state, True)
+        or (_ROCM and not _rocm_adds(x.device.index))
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
@@ -328,6 +344,14 @@ def _nf4_lora_add(self, x):
 
 
 def _nf4_forward(self, x: torch.Tensor):
+    if _U._SHIM_AGAIN and not torch.compiler.is_compiling() and x.dtype is self.compute_dtype:
+        parameters = self._parameters
+        weight = parameters.get("weight")
+        out = _U.shim_one_launch_again(
+            x, weight, getattr(weight, "quant_state", None), parameters.get("bias")
+        )
+        if out is not None:
+            return out
     if _BNB_FUSED and not torch.compiler.is_compiling():
         picks = self.__dict__.get(_PICKS)
         if picks is not None and picks.get(x.numel()) is True:
@@ -343,10 +367,30 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+# Timed faster on whole LoRA steps; gfx1151 was slower at 512 tokens (UNSLOTH_BNB_NF4_LINEAR=1 forces it).
+_ROCM_LORA_ADD = ("gfx1201",)
+_ROCM_ADDS = {}
+
+
+@torch.compiler.assume_constant_result
+def _rocm_adds(index):
+    """Per card: built-in graphics keep bitsandbytes and do not stop the card beside them."""
+    adds = _ROCM_ADDS.get(index)
+    if adds is None:
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", "") or "")
+        except Exception:
+            arch = ""
+        adds = _ROCM_ADDS[index] = _LINEAR == "1" or arch.split(":")[0] in _ROCM_LORA_ADD
+    return adds
+
+
 def _lora_add_wanted():
-    if _LINEAR == "0" or _ROCM:
+    if _LINEAR == "0":
         return False
     n = torch.cuda.device_count()
+    if _ROCM:
+        return any(_rocm_adds(i) for i in range(n))
     return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
 
 

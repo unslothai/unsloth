@@ -486,6 +486,7 @@ _SAME_VALUE_FLAGS: tuple[frozenset[str], ...] = tuple(
         {"-t", "--threads"},
         {"-tb", "--threads-batch"},
         {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"},
+        {"--spec-draft-n-ubatch"},
         {"-lm", "--load-mode"},
         {"-cram", "--cache-ram"},
         {"-lzm", "--lazy-mode"},
@@ -503,13 +504,22 @@ _SAME_SWITCHES: tuple[tuple[frozenset[str], frozenset[str]], ...] = tuple(
         ({"--cache-idle-slots"}, {"--no-cache-idle-slots"}),
     )
 )
-_SERVER_DEFAULTS: dict[Any, str] = {
-    next(g for g in _SAME_VALUE_FLAGS if flag in g): env_name
-    for flag, env_name in (
-        ("-ngl", "LLAMA_ARG_N_GPU_LAYERS"),
-        ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT"),
+_SERVER_DEFAULTS: dict[Any, tuple[str, str]] = {
+    next(g for g in _SAME_VALUE_FLAGS if flag in g): (env_name, value)
+    for flag, env_name, value in (
+        ("-ngl", "LLAMA_ARG_N_GPU_LAYERS", "auto"),
+        ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", "auto"),
+        ("-ctkd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f16"),
+        ("-ctvd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16"),
+        # 0 means the main micro-batch.
+        ("--spec-draft-n-ubatch", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "0"),
     )
 }
+_THREAD_COUNTS, _DRAFT_THREAD_COUNTS = (
+    tuple(next(g for g in _SAME_VALUE_FLAGS if f in g) for f in flags)
+    for flags in (("-t", "-tb"), ("-td", "-tbd"))
+)
+_LOAD_MODES = next(g for g in _SAME_VALUE_FLAGS if "-lm" in g)
 _ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
 
 
@@ -533,7 +543,7 @@ def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
         for on, off in _SAME_SWITCHES:
             if flag in on or flag in off:
                 key, value = on, [*value, str(flag in on)]
-        if key in _SERVER_DEFAULTS and value == ["-1"]:
+        if value == ["-1"] and _SERVER_DEFAULTS.get(key, ("", ""))[1] == "auto":
             value = ["auto"]
         values.setdefault(key, []).append(" ".join(v.strip() for v in value))
     return values
@@ -553,19 +563,44 @@ def _same_value(a: str, b: str) -> bool:
         return a == b
 
 
-def args_are_server_defaults(args: Optional[Iterable[str]]) -> bool:
+def args_are_server_defaults(
+    args: Optional[Iterable[str]],
+    threads: Optional[int] = None,
+    load_mode: Optional[str] = None,
+) -> bool:
     by_hand = _argument_values(args_set_by_hand(args))
+    defaults = {
+        **{key: value for key, (_env, value) in _SERVER_DEFAULTS.items()},
+        **dict.fromkeys((*_THREAD_COUNTS, *_DRAFT_THREAD_COUNTS), threads and str(threads)),
+        _LOAD_MODES: load_mode,
+    }
     return bool(by_hand) and all(
-        key in _SERVER_DEFAULTS and typed[-1] == "auto" for key, typed in by_hand.items()
+        defaults.get(key) and _same_value(typed[-1], defaults[key])
+        for key, typed in by_hand.items()
     )
 
 
-def args_repeat(args: Optional[Iterable[str]], command: Iterable[str]) -> bool:
+def args_repeat(
+    args: Optional[Iterable[str]],
+    command: Iterable[str],
+    threads: Optional[int] = None,
+) -> bool:
     has = _argument_values(command)
-    for key, name in _SERVER_DEFAULTS.items():
+    for key, (name, value) in _SERVER_DEFAULTS.items():
         # llama-server takes a value from the environment once the typed one is left out.
-        if (os.environ.get(name) or "").strip() in ("", "auto", "-1"):
-            has.setdefault(key, ["auto"])
+        inherited = (os.environ.get(name) or "").strip()
+        if inherited in ("", value) or (inherited, value) == ("-1", "auto"):
+            has.setdefault(key, [value])
+    # -tb follows -t: with no -t typed, the count fills the missing ones.
+    if threads and _THREAD_COUNTS[0] not in has:
+        for key in _THREAD_COUNTS:
+            has.setdefault(key, [str(threads)])
+    # MTP drafters take the main counts; DFlash defaults to one thread.
+    if has.get("--spec-type", [""])[-1] == "draft-mtp":
+        main = has.get(_THREAD_COUNTS[0])
+        for key, counts in zip(_DRAFT_THREAD_COUNTS, (main, has.get(_THREAD_COUNTS[1]) or main)):
+            if counts:
+                has.setdefault(key, counts)
     by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
     for key, typed in _argument_values(by_hand).items():
         there = has.get(key)

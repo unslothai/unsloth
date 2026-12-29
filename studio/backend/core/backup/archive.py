@@ -24,7 +24,7 @@ from typing import BinaryIO, Callable, Iterable, Optional
 
 from core.backup import BackupCancelled, BackupError, contents
 from loggers import get_logger
-from storage import sqlite_gate
+from storage import sqlite_gate, usage_cap_db
 
 logger = get_logger(__name__)
 
@@ -32,7 +32,14 @@ FORMAT = "unsloth-backup"
 FORMAT_VERSION = 1
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
-LOCAL_TABLES = ("credential_secrets", "llm_providers", "mcp_servers", "mcp_saved_tools")
+# Restoring an older token limit or its counter would undo a cap already reached.
+LOCAL_TABLES = (
+    "credential_secrets",
+    "llm_providers",
+    "mcp_servers",
+    "mcp_saved_tools",
+    *usage_cap_db.TABLES,
+)
 
 _NAME = re.compile(r"unsloth-backup-[A-Za-z0-9 ()_-]{1,80}\.zip")
 _OWN_NAME = re.compile(r"unsloth-backup-\d{8}-\d{6}\.zip")
@@ -233,8 +240,15 @@ def create(
                         copy_database(source, path, missing)
                     try:
                         handle_in = open(path, "rb")
-                    except FileNotFoundError as exc:
-                        raise BackupError(_CHANGED) from exc
+                    except OSError as exc:
+                        if contents.is_skill(source.name):
+                            logger.warning(
+                                "backup.skill_skipped", name = repr(source.name), error = str(exc)
+                            )
+                            continue
+                        if isinstance(exc, FileNotFoundError):
+                            raise BackupError(_CHANGED) from exc
+                        raise
                     with handle_in, archive.open(_zip_info(source), "w", force_zip64 = True) as out:
                         size, digest = transfer.copy(handle_in, out)
                     missing.discard(source.name)
@@ -250,10 +264,9 @@ def create(
                         path.unlink()
                 if missing:
                     raise BackupError("The file history changed during backup. Try again.")
-                before = (s for s in sources if not s.database)
-                after = (
-                    s for s in contents.sources(root, account_ids, include_media) if not s.database
-                )
+                before = (s for s in sources if not s.database and not contents.is_skill(s.name))
+                current = contents.sources(root, account_ids, include_media, include_skills = False)
+                after = (s for s in current if not s.database)
                 if any(a != b for a, b in zip_longest(before, after)):
                     raise BackupError(_CHANGED)
                 manifest = {

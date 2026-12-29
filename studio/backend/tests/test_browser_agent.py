@@ -478,6 +478,27 @@ def test_full_page_round_trip_preserves_order_and_clears_point_coordinates():
     assert browser_actions.points_of(owner, "s1")[1] is None
 
 
+def test_full_page_withholds_tiles_after_redirect_to_blocked_site(monkeypatch):
+    from utils.web_search_settings import WebSearchSettings
+
+    settings = WebSearchSettings(blocked_sites = ("blocked.example",))
+    monkeypatch.setattr(tools_mod, "_saved_search_settings", lambda: settings)
+    callback, seen = _answer_with(
+        {
+            "ok": True,
+            "url": "https://www.blocked.example/",
+            "document_height": 150,
+            "viewport_height": 80,
+            "tiles": [_tile(0), _tile(70)],
+        }
+    )
+    out = tools_mod.execute_tool(
+        "browser_screenshot", {"full_page": True}, session_id = "s1", output_callback = callback
+    )
+    assert "blocked.example" in seen[0]["blocked_domains"]
+    assert "disallows" in out and SENTINEL not in out
+
+
 def test_full_page_reports_actual_ranges_after_minor_reflow():
     from core.inference.mcp_images import split_images
 

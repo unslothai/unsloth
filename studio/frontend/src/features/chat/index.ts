@@ -815,6 +815,7 @@ export {
   askUserDrafts,
   askUserOptions,
   askUserShown,
+  askUserSkipped,
   awaitsUserAnswer,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,

@@ -94,7 +94,7 @@ def test_the_native_engine_renders_the_same_size_without_a_border(photo):
 def test_the_page_offers_the_output_size_only_where_the_engine_takes_one():
     for repo, chosen in (
         ("unsloth/Qwen-Image-Edit-2511-GGUF", True),
-        ("black-forest-labs/FLUX.1-Kontext-dev", False),
+        ("black-forest-labs/FLUX.1-Kontext-dev", True),
         ("unsloth/Qwen-Image-Layered-GGUF", False),
     ):
         caps = conditioning_capabilities(detect_family(repo), ["edit"])

@@ -18,6 +18,7 @@ export interface GenerateGateInput {
   queueWaiting: boolean;
   canQueue: boolean;
   computerProblem?: string | null;
+  missing?: string | null;
 }
 
 export interface GenerateGate {
@@ -37,7 +38,9 @@ export function generateGate(input: GenerateGateInput): GenerateGate {
     : input.queueWaiting && input.canQueue
       ? "queue"
       : "generate";
+  const missing = action === "reload" ? null : (input.missing ?? null);
   const disabled =
+    missing !== null ||
     input.busy !== null ||
     !input.presetsHydrated ||
     switching ||
@@ -46,7 +49,7 @@ export function generateGate(input: GenerateGateInput): GenerateGate {
     disabled,
     action,
     label: action === "reload" ? RELOAD_AND_GENERATE_LABEL : action === "queue" ? "Queue" : "Generate",
-    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : (reload ?? input.loraNote ?? null),
+    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : reload || missing || input.loraNote || null,
   };
 }
 

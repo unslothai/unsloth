@@ -200,9 +200,20 @@ _STABLE_AUDIO_EDIT = MusicMode(
 MUSIC_SPECS: dict[str, MusicSpec] = {
     "ace_step": MusicSpec(
         (
-            MusicMode("song", lyrics = "optional", instrumental = "toggle", section_case = "lower"),
+            MusicMode(
+                "song",
+                lyrics = "optional",
+                instrumental = "toggle",
+                section_case = "lower",
+                duration = (5.0, 600.0, 30.0),
+            ),
             # "continue" (the runtime's "complete") is base-only upstream; with_variant adds it.
-            MusicMode("edit", actions = ("repaint", "extend", "cover"), max_ranges = 1),
+            MusicMode(
+                "edit",
+                actions = ("repaint", "extend", "cover"),
+                max_ranges = 1,
+                max_source_s = 600.0,
+            ),
         ),
         instrumental_lyrics = "[Instrumental]",
         edit_rate = 48000,
@@ -236,6 +247,7 @@ MUSIC_SPECS: dict[str, MusicSpec] = {
                 lyrics = "required",
                 instrumental = "never",
                 section_case = "lower",
+                duration = (5.0, 360.0, 30.0),
                 approximate = True,
             ),
         ),
@@ -266,12 +278,13 @@ def _stable_audio_music(names: Iterable[str]) -> MusicSpec:
     if re.search(r"(^|[-_ /.])sfx([-_ /.]|$)", text):
         return replace(spec, modes = (_STABLE_AUDIO_SFX,), edit_rate = None)
     if "medium" in text:
+        # arXiv 2605.17991, table 1.
         return replace(
             spec,
             modes = (
-                replace(_STABLE_AUDIO_SONG, duration = (1.0, 240.0, 30.0)),
-                replace(_STABLE_AUDIO_SFX, duration = (1.0, 240.0, 8.0)),
-                replace(_STABLE_AUDIO_EDIT, max_source_s = 240.0),
+                replace(_STABLE_AUDIO_SONG, duration = (1.0, 380.0, 30.0)),
+                replace(_STABLE_AUDIO_SFX, duration = (1.0, 380.0, 8.0)),
+                replace(_STABLE_AUDIO_EDIT, max_source_s = 380.0),
             ),
         )
     return spec
@@ -722,6 +735,8 @@ _RUNTIME_GATED_FAMILIES = frozenset(
         "sopro_tts",
         "xtts_v2",
         "zonos3",
+        "ming3_tts",
+        "cohere_asr2",
         "voice_isolator",
         "sidon",
         "apollo",
@@ -753,6 +768,13 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
         voices = ("M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"),
     ),
     AudioCppFamily("qwen3_tts", "tts"),
+    AudioCppFamily(
+        "ming3_tts",
+        "tts",
+        request_defaults = {"voice": "US_Emma"},
+        voices = ("US_Emma", "US_James", "UK_Charlotte", "UK_George"),
+        clone = CloneSpec("optional"),
+    ),
     *_CLONE_FAMILIES,
     *_CONVERT_FAMILIES,
     *(
@@ -954,6 +976,7 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "canary_asr",
             "citrinet_asr",
             "cohere_asr",
+            "cohere_asr2",
             "higgs_audio_stt",
             "granite5asr",
             "kroko_asr",
@@ -2139,22 +2162,35 @@ def option_schema(
         # One voice is no choice: the request's own default speaks it.
         if isinstance(voices, list) and len(voices) > 1 and all(isinstance(v, str) for v in voices):
             default = policy.request_defaults.get("voice") or ui.get("default_voice")
-            out.insert(
-                0,
-                {
-                    "name": "voice",
-                    "type": "enum",
-                    "description": "Built-in speaker.",
-                    "required": False,
-                    "default": str(default) if default in voices else None,
-                    "min": None,
-                    "max": None,
-                    "values": list(voices),
-                },
-            )
+            out.insert(0, _voice_option(voices, default))
             # The built-in voice row is the one voice control; the server reads it for these too.
             out = [o for o in out if o["name"] not in ("voice_id", "speaker")]
     return tuple(out)
+
+
+def _voice_option(voices: Sequence[str], default: Optional[str]) -> dict[str, Any]:
+    return {
+        "name": "voice",
+        "type": "enum",
+        "description": "Built-in speaker.",
+        "required": False,
+        "default": str(default) if default in voices else None,
+        "min": None,
+        "max": None,
+        "values": list(voices),
+    }
+
+
+_VOICE_FILE_RE = re.compile(r"(?:^|/)embeddings/([A-Za-z0-9][A-Za-z0-9_-]*)\.safetensors$")
+
+
+def _voices_beside(model: "AudioCppModel", variant: AudioCppVariant) -> dict[str, Any]:
+    """PocketTTS lists no voices in its spec."""
+    voices = sorted(m[1] for f in variant.files if (m := _VOICE_FILE_RE.search(f.path)))
+    rest = tuple(o for o in model.spec_options if o["name"] != "voice")
+    if len(voices) < 2:
+        return {"spec_options": rest}
+    return {"spec_options": (_voice_option(voices, model.request_defaults.get("voice")), *rest)}
 
 
 def _is_alias_or_json_row(option: dict) -> bool:
@@ -2320,6 +2356,8 @@ class AudioCppModel:
                 **variant.session_options,
             }
         changes = _ace_step_variant(self, variant) if self.family == "ace_step" else {}
+        if self.family == "pocket_tts":
+            changes = _voices_beside(self, variant)
         if self.family in VARIANT_TASKS:
             changes = VARIANT_TASKS[self.family](variant)
         model = replace(self, variant = variant, model_options = model_options, **changes)
@@ -2574,6 +2612,8 @@ def family_from_names(names: Iterable[str]) -> Optional[str]:
         (r"parakeet", "parakeet_tdt"),
         (r"canary", "canary_asr"),
         (r"nemotron.*asr", "nemotron_asr"),
+        (r"cohere[-_]?transcribe[-_]?2", "cohere_asr2"),
+        (r"ming[-_]?30[-_]?tts", "ming3_tts"),
         (r"pocket[-_]?tts", "pocket_tts"),
         (r"kokoro", "kokoro_tts"),
         (r"kitten(?![-_]?tts[-_]?2)", "kitten_tts"),
@@ -2678,8 +2718,10 @@ def resolve(
     with _resolve_lock:
         hit = _resolve_cache.get(key)
         generation = _forget_generation
-    if hit is not None and time.monotonic() - hit[0] < (_RESOLVE_TTL_SECONDS if network else 20.0):
-        return hit[1]
+    if hit is not None:
+        unsure = not network or (hit[1] is None and is_umbrella_id(ref.id))
+        if time.monotonic() - hit[0] < (20.0 if unsure else _RESOLVE_TTL_SECONDS):
+            return hit[1]
     if gguf_hint and ref.repo_id and not is_umbrella_id(ref.id):
         header = _probe_header(ref, [RepoFile(gguf_hint)], hf_token, network)
         if header is not None and not header.is_audio_cpp and not spec_vouched_family(ref.repo_id):

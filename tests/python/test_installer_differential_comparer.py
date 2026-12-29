@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1343,6 +1344,57 @@ def test_a_default_branch_run_gets_a_distinct_base() -> None:
         "for any commit that is merely an ancestor of the default branch"
     )
     assert "default_tip=" in step, "the default branch tip is never resolved"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the step runs in bash on Linux")
+@pytest.mark.parametrize(
+    "ref, moved_on, want",
+    [
+        ("refs/heads/main", False, "previous"),
+        ("refs/heads/main", True, "previous"),
+        ("refs/heads/feature", False, "previous"),
+        ("refs/heads/feature", True, None),
+    ],
+)
+def test_the_picked_base_when_main_moves_on(tmp_path: Path, ref, moved_on, want) -> None:
+    yaml = pytest.importorskip("yaml")
+    workflow = REPO / ".github" / "workflows" / "windows-installer-differential-ci.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding = "utf-8"))["jobs"]["resolve"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "pick")
+
+    def git(where: Path, *args: str) -> str:
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        return subprocess.run(
+            ["git", *who, *args], cwd = where, check = True, capture_output = True, text = True
+        ).stdout.strip()
+
+    main, run = tmp_path / "main", tmp_path / "run"
+    main.mkdir()
+    git(main, "init", "-q", "-b", "main")
+    commits = []
+    for name in ("one", "two"):
+        git(main, "commit", "-q", "--allow-empty", "-m", name)
+        commits.append(git(main, "rev-parse", "HEAD"))
+    git(tmp_path, "clone", "-q", str(main), str(run))
+    if moved_on:
+        git(main, "commit", "-q", "--allow-empty", "-m", "three")
+
+    output = tmp_path / "output"
+    env = {"REF": ref, "BASE_INPUT": "", "DEFAULT_BRANCH": "main", "PR_BASE": "", "PR_HEAD": ""}
+    done = subprocess.run(
+        ["bash", "-c", script],
+        cwd = run,
+        env = {**os.environ, **env, "GITHUB_OUTPUT": str(output)},
+        capture_output = True,
+        text = True,
+    )
+    picked = dict(line.split("=", 1) for line in output.read_text(encoding = "utf-8").splitlines())
+    assert picked["head_sha"] == commits[1], done.stdout + done.stderr
+    if want is None:
+        assert done.returncode == 1 and picked["proceed"] == "0", done.stdout
+    else:
+        assert done.returncode == 0 and picked["proceed"] == "1", done.stdout + done.stderr
+        assert picked["base_sha"] == commits[0], done.stdout
 
 
 def test_an_empty_shortcut_object_is_void_not_one_compared(tmp_path: Path) -> None:

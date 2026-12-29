@@ -58,6 +58,43 @@ def test_one_short_completion(backend, cmd):
     assert len(body["prompt"].split()) > 100
 
 
+@pytest.mark.parametrize(
+    "env, platform, cuda, tokens",
+    [
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "linux", True, 32),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "256"}, "linux", True, 32),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "128"}, "linux", True, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "much"}, "linux", True, 1),
+        ({}, "linux", True, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "linux", False, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "win32", True, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384", "GGML_CUDA_DISABLE_GRAPHS": "1"}, "linux", True, 1),
+    ],
+)
+def test_a_raised_graph_reserve_writes_more(backend, monkeypatch, env, platform, cuda, tokens):
+    seen = []
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    monkeypatch.setattr(lc, "_lib_reads_env", lambda _dir, globs, name: seen.append(globs) or cuda)
+    backend._warm_moe_cache(_CACHE_CMD, env = env)
+    assert [kw["json"]["n_predict"] for _, kw in backend.calls] == [tokens]
+    assert all(globs is lc._GGML_CUDA_LIB_GLOBS for globs in seen)
+
+
+def test_the_longer_warmup_has_its_own_switch(backend, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_lib_reads_env", lambda *_: True)
+    for value, tokens in (("0", 1), ("1", 32)):
+        monkeypatch.setenv("UNSLOTH_MOE_CACHE_WARMUP_GRAPHS", value)
+        backend._warm_moe_cache(_CACHE_CMD, env = {"GGML_CUDA_GRAPH_RESERVE_MIB": "384"})
+        assert backend.calls[-1][1]["json"]["n_predict"] == tokens
+
+
+def test_the_warmup_gets_the_environment_of_the_server():
+    src = inspect.getsource(LlamaCppBackend.load_model)
+    call = src[src.find("self._warm_moe_cache(") :][:200]
+    assert "_last_spawn_env[1]" in call
+
+
 def test_request_error_is_swallowed(backend, monkeypatch):
     def _boom(*a, **k):
         raise lc.httpx.ConnectError("refused")

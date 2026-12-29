@@ -200,6 +200,7 @@ class ToolLaunchPlan:
     cancel_event: Any = None
     # Network only via a per-call proxy refusing metadata and local addresses; unhonoured if unsupported.
     egress_proxy: bool = False
+    egress_gate: Any = None
     # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
@@ -1446,6 +1447,23 @@ def has_tool_isolation_answer(tool: str) -> bool:
 def cached_tool_isolation(tool: str) -> bool | None:
     cached = cached_tool_capability(tool)
     return None if cached is None else cached[0]
+
+
+def network_confinement_available() -> bool:
+    if sys.platform == "win32" or not refresh_tool_isolation("python"):
+        return False
+    cached = cached_tool_capability("python")
+    if cached is None or cached[1] not in ("bubblewrap", "macos-seatbelt"):
+        return False
+    if sys.platform != "linux":
+        return True
+    from . import sandbox_linux
+
+    try:
+        bwrap = sandbox_linux._trusted_bwrap_path()
+        return sandbox_linux._private_network_works(bwrap, sandbox_linux.empty_proc_layout(bwrap))
+    except SandboxUnavailableError:
+        return False
 
 
 def _host_key() -> str:

@@ -69,7 +69,9 @@ function loadStorage({ legacy, offline = false }: { legacy?: ThreadRecord; offli
         isChatThreadDeleted: () => false,
         markChatThreadDeleted: () => {},
         markChatThreadsDeleted: () => {},
+        noteThreadsListed: () => {},
       },
+      "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": {
         ThreadRecordWriteCoordinator: class {
           write<T>(_threadId: string, run: () => Promise<T>): Promise<T> {

@@ -26,12 +26,19 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from pydantic import BaseModel, ConfigDict
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import permission_granted, require_permission
 from hub.services.datasets import local as local_datasets
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from loggers import get_logger
 from models.training import TrainingStartRequest
 from storage.studio_db import get_connection, get_run, list_runs
-from utils.account_context import AccountContext, arun_as, current_account, current_account_id
+from utils.account_context import (
+    AccountContext,
+    arun_as,
+    current_account,
+    current_account_id,
+    run_as,
+)
 from utils.training_runs import drop_non_finite
 
 logger = get_logger(__name__)
@@ -899,7 +906,10 @@ def _finish(
 
 def _account_still_active(account: AccountContext) -> bool:
     from core.training.account_jobs import job_accounts
-    return account.is_owner or any(live.account_id == account.account_id for live in job_accounts())
+    return account.is_owner or (
+        any(live.account_id == account.account_id for live in job_accounts())
+        and run_as(account, permission_granted, "training")
+    )
 
 
 async def _start_queued(entry: _Queued) -> bool:
@@ -1133,7 +1143,7 @@ async def _cancel_run(run_id: str, current_subject: str) -> Any:
     return stopped
 
 
-@router.post("/fine_tuning/jobs")
+@router.post("/fine_tuning/jobs", dependencies = [Depends(require_permission("training"))])
 async def create_fine_tuning_job(
     body: FineTuningJobCreate,
     current_subject: str = Depends(get_current_subject),

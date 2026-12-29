@@ -414,6 +414,27 @@ def _holds_lock(frame: Any) -> bool:
 
 # Park only inside the compile: outside it runs eager Studio / diffusers code whose locks no list can name.
 _FREEZE_INSIDE = ("torch._dynamo.", "torch._inductor.", "torch._functorch.")
+# Beside a later size's compile, compiled pictures run: a guard check frozen there would hang them.
+# Python that dynamo's cache lookup calls has only eval_frame below it, so that root is left out.
+_FREEZE_INSIDE_LATER = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
+
+
+def _blocks_compiled_calls(frame: Any) -> Optional[str]:
+    name, code = frame.f_globals.get("__name__"), frame.f_code
+    if name == "torch._dynamo.guards":
+        if code.co_name in ("check", "check_verbose") or "<locals>" in code.co_qualname:
+            return "a guard check"
+    elif name == "torch.fx._symbolic_trace" and "_is_fx_tracing_flag" in frame.f_globals:
+        return "an fx trace"  # below torch 2.14 this flag is process-wide and makes every compiled call raise
+    return None
+
+
+def _global_module_hooks() -> int:
+    """Inductor's flop counter hooks every module of the process for a moment: a compiled picture would compile the hook."""
+    hooks = sys.modules.get("torch.nn.modules.module")
+    return len(getattr(hooks, "_global_forward_pre_hooks", ())) + len(
+        getattr(hooks, "_global_forward_hooks", ())
+    )
 
 
 FREEZE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_FREEZE"
@@ -445,6 +466,8 @@ def _freeze_tool() -> Optional[int]:
                 _freeze_safe,
                 _freeze_refusal,
                 _frame_refusal,
+                _blocks_compiled_calls,
+                _global_module_hooks,
                 _holds_lock,
                 _lock_spans,
                 _compile_lock_owned,
@@ -499,11 +522,16 @@ def _frame_refusal(frame: Any) -> Optional[str]:
     return None
 
 
-def _freeze_refusal(frame: Any, memo: Optional[dict] = None) -> Optional[str]:
+def _freeze_refusal(
+    frame: Any,
+    memo: Optional[dict] = None,
+    later: bool = False,
+) -> Optional[str]:
     """None when the compile thread may park at frame, else why not; memo caches per-frame verdicts."""
     chain = []
     depth = 0
     run_code = BackgroundCompile._run.__code__
+    roots = _FREEZE_INSIDE_LATER if later else _FREEZE_INSIDE
     refusal: Optional[str] = None
     inside = False
     f = frame
@@ -526,9 +554,9 @@ def _freeze_refusal(frame: Any, memo: Optional[dict] = None) -> Optional[str]:
         depth += 1
     for g in reversed(chain):
         if refusal is None:
-            refusal = _frame_refusal(g)
+            refusal = (_blocks_compiled_calls(g) if later else None) or _frame_refusal(g)
         if not inside:
-            inside = (g.f_globals.get("__name__") or "").startswith(_FREEZE_INSIDE)
+            inside = (g.f_globals.get("__name__") or "").startswith(roots)
         if memo is not None:
             memo[id(g)] = (g, refusal, inside)
     if refusal is None and not inside:
@@ -1096,6 +1124,159 @@ def force_eager(on: bool = True):
         _FORCE_EAGER.reset(token)
 
 
+NEW_SIZES_ENV = "UNSLOTH_DIFFUSION_UNET_COMPILE_NEW_SIZES"
+
+
+def size_key(args: tuple, kwargs: dict) -> tuple:
+    named = dict(zip(("sample", "timestep", "encoder_hidden_states"), args))
+    named.update(kwargs)
+    return tuple(
+        tuple(getattr(named.get(name), "shape", ())) for name in ("sample", "encoder_hidden_states")
+    )
+
+
+_SIZE_PICTURES = 3
+# SDXL adds 13 versions of one block per size; past 256 of them the whole model drops to eager.
+_MAX_SIZES = 16
+
+
+class PictureSizes:
+    """A new picture size runs uncompiled at once, compiles later while no render runs, and no render waits."""
+
+    def __init__(
+        self,
+        module: Any,
+        first: Any = None,
+        logger: Any = None,
+        seed_dir: Any = None,
+        resident: bool = True,
+    ) -> None:
+        self.module = module
+        self.logger = logger
+        self.seed_dir = seed_dir
+        # Under offload a compile keeps the denoiser on the card: the next render would wait for it.
+        self.resident = resident
+        self._job = first
+        self._compiled: set = set()
+        self._given_up: set = set()
+        self._pictures: dict = {}
+        self._told = False
+
+    def _collect(self) -> None:
+        job = self._job
+        if job is None or job.pending():
+            return
+        self._job = None
+        if job.state == "done":
+            self._compiled |= job.sizes
+        else:
+            self._given_up |= job.sizes
+
+    def compiles(
+        self,
+        key: tuple,
+        learns: bool = False,
+    ) -> bool:
+        self._collect()
+        if (learns and self._room()) or not self._compiled:
+            self._compiled.add(key)
+        return key in self._compiled
+
+    def _room(self) -> bool:
+        waiting = len(self._job.samples) if self._job is not None else 0
+        # A failed compile may have left versions behind.
+        return len(self._compiled) + len(self._given_up) + waiting < _MAX_SIZES
+
+    def due(self, key: tuple) -> bool:
+        if not self.resident or key in self._given_up:
+            return False
+        if self._job is not None and self._job.state != "recording":
+            return False
+        return self._room() and self._pictures.get(key, 0) + 1 >= _SIZE_PICTURES
+
+    def record(self, key: tuple, args: tuple, kwargs: dict) -> None:
+        if self._job is None:
+            self._job = BackgroundCompile(self.module, logger = self.logger, seed_dir = self.seed_dir)
+            self._job.later = True
+        # Hires fix keeps its refine pass out of the first compile only.
+        token = _NO_RECORD.set(False)
+        try:
+            self._job._record(self.module, args, kwargs)
+        finally:
+            _NO_RECORD.reset(token)
+        if self._job.state == "failed":
+            self._job = None
+            self._given_up.add(key)
+
+    def drawn(self, keys: Any) -> Any:
+        for key in keys:
+            self._pictures[key] = self._pictures.get(key, 0) + 1
+        job = self._job
+        return job if job is not None and job.state == "recording" and job.samples else None
+
+    def render(self, learns: bool = False) -> "_SizeRender":
+        return _SizeRender(self, learns)
+
+
+class _SizeRender:
+    def __init__(self, sizes: PictureSizes, learns: bool) -> None:
+        self.sizes = sizes
+        self.learns = learns
+        self._eager: dict = {}
+        self._token = _FORCE_EAGER.set(_FORCE_EAGER.get())
+        self._handle = sizes.module.register_forward_pre_hook(self._before, with_kwargs = True)
+
+    @property
+    def eager(self) -> bool:
+        return any(self._eager.values())
+
+    def _before(self, _module: Any, args: tuple, kwargs: dict) -> None:
+        sizes, key = self.sizes, size_key(args, kwargs)
+        # Once per render: a compile that ends beside it must not switch its later steps.
+        eager = self._eager.get(key)
+        first_call = eager is None
+        if first_call:
+            eager = self._eager[key] = not sizes.compiles(key, self.learns)
+        _FORCE_EAGER.set(eager)
+        if not eager or not first_call:
+            return
+        if sizes.due(key):
+            sizes.record(key, args, kwargs)
+        if not sizes._told and sizes.logger is not None:
+            sizes._told = True
+            sizes.logger.info(
+                "diffusion.speed: this picture size is not compiled yet, so it runs uncompiled instead of waiting; "
+                "from its picture %d on it compiles while no picture is made (%s=1 compiles inside the picture)",
+                _SIZE_PICTURES,
+                NEW_SIZES_ENV,
+            )
+
+    def finished(self) -> Any:
+        return self.sizes.drawn([key for key, eager in self._eager.items() if eager])
+
+    def close(self) -> None:
+        self._handle.remove()
+        _FORCE_EAGER.reset(self._token)
+
+
+def picture_sizes(
+    module: Any,
+    first: Any,
+    backend: Any,
+    logger: Any = None,
+    *,
+    seed_dir: Any = None,
+    resident: bool = True,
+) -> Any:
+    raw = (os.environ.get(NEW_SIZES_ENV) or "").strip().lower()
+    # No first job: background compiles are off, or this load (quantised, step cache) compiles inline.
+    if raw in ("1", "true", "yes", "on") or backend != "cuda" or first is None:
+        return None
+    if not getattr(module, "_unsloth_bg_yield", False):
+        return None
+    return PictureSizes(module, first, logger, seed_dir, resident)
+
+
 def recording(module: Any) -> bool:
     """Callers that reshape compiled calls must reshape a recording one too, or its graph is never run."""
     if not eager_forced() or _NO_RECORD.get():
@@ -1285,6 +1466,7 @@ class BackgroundCompile:
         self.error: Optional[str] = None
         self.compile_s: Optional[float] = None
         self.eager_generations = 0
+        self.sizes: set = set()
         self._cv = threading.Condition(threading.Lock())
         self._pause_depth = 0
         self._parked = False
@@ -1301,6 +1483,9 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         # A render that meets this compile waits for its end instead of pausing it.
         self.waits = False
+        # A further size of a compiled load: renders neither wait for it nor turn eager.
+        self.later = False
+        self._module_hooks = 0
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
         self.held_s = 0.0
@@ -1408,7 +1593,11 @@ class BackgroundCompile:
                     here = _innermost(thread.ident)
                     if here != last:
                         last, quiet_since = here, now
-                    elif self._freeze_ok and now - quiet_since >= _FREEZE_QUIET_S:
+                    elif (
+                        self._freeze_ok
+                        and now - quiet_since >= _FREEZE_QUIET_S
+                        and not self._blocks_pictures(thread.ident)
+                    ):
                         break
         waited = time.perf_counter() - t0
         self.pause_wait_s += waited
@@ -1454,7 +1643,7 @@ class BackgroundCompile:
             self._cv.notify_all()
 
     def starved(self, warm: bool = False) -> bool:
-        if not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
+        if self.later or not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
             return False
         # Under a held pause or stance the compile cannot run: waiting for it could hang.
         return (
@@ -1528,6 +1717,18 @@ class BackgroundCompile:
                     _set_freeze_events(True)
                 self._cv.notify_all()
 
+    def _blocks_pictures(self, ident: Optional[int]) -> bool:
+        if not self.later:
+            return False
+        if _global_module_hooks() > self._module_hooks:
+            return True
+        frame = sys._current_frames().get(ident)
+        while frame is not None:
+            if _blocks_compiled_calls(frame):
+                return True
+            frame = frame.f_back
+        return False
+
     def _maybe_freeze(self) -> None:
         if not self._pause_depth or self._parked or self._closed.is_set() or not self._freeze_ok:
             return
@@ -1538,7 +1739,10 @@ class BackgroundCompile:
         memo = self._frame_memo
         if len(memo) > 200_000:
             memo.clear()
-        why = _freeze_refusal(frame, memo)
+        if self.later and _global_module_hooks() > self._module_hooks:
+            why: Optional[str] = "a hook on every module"
+        else:
+            why = _freeze_refusal(frame, memo, self.later)
         if why is not None:
             self._refusals[why] = self._refusals.get(why, 0) + 1
             return
@@ -1684,6 +1888,7 @@ class BackgroundCompile:
             else:
                 clones = [t.detach().clone() for t in live]
             self._keys.add(key)
+            self.sizes.add(size_key(args, kwargs))
             self.samples.append(
                 (
                     spec,
@@ -1759,6 +1964,7 @@ class BackgroundCompile:
             # Before the thread starts: the compiled trace must not contain the hook.
             self._remove_hook()
             self.state = "compiling"
+            self._module_hooks = _global_module_hooks()
             if self.idle:
                 self._release_at = time.perf_counter() + self._idle_grace_s
                 self._lock_proxy = (

@@ -143,7 +143,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import chat_swap_kv, context_refusal, hub_replay
+from core.inference import chat_swap_kv, context_refusal, hub_replay, usage_cap
 from core.inference.gen_stepper import ThreadStepper
 from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
@@ -422,6 +422,9 @@ _VLLM_CONTEXT_LIMIT_RE = _re.compile(
 )
 
 
+_REQUEST_REFUSED = (context_refusal.ContextBudgetExceeded, usage_cap.TokenLimitReached)
+
+
 def _cuda_hang_stopped() -> Optional[str]:
     try:
         stopped = getattr(get_llama_cpp_backend(), "cuda_hang_stopped", None)
@@ -432,7 +435,7 @@ def _cuda_hang_stopped() -> Optional[str]:
 
 def _friendly_error(exc: Exception) -> str:
     """Extract a user-friendly message from known llama-server errors."""
-    if isinstance(exc, context_refusal.ContextBudgetExceeded):
+    if isinstance(exc, _REQUEST_REFUSED):
         return str(exc)
     if isinstance(exc, httpx.ReadTimeout):
         if "stopped producing tokens" in str(exc).lower():
@@ -712,8 +715,8 @@ _MIN_SPEECH_OUTPUT_TOKENS = 64
 # Headroom for the codec delimiters backends wrap around the text.
 _TTS_PROMPT_FORMAT_RESERVE = 32
 _MINIMAX_MUSIC3_DEFAULT_FRAMES = 750
-# audio_cpp_backend caps a clip at 240 seconds; 25 frames per second.
-_AUDIO_CPP_MUSIC_MAX_FRAMES = 240 * 25
+# audio_cpp_backend reads 25 frames a second, up to 600 seconds and to each model's own longest.
+_AUDIO_CPP_MUSIC_MAX_FRAMES = 600 * 25
 # 24 GB cards report slightly under 24 GiB free when idle.
 _MINIMAX_MUSIC3_RESIDENT_GB = 23.0
 _MINIMAX_PROMPT_OVERFLOW = _re.compile(r"The assembled prompt has \d+ tokens; the maximum is \d+")
@@ -1027,6 +1030,8 @@ def _openai_stream_error_chunk(exc) -> dict:
             if isinstance(error.detail, dict)
             else openai_error_body(str(error.detail), status = error.status_code)
         )
+    if isinstance(exc, usage_cap.TokenLimitReached):
+        return openai_error_body(str(exc), status = 429, code = usage_cap.REACHED)
     _cls = _classify_llama_generation_error(exc)
     if _cls:
         return openai_error_body(
@@ -1037,6 +1042,14 @@ def _openai_stream_error_chunk(exc) -> dict:
     if _cls is False:
         return openai_error_body(_friendly_error(exc), status = 400)
     return openai_error_body(_friendly_error(exc), status = 500)
+
+
+def _openai_http_error_chunk(exc: HTTPException) -> dict:
+    if isinstance(exc, usage_cap.TokenLimitReached):
+        return _openai_stream_error_chunk(exc)
+    if isinstance(exc.detail, dict) and "error" in exc.detail:
+        return exc.detail
+    return openai_error_body(str(exc.detail), status = exc.status_code or 500)
 
 
 def _context_budget_http_error(exc) -> "HTTPException":
@@ -1452,9 +1465,10 @@ def _anthropic_stream_error_event(exc, *, force: bool = False):
 
     mark_current_response_failed()
     _cls = _classify_llama_generation_error(exc)
-    if _cls is None and not force:
+    _limited = isinstance(exc, usage_cap.TokenLimitReached)
+    if _cls is None and not force and not _limited:
         return None
-    status = 400 if _cls is not None else 500
+    status = 429 if _limited else 400 if _cls is not None else 500
     return build_anthropic_sse_event(
         "error",
         anthropic_error_body(_friendly_error(exc), status = status),
@@ -1751,6 +1765,17 @@ def _chat_text_chunk(completion_id, created, model_name, delta: dict) -> str:
 
 def _chat_content_chunk(completion_id, created, model_name, text) -> str:
     return _chat_text_chunk(completion_id, created, model_name, {"content": text})
+
+
+def _token_limit_chunk(completion_id, created, model_name, text) -> str:
+    return _chat_chunk_sse(
+        completion_id,
+        created,
+        model_name,
+        delta = ChoiceDelta(content = text),
+        finish_reason = None,
+        extra = {"token_limit": True},
+    )
 
 
 def _speech_reply_audio(item: dict) -> dict:
@@ -3872,6 +3897,7 @@ from models.inference import (
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
+    GalleryCopyRequest,
     GalleryFlagsPatch,
     GalleryMoveRequest,
     GalleryProjectRequest,
@@ -3885,7 +3911,6 @@ from models.inference import (
     ImageGenerationData,
     ImageGenerationResponse,
     AudioSpeechRequest,
-    AudioGalleryFlagsPatch,
     AudioGalleryItem,
     AudioGalleryListResponse,
     AudioGenerateRequest,
@@ -3920,6 +3945,7 @@ from models.inference import (
     ToolApprovalStatusRequest,
     ToolConfirmRequest,
     BrowserActionResultRequest,
+    NetworkDecisionRequest,
     ChatMessage,
     ChunkChoice,
     ChoiceDelta,
@@ -6401,6 +6427,14 @@ class _LlamaUpstream:
     async def send_stream(
         self, client: httpx.AsyncClient, body, cancel_event, request, **kwargs
     ) -> Optional[httpx.Response]:
+        async with usage_cap.ModelCall(usage_cap.LOCAL, body) as metered:
+            return metered.follow(
+                await self._send_stream(client, body, cancel_event, request, **kwargs)
+            )
+
+    async def _send_stream(
+        self, client: httpx.AsyncClient, body, cancel_event, request, **kwargs
+    ) -> Optional[httpx.Response]:
         while True:
             self.first_token_deadline = start_first_token_wait(_first_token_timeout_s())
             try:
@@ -6498,6 +6532,18 @@ class _LlamaUpstream:
         self,
         body,
         *,
+        path: Optional[str] = None,
+        **kwargs,
+    ) -> httpx.Response:
+        if (path or self._path).endswith(("/embeddings", "/tokenize")):
+            return await self._post(body, path = path, **kwargs)
+        async with usage_cap.ModelCall(usage_cap.LOCAL, body) as metered:
+            return metered.read_response(await self._post(body, path = path, **kwargs))
+
+    async def _post(
+        self,
+        body,
+        *,
         timeout,
         path: Optional[str] = None,
         answer_stops: Optional[list[str]] = None,
@@ -6532,7 +6578,7 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
     tracker = _TrackedCancel(upstream.cancel_event, model = model, kind = kind)
     tracker.__enter__()
     # Must stay the last statement before the try that decrements it.
-    _direct_llama_request_started()
+    _direct_llama_request_started(llama_backend)
     try:
         async with upstream:
             yield upstream
@@ -6548,7 +6594,7 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
     finally:
         # Nested so a close-time failure still unregisters; a phantom entry 409s swaps.
         try:
-            _direct_llama_request_finished()
+            _direct_llama_request_finished(llama_backend)
         finally:
             tracker.__exit__(None, None, None)
 
@@ -7117,13 +7163,14 @@ _ROSTER_COUNT_SQL = (
 def _roster_scopes(rag_scope: dict) -> list[str]:
     """The picked scope precedes project so a just-attached file survives truncation."""
     from core.rag.store import kb_scope, project_scope, thread_scope
-    from core.rag.document_query import picked_kb_ids
+    from core.rag.document_query import picked_kb_ids, searched_threads
 
     scopes = []
     if kb_ids := picked_kb_ids(rag_scope):
         scopes.extend(kb_scope(kb_id) for kb_id in kb_ids)
-    elif rag_scope.get("thread_id"):
-        scopes.append(thread_scope(rag_scope["thread_id"]))
+    elif threads := searched_threads(rag_scope):
+        threads = [threads] if isinstance(threads, str) else threads
+        scopes.extend(thread_scope(thread_id) for thread_id in threads)
     if rag_scope.get("project_id"):
         scopes.append(project_scope(rag_scope["project_id"]))
     return scopes
@@ -7369,6 +7416,8 @@ def _message_text(content) -> str:
 
 
 def _ask_user_streak(messages) -> int:
+    from core.inference.tool_facts import ASK_USER_SHOWN
+
     streak = 0
     asked = seen_reply = answered = False
     for message in reversed(messages or []):
@@ -7385,7 +7434,7 @@ def _ask_user_streak(messages) -> int:
         seen_reply = True
         text = _message_text(getattr(message, "content", None))
         if role == "tool":
-            asked = asked or (not answered and text.startswith("Asked the user:"))
+            asked = asked or (not answered and text.startswith(ASK_USER_SHOWN))
         elif text and not asked:
             answered = True
     return streak + (1 if seen_reply and asked else 0)
@@ -7609,12 +7658,15 @@ async def _select_request_tools(
         and payload.enabled_tools is not None
         and "ask_user" in payload.enabled_tools
         and (tools_on or getattr(payload, "deep_research_armed", None))
-        and _ask_user_streak(payload.messages) < _ASK_USER_STREAK_LIMIT
     ):
-        from core.inference.tools import ASK_USER_TOOL
+        from core.inference.tools import ASK_USER_TOOL, set_no_question_now
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [ASK_USER_TOOL]
+            asked = _ask_user_streak(payload.messages) >= _ASK_USER_STREAK_LIMIT
+            set_no_question_now(
+                getattr(payload, "no_questions", None) or ("asked" if asked else None)
+            )
     if (
         tools_on
         and ui_events
@@ -9796,19 +9848,26 @@ def _close_load_event(
 
 # Direct calls skip admission but still occupy a llama-server slot.
 _direct_llama_inflight = 0
+# Keyed by id(backend).
+_direct_llama_by_backend: "collections.Counter[int]" = collections.Counter()
 _direct_llama_inflight_lock = threading.Lock()
 
 
-def _direct_llama_request_started() -> None:
+def _direct_llama_request_started(llama_backend) -> None:
     global _direct_llama_inflight
     with _direct_llama_inflight_lock:
         _direct_llama_inflight += 1
+        _direct_llama_by_backend[id(llama_backend)] += 1
 
 
-def _direct_llama_request_finished() -> None:
+def _direct_llama_request_finished(llama_backend) -> None:
     global _direct_llama_inflight
+    key = id(llama_backend)
     with _direct_llama_inflight_lock:
         _direct_llama_inflight = max(0, _direct_llama_inflight - 1)
+        _direct_llama_by_backend[key] -= 1
+        if _direct_llama_by_backend[key] <= 0:
+            del _direct_llama_by_backend[key]
 
 
 @contextmanager
@@ -9818,17 +9877,18 @@ def _direct_llama_request(counted: bool = True):
         return
     from core.rag.conversation_archive import _pause_prewarm, hold_inference
 
+    llama_backend = get_llama_cpp_backend()
     # Keeps archive embedding paused; only off the event loop, also wait out the batch in flight.
     release = hold_inference()
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         _pause_prewarm()
-    _direct_llama_request_started()
+    _direct_llama_request_started(llama_backend)
     try:
         yield
     finally:
-        _direct_llama_request_finished()
+        _direct_llama_request_finished(llama_backend)
         release()
 
 
@@ -9846,7 +9906,8 @@ def _monitor_queue_state() -> Optional[dict]:
         llama_backend, "is_diffusion", False
     ):
         return None
-    direct = _direct_llama_inflight
+    with _direct_llama_inflight_lock:
+        direct = _direct_llama_by_backend.get(id(llama_backend), 0)
     snapshot = peek_llama_admission_snapshot(
         str(getattr(llama_backend, "base_url", "llama-server"))
     )
@@ -12895,6 +12956,9 @@ def _loaded_satisfies(requested: str) -> bool:
     active = getattr(backend, "active_model_name", None)
     if not active or not _managed_engine_alive(backend):
         return False
+    audio_base = _audio_cpp_variant_base(active, requested)
+    if audio_base is not None:
+        base = audio_base
     matches = _matches_any(
         base, [active, public_model_id(active), getattr(backend, "_openai_advertised_id", None)]
     )
@@ -12903,6 +12967,8 @@ def _loaded_satisfies(requested: str) -> bool:
         matches = trained is not None and _norm_path(trained) == _norm_path(active)
     if not matches or _audio_cpp_other_variant(requested, backend):
         return False
+    if audio_base is not None:
+        return True
     if looks_like_quant(variant):
         served = _managed_engine_gguf_variant(backend)
         return bool(served) and served.lower() == variant.lower()
@@ -13662,10 +13728,24 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
     return (model.id, model.variant.key, model.id, False)
 
 
+def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        split_variant_ref,
+    )
+
+    if not looks_like_audio_cpp(active) or not looks_like_audio_cpp(requested):
+        return None
+    ref = parse_identifier(split_variant_ref(requested)[0])
+    return ref.id if ref is not None else None
+
+
 def _audio_cpp_other_variant(requested: str, backend) -> bool:
     """A bare folder id keeps whichever audio.cpp file is loaded."""
     from core.inference.audio_cpp_models import (
         looks_like_audio_cpp,
+        match_variant,
         parse_identifier,
         resolve,
         split_variant_ref,
@@ -13677,16 +13757,26 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
         return False
     base, named = split_variant_ref(requested)
     ref = parse_identifier(base)
-    if ref is None or not (named or ref.variant_hint):
+    pin = named or (ref.variant_hint if ref is not None else None)
+    if ref is None or not pin:
+        return False
+    entry = (getattr(backend, "models", None) or {}).get(active) or {}
+    loaded = entry.get("gguf_variant")
+    if loaded and same_variant(pin, loaded):
         return False
     try:
         model = resolve(requested, network = False)
-    except Exception:  # noqa: BLE001 - unresolvable: the switch path decides
-        return False
-    if model is None:
-        return False
-    loaded = (getattr(backend, "models", {}).get(active) or {}).get("gguf_variant")
-    return not same_variant(model.variant.key, loaded)
+    except Exception:  # noqa: BLE001
+        return True
+    if model is None or model.unsupported:
+        return True
+    # Compare files, not keys: keys shift when a file is downloaded.
+    if file := entry.get("gguf_file"):
+        return file != model.variant.main_file
+    resident = match_variant(model.variants, loaded, model.folder)
+    return resident is None or resident != match_variant(
+        model.variants, model.variant.key, model.folder
+    )
 
 
 async def _refuse_unservable_npu_switch(
@@ -19104,7 +19194,7 @@ async def _validate_reasoning_budget_preflight(
     request: LoadRequest | ValidateModelRequest,
 ) -> None:
     """Only explicit config counts; an inherited LLAMA_ARG_THINK_BUDGET* env must not reject a load."""
-    if not config.is_gguf:
+    if not config.is_gguf or _server_engine_takes_gguf(request, config):
         return
     effective_budget = resolve_reasoning_budget(extra_args, request.reasoning_budget)
     effective_message = resolve_reasoning_budget_message(
@@ -20887,8 +20977,14 @@ def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
 
 
 def _names_the_resident_standard_model(backend, active: str, model_path: str) -> bool:
-    return _names_the_resident_model(active, model_path) or _matches_any(
-        model_path, [getattr(backend, "_openai_advertised_id", None)]
+    advertised = getattr(backend, "_openai_advertised_id", None)
+    if _names_the_resident_model(active, model_path) or _matches_any(model_path, [advertised]):
+        return True
+    base = _audio_cpp_variant_base(active, model_path)
+    return (
+        base is not None
+        and (_names_the_resident_model(active, base) or _matches_any(base, [advertised]))
+        and not _audio_cpp_other_variant(model_path, backend)
     )
 
 
@@ -22699,6 +22795,10 @@ def _server_engine_takes_gguf(request, config) -> bool:
     return bool(config.is_gguf and _engine_takes_gguf(request.engine))
 
 
+def _takes_no_llama_args(request, config, placement) -> bool:
+    return placement.diffusion_kind is True or _server_engine_takes_gguf(request, config)
+
+
 def _gguf_config_for_server_engine(config, options):
     from dataclasses import replace
     if config.gguf_file and not options.get("gguf_file"):
@@ -22732,8 +22832,9 @@ def _reject_unsupported_managed_kind(request, config) -> None:
 async def _managed_engine_options(request, config, hf_token) -> dict:
     """Metadata checks that must reject before the resident model is released."""
     from core.inference.managed_engine import validate_model
+
     try:
-        return await asyncio.to_thread(
+        options = await asyncio.to_thread(
             validate_model,
             config,
             hf_token,
@@ -22749,6 +22850,9 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    if request.engine == "strata" and getattr(request, "strata_local_only", False):
+        options["strata_local_only"] = True
+    return options
 
 
 def _npu_load_response(
@@ -22984,6 +23088,7 @@ async def _load_npu_model(
 
 
 @_records_replaced_unloads
+@hub_replay.replays_chat_load
 async def _load_model_impl(
     request: LoadRequest,
     fastapi_request: Request,
@@ -23396,6 +23501,7 @@ async def _load_model_impl(
                     is_gguf = False,
                     is_local_model = native_grant_backed or is_local_path(backend.active_model_name),
                     is_audio = _model_info.get("is_audio", False),
+                    gguf_variant = _model_info.get("gguf_variant"),
                     audio_type = _model_info.get("audio_type"),
                     has_audio_input = _model_info.get("has_audio_input", False),
                     has_video_input = _model_info.get("has_video_input", False),
@@ -23489,9 +23595,9 @@ async def _load_model_impl(
         await _validate_reasoning_budget_preflight(
             config, placement.diffusion_kind, extra_llama_args, request
         )
-        if placement.diffusion_kind is True and extra_llama_args:
+        if extra_llama_args and _takes_no_llama_args(request, config, placement):
             logger.info(
-                "Dropping %d extra llama-server arg(s) for %s: the diffusion runner takes none.",
+                "Dropping %d extra llama-server arg(s) for %s: its engine takes none.",
                 len(extra_llama_args),
                 model_log_label,
             )
@@ -24289,6 +24395,7 @@ async def _load_model_impl(
             is_local_model = config.is_local,
             # Post-load classification from the worker wins.
             is_audio = _model_info.get("is_audio", config.is_audio),
+            gguf_variant = _model_info.get("gguf_variant"),
             audio_type = _model_info.get("audio_type", config.audio_type),
             has_audio_input = _model_info.get("has_audio_input", config.has_audio_input),
             has_video_input = _model_info.get("has_video_input", False),
@@ -24521,16 +24628,14 @@ async def _custom_code_can_stand_in(
     if not requires_trust_remote_code or transformers_upgrade is None or not targets:
         return requires_trust_remote_code
     try:
-        from utils.transformers_version import _load_config_json, config_maps_custom_config
-        configs = await asyncio.to_thread(
+        from utils.transformers_version import _load_config_json, custom_code_fallback_available
+        return await asyncio.to_thread(
             _offline_guarded,
             targets,
-            lambda: [_load_config_json(target, hf_token) for target in targets],
+            lambda: custom_code_fallback_available(
+                [_load_config_json(target, hf_token) for target in targets]
+            ),
         )
-        if isinstance(configs[-1], dict) and not any(
-            config_maps_custom_config(cfg) for cfg in configs if isinstance(cfg, dict)
-        ):
-            return False
     except Exception as exc:
         logger.debug("Custom-config check failed for %s: %s", targets, exc)
     return requires_trust_remote_code
@@ -24608,6 +24713,7 @@ def _mlx_base_for_config(config) -> Optional[str]:
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
+@hub_replay.replays_chat_load
 async def validate_model(
     request: ValidateModelRequest,
     fastapi_request: Request = None,
@@ -24771,10 +24877,10 @@ async def validate_model(
         await _validate_reasoning_budget_preflight(
             config, placement.diffusion_kind, effective_extra_args, request
         )
-        if placement.diffusion_kind is True and effective_extra_args:
-            # Drop diffusion args only after placement, or a ctx-size estimate approves an impossible load.
+        if effective_extra_args and _takes_no_llama_args(request, config, placement):
+            # Drop them only after placement, or a ctx-size estimate approves an impossible load.
             logger.info(
-                "Ignoring %d extra llama-server arg(s) for %s: the diffusion runner takes none.",
+                "Ignoring %d extra llama-server arg(s) for %s: its engine takes none.",
                 len(effective_extra_args),
                 model_log_label,
             )
@@ -24818,11 +24924,12 @@ async def validate_model(
             getattr(config, "audio_type", None),
             request.hf_token,
         )
+        is_gguf = getattr(config, "is_gguf", False)
         try:
             from utils.models.model_config import get_base_model_from_lora_identifier
 
             # Review the adapter's base code and weights too, local or remote.
-            _base = await asyncio.to_thread(
+            _base = not is_gguf and await asyncio.to_thread(
                 _offline_guarded,
                 model_identifier,
                 get_base_model_from_lora_identifier,
@@ -24835,7 +24942,6 @@ async def validate_model(
             pass
         security_targets = list(dict.fromkeys(security_targets))
 
-        is_gguf = getattr(config, "is_gguf", False)
         # Never fails validation; runs before the training guard so an upgrade sizes as 16-bit.
         transformers_upgrade: Optional[TransformersUpgradeInfo] = None
         if not is_gguf:
@@ -26321,6 +26427,38 @@ async def browser_action_result(
     return {"resolved": True}
 
 
+@studio_router.post("/network-decision")
+async def network_decision(
+    body: NetworkDecisionRequest, current_subject: str = Depends(get_current_subject)
+):
+    from state import network_requests
+    from utils import network_firewall
+    from utils.account_context import current_account_id, is_owner_context, via_api_key_context
+
+    account_id = current_account_id()
+    question = network_requests.pending_question(body.request_id, body.session_id, account_id)
+    if question is None:
+        raise HTTPException(status_code = 404, detail = "No pending network request")
+    host, kind = question
+    if body.decision == "always":
+        if kind != "website" or not is_owner_context() or via_api_key_context():
+            raise HTTPException(
+                status_code = 403,
+                detail = "Only the installation owner can always allow a website, in the Unsloth UI.",
+            )
+        try:
+            network_firewall.clean_site(host)
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    if not network_requests.resolve_request(
+        body.request_id, body.decision, body.session_id, account_id
+    ):
+        raise HTTPException(status_code = 404, detail = "No pending network request")
+    if body.decision == "always":
+        await asyncio.to_thread(network_firewall.add_site, "allowed_sites", host, from_chat = True)
+    return {"resolved": True}
+
+
 @studio_router.post("/tool-approval-status")
 async def tool_approval_status(
     request: ToolApprovalStatusRequest,
@@ -26368,27 +26506,46 @@ async def _forward_remote_approval_call(
     return content
 
 
+def _monitor_additional_models() -> list[dict]:
+    def describe() -> Optional[dict]:
+        model = _monitor_active_model()
+        if not model:
+            return None
+        return {
+            "model": model,
+            "context_length": _monitor_context_length(),
+            "queue": _monitor_queue_state(),
+        }
+
+    rows = [model_slots.in_slot(slot, describe) for slot in model_slots.visible()]
+    return [row for row in rows if row is not None]
+
+
 @studio_router.get("/monitor")
 async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
     """Return recent OpenAI-compatible API activity for Unsloth."""
     # Off-loop: first get_inference_backend() waits on hardware detection.
-    active_model, context_length, queue, direct_busy = await asyncio.to_thread(
+    active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
         lambda: (
             _monitor_active_model(),
             _monitor_context_length(),
             _monitor_queue_state(),
             _direct_llama_is_busy(),
+            _monitor_additional_models(),
         )
     )
     if account_access.resident_hidden("chat", active_model):
         active_model, context_length = None, None
     active_requests = api_monitor.active_count(subject = current_subject)
     # Direct llama calls (RAG caption/OCR) open no row; count the queue too.
-    queue_busy = bool(queue) and bool(queue.get("active") or queue.get("queued"))
+    queue_busy = any(
+        q and (q.get("active") or q.get("queued"))
+        for q in (queue, *(row["queue"] for row in additional))
+    )
     # With admission control off the queue is None, so direct_busy stands alone.
     if active_requests or queue_busy or direct_busy:
         operating_status = "generating"
-    elif active_model:
+    elif active_model or additional:
         operating_status = "ready"
     else:
         operating_status = "idle"
@@ -26400,6 +26557,7 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
         "context_length": context_length,
         "active_requests": active_requests,
         "queue": queue,
+        "additional_models": additional,
         "logging_enabled": api_monitor.enabled,
         "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
     }
@@ -26625,6 +26783,7 @@ async def generate_stream(
 
     For vision models, provide image_base64 (base64-encoded image).
     """
+    await usage_cap.require(usage_cap.LOCAL)
     if account_access.managed_account() and await asyncio.to_thread(
         lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
     ):
@@ -26927,6 +27086,10 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                     model_slots.in_slot, other, _slot_entries_and_checkpoints
                 )
                 response.loaded += [e["id"] for e in entries if e["id"] not in response.loaded]
+                if model is None:
+                    other_squeezed = model_slots.in_slot(other, _slot_memory_squeezed)
+                    if response.gpu_memory_squeezed is None or other_squeezed:
+                        response.gpu_memory_squeezed = other_squeezed
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27005,7 +27168,13 @@ def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":
         return None, None
 
 
+def _slot_memory_squeezed() -> Optional[bool]:
+    return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
+
+
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
+    from core.inference.audio_cpp_models import looks_like_audio_cpp
+
     checkpoints: dict[str, str] = {}
     quant: dict[str, str] = {}
     llama = get_llama_cpp_backend()
@@ -27018,7 +27187,11 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
     backend = _peek_inference_backend()
     name = getattr(backend, "active_model_name", None)
     if name:
-        checkpoints[_orchestrator_public_model_id(backend) or name] = name
+        public = _orchestrator_public_model_id(backend) or name
+        checkpoints[public] = name
+        variant = (backend.models.get(name) or {}).get("gguf_variant")
+        if variant and looks_like_audio_cpp(name):
+            quant[public] = variant
     return _slot_model_objects(), checkpoints, quant
 
 
@@ -27192,6 +27365,7 @@ async def _slot_status(current_subject: str):
                 ),
                 gguf_variant = llama_backend.hf_variant,
                 memory_warning = _status_load_warning(llama_backend),
+                gpu_memory_squeezed = _slot_memory_squeezed(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -27306,6 +27480,7 @@ async def _slot_status(current_subject: str):
             audio_device_fallback = model_info.get("audio_device_fallback"),
             audio_music = model_info.get("audio_music"),
             gguf_variant = model_info.get("gguf_variant"),
+            audio_gguf_file = model_info.get("gguf_file"),
             is_mlx = bool(model_info.get("is_mlx", False)),
             mlx_kv_quant = model_info.get("mlx_kv_quant"),
             mlx_kv_quant_requested = model_info.get("mlx_kv_quant_requested"),
@@ -27944,6 +28119,7 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
     # /chat/completions passes its own request type, which has no voice_id or persist.
     voice_id = payload.voice_id if isinstance(payload, AudioGenerateRequest) else None
     persist = payload.persist if isinstance(payload, AudioGenerateRequest) else True
+    speech = payload if isinstance(payload, AudioGenerateRequest) else None
     builtin_voice = (
         payload.voice if isinstance(payload, AudioGenerateRequest) and not voice_id else None
     )
@@ -27964,11 +28140,19 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
                 options = payload.audio_options,
                 seed = payload.seed,
                 max_tokens = _effective_max_tokens(payload),
+                take = payload.take,
+                group_id = payload.group_id,
+                part = payload.part,
+                pronunciations = payload.pronunciations,
+                use_pronunciations = payload.use_pronunciations,
             )
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from None
 
     tts_stats: dict = {}
+    sampling = {
+        name: value for name, value in _client_sampling(payload).items() if value is not None
+    }
     tts_kwargs = {
         # ``or``: an empty model would stop the auto-switch hook before the idle-stash restore.
         "requested_model": _switch_model_for_payload(payload) or _RELOAD_ONLY_MODEL,
@@ -27978,13 +28162,18 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
     async def generate():
         if run is not None:
             return await _speak(run, request, current_subject, persist = persist, **tts_kwargs)
+        spoken = await _pronounced(text, speech) if speech is not None else text
         wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
-            text, payload, request, current_subject, voice = builtin_voice, **tts_kwargs
+            spoken, payload, request, current_subject, voice = builtin_voice, **tts_kwargs
         )
         record = None
         if persist:
-            seed = _audio_stats(tts_stats).get("seed")
-            meta = {"settings": {"seed": seed}} if seed is not None else None
+            settings = _audio_generate_settings(
+                payload, sampling, _audio_stats(tts_stats).get("seed")
+            )
+            meta = {"settings": settings}
+            if speech is not None:
+                _mark_role(meta, speech)
             record = await asyncio.to_thread(
                 _persist_tts_clip, wav_bytes, sample_rate, text, model_name, audio_type, meta
             )
@@ -28059,17 +28248,58 @@ def _audio_stats(holder: dict) -> dict[str, Any]:
     return stats if isinstance(stats, dict) else {}
 
 
+async def _pronounced(text: str, body) -> str:
+    from core.inference import audio_pronounce
+    overrides = [entry.model_dump() for entry in body.pronunciations or ()]
+    return await asyncio.to_thread(audio_pronounce.spoken, text, overrides, body.use_pronunciations)
+
+
+def _audio_scalar_options(options: Optional[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        str(name): value
+        for name, value in (options or {}).items()
+        if isinstance(value, (bool, int, float)) or (isinstance(value, str) and len(value) <= 4000)
+    }
+
+
+def _pronunciation_settings(body) -> dict[str, Any]:
+    kept: dict[str, Any] = {}
+    if getattr(body, "use_pronunciations", True) is False:
+        kept["use_pronunciations"] = False
+    elif getattr(body, "pronunciations", None):
+        kept["pronunciations"] = [entry.model_dump() for entry in body.pronunciations]
+    return kept
+
+
+def _audio_generate_settings(payload, sampling: dict, seed: Optional[int]) -> dict[str, Any]:
+    """Call after the generation, which adds the built-in voice."""
+    from models.inference import _names_a_file
+
+    options = {
+        name: value
+        for name, value in _audio_scalar_options(payload.audio_options).items()
+        if not _names_a_file(name, value)
+    }
+    sent = {
+        "voice": options.get("voice"),
+        "language": payload.audio_language,
+        "instructions": payload.audio_instructions,
+        "options": options or None,
+        **sampling,
+        "max_tokens": _effective_max_tokens(payload),
+        **_pronunciation_settings(payload),
+        "seed": seed,
+    }
+    return {name: value for name, value in sent.items() if value is not None}
+
+
 def _audio_run_settings(
     body: AudioRunRequest,
     reference_text_used: bool,
     seed: Optional[int] = None,
 ) -> dict[str, Any]:
     """The run's recipe for history: scalar options only, and the seed the run used."""
-    options = {
-        str(name): value
-        for name, value in (body.options or {}).items()
-        if isinstance(value, (bool, int, float)) or (isinstance(value, str) and len(value) <= 4000)
-    }
+    options = _audio_scalar_options(body.options)
     return {
         "language": body.language,
         "instructions": body.instructions,
@@ -28077,6 +28307,8 @@ def _audio_run_settings(
         "reference_text_used": reference_text_used,
         "speed": body.speed,
         "seed": seed,
+        **({"max_tokens": body.max_tokens} if body.max_tokens is not None else {}),
+        **_pronunciation_settings(body),
     }
 
 
@@ -28126,7 +28358,10 @@ def _audio_run_response(
             clips = list(sources), model = model_name, audio = audio, ignored_options = ignored
         )
     return AudioRunResponse(
-        clips = [_audio_run_clip(record), *sources], model = model_name, ignored_options = ignored
+        clips = [_audio_run_clip(record, record.get("role") or "output"), *sources],
+        group_id = record.get("group_id"),
+        model = model_name,
+        ignored_options = ignored,
     )
 
 
@@ -28320,6 +28555,8 @@ def _music_length_words(seconds: float) -> str:
     if seconds >= 60 and float(seconds) % 60 == 0:
         minutes = int(seconds // 60)
         return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    if seconds > 120:
+        return f"{int(seconds // 60)} min {seconds % 60:g} s"
     return f"{seconds:g} s"
 
 
@@ -28900,12 +29137,21 @@ async def _dispatch_audio_workflow(
     return _audio_run_response(record, wav_bytes, sample_rate, model_name, [], _audio_stats(stats))
 
 
+def _mark_role(extra_meta: dict[str, Any], body) -> None:
+    if body.part:
+        extra_meta["role"] = "part"
+    elif body.take is not None:
+        extra_meta |= {"role": "variation", "group_id": body.group_id}
+        extra_meta["settings"]["variation"] = body.take
+
+
 async def _speak(
     body: AudioRunRequest,
     request: Request,
     current_subject: str,
     *,
     persist: bool = True,
+    pronounce: bool = True,
     **tts_kwargs,
 ) -> tuple[Optional[dict[str, Any]], bytes, int, str]:
     """Returns ``(record, wav_bytes, sample_rate, model_name)``."""
@@ -28936,8 +29182,9 @@ async def _speak(
         voice = await asyncio.to_thread(audio_voices.get, reference_source.id)
         reference_text = ((voice or {}).get("transcript") or "").strip() or None
 
+    spoken = await _pronounced(body.text, body) if pronounce else body.text
     payload = ChatCompletionRequest(
-        messages = [{"role": "user", "content": body.text}],
+        messages = [{"role": "user", "content": spoken}],
         max_tokens = body.max_tokens,
         audio_instructions = body.instructions,
         audio_language = body.language,
@@ -28946,7 +29193,7 @@ async def _speak(
     )
     stats = tts_kwargs.setdefault("stats_holder", {})
     wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
-        body.text,
+        spoken,
         payload,
         request,
         current_subject,
@@ -28966,6 +29213,7 @@ async def _speak(
             body, reference_text is not None, _audio_stats(stats).get("seed")
         ),
     }
+    _mark_role(extra_meta, body)
     if reference_source is not None:
         extra_meta["reference_name"] = reference_source.name
         if reference_source.kind == "clip":
@@ -29406,7 +29654,7 @@ async def _speak_on_connection(body: AudioRunRequest, request: Request) -> Audio
         )
     speech = await _external_tts_speech(
         AudioSpeechRequest(
-            input = body.text,
+            input = await _pronounced(body.text, body),
             model = body.model,
             voice = body.voice,
             speed = body.speed,
@@ -29430,6 +29678,8 @@ async def _speak_on_connection(body: AudioRunRequest, request: Request) -> Audio
         wav.writeframes(frames)
     wav_bytes, sample_rate = out.getvalue(), params.framerate
     settings = {"voice": body.voice, "instructions": body.instructions, "speed": body.speed}
+    extra_meta: dict[str, Any] = {"settings": {**settings, **_pronunciation_settings(body)}}
+    _mark_role(extra_meta, body)
     record = await asyncio.to_thread(
         _persist_tts_clip,
         wav_bytes,
@@ -29437,7 +29687,7 @@ async def _speak_on_connection(body: AudioRunRequest, request: Request) -> Audio
         body.text,
         body.model,
         "connection",
-        {"settings": settings},
+        extra_meta,
         "speak",
     )
     return _audio_run_response(record, wav_bytes, sample_rate, body.model)
@@ -29568,7 +29818,7 @@ async def openai_audio_speech(
         }
         if run is not None:
             _, wav_bytes, sample_rate, model_name = await _speak(
-                run, request, current_subject, **tts_kwargs
+                run, request, current_subject, pronounce = False, **tts_kwargs
             )
         else:
             wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
@@ -31177,6 +31427,23 @@ def _accent_refused() -> HTTPException:
     )
 
 
+def _refuse_source_extras(
+    body: TranscribeSourceRequest, *, vocabulary: bool, translate: bool
+) -> None:
+    if body.vocabulary and body.vocabulary.strip() and not vocabulary:
+        raise HTTPException(
+            status_code = 422,
+            detail = "This model cannot listen for names or unusual words. Clear them, or pick "
+            "Qwen3-ASR.",
+        )
+    if body.translate and not translate:
+        raise HTTPException(
+            status_code = 422,
+            detail = "This model cannot translate. Pick a multilingual Whisper model such as "
+            "'small'.",
+        )
+
+
 async def _external_source_transcript(
     body: TranscribeSourceRequest, source, request: Request
 ) -> dict:
@@ -31211,7 +31478,7 @@ async def _external_source_transcript(
         timestamp_granularities = ["segment", "word"] if body.timestamps else None,
         encrypted_api_key = None,
         request = request,
-        prompt = stt_capabilities.accent_prompt(body.speaker_accent),
+        prompt = stt_capabilities.hint_prompt(body.speaker_accent, body.vocabulary),
     )
     data = json.loads(response.body) if "json" in response.media_type else {}
     if not isinstance(data, dict) or not isinstance(data.get("text"), str):
@@ -31309,6 +31576,11 @@ async def transcribe_audio_source(
     if body.provider_id is not None:
         if accent_prompt and not stt_capabilities.connection_takes_accent_hint(body.model):
             raise _accent_refused()
+        _refuse_source_extras(
+            body,
+            vocabulary = stt_capabilities.connection_takes_vocabulary(body.model),
+            translate = False,
+        )
 
         def _resolve():
             source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
@@ -31335,6 +31607,10 @@ async def transcribe_audio_source(
     _refuse_stt_caps(caps, timestamps = body.timestamps, speakers = body.speakers)
     if accent_prompt and not caps.get("accent_hint"):
         raise _accent_refused()
+    _refuse_source_extras(
+        body, vocabulary = bool(caps.get("vocabulary")), translate = bool(caps.get("translate"))
+    )
+    prompt = stt_capabilities.hint_prompt(body.speaker_accent, body.vocabulary)
     rate = stt_details.FIXED_SPAN_RATES.get(caps["family"], 16000)
     cap = stt_capabilities.max_seconds_for(serving_engine)
 
@@ -31368,8 +31644,9 @@ async def transcribe_audio_source(
             on_progress,
             source_path = source_path,
             timestamps = body.timestamps,
+            translate = body.translate,
             context_length = body.context_length,
-            prompt = accent_prompt,
+            prompt = prompt,
         )
 
     async def _run(on_progress):
@@ -31377,6 +31654,8 @@ async def transcribe_audio_source(
             result = await _transcribe_parts(path, _transcribe, on_progress)
         else:
             result = await _transcribe(b"", on_progress, path)
+        if body.translate:
+            result = {**result, "language": "en"}
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
@@ -32011,7 +32290,7 @@ def _decode_audio_mono_with_soundfile(raw: bytes) -> "tuple[np.ndarray, int]":
             # One append-only buffer keeps decode order.
             joined[sample_count - len(block) : sample_count] = block
     if not sample_count:
-        raise ValueError("audio container decoded to no samples")
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
     # A slice keeps the whole allocation alive; copy when oversized.
     if sample_count * 2 < len(joined):
         return joined[:sample_count].copy(), sample_rate
@@ -32114,7 +32393,7 @@ def _decode_audio_mono_with_av(
             for resampled in resampler.resample(None):
                 append_resampled(resampled)
     if not sample_count:
-        raise ValueError("audio container decoded to no samples")
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
     # A slice pins the whole buffer, so copy when under half used.
     if sample_count * 2 < len(joined):
         return joined[:sample_count].copy(), sample_rate
@@ -32131,12 +32410,15 @@ def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
         arr, sr = _decode_audio_mono_with_soundfile(raw)
     except _DecodedAudioTooLongError:
         raise
-    except Exception:
+    except Exception as soundfile_error:
         try:
             arr, sr = _decode_audio_mono_with_av(raw)
-        except _DecodedAudioTooLongError:
+        except (_DecodedAudioTooLongError, _AudioTooShortError):
             raise
         except Exception as av_error:
+            # Empty audio is a client error, with or without librosa installed.
+            if isinstance(soundfile_error, _AudioTooShortError):
+                raise soundfile_error from av_error
             try:
                 import librosa
             except ModuleNotFoundError:
@@ -34539,7 +34821,7 @@ async def _compact_by_provider(
     older = as_sent([message for message in plan.current if id(message) not in kept])
     prompt_tokens = plan.count(older)
     try:
-        state = await provider_compaction.compact(
+        compact = provider_compaction.compact(
             plan.writer,
             older,
             payload,
@@ -34549,6 +34831,7 @@ async def _compact_by_provider(
             hosted_tools = hosted_tools,
             prompt_tokens = prompt_tokens,
         )
+        state = await usage_cap.rereading_the_chat(compact)
         summary = state["block"].get("content") or ""
         if not summary:
             state["quoted_tokens"] = cloud_compaction.quote_budget(plan.budget, prompt_tokens)
@@ -34672,7 +34955,9 @@ async def _finish_external_compaction(
                 )
                 first_line_timeout = cloud_compaction.summary_first_line_timeout(request_tokens)
                 try:
-                    summary = await _summarise(request, reply_tokens, first_line_timeout)
+                    summary = await usage_cap.rereading_the_chat(
+                        _summarise(request, reply_tokens, first_line_timeout)
+                    )
                 except cloud_compaction.SummaryCutOff:
                     # Retry only on the last chunk: later chunks are sized for a reply-length summary.
                     if index < len(chunks) - 1:
@@ -34682,7 +34967,9 @@ async def _finish_external_compaction(
                         retry_tokens = min(retry_tokens, room - request_tokens - 1_000)
                     if retry_tokens <= reply_tokens:
                         raise
-                    summary = await _summarise(request, retry_tokens, first_line_timeout)
+                    summary = await usage_cap.rereading_the_chat(
+                        _summarise(request, retry_tokens, first_line_timeout)
+                    )
         except cloud_compaction.SummaryFailed as exc:
             logger.warning("external_provider.summary_failed", error = str(exc), model = model)
             summary_failed = True
@@ -35108,6 +35395,7 @@ async def _proxy_to_external_provider(
                 pin_public_egress()
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
+    await usage_cap.require(usage_cap.source_of(base_url, managed = managed is not None))
 
     if provider_type == "openai_codex":
         from core.inference.openai_codex_auth import (
@@ -35666,13 +35954,10 @@ async def _proxy_to_external_provider(
                     status = getattr(exc, "status", None),
                     error = str(exc),
                 )
-                yield (
-                    "data: "
-                    + json.dumps(
-                        {"error": {"message": _friendly_error(exc), "type": "server_error"}}
-                    )
-                    + "\n\n"
-                )
+                error = {"error": {"message": _friendly_error(exc), "type": "server_error"}}
+                if isinstance(exc, usage_cap.TokenLimitReached):
+                    error = _openai_stream_error_chunk(exc)
+                yield f"data: {json.dumps(error)}\n\n"
                 yield "data: [DONE]\n\n"
             finally:
                 await client.close()
@@ -35845,10 +36130,10 @@ async def _proxy_to_external_provider(
     _supports_vision = (
         managed.supports_vision if managed is not None else _pinfo.get("supports_vision", False)
     )
-    timeout_source = saved_provider_snapshot
-    if timeout_source is None and managed is None and payload.provider_id:
+    saved_row = saved_provider_snapshot
+    if saved_row is None and managed is None and payload.provider_id:
         # A browser-held key skips the saved row above, but its own limit still applies.
-        timeout_source = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
+        saved_row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
     client = await asyncio.to_thread(
         ExternalProviderClient,
         provider_type = provider_type,
@@ -35859,7 +36144,7 @@ async def _proxy_to_external_provider(
         **({"request_usage": True} if request_usage else {}),
         **({"extra_headers": extra_headers} if extra_headers else {}),
         **({"managed_loopback": True} if managed is not None else {}),
-        **_first_token_override(timeout_source, provider_type),
+        **_first_token_override(saved_row, provider_type),
     )
     from core.inference.tools import set_local_tokenizer_applies
 
@@ -36570,8 +36855,17 @@ async def _proxy_to_external_provider(
                     chat_messages, external_studio_tools, _mcp_listing_window
                 )
                 # Held even without a match: some providers require every callable tool to be declared.
-                if payload.thread_id and managed is None and client.supports_mcp_match_exchange:
+                if (
+                    payload.thread_id
+                    and managed is None
+                    and (
+                        client.supports_mcp_match_exchange
+                        or providers_db.holds_mcp_tools(saved_row)
+                    )
+                ):
                     mcp_exchange = mcp_match_exchange(chat_messages, external_studio_tools) or {}
+                    if not client.supports_mcp_match_exchange:
+                        mcp_exchange["may_drop_calls"] = True
                     if mcp_exchange.get("messages") and await _loses_thinking_after_tools(
                         payload, client, provider_type, model
                     ):
@@ -36878,7 +37172,7 @@ async def _proxy_to_external_provider(
             api_monitor.fail(monitor_id, _friendly_error(exc))
             error = (
                 _openai_stream_error_chunk(exc)
-                if isinstance(exc, context_refusal.ContextBudgetExceeded)
+                if isinstance(exc, _REQUEST_REFUSED)
                 else {"error": {"message": _friendly_error(exc), "type": "server_error"}}
             )
             if _non_stream_custom_responses:
@@ -37074,12 +37368,12 @@ def _relay_to_remote_unsloth(
         remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
 
     async def _stream():
-        gen = _stop_on_cancel(
-            remote_unsloth.stream_remote_chat(
-                _external_http_client(), base_url, headers, body, client._stream_timeout
-            ),
-            cancel_event,
+        lines = remote_unsloth.stream_remote_chat(
+            _external_http_client(), base_url, headers, body, client._stream_timeout
         )
+        if usage_cap.enabled():
+            lines = usage_cap.metered_lines(client.token_source(), body, lines)
+        gen = _stop_on_cancel(lines, cancel_event)
         cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
         sent_done = False
         try:
@@ -37115,7 +37409,11 @@ def _relay_to_remote_unsloth(
                 else _friendly_error(exc)
             )
             api_monitor.fail(monitor_id, message)
-            error = {"error": {"message": message, "type": "server_error"}}
+            error = (
+                _openai_stream_error_chunk(exc)
+                if isinstance(exc, _REQUEST_REFUSED)
+                else {"error": {"message": message, "type": "server_error"}}
+            )
             yield "data: " + json.dumps(error) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
@@ -38325,6 +38623,8 @@ async def _collect_chat_completion(lines, model: str):
             continue
         error = chunk.get("error")
         if is_sse_error(error):
+            if isinstance(error, dict) and error.get("code") == usage_cap.REACHED:
+                await usage_cap.require()
             message = error.get("message") if isinstance(error, dict) else str(error)
             try:
                 status_code = int(error.get("code"))
@@ -38622,7 +38922,11 @@ async def produce_openai_chat_completions(
     made_in_this_reply.set([])
     connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
+    if payload.temporary_chat and payload.temporary_chat_draft and payload.thread_id:
+        from core.inference.temporary_media import name_draft
+        await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
     _ui_events = _ui_stream_events_enabled(request)
+    usage_cap.begin_reply(in_chat = _ui_events and bool(payload.thread_id))
     # Only a chat that can show the question asks it.
     paid_question.set(
         hosted_images.PaidQuestion(payload.image_generator)
@@ -38712,6 +39016,7 @@ async def produce_openai_chat_completions(
             payload, request, current_subject, size_memory = size_memory
         )
 
+    await usage_cap.require(usage_cap.LOCAL)
     _mcp_image = await _request_mcp_image(payload, _ui_events)
     # Local path only: the lift targets audio_base64, which the proxy never reads.
     _normalise_chat_content_parts(payload)
@@ -39526,7 +39831,7 @@ async def produce_openai_chat_completions(
                         cancel_event.set()
                         api_monitor.finish(monitor_id, "cancelled")
                         raise
-                    except context_refusal.ContextBudgetExceeded as e:
+                    except _REQUEST_REFUSED as e:
                         api_monitor.fail(monitor_id, _friendly_error(e))
                         yield _openai_stream_error_sse(_openai_stream_error_chunk(e))
                     except Exception as e:
@@ -40675,6 +40980,14 @@ async def produce_openai_chat_completions(
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
 
+                        if event["type"] == "token_limit":
+                            for chunk in _release_held_mention() + _flush_reasoning_extractor():
+                                yield chunk
+                            yield _token_limit_chunk(
+                                completion_id, created, model_name, event["text"]
+                            )
+                            continue
+
                         if event["type"] in ("quote_cut", "repeating"):
                             # Bypass content handling to avoid resetting the text cursor.
                             if _ui_events:
@@ -40893,15 +41206,8 @@ async def produce_openai_chat_completions(
                         api_monitor.finish(monitor_id, "cancelled")
                         raise
                     except HTTPException as exc:
-                        status_code = getattr(exc, "status_code", 500) or 500
-                        detail = exc.detail
-                        error = (
-                            detail
-                            if isinstance(detail, dict) and "error" in detail
-                            else openai_error_body(str(detail), status = status_code)
-                        )
-                        api_monitor.fail(monitor_id, str(detail))
-                        yield _openai_stream_error_sse(error)
+                        api_monitor.fail(monitor_id, str(exc.detail))
+                        yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
                     finally:
                         if lease is not None:
                             lease.release()
@@ -40972,6 +41278,8 @@ async def produce_openai_chat_completions(
                             # preamble emitted before a tool call (its own earlier
                             # turn) isn't carried -- only the final turn is.
                             raw_text = event.get("text", "")
+                        elif event.get("type") == "token_limit":
+                            raw_text = (raw_text or "") + event["text"]
                     provenance = {**_gguf_think_prov, **snapshot_mark}
                     if raw_text is not None:
                         # Strip once: stripping every cumulative event is quadratic in the turn.
@@ -41159,6 +41467,9 @@ async def produce_openai_chat_completions(
                     status_code = 499,
                     detail = _openai_admission_error_body(exc, status_code = 499),
                 )
+            except usage_cap.TokenLimitReached as e:
+                api_monitor.fail(monitor_id, str(e))
+                raise
             except _NonStreamingRequestCancelled as exc:
                 api_monitor.finish(monitor_id, "cancelled")
                 raise HTTPException(
@@ -41565,15 +41876,8 @@ async def produce_openai_chat_completions(
                     api_monitor.finish(monitor_id, "cancelled")
                     raise
                 except HTTPException as exc:
-                    status_code = getattr(exc, "status_code", 500) or 500
-                    detail = exc.detail
-                    error = (
-                        detail
-                        if isinstance(detail, dict) and "error" in detail
-                        else openai_error_body(str(detail), status = status_code)
-                    )
-                    api_monitor.fail(monitor_id, str(detail))
-                    yield _openai_stream_error_sse(error)
+                    api_monitor.fail(monitor_id, str(exc.detail))
+                    yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
                 finally:
                     if lease is not None:
                         lease.release()
@@ -41855,6 +42159,9 @@ async def produce_openai_chat_completions(
                 cancel_event.set()
                 await _drain_pending_worker(drain_task, cancel_event, abandoned)
                 api_monitor.finish(monitor_id, "cancelled")
+                raise
+            except usage_cap.TokenLimitReached as e:
+                api_monitor.fail(monitor_id, str(e))
                 raise
             except _NonStreamingRequestCancelled as exc:
                 api_monitor.finish(monitor_id, "cancelled")
@@ -42731,6 +43038,12 @@ async def produce_openai_chat_completions(
                             yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                         continue
 
+                    if event["type"] == "token_limit":
+                        for _c in _sf_release_held_mention() + _sf_flush_reasoning():
+                            yield _c
+                        yield _token_limit_chunk(completion_id, created, model_name, event["text"])
+                        continue
+
                     if event["type"] == "skill_load":
                         approval_flush_pending = event.get("status") == "awaiting_approval"
                         if _ui_events:
@@ -42863,7 +43176,7 @@ async def produce_openai_chat_completions(
                 _msg = _friendly_gen_stream_error(exc)
                 api_monitor.fail(monitor_id, _msg)
                 yield _openai_stream_error_sse({"error": {"message": _msg, "type": "server_error"}})
-            except context_refusal.ContextBudgetExceeded as e:
+            except _REQUEST_REFUSED as e:
                 backend.reset_generation_state(cancel_event)
                 api_monitor.fail(monitor_id, _friendly_error(e))
                 yield _openai_stream_error_sse(_openai_stream_error_chunk(e))
@@ -42960,6 +43273,8 @@ async def produce_openai_chat_completions(
                         _sf_context_truncation = _accumulate_context_truncation(
                             _sf_context_truncation, event
                         )
+                    elif _event_type == "token_limit":
+                        raw_text = (raw_text or "") + event["text"]
                 _tally_pass()
                 if raw_text is not None:
                     full_text = _strip_tool_xml_for_display(
@@ -43652,7 +43967,7 @@ async def produce_openai_chat_completions(
                     if _refused
                     else {"error": {"message": _msg, "type": "server_error"}}
                 )
-            except context_refusal.ContextBudgetExceeded as e:
+            except _REQUEST_REFUSED as e:
                 backend.reset_generation_state(cancel_event)
                 api_monitor.fail(monitor_id, _friendly_error(e))
                 yield _openai_stream_error_sse(_openai_stream_error_chunk(e))
@@ -44991,10 +45306,13 @@ def _media_owner(task: str) -> str:
 def _resident_media_status(task: str) -> Optional[dict]:
     if account_access.resident_hidden(_media_owner(task)):
         return None
+    from core.inference import media_load_ids
     from core.inference.media_keepwarm import engine_if_imported
 
     try:
         engine = engine_if_imported(_media_owner(task))
+        if media_load_ids.holds_anothers_model(_media_owner(task), engine):
+            return None
         status = engine.status() if engine is not None else None
     except Exception as exc:  # noqa: BLE001
         logger.debug("%s status unavailable for /v1/models: %s", task, exc)
@@ -46159,6 +46477,8 @@ def _mlx_completion_sampling(body: dict, model_id) -> dict:
 
 
 def _mlx_completion_error(failure, message: str, body: dict) -> tuple:
+    if isinstance(failure, usage_cap.TokenLimitReached):
+        return 429, _openai_stream_error_chunk(failure)
     if isinstance(failure, context_refusal.ContextBudgetExceeded):
         code, param = "context_length_exceeded", "prompt"
     else:
@@ -46467,6 +46787,9 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         tracker.__exit__(None, None, None)
     if failure is not None:
         backend.reset_generation_state(cancel_event)
+        if isinstance(failure, usage_cap.TokenLimitReached):
+            api_monitor.fail(monitor_id, str(failure))
+            raise failure
         message = (
             _friendly_gen_stream_error(failure)
             if isinstance(failure, GenStreamError)
@@ -46527,6 +46850,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         _pre = _UNPARSEABLE_BODY
     if connection_api.is_published_id(_raw_body_model(_pre)):
         raise HTTPException(status_code = 400, detail = "Use /v1/chat/completions for this model.")
+    await usage_cap.require(usage_cap.LOCAL)
     _mlx_device = await asyncio.to_thread(get_device) == DeviceType.MLX
     # Grammar compiles off the event loop.
     _mlx_refusal = (
@@ -46658,7 +46982,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             _tracker = _TrackedCancel(disconnect_event, model = monitor_model, kind = "completions")
             _tracker.__enter__()
             # Must stay the last statement before try: a raise in between leaks a permanent +1.
-            _direct_llama_request_started()
+            _direct_llama_request_started(llama_backend)
             try:
                 # Pass the relay loop's event so a forced swap ends the request during prefill.
                 upstream = _LlamaUpstream(llama_backend, "/v1/completions")
@@ -46780,7 +47104,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                         client = client,
                     )
                 finally:
-                    _direct_llama_request_finished()
+                    _direct_llama_request_finished(llama_backend)
                     _tracker.__exit__(None, None, None)
 
         return _sse_streaming_response(_stream(), monitor_id = monitor_id)
@@ -47188,11 +47512,14 @@ async def _studio_embeddings(
             raise HTTPException(
                 status_code = 400, detail = f"'dimensions' is not supported by {label}."
             )
-        # An ST failure can swap to llama-server mid-encode; report the identity actually used.
+        prompt_tokens = sum(token_counts)
         vectors, identity = rag_embeddings.encode_with_identity(
-            inputs, model_name = model_name, normalize = True
+            inputs,
+            model_name = model_name,
+            normalize = True,
+            **({"prompt_tokens": prompt_tokens} if usage_cap.enabled() else {}),
         )
-        return vectors, identity, sum(token_counts), limit
+        return vectors, identity, prompt_tokens, limit
 
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
@@ -47451,6 +47778,7 @@ def _embeddings_input_present(body: dict) -> bool:
 async def openai_embeddings(request: Request, current_subject: str = Depends(get_current_subject)):
     """OpenAI-compatible embeddings: the resident embedding GGUF when one is loaded,
     else Unsloth's configured embedding model."""
+    await usage_cap.require(usage_cap.EVERYTHING)
     try:
         requested_model = _raw_body_model(await request.json())
     except (json.JSONDecodeError, ValueError):
@@ -47522,6 +47850,11 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
     if account_access.managed_account():
         # llama-server fetches media URLs, so managed accounts may send only text or tokens.
         _embeddings_items(body, tokens_ok = True)
+    async with usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": body.get("input")}) as metered:
+        return await _resident_embeddings(request, current_subject, llama_backend, body, metered)
+
+
+async def _resident_embeddings(request, current_subject, llama_backend, body, metered):
     dimensions = body.pop("dimensions", None)
     shorter_qwen_width = (
         type(dimensions) is int
@@ -47571,14 +47904,15 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         if shorter_qwen_width and resp.status_code == 200:
             hf_repo = getattr(llama_backend, "hf_repo", None)
             gguf_path = getattr(llama_backend, "gguf_path", None)
-    # A full parse holds the GIL even in a thread; the monitor alone needs only the tail's usage.
+    # A full parse holds the GIL even in a thread; for usage alone read just the tail.
+    need_usage = monitor_id or usage_cap.enabled()
     data = None
     content = resp.content
     dimensions_match = dimensions is None
-    if resp.status_code == 200 and monitor_id and dimensions is None:
+    if resp.status_code == 200 and need_usage and dimensions is None:
         usage = _embedding_tail_usage(resp.content)
         data = None if usage is None else {"usage": usage}
-    if resp.status_code == 200 and data is None and (dimensions is not None or monitor_id):
+    if resp.status_code == 200 and data is None and (dimensions is not None or need_usage):
         try:
             data = await asyncio.to_thread(_embedding_response_json, resp)
             if dimensions is not None:
@@ -47598,8 +47932,10 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         api_monitor.fail(monitor_id, detail)
         raise HTTPException(status_code = 400, detail = detail)
     if resp.status_code != 200:
+        metered.read({"error": True})
         api_monitor.fail(monitor_id, resp.text[:500])
     else:
+        metered.read(data)
         if monitor_id and not isinstance(data, Exception):
             try:
                 _monitor_openai_chunk(monitor_id, data, _monitor_context_length())
@@ -48785,6 +49121,8 @@ async def _responses_non_streaming(
 
 
 def _responses_error_code(exc: Exception) -> str:
+    if isinstance(exc, usage_cap.TokenLimitReached):
+        return "rate_limit_exceeded"
     if _classify_llama_generation_error(exc):
         return "context_length_exceeded"
     return "server_error"
@@ -49909,7 +50247,15 @@ async def _responses_stream(
             ),
             connection = upstream is not None,
             healer = (
-                StreamToolCallHealer(_allowed_tools, body.get("tools")) if _allowed_tools else None
+                StreamToolCallHealer(
+                    _allowed_tools,
+                    body.get("tools"),
+                    native = None
+                    if upstream is not None
+                    else getattr(llama_backend, "passthrough_tool_format", None),
+                )
+                if _allowed_tools
+                else None
             ),
         )
         _sse = translator.sse
@@ -50248,6 +50594,8 @@ async def openai_responses(
                     param = "tool_choice",
                 ),
             )
+    if connection is None:
+        await usage_cap.require(usage_cap.LOCAL)
     if payload.stream or connection is not None:
         if connection is None:
             # Either source may serve the stream, so refuse before loading what chat would refuse.
@@ -53402,6 +53750,7 @@ async def anthropic_messages(
         return await _anthropic_messages_via_connection(
             payload, request, current_subject, *connection
         )
+    await usage_cap.require(usage_cap.LOCAL)
     await _route_to_extra_slot(_switch_model_for_payload(payload))
     await _await_crash_reload(request, payload.cancel_id)
     llama_backend = get_llama_cpp_backend()
@@ -54159,6 +54508,7 @@ async def anthropic_messages(
 
         def _run_tool_gen():
             return llama_backend.generate_chat_completion_with_tools(
+                token_limit_as_text = True,
                 reasoning_provenance = _think_prov,
                 messages = openai_messages,
                 replayed_image_parts = tuple(_anthropic_replayed_image_parts),
@@ -54611,6 +54961,8 @@ async def _anthropic_plain_stream(
 
 
 def _anthropic_map_generation_error(e: Exception) -> HTTPException:
+    if isinstance(e, usage_cap.TokenLimitReached):
+        return e
     if _classify_llama_generation_error(e) is not None:
         return HTTPException(
             status_code = 400,
@@ -55401,6 +55753,7 @@ async def _anthropic_passthrough_stream(
                 _allowed_tools,
                 _healing_tools,
                 disable_parallel_tool_use = disable_parallel_tool_use,
+                native = getattr(llama_backend, "passthrough_tool_format", None),
             )
         _started = False
 
@@ -55637,6 +55990,7 @@ def _anthropic_message_from_openai_completion(
     disable_parallel_tool_use: bool,
     response_format,
     parse_think: bool,
+    native = None,
 ):
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
@@ -55647,7 +56001,11 @@ def _anthropic_message_from_openai_completion(
     healing_active = bool(allowed_tools)
     healed_events = (
         heal_openai_message_events(
-            message, allowed_tools, openai_tools, allow_incomplete = finish_reason != "length"
+            message,
+            allowed_tools,
+            openai_tools,
+            allow_incomplete = finish_reason != "length",
+            native = native,
         )
         if healing_active
         else None
@@ -55834,12 +56192,14 @@ async def _anthropic_passthrough_non_streaming(
             response_format = body.get("response_format"),
         )
 
-        # Keep the prompt prefix intact on the nudge retry so the KV cache is reused.
+        native = getattr(llama_backend, "passthrough_tool_format", None) if _allowed_tools else None
         if (
             _allowed_tools
             and not (answer_stops and stopping_word_from_chunk(data))
             and nudge_enabled(nudge_tool_calls, response_format = body.get("response_format"))
-            and nudge_should_retry(data, _allowed_tools, _healing_tools, messages = body["messages"])
+            and nudge_should_retry(
+                data, _allowed_tools, _healing_tools, messages = body["messages"], native = native
+            )
         ):
             first_data = data
             retry_body = {
@@ -55854,11 +56214,13 @@ async def _anthropic_passthrough_non_streaming(
                 )
                 if retry_resp.status_code == 200:
                     retry_data = retry_resp.json()
-                    if response_has_promotable_calls(retry_data, _allowed_tools, openai_tools):
+                    if response_has_promotable_calls(
+                        retry_data, _allowed_tools, openai_tools, native = native
+                    ):
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, retry_data)
                     else:
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, first_data)
-            except (httpx.RequestError, ValueError) as exc:
+            except (httpx.RequestError, ValueError, usage_cap.TokenLimitReached) as exc:
                 logger.warning("tool-call nudge retry failed; keeping original: %s", exc)
 
         return _anthropic_message_from_openai_completion(
@@ -55870,6 +56232,7 @@ async def _anthropic_passthrough_non_streaming(
             disable_parallel_tool_use = disable_parallel_tool_use,
             response_format = response_format,
             parse_think = parse_think,
+            native = native,
         )
 
 
@@ -56772,15 +57135,8 @@ async def _openai_passthrough_stream(
             api_monitor.finish(monitor_id, "cancelled")
             raise
         except HTTPException as exc:
-            status_code = getattr(exc, "status_code", 500) or 500
-            detail = exc.detail
-            error = (
-                detail
-                if isinstance(detail, dict) and "error" in detail
-                else openai_error_body(str(detail), status = status_code)
-            )
-            api_monitor.fail(monitor_id, str(detail))
-            yield _openai_stream_error_sse(error)
+            api_monitor.fail(monitor_id, str(exc.detail))
+            yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
         finally:
             if not admitted_started:
                 api_monitor.finish(monitor_id, "cancelled")
@@ -56973,6 +57329,7 @@ async def _openai_passthrough_stream_admitted(
                 OpenAIChunkHealer(
                     _allowed_tools,
                     body.get("tools"),
+                    native = getattr(llama_backend, "passthrough_tool_format", None),
                     parallel_tool_calls = payload.parallel_tool_calls,
                     chunk_id = last_chunk_id,
                     model = last_chunk_model,
@@ -57351,15 +57708,8 @@ async def _openai_passthrough_stream_admitted(
                     raise
                 api_monitor.finish(monitor_id, "cancelled")
             except HTTPException as exc:
-                status_code = getattr(exc, "status_code", 500) or 500
-                detail = exc.detail
-                error_payload = (
-                    detail
-                    if isinstance(detail, dict) and "error" in detail
-                    else openai_error_body(str(detail), status = status_code)
-                )
-                api_monitor.fail(monitor_id, str(detail))
-                yield _openai_stream_error_sse(error_payload)
+                api_monitor.fail(monitor_id, str(exc.detail))
+                yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
             except Exception as e:
                 if cancel_event.is_set():
                     api_monitor.finish(monitor_id, "cancelled")
@@ -57622,11 +57972,14 @@ async def _openai_passthrough_non_streaming_upstream(
     # Opt-in single-retry nudge keeps the prompt prefix for KV reuse; retry is used only if it yields a usable call.
     usage_aggregated = False
     reasoning_sources = [data]
+    native = getattr(llama_backend, "passthrough_tool_format", None) if _allowed_tools else None
     if (
         _allowed_tools
         and not (answer_stops and stopping_word_from_chunk(data))
         and nudge_enabled(payload.nudge_tool_calls, response_format = body.get("response_format"))
-        and nudge_should_retry(data, _allowed_tools, body.get("tools"), messages = body["messages"])
+        and nudge_should_retry(
+            data, _allowed_tools, body.get("tools"), messages = body["messages"], native = native
+        )
     ):
         first_data = data
         retry_body = {
@@ -57644,7 +57997,9 @@ async def _openai_passthrough_non_streaming_upstream(
                 )
             if retry_resp.status_code == 200:
                 retry_data = retry_resp.json()
-                if response_has_promotable_calls(retry_data, _allowed_tools, body.get("tools")):
+                if response_has_promotable_calls(
+                    retry_data, _allowed_tools, body.get("tools"), native = native
+                ):
                     resp = retry_resp
                     data = _sum_passthrough_attempt_stats(first_data, retry_data, retry_data)
                 else:
@@ -57656,7 +58011,7 @@ async def _openai_passthrough_non_streaming_upstream(
         except asyncio.CancelledError:
             api_monitor.finish(monitor_id, "cancelled")
             raise
-        except (httpx.RequestError, ValueError) as exc:
+        except (httpx.RequestError, ValueError, usage_cap.TokenLimitReached) as exc:
             logger.warning("tool-call nudge retry failed; keeping original: %s", exc)
 
     changed = usage_aggregated
@@ -57681,6 +58036,7 @@ async def _openai_passthrough_non_streaming_upstream(
             _allowed_tools,
             body.get("tools"),
             allow_incomplete = choice.get("finish_reason") != "length",
+            native = native,
         ):
             if choice.get("finish_reason") == "stop":
                 choice["finish_reason"] = "tool_calls"
@@ -57936,7 +58292,14 @@ async def _selected_gpu_ordinal(
         if possible is None:  # would probe: off the event loop
             possible = await asyncio.to_thread(diffusion_device.auto_cuda_ranking_possible)
         if not possible:
-            return None
+            from utils.hardware import hardware as hw
+
+            if not hw.IS_ROCM:
+                return None
+            ordinal = await asyncio.to_thread(diffusion_device.rocm_card_with_torch_kernels)
+            if ordinal is not None:
+                diffusion_device._PLANNED_ORDINAL.set(ordinal)
+            return ordinal
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
         if device != "cuda":
             return None
@@ -58113,25 +58476,54 @@ async def _outgrows_torch_kwarg(
 
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     from core.inference.mlx_diffusion_routing import mlx_capabilities
+
     name = getattr(fam, "name", None)
     if _has_active_loras(request.loras) and not mlx_capabilities(name).loras:
         raise HTTPException(
             status_code = 400,
             detail = f"LoRA adapters are not supported on the MLX engine for {name} yet.",
         )
+    if _has_active_loras(request.loras):
+        from core.inference.diffusion_lora import native_lora_refusal
+        reason = native_lora_refusal(request.loras, name, request.hf_token, engine = "MLX")
+        if reason:
+            raise HTTPException(status_code = 400, detail = reason)
+
+
+_LORA_CHECK_SECONDS = 20.0
 
 
 def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     # Loading anyway would drop the adapter from every request that omits ``loras`` and render the plain model.
     from core.inference.diffusion_lora import lora_unavailable_reason
+
     reason = lora_unavailable_reason(
         engine = "sd_cpp",
         family = getattr(fam, "name", None),
         model_kind = "gguf",
         transformer_quant = None,
     )
-    if reason and _has_active_loras(request.loras):
+    if not _has_active_loras(request.loras):
+        return
+    if not reason:
+        from core.inference.diffusion_compat import flux2_inner_dim_for_pick
+        from core.inference.diffusion_lora import native_lora_refusal
+
+        name, token = getattr(fam, "name", None), request.hf_token
+        width = None
+        if name == "flux.2-klein":
+            width = flux2_inner_dim_for_pick(request.model_path, request.gguf_filename, token)
+        reason = native_lora_refusal(request.loras, name, token, width)
+    if reason:
         raise HTTPException(status_code = 400, detail = reason)
+
+
+async def _refuse_loras_in_time(refuse: Any, request: DiffusionLoadRequest, fam: Any) -> None:
+    """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(refuse, request, fam), _LORA_CHECK_SECONDS)
+    except asyncio.TimeoutError:
+        logger.info("diffusion.load: the LoRA check got no answer from the Hub in time")
 
 
 class MediaLoadCardsRequest(BaseModel):
@@ -58270,13 +58662,13 @@ async def diffusion_download_plan(
         refuse_diffusers_without_torch(fam, kind, predicted)
         if predicted == ENGINE_SD_CPP:
             _refuse_native_component_files(request)
-            _refuse_sd_cpp_loras(request, fam)
+            await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
             from core.inference.sd_cpp_backend import get_sd_cpp_backend
 
             planner = get_sd_cpp_backend()
         elif predicted == ENGINE_MLX:
             _refuse_native_component_files(request)
-            _refuse_mlx_loras(request, fam)
+            await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
             from core.inference.mlx_diffusion_backend import get_mlx_diffusion_backend
 
             planner = get_mlx_diffusion_backend()
@@ -58450,6 +58842,9 @@ async def load_diffusion_model(
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
         raise
+    hidden = account_access.hidden_load_response(loaded)
+    if hidden is not None:
+        return hidden
     return redact_host_paths(
         restore_inventory_handles(loaded),
         via_api_key = via_api_key,
@@ -58784,9 +59179,9 @@ async def load_diffusion_model_gated(
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
             if pending_name == ENGINE_MLX:
-                _refuse_mlx_loras(request, fam)
+                await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
             else:
-                _refuse_sd_cpp_loras(request, fam)
+                await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
             # The native engine silently ignores precision knobs, so refuse explicit ones.
             _assert_native_precision_unset(
                 transformer_quant = request.transformer_quant,
@@ -58877,9 +59272,9 @@ async def load_diffusion_model_gated(
             if activated in (ENGINE_SD_CPP, ENGINE_MLX):
                 _refuse_native_component_files(request)
                 if activated == ENGINE_MLX:
-                    _refuse_mlx_loras(request, fam)
+                    await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
                 else:
-                    _refuse_sd_cpp_loras(request, fam)
+                    await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
@@ -59019,6 +59414,8 @@ async def load_diffusion_model_gated(
             _cancel_upsampler_warm_start()
             # Only after the engine accepted, so a refused pick never relabels the resident model.
             note_engine_pick(request.engine, engine, prior_state)
+            if media_load_ids.replaces_anothers_model("diffusion", engine):
+                return dict(account_access.HIDDEN_RESIDENT)
             return started
 
         def _begin_load():
@@ -59368,8 +59765,14 @@ async def _input_image_memory_remedies(
     return remedies
 
 
-def _generate_failure_detail(message: str, memory_remedies: Sequence[str] = ()) -> str:
+def _generate_failure_detail(
+    message: str | BaseException, memory_remedies: Sequence[str] = ()
+) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
+    if isinstance(message, BaseException):
+        from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
+        if ran_out_of_host_memory(message):
+            return f"{_GENERATE_FAILURE_FALLBACK} {HOST_MEMORY_DETAIL}"
     text = str(message or "").lower()
     for needles, detail in _GENERATE_FAILURE_CLASSES:
         if any(_failure_text_mentions(text, n) for n in needles):
@@ -59391,9 +59794,9 @@ def _failure_text_mentions(text: str, needle: str) -> bool:
 # Keyed by account id: account_scope() moves when the first managed account appears.
 _external_image_runs: dict[str, set] = {}
 _stopped_external_image_runs: set = set()
-_remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
 # X-Unsloth-Run-Sequence of the order, so one tab's Stop spares another tab's run.
 _external_image_run_sequences: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
 # Pictures a provider was already asked for, and charges for whether or not anyone waits.
 _ordered_external_images: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 # The loop holds only weak refs to tasks.
@@ -59779,7 +60182,8 @@ async def _external_image_generation(
                     (
                         image,
                         {
-                            "prompt": body.prompt,
+                            "prompt": body.saved_prompt or body.prompt,
+                            **({"enhanced_prompt": body.prompt} if body.saved_prompt else {}),
                             "width": image.width,
                             "height": image.height,
                             "steps": body.steps,
@@ -59794,6 +60198,7 @@ async def _external_image_generation(
                             "provider_id": provider_id,
                             **({"connection_options": hosted_choices} if hosted_choices else {}),
                             "created_at": created_at,
+                            **_unfinished_mark(body),
                             **(
                                 {
                                     "workflow": "edit",
@@ -59865,12 +60270,14 @@ async def _remote_unsloth_image_generation(
         kept_sources = _record_image_sources(body)
         recipe = remote_unsloth_images.kept_recipe(picture.recipe)
         image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, picture.image)
+        drawn = str(picture.recipe.get("prompt") or body.prompt)
         meta = {
             "steps": body.steps,
             "guidance": body.guidance,
             "seed": 0,
+            **({"enhanced_prompt": drawn} if body.saved_prompt else {}),
             **recipe,
-            "prompt": str(picture.recipe.get("prompt") or body.prompt),
+            "prompt": body.saved_prompt or drawn,
             "width": image.width,
             "height": image.height,
             "model": model,
@@ -59879,6 +60286,7 @@ async def _remote_unsloth_image_generation(
             "provider_name": name,
             "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
             "created_at": records[0]["created_at"] if records else time.time(),
+            **_unfinished_mark(body),
             **snapped,
             **({"sources": kept_sources} if kept_sources else {}),
         }
@@ -59984,9 +60392,11 @@ async def generate_diffusion_image(
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    return await _padded_for_page(
-        http_request, _generate_direct_image(request, http_request), label = "Image generation"
-    )
+    from core.inference import temporary_media
+    with temporary_media.made_in(request.temporary_chat):
+        return await _padded_for_page(
+            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+        )
 
 
 async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
@@ -60135,9 +60545,7 @@ async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGener
 
         def _save_grid() -> dict:
             grid = diffusion_xy.compose_grid(pictures, plan)
-            meta = first.model_dump(
-                exclude = {"id", "url", "pinned", "archived", "order_at", "schema_version"}
-            )
+            meta = first.model_dump(exclude = {"id", "url", "archived", "order_at", "schema_version"})
             meta.update(
                 width = grid.width,
                 height = grid.height,
@@ -60205,6 +60613,10 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _unfinished_mark(request: DiffusionGenerateRequest) -> dict[str, str]:
+    return {"unfinished": request.unfinished} if request.unfinished else {}
+
+
 def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if request.init_image is None:
         return None
@@ -60218,7 +60630,7 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
         return {"init": {"id": source_id}} if source_id else None
     return image_sources.record(
         image_gallery.gallery_dir(),
-        init_image = request.init_image,
+        init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
         marks = request.localized_edit.image if request.localized_edit is not None else None,
@@ -60356,9 +60768,10 @@ async def _generate_diffusion_image_run(
                 (
                     image,
                     {
-                        "prompt": typed_prompt,
+                        "prompt": request.saved_prompt or typed_prompt,
                         # The caption actually encoded; replaying it with enhance_prompt=false reproduces the image.
-                        "enhanced_prompt": enhancement.caption_for(typed_prompt),
+                        "enhanced_prompt": enhancement.caption_for(typed_prompt)
+                        or (typed_prompt if request.saved_prompt else None),
                         "prompt_enhancement": enhancement.status_for(typed_prompt),
                         "negative_prompt": result.get("negative_prompt"),
                         # Persist the actual output size: conditioned workflows derive it from the upload.
@@ -60411,6 +60824,7 @@ async def _generate_diffusion_image_run(
                         "strength": request.strength,
                         "upscale": request.upscale,
                         "upscale_model": result.get("upscale_model"),
+                        **({"draft": request.draft.model_dump()} if request.draft else {}),
                         **hires_record_fields(result.get("hires")),
                         "controlnet_guidance": (
                             f"{request.controlnet.guidance_start:g}:{request.controlnet.guidance_end:g}"
@@ -60421,6 +60835,7 @@ async def _generate_diffusion_image_run(
                         "reference_resolution": result.get("reference_resolution"),
                         "localized_edit": result.get("localized_edit"),
                         **snapped,
+                        **_unfinished_mark(request),
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),
@@ -60701,14 +61116,12 @@ async def _generate_diffusion_image_run(
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
             _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, msg)
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg, remedies))
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc, remedies))
         except Exception as exc:
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
             _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, str(exc))
-            raise HTTPException(
-                status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
-            )
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc, remedies))
 
     if detailer is not None:
         # Hold "active" through the persist so recovery never sees the run finished early.
@@ -60762,11 +61175,15 @@ async def list_gallery_images(
     offset: int = 0,
     archived: bool = False,
     current_subject: str = Depends(get_current_subject),
+    unfinished: Optional[str] = None,
 ):
     from pydantic import ValidationError
 
     from core.inference import image_gallery
 
+    if unfinished:
+        found = await asyncio.to_thread(image_gallery.unfinished, unfinished)
+        return GalleryListResponse(images = [GalleryImage(**r) for r in found], has_more = False)
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     if not archived and offset == 0:
@@ -60795,6 +61212,53 @@ async def list_gallery_images(
     has_more = len(records) > limit
     images = [GalleryImage(**r) for r in records[:limit]]
     return GalleryListResponse(images = images, has_more = has_more)
+
+
+@studio_router.post("/images/gallery", response_model = GalleryImage)
+async def save_gallery_copy(
+    request: GalleryCopyRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Keep a picture the browser finished (cropped, cut out, drawn on, patched). Nothing is generated."""
+    from core.inference import image_gallery, image_sources, temporary_media
+    from core.inference.diffusion import decode_b64_image
+
+    @image_sources.saving()
+    def _save() -> dict:
+        image = decode_b64_image(request.image, mode = "RGBA")
+        if image.getchannel("A").getextrema() == (255, 255):
+            image = image.convert("RGB")
+        source_id = request.source_image_id
+        if source_id and image_gallery.owned_image_path(source_id) is None:
+            source_id = None
+        sources = image_sources.record(
+            image_gallery.gallery_dir(),
+            init_image = request.source_image or ("" if source_id else None),
+            init_id = source_id,
+        )
+        return image_gallery.save(
+            image,
+            {
+                "prompt": request.prompt.strip(),
+                "width": image.width,
+                "height": image.height,
+                "steps": 0,
+                "guidance": 0.0,
+                "seed": 0,
+                "engine": None,
+                "workflow": request.workflow,
+                "created_at": time.time(),
+                **({"sources": sources} if sources else {}),
+            },
+        )
+
+    try:
+        with temporary_media.made_in(request.temporary_chat):
+            return GalleryImage(**await asyncio.to_thread(_save))
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    except OSError as exc:
+        logger.error("image_gallery.copy_failed: %s", exc)
+        raise HTTPException(status_code = 500, detail = "Failed to save the image.") from exc
 
 
 @studio_router.get("/images/gallery/{image_id}/file")
@@ -60911,7 +61375,7 @@ async def move_gallery_image(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one image to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one image to just after ``after_id``."""
     from core.inference import image_gallery
 
     try:
@@ -60958,13 +61422,11 @@ async def update_gallery_image_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Pin/unpin or archive/restore one image. Omitted fields are left alone."""
+    """Archive or restore one image. Omitted fields are left alone."""
     from core.inference import image_gallery
 
     try:
-        record = await asyncio.to_thread(
-            image_gallery.set_flags, image_id, pinned = patch.pinned, archived = patch.archived
-        )
+        record = await asyncio.to_thread(image_gallery.set_flags, image_id, archived = patch.archived)
     except OSError as exc:
         # The client applied this optimistically, so a silent miss would undo on reload.
         logger.warning("image_gallery.set_flags_failed: %s", exc)
@@ -60996,7 +61458,7 @@ async def clear_gallery_images(current_subject: str = Depends(get_current_subjec
         logger.warning("image_gallery.clear_blocked: %s", exc)
         raise HTTPException(
             status_code = 503,
-            detail = "Could not read the gallery's pin/archive data, so clearing was stopped to "
+            detail = "Could not read the gallery's archive data, so clearing was stopped to "
             "avoid deleting archived images.",
         )
     return {"removed": removed}
@@ -61008,7 +61470,6 @@ async def list_gallery_audio(
     offset: int = 0,
     before_mtime: Optional[float] = None,
     before_id: Optional[str] = None,
-    before_pin: Optional[float] = None,
     archived: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
@@ -61022,10 +61483,7 @@ async def list_gallery_audio(
         raise HTTPException(status_code = 400, detail = "Incomplete audio gallery cursor.")
     before = None
     if before_mtime is not None and before_id is not None:
-        # A cursor without before_pin (older clients, or an unpinned clip) takes the clip's own rank.
-        if before_pin is None:
-            before_pin = await asyncio.to_thread(audio_gallery.pin_rank, before_id)
-        before = (before_pin, before_mtime, before_id)
+        before = (before_mtime, before_id)
 
     # Validate inside the pager so offset, limit and has_more count only valid rows.
     def _valid_gallery_audio(record: dict) -> bool:
@@ -61045,14 +61503,13 @@ async def list_gallery_audio(
     )
     has_more = len(entries) > limit
     visible = entries[:limit]
-    audio = [AudioGalleryItem(**record) for record, _ in visible]
+    audio = [AudioGalleryItem(**audio_gallery.listed(record)) for record, _ in visible]
     next_cursor = visible[-1][1] if has_more and visible else None
     return AudioGalleryListResponse(
         audio = audio,
         has_more = has_more,
-        next_before_mtime = next_cursor[1] if next_cursor else None,
-        next_before_id = next_cursor[2] if next_cursor else None,
-        next_before_pin = next_cursor[0] if next_cursor and next_cursor[0] > float("-inf") else None,
+        next_before_mtime = next_cursor[0] if next_cursor else None,
+        next_before_id = next_cursor[1] if next_cursor else None,
     )
 
 
@@ -61156,15 +61613,13 @@ async def get_gallery_audio_source_file(
 @studio_router.patch("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
 async def update_gallery_audio_flags(
     audio_id: str,
-    patch: AudioGalleryFlagsPatch,
+    patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import audio_gallery
 
     try:
-        record = await asyncio.to_thread(
-            audio_gallery.set_flags, audio_id, pinned = patch.pinned, archived = patch.archived
-        )
+        record = await asyncio.to_thread(audio_gallery.set_flags, audio_id, archived = patch.archived)
     except OSError as exc:
         logger.warning("audio_gallery.set_flags_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not save the change to this clip.")
@@ -61179,7 +61634,7 @@ async def move_gallery_audio(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one clip to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one clip to just after ``after_id``."""
     from core.inference import audio_gallery
 
     try:
@@ -61498,10 +61953,7 @@ async def create_audio_voice(
 
     def _create() -> dict:
         source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
-        return audio_voices.create(
-            source.path,
-            {"name": body.name, "transcript": body.transcript, "language": body.language},
-        )
+        return audio_voices.create(source.path, body.model_dump(exclude = {"source"}))
 
     try:
         record = await asyncio.to_thread(_create)
@@ -61557,10 +62009,15 @@ async def list_gallery_transcripts(
     limit: int = Query(50, ge = 1, le = 200),
     before: Optional[str] = Query(None, max_length = 100),
     archived: bool = False,
+    search: Optional[str] = Query(None, max_length = 200),
+    sort: Literal["updated", "name", "size"] = "updated",
+    ascending: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import transcript_gallery
-    return await asyncio.to_thread(transcript_gallery.list_transcripts, limit, before, archived)
+    return await asyncio.to_thread(
+        transcript_gallery.list_transcripts, limit, before, archived, search, sort, ascending
+    )
 
 
 @studio_router.get("/audio/transcripts/{transcript_id}")
@@ -61582,21 +62039,31 @@ async def archive_gallery_transcript(
     patch: TranscriptPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Archive or restore a transcript, and name its speakers; returns its list row."""
+    """Archive or restore a transcript, name its speakers, fix its words; returns its list row."""
     from core.inference import transcript_gallery
 
-    if patch.archived is None and patch.speaker_names is None:
+    fixed = any(value is not None for value in (patch.text, patch.segments, patch.words))
+    if patch.archived is None and patch.speaker_names is None and not fixed:
         raise HTTPException(status_code = 422, detail = "Specify whether to archive this transcript.")
     record = None
-    if patch.speaker_names is not None:
-        try:
+    try:
+        if fixed:
+            record = await asyncio.to_thread(
+                transcript_gallery.set_content,
+                transcript_id,
+                patch.text,
+                patch.segments,
+                patch.words,
+                patch.speaker_names,
+            )
+        elif patch.speaker_names is not None:
             record = await asyncio.to_thread(
                 transcript_gallery.set_speaker_names, transcript_id, patch.speaker_names
             )
-        except transcript_gallery.TranscriptPatchError as exc:
-            raise HTTPException(status_code = 422, detail = str(exc)) from None
-        if record is None:
-            raise HTTPException(status_code = 404, detail = "Transcript not found.")
+    except transcript_gallery.TranscriptPatchError as exc:
+        raise HTTPException(status_code = 422, detail = str(exc)) from None
+    if record is None and (fixed or patch.speaker_names is not None):
+        raise HTTPException(status_code = 404, detail = "Transcript not found.")
     if patch.archived is not None:
         archived = await asyncio.to_thread(
             transcript_gallery.set_archived, transcript_id, patch.archived
@@ -61728,12 +62195,13 @@ def _may_name_image_generator(via_api_key: bool) -> bool:
 async def chat_image_model_list(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    edits: bool = False,
 ):
     if not _may_name_image_generator(via_api_key):
         return ChatImageModelsResponse()
 
     def read() -> list[ChatImageModelRow]:
-        from core.inference.chat_image_models import chat_image_models
+        from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
         from core.inference.media_model_index import resident_is_pick
         from hub.utils.gguf import extract_quant_token
 
@@ -61750,7 +62218,7 @@ async def chat_image_model_list(
                 else None,
                 loaded = resident_is_pick(status, model.pick.model_id, model.pick),
             )
-            for model in chat_image_models()
+            for model in chat_image_models(EDITS if edits else DRAWS)
         ]
 
     return ChatImageModelsResponse(models = await asyncio.to_thread(read))
@@ -61906,13 +62374,21 @@ async def diffusion_status(
 
     # Don't import a never-used backend; off the loop since this can wait on the import.
     engine = await asyncio.to_thread(engine_if_imported, DIFFUSION)
+    hidden = media_load_ids.holds_anothers_model("diffusion", engine)
     # Load id from the same state snapshot, so an unload names exactly what this answer shows.
     raw_status, load_id, resident_load_id = await asyncio.to_thread(
         media_load_ids.snapshot_ids, "diffusion", engine, dict if engine is None else engine.status
     )
     status_dict = await asyncio.to_thread(annotate_status, raw_status)
-    if account_access.resident_hidden("diffusion", status_dict.get("repo_id")):
-        return account_access.hidden_resident_response()
+    # Asked before and after the read: a load can begin or end in between.
+    if (
+        hidden
+        or media_load_ids.holds_anothers_model("diffusion", engine)
+        or account_access.resident_hidden("diffusion", status_dict.get("repo_id"))
+    ):
+        return account_access.hidden_resident_response(
+            media_load_ids.own_load_id("diffusion", engine)
+        )
     # Step-skip counters show only to the generating account, from one owner-then-stats read
     if (
         status_dict.get("transformer_cache_stats") is not None
@@ -62317,7 +62793,7 @@ async def _run_queued_image_job(job) -> list[str]:
         DiffusionModelReplacedError,
         pin_checkpoint,
     )
-    from core.inference import finished_images, media_keepwarm
+    from core.inference import finished_images, media_keepwarm, temporary_media
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import JobCancelled
@@ -62345,6 +62821,7 @@ async def _run_queued_image_job(job) -> list[str]:
                 generation_ticket(job.ticket),
                 pin_checkpoint(job.load[1]),
                 finished_images.ids_kept_in(job.image_ids),
+                temporary_media.made_in(job.request.temporary_chat),
             ):
                 response = await _generate_diffusion_image_core(
                     job.request, job.load[0], queue_job = job if job.pair is not None else None
@@ -62490,7 +62967,7 @@ def _image_queue_job(
         status = job.status,
         position = queue.position(job),
         place = line.index(job) if job in line else None,
-        prompt = request.prompt,
+        prompt = request.saved_prompt or request.prompt,
         width = request.width,
         height = request.height,
         steps = request.steps if "steps" in request.model_fields_set else None,
@@ -62872,6 +63349,8 @@ async def prompt_upsampler_preview(
         raise HTTPException(status_code = 501, detail = str(exc))
     except pup.UpsamplerCancelledError as exc:
         raise HTTPException(status_code = 409, detail = str(exc))
+    except usage_cap.TokenLimitReached:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -63251,9 +63730,9 @@ def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tupl
 def _load_lora_defaults(status: dict) -> list[tuple[str, float]]:
     """The engine reads a missing selection as "none", which on a bake zeroes the adapters."""
     pairs = []
-    specs = status.get("baked_lora_specs") or (
-        status.get("load_lora_specs") if status.get("supports_lora", True) else None
-    )
+    # The baked set names what is in the model now, which may be another request's.
+    baked, load = status.get("baked_lora_specs"), status.get("load_lora_specs")
+    specs = (load or baked) if baked or status.get("supports_lora", True) else None
     for spec in specs or ():
         try:
             lora_id, weight = str(spec["id"]), float(spec["weight"])
@@ -63922,7 +64401,7 @@ async def _generate_openai_images(
                 )
             logger.error("openai_images.generate_failed: %s", exc)
             _reload_after_a_failed_render()
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(str(exc)))
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc))
 
     generation_seconds = time.perf_counter() - generation_started
     # A local-directory load puts the host path in repo_id, and the monitor row is tunnelled.

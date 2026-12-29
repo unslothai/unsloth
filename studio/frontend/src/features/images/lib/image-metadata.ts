@@ -1006,6 +1006,8 @@ export const INFO_RECIPE_KEYS = [
   "generation_seconds",
   "generation_count",
   "warmup_render",
+  "coalesced_batch_size",
+  "coalesced_index",
   "engine",
   "generator",
   "schema_version",

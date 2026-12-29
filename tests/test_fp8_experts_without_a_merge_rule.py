@@ -124,17 +124,23 @@ def test_gemma4_fp8_experts_are_the_checkpoints(tmp_path, monkeypatch, packed):
     assert torch.isfinite(logits).all()
 
 
-def test_a_model_transformers_can_join_is_left_to_it(tmp_path, monkeypatch):
+def test_experts_transformers_can_join_have_their_scales(tmp_path, monkeypatch):
     source = _qwen3()
     want = _write(source, str(tmp_path))
-    monkeypatch.setattr(
-        loader, "_fill", lambda *args: pytest.fail("transformers joins these experts")
-    )
+    if loader._transformers_scales_experts():
+        monkeypatch.setattr(
+            loader, "_fill", lambda *args: pytest.fail("transformers joins these experts")
+        )
     model, info = _load(type(source), str(tmp_path))
     assert not info["missing_keys"], info["missing_keys"]
     stacks = dict(model.named_parameters())
     for name, values in want.items():
-        assert torch.allclose(stacks[name].float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+        got = stacks[name]
+        if got.dtype == torch.uint8:
+            got = got.dequantize(torch.bfloat16)
+        assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+    logits = model(input_ids = torch.tensor([[1, 2, 3, 4]])).logits
+    assert torch.isfinite(logits).all()
 
 
 def test_offloaded_experts_are_refused_instead_of_random(tmp_path):

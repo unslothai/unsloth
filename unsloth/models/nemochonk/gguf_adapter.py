@@ -50,8 +50,7 @@ def gguf_tensor_name(module):
     )
 
 
-def _expert_loras(model, scale):
-    """{GGUF tensor: ([E, r, in], [E, out, r])} of the LoRAs on the expert stacks of a live PEFT model."""
+def _expert_loras(model, alpha):
     from unsloth_zoo.temporary_patches.moe_utils import _extract_lora_from_wrapper
 
     found = {}
@@ -66,10 +65,12 @@ def _expert_loras(model, scale):
                 f"Unsloth: could not read the expert LoRA {name!r} for the GGUF adapter."
             )
         first, second, scaling = extracted[0], extracted[1], extracted[2]
+        a = first.detach().float().cpu().transpose(1, 2)
+        b = second.detach().float().cpu().transpose(1, 2)
         kind = "up" if parameter == "gate_up_proj" else "down"
         found[f"blk.{block[1]}.ffn_{kind}_exps.weight"] = (
-            first.detach().float().cpu().transpose(1, 2),
-            second.detach().float().cpu().transpose(1, 2) * (float(scaling) / scale),
+            a,
+            b * (float(scaling) / (alpha / a.shape[1])),
         )
     return found
 
@@ -91,14 +92,14 @@ def adapter_to_gguf(
     if outtype == "q8_0":
         import gguf.quants  # noqa: F401
 
+    from peft.utils.other import get_pattern_key
+
     with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
         adapter = json.load(f)
     refused = [
         name
         for name in (
             "use_dora",
-            "alpha_pattern",
-            "rank_pattern",
             "modules_to_save",
             "fan_in_fan_out",
         )
@@ -124,9 +125,14 @@ def adapter_to_gguf(
         if match is None:
             raise ValueError(f"Unsloth: unexpected tensor {name!r} in the adapter.")
         pairs.setdefault(match[1], {})[match[2]] = tensor.float()
-    alpha = float(adapter["lora_alpha"])
-    if adapter.get("use_rslora"):
-        alpha *= adapter["r"] ** 0.5  # llama.cpp scales by alpha / r
+    raw_alpha, rslora = float(adapter["lora_alpha"]), adapter.get("use_rslora")
+    alphas = adapter.get("alpha_pattern") or {}
+    if alphas and model is not None:
+        # First match wins, and PEFT before 0.22 saves patterns sorted: reuse the trained order.
+        live = (c.alpha_pattern for c in model.peft_config.values())
+        alphas = next((p for p in live if p == alphas), alphas)
+    # llama.cpp scales each tensor by alpha / its own rank, and reads alpha = 0 as "no scaling".
+    alpha = raw_alpha * (adapter["r"] ** 0.5 if rslora else 1.0) or 1.0
     writer = gguf.GGUFWriter(str(output_file), "nemochonk")
     writer.add_type("adapter")
     writer.add_string("adapter.type", "lora")
@@ -139,12 +145,17 @@ def adapter_to_gguf(
 
     for module in sorted(pairs):
         a, b = pairs[module]["A"], pairs[module]["B"]
+        scale = float(alphas.get(get_pattern_key(alphas, module), raw_alpha))
+        if rslora:
+            scale *= a.shape[0] ** 0.5
+        if scale != alpha:
+            b = b * (scale / alpha)
         name, block, leaf = gguf_tensor_name(module)
         if leaf in ("k_proj", "v_proj", "beta_proj") and config.blocks[block][0] == "M":
             b = b[updates_first(b.shape[0], config)]
         add(name, a, b)
     if model is not None:
-        for name, (a, b) in sorted(_expert_loras(model, alpha / adapter["r"]).items()):
+        for name, (a, b) in sorted(_expert_loras(model, alpha).items()):
             add(name, a, b)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()

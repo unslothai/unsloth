@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import types
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -31,10 +32,10 @@ def _fit(
     fake_cuda = types.SimpleNamespace(
         is_available = lambda: cuda,
         device_count = lambda: devices,
-        mem_get_info = lambda i: (free, 8 * _GiB),
     )
     asked = []
     scope = {
+        "__package__": "core.inference",
         "torch": types.SimpleNamespace(cuda = fake_cuda),
         "logger": types.SimpleNamespace(info = lambda *a, **k: None),
         "Optional": object,
@@ -42,7 +43,13 @@ def _fit(
         "_checkpoint_bytes": lambda name, token: asked.append(name) or size,
     }
     exec(compile(ast.Module(nodes, []), str(_SRC), "exec"), scope)
-    return scope["_offload_kwargs_for_fit"], asked
+
+    def fit(*args, **kwargs):
+        reading = lambda _device: (free, 8 * _GiB)
+        with mock.patch("core.inference.diffusion_memory.cuda_mem_get_info", reading):
+            return scope["_offload_kwargs_for_fit"](*args, **kwargs)
+
+    return fit, asked
 
 
 def test_checkpoint_that_fills_the_card_loads_with_auto_offload():

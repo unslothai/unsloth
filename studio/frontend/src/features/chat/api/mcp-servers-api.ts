@@ -61,6 +61,9 @@ export interface McpServerProbeResult {
   ok: boolean;
   tool_count: number;
   error: string | null;
+  reason?: string | null;
+  log?: string | null;
+  missing_keys?: string[];
   probe_id?: string | null;
 }
 
@@ -169,13 +172,21 @@ export function installUnrealTools(
   });
 }
 
+export interface McpPasteBlank {
+  text: string;
+  kind: "folder" | "path" | "value";
+}
+
 export interface McpPasteServer {
   name: string;
   url: string;
   local: boolean;
   program: string;
+  package?: string | null;
+  registry?: string | null;
   headers: Record<string, string>;
   missing: string[];
+  blanks?: McpPasteBlank[];
   use_oauth: boolean;
   client_id: string | null;
   client_secret: string | null;
@@ -187,13 +198,16 @@ export interface McpPasteServer {
   turned_off: boolean;
   from_env: boolean;
   exists: boolean;
+  cannot_start?: string | null;
+  install_url?: string | null;
 }
 
 export function parseMcpPaste(
   text: string,
   suggested = false,
-): Promise<{ servers: McpPasteServer[]; errors: string[] }> {
-  return mcpRequest("/parse", { method: "POST", body: { text, suggested } });
+  fill: Record<string, string> = {},
+): Promise<{ servers: McpPasteServer[]; errors: string[]; text?: string | null }> {
+  return mcpRequest("/parse", { method: "POST", body: { text, suggested, fill } });
 }
 
 export interface McpStdioCommand {

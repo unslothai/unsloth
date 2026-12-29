@@ -14,6 +14,7 @@ import numpy as np
 from anyio import CapacityLimiter, to_thread
 
 from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_frames, load_av
+from utils.media_tracks import UnreadableTrack
 
 # As WAVEFORM_BARS and computePeaks in the frontend's waveform-peaks.ts.
 BARS = 240
@@ -144,6 +145,8 @@ def _decoded_peaks(handle: BinaryIO) -> np.ndarray:
                         total += frame.samples
     except AudioInputError:
         raise
+    except UnreadableTrack as exc:
+        raise AudioInputError(400, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - a corrupt end keeps what decoded, like transcode()
         if not total:
             raise AudioInputError(400, "This file is not audio Unsloth can read.") from exc

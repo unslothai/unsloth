@@ -3,8 +3,10 @@
 
 """Library API over uploads, attachments, media, models and sandbox files; sources in core.library."""
 
+import gzip
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -13,6 +15,7 @@ from typing import Literal, Optional
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.background import BackgroundTask
@@ -150,22 +153,45 @@ class TextContent(BaseModel):
     encoding: Literal["utf-8", "utf-16le", "utf-16be"] = "utf-8"
 
 
+def _json_bytes(value) -> bytes:
+    text = json.dumps(
+        value,
+        ensure_ascii = False,
+        allow_nan = False,
+        separators = (",", ":"),
+        default = jsonable_encoder,
+    )
+    return text.encode("utf-8")
+
+
 @router.get("")
-async def get_library(
+def get_library(
+    request: Request,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
-) -> dict:
+) -> Response:
+    """Its ETag leaves out the free disk space, which changes all the time."""
     from hub.utils.host_paths import redact_inventory_host_paths
 
-    items = await run_in_threadpool(library.list_items)
-    disk = await run_in_threadpool(library.disk_usage)
-    unlisted = await run_in_threadpool(library.unlisted_bytes, items)
-    return {
-        "items": _items_for_caller(items, via_api_key),
-        "folders": library_db.list_folders(),
-        "disk": redact_inventory_host_paths(disk, via_api_key = via_api_key),
-        "unlistedBytes": unlisted,
-    }
+    items = library.list_items()
+    disk = redact_inventory_host_paths(library.disk_usage(), via_api_key = via_api_key)
+    listing = _json_bytes(
+        {
+            "items": _items_for_caller(items, via_api_key),
+            "folders": library_db.list_folders(),
+            "unlistedBytes": library.unlisted_bytes(items),
+        }
+    )
+    etag = f'W/"{hashlib.sha256(listing).hexdigest()[:32]}"'
+    # no-store: the page keeps the list and its tag in memory, never in the browser's disk cache.
+    headers = {"Cache-Control": "no-store", "ETag": etag, "Vary": "Accept-Encoding"}
+    if etag in (tag.strip() for tag in request.headers.get("if-none-match", "").split(",")):
+        return Response(status_code = 304, headers = headers)
+    body = listing[:-1] + b',"disk":' + _json_bytes(disk) + b"}"
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        body = gzip.compress(body, compresslevel = 4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(content = body, media_type = "application/json", headers = headers)
 
 
 @router.get("/favorites")
@@ -175,11 +201,12 @@ def get_favorites(
 ) -> dict:
     """Favorite item ids alone, for pages that mark favorites without listing every source. Only
     those the source still has: a gallery or chat can delete one without the Library."""
+    library.pins_to_favorites()
     ids: dict[str, None] = {}
-    for item_id, entry in library_db.list_entries().items():
-        if not entry["favorite"] or item_id in ids:
+    for item_id, fingerprint in library_db.favorite_fingerprints().items():
+        if item_id in ids:
             continue
-        if _still_there(item_id, entry["fingerprint"]):
+        if _still_there(item_id, fingerprint):
             ids.update(dict.fromkeys(library.attachment_versions(item_id) or [item_id]))
     return {"ids": [_for_caller(item_id, via_api_key) for item_id in ids]}
 
@@ -211,6 +238,17 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
         except KeyError:
             raise HTTPException(status_code = 404, detail = "Folder not found")
     return {"ok": True}
+
+
+@router.get("/items/prompt")
+def get_item_prompt(
+    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+) -> dict:
+    """The whole prompt of a picture, video or clip; the listing shortens it."""
+    try:
+        return {"prompt": library.item_prompt(id)}
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
 
 
 @router.post("/items/opened")

@@ -48,6 +48,7 @@ def pc(monkeypatch):
         "UNSLOTH_SD_CPP_VAE_GPU",
         "UNSLOTH_SD_CPP_TE_GPU",
         "UNSLOTH_SD_CPP_VULKAN_CARD_READING",
+        "UNSLOTH_SD_CPP_KEEP_ON_CARD",
     ):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_reading", lambda *a, **k: (None, None))
@@ -61,6 +62,8 @@ def pc(monkeypatch):
         rows,
         spare_mib = 20_000,
         torch_device = "cpu",
+        device = "vulkan",
+        old_state = None,
         **load_kwargs,
     ):
         monkeypatch.setattr(
@@ -87,6 +90,7 @@ def pc(monkeypatch):
         )
         fam = detect_family("flux.2-klein")
         backend._load_token = 1
+        backend._state = old_state
         backend._run_load(
             repo_id = "unsloth/FLUX.2-klein-4B-GGUF",
             gguf_filename = "flux-2-klein-4b-Q4_K_M.gguf",
@@ -96,7 +100,7 @@ def pc(monkeypatch):
             _load_token = 1,
             **load_kwargs,
         )
-        want = "vulkan" if torch_device == "cpu" else torch_device
+        want = device if torch_device == "cpu" else torch_device
         assert backend._state is not None and backend._state.device == want
         return tuple(backend._state.offload_flags), asked
 
@@ -311,3 +315,211 @@ def test_the_decode_of_an_offload_counts_only_free_ram(monkeypatch):
     row = {**_row(0, 108_844, igpu = True), "total_mib": 114_573}
     monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: [row]))
     assert bk._vulkan_card_free_mib("/sd/sd-cli", types.SimpleNamespace()) == (7_596, None)
+
+
+KLEIN = {"/m/k.gguf": 4577, "/m/v.sft": 320, "/m/l.gguf": 4796}
+
+
+@pytest.fixture
+def own_card(pc, monkeypatch):
+    from core.inference import sd_cpp_multigpu
+
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: KLEIN.get(path, 0))
+    monkeypatch.setattr(bk, "_offload_would_exhaust_host_ram", lambda *a, **k: False)
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: True)
+
+    def load(
+        free_mib,
+        accelerator = "vulkan",
+        **load_kwargs,
+    ):
+        if accelerator == "cuda":
+            monkeypatch.setattr(bk, "_installed_accelerator_of", lambda _binary: "cuda")
+            monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda _binary: ("cuda", "RTX"))
+            monkeypatch.setattr(
+                bk, "_unmeasured_card_free_mib", lambda *_a: (free_mib, free_mib + 200)
+            )
+        return pc([_row(0, free_mib)], device = accelerator, **load_kwargs)[0]
+
+    return load
+
+
+def _offloaded(own_card, monkeypatch, *args, **kwargs):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_SD_CPP_KEEP_ON_CARD", "0")
+        flags = own_card(*args, **kwargs)
+    assert flags[0] == "--offload-to-cpu"
+    return flags
+
+
+def test_a_model_that_fits_its_card_is_not_copied_for_each_picture(own_card, monkeypatch):
+    before = _offloaded(own_card, monkeypatch, 31_000)
+    flags = own_card(31_000)
+    assert "--offload-to-cpu" not in flags and "--params-backend" in flags
+    # Same encoder device and tiles, so the same picture.
+    assert [f for f in flags if f not in ("--params-backend", "te=cpu")] == list(before[1:])
+
+
+def test_an_nvidia_card_through_cuda_keeps_the_offload(own_card):
+    assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
+
+
+def test_a_card_without_the_room_keeps_the_offload(own_card, monkeypatch):
+    for free_mib in (4_000, 7_800, 11_500):
+        assert own_card(free_mib) == _offloaded(own_card, monkeypatch, free_mib)
+
+
+def test_the_tiles_of_the_offload_come_before_the_speed(own_card, monkeypatch):
+    # Room for the weights, but not beside the larger tile the card decodes when they are gone.
+    whole = ((2048, 18_440), (1536, 8_181), (1024, 3_315))
+    monkeypatch.setattr(args_mod, "whole_vae_tiles", lambda *_a, **_k: whole)
+    before = _offloaded(own_card, monkeypatch, 24_000)
+    assert before[before.index("--vae-tile-size") + 1] == "2048"
+    assert own_card(24_000) == before
+    assert "--offload-to-cpu" not in own_card(31_000)
+
+
+def test_the_room_holds_a_large_picture_with_two_reference_photos(own_card):
+    """FLUX.2 klein Q4_K_M on Vulkan above its weights, MiB: 7132 in the steps at 2048 px."""
+    weights = KLEIN["/m/k.gguf"] + KLEIN["/m/v.sft"]
+    kept = [mib for mib in range(8_000, 31_000, 250) if "--offload-to-cpu" not in own_card(mib)]
+    assert kept and min(kept) - weights >= 7_132 + 1_536
+    assert kept == list(range(min(kept), 31_000, 250))
+
+
+@pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
+def test_an_offload_the_user_chose_stays_on_an_own_card(own_card, asked_for):
+    assert own_card(31_000, **asked_for)[0] == "--offload-to-cpu"
+
+
+def test_a_lowered_vram_budget_keeps_the_offload_on_an_own_card(own_card, monkeypatch):
+    from core.inference import diffusion_memory
+    monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", lambda base: 1000)
+    assert own_card(31_000)[0] == "--offload-to-cpu"
+
+
+def test_a_chat_model_gets_the_card_of_a_kept_picture_model(monkeypatch):
+    from core.inference import diffusion_engine_router, gpu_arbiter
+
+    stopped = []
+    backend = SdCppDiffusionBackend()
+    backend._state = types.SimpleNamespace(
+        server = types.SimpleNamespace(stop = lambda *a, **k: stopped.append(1)),
+        offload_flags = RESIDENT[1:],
+        lora_copies = types.SimpleNamespace(close = lambda: None),
+    )
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: backend)
+    monkeypatch.setattr(gpu_arbiter, "_residents", {})
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    gpu_arbiter.acquire_for(gpu_arbiter.DIFFUSION)
+    assert not stopped
+    gpu_arbiter.acquire_for(gpu_arbiter.CHAT)
+    assert stopped and backend._state is None
+
+
+OUT_OF_MEMORY = "sd-server generation failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
+
+
+@pytest.mark.parametrize("flags", [RESIDENT, RESIDENT[1:]])
+@pytest.mark.parametrize("error", [None, OUT_OF_MEMORY])
+def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(monkeypatch, flags, error):
+    """The weights go back to RAM, then the memory limit is tried as for any model there."""
+    from test_sd_cpp_backend import _VRAM_REFUSAL, _gen_kwargs, _vram_refusal_backend
+
+    in_ram = ("--offload-to-cpu", *(f for f in flags if f not in ("--params-backend", "te=cpu")))
+    for refusals, starts in ((1, 1), (2, 1 if error else 2)):
+        backend, events = _vram_refusal_backend(
+            monkeypatch,
+            refusals = refusals,
+            error = error or _VRAM_REFUSAL,
+            planned_free_mib = {"Vulkan0": 20_000},
+        )
+        backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = flags)
+        if error and refusals == 2:
+            with pytest.raises(RuntimeError, match = "ErrorOutOfDeviceMemory"):
+                backend._generate_server(backend._state, **_gen_kwargs())
+        else:
+            assert backend._generate_server(backend._state, **_gen_kwargs())[0]
+        started = [e[1:] for e in events if e[0] == "start"]
+        assert [offload for _extra, offload in started] == [in_ram] * starts
+        assert started[0][0] == ()
+        assert backend._state.offload_flags == in_ram
+
+
+@pytest.mark.parametrize("fits_in_ram", [True, False])
+@pytest.mark.parametrize("error", [None, OUT_OF_MEMORY])
+def test_a_picture_by_the_command_line_tool_also_falls_back_to_ram(monkeypatch, error, fits_in_ram):
+    from test_sd_cpp_backend import _VRAM_REFUSAL, _FakeEngine, _loaded_backend
+
+    error = error or _VRAM_REFUSAL
+    plans = []
+
+    class Engine(_FakeEngine):
+        def generate(self, *args, **kwargs):
+            plans.append(tuple(kwargs["offload"]))
+            if "--offload-to-cpu" not in plans[-1] or not fits_in_ram:
+                raise RuntimeError(error)
+            return super().generate(*args, **kwargs)
+
+    backend = _loaded_backend(engine = Engine())
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    in_ram = ("--offload-to-cpu", "--clip-on-cpu", *RESIDENT[3:])
+    request = {"prompt": "x", "steps": 4, "seed": 1, "batch_size": 2}
+    if fits_in_ram:
+        assert len(backend.generate(**request)["images"]) == 2
+        assert plans == [RESIDENT, in_ram, in_ram]
+    else:
+        with pytest.raises(RuntimeError):
+            backend.generate(**request)
+        assert plans == [RESIDENT, in_ram]
+    assert backend._state.offload_flags == in_ram
+
+
+@pytest.mark.parametrize(
+    "error", ["sd-server generation failed: invalid sampler", "host malloc failed"]
+)
+def test_another_error_leaves_the_weights_on_the_card(monkeypatch, error):
+    from test_sd_cpp_backend import _gen_kwargs, _vram_refusal_backend
+
+    backend, events = _vram_refusal_backend(monkeypatch, refusals = 1, error = error)
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    with pytest.raises(RuntimeError, match = error):
+        backend._generate_server(backend._state, **_gen_kwargs())
+    assert not events and backend._state.offload_flags == RESIDENT
+
+
+def test_a_kept_model_that_moves_to_the_processor_decodes_in_tiles(monkeypatch):
+    from test_sd_cpp_backend import _gen_kwargs, _vram_refusal_backend
+
+    lost = "sd-server generation failed: vk::Queue::submit: ErrorDeviceLost"
+    backend, events = _vram_refusal_backend(monkeypatch, refusals = 2, error = lost)
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/bin/sd-server")
+    monkeypatch.setattr(bk, "_device_loss_cpu_fallback_applies", lambda _state: True)
+    backend._generate_server(backend._state, **_gen_kwargs())
+    extra, offload = [e[1:] for e in events if e[0] == "start"][-1]
+    assert extra == tuple(bk.CPU_BACKEND_FLAGS)
+    assert offload[0] == "--offload-to-cpu" and "--vae-tiling" in offload
+
+
+@pytest.mark.parametrize("flags", [RESIDENT, RESIDENT[1:]])
+def test_the_processor_backend_drops_the_plan_of_the_card(flags):
+    assert bk._cpu_backend_offload(flags, types.SimpleNamespace(), "/sd/sd-cli") == []
+
+
+def test_the_model_before_does_not_count_as_used_memory(own_card, monkeypatch):
+    """Its server is gone before the next one starts, so the plan is made again."""
+    stopped = []
+    old = types.SimpleNamespace(
+        server = types.SimpleNamespace(stop = lambda *a, **k: stopped.append(1)),
+        offload_flags = RESIDENT,
+    )
+    rows = bk._vulkan_card_row
+
+    def row(binary):
+        found = rows(binary)
+        return {**found, "free_mib": 31_000 if stopped else 9_000}
+
+    monkeypatch.setattr(bk, "_vulkan_card_row", row)
+    flags = own_card(31_000, old_state = old)
+    assert stopped and "--offload-to-cpu" not in flags

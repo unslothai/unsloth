@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.requests import Request
 
-from core.inference import chat_generation_runs, llama_keepwarm
+from core.inference import chat_generation_runs, llama_keepwarm, usage_cap
 from core.inference.chat_generation_runs import (
     _EVENT_FLUSH_SECONDS,
     ChatGenerationSupervisor,
@@ -342,8 +342,15 @@ async def test_background_producer_persists_chunks_and_completes(durable_run, mo
         ("stop", None, None),
         ("length", "quote_cut", {"reason": "length"}),
         ("length", "repeating", {"reason": "repeating"}),
+        ("length", "token_limit", {"reason": "token_limit"}),
     ],
-    ids = ["cut", "clean-stop", "length-wins", "repeating-says-more-than-length"],
+    ids = [
+        "cut",
+        "clean-stop",
+        "length-wins",
+        "repeating-says-more-than-length",
+        "token-limit-says-more-than-length",
+    ],
 )
 async def test_producer_stamps_a_reported_quote_cut(
     durable_run, monkeypatch, finish, cut, expected
@@ -371,6 +378,38 @@ async def test_producer_stamps_a_reported_quote_cut(
     assert (run["status"], run["finishReason"]) == ("completed", finish)
     message = studio_db.get_chat_message("thread-1", "assistant-1")
     assert message["metadata"].get("incomplete") == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_stream", [False, True])
+async def test_a_run_refused_at_the_token_limit_is_stopped_rather_than_failed(
+    durable_run, monkeypatch, in_stream
+):
+    now = datetime.now(timezone.utc)
+    meter = usage_cap.Meter("all", used = 5, cap = 5)
+    plan = usage_cap.Plan(active = True, total_cap = 5)
+    standing = usage_cap.Standing(plan, now, now, (meter,), "available", False)
+
+    refusal = usage_cap.TokenLimitReached(standing, meter)
+
+    async def body():
+        yield inference._openai_stream_error_sse(inference._openai_stream_error_chunk(refusal))
+
+    async def refuse(*_args, **_kwargs):
+        if not in_stream:
+            raise refusal
+        return SimpleNamespace(status_code = 200, body_iterator = body())
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", refuse)
+    supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    await supervisor._produce("run-1")
+
+    run = runs_db.get_run("run-1", "alice")
+    assert (run["status"], run["finishReason"]) == ("completed", "length")
+    chunks = [e["payload"] for e in runs_db.list_events("run-1") if e["type"] == "chunk"]
+    assert chunks == [{"choices": [], "token_limit": True}]
+    message = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert message["metadata"]["incomplete"] == {"reason": "token_limit"}
 
 
 @pytest.mark.asyncio

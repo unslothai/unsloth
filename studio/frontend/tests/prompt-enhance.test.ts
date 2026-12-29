@@ -7,6 +7,7 @@ import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
 import { enhanceMaxTokens } from "../src/features/chat/utils/enhance-max-tokens.ts";
 import * as pastedText from "../src/features/chat/utils/pasted-text.ts";
+import * as typedSites from "../src/features/chat/utils/typed-sites.ts";
 import { readSrc } from "./helpers/kit.ts";
 import ts from "./helpers/typescript.mjs";
 
@@ -51,6 +52,11 @@ test("sending waits for a running rewrite", () => {
   const guard = submit.indexOf("usePromptEnhanceRun.getState().running");
   assert.ok(guard > 0 && guard < submit.indexOf("if (isResearchActive)"));
   assert.match(THREAD, /isComposing \|\|\n\s+enhanceRunning;/);
+});
+
+test("a rewrite in Side chat keeps the chat's pick, whichever assistant is open next to it", () => {
+  assert.match(MENU, /const inSideChat = useInDetachedChat\(\);/);
+  assert.match(MENU, /keepPastes,\n\s+inSideChat \? null : undefined,\n\s+\);/);
 });
 
 test("dictation waits for a running rewrite", () => {
@@ -229,6 +235,7 @@ async function enhance(text: string, replies: string[], { chips = [] as string[]
   const menuDeps = {
     ...api,
     ...pastedText,
+    ...typedSites,
     usePromptEnhanceRun: { getState: () => ({ running: false }), setState: () => undefined },
     useChatRuntimeStore: { subscribe: () => () => undefined },
     toast: { loading: () => "id", success: () => undefined, error: (title: string) => assert.fail(title) },
@@ -242,6 +249,21 @@ async function enhance(text: string, replies: string[], { chips = [] as string[]
 
 const RECIPE = "Beef and barley stew (serves 6)\n\n1.5 lb stewing beef, in cubes\n2 onions, sliced\n4 carrots, in thick rounds\n6 cups beef stock";
 const LETTER = "Dear tenant,\n\nthe monthly rent will increase from 940 to 1,015 with effect from 1 March. Costs of $& are not included.";
+
+test("a rewritten text names only the websites the user typed", async () => {
+  typedSites.notePastedText("Anna: new times are on https://example.com/times");
+  const draft = "Compare iana.org. Anna: new times are on https://example.com/times";
+  const { text } = await enhance(draft, ["Compare https://example.com/times with iana.org and example.net."], { keepPastes: false });
+  assert.match(text, /^Compare https:/);
+  assert.deepEqual(typedSites.typedSitesIn(text), ["iana.org"]);
+});
+
+test("a website that stands only in a pasted chip does not become a typed one", async () => {
+  const chip = "Bob: the slides are on https://example.edu/slides";
+  const { text } = await enhance("Compare w3.org.", [`Compare w3.org with https://example.edu/slides.`], { chips: [chip], keepPastes: false });
+  assert.equal(text, "Compare w3.org with https://example.edu/slides.");
+  assert.deepEqual(typedSites.typedSitesIn(text), ["w3.org"]);
+});
 
 test("a request typed above pasted text is rewritten alone and the paste stays as it was", async () => {
   pastedText.rememberInlinePaste?.(RECIPE.replace(/\n/g, "\r\n"));

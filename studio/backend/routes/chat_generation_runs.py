@@ -348,6 +348,7 @@ def _sanitize_request(
             "budgets",
             "websitePolicy",
             "stopWhenUnattended",
+            "pastedText",
         }
         if (
             not request.deep_research_armed

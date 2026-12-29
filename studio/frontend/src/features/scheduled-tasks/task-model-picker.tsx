@@ -98,9 +98,6 @@ export const TaskModelPicker = steady(function TaskModelPicker({
   const modelsFromStore = useChatRuntimeStore((s) => s.models);
   const lorasFromStore = useChatRuntimeStore((s) => s.loras);
   const providers = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const inventory = useDeviceInventorySources(["localModels"]);
   const refreshLocal = inventory.refresh;
 
@@ -126,7 +123,7 @@ export const TaskModelPicker = steady(function TaskModelPicker({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the names version is the trigger.
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
-      (connectionsEnabled ? providers : [])
+      providers
         .filter((provider) => !isDecisionConnection(provider))
         .flatMap((provider) =>
           provider.models.map((model) => ({
@@ -137,19 +134,17 @@ export const TaskModelPicker = steady(function TaskModelPicker({
             providerType: provider.providerType,
           })),
         ),
-    [connectionsEnabled, providers, modelNamesVersion, claudeAgentNames],
+    [providers, modelNamesVersion, claudeAgentNames],
   );
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>
-      connectionsEnabled
-        ? providers.map(({ id, name, providerType, availableModels }) => ({
-            id,
-            name,
-            providerType,
-            availableModels,
-          }))
-        : [],
-    [connectionsEnabled, providers],
+      providers.map(({ id, name, providerType, availableModels }) => ({
+        id,
+        name,
+        providerType,
+        availableModels,
+      })),
+    [providers],
   );
 
   const source = useMemo<ComposerModelPickerSource>(

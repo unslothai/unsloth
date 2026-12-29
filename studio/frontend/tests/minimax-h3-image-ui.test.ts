@@ -34,6 +34,9 @@ import {
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 registerBundlerResolver();
 

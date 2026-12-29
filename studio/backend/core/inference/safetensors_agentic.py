@@ -70,6 +70,7 @@ from core.inference.context_window import (
     with_content,
 )
 from core.inference.cut_replies import CutReplies
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.turn_record import request_text
@@ -1032,6 +1033,11 @@ def run_safetensors_tool_loop(
                 cumulative = next(_gen_iter)
             except StopIteration:
                 break
+            except TokenLimitReached as reached:
+                if iteration == 0:
+                    raise
+                yield reached.event()
+                return
             except Exception:
                 # Close a provisional render_html card as errored so it never spins.
                 if provisional_render_html_started and not provisional_resolved:
@@ -2092,6 +2098,7 @@ def run_safetensors_tool_loop(
                 _analyses = python_analyses,
                 _read = _started_read,
             ):
+                tool_controller.before_tool(_decision)
                 kwargs = dict(
                     cancel_event = cancel_event,
                     timeout = eff_timeout,
@@ -2282,6 +2289,8 @@ def run_safetensors_tool_loop(
                 )
                 > int(context_length) // 2
             ):
+                while not tool_controller.end_batch():
+                    yield {"type": "heartbeat"}
                 needed = _least_prompt_tokens(conversation, active_tools, _resets_next)
                 if needed is not None and needed > prompt_budget(int(context_length), max_tokens):
                     _extend_live_branch(conversation)
@@ -2295,6 +2304,8 @@ def run_safetensors_tool_loop(
                 batch_mcp_images.append(_completion_images)
                 batch_image_calls.append((len(conversation) - 1, decision))
 
+        while not tool_controller.end_batch():
+            yield {"type": "heartbeat"}
         # The turn that ends the loop offers no tools again, so do not ask for a retry there.
         over_cap_final = bool(over_cap) and (
             tool_controller.force_final_answer

@@ -67,12 +67,15 @@ def test_spark_win_default_cell_needs_windows_integrated_gpu_and_unset_switch():
         )
 
     assert default()
-    assert not default(windows = False)  # DGX Spark Linux stays opt-in
+    assert not default(windows = False)
     assert not default(shared = False)
     assert not default(n = 8)
     assert not default(arch = "nemochonk")
     assert default(arch = "qwen4exp", n = 256)
-    assert not default(arch = "qwen4exp", n = 256, windows = False)
+    assert default(arch = "qwen4exp", n = 256, windows = False)
+    assert not default(arch = "qwen35moe", n = 256, windows = False)
+    assert not default(arch = "qwen4exp", n = 256, shared = False, windows = False)
+    assert not default(arch = "qwen4exp", n = 256, env = {SWITCH: "0"}, windows = False)
     assert not default(arch = "qwen4exp", n = 256, shared = False)
     assert not default(arch = "qwen4exp", n = 256, env = {SWITCH: "0"})
     assert not default(env = {SWITCH: "0"})
@@ -274,13 +277,114 @@ def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
         assert H.flag(now, flag) == H.flag(off, flag), flag
 
 
+def test_spark_win_qwen36_only_changes_the_micro_batch(tmp_path):
+    cell = _spark_win_cell("qwen36_35b_a3b_q4kxl", "spark_now")
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {"UNSLOTH_QWEN36_UBATCH": "0"}, release)],
+        {"spark_now": _spark_now()},
+    )
+    now, off = (list(p[cell["id"]][2]) for p in plans)
+    assert H.flag(now, "-ub", "--ubatch-size") == "4096"
+    assert H.flag(off, "-ub", "--ubatch-size") is None
+    for flag in ("-c", "--parallel", "--fit", "--spec-type", "--cache-ram", "--ctx-checkpoints"):
+        assert H.flag(now, flag) == H.flag(off, flag), flag
+
+
+def test_spark_win_qwen36_takes_less_rather_than_context(tmp_path):
+    # With 42 GB left to promise, 4096 made Auto cut 262144 tokens to 236288.
+    busy = {**_spark_now(), "avail_mib": 43000, "commit_mib": (42000, 69612)}
+    cell = _spark_win_cell("qwen36_35b_a3b_mtp_q4kxl", "spark_busy")
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {"UNSLOTH_QWEN36_UBATCH": "0"}, release)],
+        {"spark_busy": busy},
+    )
+    now, off = (p[cell["id"]][2] for p in plans)
+    assert H.flag(now, "-c", "--ctx-size") == H.flag(off, "-c", "--ctx-size") == "262144"
+    assert int(H.flag(now, "-ub", "--ubatch-size") or 512) < 4096
+
+
+def _dgx_spark(avail_mib: int, **extra) -> dict:
+    return {
+        **{
+            k: v
+            for k, v in H.PROFILES["gb10_linux"].items()
+            if k not in ("hide", "prebuilt", "release_tag") and not k.endswith("_lib")
+        },
+        "avail_mib": avail_mib,
+        "free_mib": avail_mib,
+        **extra,
+    }
+
+
+def test_dgx_spark_qwen4_only_changes_the_micro_batch(tmp_path):
+    profiles = {f"dgx_{gb}": _dgx_spark(gb * 1024) for gb in (32, 40, 48, 56, 64, 72, 80, 96, 115)}
+    profiles["dgx_ctx"] = _dgx_spark(115 * 1024, ctx = 131072)
+    cells = [
+        dict(
+            id = f"cuda-linux|qwen4_35b_a3b_q4kxl|v110|g4|r128|{name}",
+            group = "cuda-linux",
+            model = "qwen4_35b_a3b_q4kxl",
+            vram_gb = 110,
+            gen = 4,
+            ram_gb = 128,
+            profile = name,
+        )
+        for name in profiles
+    ]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    now, off = H.plan_variants(
+        tmp_path, [(cells, {}, release), (cells, {lc._QWEN4_UBATCH_ENV: "0"}, release)], profiles
+    )
+    taken = {}
+    for cell in cells:
+        a, b = (list(p[cell["id"]][2]) for p in (now, off))
+        taken[cell["profile"]] = int(H.flag(a, "-ub", "--ubatch-size") or 512)
+        assert H.flag(b, "-ub", "--ubatch-size") is None
+        for flag in ("-c", "--parallel", "--fit", "--spec-type", "--spec-draft-n-max"):
+            assert H.flag(a, flag) == H.flag(b, flag), (cell["profile"], flag)
+    assert taken["dgx_96"] == taken["dgx_115"] == taken["dgx_ctx"] == 4096
+    assert {taken[f"dgx_{gb}"] for gb in (32, 40, 48, 56, 64, 72, 80)} == {512}
+
+
+@pytest.mark.parametrize("platform, left", [("linux", 60000 - 50000), ("win32", 0)])
+def test_ram_left_without_a_commit_limit(monkeypatch, platform, left):
+    B = lc.LlamaCppBackend
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    monkeypatch.setattr(B, "_WINDOWS_COMMIT_FREE_MIB", {})
+    monkeypatch.setattr(B, "_available_system_memory_mib", staticmethod(lambda: 60000))
+    got = B._windows_commit_after_trim_mib(
+        object.__new__(B), [(0, 1, 1)], 50000, short_mib = 0, slack_mib = 0, trimmable_mib = 0
+    )
+    assert got == left
+
+
+def test_qwen36_keeps_its_launch_off_the_spark():
+    def default(
+        windows,
+        shared,
+        env = {},
+    ):
+        return lc._resident_moe_ubatch_spark_win_default(
+            "qwen35moe", 256, integrated_all_shared = shared, env = env, windows = windows
+        )
+
+    assert default(True, True)
+    assert not default(False, True)
+    assert not default(True, False)
+    assert not default(True, True, {lc._RESIDENT_MOE_UBATCH_EXT_ENV: "0"})
+    assert lc._resident_moe_ubatch_entry("qwen35moe", n_experts = 256) is None
+
+
 @pytest.mark.parametrize(
     "commit, need, short, slack, trimmable, left",
     [
         (56000, 52039, 3896, 0, 9000, 7857),
         (56000, 52039, 3896, 0, 1000, 4961),
         (56000, 48000, 4096, 5000, 9000, 8000),
-        (None, 1000, 0, 0, 0, 0),
     ],
 )
 def test_commit_left_after_auto_gives_context_back(
