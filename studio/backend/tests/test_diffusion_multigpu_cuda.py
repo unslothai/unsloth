@@ -408,12 +408,12 @@ def test_moss_image_pairs_on_two_cards_and_survives_a_full_second_card():
         router.drop_replica()  # what a load does when its LoRAs change
         assert torch.equal(draw(strength), reference), strength
         assert router.replica is not None and router.disabled_reason is None
-    assert router.stats["pairs_parallel"] > 0
+    assert router.stats["steps_parallel"] > 0
 
     def full(*_args, **_kwargs):
         raise torch.cuda.OutOfMemoryError("CUDA out of memory")
 
     router.replica.layers[2].forward = full
     assert torch.equal(draw(0.0), references[0.0])
-    assert router.stats["replica_failures"] == 1
+    assert router.stats["replica_failures"] == 1 and router.replica is None
     dit.forward = plain
