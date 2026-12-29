@@ -654,6 +654,7 @@ import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/proj
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
+import { noteSentMessage } from "@/features/chat/utils/typed-sites";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
@@ -10236,6 +10237,8 @@ const EditComposer: FC = () => {
   const researchActive = useThreadResearchActive();
   const editEmpty = useAuiState(({ composer }) => composer.isEmpty);
   const inCharacterChat = useInCharacterChat();
+
+  useEffect(() => noteSentMessage(aui.message().getState()), [aui]);
 
   useAuiEvent("thread.runEnd", () => {
     if (!resendAfterCancelRef.current) {

@@ -149,7 +149,8 @@ import {
   mcpUiReplayImages,
 } from "../mcp-apps/mcp-ui";
 import { isMcpToolName } from "../utils/mcp-tool-name";
-import { parseNetworkRequest, userNamedHost } from "../utils/network-request";
+import { parseNetworkRequest } from "../utils/network-request";
+import { userTypedHost } from "../utils/typed-sites";
 import { userMessageIdRequestField } from "../utils/rewind";
 import {
   type McpImage,
@@ -8765,7 +8766,7 @@ export function createOpenAIStreamAdapter(
                   const request = parseNetworkRequest(toolEvent.network_request);
                   if (
                     request?.kind === "website" &&
-                    userNamedHost(request.host, userTexts(survivingMessages).join("\n"))
+                    userTypedHost(request.host, survivingMessages)
                   ) {
                     void resolveNetworkRequest(request.sessionId, request.id, "allow").catch(
                       () => undefined,

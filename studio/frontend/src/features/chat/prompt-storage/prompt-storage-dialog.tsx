@@ -2064,6 +2064,7 @@ function PromptDetail({
         />
       ) : (
         <textarea
+          data-chat-prompt=""
           value={text}
           onChange={(e) => update({ text: e.target.value })}
           placeholder="Prompt text..."
@@ -2237,6 +2238,7 @@ function NewPromptForm({
         className="w-full shrink-0 rounded-full border-0 bg-background/80 px-3 py-2 text-sm font-medium ring-1 ring-border/60 outline-none focus:ring-ring transition-shadow"
       />
       <textarea
+        data-chat-prompt=""
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder="Write your prompt here..."
