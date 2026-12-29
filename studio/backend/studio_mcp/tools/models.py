@@ -405,7 +405,6 @@ async def _chat_may_load(
 
 
 def _h3_gguf_on_card(repo: str) -> bool:
-    """The video load route's own device pick for a MiniMax-H3 GGUF."""
     from core.inference.diffusion_device import resolve_diffusion_device_target
     from core.inference.sd_cpp_args import forces_cpu_backend
     from core.inference.video import h3_gguf_engine
@@ -456,7 +455,7 @@ async def _refuse_certain_chat_unload(
     from utils.multi_model_settings import get_multi_model_mode
 
     if torch_absent() and not placement.is_gguf(model, None):
-        return  # The download plan says that it needs PyTorch, which no setting changes.
+        return  # The download plan needs PyTorch, which no setting changes.
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
         unsized = await asyncio.to_thread(_h3_gguf_unloads_chat, owner, model)
