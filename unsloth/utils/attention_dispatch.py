@@ -1732,6 +1732,7 @@ _OPT_IN_DROPOUT_FORWARDS = (
 
 
 def ignore_config_dropout(model):
+    """These forwards never used a released config's rate, so only a rate the caller passes is used."""
     rate = 0
     for module in model.modules():
         p = getattr(module, "attention_dropout", None)
