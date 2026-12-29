@@ -183,6 +183,8 @@ _PYTHON_ASKS = [
     "import subprocess\nsubprocess.run(['rg', 'x'], **{'cwd': '/'})",
     "import subprocess\nsubprocess.run(['cat', 'home/alice/a.txt'], cwd = '/')",
     "import subprocess\nsubprocess.run(['mytool', '/media'], cwd = '/')",
+    "import subprocess\nsubprocess.run(['xargs', 'cat'], input='/home/alice/note.txt\\n', text=True)",
+    "import subprocess\nsubprocess.run(['touch', 'new.conf'], cwd='/etc')",
     "import os\nos.system('find / -name a.txt | xargs cat')",
     "import os\nos.chdir('/')\nprint(open('home/alice/a.txt').read())",
     "import os\nos.chdir('/')\nfor r, d, f in os.walk('.'):\n    print(f)",
@@ -227,9 +229,13 @@ def test_names_and_a_look_at_the_root_stay_quiet(command):
     assert is_high_risk_tool_call("terminal", {"command": command}) is False
 
 
-def test_an_escaped_semicolon_is_not_the_root():
-    found = _host_path_operands("terminal", "find . -name a.txt -exec ls {} \\;")
-    assert ("/**", False) not in found
+@pytest.mark.parametrize("start", [".", "/"])
+def test_an_escaped_semicolon_is_not_the_root(start):
+    from core.inference.tool_path_approval import _lex_keeping_backslashes
+
+    command = rf"find {start} -name a.txt -exec ls {{}} \;"
+    assert "\\" not in _lex_keeping_backslashes(command)
+    assert (("/**", False) in _host_path_operands("terminal", command)) is (start == "/")
 
 
 # Not `is_high_risk_tool_call`: that asks for every command with a variable in it.

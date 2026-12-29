@@ -2024,6 +2024,9 @@ _WINDOWS_SPELLING_RE = re.compile(r"(?:^|[\s'\"=])[A-Za-z]:(?![:\s])|\\\\[^\\/]|
 
 
 def _lex_keeping_backslashes(text: str) -> "list[str] | None":
+    # Non-POSIX shlex splits find's \; into a Windows root and a separator.
+    if "\\;" in text:
+        text = re.sub(r"(?<!\S)\\;", ";", text)
     try:
         lexer = shlex.shlex(text, posix = False, punctuation_chars = ";&|()")
         lexer.whitespace_split = True
@@ -2835,10 +2838,13 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         """Shell operand scanning judges `cp a /etc/b` a write, not a read."""
         words: "list[str]" = []
         keywords = _call_keywords(call)
-        starts_at_root = at_root or any(k.arg == "cwd" and is_root(k.value) for k in keywords)
+        root_cwds = {k.value for k in keywords if k.arg == "cwd" and is_root(k.value)}
         argv = [*call.args, *(k.value for k in keywords if k.arg in ("args", "cmd", "command"))]
-        for argument in argv:
+        # Keep stdin and working-directory operands; only a root cwd is modeled by cd below.
+        for argument in (*call.args, *(k.value for k in call.keywords)):
             for piece in ast.walk(argument):
+                if piece in root_cwds:
+                    continue
                 if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
                     words.extend(_shell_words(piece.value))
                 elif isinstance(piece, ast.Name):
@@ -2850,7 +2856,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                         words.extend(_shell_words(path))
         # `executable =` launches that binary; argv[0] is only the child's name for itself.
         for keyword in keywords:
-            if keyword.arg in ("executable", "cwd"):
+            if keyword.arg == "executable":
                 add(keyword.value, False)
         head = argv[0] if argv else None
         if isinstance(head, (ast.List, ast.Tuple)) or (
@@ -2870,7 +2876,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             ):
                 operands.extend(_inline_code_operands(literals[index + 1]))
         if words:
-            command = ["cd", "/", ";"] * starts_at_root + words
+            command = ["cd", "/", ";"] + words if at_root or root_cwds else words
             operands.extend(_terminal_path_operands(command))
             bases = list(map(_token_command_base, words))
             if not _NAME_LISTERS.keys().isdisjoint(bases):
