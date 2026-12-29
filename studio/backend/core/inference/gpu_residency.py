@@ -116,14 +116,25 @@ def _weights_place(owner: str) -> str:
     # Weights parked in RAM pass through the card inside the headroom.
     if "--offload-to-cpu" in flags:
         return "ram"
-    if not getattr(server, "weights_read", True):
-        return "pending"
-    return "ram" if "--params-backend" in flags else "card"
+    return "card" if getattr(server, "weights_read", True) else "pending"
 
 
 def _unallocated_when_loaded_mib(owner: str, need: dict, gpu: int) -> int:
     pending = _weights_place(owner) == "pending"
     return int(need[gpu] if pending else getattr(need, "headroom_mib", 0))
+
+
+def _weights_on_card_mib(owner: str, need: dict, gpu: int) -> int:
+    if _weights_place(owner) != "card":
+        return 0
+    weights = max(0, int(need[gpu]) - int(getattr(need, "headroom_mib", 0)))
+    state = getattr(_media_engine(owner), "_state", None)
+    if "te=cpu" not in tuple(getattr(state, "offload_flags", None) or ()):
+        return weights
+    from core.inference.diffusion_memory import file_size_mib
+
+    held = (state.files.diffusion_model, state.files.vae)
+    return min(weights, sum(file_size_mib(path) or 0 for path in held if path))
 
 
 def media_owner_held_mib(owner: str) -> Optional[int]:
@@ -135,11 +146,9 @@ def media_owner_held_mib(owner: str) -> Optional[int]:
         loading, generating = _media_busy(owner)
         if loading:
             return None
-        if not generating and _weights_place(owner) != "card":
-            return None
-        headroom = 0 if generating else int(getattr(need, "headroom_mib", 0))
-        total = sum(max(0, int(mib) - headroom) for mib in need.values())
-        return total or None
+        if generating:
+            return sum(map(int, need.values())) or None
+        return sum(_weights_on_card_mib(owner, need, gpu) for gpu in need) or None
     except Exception:  # noqa: BLE001
         return None
 
@@ -1317,8 +1326,8 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         if row.get("metal"):
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)
-        if own is not None and gpu in own and _weights_place(owner) == "card":
-            free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
+        if own is not None and gpu in own:
+            free += _weights_on_card_mib(owner, own, gpu)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
         short = mib + FIT_MARGIN_MIB - free
         if kind in ("image", "video") and row.get("apu_pool"):
