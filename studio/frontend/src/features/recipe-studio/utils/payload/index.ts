@@ -2,5 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export { buildRecipePayload } from "./build-payload";
+export { buildStudioPayload } from "./build-studio-payload";
 export { createEmptyRecipePayload } from "./empty";
 export type { RecipePayload, RecipePayloadResult } from "./types";

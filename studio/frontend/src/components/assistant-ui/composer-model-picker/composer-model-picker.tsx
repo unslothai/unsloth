@@ -199,6 +199,7 @@ import { type TranslationKey, translate, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { upgradeAction } from "@/lib/full-install-prompt";
 import { richText } from "@/lib/rich-text";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
@@ -2432,6 +2433,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const hidesCheckpoints = usePlatformStore(
     (s) => chatOnlyKnown && !servesMlx && !s.isCpuTrainingHost(),
   );
+  const needsFullInstall = usePlatformStore(
+    (s) => hidesCheckpoints && s.chatOnlyReason === "no_torch",
+  );
   const checkpointEngine = useCheckpointEngineInstalled(open);
   const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const recommended = useMemo<ModelOption[]>(() => {
@@ -4517,6 +4521,28 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       return {
         title: t("composerModelPicker.empty.noFavorites"),
         hint: t("composerModelPicker.empty.noFavoritesHint"),
+      };
+    }
+    if (
+      needsFullInstall &&
+      ((viewed === DEVICE_TAB && inventory.cachedModels.length > 0) ||
+        (viewed === RECOMMENDED_TAB && formatFilter === "safetensors"))
+    ) {
+      const upgrade = upgradeAction();
+      return {
+        title: t("composerModelPicker.empty.noModels"),
+        hint: t("composerModelPicker.empty.needsFullInstall"),
+        actions: upgrade && [
+          {
+            label: t("settings.general.fullInstall.action"),
+            primary: true,
+            row: 0,
+            run: () => {
+              setOpen(false);
+              upgrade.onClick();
+            },
+          },
+        ],
       };
     }
     if (viewed === DEVICE_TAB) {
