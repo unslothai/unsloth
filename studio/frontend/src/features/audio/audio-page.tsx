@@ -3205,6 +3205,7 @@ export function AudioPage({
               )}
               <div className={wallOpen || storyOpen ? "hidden" : "contents"}>
               <SimplePage
+                active={active}
                 tool={pageTool}
                 favorite={favoritesOpen}
                 tools={
