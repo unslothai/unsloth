@@ -157,6 +157,7 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
         "aligner": None,
         "cpu_only": False,
         "max_seconds": None,
+        "live": False,
     }
     try:
         resolved_engine = _engine_for(model, engine)
@@ -172,7 +173,10 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
             return result
         from core.inference.audio_cpp_models import CPU_ONLY_FAMILIES
 
+        from core.inference.stt_live import family_streams
+
         result["family"] = family
+        result["live"] = family_streams(family)
         result["cpu_only"] = family in CPU_ONLY_FAMILIES
         result["speakers"] = family in _SPEAKER_FAMILIES
         from core.inference.stt_audiocpp_sidecar import PROMPT_HINT_FAMILIES
@@ -208,5 +212,6 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
             vocabulary = False,
             translate = False,
             aligner = None,
+            live = False,
         )
     return result

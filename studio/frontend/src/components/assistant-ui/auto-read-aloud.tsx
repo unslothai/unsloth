@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { decideAutoRead, useChatActive } from "@/features/chat";
+import { decideAutoRead, useChatActive, useChatRuntimeStore } from "@/features/chat";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
 import { dictationRecording } from "@/features/chat/adapters/dictation-progress";
@@ -23,6 +23,7 @@ export const AutoReadAloud: FC = () => {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const loading = useAuiState(({ thread }) => thread.isLoading);
   const scheduledPending = useUnseenScheduledRuns((state) => state.pendingReadAloudThreadId);
+  const voiceActive = useChatRuntimeStore((s) => s.voiceMode === "active");
   const lastId = useAuiState(({ thread }) => thread.messages.at(-1)?.id);
   const lastStatus = useAuiState(
     ({ thread }) => thread.messages.at(-1)?.status?.type,
@@ -43,6 +44,8 @@ export const AutoReadAloud: FC = () => {
     pendingRef.current = false;
     if (decision.kind !== "speak" || !active) return;
     if (!autoReads()) return;
+    // Voice mode speaks the reply itself: a second read-aloud doubled it and talked over barge-ins.
+    if (useChatRuntimeStore.getState().voiceMode === "active") return;
     if (lastSpokenRef.current === decision.messageId) return;
     if (dictationRecording()) return;
     lastSpokenRef.current = decision.messageId;
@@ -82,6 +85,7 @@ export const AutoReadAloud: FC = () => {
     if (state.messages.length === 0) return;
     const decision = decideAutoRead(state.messages);
     if (decision.kind === "wait") return;
+    if (voiceActive) return;
     if (!useUnseenScheduledRuns.getState().takeReadAloud(remoteId)) return;
     const { ttsEnabled, autoReadAloud } = useVoiceSettingsStore.getState();
     const source = state.messages.at(-1)?.metadata?.custom?.scheduledTask as
@@ -105,7 +109,7 @@ export const AutoReadAloud: FC = () => {
     } catch {
       // Manual reading still works.
     }
-  }, [active, aui, lastId, lastStatus, loading, remoteId, scheduledPending]);
+  }, [active, aui, lastId, lastStatus, loading, remoteId, scheduledPending, voiceActive]);
 
   // Old runtimes would speak over the next chat.
   useEffect(() => {

@@ -22,18 +22,13 @@ import { formatBytes } from "@/features/hub/lib/format";
 import { listGgufVariants } from "@/features/hub/inventory/api";
 import { useT } from "@/i18n";
 import { MicIcon } from "@/lib/mic-icon";
-import { toast } from "@/lib/toast";
 import { type ReactNode, useEffect, useState } from "react";
-import { trackSttDownload } from "../lib/stt-download-mirror";
+import { downloadSttNow } from "../lib/stt-download-now";
 import {
   type SttDownloadRequest,
   useSttDownloadPromptStore,
 } from "../stores/stt-download-prompt-store";
-import {
-  sttModelName,
-  sttModelSize,
-  useVoiceSettingsStore,
-} from "../stores/voice-settings-store";
+import { sttModelName, sttModelSize } from "../stores/voice-settings-store";
 
 function highlightModel(text: string, model: string): ReactNode {
   const at = model ? text.indexOf(model) : -1;
@@ -52,8 +47,12 @@ export function SttDownloadPrompt() {
   const pending = useSttDownloadPromptStore((s) => s.pending);
   const dismiss = useSttDownloadPromptStore((s) => s.dismiss);
   const hfToken = useHfTokenStore((state) => state.token);
-  const pendingModel = pending?.model ?? null;
-  const variant = pending?.ggufVariant ?? null;
+  // Keep drawing the last request while the dialog fades out, not "Download ?".
+  const [lastShown, setLastShown] = useState(pending);
+  if (pending && pending !== lastShown) setLastShown(pending);
+  const shown = pending ?? lastShown;
+  const pendingModel = shown?.model ?? null;
+  const variant = shown?.ggufVariant ?? null;
   // Package folders have no curated size, so read the cached listing.
   const [listedSize, setListedSize] = useState<{
     model: string;
@@ -82,28 +81,8 @@ export function SttDownloadPrompt() {
     };
   }, [pendingModel, variant, hfToken]);
 
-  const confirm = async (request: SttDownloadRequest) => {
-    // Change the engine only on accept; cancel must leave it unchanged.
-    if (request.selectLocalEngine) {
-      useVoiceSettingsStore.getState().setDictationEngine("model");
-    }
-    try {
-      const download = await startSttDownload(
-        request.model,
-        hfApiToken(hfToken),
-        undefined,
-        request.ggufVariant,
-      );
-      trackSttDownload(request.model, {
-        ggufVariant: request.ggufVariant ?? null,
-        downloadId: download.download_id,
-      });
-    } catch (error) {
-      toast.error(t("settings.voice.dictation.sttDownloadFailed"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
-    }
-  };
+  const confirm = (request: SttDownloadRequest) => downloadSttNow(request);
+  const voiceCopy = shown?.voice === true;
 
   const size = pendingModel
     ? sttModelSize(pendingModel) ||
@@ -129,19 +108,24 @@ export function SttDownloadPrompt() {
             })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {pending?.note
-              ? [pending.note, size && `About ${size}.`]
+            {shown?.note
+              ? [shown.note, size && `About ${size}.`]
                   .filter(Boolean)
                   .join(" ")
               : highlightModel(
                   pendingModel && size
-                    ? t("settings.voice.dictation.sttDownloadConfirmBody", {
-                        model: sttModelName(pendingModel),
-                        size,
-                      })
-                    : t("settings.voice.dictation.sttDownloadConfirmBodyUnsized", {
-                        model: sttModelName(pendingModel ?? ""),
-                      }),
+                    ? t(
+                        voiceCopy
+                          ? "settings.voice.dictation.sttDownloadConfirmBodyVoice"
+                          : "settings.voice.dictation.sttDownloadConfirmBody",
+                        { model: sttModelName(pendingModel), size },
+                      )
+                    : t(
+                        voiceCopy
+                          ? "settings.voice.dictation.sttDownloadConfirmBodyVoiceUnsized"
+                          : "settings.voice.dictation.sttDownloadConfirmBodyUnsized",
+                        { model: sttModelName(pendingModel ?? "") },
+                      ),
                   sttModelName(pendingModel ?? ""),
                 )}
           </AlertDialogDescription>

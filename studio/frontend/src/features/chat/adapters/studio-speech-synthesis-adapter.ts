@@ -21,10 +21,11 @@ import { stripSearchImageTokens } from "../search-images/search-images";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { markdownToSpeechText } from "../utils/speech-text";
 import { splitIntoSentences } from "../voice/speech-text";
+import type { VoiceReference } from "../voice/voice-pin";
 import { canProbeLinuxVoice, linuxVoiceAvailable, speakLinuxVoice } from "../voice/linux-system-voice";
 import { ensureSpeechModel, SpeechModelNotLoadedError } from "../voice/speech-model-loader";
 import { type SpeechVoiceOverride, routeSpeech, speechIsAutomatic } from "../voice/speech-routing";
-import { planTtsChunk } from "../voice/tts-chunk-plan";
+import { planTtsChunk, spokenChunk } from "../voice/tts-chunk-plan";
 
 export function findTtsVoice(
   voiceURI: string,
@@ -309,6 +310,7 @@ function readAloudError(
   detail: string,
   model: string | null,
   voiceId: string,
+  readAloud: boolean,
   characterVoice = false,
 ): Error {
   if (/no model loaded|not an audio model/i.test(detail)) {
@@ -316,13 +318,14 @@ function readAloudError(
       "No Unsloth speech model is loaded. Open Audio and load one, then try again.",
     );
   }
-  if (model && /downloaded but not loaded|is not loaded/i.test(detail)) {
+  if (readAloud && model && /downloaded but not loaded|is not loaded/i.test(detail)) {
     return new Error(
       "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio.",
     );
   }
   // Only this 404 is about the voice; another one must not drop the user's choice.
-  if (voiceId && /saved voice no longer exists/i.test(detail)) {
+  // Voice mode names its own voice, so the setting is not the stale one.
+  if (readAloud && voiceId && /saved voice no longer exists/i.test(detail)) {
     if (characterVoice) {
       return new Error("This character's saved voice no longer exists. Pick another one in the character's Voice section.");
     }
@@ -339,9 +342,37 @@ function readAloudError(
   return new Error(detail);
 }
 
+export type TtsTiming = { resolve_ms?: number; synth_ms?: number };
+
+type StudioTtsOptions = {
+  model: string;
+  voiceId: string;
+  speaker?: string;
+  reference?: VoiceReference;
+  audioOptions?: Record<string, boolean | number | string>;
+};
+
+/** The picked speaker overrides any voice in the model options. */
+export function ttsAudioOptions(
+  options: Pick<StudioTtsOptions, "speaker" | "audioOptions"> | undefined,
+): { audio_options?: Record<string, boolean | number | string> } {
+  const merged = {
+    ...options?.audioOptions,
+    ...(options?.speaker ? { voice: options.speaker } : {}),
+  };
+  return Object.keys(merged).length ? { audio_options: merged } : {};
+}
+
 async function postSpeech(
   text: string,
-  target: { model?: string; voice_id?: string; voice?: string },
+  target: {
+    model?: string;
+    voice_id?: string;
+    voice?: string;
+    reference_input_id?: string;
+    reference_text?: string;
+    audio_options?: Record<string, boolean | number | string>;
+  },
   signal?: AbortSignal,
 ): Promise<Response> {
   const reply = await authFetch("/api/inference/audio/generate", {
@@ -359,20 +390,26 @@ async function postSpeech(
   return readPaddedReply(reply);
 }
 
-async function speechClip(response: Response): Promise<string> {
+async function speechClip(
+  response: Response,
+  voiceMode = false,
+): Promise<{ data: string; timing?: TtsTiming }> {
   const data = (await response.json()) as {
     audio?: { data?: string };
     choices?: { finish_reason?: string }[];
+    timing?: TtsTiming | null;
   };
   if (!data.audio?.data) {
     throw new Error("The TTS model returned no audio.");
   }
   if (data.choices?.[0]?.finish_reason === "length") {
     toast.warning(
-      "Read aloud stopped at the speech model's length limit before the end of the reply.",
+      voiceMode
+        ? "Speech stopped at the speech model's length limit before the end of the text."
+        : "Read aloud stopped at the speech model's length limit before the end of the reply.",
     );
   }
-  return data.audio.data;
+  return { data: data.audio.data, timing: data.timing ?? undefined };
 }
 
 export async function requestReplySpeech(
@@ -383,7 +420,7 @@ export async function requestReplySpeech(
   const voice = builtinVoiceFor(useVoiceSettingsStore.getState().ttsStudioBuiltinVoices, model);
   const response = await postSpeech(text, { model, ...(voice ? { voice } : {}) }, signal);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return speechClip(response);
+  return (await speechClip(response)).data;
 }
 
 export async function generateStudioTtsAudio(
@@ -391,17 +428,33 @@ export async function generateStudioTtsAudio(
   signal?: AbortSignal,
   voiceId?: string,
   speechModel?: { path: string; variant?: string; automatic: boolean },
+  voiceMode?: StudioTtsOptions,
 ): Promise<string> {
-  const ttsStudioVoiceId = voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
-  const model = speechModel
+  return (await generateStudioTtsClip(text, signal, voiceMode, voiceId, speechModel)).url;
+}
+
+export async function generateStudioTtsClip(
+  text: string,
+  signal?: AbortSignal,
+  options?: StudioTtsOptions,
+  voiceId?: string,
+  speechModel?: { path: string; variant?: string; automatic: boolean },
+): Promise<{ url: string; timing?: TtsTiming }> {
+  const ttsStudioVoiceId = options
+    ? options.voiceId
+    : voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
+  const model = options
+    ? options.model
+    : speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
   const settings = useVoiceSettingsStore.getState();
-  if (model && !speechModel && model !== settings.ttsStudioLastModel) {
+  if (model && !options && !speechModel && model !== settings.ttsStudioLastModel) {
     settings.setTtsStudioLastModel(model);
   }
   let builtinVoice = "";
-  if (!ttsStudioVoiceId && !(!voiceId && settings.ttsStudioVoiceId)) {
+  // Voice mode has its own voice picker: read aloud's built-in speaker is not its choice.
+  if (!options && !ttsStudioVoiceId && !(!voiceId && settings.ttsStudioVoiceId)) {
     const voices = settings.ttsStudioBuiltinVoices;
     builtinVoice = builtinVoiceFor(
       voices,
@@ -423,6 +476,10 @@ export async function generateStudioTtsAudio(
       ...(model ? { model } : {}),
       ...(ttsStudioVoiceId ? { voice_id: ttsStudioVoiceId } : {}),
       ...(builtinVoice ? { voice: builtinVoice } : {}),
+      ...(!ttsStudioVoiceId && options?.reference
+        ? { reference_input_id: options.reference.inputId, reference_text: options.reference.text }
+        : {}),
+      ...ttsAudioOptions(options),
     },
     signal,
   );
@@ -432,10 +489,25 @@ export async function generateStudioTtsAudio(
       formatApiErrorBody(body) ?? `HTTP ${response.status}`,
       model,
       ttsStudioVoiceId,
+      !options,
       Boolean(voiceId),
     );
   }
-  return `data:audio/wav;base64,${await speechClip(response)}`;
+  const { data, timing } = await speechClip(response, Boolean(options));
+  return { url: `data:audio/wav;base64,${data}`, timing };
+}
+
+export async function uploadVoiceReference(wav: ArrayBuffer, signal?: AbortSignal): Promise<string> {
+  const response = await authFetch("/api/inference/audio/inputs?name=voice-mode.wav", {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav" },
+    body: wav,
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const record = (await response.json()) as { id?: string };
+  if (!record.id) throw new Error("The server kept no clip.");
+  return record.id;
 }
 
 type CustomTtsOverride = Pick<SpeechVoiceOverride, "providerId" | "providerModel" | "providerInstructions">;
@@ -567,7 +639,7 @@ export function readAloudChunks(text: string): string[] {
         waitedMs: 0,
       }),
     );
-    chunks.push(pending.splice(0, take).join(" "));
+    chunks.push(spokenChunk(pending.splice(0, take)));
   }
   return chunks;
 }

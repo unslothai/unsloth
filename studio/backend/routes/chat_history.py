@@ -1293,8 +1293,19 @@ async def delete_threads(
     await run_in_threadpool(_forget_claude_agent_sessions, payload.ids)
     await run_in_threadpool(_forget_prompts, payload.ids)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(_remove_voice_log_rows, payload.ids, current_account_id())
     await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
+
+
+def _remove_voice_log_rows(thread_ids, account: str) -> None:
+    try:
+        from core.inference import voice_log
+        voice_log.delete_thread_rows(thread_ids, account)
+    except Exception:  # noqa: BLE001 - deletion must still complete
+        logger.warning(
+            "Could not remove the voice decision log rows for %s", thread_ids, exc_info = True
+        )
 
 
 class TemporaryChatsEnded(BaseModel):
@@ -1316,6 +1327,7 @@ def end_temporary_chats(
         if thread_id in busy or not remove_tool_outputs(thread_id):
             kept.append(thread_id)
         _forget_prompts([thread_id])
+        _remove_voice_log_rows([thread_id], current_account_id())
     return {"kept": kept}
 
 
@@ -2270,6 +2282,7 @@ async def delete_project(
     await run_in_threadpool(_forget_claude_agent_sessions, member_ids)
     await run_in_threadpool(_forget_prompts, member_ids)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(_remove_voice_log_rows, member_ids, current_account_id())
     await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
         from core.inference.tools import (
@@ -2922,6 +2935,9 @@ async def clear_history(
     )
     await run_in_threadpool(_forget_prompts, thread_ids + cleared)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(
+        _remove_voice_log_rows, list(dict.fromkeys(thread_ids + cleared)), current_account_id()
+    )
     await run_in_threadpool(reclaim_free_space)
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
     await run_in_threadpool(drop_attachment_copies, files)

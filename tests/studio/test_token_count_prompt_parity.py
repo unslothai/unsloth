@@ -211,6 +211,12 @@ export function estimateTokens(messages: any[]): number {
   );
 }
 
+// Voice mode is off in the recount: these shape a voice turn only.
+const getVoiceMode = () => "off";
+const useVoiceSettingsStore = { getState: () => ({ voiceThinking: false, replyInstruction: "none" }) };
+const reasoningForTurn = ({ enabled }: { enabled: boolean }) => enabled;
+const requestReasoningEffort = <T,>(effort: T, _levels: readonly T[]): T => effort;
+
 // ---- PRELUDE ENDS: verbatim studio source follows ----
 """
 
@@ -361,7 +367,8 @@ def test_the_request_path_clamps_the_effort_the_same_way():
     src = " ".join(read(ADAPTER).split())
     # Extra arguments are fine if both sites pass the same store fields; this guards against drift.
     calls = re.findall(
-        r"clampReasoningEffortToLevels\( (reasoningEffort, reasoningEffortLevels,[^()]*)\)", src
+        r"clampReasoningEffortToLevels\( requestReasoningEffort\((reasoningEffort, reasoningEffortLevels)(?:, sideChat)?\), ([^()]*)\)",
+        src,
     )
     assert len(calls) == 2, (
         "expected the request build and the token recount to clamp the local effort against "

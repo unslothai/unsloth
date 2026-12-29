@@ -226,7 +226,7 @@ def test_cuda_graphs_are_off_only_for_families_that_wedge_with_them(
     monkeypatch.setattr(srv.subprocess, "Popen", spy)
     monkeypatch.delenv("GGML_CUDA_DISABLE_GRAPHS", raising = False)
     nemotron = _model("Nemotron-3.5-ASR-Streaming-0.6B-GGUF", "nemotron_asr", "asr")
-    for model, disabled in ((nemotron, "1"), (CANARY, None)):
+    for model, disabled in ((nemotron, "1"), (CANARY, None), (KOKORO, "1")):
         srv.AudioCppServer.start(model, str(tmp_path / "m.gguf")).stop()
         # A lost port launches again, so check the last launch.
         assert seen[-1].get("GGML_CUDA_DISABLE_GRAPHS") == disabled
@@ -617,3 +617,15 @@ def test_a_server_slow_to_exit_after_kill_does_not_fail_the_restart(tmp_path, mo
     server = srv.AudioCppServer(process, 1, KOKORO, "kokoro", "cuda", config_dir)
     server.stop()
     assert process.killed and not config_dir.exists() and forgotten == []
+
+
+@pytest.mark.parametrize(
+    "inherited, expected",
+    [(None, "4"), ("16", "4"), ("2", "2"), ("0", "4"), ("lots", "4")],
+)
+def test_a_capped_sidecar_clamps_an_inherited_openmp_pool(inherited, expected):
+    from core.inference.audio_cpp_server import _cap_omp_threads
+
+    env = {} if inherited is None else {"OMP_NUM_THREADS": inherited}
+    _cap_omp_threads(env, 4)
+    assert env["OMP_NUM_THREADS"] == expected

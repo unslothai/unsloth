@@ -369,6 +369,8 @@ def _bindings_for(
         return {"transcribe": WorkflowBinding("asr", "transcriptions", None, ("audio",))}
     if task == "sep":
         return {"separate": WorkflowBinding(server_task or "sep", "tasks", None, ("audio",))}
+    if task == "vad":
+        return {"detect": WorkflowBinding("vad", "tasks", None, ("audio",))}
     return {}
 
 
@@ -733,6 +735,8 @@ _RUNTIME_GATED_FAMILIES = frozenset(
     (
         "mira_tts",
         "sopro_tts",
+        "firered_vad",
+        "smart_turn",
         "xtts_v2",
         "zonos3",
         "ming3_tts",
@@ -1014,10 +1018,21 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
         for names, what in (
             (("qwen3_forced_aligner", "mms_forced_aligner"), "Forced-alignment"),
             (("sortformer_diar", "sortformer_diar_v2", "nemotron_3_diar"), "Speaker diarization"),
-            (("pulsevad", "silero_vad", "marblenet_vad"), "Voice activity detection"),
             (("muscriptor", "sheetsage2"), "Music transcription"),
         )
         for name in names
+    ),
+    AudioCppFamily("pulsevad", "vad"),
+    AudioCppFamily("firered_vad", "vad"),
+    AudioCppFamily("smart_turn", "turn"),
+    *(
+        AudioCppFamily(
+            name,
+            "",
+            unsupported = f"Voice activity detection with {what} needs the audio runtime's asset "
+            "bundle, which this install does not include.",
+        )
+        for name, what in (("silero_vad", "Silero VAD"), ("marblenet_vad", "MarbleNet VAD"))
     ),
     AudioCppFamily(
         "personaplex",
@@ -1112,7 +1127,7 @@ def _family_from_spec_tasks(
     request = ((spec or {}).get("options") or {}).get("request") or None
     request = request if isinstance(request, list) else None
     # Order matters: speech first, then music, then transcription; a clone-only family offers Clone alone.
-    for token in ("tts", "vdes", "gen", "asr", "clon", "sep", "s2s"):
+    for token in ("tts", "vdes", "gen", "asr", "clon", "sep", "vad", "s2s"):
         if token not in tokens or (token == "s2s" and not _enhances(spec)):
             continue
         if runtime_knows_family(family) is False:
@@ -1136,6 +1151,8 @@ def _family_from_spec_tasks(
             return AudioCppFamily(family, "music", server_task = "gen", music = music)
         if token == "sep":
             return AudioCppFamily(family, "sep", separation = SeparationSpec())
+        if token == "vad":
+            return AudioCppFamily(family, "vad", server_task = "vad")
         if token == "s2s":
             return AudioCppFamily(family, "sep", server_task = "s2s", separation = _RESTORE)
         return AudioCppFamily(family, "asr", server_task = "asr")
@@ -3503,6 +3520,10 @@ def require_runnable(model: AudioCppModel, task: Optional[str] = None) -> None:
         raise AudioCppModelError(model.unsupported)
     if task == "asr" and model.task != "asr":
         raise AudioCppModelError(f"{model.display_name} is not a speech-to-text model.")
+    if task == "vad" and model.task != "vad":
+        raise AudioCppModelError(f"{model.display_name} is not a voice activity detection model.")
+    if task == "turn" and model.task != "turn":
+        raise AudioCppModelError(f"{model.display_name} is not a turn detection model.")
     # Speech, music and separation models share the main audio slot.
     if task in ("tts", "music") and model.task not in ("tts", "music", "sep"):
         if model.task == "asr":

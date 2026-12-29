@@ -51,6 +51,7 @@ const dictation = loadWithStubs<
     "./dictation-progress": {},
     "@/i18n": {},
     "./studio-web-speech-dictation-adapter": {},
+    "../voice/live-transcript": {},
   },
 );
 

@@ -21,6 +21,17 @@ import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
 import { readGenerationProgress } from "../lib/generation-progress";
 import { connectionModelLabel } from "../claude-agent";
+import { joinWavBase64 } from "../utils/wav-chunks";
+import { getVoiceMode, publishVoiceSpokenAudio } from "../voice/voice-loop-bridge";
+import { reasoningForTurn, wantsSpokenReply } from "../voice/voice-models";
+import { useVoiceSettingsStore } from "../../settings/stores/voice-settings-store";
+import { isVoiceClip } from "@/features/chat/voice/voice-clip";
+import {
+  consumePendingFiller,
+  consumePendingReplace,
+  replaceSystemNote,
+  fillerSystemNote,
+} from "@/features/chat/voice/voice-notes";
 import { externalModelLabel } from "../lib/external-model-label";
 import { minPSamplingPayload } from "../lib/min-p-policy";
 import {
@@ -32,6 +43,8 @@ import {
   type ImageDisclosure,
   modelVisibleMessage,
   toolOnlyImages,
+  withHeardCut,
+  withHeardNotes,
 } from "./mcp-image";
 import {
   engineLaunchFieldsFromParams,
@@ -410,6 +423,7 @@ import {
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
+  studioToolsOn,
   noteLoadedModelReasoningMode,
   chatOwnsReasoningEffort,
   reasoningEffortSaved,
@@ -536,6 +550,7 @@ import {
   createReasoningDurationTracker,
   lastReasoningGroupTextLength,
 } from "../utils/reasoning-duration";
+import { noteContinuedText } from "../voice/voice-loop-bridge";
 import { canSpeakReplyDirectly, readReplyAloud } from "../voice/spoken-reply";
 import { resolveLoadMaxSeqLength } from "../presets/preset-policy";
 import type { CachedGgufRepo, CachedModelRepo } from "./chat-api";
@@ -2077,9 +2092,13 @@ function pruneOutboundHistory(
   messages: RunMessages,
   includeReasoningContent: boolean,
 ): RunMessage[] {
-  const history = [...messages];
+  const history = withHeardNotes(messages);
+  // Judged on the heard cut, not the full reply.
   const abandoned = history.map((message) =>
-    isAbandonedAssistantTurn(message, includeReasoningContent),
+    isAbandonedAssistantTurn(withHeardCut(message), includeReasoningContent),
+  );
+  const heardNothing = history.map(
+    (message, index) => abandoned[index] && !isAbandonedAssistantTurn(message, includeReasoningContent),
   );
   // A trailing abandoned turn keeps its prompt.
   let lastSurviving = -1;
@@ -2097,13 +2116,36 @@ function pruneOutboundHistory(
     if (refused || abandoned[index]) {
       if (refused || index < lastSurviving) {
         const last = surviving.at(-1);
-        if (last && last.role === "user") surviving.pop();
+        if (last && last.role === "user") {
+          surviving.pop();
+          const next = refused || !heardNothing[index] ? -1 : nextSurvivor(history, abandoned, index);
+          if (next >= 0 && history[next].role === "user") history[next] = joinedPrompts(last, history[next]);
+        }
       }
       continue;
     }
     surviving.push(message);
   }
   return surviving;
+}
+
+function nextSurvivor(history: readonly RunMessage[], abandoned: readonly boolean[], after: number): number {
+  for (let index = after + 1; index < history.length; index += 1) {
+    if (!abandoned[index] && !isAnthropicRefusalMessage(history[index])) return index;
+  }
+  return -1;
+}
+
+function joinedPrompts(first: RunMessage, next: RunMessage): RunMessage {
+  const attachments = [
+    ...(("attachments" in first && first.attachments) || []),
+    ...(("attachments" in next && next.attachments) || []),
+  ];
+  return {
+    ...next,
+    content: [...first.content, ...next.content],
+    ...(attachments.length > 0 ? { attachments } : {}),
+  } as RunMessage;
 }
 
 function extractImageBase64(input: string): string | undefined {
@@ -2278,7 +2320,7 @@ export function messagesUsePrivateContent(messages: RunMessages): boolean {
   });
 }
 
-function userAudioClips(message: RunMessage): string[] {
+function userAudioClips(message: RunMessage, skipVoiceRecording = false): string[] {
   message = modelVisibleMessage(message);
   const clips: string[] = [];
   for (const part of message.content ?? []) {
@@ -2287,6 +2329,7 @@ function userAudioClips(message: RunMessage): string[] {
   }
   if ("attachments" in message) {
     for (const attachment of message.attachments ?? []) {
+      if (skipVoiceRecording && isVoiceClip(attachment)) continue;
       for (const part of attachment.content ?? []) {
         const base64 = extractAudioPartBase64(part);
         if (base64) clips.push(base64);
@@ -2296,10 +2339,10 @@ function userAudioClips(message: RunMessage): string[] {
   return clips;
 }
 
-function latestUserAudioClips(messages: RunMessages): string[] {
+function latestUserAudioClips(messages: RunMessages, skipVoiceRecording = false): string[] {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message?.role === "user") return userAudioClips(message);
+    if (message?.role === "user") return userAudioClips(message, skipVoiceRecording);
   }
   return [];
 }
@@ -2323,8 +2366,9 @@ function previousAudioTurn(messages: RunMessages, includePendingAudio: boolean) 
 export function findLatestUserAudioBase64(
   messages: RunMessages,
   includePendingAudio = true,
+  skipVoiceRecording = false,
 ): string | undefined {
-  const [first] = latestUserAudioClips(messages);
+  const [first] = latestUserAudioClips(messages, skipVoiceRecording);
   if (first) return first;
 
   const pendingAudio = includePendingAudio
@@ -2359,8 +2403,9 @@ export function hasUncountableChatAudio(
 /** Undefined when empty so text turns stay durable. */
 export function findLatestUserExtraAudioBase64(
   messages: RunMessages,
+  skipVoiceRecording = false,
 ): string[] | undefined {
-  const extra = latestUserAudioClips(messages).slice(1);
+  const extra = latestUserAudioClips(messages, skipVoiceRecording).slice(1);
   return extra.length > 0 ? extra : undefined;
 }
 
@@ -2618,6 +2663,19 @@ async function localCountChatInstructions(
   return withProjectInstructions(threadId, safeSystemPrompt, undefined, { agentsMd: true, clock });
 }
 
+/** The side chat never takes part in voice mode, which is global. */
+function voiceShapesRun(sideChat = false): boolean {
+  return !sideChat && getVoiceMode() === "active";
+}
+
+function turnReasoning(enabled: boolean, sideChat = false): boolean {
+  return reasoningForTurn({
+    enabled,
+    voiceModeOn: voiceShapesRun(sideChat),
+    voiceThinking: useVoiceSettingsStore.getState().voiceThinking,
+  });
+}
+
 /** llama-server falls back to --chat-template-kwargs for omitted reasoning keys. */
 export function buildLocalTokenCountReasoning(
   state = useChatRuntimeStore.getState(),
@@ -2625,13 +2683,14 @@ export function buildLocalTokenCountReasoning(
   const {
     supportsReasoning,
     reasoningStyle,
-    reasoningEnabled,
+    reasoningEnabled: thinkingSetting,
     reasoningEffort,
     reasoningEffortLevels,
     reasoningEffortDefault,
   } = state;
+  const reasoningEnabled = turnReasoning(thinkingSetting);
   const localReasoningEffort = clampReasoningEffortToLevels(
-    reasoningEffort,
+    requestReasoningEffort(reasoningEffort, reasoningEffortLevels),
     reasoningEffortLevels,
     reasoningEffortDefault,
   );
@@ -2642,7 +2701,7 @@ export function buildLocalTokenCountReasoning(
           ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
           : { enable_thinking: false }
         : reasoningStyle === "reasoning_effort"
-          ? reasoningIsOn(state)
+          ? reasoningIsOn({ ...state, reasoningEnabled })
             ? { reasoning_effort: localReasoningEffort }
             : {}
           : { enable_thinking: reasoningEnabled }
@@ -2861,7 +2920,7 @@ export async function resolveChatInstructions(
   systemVariables: unknown,
   readThreadRecord?: ThreadRecordReader,
   // Copies and exports never get AGENTS.md or the global prompt.
-  opts?: { agentsMd?: boolean },
+  opts?: { agentsMd?: boolean; sideChat?: boolean },
 ): Promise<string> {
   const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
@@ -2907,12 +2966,14 @@ async function withProjectInstructions(
   threadId: string | undefined,
   systemPrompt: string,
   readThreadRecord?: ThreadRecordReader,
-  opts?: { agentsMd?: boolean; clock?: Date },
+  opts?: { agentsMd?: boolean; clock?: Date; sideChat?: boolean },
 ): Promise<string> {
-  return composeChatInstructions({
+  const instructions = composeChatInstructions({
     ...(await instructionParts(threadId, readThreadRecord, opts)),
     systemPrompt,
   });
+  // Model-bound only, like AGENTS.md; copies and exports keep the chat's own.
+  return opts?.agentsMd && voiceShapesRun(opts.sideChat) ? await withVoiceReplyShaping(instructions) : instructions;
 }
 
 async function instructionParts(
@@ -2938,6 +2999,24 @@ async function instructionParts(
     ).trim(),
     globalSystemPrompt: resolveGlobalSystemPrompt(clock),
   };
+}
+
+/** Goes last, in what is sent and in the token count alike. */
+// Loaded on use: only a voice turn needs the reply instructions.
+async function withVoiceReplyShaping(instructions: string): Promise<string> {
+  const { replyInstruction, replyInstructionCustom } = useVoiceSettingsStore.getState();
+  const { withReplyInstruction } = await import("../voice/voice-instruction");
+  return withReplyInstruction(instructions, replyInstruction, replyInstructionCustom);
+}
+
+function shouldShapeVoiceReply(sideChat: boolean): boolean {
+  return voiceShapesRun(sideChat) && useVoiceSettingsStore.getState().replyInstruction !== "none";
+}
+
+// Speech waits for the first non-thinking token, so use the lowest level unless voice thinking is on.
+function requestReasoningEffort<T extends string>(effort: T, levels: readonly T[], sideChat = false): T {
+  const clamp = shouldShapeVoiceReply(sideChat) && !useVoiceSettingsStore.getState().voiceThinking;
+  return clamp && levels.length > 0 ? levels[0] : effort;
 }
 
 // Answered once per thread and reused, so sandbox, RAG scope and instructions never mix two projects.
@@ -5196,6 +5275,10 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
+      noteContinuedText(
+        unstable_threadId ?? useChatRuntimeStore.getState().activeThreadId,
+        readContinuationRequest(runConfig)?.partial ?? "",
+      );
       const draftEpoch = useChatRuntimeStore.getState().draftEpoch;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
@@ -5204,6 +5287,7 @@ export function createOpenAIStreamAdapter(
           ? useChatRuntimeStore.getState().activeProjectId
           : undefined;
       const sideContext = options.side?.context() ?? [];
+      const sideChat = options.side !== undefined;
       const mainMessages = options.side?.messages() ?? [];
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -6295,13 +6379,14 @@ export function createOpenAIStreamAdapter(
       const combinedSystemPrompt = characterRun
         ? await withProjectInstructions(resolvedThreadId, characterRun.system, readThreadRecord, {
             agentsMd: true,
+            sideChat,
           })
         : await resolveChatInstructions(
             resolvedThreadId,
             params.systemPrompt,
             params.systemVariables,
             readThreadRecord,
-            { agentsMd: true },
+            { agentsMd: true, sideChat },
           );
       const externalReplyLimit = () =>
         // Claude Code's cap is shared with thinking: send only the connection's saved limit.
@@ -6436,6 +6521,16 @@ export function createOpenAIStreamAdapter(
       const videoBase64 = findLatestUserVideoBase64(survivingMessages);
 
       addSystemInstruction(outboundMessages, disabledToolGuard);
+      const onActiveThread = resolvedThreadId === useChatRuntimeStore.getState().activeThreadId;
+      const spokenFiller = consumePendingFiller(resolvedThreadId, onActiveThread);
+      addSystemInstruction(
+        outboundMessages,
+        spokenFiller ? fillerSystemNote(spokenFiller.phrase) : null,
+      );
+      addSystemInstruction(
+        outboundMessages,
+        consumePendingReplace(resolvedThreadId, onActiveThread) ? replaceSystemNote() : null,
+      );
 
       const blockAttachmentRun = (reason: string): never => {
         toast.error(reason);
@@ -7150,6 +7245,17 @@ export function createOpenAIStreamAdapter(
               afterToolCalls: 0,
             })) ?? []);
       let spokenReplyPart: { type: "text"; text: string } | null = null;
+      const spokenAudioChunks: string[] = [];
+      let spokenJoinedCount = 0;
+      const joinSpokenPart = () => {
+        if (spokenAudioChunks.length === spokenJoinedCount) return false;
+        spokenJoinedCount = spokenAudioChunks.length;
+        spokenReplyPart = {
+          type: "text",
+          text: audioPlayerTag(joinWavBase64(spokenAudioChunks)),
+        };
+        return true;
+      };
       let replyReader: string | null = null;
       let livePreviewBuild = false;
       let nextLiveArgsParseAt = 0;
@@ -7240,13 +7346,14 @@ export function createOpenAIStreamAdapter(
 
       const {
         supportsReasoning,
-        reasoningEnabled,
+        reasoningEnabled: thinkingSetting,
         reasoningAlwaysOn,
         reasoningStyle,
         reasoningEffort,
         reasoningEffortLevels,
         reasoningEffortDefault,
       } = runtime;
+      const reasoningEnabled = turnReasoning(thinkingSetting, sideChat);
       const externalReasoningCaps: ReturnType<
         typeof getExternalReasoningCapabilities
       > =
@@ -7283,12 +7390,12 @@ export function createOpenAIStreamAdapter(
         .reasoningEffortLevels[0] ?? "low") as RequestReasoningEffort;
       const selectedExternalEffort: RequestReasoningEffort =
         clampReasoningEffortToLevels(
-          reasoningEffort,
+          requestReasoningEffort(reasoningEffort, externalReasoningCaps.reasoningEffortLevels, sideChat),
           externalReasoningCaps.reasoningEffortLevels,
           externalReasoningCaps.fallbackEffort,
         ) as RequestReasoningEffort;
       const localReasoningEffort = clampReasoningEffortToLevels(
-        reasoningEffort,
+        requestReasoningEffort(reasoningEffort, reasoningEffortLevels, sideChat),
         reasoningEffortLevels,
         reasoningEffortDefault,
       );
@@ -7320,7 +7427,7 @@ export function createOpenAIStreamAdapter(
             ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
             : { enable_thinking: false }
           : reasoningStyle === "reasoning_effort"
-            ? reasoningIsOn(runtime)
+            ? reasoningIsOn({ ...runtime, reasoningEnabled })
               ? { reasoning_effort: localReasoningEffort }
               : {}
             : { thinking: { type: reasoningEnabled ? "enabled" : "disabled" } }
@@ -7913,9 +8020,20 @@ export function createOpenAIStreamAdapter(
             };
           }
 
+          const toolLoopOn = studioToolsOn({
+            supportsTools,
+            toolsEnabled,
+            codeTools: codeToolsEnabled,
+            mcp: mcpEnabledForChat,
+            rag: ragEnabled || projectRagEnabled,
+            deepResearch: deepResearchArmed,
+            turnTools: localMediaTools.length > 0 || skillTools.length > 0 || stepwiseTools,
+          });
+          const voiceTurnAsText = voiceShapesRun(sideChat) && toolLoopOn;
           const turnAudioBase64 = findLatestUserAudioBase64(
             currentTurnMessages,
             !queuedRunSettings && !continuation,
+            voiceTurnAsText,
           );
           return {
             model:
@@ -7945,15 +8063,16 @@ export function createOpenAIStreamAdapter(
             }),
             ...localSamplingFields(params),
             max_tokens: params.maxTokens,
+            // A fixed seed turns llama.cpp's prompt cache off, so voice omits it.
             ...(params.seed == null ||
+            voiceShapesRun(sideChat) ||
             !modelReadsSamplingSeed(activeModel, runtime.loadedEngine)
               ? {}
               : { seed: params.seed }),
             // Turn-scoped: a stale screenshot made the backend refuse later text turns' durable runs.
             image_base64: findLatestUserImageBase64(currentTurnMessages),
             audio_base64: turnAudioBase64,
-            extra_audio_base64:
-              findLatestUserExtraAudioBase64(currentTurnMessages),
+            extra_audio_base64: findLatestUserExtraAudioBase64(currentTurnMessages, voiceTurnAsText),
             video_base64: findLatestUserVideoBase64(currentTurnMessages),
             cancel_id: cancelId,
             ...(sandboxSessionId ? { session_id: sandboxSessionId } : {}),
@@ -7977,16 +8096,7 @@ export function createOpenAIStreamAdapter(
               : { confirm_tool_calls: permissionMode === "ask" }),
             bypass_permissions: bypassPermissions,
             ...(deepResearchArmed ? { deep_research_armed: true } : {}),
-            ...(supportsTools &&
-              (toolsEnabled ||
-                codeToolsEnabled ||
-                mcpEnabledForChat ||
-                ragEnabled ||
-                projectRagEnabled ||
-                skillTools.length > 0 ||
-                stepwiseTools ||
-                localMediaTools.length > 0 ||
-                deepResearchArmed)
+            ...(toolLoopOn
               ? {
                   enable_tools: true,
                   enabled_tools: [
@@ -8073,10 +8183,19 @@ export function createOpenAIStreamAdapter(
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
               }
-              if (activeModel?.speaks && requestPayload.audio_base64) {
-                if (canSpeakReplyDirectly(requestPayload, activeModel.chatAudio)) {
+              const voiceModeOn = voiceShapesRun(sideChat);
+              if (
+                wantsSpokenReply({
+                  speaks: Boolean(activeModel?.speaks),
+                  turnHasAudio: Boolean(requestPayload.audio_base64),
+                  voiceModeOn,
+                  selectedVoiceModelId: useChatRuntimeStore.getState().selectedVoiceModelId,
+                })
+              ) {
+                if (canSpeakReplyDirectly(requestPayload, activeModel?.chatAudio)) {
                   requestPayload = { ...requestPayload, stop: undefined, modalities: ["text", "audio"] };
-                } else {
+                } else if (!voiceModeOn) {
+                  // Voice mode reads a reply that came without speech itself.
                   replyReader = requestPayload.model;
                 }
               }
@@ -9155,10 +9274,11 @@ export function createOpenAIStreamAdapter(
                   | undefined
               )?.audio?.data;
               if (typeof spokenAudio === "string" && spokenAudio) {
-                spokenReplyPart = {
-                  type: "text",
-                  text: audioPlayerTag(spokenAudio),
-                };
+                spokenAudioChunks.push(spokenAudio);
+                publishVoiceSpokenAudio(resolvedThreadId ?? null, spokenAudio);
+              }
+              // One WAV, at stream end: a new src mid-stream restarts playback.
+              if (Boolean(chunk.choices?.[0]?.finish_reason) && joinSpokenPart()) {
                 replayStateChanged = true;
               }
               let geminiReplayStateChanged = false;
@@ -9784,6 +9904,7 @@ export function createOpenAIStreamAdapter(
           };
           return;
         }
+        joinSpokenPart();
         // Deep Research card replaces this reply, unless the user already pressed Stop.
         if (deepResearchHandoff.question !== null && !runSignal.aborted) {
           try {
@@ -10198,6 +10319,7 @@ export function createOpenAIStreamAdapter(
         // An explicit Stop is an abort too, but must persist its latched "cancelled" reason via the replacement yield below.
         if (!abortSignal.aborted || generationStopRequested) {
           closeReasoningContent();
+          joinSpokenPart();
           const partialText = mergeContinuation(cumulativeText, { final: true });
           const partialContent = buildAssistantContent(partialText);
           const partialTiming = withPriorTiming(
