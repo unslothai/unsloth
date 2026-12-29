@@ -19778,12 +19778,19 @@ def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 # Only these were timed: beside the expert cache a prompt step is long, and the writing chat gets one token in it.
 _WRITE_SHARE_MODELS = ("gemma-4-26b-a4b-it-ud-q4_k_xl", "qwen4-35b-a3b-ud-q4_k_m")
+_WRITE_SHARE_MODELS_T4 = ("gemma-4-26b-a4b-it-ud-q4_k_xl", "qwen4-35b-a3b-ud-q4_k_xl")
+# A PC with 48 GB reports a little less.
+_WRITE_SHARE_T4_MIN_RAM_MIB = 46 * 1024
 
 
-def _writes_beside_long_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _writes_beside_long_prompts(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    models: tuple = _WRITE_SHARE_MODELS,
+) -> bool:
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
-        model.startswith(_WRITE_SHARE_MODELS)
+        model.startswith(models)
         and _extra_args_n_parallel(cmd, env) == 2
         and _moe_cache_on(cmd, env)
         and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
@@ -22294,6 +22301,24 @@ _PIN_OPT_INS = (
         value = "5",
         free_mib = _KV_LEND_FREE_MIB_16,
         cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        max_link_gbps = 16.0,
+    ),
+    # Tesla T4 at PCIe 3.0 x16, timed in a machine with 52 GB of RAM.
+    _PinOptIn(
+        "LLAMA_SERVER_WRITE_SHARE",
+        "UNSLOTH_SERVER_WRITE_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _GEMMA4_ARCHS | _QWEN4_ARCHS,
+        when = lambda cmd, env: _writes_beside_long_prompts(cmd, env, _WRITE_SHARE_MODELS_T4),
+        host = lambda: (
+            _x86_64_linux()
+            and not _is_wsl()
+            and (LlamaCppBackend._host_memory_capacity_mib() or 0) >= _WRITE_SHARE_T4_MIN_RAM_MIB
+        ),
+        value = "5",
+        free_mib = _FREE_MIB_T4,
+        cuda_sms = frozenset({75}),
         min_link_gbps = _PCIE_4_X8_GBPS,
         max_link_gbps = 16.0,
     ),
