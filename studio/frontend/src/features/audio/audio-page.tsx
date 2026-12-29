@@ -3055,7 +3055,7 @@ export function AudioPage({
     <CreatePanel
       kind="audio"
       title="Audio settings"
-      empty={false}
+      empty={storyOpen !== null}
       onApi={
         connection
           ? undefined
@@ -3279,7 +3279,7 @@ export function AudioPage({
                 {stageShown ? transcribeAnnouncement : announcement}
               </output>
             </div>
-            <div className={storyOpen ? "hidden" : "contents"}>{settingsPanel}</div>
+            {settingsPanel}
             </div>
           </SettingsSlot.Provider>
         </div>

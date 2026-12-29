@@ -100,8 +100,10 @@ import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
-import { SidebarLimit } from "@/features/token-limit/sidebar-limit";
-import { useTokenLimitIsOn } from "@/features/token-limit/store";
+import {
+  SidebarLimit,
+  useSidebarLimitShown,
+} from "@/features/token-limit/sidebar-limit";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -1247,7 +1249,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
-  const tokenLimitIsOn = useTokenLimitIsOn();
+  const limitShown = useSidebarLimitShown();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -6998,7 +7000,7 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
-                    tokenLimitIsOn &&
+                    limitShown &&
                       (updateButton
                         ? "pr-[calc(119px*var(--ui-space-scale,1))]"
                         : "pr-[calc(79px*var(--ui-space-scale,1))]"),
@@ -7162,7 +7164,7 @@ export function AppSidebar() {
                 {...updateButton}
                 className={cn(
                   "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
-                  tokenLimitIsOn && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                  limitShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
                 )}
               />
             )}

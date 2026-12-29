@@ -1088,8 +1088,19 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     assert value("1", fit = "on") is value(more = CACHE) is None
     for backend in ("rocm", "vulkan", "cpu"):
         assert value(backend = backend) is None
-    monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
-    assert value() is None
+    for off in ("0", "off"):
+        monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", off)
+        assert value() == value("1") == value(fit = "on") == value(more = CACHE) == "0"
+        assert value(env = {name: "32"}) == "32"
+        assert value(arch = "gemma4") is value(backend = "rocm") is value(backend = "cpu") is None
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libllama.so.1.1.1": ()})
+    assert name not in _run(old, ["--parallel", "2", "--fit", "off"], arch = "qwen4exp")[1]
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
+    cmd = [binary, "-m", "m.gguf", "--parallel", "2", "--fit", "off"]
+    assert backend._pin_opt_in_spawn_env(cmd, {}, (0,)) == {name: "0"}
 
 
 @pytest.mark.parametrize("free, want", [(24080, "64"), (23084, "64"), (20992, None), (15900, None)])
@@ -1108,7 +1119,7 @@ def test_two_chats_beside_the_moe_cache_take_no_mask_over_the_whole_memory(
     assert value(gpu_free_mib = [free, free], n_gpus = 2) is None
     assert value(env = {name: "0"}) == "0"
     monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
-    assert value() is None
+    assert value() == "0"
 
 
 def _whole(

@@ -10,12 +10,12 @@ import secrets
 import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
-__all__ = ["SiteLinks", "html_to_markdown"]
+__all__ = ["SiteLinks", "footer_contact", "html_to_markdown"]
 
 _SKIP_TAGS = frozenset(
     {
@@ -1141,6 +1141,7 @@ class _MarkdownRenderer(HTMLParser):
         self._math_block: bool = False
 
         self._scope_tags = scope_tags
+        self._skipped = _SKIP_TAGS - (scope_tags or frozenset())
         self._scope_depth: int = 0
 
         # One boundary per top-level scope, so many tiny cards cannot clear the gate.
@@ -1829,7 +1830,12 @@ class _MarkdownRenderer(HTMLParser):
                 )
         elif hidden:
             return False
-        if self._scope_tags is not None and tag in self._scope_tags:
+        if (
+            self._scope_tags is not None
+            and tag in self._scope_tags
+            # The footer of an article is its byline or a comment's, not the page's.
+            and (tag != "footer" or self._scope_depth or not self._open_at.get("article"))
+        ):
             self._flush_header_frames()
             if self._scope_depth == 0:
                 if self._page_span_left is not None:
@@ -1876,8 +1882,12 @@ class _MarkdownRenderer(HTMLParser):
                 self._close_header_frames(i, own_tag = tag == "header")
             if closes_header:
                 self._finish_link_closed_at(i)
-        if self._scope_tags is not None and tag in self._scope_tags and self._scope_depth > 0:
-            self._scope_depth -= 1
+        if self._scope_depth > 0:
+            if "footer" in self._scope_tags:
+                # Without its end tag a footer ends with the element around it.
+                self._scope_depth = min(self._scope_depth, len(self._open_at["footer"]))
+            elif tag in self._scope_tags:
+                self._scope_depth -= 1
             if self._scope_depth == 0 and self._scope_seg_start is not None:
                 self.scope_segments.append("".join(self._out[self._scope_seg_start :]))
                 self.scope_dropped.append(self._dropped_chars - self._seg_dropped_start)
@@ -2080,7 +2090,7 @@ class _MarkdownRenderer(HTMLParser):
                 box.append(True)
             self.disclosure_kept = True
             self._disclosure_panels.update(disclosure)
-        if tag in _SKIP_TAGS and not (
+        if tag in self._skipped and not (
             (title_button and (self._heading_marks or self._in_cell))
             or (disclosure and not self._heading_marks)
         ):
@@ -2362,7 +2372,7 @@ class _MarkdownRenderer(HTMLParser):
             self._clear_skip_tags()
             recovered_target = target
         # kept title buttons close through _exit_tag
-        elif tag in _SKIP_TAGS and tag != "button":
+        elif tag in self._skipped and tag != "button":
             return
 
         if tag == "form":
@@ -3313,6 +3323,122 @@ def _place_streamed_parts(source_html: str) -> str:
     return "".join(out)
 
 
+def _prepared(source_html: str) -> str:
+    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
+    return _LONG_DECIMAL_REF.sub(_short_decimal_ref, _place_streamed_parts(source_html))
+
+
+_FOOTER_START = re.compile(r"<footer", re.IGNORECASE)
+_MAX_FOOTER_CHARS = 1_500
+_MAX_FOOTER_LINE_CHARS = 200
+_DASHES = "-‐-―−"
+_HOUR = r"(?:[01]?\d|2[0-4])"
+_HOUR_UNIT = r"\s?(?:[ap]\.?\s?m\b|[hu]\b|uhr\b|uur\b|[時时点點시صم])"
+_CLOCK = rf"{_HOUR}(?:\s?[:.hu]\s?[0-5]\d(?!\.?\d)|{_HOUR_UNIT})"
+# 3.50 | 4.50 are prices
+_CELL_CLOCK = rf"{_HOUR}(?:\s?[:hu]\s?[0-5]\d(?!\.?\d)|(?:\.[0-5]\d)?{_HOUR_UNIT})"
+_UNTIL = rf"[{_DASHES}~〜/]|to|till|until|bis|tot|à|as|às|al?|alle|do|до|至|到|から|إلى"
+_NOT_IN_A_NUMBER = r"(?<![\d.,:/$€£-])"
+_YEAR = r"(?:19|20)\d\d"
+_DATE = r"\d{1,4}(?P<by>[-./])\d{1,2}(?P=by)\d{1,4}(?!(?P=by)?\d)"
+_FOOTER_CONTACT = re.compile(
+    rf"{_NOT_IN_A_NUMBER}{_CLOCK}[^\d\n,;|]{{1,15}}{_CLOCK}"
+    rf"|{_NOT_IN_A_NUMBER}\d{{1,2}}\s?(?:{_UNTIL})\s?{_CLOCK}"
+    rf"|{_NOT_IN_A_NUMBER}{_CELL_CLOCK}[^\d\n,;|]{{0,9}}\|(?:[^\d\n,;|]{{0,9}}\|)?"
+    rf"[^\d\n,;|]{{0,4}}{_CELL_CLOCK}"
+    rf"|\b(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?s?|mo\s?[{_DASHES}]\s?(?:fr|sa|so))\b"
+    rf"[^\d\n]{{1,9}}{_HOUR}\s?(?:{_UNTIL})\s?{_HOUR}(?![\d.,:/{_DASHES}])"
+    r"|\bopen(?:ed)?\s24\s?(?:h\b|hrs?\b|hours\b|/\s?7\b)|\b24 hours a day\b"
+    rf"|tel:\+?\d|(?<![\w/=.-])(?!{_DATE}|{_YEAR}[{_DASHES}\s/]*{_YEAR})"
+    rf"(?=[{_DASHES}+\d\s()./]{{8,}}\d)"
+    rf"(?:\+\d|\(?\d{{2}}|\d[\s.-]\(?\d{{3}})(?:[{_DASHES}\s()./]{{0,3}}\d){{5,13}}(?!\w)"
+    r"|[\w.+-]+@[\w-]+\.\w+",
+    re.IGNORECASE,
+)
+_COPYRIGHT = re.compile(r"©|copyright|all rights reserved", re.IGNORECASE)
+_FOOTER_LINK = re.compile(r"\[(\[?[^\[\]]*\]?)\]\(((?:[^()]|\([^()]*\))*)\)")
+_BARE_HEADING = re.compile(r"#{1,6}\s\D*")
+
+
+def _ascii_digits(text: str) -> str:
+    if text.isascii():
+        return text
+    return re.sub(r"\d", lambda digit: str(int(digit[0])), unicodedata.normalize("NFKC", text))
+
+
+def _has_contact(text: str) -> bool:
+    return _FOOTER_CONTACT.search(_ascii_digits(text)) is not None
+
+
+def _footer_link_words(link: re.Match[str]) -> str:
+    scheme, _, contact = link[2].partition(":")
+    scheme = scheme.lower()
+    if scheme not in ("tel", "mailto"):
+        return link[1]
+    label = _ascii_digits(link[1][:_MAX_FOOTER_LINE_CHARS])
+    contact = unquote(contact.partition("?")[0])
+    if scheme == "tel":
+        number = re.sub(r"\D", "", contact)
+        printed = not re.search("[,;]", contact) and number[-6:] in re.sub(r"\D", "", label)
+    else:
+        printed = contact.strip().lower() in label.replace("\\", "").lower()
+    if printed and _has_contact(label):
+        return link[1]
+    return f"[{link[1]}]({link[2].partition('?')[0]})"
+
+
+def _footer_lines(segment: str, site_links: SiteLinks) -> Iterator[tuple[str, bool]]:
+    heading = ""
+    for marked in _strip_boilerplate_lines(_cleanup(segment), site_links).split("\n"):
+        line = site_links.clean(marked)
+        text = _FOOTER_LINK.sub(_footer_link_words, line).strip()
+        if len(text) > _MAX_FOOTER_LINE_CHARS or not re.search(r"\w", text):
+            continue
+        contact = _has_contact(unquote(text) if "](" in text else text)
+        if not contact:
+            menu = not re.search(r"\w", _FOOTER_LINK.sub("", line)) and (
+                line != marked or not re.search(r"\d", text)
+            )
+            if menu or _COPYRIGHT.search(text):
+                continue
+            if _BARE_HEADING.fullmatch(text):
+                heading = text
+                continue
+        if heading:
+            yield heading, False
+            heading = ""
+        yield text, contact
+
+
+def footer_contact(source_html: str, page_url: str) -> str:
+    if _FOOTER_START.search(source_html) is None:
+        return ""
+    site_links = SiteLinks(page_url)
+    renderer = _new_renderer(_prepared(source_html), frozenset({"footer"}), False, site_links)
+    rule = "\n\n---"
+    parts: list[str] = []
+    room = _MAX_FOOTER_CHARS - len(rule)
+    for segment in reversed(renderer.scope_segments):
+        kept = []
+        remaining = room - 1
+        has_contact = False
+        for line, contact in _footer_lines(segment, site_links):
+            remaining -= len(line) + 1
+            if remaining < 0:
+                break
+            kept.append(line)
+            has_contact |= contact
+        if not has_contact:
+            continue
+        part = "\n\n" + "\n".join(kept)
+        if part not in parts:
+            parts.insert(0, part)
+            room -= len(part)
+        if remaining < 0:
+            break
+    return rule + "".join(parts) if parts else ""
+
+
 def html_to_markdown(
     source_html: str,
     *,
@@ -3321,9 +3447,7 @@ def html_to_markdown(
     max_span_chars: int | None = None,
 ) -> str:
     """Convert HTML to Markdown; site_links records same-site links; max_span_chars caps generated cells."""
-    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
-    source_html = _place_streamed_parts(source_html)
-    source_html = _LONG_DECIMAL_REF.sub(_short_decimal_ref, source_html)
+    source_html = _prepared(source_html)
     span_limit = 2 * len(source_html)
     if max_span_chars is not None:
         span_limit = min(span_limit, max_span_chars)
