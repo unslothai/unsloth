@@ -388,15 +388,36 @@ def one_model(monkeypatch):
 
 
 def test_a_large_card_through_cuda_holds_the_whole_model(own_card, one_model, monkeypatch):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
     before = _offloaded(own_card, monkeypatch, 31_000, "cuda")
     assert "--clip-on-cpu" not in before
     assert own_card(31_000, "cuda") == before[1:]
 
 
-def test_through_cuda_the_room_beside_the_text_encoder_counts_too(own_card, one_model):
-    kept = [m for m in range(8_000, 31_000, 250) if "--offload-to-cpu" not in own_card(m, "cuda")]
-    assert kept == list(range(min(kept), 31_000, 250))
-    assert min(kept) - sum(KLEIN.values()) >= 8_192 + 1_024
+@pytest.mark.parametrize(
+    "family, need_mib, tile",
+    [
+        ("flux.2-klein", 12_000, "2048"),  # RTX 5090, 2048 px: 11,949 MiB above the weights
+        ("z-image", 13_500, "2048"),  # 13,492 MiB
+        ("qwen-image", 8_192, "1024"),
+    ],
+)
+def test_through_cuda_the_largest_picture_has_to_fit_beside_the_whole_model(
+    monkeypatch, one_model, family, need_mib, tile
+):
+    """Else the first large picture would have to wait until the model is back in RAM."""
+    from core.inference import sd_cpp_multigpu
+
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: KLEIN.get(path, 0))
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    monkeypatch.setattr(args_mod, "whole_vae_tiles", lambda *_a, **_k: ())
+    files = types.SimpleNamespace(diffusion_model = "/m/k.gguf", vae = "/m/v.sft", llm = "/m/l.gguf")
+    offload = ("--offload-to-cpu", *CUDA_RESIDENT[:3], tile)
+    limit = sum(KLEIN.values()) + sd_cpp_multigpu.CARD_RESERVE_MIB + need_mib
+    for free, stays in ((limit, True), (limit - 1, False)):
+        monkeypatch.setattr(bk, "_unmeasured_card_free_mib", lambda *_a: (free, 32_607))
+        kept = bk._cuda_resident_flags(offload, files, "/sd/sd-server", family, None)
+        assert kept == (offload[1:] if stays else None)
 
 
 @pytest.mark.parametrize("ordinal, stays", [(None, False), (0, False), (1, True)])
@@ -408,10 +429,11 @@ def test_of_two_nvidia_cards_only_a_pinned_one_with_room_holds_the_model(
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: KLEIN.get(path, 0))
     monkeypatch.setattr(bk, "_unmeasured_card_free_mib", lambda *_a: (None, None))
     monkeypatch.setattr(bk, "_engine_card_free_mib", lambda o: ((12_000, 31_000)[o], 32_000))
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
     files = types.SimpleNamespace(diffusion_model = "/m/k.gguf", vae = "/m/v.sft", llm = "/m/l.gguf")
     offload = ("--offload-to-cpu", *CUDA_RESIDENT)
     kept = bk._cuda_resident_flags(offload, files, "/sd/sd-server", "flux.2-klein", ordinal)
-    assert (kept is not None and kept[0] == CUDA_RESIDENT) is stays
+    assert kept == (CUDA_RESIDENT if stays else None)
 
 
 @pytest.mark.parametrize("mode", ["fit", "always"])
@@ -514,39 +536,6 @@ def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(
         assert [offload for _extra, offload in started] == [in_ram] * starts
         assert started[0][0] == ()
         assert backend._state.offload_flags == in_ram
-
-
-def _photo(side):
-    from io import BytesIO
-    from PIL import Image
-
-    out = BytesIO()
-    Image.new("RGB", (side, 64)).save(out, "PNG")
-    return out.getvalue()
-
-
-@pytest.mark.parametrize(
-    "size, photo, moves",
-    [(1536, None, False), (2048, None, True), (1024, 1024, False), (1024, 2048, True)],
-)
-def test_a_picture_too_large_beside_the_weights_is_made_with_them_in_ram(
-    monkeypatch, size, photo, moves
-):
-    """Else it would be decoded in smaller tiles, so in other pixels, than without the weights there."""
-    from test_sd_cpp_backend import _gen_kwargs, _vram_refusal_backend
-
-    backend, events = _vram_refusal_backend(monkeypatch, refusals = 0)
-    backend._state = dataclasses.replace(
-        backend._state, device = "cuda", offload_flags = CUDA_RESIDENT, kept_tile = 1536
-    )
-    asked = {**_gen_kwargs(), "width": size, "height": size}
-    if photo:
-        asked["ref_pngs"] = [_photo(photo)]
-    assert backend._generate_server(backend._state, **asked)[0]
-    in_ram = ("--offload-to-cpu", *CUDA_RESIDENT)
-    assert [e[2] for e in events if e[0] == "start"] == ([in_ram] if moves else [])
-    assert backend._state.offload_flags == (in_ram if moves else CUDA_RESIDENT)
-    assert backend._state.kept_tile == (None if moves else 1536)
 
 
 @pytest.mark.parametrize("fits_in_ram", [True, False])

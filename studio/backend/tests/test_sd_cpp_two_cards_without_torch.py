@@ -162,6 +162,7 @@ def test_cards_that_cannot_be_told_apart_stay_as_before(pc, monkeypatch, unsure)
 
 def test_a_large_second_card_holds_the_whole_model(pc, monkeypatch):
     monkeypatch.setenv("UNSLOTH_SD_CPP_KEEP_ON_CARD", "1")
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
     flags = pc(CHAT_12, (24576, 600))
     assert "--offload-to-cpu" not in flags
     assert flags[flags.index("--backend") + 1].startswith("diffusion=CUDA1")
