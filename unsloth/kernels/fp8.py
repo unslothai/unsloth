@@ -2784,7 +2784,8 @@ def _fp8_act_quant_per_row_kernel(
         )
     if LIKE_TORCHAO:
         row_max = tl.maximum(row_max, smallest, propagate_nan = tl.PropagateNan.ALL)
-        scale = tl.math.div_rn(row_max, 448.0).to(x_ptr.dtype.element_ty).to(tl.float32)
+        # On a card torch divides by a constant as a multiply with its reciprocal.
+        scale = (row_max * (1.0 / 448.0)).to(x_ptr.dtype.element_ty).to(tl.float32)
     else:
         scale = tl.maximum(
             row_max / 448.0, 1.0 / (448.0 * 512.0), propagate_nan = tl.PropagateNan.ALL
