@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Names the test that leaves a process-global torch hook whose module is not in sys.modules, then removes the hook.
-
-A module executed from its file under a private name (``spec_from_file_location`` + ``exec_module`` without a
-``sys.modules`` entry, or with one a monkeypatch later undoes) keeps every global hook it registered at import:
-unsloth/kernels/dequant_cache.py registers an optimizer step post hook. The hook then runs for every later test in
-that xdist worker, and torch.compile of an optimizer step (or of a module call, for the nn.Module global hooks)
-inlines it. Dynamo before torch 2.11 resolves a function's globals by importing ``__globals__["__name__"]``, so
-tests/test_nvfp4_amax_cache.py failed with ``ModuleNotFoundError: No module named '_test_gc_skip_dequant_cache'``
-whenever tests/test_gc_skip_auto.py had run earlier in the same worker. Only hooks whose module name cannot be
-imported are reported (a module re-imported under its own name imports fine), and only once the test's fixtures,
-monkeypatch included, are torn down: a test may hide a real module for its own duration."""
+"""Before torch 2.11, Dynamo imports a hook's module by name; orphaned global hooks break torch.compile."""
 
 from __future__ import annotations
 
@@ -51,7 +41,6 @@ _MISSING = object()
 
 
 def _importable(name: str) -> bool:
-    """What Dynamo's importlib.import_module(name) would find: a sys.modules entry, else a spec on the path."""
     module = sys.modules.get(name, _MISSING)
     if module is not _MISSING:
         return module is not None
@@ -62,7 +51,6 @@ def _importable(name: str) -> bool:
 
 
 def _orphan_module(hook) -> str | None:
-    """The module name a hook's globals claim when no module of that name can be imported, else None."""
     fn = _function_of(hook)
     if fn is None:
         return None
@@ -73,7 +61,6 @@ def _orphan_module(hook) -> str | None:
 
 
 def _drop_companion_state(module_name: str, attr: str, key, registry) -> None:
-    """torch keeps per hook flags beside the registry; leave none behind for the removed key."""
     module = sys.modules.get(module_name)
     if attr == "_global_forward_hooks":
         for companion in (
@@ -92,7 +79,6 @@ def _drop_companion_state(module_name: str, attr: str, key, registry) -> None:
 
 
 def remove_orphan_hooks() -> list[str]:
-    """Drop each registered global hook whose module is not in sys.modules; their descriptions, for the report."""
     found = []
     for module_name, attr in _REGISTRIES:
         registry = getattr(sys.modules.get(module_name), attr, None)

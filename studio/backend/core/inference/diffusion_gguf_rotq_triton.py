@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One kernel from packed GGUF super-blocks to rotated INT8 rows (``diffusion_gguf_w8a8``): decodes 256 codes as
-llama.cpp does, applies the ConvRot Hadamard as four radix-4 sums in fp32 instead of a 256 x 256 product, and
-row-quantises like ``NativeWeightOnlyLinear``. No bf16 copy of the weight is written or read. bf16 rows (the
-activations) go through the same kernel."""
+"""Decodes packed GGUF blocks to INT8 rows; the ConvRot Hadamard is four radix-4 sums in fp32."""
 
 from __future__ import annotations
 
@@ -394,8 +391,7 @@ def start_builds(
     stopped: Any = None,
     threads: int = 8,
 ) -> Any:
-    """Compile the kernels ``prepare`` will check, several at a time and outside the GIL, while the caller goes on. No
-    launch. ``stopped()`` true skips what has not started; the pool goes to ``prepare``, or None."""
+    """Compiles without launching; pass the returned pool (or None) to prepare."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
@@ -435,8 +431,7 @@ def prepare(
     index: int,
     builds: Any = None,
 ) -> tuple:
-    """Check the kernels these ``GGUFLinear`` weights need on card ``index``, once ``builds`` (``start_builds``) is
-    through; the format names that passed at one width or more. A pair that fails is unpacked first, as before."""
+    """Returns the format names that passed at one width or more; a failing (format, width) pair is unpacked first."""
     import torch
 
     from .diffusion_triton_build import stop_point

@@ -1,4 +1,4 @@
-"""AST-based tests that `unsloth run` is registered as a top-level alias for `unsloth studio run`."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ def _module_calls(source: str):
 
 
 def test_top_level_run_alias_registered():
-    """`app.command("run", ...)` must be invoked with studio_run as its target."""
     source = _CLI_INIT.read_text(encoding = "utf-8")
 
     found_decorator_call = False
@@ -42,7 +41,6 @@ def test_top_level_run_alias_registered():
 
 
 def test_studio_run_imported_for_alias():
-    """The alias must wire up to the studio.run function, not redefine it."""
     source = _CLI_INIT.read_text(encoding = "utf-8")
     tree = ast.parse(source)
     has_import = False

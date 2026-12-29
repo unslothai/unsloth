@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exercise the persistent export command loop through a disconnect and recovery."""
-
 import os
 import queue
 import sys
@@ -12,8 +10,7 @@ from unittest.mock import patch
 
 
 def _run_worker(monkeypatch, commands, unreachable):
-    """Run the command loop with a stub export that makes a real Hub client call. Returns
-    (offline flag, request reached the transport) per export, and the export responses."""
+    """Returns (offline flag, request reached the transport) per export, and the export responses."""
     from huggingface_hub import HfApi, constants
     from huggingface_hub.utils import _http as hub_http
     from huggingface_hub.errors import OfflineModeIsEnabled
@@ -24,7 +21,7 @@ def _run_worker(monkeypatch, commands, unreachable):
     from utils import transformers_version
     from utils.utils import force_hf_offline
 
-    # The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x.
+    # The httpx under huggingface_hub's client: httpx on 1.x, httpx2 on 2.x.
     httpx = getattr(hub_http, "httpx2", None) or getattr(hub_http, "httpx")
     calls = []
 
@@ -101,8 +98,6 @@ def test_push_export_is_not_pinned_offline(monkeypatch):
     assert calls == [(False, True)]
 
 
-# ── An auto-set (Hub unreachable) offline does not block kernel installs ──────
-
 import contextlib  # noqa: E402
 
 import pytest  # noqa: E402
@@ -123,9 +118,7 @@ def _isolated_offline_env(monkeypatch, **preset):
 
 @pytest.fixture(params = ["env", "force"])
 def window_branch(request, monkeypatch):
-    """Offline via env vars before huggingface_hub loads, or _force_hf_offline after import."""
     from utils.utils import force_hf_offline
-
     if request.param == "env":
         monkeypatch.setitem(sys.modules, "unsloth.models.loader_utils", None)  # import fails
     else:
@@ -136,7 +129,6 @@ def window_branch(request, monkeypatch):
 
 
 def _install_kernel_reaches_the_lock(monkeypatch):
-    """Checks _install_kernel clears its offline guard; the kernel lock is stubbed busy."""
     from utils import kernel_install, ssm_runtime
 
     reached = []
@@ -176,12 +168,11 @@ def test_an_unreachable_hub_still_allows_kernel_installs_inside_the_window(
     _isolated_offline_env(monkeypatch)
     monkeypatch.setattr(transformers_version, "hf_endpoint_unreachable", lambda: True)
     with worker._offline_window_if_unreachable(step = "activating transformers"):
-        assert hf_env_offline()  # the Hub side is offline
+        assert hf_env_offline()
         assert os.environ.get("HF_HUB_OFFLINE") == "1"
         assert package_installs_offline() is False
         assert package_installs_offline_env() is False
         assert _install_kernel_reaches_the_lock(monkeypatch)
-    # Marker and env restored on exit.
     assert "_UNSLOTH_HF_OFFLINE_AUTO" not in os.environ
     assert "HF_HUB_OFFLINE" not in os.environ
 

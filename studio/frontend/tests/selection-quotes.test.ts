@@ -4,12 +4,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type * as SelectionQuoteLayerModule from "../src/components/assistant-ui/selection-quote-layer.tsx";
+import { normalizeQuoteText } from "../src/features/chat/quotes/quote-prompt.ts";
 import { useSelectionQuotes } from "../src/features/chat/quotes/selection-quotes-store.ts";
 import {
   annotationsContentText,
   parseAnnotationsContent,
 } from "../src/features/chat/utils/document-annotations.ts";
 import { readSrc } from "./helpers/kit.ts";
+import {
+  type StubElement,
+  loadWithStubs,
+  stubJsxRuntime,
+} from "./helpers/module-stubs.ts";
 
 test("chat annotations round-trip, comment optional", () => {
   const annotations = {
@@ -111,4 +118,104 @@ test("a whole-paragraph selection is read from its text, not from the next block
     layer,
     /!\(text === range\.endContainer && range\.endOffset === 0\)/,
   );
+});
+
+test("the toolbar's buttons take a formula once, and put the page back", () => {
+  let swapped = false;
+  const passage = { getAttribute: () => "message", closest: () => passage };
+  const range = {
+    startContainer: { parentElement: passage },
+    compareBoundaryPoints: (_how: number, other: unknown) => (other === range ? 0 : 1),
+    cloneRange: () => range,
+  };
+  let selected: unknown = "moved on by a key";
+  let picked: unknown = { text: "Take 1010 mg", range };
+  const taken: string[] = [];
+  const store = {
+    byThread: {},
+    editing: null,
+    add: (_thread: string, text: string) => taken.push(text),
+    openEditor: () => {},
+  };
+  Object.assign(globalThis, {
+    Node: { ELEMENT_NODE: 1 },
+    Range: { START_TO_START: 0, END_TO_END: 2 },
+    document: {
+      getSelection: () => ({
+        rangeCount: 1,
+        getRangeAt: () => selected,
+        removeAllRanges() {
+          selected = "moved on by a key";
+        },
+        addRange(added: unknown) {
+          selected = added;
+        },
+        toString: () => (selected !== range ? "another" : swapped ? "Take 10 mg" : "Take 1010 mg"),
+      }),
+    },
+  });
+  const { SelectionQuoteLayer } = loadWithStubs<typeof SelectionQuoteLayerModule>(
+    new URL("../src/components/assistant-ui/selection-quote-layer.tsx", import.meta.url),
+    {
+      react: {
+        useCallback: (callback: unknown) => callback,
+        useEffect: () => {},
+        useLayoutEffect: () => {},
+        useRef: (current: unknown) => ({ current }),
+        useState: (value: unknown) => {
+          const state = picked ?? value;
+          picked = undefined;
+          return [state, () => {}];
+        },
+      },
+      "react/jsx-runtime": stubJsxRuntime(),
+      "react-dom": { createPortal: (node: unknown) => node },
+      "@assistant-ui/react": {
+        useAui: () => ({ thread: () => ({ message: () => ({ speak() {} }) }) }),
+      },
+      "@hugeicons/react": {},
+      "@/features/browser": { panelViewsAvailable: () => true },
+      "@/features/browser/annotate-parts": {},
+      "@/features/chat/quotes/quote-prompt": { normalizeQuoteText },
+      "@/features/chat/quotes/selection-quotes-store": {
+        EMPTY_QUOTES: [],
+        useSelectionQuotes: Object.assign(
+          (select: (state: typeof store) => unknown) => select(store),
+          { getState: () => store },
+        ),
+      },
+      "@/features/chat/runtime-provider": { useInDetachedChat: () => false },
+      "@/features/chat/side-chat-return": { askInSideChat: (text: string) => taken.push(text) },
+      "@/features/chat/voice/read-aloud-selection": {
+        readSelectionNext: (text: string) => taken.push(text),
+      },
+      "@/features/settings/stores/voice-settings-store": { useVoiceSettingsStore: () => true },
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/lib/action-bar-icons": {},
+      "@/lib/utils": { cn: () => "" },
+      "./thread-fast-copy": {
+        swapFormulas: () => {
+          swapped = true;
+          return () => {
+            swapped = false;
+          };
+        },
+      },
+    },
+  );
+  const layer = SelectionQuoteLayer({
+    threadKey: "thread",
+    viewportRef: { current: null },
+  } as never) as unknown;
+  const press = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(press);
+    const element = node as StubElement | null;
+    if (element?.type === "button") (element.props.onClick as () => void)();
+    else if (element?.props) press(element.props.children);
+  };
+
+  press(layer);
+
+  assert.deepEqual(taken, ["Take 10 mg", "Take 10 mg", "Take 10 mg"]);
+  assert.equal(swapped, false);
 });

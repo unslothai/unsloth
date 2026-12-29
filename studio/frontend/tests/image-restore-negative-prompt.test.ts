@@ -10,9 +10,10 @@ import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-o
 import { detailerNotApplied, restoredDetailer } from "../src/features/images/lib/detailer.ts";
 import { fastCfgEndFromRecipe, fastCfgNotApplied } from "../src/features/images/lib/fast-cfg.ts";
 import * as workflows from "../src/features/images/workflows.ts";
+import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { isWorkflowEnabled } from "../src/features/images/stores/image-workflow-store.ts";
 
-function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null) {
+function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null, externalModelId: string | null = null) {
   const source = readSrc("features/images/images-page.tsx");
   const tree = ts.createSourceFile(
     "images-page.tsx",
@@ -59,6 +60,12 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     detailerNotApplied,
     fastCfgEndFromRecipe,
     fastCfgNotApplied,
+    externalModelId,
+    status: undefined,
+    recipeModelToReload,
+    restoredFrom: { current: null },
+    usedPrompts: (state.usedPrompts = { current: {} }),
+    offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
     isWorkflowEnabled,
@@ -68,10 +75,7 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
       warning: (title: string) => (state.toastWarning = title),
     },
   };
-  // Every closure name the callback reads that is not a real global resolves to a recording no-op,
-  // so a new dependency of restoreSettings (#13569 added changeSamplerChoice / samplerOptions) does
-  // not throw a ReferenceError before the negative prompt is reached. Globals (String, Number, Array)
-  // still resolve to the real ones.
+  // Unknown closure names become recording no-ops so new dependencies don't throw; real globals still resolve.
   const scope = new Proxy(known, {
     has: (target, key) =>
       typeof key === "string" && (key in target || !(key in globalThis)),
@@ -146,6 +150,7 @@ test("restoring an image-input recipe reopens its own tab and leaves the Create 
     restore({ prompt: "a fox", guidance: 5, steps: 20, seed: 7, width: 1024, height: 1024, workflow, strength: 0.4 });
     assert.equal(state.setWorkflow, tab, workflow);
     assert.deepEqual(state.setPromptFor, [tab, "a fox"], workflow);
+    assert.deepEqual(state.usedPrompts, { current: { [tab]: "a fox" } }, workflow);
   }
 });
 
@@ -156,6 +161,9 @@ test("restoring a recipe whose tab the loaded model lacks applies nothing and wa
   assert.match(String(lacking.state.toastWarning), /Inpaint, which the loaded model cannot run/);
   for (const key of ["setWorkflow", "setPromptFor", "setSeed", "setSteps", "toastSuccess"])
     assert.equal(key in lacking.state, false, key);
+  const onProvider = restoreSettingsWith(true, ["create", "edit"], "external::p1::gpt-image");
+  assert.equal(onProvider.restore(image), true);
+  assert.equal(onProvider.state.setExternalModelId, null);
   const capable = restoreSettingsWith(true, ["create", "inpaint"]);
   assert.equal(capable.restore(image), true);
   assert.equal(capable.state.setWorkflow, "inpaint");

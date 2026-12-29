@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DeepSeek-V4.1 fast_inference: served by vLLM as the native text model, refused before vLLM allocates when the
-weights cannot be shared, and its vLLM-shared norms are not replaced by float32 copies."""
+"""DeepSeek-V4.1 fast_inference: vLLM serving, early refusal, and shared norms left uncopied."""
 
 import ast
 import sys

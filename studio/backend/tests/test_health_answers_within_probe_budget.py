@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/health must answer inside the launcher's probe timeout, because a timeout is never retried."""
+"""/api/health must answer inside the launcher's probe timeout, which is never retried."""
 
 from __future__ import annotations
 
@@ -12,10 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Detection cost under the stubs; the regression returns after exactly this long.
 _SLOW_DETECT_S = 10.0
-# Warm-call ceiling (cold call is bounded separately); fix flakes by warming, not widening.
-# Post-warm overhead is ~45ms; 0.5s leaves the ceiling at 1.5s, inside the 2s probe timeout.
+# Fix flakes by warming, not by widening this; 0.5s stays inside the 2s probe.
 _POST_WARM_OVERHEAD_ALLOWANCE_S = 0.5
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -34,23 +32,21 @@ def _run(snippet: str) -> subprocess.CompletedProcess:
 
 
 def _desktop_probe_timeout_s() -> float:
-    """Reads the probe's whole-client timeout from the Rust source as a seconds Duration."""
     assert _PROBE_RS.is_file(), f"{_PROBE_RS} moved; update this guard"
     rust = _PROBE_RS.read_text(encoding = "utf-8")
-    probe = rust[rust.index("fn probe_ownerless_spawned_backend") :]
+    probe = rust[rust.index("fn probe_backend_ports") :]
     end = probe.find("\n}\n")
     if end != -1:
         probe = probe[: end + 3]
     match = re.search(r"Duration::from_secs\((\d+)\)", probe)
     assert match, (
-        "probe_ownerless_spawned_backend no longer sets a whole-seconds client "
+        "probe_backend_ports no longer sets a whole-seconds client "
         "timeout; re-derive the health budget from whatever replaced it"
     )
     return float(match.group(1))
 
 
 def _main_constant(name: str) -> float:
-    """Read a module-level float from main.py without importing it."""
     tree = ast.parse(_MAIN_SRC.read_text(encoding = "utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
@@ -61,14 +57,13 @@ def _main_constant(name: str) -> float:
 
 
 def test_the_budget_stays_under_the_desktop_probe_timeout():
-    """The health budget must stay under the Rust probe timeout; either side can drift."""
     probe_timeout = _desktop_probe_timeout_s()
     budget = _main_constant("_HEALTH_DETECT_BUDGET_S")
     assert budget < probe_timeout, (
         f"/api/health waits up to {budget}s for detection but the desktop probe "
         f"gives up at {probe_timeout}s"
     )
-    # A C-extension import holding the GIL can overrun the budget (0.24s measured), so keep slack.
+    # A C-extension import holding the GIL can overrun the budget, so keep slack.
     assert probe_timeout - budget >= 0.9, (
         f"only {probe_timeout - budget}s of headroom between the health budget "
         f"and the {probe_timeout}s probe timeout"
@@ -127,7 +122,7 @@ client = _stack.enter_context(TestClient(app))
 # Two measurements of the same request, because two different things need bounding.
 #
 # COLD is the first call this process ever serves, with detection unset and slow. That
-# is what probe_ownerless_spawned_backend gets: it calls /api/health right after startup
+# is what probe_backend_ports gets: it calls /api/health right after startup
 # with no warm-up, so the lazy imports inside health_check and the anyio threadpool the
 # auth dependency hops onto are on its critical path. Its bound is the launcher's own
 # 2s client timeout, because setup legitimately counts against that deadline.
@@ -244,7 +239,7 @@ print("RESULT" + json.dumps({
 
 
 def test_an_unsettled_pass_is_never_published_as_training_capable():
-    """An unsettled pass must publish chat_only True, not the live global, or Train and Export flash on."""
+    """Unsettled passes must publish chat_only True, or Train and Export flash on."""
     proc = _run(_MID_PASS_SNIPPET)
     assert (
         proc.returncode == 0
@@ -262,9 +257,6 @@ def test_an_unsettled_pass_is_never_published_as_training_capable():
 
 
 def test_health_answers_within_the_budget_while_detection_is_slow():
-    """The regression: detection outlasts the probe, health must not. Against an unbounded
-    `await asyncio.to_thread(ensure_hardware_detected)` this returns in ~10s and the desktop
-    launch dead-ends."""
     budget = _main_constant("_HEALTH_DETECT_BUDGET_S")
     probe_timeout = _desktop_probe_timeout_s()
     ceiling = budget + _POST_WARM_OVERHEAD_ALLOWANCE_S
@@ -272,7 +264,6 @@ def test_health_answers_within_the_budget_while_detection_is_slow():
         f"a {ceiling}s ceiling is at or past the {probe_timeout}s the desktop probe "
         "allows, so this assertion would pass responses that dead-end the launch"
     )
-    # Fails if the allowance grows enough to stop separating bounded from unbounded waits.
     assert ceiling < _SLOW_DETECT_S / 2, (
         f"a {ceiling}s ceiling no longer separates the budget from a {_SLOW_DETECT_S}s "
         "unbounded wait; this assertion would pass against the regression it guards"
@@ -284,7 +275,7 @@ def test_health_answers_within_the_budget_while_detection_is_slow():
         "the TestClient was not entered, so _portal_factory built a separate blocking "
         "portal for each request and the cold call did not warm the timed one's portal"
     )
-    # Asserted on state, not duration, to avoid a flaky wall-clock ceiling.
+    # Assert on state, not duration, to avoid a flaky wall-clock ceiling.
     assert result["cold_hardware_detecting"] is True, (
         "the cold call got a settled reply, so it did not exercise the wait and the "
         "timed request below is measuring one-time setup again"
@@ -345,7 +336,6 @@ print("RESULT" + json.dumps({"elapsed": time.perf_counter() - started}))
 
 
 def test_the_ceiling_still_catches_an_unbounded_wait():
-    """The ceiling must still catch an unbounded wait, so the post-warm allowance stays discriminating."""
     detect_s = 6.0
     ceiling = _main_constant("_HEALTH_DETECT_BUDGET_S") + _POST_WARM_OVERHEAD_ALLOWANCE_S
     proc = _run(_UNBOUNDED_SNIPPET % {"detect_seconds": detect_s})
@@ -366,7 +356,6 @@ def test_the_ceiling_still_catches_an_unbounded_wait():
 
 
 def test_health_still_waits_when_detection_finishes_inside_the_budget():
-    """A ceiling, not a floor: bounding the wait must not make early health calls provisional."""
     result = _probe(0.3)
 
     assert result["status"] == 200
@@ -377,9 +366,7 @@ def test_health_still_waits_when_detection_finishes_inside_the_budget():
 
 
 def test_health_does_not_await_detection_unbounded():
-    """Static guard: health_check must go through the bounded helper. `await
-    asyncio.to_thread(ensure_hardware_detected)` reads like the obvious fix and passes every
-    test that pins DEVICE first; it only fails on a cold desktop launch."""
+    """Unbounded awaiting passes tests that pin DEVICE, but fails on cold desktop launch."""
     tree = ast.parse(_MAIN_SRC.read_text(encoding = "utf-8"))
     health = next(
         node
@@ -403,7 +390,7 @@ def test_health_does_not_await_detection_unbounded():
 
 
 def test_a_provisional_reply_is_not_cacheable_by_the_frontend():
-    """A provisional reply must not carry device_type, or config/env.ts caches chat_only for the session."""
+    """A provisional reply with device_type makes config/env.ts cache chat_only for the session."""
     result = _probe(_SLOW_DETECT_S)
 
     assert result["authed_hardware_detecting"] is True, "expected a provisional reply"
@@ -418,7 +405,6 @@ def test_a_provisional_reply_is_not_cacheable_by_the_frontend():
 
 
 def test_a_measured_reply_still_carries_the_authoritative_fields():
-    """The omission is scoped to the provisional case."""
     result = _probe(0.3)
 
     assert not result["hardware_detecting"]
@@ -427,7 +413,7 @@ def test_a_measured_reply_still_carries_the_authoritative_fields():
 
 
 def test_a_mid_detection_assignment_is_not_treated_as_finished():
-    """DEVICE is set before detection settles, so waiters must not key on it or report false training."""
+    """DEVICE is set before detection settles, so waiters must not key on it."""
     import importlib
     import threading
 
@@ -450,11 +436,10 @@ def test_a_mid_detection_assignment_is_not_treated_as_finished():
 
 
 def test_a_cold_health_call_answers_inside_the_launcher_deadline():
-    """The first health call after startup has no warm-up and must answer inside the launcher's deadline."""
     probe_timeout = _desktop_probe_timeout_s()
     result = _probe(_SLOW_DETECT_S)
     if result["cold_elapsed"] >= probe_timeout:
-        # A one-off runner stall (2.06s vs ~1.03s) passes a retry; a cold-path regression misses both.
+        # A one-off runner stall passes a retry; a cold-path regression misses both.
         retry = _probe(_SLOW_DETECT_S)
         result = min(result, retry, key = lambda r: r["cold_elapsed"])
 

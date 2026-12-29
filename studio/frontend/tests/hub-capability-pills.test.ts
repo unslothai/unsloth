@@ -23,7 +23,7 @@ const read = (relative: string) =>
   readFileSync(path.join(HUB, relative), "utf8");
 
 test("every chat model converses, so the Hub shows no Conversational pill", () => {
-  // Still detected: Run eligibility tells a conversational embedding-named model from an embedder.
+  // Still detected: Run eligibility tells conversational embedding-named models from embedders.
   const keys = detectCapabilities(
     ["conversational", "text-generation-inference", "chat"],
     "image-text-to-text",
@@ -68,7 +68,7 @@ test("task pills carry a task icon and sizes a hard drive", () => {
     assert.doesNotMatch(source, /\bPackageIcon\b/, file);
     assert.match(source, /\bHardDriveIcon\b/, file);
   }
-  // The Cache count is not a size, and the SSD pill beside it already shows the drive.
+  // The SSD pill shows the drive.
   const header = read("catalog/models-header.tsx");
   assert.doesNotMatch(header, /\bPackageIcon\b|\bHardDriveIcon\b/);
   assert.match(header, /icon=\{CloudDownloadIcon\}\s*label="Cache"/);

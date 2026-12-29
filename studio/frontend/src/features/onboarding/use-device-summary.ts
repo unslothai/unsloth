@@ -8,6 +8,7 @@ import {
   refreshHardwareInfo,
   useHardwareInfo,
 } from "@/hooks/use-hardware-info";
+import { systemUrl } from "@/hooks/use-system";
 import { useEffect, useState } from "react";
 import { onboardingAccelerator } from "./lib/accelerator";
 import { videoAvailable } from "./lib/pages";
@@ -30,7 +31,7 @@ export type DeviceSummary =
 
 async function readRamGb(): Promise<number | null> {
   try {
-    const res = await authFetch("/api/system");
+    const res = await authFetch(systemUrl(false));
     if (!res.ok) return null;
     const data = (await res.json()) as { memory?: Record<string, unknown> };
     const total = data.memory?.total_gb;
@@ -43,7 +44,7 @@ async function readRamGb(): Promise<number | null> {
 const DETECT_POLL_MS = 1500;
 const DETECT_TIMEOUT_MS = 60_000;
 
-// Reactive, not a snapshot: on a first run the verdict is still a guess when the dialog mounts.
+// Reactive: on first run the verdict is still a guess at mount.
 export function useDeviceSummary(): DeviceSummary {
   const hardware = useHardwareInfo();
   const inference = useInferenceGpuInfo();

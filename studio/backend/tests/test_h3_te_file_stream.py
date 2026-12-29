@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: MiniMax-H3's INT8 conditioner read from its file one layer at a time, for unified-memory machines that
-cannot hold it beside the denoiser. Same bits as the resident one, nothing held between prompts."""
-
 from __future__ import annotations
 
 import gc
@@ -67,7 +64,6 @@ def _config():
 
 @pytest.fixture(scope = "module")
 def release(tmp_path_factory):
-    """The hosted layout: 50 INT8 ConvRot decoder layers, bf16 rest, plus the released config."""
     import transformers
     from safetensors.torch import save_file
 
@@ -174,7 +170,6 @@ def test_the_streamed_conditioner_gives_the_resident_one_bit_for_bit(load):
         assert want.abs().sum() > 0 and torch.equal(_text(streamed, ids), want)
     want = _image(resident)
     assert torch.equal(_image(streamed), want)
-    # The vision tower must matter in this comparison.
     assert not torch.equal(want[:, 2], want[:, 0])
     assert te_file.h3_te_file_stream(streamed).encodes == 3
     assert te_file.h3_te_file_stream(resident) is None
@@ -256,8 +251,6 @@ def test_a_stop_in_the_middle_ends_the_read_and_the_next_prompt_is_whole(load, a
 
 @pytest.mark.parametrize("vision", [False, True])
 def test_stop_scope_frees_the_reader_and_every_buffer(load, monkeypatch, vision):
-    """The render's own Stop, with the exception still alive as it is while the request unwinds."""
-
     class Stopped(Exception):
         pass
 

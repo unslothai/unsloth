@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Worst-case inputs for the python / terminal safety screen: same decisions, bounded work."""
-
 from __future__ import annotations
 
 import ast
@@ -68,7 +66,7 @@ def test_nested_brackets_with_a_workdir_and_a_credential(studio_home, monkeypatc
 
 
 def test_the_stack_still_runs_out_where_it_did(studio_home):
-    # Kept per depth and per call: the bound on nesting (and its RecursionError) is unchanged.
+    # The nesting bound and its RecursionError must stay unchanged.
     with pytest.raises(RecursionError):
         tools._references_studio_credential_here("x = " + "[" * 2000 + "]" * 2000, None)
 
@@ -82,7 +80,7 @@ def test_a_clean_scan_is_not_kept_across_calls(studio_home, monkeypatch):
 
 
 def _dynamic_name_reference(folded) -> bool:
-    """The check as it compiled before: one class per placeholder, no length screen."""
+    """Reference implementation: one class per placeholder, no length screen."""
     if not folded or "\x00" not in folded:
         return False
     pattern = "".join(r"[^/\\]*" if ch == "\x00" else re.escape(ch) for ch in folded)
@@ -142,7 +140,7 @@ def test_a_long_chain_folds_each_node_once(code):
         assert tools.is_high_risk_tool_call("python", {"code": code}) is False
     finally:
         sys.setprofile(None)
-    # Before, every node of the chain re-folded the chain below it: 161,601 folds for 400 terms.
+    # Guards against every chain node re-folding the chain below it.
     assert 0 < folds[0] <= 3 * nodes, (folds[0], nodes)
 
 
@@ -196,7 +194,7 @@ def test_a_shared_fold_memo_gives_every_node_its_own_fold():
                 ), ast.unparse(node)
 
 
-# Deep enough that the screen itself runs out of stack (it raised RecursionError out of every gate).
+# Deep enough that the screen itself runs out of stack.
 _TOO_DEEP = {
     "add-chain": ("python", {"code": "x = 1" + " + 1" * 1000}),
     "unary-run": ("python", {"code": "x = " + "-" * 500 + "1"}),

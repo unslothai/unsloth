@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .loader_utils import DEFAULT_DEVICE_MAP
 from .llama import *
@@ -131,8 +123,7 @@ def Qwen3Attention_fast_forward(
     if _qk_norm_rope.QK_NORM_ROPE_ENABLED:
         Q, K = fast_qk_norm_rope(self.q_norm, self.k_norm, Q, K, cos, sin, rope_position_ids)
     else:
-        # Qwen3 adds QKNorm, the only difference from Qwen2. A compiled norm mismatches Transformers'
-        # numbers, so use fast_rms_layernorm.
+        # A compiled norm mismatches Transformers' numbers, so use fast_rms_layernorm.
         Q = fast_rms_layernorm(self.q_norm, Q, reuse_grad = True)
         K = fast_rms_layernorm(self.k_norm, K, reuse_grad = True)
         Q = Q.transpose(1, 2)
@@ -197,13 +188,8 @@ def Qwen3Attention_fast_forward_inference(
     attention_mask = None,
     **kwargs,
 ):
-    """Fast inference using the KV cache.
-
-    QK^T splits into 4 chunks; the mask zeroes Qk^T and softmax is row-wise, so
-    softmax(QK^T)V is just the prior step's attention. We therefore only compute
-    the final row: pass one row of Q while remembering K and V (the KV cache).
-    Ref: https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py#L406
-    """
+    """Computes only the last row of QK^T, using the KV cache."""
+    # https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py#L406
     Xn = hidden_states
     bsz, _, hd = hidden_states.size()
     K1, V1 = past_key_value
@@ -239,9 +225,7 @@ def Qwen3Attention_fast_forward_inference(
     Kn = Kn.view(bsz, 1, n_kv_heads, head_dim)
     Vn = Vn.view(bsz, 1, n_kv_heads, head_dim).transpose(1, 2)
 
-    # Must be done 2 steps before hitting full on a short KV cache, or it errors.
-    # rotary_seq_len (from the model-level decode loop, no extra sync) covers explicit positions
-    # past the KV length, since the cache only builds the rows asked for.
+    # Extend 2 steps before a short KV cache is full, or it errors.
     rotary_seq_len = kwargs.get("rotary_seq_len")
     rope_len = kv_seq_len if rotary_seq_len is None else max(kv_seq_len, rotary_seq_len)
     self.rotary_emb.extend_rope_embedding(Vn, max(seq_len + 2, rope_len + 1))

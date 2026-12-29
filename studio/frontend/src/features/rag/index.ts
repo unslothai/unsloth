@@ -15,7 +15,11 @@ export {
   listAllDocuments,
   listKnowledgeBases,
 } from "./api/rag-api";
-export { saveMarkdownAsProjectSource } from "./api/save-markdown-source";
+export {
+  failedIngestions,
+  filesOutsideProject,
+  saveMarkdownAsProjectSource,
+} from "./api/save-markdown-source";
 export {
   staleDescription,
   toastEmbeddingModelSaved,

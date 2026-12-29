@@ -1,17 +1,7 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
 
-"""Drift detectors for the public API the notebooks call, so a rename or dropped kwarg fails."""
+"""Drift detectors for the public API the notebooks call."""
 
 from __future__ import annotations
 
@@ -29,7 +19,7 @@ def _signature_param_names(callable_obj) -> set[str]:
 
 
 def _accepts(callable_obj, kwargs: set[str]) -> tuple[bool, set[str]]:
-    """(ok, missing): True if every kwarg is a named param or the signature has **kwargs."""
+    """(ok, missing); **kwargs or an uninspectable signature accepts every kwarg."""
     try:
         sig = inspect.signature(callable_obj)
     except (TypeError, ValueError):
@@ -52,7 +42,6 @@ def test_fast_language_model_class_present():
 
 
 def test_fast_language_model_from_pretrained_kwargs():
-    """from_pretrained must accept the canonical kwargs the notebooks pass."""
     unsloth = pytest.importorskip("unsloth")
     required = {"model_name", "max_seq_length", "dtype", "load_in_4bit"}
     ok, missing = _accepts(unsloth.FastLanguageModel.from_pretrained, required)
@@ -110,7 +99,6 @@ def test_fast_vision_model_class_and_methods():
 
 
 def test_fast_vision_model_get_peft_model_vision_kwargs():
-    """Vision-specific kwargs the notebooks pass on the vision LoRA path."""
     unsloth = pytest.importorskip("unsloth")
     required = {
         "finetune_vision_layers",
@@ -154,7 +142,6 @@ def test_fast_model_from_pretrained_kwargs():
 
 
 def test_is_bf16_supported_or_alias_callable():
-    """is_bf16_supported or the legacy is_bfloat16_supported alias must remain importable."""
     unsloth = pytest.importorskip("unsloth")
     has_new = callable(getattr(unsloth, "is_bf16_supported", None))
     has_old = callable(getattr(unsloth, "is_bfloat16_supported", None))
@@ -166,7 +153,6 @@ def test_is_bf16_supported_or_alias_callable():
         )
 
 
-# FastDecisionModel: decision model (Laya) fine-tuning, called like the other Fast*Model classes.
 def test_fast_decision_model_follows_the_fast_model_api():
     unsloth = pytest.importorskip("unsloth")
     if getattr(unsloth, "_IS_MLX", False):

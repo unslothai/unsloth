@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_TOKEN_BUDGET chunks of a packed batch keep the host packed lengths (meta stand-in raises on a device read)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -35,7 +33,7 @@ def _packed_batch(device):
 
 
 def test_split_reads_and_hands_on_the_host_lengths():
-    # On meta a device read raises ("Cannot copy out of meta tensor").
+    # On meta a device read raises.
     chunks = tb.split_batch_by_token_budget(_packed_batch("meta"), 16)
     assert len(chunks) > 1
     seen = []

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Every dtype name a safetensors header can hold: one tiny file each, read by the sharded (tensor / pipeline parallel,
-FSDP2) loader. Before, a bitsandbytes 4-bit checkpoint with an FP8 lookup table stopped with KeyError: 'F8_E4M3'."""
-
 import ast
 import json
 import os
@@ -41,7 +38,6 @@ SIX_BIT = ("F6_E2M3", "F6_E3M2")  # torch has no type for these
 
 
 def _write(path, tensors):
-    """{key: (dtype name, shape, bytes)} as a safetensors file, without the library's own table."""
     header, data = {}, b""
     for key, (name, shape, raw) in tensors.items():
         header[key] = {
@@ -123,7 +119,6 @@ def test_a_dtype_torch_lacks_names_the_tensor(name, tmp_path):
 
 
 def _table(path, name):
-    """A module level dict literal, read without importing the module."""
     with open(os.path.join(REPO, path), encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     for node in ast.walk(tree):

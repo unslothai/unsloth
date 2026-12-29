@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Graph decode memory planning and OOM fallback; CPU only, CUDA memory queries mocked."""
-
 import importlib.util
 import types
 import warnings
@@ -40,8 +38,6 @@ class _Attn(torch.nn.Module):
 
 
 class _Model(torch.nn.Module):
-    """Qwen3-4B-like dims; layer attention modules carry the graph-mode buffer store."""
-
     def __init__(self, layers = 2):
         super().__init__()
         self.config = types.SimpleNamespace(
@@ -139,13 +135,12 @@ def test_plan_runs_a_call_that_cannot_fit_eagerly_from_the_start(G):
     G._free_bytes = lambda device: int(0.95 * _need(G, 16, 2048, 2081))
     plan, token = _plan(G, model, 16, 2048, 2081)
     assert (plan, token) == ("eager", None)
-    # Kept state was freed first (the eager call needs the memory too), then the call was counted.
     assert model.held() == 0 and G.EAGER_UNFIT == 1
     assert _plan(G, model, 16, 2048, 2081)[0] == "eager" and G.EAGER_UNFIT == 2 and G.emptied == 1
 
 
 def test_plan_of_a_call_with_lifted_layers_needs_only_its_first_cache(G):
-    # The offloaded layers give their memory back when the cache grows, so 1024 new tokens need no more than 256.
+    # Offloaded layers free memory as the cache grows, so 1024 new tokens need no more than 256.
     model = _Model()
     G._free_bytes = lambda device: int(1.05 * _need(G, 4, 98, 98 + 256))
     assert _plan(G, model, 4, 98, 98 + 1024) == ("eager", None)
@@ -213,7 +208,6 @@ def test_measured_peak_can_only_raise_the_estimate(G):
 
 
 def test_prompt_length_is_part_of_the_shape(G):
-    # Same total-length bucket, different prompts: the key includes the prompt bucket.
     assert G._shape_key(4, 128, 4096) != G._shape_key(4, 2048, 4096)
     model = _Model()
     stats = {"alloc": 3 * GB, "peak": 3 * GB}
@@ -381,7 +375,7 @@ def test_keep_only_drops_other_batch_sizes_and_keeps_this_ones_graphs(G):
     assert G.keep_only(model, 4) is True
     assert {k for a in model.attns for k in a._unsloth_graph_buffers} == {(4, torch.float16, CUDA0)}
     assert [k[0] for k in state.graphs] == [4] and state.pool is not None
-    # The kept graphs still read valid buffers: no epoch bump, so the next call of this shape replays.
+    # No epoch bump: the kept graphs still read valid buffers.
     assert G.BUFFER_EPOCH == epoch
     assert all(
         a.paged_attention is a._unsloth_graph_buffers[(4, torch.float16, CUDA0)][0]
@@ -431,8 +425,7 @@ def test_eager_redo_is_counted(G):
 
 
 def test_causal_lm_forward_calls_the_training_release():
-    """The hook lives in llama.py's _CausalLM_fast_forward (importing unsloth needs an accelerator,
-    so this reads the source): a training forward with grad on releases what generate() kept."""
+    """Reads the source because importing unsloth needs an accelerator."""
     import ast
 
     source = (_SOURCE.parent / "llama.py").read_text(encoding = "utf-8")
@@ -455,9 +448,7 @@ def test_causal_lm_forward_calls_the_training_release():
     )
     text = ast.unparse(gen)
     assert "keep_only" in text and "HELD" in text
-    # A call the plan says cannot fit graphed runs eagerly from the start; graphed calls record their peak.
     assert "plan_call" in text and "eager_scope" in text and "record_need" in text
-    # Plan and keep_only use the expanded decode batch.
     assert text.count("decode_batch(") >= 2
 
 
@@ -512,7 +503,7 @@ def test_plan_sizes_the_expanded_batch(G):
 
 def test_keep_only_keeps_the_batch_size_decode_used(G):
     model = _Model()
-    state = _with_graphs(G, model, 1, 4)  # decoded at bs 4
+    state = _with_graphs(G, model, 1, 4)
     assert G.decode_batch_used(model) == 4
     G.keep_only(model, None)
     assert {k for a in model.attns for k in a._unsloth_graph_buffers} == {(4, torch.float16, CUDA0)}
@@ -696,7 +687,6 @@ def test_planning_honours_an_explicit_max_length_in_the_caller_generation_config
     config = transformers.GenerationConfig(max_length = 4096)
     assert ns["_generation_max_len"](model, (ids,), {"generation_config": config}) == 0
     assert ns["_generation_plan_len"](model, (ids,), {"generation_config": config}) == 4096
-    # The model's default config is not a request, and max_new_tokens still wins.
     assert ns["_generation_plan_len"](model, (ids,), {}) == 0
     assert (
         ns["_generation_plan_len"](
@@ -707,7 +697,7 @@ def test_planning_honours_an_explicit_max_length_in_the_caller_generation_config
 
 
 def test_cache_growth_cap_uses_the_planned_length():
-    # The planner budgets plan_len rows; start_generation's hint caps the cache growth, so both must get it.
+    # The planner and start_generation's cache growth cap must both get plan_len.
     import ast
 
     path = Path(_SOURCE).with_name("llama.py")
@@ -743,7 +733,7 @@ def _keep_env(
     allocated = 2 * GB,
     free = 10 * GB,
 ):
-    monkeypatch.setattr(G, "_held", lambda model: (GB, CUDA0))
+    monkeypatch.setattr(G, "_held", lambda model, modules = None: (GB, CUDA0))
     monkeypatch.setattr(G, "_optimizer_steps", lambda: steps[0])
     monkeypatch.setattr(G, "_allocator", lambda device: (allocated, 0, peak))
     monkeypatch.setattr(G, "_free_bytes", lambda device: free)
@@ -759,10 +749,10 @@ def test_auto_keeps_graphs_through_training_only_after_a_measured_step(G, monkey
     assert model.held() == 0 and not G._state(model).graphs
     steps[0] += 1
     _graphed(G, model)
-    # Training needs peak - allocated + held = 4 GB <= half of the 10 GB free: keep graphs and buffers.
+    # peak - allocated + held = 4 GB <= half of the 10 GB free, so graphs are kept.
     assert G.release_for_training(model) is False
     assert model.held() == 1 and G._state(model).graphs
-    # The store holds the buffers; the training forward sees no decode attributes (as after a release).
+    # The store holds the buffers; the training forward must see no decode attributes.
     assert not any("paged_attention" in a.__dict__ for a in model.attns)
     assert model.__dict__[G.KEEP_CASTS] is True
     assert G.release_if_training(model) is False and G._state(model).graphs
@@ -803,14 +793,12 @@ def test_freed_cublas_workspaces_invalidate_every_graph(G, monkeypatch):
     buffers, weights = G.BUFFER_EPOCH, G.WEIGHTS_EPOCH
     torch._C._cuda_clearCublasWorkspaces()
     assert calls == [1] and G.BUFFER_EPOCH == buffers + 1 and G.WEIGHTS_EPOCH == weights + 1
-    G._watch_cublas_workspaces()  # wraps once
+    G._watch_cublas_workspaces()
     torch._C._cuda_clearCublasWorkspaces()
     assert calls == [1, 1] and G.BUFFER_EPOCH == buffers + 2
 
 
 class _FakeVMM:
-    """Stands in for _decode_vmm: every graph KV cache is a VMM range."""
-
     def __init__(self, busy = False):
         self.busy, self.asleep, self.woken = busy, set(), 0
 
@@ -839,13 +827,13 @@ def test_vmm_caches_sleep_through_training_from_the_first_round(G, monkeypatch, 
     monkeypatch.setattr(G, "_vmm_module", lambda: vmm)
     monkeypatch.setattr(G, "_total_bytes", lambda device: 80 * GB)
     _keep_env(G, monkeypatch, [0], free = 0)  # no measured step, no headroom: only sleeping can keep
-    monkeypatch.setattr(G, "_held", lambda model: (0, CUDA0))
+    monkeypatch.setattr(G, "_held", lambda model, modules = None: (0, CUDA0))
     model = _Model()
     _graphed(G, model)
     caches = [bufs[0] for a in model.attns for bufs in a._unsloth_graph_buffers.values()]
     released = G.release_for_training(model)
     if busy:
-        # A caller still views a cache (a returned past_key_values): released as before, nothing slept.
+        # A caller still viewing a cache means release as usual, with nothing slept.
         assert released is True and model.held() == 0 and not vmm.asleep
         return
     assert released is False and G._state(model).graphs and model.held() == 1

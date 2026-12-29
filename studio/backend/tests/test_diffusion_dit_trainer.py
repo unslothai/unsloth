@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for DiT LoRA family resolution, the QLoRA prequant heuristic and the gated-repo check."""
-
 from __future__ import annotations
 
 import sys
@@ -37,7 +35,7 @@ from core.training.diffusion_train_common import (
 
 @pytest.fixture(autouse = True)
 def _not_rocm(monkeypatch):
-    """Pin the ROCm gate off: it reads the installed torch, so an AMD host would leak into NVIDIA cases."""
+    """ROCm gate reads installed torch; an AMD host would leak into NVIDIA cases."""
     import core.training.diffusion_dit_trainer as _dit
     import core.training.diffusion_train_common as _dtc
 
@@ -63,7 +61,6 @@ def test_specs_cover_the_dit_families():
     assert "add_q_proj" in _SPECS["flux.1"].lora_targets
     assert "add_q_proj" in _SPECS["qwen-image"].lora_targets
     assert "add_q_proj" not in _SPECS["z-image"].lora_targets
-    # Qwen-Image-2.1 is single-stream: no added-kv projections to adapt.
     assert "add_q_proj" not in _SPECS["qwen-image-2.1"].lora_targets
     assert "add_q_proj" not in _SPECS["krea-2"].lora_targets
     assert _SPECS["z-image"].force_bf16 is True
@@ -71,7 +68,6 @@ def test_specs_cover_the_dit_families():
     assert _SPECS["krea-2"].force_bf16 is True
     assert _SPECS["flux.2-klein"].force_bf16 is True
     assert _SPECS["flux.2-dev"].force_bf16 is True
-    # FLUX.3 has no added-kv projections either; the distilled Klein is a deploy target, never a trainer.
     assert "add_q_proj" not in _SPECS["flux.3-klein-base"].lora_targets
     assert _SPECS["flux.3-klein-base"].force_bf16 is True
 
@@ -92,7 +88,7 @@ def test_flux2_specs_share_targets_and_split_conditioners():
 
 
 def test_select_lora_targets_uses_family_default_for_generic_config():
-    # normalized() fills lora_target_modules with DEFAULT_LORA_TARGETS, so that value must resolve to the family's targets, not stay on the SDXL list.
+    # normalized() fills DEFAULT_LORA_TARGETS; it must resolve to the family's targets.
     assert _select_lora_targets(DEFAULT_LORA_TARGETS, _FLUX_TARGETS) == _FLUX_TARGETS
     assert _select_lora_targets(DEFAULT_LORA_TARGETS, _QWEN_TARGETS) == _QWEN_TARGETS
     assert _select_lora_targets(DEFAULT_LORA_TARGETS, _ZIMAGE_TARGETS) == _ZIMAGE_TARGETS
@@ -169,7 +165,6 @@ def test_flux2_bases_pass_the_trusted_base_gate():
 
 
 def test_zimage_offers_the_undistilled_base_the_upstream_recipe_trains_on():
-    # Upstream's Z-Image dreambooth trains on Tongyi-MAI/Z-Image; the nf4 Turbo stays first (default).
     from core.inference.diffusion_families import detect_family
     from core.training.diffusion_train_common import _assert_trusted_base_model
 
@@ -184,13 +179,11 @@ def test_zimage_offers_the_undistilled_base_the_upstream_recipe_trains_on():
     with pytest.raises(ValueError, match = "untrusted"):
         _assert_trusted_base_model("someone/random-z-image-finetune")
     assert _SPECS["z-image"].lora_targets == ("to_q", "to_k", "to_v", "to_out.0", "w1", "w2", "w3")
-    # No deploy pairing: an adapter previews on whichever checkpoint it trained on. A family-wide
-    # one would also rewrite the nf4 Turbo base, sending a QLoRA run's preview to a dense fp32 load.
+    # No family-wide deploy base: it would send nf4 Turbo previews to dense fp32.
     assert fam.deploy_base_repo is None
 
 
 def test_every_train_base_is_deployable_as_an_inference_pipeline():
-    # Deploy reloads the base via /images/load gated on _is_trusted_diffusion_repo, so it must pass.
     from core.inference.diffusion import _is_trusted_diffusion_repo
     from core.inference.diffusion_families import _FAMILIES
     for fam in _FAMILIES:
@@ -219,7 +212,7 @@ def test_gated_access_requires_token():
 
 
 def test_the_gate_lets_a_local_clone_named_like_a_gated_repo_through(monkeypatch, tmp_path):
-    """A local clone named like a gated repo must pass the gate, since loaders resolve it on disk."""
+    """A local clone named like a gated repo passes; loaders read it from disk."""
     local = "black-forest-labs/FLUX.1-dev"
     assert local.lower() in _GATED_TRAIN_REPOS, "precondition: the name is gated"
     monkeypatch.chdir(tmp_path)
@@ -229,7 +222,6 @@ def test_the_gate_lets_a_local_clone_named_like_a_gated_repo_through(monkeypatch
 
 
 def test_the_gate_reads_the_repo_the_run_will_fetch(monkeypatch, tmp_path):
-    """The gate must read the repo the run will fetch, a mirror redirect included, not the canonical id."""
     from core.inference import diffusion_families
 
     seen: list[str] = []
@@ -246,14 +238,14 @@ def test_the_gate_reads_the_repo_the_run_will_fetch(monkeypatch, tmp_path):
     )
     cfg = DiffusionLoraConfig(
         base_model = "black-forest-labs/FLUX.1-dev",
-        data_dir = str(tmp_path / "empty"),  # the next step after the gate, so it stops here
+        data_dir = str(tmp_path / "empty"),
         output_dir = str(tmp_path / "out"),
     )
     with pytest.raises(Exception):  # noqa: B017, PT011 -- the dataset, not the gate
         run_dit_lora_training(cfg)
     assert seen == ["unsloth/FLUX.1-dev"]
 
-    # mirror_repo must go too: a token-less run overrides the cache preference on mirrored repos.
+    # Also patch mirror_repo: a token-less run overrides the cache preference.
     seen.clear()
     monkeypatch.setattr(diffusion_families, "prefer_ungated_mirror", lambda base, token = None: base)
     monkeypatch.setattr(diffusion_families, "mirror_repo", lambda base: None)
@@ -303,7 +295,6 @@ def test_family_train_infos_lists_dit_families(dit_train_host, monkeypatch):
 def test_family_train_infos_sdxl_supports_compile_without_precision_modes(
     monkeypatch, dit_train_host
 ):
-    # Pin the precision list so the assertion holds on any host GPU.
     import core.training.diffusion_train_common as dtc
 
     monkeypatch.setattr(dtc, "train_precision_modes", lambda: (["nf4", "bf16", "auto"], "auto"))
@@ -324,22 +315,20 @@ def _linear(
 
 
 def test_mx_module_filter_accepts_dense_block_linear():
-    # A bf16 3072x3072 attention/FFN linear at a normal block fqn is a valid mxfp8 target.
     assert _mx_module_filter(_linear(3072, 3072).bfloat16(), "blocks.0.ff.up") is True
 
 
 def test_mx_module_filter_keeps_biased_linear():
-    # MXFP8Linear adds the bias; only torchao 0.17's quantize_ wrapper drops it (biased skipped there alone).
+    # Only torchao 0.17's quantize_ wrapper drops the bias; MXFP8Linear keeps it.
     assert _mx_module_filter(_linear(3072, 3072, bias = True).bfloat16(), "blocks.0.ff.up") is True
 
 
 def test_mx_module_filter_rejects_non_bf16_weight():
-    # The MX casts assert a bf16 weight.
     assert _mx_module_filter(_linear(3072, 3072), "blocks.0.ff.up") is False
 
 
 def test_resolve_base_precision_explicit_mxfp8_requires_blackwell(monkeypatch):
-    # An explicit mxfp8 on a non-Blackwell CUDA GPU must fail fast: the MX GEMM has no kernel below sm100 and would crash at the first step, after a full dense load.
+    # Explicit mxfp8 fails fast off Blackwell: no MX GEMM kernel below sm100.
     import torch
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 9))
@@ -364,7 +353,6 @@ def test_mx_module_filter_skips_lora_and_proj_out():
 
 
 def test_mx_module_filter_rejects_non_block_aligned_dims():
-    # MX block scaling tiles 32-wide, so a dim not divisible by 32 is rejected.
     assert _mx_module_filter(_linear(3000, 3072), "blocks.0.ff.up") is False
 
 
@@ -399,7 +387,7 @@ def test_apply_mxfp8_training_failure_falls_back_with_warning(monkeypatch):
 
 
 def test_mxfp8_training_config_falls_back_to_the_torchao_0_17_api(monkeypatch):
-    # torchao 0.17 replaced prototype.mx_formats.MXLinearConfig with the MXFP8TrainingOpConfig recipe API, so the config helper must fall back or mxfp8 silently trains dense bf16.
+    # torchao 0.17 changed the MX API; without this fallback mxfp8 silently trains dense.
     from types import SimpleNamespace
 
     from core.training.diffusion_dit_trainer import _mxfp8_training_config
@@ -423,12 +411,12 @@ def test_mxfp8_training_config_falls_back_to_the_torchao_0_17_api(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "torchao.prototype.moe_training.config", fake_config)
     assert _mxfp8_training_config() == "cfg-0.17"
-    # High-precision wgrad: the MX dim1 cast of the frozen weight's discarded gradient asserts tokens % 32 == 0.
+    # HP wgrad: the MX dim1 cast of the frozen weight asserts tokens % 32.
     assert calls["recipe"] == _Recipe.MXFP8_RCEIL_WGRAD_WITH_HP
 
 
 def test_mxfp8_training_config_legacy_api_uses_rceil(monkeypatch):
-    # torchao 0.14-0.16: "mxfp8_cublas" is FLOOR scaling; RCEIL matches the 0.17+ recipe's numerics.
+    # torchao 0.14-0.16 mxfp8_cublas is FLOOR scaling; RCEIL matches 0.17+.
     from types import SimpleNamespace
 
     from core.training.diffusion_dit_trainer import _mxfp8_training_config
@@ -445,7 +433,6 @@ def test_mxfp8_training_config_legacy_api_uses_rceil(monkeypatch):
 
 
 def _patch_capability(monkeypatch, capability):
-    # Pretend CUDA at a capability (fp8 sm89+, mxfp8 sm100+); torchao and bf16 are stubbed True.
     import torch
 
     import core.training.diffusion_train_common as dtc
@@ -480,7 +467,7 @@ def test_train_precision_modes_sm103_has_mxfp8(monkeypatch):
 
 @pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
 def test_train_precision_modes_sm120_offers_fp8_not_mxfp8(monkeypatch, capability):
-    # Measured on a G4 (sm120): mxfp8 engages but trails frozen fp8 in speed and memory, so only fp8 is offered.
+    # mxfp8 trails fp8 on sm120, so only fp8 is offered there.
     _patch_capability(monkeypatch, capability)
     modes, _ = train_precision_modes()
     assert "fp8" in modes
@@ -488,20 +475,17 @@ def test_train_precision_modes_sm120_offers_fp8_not_mxfp8(monkeypatch, capabilit
 
 
 def test_explicit_mxfp8_still_preflights_on_sm120(monkeypatch):
-    # Not advertised there, but an explicit request (API, saved preset) is not refused: it runs.
     from core.training.diffusion_train_common import training_precision_preflight_error
     _patch_capability(monkeypatch, (12, 0))
     assert training_precision_preflight_error("flux.2-klein", "mxfp8") is None
 
 
 def test_train_precision_modes_pre_ampere_is_nf4_only(monkeypatch):
-    # Pre-Ampere GPUs EMULATE bf16; the DiT trainer needs native bf16, so offer nf4 only.
+    # Pre-Ampere GPUs emulate bf16; the trainer needs native bf16, so nf4 only.
     import torch
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(
-        torch.cuda, "is_bf16_supported", lambda *a, **k: True
-    )  # emulation reports True
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))  # Turing
     modes, recommended = train_precision_modes()
     assert modes == ["nf4"]
@@ -517,12 +501,11 @@ def test_train_precision_modes_pre_ampere_is_nf4_only(monkeypatch):
         ((8, 9), {"fp8"}, {"fp8"}),
         ((9, 0), {"fp8"}, {"fp8"}),
         ((10, 0), {"fp8", "mxfp8"}, {"fp8", "mxfp8"}),
-        # sm120 runs an explicit mxfp8, but only fp8 is offered (mxfp8 trails it there).
         ((12, 0), {"fp8", "mxfp8"}, {"fp8"}),
     ],
 )
 def test_lowp_routing_per_nvidia_arch(monkeypatch, capability, lowp, offered):
-    # fp8 only on sm89+, mxfp8 only on sm100+, refused by the child and the pre-eviction preflight alike.
+    # fp8 needs sm89+, mxfp8 sm100+; the child and the preflight both refuse.
     import core.training.diffusion_train_common as dtc
     from core.training.diffusion_train_common import training_precision_preflight_error
 
@@ -547,7 +530,6 @@ def test_lowp_routing_per_nvidia_arch(monkeypatch, capability, lowp, offered):
 @pytest.mark.parametrize("device", ["cpu", "mps", "xpu"])
 @pytest.mark.parametrize("mode", ["fp8", "mxfp8"])
 def test_lowp_refused_off_cuda(device, mode):
-    # The float8 / MX conversions are reachable only from a CUDA run: every other device is refused up front.
     cfg = types.SimpleNamespace(base_precision = mode, mixed_precision = "bf16", base_model = "x")
     with pytest.raises(ValueError, match = "CUDA"):
         _resolve_base_precision(cfg, None, device)
@@ -578,7 +560,7 @@ def test_compile_engagement_warning():
 
 
 def test_compile_engagement_reads_real_dynamo_counters():
-    # suppress_errors hides failed compiles and nf4 splits on graph breaks; both must surface.
+    # suppress_errors hides failed compiles and graph-break splits; both must surface.
     import torch
 
     from core.training.diffusion_dit_trainer import (

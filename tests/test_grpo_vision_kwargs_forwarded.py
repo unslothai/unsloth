@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Both GRPO logprob paths forward every multimodal key TRL produced: two hand written
-four-key lists dropped spatial_shapes, num_tiles, image_position_ids, and pixel_values for
-models without image_grid_thw. unslothai/unsloth#6960."""
+"""Both GRPO logprob paths must forward every multimodal key TRL produced. unslothai/unsloth#6960"""
 
 import inspect
 import os
@@ -15,7 +13,6 @@ SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
 
 
 def _zoo_vision_helpers(*names):
-    """Skips when unsloth_zoo predates the multi-image helpers, rather than reporting this repo broken."""
     zoo = pytest.importorskip("unsloth_zoo.rl_replacements")
     missing = [name for name in names if not hasattr(zoo, name)]
     if missing:
@@ -176,9 +173,7 @@ def test_generate_forward_wrapper_keeps_the_real_signature():
 
 
 def test_the_wrapper_survives_accelerates_fp32_unwrap():
-    """The signature must not be bought by making the wrapper removable: functools.wraps
-    sets __wrapped__, which accelerate's extract_model_from_parallel(keep_fp32_wrapper =
-    False) walks straight past this wrapper on every GRPO step."""
+    """functools.wraps would set __wrapped__, letting accelerate's fp32 unwrap strip the wrapper."""
     import inspect as _inspect
 
     import torch
@@ -247,7 +242,6 @@ def test_num_tiles_survives_the_output_dict_rewrite():
     except_at = next((i for i, l in enumerate(lines) if l.strip() == "except NameError:"), None)
     assert except_at is not None, "the sampling logprob block was not inserted"
     assert num_images_at < num_tiles_at < except_at
-    # Still nested inside `if images is not None:`.
     assert lines[num_tiles_at].startswith(" " * 16)
 
 
@@ -294,7 +288,6 @@ def test_a_multi_image_row_indexes_the_position_ids_by_image():
 
 
 def test_an_old_zoo_still_forwards_the_sample_indexed_keys():
-    """An older unsloth_zoo must cost only image indexed slicing, not token_type_ids."""
     from unsloth.models.rl_replacements import grpo_trainer__get_per_token_logps_and_entropies
 
     patched = grpo_trainer__get_per_token_logps_and_entropies(
@@ -307,7 +300,6 @@ def test_an_old_zoo_still_forwards_the_sample_indexed_keys():
 
 
 def test_the_wrapper_keeps_trls_logits_to_keep_probe_answerable():
-    """GRPOTrainer.__init__ probes the forward signature for `logits_to_keep` once."""
     import inspect as _inspect
 
     import torch
@@ -344,7 +336,6 @@ def test_the_wrapper_keeps_trls_logits_to_keep_probe_answerable():
 
 
 def test_the_multi_image_zoo_probe_does_not_rest_on_a_local_variable():
-    """Grepping grpo_accumulated_loss for "num_images", now an unread local, faked it."""
     from unsloth.models.rl_replacements import grpo_trainer_compute_loss
 
     patched = grpo_trainer_compute_loss("compute_loss", "")
@@ -356,7 +347,6 @@ def test_the_multi_image_zoo_probe_does_not_rest_on_a_local_variable():
 
 
 def _gradient_zoo_gate():
-    """Extracted by AST so the test runs the real zoo gate, not a restatement of it."""
     import ast
     import textwrap
 
@@ -380,14 +370,20 @@ class _Trainer:
     pass
 
 
-def _run_gate(block, *, pixel_values, zoo_module):
+def _run_gate(
+    block,
+    *,
+    pixel_values,
+    zoo_module,
+    trainer = None,
+):
     import sys
     import types
 
     name = "unsloth_zoo.rl_replacements"
     previous = sys.modules.get(name)
     sys.modules[name] = zoo_module
-    trainer = _Trainer()
+    trainer = trainer or _Trainer()
     try:
         exec(compile(block, "<gate>", "exec"), {"self": trainer, "pixel_values": pixel_values})
     finally:
@@ -414,20 +410,12 @@ def test_the_gradient_path_refuses_an_old_zoo_without_the_chunker():
     new_zoo.grpo_vision_chunks = lambda *_a, **_k: None
     trainer = _run_gate(block, pixel_values = object(), zoo_module = new_zoo)
     assert trainer._unsloth_grpo_vision_zoo_checked is True
-    # Checked once per trainer, so the probe is not paid on every accumulation step.
     already = _Trainer()
     already._unsloth_grpo_vision_zoo_checked = True
-    import sys
-
-    sys.modules["unsloth_zoo.rl_replacements"] = old_zoo
-    try:
-        exec(compile(block, "<gate>", "exec"), {"self": already, "pixel_values": object()})
-    finally:
-        del sys.modules["unsloth_zoo.rl_replacements"]
+    _run_gate(block, pixel_values = object(), zoo_module = old_zoo, trainer = already)
 
 
 def test_the_gradient_gate_runs_before_every_accumulated_loss_call():
-    """Placement, since the block above proves only what it does once reached."""
     from unsloth.models.rl_replacements import grpo_trainer_compute_loss
 
     patched = grpo_trainer_compute_loss("compute_loss", "")
@@ -442,7 +430,6 @@ def test_the_gradient_gate_runs_before_every_accumulated_loss_call():
 
 
 def _persisted_vision_output(forward_kwargs, output):
-    """Run the block the output rewrite injects, on the batch dict it is given."""
     import textwrap
 
     from unsloth.models.rl_replacements import (
@@ -474,8 +461,6 @@ def _persisted_vision_output(forward_kwargs, output):
 
 
 def test_every_vision_kwarg_reaches_the_training_batch():
-    """TRL 0.24.0's output block copies five vision keys, so spatial_shapes, num_tiles and
-    the position ids never reach compute_loss and the gradient forward runs without them."""
     already = object()
     forward_kwargs = {
         "pixel_values": already,
@@ -498,8 +483,6 @@ def test_a_key_the_processor_did_not_produce_is_not_invented():
 
 
 def test_the_tiles_of_a_sample_survive_the_shuffle_and_the_slice():
-    """_prepare_inputs shuffles and slices the batch by sample index, so a tile indexed
-    tensor has to be a list per sample while that happens."""
     import torch
 
     trl_utils = pytest.importorskip("trl.trainer.utils")
@@ -556,8 +539,7 @@ def test_the_gemma_position_ids_are_split_by_image_not_by_tile():
 
 
 def test_the_grid_layout_is_left_to_trl():
-    """TRL splits image_grid_thw itself in every version that persists it; splitting it
-    twice would hand the forward a list of lists."""
+    """TRL splits image_grid_thw itself; splitting twice gives a list of lists."""
     import torch
 
     from unsloth.models.rl_replacements import _unsloth_grpo_split_vision_by_sample
@@ -584,7 +566,7 @@ def test_a_padded_row_per_sample_is_left_alone():
 
 
 def test_a_padded_row_per_sample_survives_counts_that_sum_to_the_batch_size():
-    """Counts like [2, 0] sum to the batch size, so a padded sample axis must not read as flat images."""
+    """Counts like [2, 0] sum to the batch size; a padded sample axis must not read as flat images."""
     import torch
 
     from unsloth.models.rl_replacements import _unsloth_grpo_split_vision_by_sample
@@ -603,7 +585,6 @@ def test_a_padded_row_per_sample_survives_counts_that_sum_to_the_batch_size():
         assert split is batch, num_images
         assert split["pixel_values"] is pixel_values, num_images
 
-    # All ones is not ambiguous: both readings put row s with sample s.
     pixel_values = torch.stack([torch.full((3, 4, 4), float(s)) for s in range(2)])
     split = _unsloth_grpo_split_vision_by_sample(
         {"num_images": [1, 1], "pixel_values": pixel_values}
@@ -683,12 +664,7 @@ def test_both_halves_travel_with_the_generated_module():
     assert "def _unsloth_grpo_unsplit_vision(" in pre
 
 
-# The legacy rewrite cannot be exec'd on its own; tests/test_grpo_legacy_trl_vision.py runs it.
-
-
 def test_the_counts_are_not_added_twice_on_a_trl_that_has_them():
-    """0.24.0 saves `num_images` itself, and a second assignment off a different variable is
-    two sources for one fact."""
     from unsloth.models.rl_replacements import grpo_trainer__generate_and_score_completions
 
     source = (

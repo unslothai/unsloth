@@ -18,16 +18,12 @@ fi
 
 mkdir -p "$artifact_dir"
 
-# The Windows UI lane calls this right after stopping its own server on the same home, and a
-# killed server on Windows can hold auth.db open for a few seconds after `kill` returns. The
-# wipe then failed with "Device or resource busy" and the lane went red after every suite had
-# passed (runs 39669502772, staging 39764533102). Retry for a bounded time, then fail loudly.
+# On Windows a killed server can hold auth.db: "Device or resource busy".
 wipe_auth() {
   local tries=0
   until rm -rf "$studio_home/auth" 2>/dev/null; do
     tries=$((tries + 1))
     if [ "$tries" -ge "${STUDIO_AUTH_WIPE_TRIES:-30}" ]; then
-      # One last attempt with rm's own error showing; it can still be the one that succeeds.
       if rm -rf "$studio_home/auth"; then
         return 0
       fi
@@ -38,7 +34,7 @@ wipe_auth() {
   done
 }
 
-# Wipe (not reset-password): the boot below must re-seed a fresh .bootstrap_password.
+# Wipe, not reset-password: boot must re-seed .bootstrap_password.
 wipe_auth
 UNSLOTH_API_ONLY=1 unsloth studio -H 127.0.0.1 -p "$port" "$@" \
   >"$server_log" 2>&1 &
@@ -54,7 +50,7 @@ suite_done=0
 _on_signal() {
   name="$1"; number="$2"
   echo "[permissions] SIG${name} received at $(date -u +%H:%M:%S) after suite_done=${suite_done}" >&2
-  # comm, not args: a command line in this public log could carry an unmasked token.
+  # comm, not args: args in this public log could carry an unmasked token.
   ps -o pid,ppid,comm 2>/dev/null | tail -20 >&2 || true
   exit $((128 + number))
 }
@@ -63,7 +59,6 @@ trap '_on_signal INT 2' INT
 trap '_on_signal HUP 1' HUP
 
 healthy=0
-# --max-time plus a real deadline, so a wedged server cannot stall the loop.
 health_deadline=$(( SECONDS + 180 ))
 while [ "$SECONDS" -lt "$health_deadline" ]; do
   if curl -fs --connect-timeout 3 --max-time 5 \
@@ -94,7 +89,7 @@ export STUDIO_OLD_PW="$old_password"
 export STUDIO_NEW_PW="$new_password"
 export STUDIO_UI_STRICT=1
 export STUDIO_UI_PERMISSION_ONLY=1
-# Per-browser cap between progress reports, not a total for the step.
+# Per-browser cap between progress reports, not a step total.
 export STUDIO_UI_WALL_TIMEOUT_S=240
 export STUDIO_UI_TOTAL_TIMEOUT_S=240
 export STUDIO_PLAYWRIGHT_BROWSER="$browser"
@@ -106,5 +101,4 @@ else
 fi
 
 python tests/studio/playwright_chat_ui.py
-# Set only after the suite passes, to tell a teardown signal from a mid-run one.
 suite_done=1

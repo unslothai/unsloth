@@ -107,7 +107,6 @@ def test_nvfp4_layers_stay_packed_and_run_w4a16(ckpt, arch, monkeypatch):
             module.weight_packed, module.weight_scale, module.weight_global_scale, torch.bfloat16
         )
         with torch.no_grad():
-            # A16: exactly the dense matmul, no activation fake-quantization.
             assert torch.equal(module(x), torch.nn.functional.linear(x, W))
 
 
@@ -224,7 +223,6 @@ def test_saved_checkpoint_reloads_with_plain_transformers(ckpt, merge, tmp_path,
     )
     with torch.no_grad():
         got = reloaded(input_ids = ids).logits.float()
-    # Plain compressed-tensors fake-quantizes activations, so only close, not equal.
     assert (got - want).abs().max() < 0.1 * want.abs().max()
 
 
@@ -376,7 +374,6 @@ def test_fp8_group_routes_with_the_fp8_kernels_by_default(ckpt, monkeypatch):
     for name, kind in kinds.items():
         module = _module(model, name)
         if module is lm_head:
-            # The fused CE loss reads lm_head.weight directly, so it is decompressed, not routed.
             assert module.weight.dtype == torch.bfloat16
             assert not getattr(module, "_unsloth_compressed_tensors_fp8", False)
         elif kind == "fp8":
@@ -405,7 +402,7 @@ def test_lora_trains_on_the_packed_base_and_reloads(ckpt, arch, api, fp8_kernels
 
 @pytest.mark.parametrize("api", ["FastLanguageModel", "FastModel"])
 def test_lora_trains_in_float16(ckpt, api, tmp_path):
-    # T4 / V100 load in fp16: the NVFP4 quant state must dequantize to fp16, FP8 kernels stay off.
+    # T4 / V100 load in fp16: NVFP4 quant state must dequantize to fp16, FP8 kernels stay off.
     _check_lora_case(ckpt, "qwen3", api, None, tmp_path, dtype = "float16")
 
 

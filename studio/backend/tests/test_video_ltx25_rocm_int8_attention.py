@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on ROCm: Auto runs INT8 attention in the video self-attention of the full-size second stage, and nowhere
-else (half-size stage, audio, text, one-stage loads, other cards). CPU: a tiny real denoiser, a faked card."""
-
 from __future__ import annotations
 
 import sys
@@ -70,8 +67,6 @@ def _denoiser():
 
 
 class _Pipe:
-    """The loaded pipe as ``attach_to_pipeline`` leaves it: the two-stage recipe holds the latent upsampler."""
-
     def __init__(
         self,
         upsampler = "upsampler",
@@ -115,7 +110,6 @@ def radeon(monkeypatch):
         seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
         _rocm_arch(monkeypatch, arch)
         monkeypatch.setattr(D.sys, "platform", platform)
-        # the picks before the INT8 route read a real card
         monkeypatch.setattr(A, "_apply_attention_backend", lambda *a, **k: None)
         return seen
 
@@ -157,12 +151,11 @@ def test_auto_routes_the_video_self_attention_from_8192_tokens(radeon, arch):
     seen = radeon(arch)
     assert _load_attention(pipe) == I.BACKEND
     assert _routed(pipe) == {f"transformer_blocks.{i}.attn1": 8192 for i in range(LAYERS)}
-    # raced, never forced, and only the video geometry: no kernel is built for the audio heads
+    # Raced, never forced; no kernel is built for the audio heads.
     assert {(s["heads"], s["head_dim"], s["timed"]) for s in seen} == {(2, 16, True)}
 
 
 def test_a_two_stage_clip_uses_it_in_the_full_size_stage_only(radeon, card, monkeypatch):  # noqa: F811
-    """Real forwards at both sizes, 32 and 128 video tokens, with the floor moved between them."""
     monkeypatch.setattr(D, "LTX2_MIN_TOKENS", 100)
     pipe = _Pipe()
     radeon("gfx1151")
@@ -170,12 +163,11 @@ def test_a_two_stage_clip_uses_it_in_the_full_size_stage_only(radeon, card, monk
     _render(pipe, 4, 2, 4)
     assert not card
     _render(pipe, 4, 4, 8)
-    # the video's own attention in each block: the text (5) and audio (6) calls never reach the kernel
+    # Video self-attention only: text (5) and audio (6) calls never reach the kernel.
     assert card == [((1, 128, 2, 16), (1, 128, 2, 16))] * LAYERS
 
 
 def test_compiled_blocks_take_it_with_no_graph_break(radeon, card, monkeypatch):  # noqa: F811
-    """The default load compiles the blocks: one graph per size, and only the full-size one holds the kernel."""
     monkeypatch.setattr(D, "LTX2_MIN_TOKENS", 100)
     pipe = _Pipe()
     radeon("gfx1201")
@@ -202,7 +194,7 @@ def test_compiled_blocks_take_it_with_no_graph_break(radeon, card, monkeypatch):
 
 
 def test_default_size_floor_sits_between_the_stages():
-    """Latents are 32x smaller per side and 8x in time: 1280x704 and 1920x1088, 121 frames."""
+    """Latents are 32x smaller per side and 8x in time."""
     frames = (121 - 1) // 8 + 1
     for width, height in ((1280, 704), (1920, 1088)):
         full = frames * (width // 32) * (height // 32)
@@ -290,7 +282,7 @@ def test_asked_by_name_it_still_routes_every_attention(radeon):
 
 
 def test_the_load_marks_the_recipe_before_it_picks_the_attention(fake_runtime, monkeypatch):  # noqa: F811
-    """The real ``load_pipeline``: the rule above reads the upsampler, so it has to be on the pipe by then."""
+    """The attention rule reads the upsampler, so it must be on the pipe before attention is picked."""
     import core.inference.video as video_mod
 
     upsampler = types.SimpleNamespace(to = lambda *_a, **_k: None)

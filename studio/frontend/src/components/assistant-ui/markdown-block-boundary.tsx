@@ -6,10 +6,7 @@
 import { Component, type ReactNode } from "react";
 import { markdownBlockFallback } from "./markdown-block-fallback";
 
-/**
- * Per-block boundary: a rejected streamdown lazy chunk rethrows during render and would otherwise
- * reach the router's catcher and replace the whole app. No retry: failed dynamic imports are cached.
- */
+/** No retry: failed imports are cached. */
 
 type Props = {
   content: string;
@@ -18,9 +15,7 @@ type Props = {
 
 type State = { failed: boolean };
 
-/**
- * Inner boundary keeps copy/download alive; caller builds fallback (React can't catch own render).
- */
+/** Callers build fallback: a boundary can't catch its own render. */
 export class MarkdownRendererBoundary extends Component<
   { fallback: ReactNode; children: ReactNode },
   State
@@ -65,7 +60,6 @@ export class MarkdownBlockBoundary extends Component<Props, State> {
   }
 }
 
-/** Shared so both boundaries degrade a block identically (streaming fences reach the plain `Block`). */
 export function MarkdownBlockFallbackView({ content }: { content: string }) {
   const fallback = markdownBlockFallback(content);
   if (fallback.fenced) {

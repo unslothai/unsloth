@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``_preprocess_snac_dataset`` copies each SNAC level to the host once instead of seven ``.item()``
-reads per frame: rows, skips, progress and stop boundaries must match the old per-scalar loop."""
+"""Rows, skips, progress and stop boundaries must match a per-scalar .item() loop."""
 
 import ast
 import re
@@ -22,12 +21,12 @@ from utils.datasets.audio_rows import ArrowRows
 _TRAINER = Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py"
 
 
-def _load_method():
+def _load_method(name = "_preprocess_snac_dataset"):
     source = _TRAINER.read_text(encoding = "utf-8")
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.FunctionDef) and node.name == "_preprocess_snac_dataset":
+        if isinstance(node, ast.FunctionDef) and node.name == name:
             return textwrap.dedent(ast.get_source_segment(source, node))
-    raise AssertionError("_preprocess_snac_dataset not found")
+    raise AssertionError(f"{name} not found")
 
 
 _OLD_LOOP = """\
@@ -63,7 +62,7 @@ def _codes_for(row, dtype):
         levels[1][0, 2:4] = levels[1][0, 0:2]
         levels[2][0, 4:8] = levels[2][0, 0:4]
     if row % 13 == 6:
-        levels[1] = levels[1][:, :1]  # short middle level: the existing catch-and-skip
+        levels[1] = levels[1][:, :1]  # short middle level: catch-and-skip
     if row % 17 == 7:
         levels[2] = levels[2][:, : 4 * frames - 1]
     if row % 19 == 8:
@@ -155,13 +154,8 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
         def __len__(self):
             return len(self.rows)
 
-    torchaudio = types.ModuleType("torchaudio")
-    transforms = types.ModuleType("torchaudio.transforms")
-    torchaudio.transforms = transforms
     snac = types.ModuleType("snac")
     snac.SNAC = Codec
-    monkeypatch.setitem(sys.modules, "torchaudio", torchaudio)
-    monkeypatch.setitem(sys.modules, "torchaudio.transforms", transforms)
     monkeypatch.setitem(sys.modules, "snac", snac)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     namespace = {
@@ -169,13 +163,12 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
         "Dataset": Dataset,
         "gc": types.SimpleNamespace(collect = lambda: None),
         "clear_gpu_cache": lambda: None,
-        "resolve_audio_columns": lambda dataset, mapping: {
-            "audio_col": "audio",
-            "text_col": "text",
-            "speaker_col": "speaker",
-        },
+        "require_audio_columns": lambda dataset, mapping, label: ("audio", "text", "speaker"),
     }
     exec(method, namespace)
+    for helper in ("_encode_audio_rows", "_release_audio_codec_memory"):
+        exec(_load_method(helper), namespace)
+        setattr(Owner, helper, namespace[helper])
     owner = Owner()
     try:
         dataset = namespace["_preprocess_snac_dataset"](owner, Rows(rows))
@@ -239,3 +232,17 @@ def test_stop_before_any_row_raises_the_same_error(monkeypatch):
         )
         outcomes.append((result, events))
     assert outcomes[0] == outcomes[1]
+
+
+def test_the_codec_is_freed_when_no_row_survives(monkeypatch):
+    events = []
+    result = _run(
+        _load_method(),
+        3,
+        stop_after = 0,
+        dtype = torch.int64,
+        events = events,
+        monkeypatch = monkeypatch,
+    )
+    assert result[0][0] == "raised"
+    assert events.count(("codec_to", "cpu")) == 2

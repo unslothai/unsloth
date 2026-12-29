@@ -47,6 +47,9 @@ class _DiskBestWeights:
         directory = tempfile.TemporaryDirectory(
             prefix = EARLY_STOPPING_SNAPSHOT_PREFIX, dir = output_dir
         )
+        from core.export.reap import _register_staging
+
+        _register_staging(directory.name)
         snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
         try:
             # torch.save copies one storage at a time to the host, so no full host copy is built.
@@ -179,11 +182,7 @@ def create_early_stopping_callback(
     pipeline_parallel: bool = False,
     sharded: bool = False,
 ):
-    """HF TrainerCallback: counts evaluations whose eval_loss is not below the best so far, stops the run after
-    ``patience`` of them in a row, and, like load_best_model_at_end (and zoo's MLX trainer), copies the best
-    evaluation's trainable weights back when the run finishes, so the final save holds them.
-    Its own bookkeeping, not EarlyStoppingCallback, which needs metric_for_best_model and restores nothing without
-    load_best_model_at_end, and that needs checkpoints Studio does not write by default."""
+    """Own early stopping that restores the best weights; HF's needs load_best_model_at_end and checkpoints for that."""
     from transformers import TrainerCallback
 
     if pipeline_parallel or sharded:

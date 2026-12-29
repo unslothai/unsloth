@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO context parallelism: CP peers generate their own whole groups and all-gather them (CPU, gloo).
-
-The gathered batch must equal the one the group root generates alone (the previous path), with TRL's
-in-_generate metric gathers seeing every completion once, and anything that cannot be merged must fall
-back to the root path with the metrics of the discarded attempt removed."""
-
 import collections
 import os
 import tempfile
@@ -24,7 +18,7 @@ GENERATIONS = 4
 
 
 def _completion(prompt, index):
-    # Per (prompt, index in its group) seed: same tokens whichever process samples the row.
+    # Seeded per prompt and group index, so any process samples the same tokens.
     generator = torch.Generator().manual_seed(hash((prompt, index)) % (2**31))
     length = int(torch.randint(1, 6, (1,), generator = generator))
     return torch.randint(3, 50, (length,), generator = generator).tolist()
@@ -34,7 +28,6 @@ class _Accelerator:
     device = torch.device("cpu")
 
     def gather(self, tensor):
-        # As accelerate: equal shapes on every process, concatenated over the world.
         out = [torch.empty_like(tensor) for _ in range(dist.get_world_size())]
         dist.all_gather(out, tensor)
         return torch.cat(out)
@@ -45,8 +38,6 @@ def _trainer_class(
     calls,
     dp = 0,
 ):
-    """TRL-shaped _generate: 7 items (0.26 - 1.8), 8 (1.9 - 1.18), 9 (>= 1.19) or 5 with a bad leaf."""
-
     class Trainer:
         def __init__(self, args):
             self.args = args
@@ -60,6 +51,7 @@ def _trainer_class(
 
         def _generate(self, prompts):
             calls.append(len(prompts))
+            assert [prompt for prompt, _ in self._unsloth_batch_tools] == list(prompts)
             prompt_ids = [[len(p)] for p in prompts]
             completion_ids = []
             for i, prompt in enumerate(prompts):
@@ -91,7 +83,7 @@ def _trainer_class(
                 return prompt_ids, completion_ids, None, completions, logprobs, {}, None, []
             if layout == "mixed" and dp == 1:  # mergeable here, unmergeable in the other dp group
                 return prompt_ids, completion_ids, total, logprobs, {}
-            # A leaf that is not per sample: must fall back to the root generating everything.
+            # A leaf that is not per sample must force the root fallback.
             return prompt_ids, completion_ids, total, logprobs, {"pixel_values": torch.ones(3, 2)}
 
         def _get_train_sampler(self, *a):
@@ -159,7 +151,6 @@ def _worker(rank, world, init_file, queue):
         cp.attach_rl_hooks = lambda *a: None
         cp._decoders = lambda model: []
         dp = rank // cp_size
-        # Two data parallel slices, each 3 prompts x GENERATIONS completions... and 2 groups per peer.
         prompts = [f"dp{dp} prompt {i // GENERATIONS}" for i in range(4 * GENERATIONS)]
 
         results = {}
@@ -171,6 +162,7 @@ def _worker(rank, world, init_file, queue):
                 cp.patch_rl_trainer(Trainer, "grpo_trainer")
                 trainer = Trainer(_args())
                 assert trainer._context_parallel_manager is manager
+                trainer._unsloth_batch_tools = [(prompt, None) for prompt in prompts]
                 out = trainer._generate(list(prompts))
                 results[layout, split] = (
                     out,
@@ -184,7 +176,6 @@ def _worker(rank, world, init_file, queue):
             root, root_calls, root_metrics, root_seen = results[layout, "0"]
             assert split_calls == [len(prompts) // cp_size], split_calls
             assert root_calls == [len(prompts)], root_calls
-            # Bitwise the batch the group root generates alone, in prompt order, groups intact.
             assert len(split) == len(root)
             for a, b in zip(split, root):
                 if isinstance(a, torch.Tensor):
@@ -192,14 +183,11 @@ def _worker(rank, world, init_file, queue):
                 else:
                     assert a == b, (layout, a, b)
             assert split[1] == [_completion(p, i % GENERATIONS) for i, p in enumerate(prompts)]
-            # The metric gathers inside _generate now see each completion once (root path: cp copies).
             assert (
                 split_metrics["completions/mean_length"] == root_metrics["completions/mean_length"]
             )
             assert split_seen * cp_size == root_seen
 
-        # Fallback: the share is discarded, its metrics removed, and the root path runs once. With "mixed"
-        # only one data parallel group cannot merge, and every group must still fall back together.
         for layout in ("bad", "mixed"):
             bad, bad_calls, bad_metrics, bad_seen = results[layout, "1"]
             root, _, root_metrics, root_seen = results[layout, "0"]
@@ -246,10 +234,10 @@ def _share_trainer(**attrs):
     "attrs, prompts, args, expect",
     [
         ({}, ["p"] * 16, (), slice(8, 16)),
-        ({}, ["p"] * 4, (), None),  # one group cannot be split over two peers
-        ({}, ["p"] * 8, (), slice(4, 8)),  # one group per peer
-        ({}, ["p"] * 24, (), slice(12, 24)),  # 3 groups per peer
-        ({}, ["p"] * 14, (), None),  # not whole groups
+        ({}, ["p"] * 4, (), None),
+        ({}, ["p"] * 8, (), slice(4, 8)),
+        ({}, ["p"] * 24, (), slice(12, 24)),
+        ({}, ["p"] * 14, (), None),
         ({}, ["p"] * 16, (["img"] * 16,), None),  # TRL 0.24 images
         ({}, ["p"] * 16, (None,), slice(8, 16)),
         ({"rollout_func": lambda *a: None}, ["p"] * 16, (), None),

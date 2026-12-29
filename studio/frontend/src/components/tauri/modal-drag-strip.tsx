@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Moves the Mac window with a dialog open. Part of the overlay, so the dialog's own buttons stay above it. */
 export function ModalDragStrip() {
   return (
     <div

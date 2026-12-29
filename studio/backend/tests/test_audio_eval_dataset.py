@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for preserving codec-audio evaluation datasets."""
-
 from __future__ import annotations
 
 import sys
@@ -24,7 +22,6 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stub dependencies missing from the backend test environment."""
     if name in sys.modules:
         return
     try:
@@ -183,7 +180,6 @@ def test_missing_batch_size_falls_back_instead_of_passing_none(audio_trainer):
 
 
 def test_a_stop_during_eval_preprocessing_is_not_reported_as_a_bad_eval_file(audio_trainer):
-    """A stop is reported as "no valid examples"; that is the cancel, not the user's upload."""
     audio_trainer.should_stop = True
 
     def stopped(dataset, custom_format_mapping = None):
@@ -233,7 +229,6 @@ def test_explicit_batch_sizes_are_preserved(audio_trainer, batch_size):
 
 @pytest.mark.parametrize("eval_steps,expected", [(0.1, 0.1), (0.25, 0.25), (1, 1), (2, 2)])
 def test_transformers_accepts_the_produced_config(audio_trainer, tmp_path, eval_steps, expected):
-    """Normalising eval_steps to float must not change the cadence transformers ends up with."""
     transformers = pytest.importorskip("transformers")
 
     training_args = {
@@ -256,7 +251,7 @@ def test_transformers_accepts_the_produced_config(audio_trainer, tmp_path, eval_
 
 
 def test_a_stop_skips_the_eval_preprocessor_entirely(audio_trainer):
-    """A stopped train pass returns partial rows, so eval would reload a codec model to abort."""
+    """A stopped pass returns partial rows; eval would reload a codec model to abort."""
     audio_trainer.should_stop = True
     calls = []
 
@@ -274,7 +269,7 @@ def test_a_stop_skips_the_eval_preprocessor_entirely(audio_trainer):
 def test_an_invalid_cadence_never_preprocesses_the_eval_split(
     audio_trainer, tmp_path, monkeypatch, audio_type, eval_steps
 ):
-    """Gating on `eval_steps > 0` let inf and NaN codec-encode a split _audio_eval_config drops."""
+    """Gating on eval_steps > 0 let inf and NaN codec-encode a split the config drops."""
     audio_trainer._audio_type = audio_type
     monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
     seen = []
@@ -303,7 +298,7 @@ def test_an_invalid_cadence_never_preprocesses_the_eval_split(
 def test_the_generic_sft_path_uses_the_same_cadence_gate(
     audio_trainer, tmp_path, monkeypatch, eval_steps, expect_enabled
 ):
-    """BiCodec and DAC fall through here, so this gate must match the one in _audio_eval_config."""
+    """BiCodec and DAC fall through here, so this gate must match _audio_eval_config."""
     captured = {}
 
     class _FakeSFTConfig:

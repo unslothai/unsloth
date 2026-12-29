@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Integrated NVIDIA targets read every safetensors shard (transformers and diffusers) through ``pread``; CPU only."""
-
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import sys
 import types
@@ -21,7 +20,7 @@ from core.inference import host_pinning
 transformers = pytest.importorskip("transformers")
 import transformers.modeling_utils as modeling_utils  # noqa: E402
 
-# imported before any test stubs the device: diffusers reads properties the stub lacks at import
+# Import before any test stubs the device: diffusers reads properties the stub lacks.
 mlu = pytest.importorskip("diffusers.models.model_loading_utils")
 import safetensors  # noqa: E402
 import safetensors.torch  # noqa: E402
@@ -65,7 +64,7 @@ def _stub_cuda(
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_device_properties", props)
     monkeypatch.setattr(torch.version, "hip", "6.4.0" if rocm else None)
-    # is_rocm_torch also reads the build tag, which a real ROCm wheel carries in __version__
+    # is_rocm_torch also reads the build tag in __version__.
     monkeypatch.setattr(
         torch, "__version__", TorchVersion("2.11.0+rocm7.13.0" if rocm else "2.11.0+cu130")
     )
@@ -77,7 +76,7 @@ def _stub_cuda(
         ((True,), False, "cuda", True),
         ((True,), False, "cuda:0", True),
         ((True,), False, None, True),  # the current device
-        ((False,), False, "cuda", False),  # discrete
+        ((False,), False, "cuda", False),
         ((True,), True, "cuda", False),  # ROCm APU: classified apart
         ((True,), False, "cpu", False),
         ((True,), False, "mps", False),
@@ -109,7 +108,7 @@ def test_cuda_is_integrated_never_raises(monkeypatch):
     [
         ("linux", None, True, True),
         ("win32", None, True, True),
-        ("linux", None, False, False),  # unchanged off an integrated NVIDIA GPU
+        ("linux", None, False, False),
         ("win32", None, False, True),
         ("linux", "0", True, False),  # explicit off wins
         ("win32", "0", True, False),
@@ -196,9 +195,9 @@ def test_integrated_cuda_reads_every_shard_through_pread(monkeypatch, tmp_path, 
 @pytest.mark.parametrize(
     "platform, integrated, rocm, env",
     [
-        ("linux", (False,), False, None),  # discrete NVIDIA
+        ("linux", (False,), False, None),
         ("win32", (False,), False, None),
-        ("linux", (True,), True, None),  # ROCm APU with plenty of memory: its gate keeps mmap
+        ("linux", (True,), True, None),  # ROCm APU with plenty of memory keeps mmap
         ("linux", (True,), False, "0"),  # explicit off wins
         ("win32", (True,), False, "0"),
     ],
@@ -213,7 +212,6 @@ def test_other_targets_keep_their_backend(monkeypatch, tmp_path, platform, integ
     seen = _spy_backends(monkeypatch)
     with _image_scope("cuda"):
         _load_both(shards)
-    # a same-dtype bf16 shard stays mapped on Windows too, and diffusers' own read is untouched
     assert [lib for lib, _ in seen] == ["transformers", "diffusers"]
     assert {backend for _, backend in seen} <= MMAP
 
@@ -246,7 +244,7 @@ def test_small_host_kept_component_stays_mapped(monkeypatch, tmp_path):
 
 @requires_backend
 def test_diffusers_shard_untouched_on_windows_discrete_converting_load(monkeypatch, tmp_path):
-    # the Windows converting rule stays transformers-only: a diffusers shard is never rerouted off an integrated GPU
+    # Windows converting rule is transformers-only: diffusers is rerouted only on integrated GPUs.
     shards = _shards(tmp_path, dtype = torch.float32)
     monkeypatch.setattr(sys, "platform", "win32")
     _stub_cuda(monkeypatch, (False,))
@@ -277,7 +275,7 @@ def test_safetensors_without_backend_stays_mapped(monkeypatch, tmp_path):
 
 
 def test_diffusers_without_backend_stays_mapped(monkeypatch):
-    # transformers' safe_open takes the keyword, the safetensors diffusers reaches does not: diffusers is not patched
+    # Only transformers' safe_open takes the keyword here, so diffusers is not patched.
     monkeypatch.setattr(sys, "platform", "linux")
     _stub_cuda(monkeypatch, (True,))
 
@@ -326,15 +324,15 @@ def test_every_media_scope_passes_its_target():
     [
         ({}, True),
         ({"dduf_entries": None, "disable_mmap": False}, True),  # diffusers 0.40's own call
-        ({"disable_mmap": True}, False),  # diffusers' read-whole-file mode
-        ({"dduf_entries": {"x": 1}}, False),  # a DDUF archive entry
+        ({"disable_mmap": True}, False),  # read-whole-file mode
+        ({"dduf_entries": {"x": 1}}, False),  # DDUF archive entry
         ({"map_location": "meta"}, False),
     ],
 )
 def test_diffusers_wrapper_reroutes_only_the_plain_shard_read(
     monkeypatch, tmp_path, call, rerouted
 ):
-    # diffusers 0.40 orders the parameters (file, dduf_entries, disable_mmap, map_location), 0.42 drops dduf_entries
+    # diffusers 0.40 takes (file, dduf_entries, disable_mmap, map_location); 0.42 drops dduf_entries.
     path = _shards(tmp_path)["transformer"]
     stock = []
 
@@ -356,3 +354,210 @@ def test_diffusers_wrapper_reroutes_only_the_plain_shard_read(
         assert seen == [("diffusers", "pread")] and not stock and set(got) == {"w"}
     else:
         assert seen == [] and stock == [str(path)] and got == {"stock": True}
+
+
+_FRESH = """
+import os
+import sys
+
+import core.inference.safetensors_pread as sp
+
+target, first = sys.argv[1], sys.argv[2]
+# the scope below runs before diffusers is imported, as a first load does
+assert not any(name in sys.modules for name in sp._DIFFUSERS_LOADERS)
+seen = []
+import safetensors
+real = safetensors.safe_open
+
+
+def spy(filename, *args, **kwargs):
+    seen.append(kwargs.get("backend"))
+    return real(filename, *args, **kwargs)
+
+
+spy.__text_signature__ = "(filename, framework, device, backend)"
+safetensors.safe_open = spy
+outer = sp.pread_safetensors() if first == "nested" else None
+if outer is not None:
+    os.environ[sp.PREAD_ENV] = "pread"
+    outer.__enter__()
+with sp.pread_safetensors(integrated_cuda = target == "integrated"):
+    imported = all(name in sys.modules for name in sp._DIFFUSERS_LOADERS)
+    from diffusers.models.model_loading_utils import load_state_dict
+    load_state_dict(sys.argv[3])
+print("RESULT", imported, seen)
+if outer is not None:
+    outer.__exit__(None, None, None)
+from diffusers.models import modeling_utils, model_loading_utils
+assert not hasattr(modeling_utils.load_state_dict, "__wrapped__")
+assert not hasattr(model_loading_utils.load_state_dict, "__wrapped__")
+"""
+
+
+@pytest.mark.parametrize(
+    "target, first, want",
+    [
+        ("integrated", "alone", "RESULT True ['pread']"),
+        ("integrated", "nested", "RESULT True ['pread']"),
+        ("discrete", "alone", "RESULT False ["),
+    ],
+)
+def test_the_first_load_of_a_process_reads_diffusers_shards_through_pread(
+    tmp_path, target, first, want
+):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from safetensors.torch import save_file
+
+    shard = tmp_path / "diffusion_pytorch_model.safetensors"
+    save_file({"w": torch.ones(8, dtype = torch.bfloat16)}, str(shard))
+    backend = Path(__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if k != sp.PREAD_ENV}
+    env["PYTHONPATH"] = os.pathsep.join([str(backend), env.get("PYTHONPATH", "")])
+    done = subprocess.run(
+        [sys.executable, "-c", _FRESH, target, first, str(shard)],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(backend),
+        timeout = 600,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert want in done.stdout, done.stdout[-2000:]
+    if target == "discrete":
+        assert "pread" not in done.stdout
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_a_loader_module_imported_inside_a_scope_is_put_back(monkeypatch, nested):
+    import sys
+    from types import ModuleType
+
+    def stock(checkpoint_file, map_location = "cpu"):
+        return {}
+
+    first, late = (ModuleType(name) for name in sp._DIFFUSERS_LOADERS)
+    first.load_state_dict = stock
+    monkeypatch.setattr(sp, "_import_diffusers_loaders", lambda: None)
+    monkeypatch.setattr(sp, "_supports_backend", lambda _fn: True)
+    monkeypatch.setitem(sys.modules, sp._DIFFUSERS_LOADERS[0], first)
+    monkeypatch.delitem(sys.modules, sp._DIFFUSERS_LOADERS[1], raising = False)
+    with sp.pread_safetensors(integrated_cuda = True):
+        assert first.load_state_dict.__wrapped__ is stock
+        late.load_state_dict = first.load_state_dict
+        monkeypatch.setitem(sys.modules, sp._DIFFUSERS_LOADERS[1], late)
+        if nested:
+            with sp.pread_safetensors(integrated_cuda = True):
+                assert late.load_state_dict.__wrapped__ is stock
+    assert first.load_state_dict is stock and late.load_state_dict is stock
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_every_image_trainer_reads_its_shards_into_memory_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.training import diffusion_lora_trainer as trainers
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    shard = tmp_path / "model.safetensors"
+    save_file({"w": torch.ones(4, 4, dtype = torch.bfloat16)}, str(shard))
+    seen = _spy_backends(monkeypatch)
+
+    def trainer(cfg, *, on_event, should_stop):
+        with modeling_utils.safe_open(str(shard), framework = "pt", device = "cpu") as handle:
+            assert torch.equal(handle.get_tensor("w"), torch.ones(4, 4, dtype = torch.bfloat16))
+        assert mlu.load_state_dict(str(shard))["w"].shape == (4, 4)
+
+    monkeypatch.setattr(trainers, "get_trainer", lambda family: trainer)
+    events: list = []
+    trainers.run_diffusion_training_process(
+        event_queue = types.SimpleNamespace(put = events.append),
+        stop_queue = None,
+        config = {"base_model": "x/y", "data_dir": str(tmp_path), "output_dir": str(tmp_path / "o")},
+    )
+    assert not [e for e in events if e.get("type") == "error"], events
+    libraries = [library for library, backend in seen if backend == "pread"]
+    assert libraries == (["transformers", "diffusers"] if integrated else [])
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.inference import diffusion_ideogram4, diffusion_lora_files, diffusion_minimax_h3_image
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    seen = _spy_backends(monkeypatch)
+    path = tmp_path / "model.safetensors"
+    save_file({"w": torch.ones(2, 2)}, str(path))
+    want = "pread" if integrated else "mmap"
+
+    assert torch.equal(diffusion_lora_files.read_lora_file(str(path))["w"], torch.ones(2, 2))
+    assert (seen.pop()[1] or "mmap") == want
+    with contextlib.ExitStack() as stack:
+        diffusion_ideogram4._open_shards(stack, [str(path)], lambda: None)
+    assert (seen.pop()[1] or "mmap") == want
+    stem = "blocks.0.attn.o_proj.lora_"
+    lora = {f"{stem}A.weight": torch.ones(2, 4), f"{stem}B.weight": torch.ones(4, 2)}
+    save_file(lora, str(path))
+    seen.clear()
+    deltas = diffusion_minimax_h3_image.read_lora_deltas([(str(path), 1.0)])
+    assert torch.equal(deltas["blocks.0.attn.o_proj"][0][0], torch.ones(2, 4))
+    assert (seen[0][1] or "mmap") == want
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_a_lora_loaded_by_path_leaves_its_mapped_file_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.inference import diffusion_lora_files as lora_files
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    path = tmp_path / "plain.safetensors"
+    stem = "transformer.blocks.0.to_q.lora_"
+    save_file({f"{stem}A.weight": torch.ones(2, 4), f"{stem}B.weight": torch.ones(4, 2)}, str(path))
+
+    class Pipe:
+        def lora_state_dict(self, source, **_kwargs):
+            self.mapped = safetensors.torch.load_file(source)
+            return dict(self.mapped), {"r": 2}
+
+        def load_lora_weights(self, source, adapter_name):
+            self.state, self.metadata = self.lora_state_dict(source)
+
+    pipe = Pipe()
+    lora_files._load_lora_weights(pipe, str(path), "a")
+    assert pipe.metadata == {"r": 2} and "lora_state_dict" not in vars(pipe)
+    for key, tensor in pipe.mapped.items():
+        assert torch.equal(pipe.state[key], tensor)
+        assert (pipe.state[key].data_ptr() != tensor.data_ptr()) is integrated
+
+
+def test_audio_models_and_assembled_pipelines_use_the_mapped_upload(monkeypatch):
+    from core.inference import diffusion_fast_load as fast_load
+    from core.inference.native_audio import NativeAudioBackend
+
+    seen = []
+
+    def upload(
+        modules,
+        device,
+        logger = None,
+    ):
+        seen.append((list(modules), device))
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(fast_load, "mapped_upload", upload)
+    model = torch.nn.Linear(2, 2)
+    backend = types.SimpleNamespace(device = "cpu")
+    backend._to_device = functools.partial(NativeAudioBackend._to_device, backend)
+    assert NativeAudioBackend._move(backend, model) is model
+    pipe = types.SimpleNamespace(components = {"vae": model, "x": None}, to = lambda device: None)
+    fast_load.move_pipeline(pipe, "cpu")
+    assert seen == [([model], "cpu"), ([model, None], "cpu")]

@@ -45,6 +45,8 @@ def may_change_something(raw_name: str, tool: Optional[Mapping[str, Any]]) -> bo
     from core.inference import tools
 
     name = tools._CAMEL_CASE_RE.sub("_", tools._MCP_TERM_SEPARATOR_RE.sub("_", raw_name))
+    if _hint(tool, "readOnlyHint", "read_only_hint") is False:
+        return True
     if _hint(tool, "destructiveHint", "destructive_hint") is True:
         # Servers that never think about hints leave it true beside readOnlyHint.
         if _hint(tool, "readOnlyHint", "read_only_hint") is not True:
@@ -60,6 +62,22 @@ def says_it_only_reads(raw_name: str, tool: Optional[Mapping[str, Any]]) -> bool
     )
 
 
+def asks_by_default(
+    name: str,
+    raw_name: str,
+    tool: Optional[Mapping[str, Any]],
+    arguments: Any,
+    risky: Callable[[], bool],
+) -> bool:
+    from core.inference import tools
+
+    if may_change_something(raw_name, tool):
+        return True
+    if says_it_only_reads(raw_name, tool):
+        return tools.mcp_arguments_are_risky(name, arguments)
+    return risky()
+
+
 def _asks_by_itself(row: Mapping[str, Any]) -> bool:
     from core.inference.mcp_client import is_studio_decisions, is_studio_tools
     from core.inference.mcp_connectors import is_google
@@ -70,7 +88,12 @@ def _asks_by_itself(row: Mapping[str, Any]) -> bool:
 
 
 def needs_approval(
-    name: str, arguments: Any, permission_mode: Optional[str], risky: Callable[[], bool]
+    name: str,
+    arguments: Any,
+    permission_mode: Optional[str],
+    risky: Callable[[], bool],
+    *,
+    for_agent: bool = False,
 ) -> bool:
     from core.inference import tools
     from core.inference.mcp_client import MCP_RESOURCE_TOOL, get_cached_tools
@@ -92,7 +115,7 @@ def needs_approval(
         return False
     if choice == ASK or permission_mode != "auto":
         return True
-    if _asks_by_itself(row) or raw_name == MCP_RESOURCE_TOOL:
+    if (_asks_by_itself(row) and not for_agent) or raw_name == MCP_RESOURCE_TOOL:
         return risky()
     tool = next(
         (
@@ -102,9 +125,4 @@ def needs_approval(
         ),
         None,
     )
-    if may_change_something(raw_name, tool):
-        return True
-    if says_it_only_reads(raw_name, tool):
-        # The arguments still count: a read aimed at a key file asks.
-        return tools.mcp_arguments_are_risky(name, arguments)
-    return risky()
+    return asks_by_default(name, raw_name, tool, arguments, risky)

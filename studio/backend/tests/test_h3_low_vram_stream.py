@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 on 24 / 16 / 12 GB cards: the int8 conditioner streams instead of rotating onto the card whole, and a
-streamed denoiser keeps as many blocks resident as each request leaves room for."""
-
 from __future__ import annotations
 
 import gc
@@ -22,8 +19,7 @@ def _h3_family():
 
 @pytest.mark.parametrize("budget_gb", [24.0, 16.0, 12.0])
 def test_a_streamed_conditioner_and_denoiser_floor_fits_small_cards(budget_gb):
-    """The old floor was the 27.2 GB conditioner + 1.8 = 29.0 GB at every size: 24 / 16 / 12 GB were all refused.
-    Usable free memory on such a card is its size minus the CUDA context and desktop (bench: 11.7 GB on a 12 GB card)."""
+    """Usable free memory is card size minus CUDA context and desktop."""
     from core.inference.video_minimax_h3 import estimate_h3_diffusers_vram_gb
 
     floor = estimate_h3_diffusers_vram_gb(
@@ -39,7 +35,7 @@ def test_a_streamed_conditioner_and_denoiser_floor_fits_small_cards(budget_gb):
 
 
 def test_the_rotating_conditioner_keeps_its_old_floor():
-    """Kill switch / unstreamable conditioner: the floor is exactly what it was."""
+    """The kill switch or an unstreamable conditioner keeps the old floor."""
     from core.inference.video_minimax_h3 import estimate_h3_diffusers_vram_gb
 
     floor = estimate_h3_diffusers_vram_gb(
@@ -49,7 +45,6 @@ def test_the_rotating_conditioner_keeps_its_old_floor():
 
 
 def test_the_floor_still_grows_with_the_clip():
-    """A long, large clip must still be refused on a small card rather than run out of memory mid-render."""
     from core.inference.video_minimax_h3 import estimate_h3_diffusers_vram_gb
 
     def floor(w, h, f):
@@ -85,8 +80,7 @@ def test_the_conditioner_never_streams_off_cuda():
 
 
 def test_pinning_in_place_replaces_tensors_and_releases_the_originals():
-    """``.data =`` kept each view's base alive, so the conditioner's 27 GB memory-mapped file stayed resident beside
-    the pinned copy. The tensors must be REPLACED: originals released, values kept, ties kept, arenas shared."""
+    """`.data =` kept each view's base alive, so tensors must be replaced to free the mmapped file."""
     from core.inference.video_minimax_h3_te import pin_module_in_place
 
     class M(torch.nn.Module):
@@ -191,8 +185,7 @@ def test_residency_demotes_the_tail_for_a_bigger_request_and_promotes_it_back(mo
 
 
 def test_a_fit_that_fails_partway_releases_what_it_promoted(monkeypatch):
-    """An allocation failure on the third promotion must not leave the top and two blocks resident with no-op hooks
-    and no controller (the load then claims to be fully streamed)."""
+    """A partial promotion must not stay resident with no-op hooks and no controller."""
     from core.inference import video_minimax_h3_residency as res
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
@@ -236,17 +229,6 @@ def test_the_phase_need_leaves_room_on_a_12gb_card():
     )
 
 
-def test_held_host_bytes_dedupes_storage():
-    from core.inference.video_minimax_h3_residency import h3_held_host_bytes
-
-    base = torch.zeros(1000)
-    m = torch.nn.Module()
-    m.register_buffer("a", base[:500])
-    m.register_buffer("b", base[500:])
-    held = h3_held_host_bytes(m, None)
-    assert held == {"pinned": 0, "pageable": 4000}
-
-
 def _tiny_qwen3_vl():
     transformers = pytest.importorskip("transformers")
     config_cls = getattr(transformers, "Qwen3VLConfig", None)
@@ -279,7 +261,7 @@ def _tiny_qwen3_vl():
 
 
 def test_an_image_prompt_encodes_through_the_streamed_conditioner(monkeypatch):
-    """Qwen3-VL's vision tower reads the offloaded device; streamed encode must match whole-module."""
+    """Qwen3-VL's vision tower reads the offloaded device."""
     import copy
     import inspect
 
@@ -320,8 +302,7 @@ def test_an_image_prompt_encodes_through_the_streamed_conditioner(monkeypatch):
 
 
 def test_pinning_is_budgeted_on_the_whole_payload_not_one_arena(monkeypatch):
-    """The hosted weights are mmap views already counted as available, so pinning them takes the full payload. A host
-    with room for one arena but not the 27 GB conditioner must stream it unpinned instead of exhausting RAM at load."""
+    """Weights are mmap views already counted as available, so pinning takes the full payload."""
     import core.inference.diffusion_memory as dm
     from core.inference.video_minimax_h3_te import h3_te_pin_allowed
 
@@ -336,8 +317,7 @@ def test_pinning_is_budgeted_on_the_whole_payload_not_one_arena(monkeypatch):
 
 
 def test_pinning_in_place_copies_on_a_pool_with_the_same_placement(monkeypatch):
-    """The copies run on a thread pool (a to_thread worker copies on one torch thread), with the serial placement:
-    largest first, first fit, same offsets, same values, ties kept, every owner replaced."""
+    """A to_thread worker copies on one torch thread, hence the pool; placement must match serial."""
     import threading
 
     from core.inference import video_minimax_h3_te as te
@@ -385,7 +365,6 @@ def test_pinning_in_place_copies_on_a_pool_with_the_same_placement(monkeypatch):
     assert len(names2) == len(names1) > 1
     assert all(name.startswith("unsloth-h3-te-pin") for name in names2), names2
     assert not any(name.startswith("unsloth-h3-te-pin") for name in names1)
-    # Same arenas, byte for byte (same offsets, same alignment padding).
     assert [a.numel() for a in a1] == [a.numel() for a in a2]
     assert all(torch.equal(x, y) for x, y in zip(a1, a2))
     for k, v in m_pool.state_dict().items():

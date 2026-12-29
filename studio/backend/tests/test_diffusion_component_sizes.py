@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Component sizes from safetensors headers (diffusion_component_sizes) against the hand tables they back up."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,7 @@ _GB = 1000.0**3
 
 
 def _real_hub_cache():
-    """The host's HF hub cache, read at collection (before conftest points every cache root at an empty dir)."""
+    """Read at collection, before conftest points every cache root at an empty dir."""
     try:
         from huggingface_hub import constants
         return os.environ.get("HF_HUB_CACHE") or constants.HF_HUB_CACHE
@@ -32,7 +30,6 @@ _REAL_HUB_CACHE = _real_hub_cache()
 
 
 def _write_header(path: Path, tensors: dict) -> None:
-    """A header-only safetensors file: the size readers never touch the data section."""
     header: dict = {"__metadata__": {"format": "pt"}}
     offset = 0
     for name, (dtype, numel) in tensors.items():
@@ -88,7 +85,7 @@ def test_merged_callers_read_through_the_shared_parser(tmp_path):
     assert safetensors_prefix_mib(f, "blk.") == 6
     assert _safetensors_bytes_by_dtype(f) == {"float32": 4 << 20, "bfloat16": 2 << 20, "i64": 128}
     assert DiffusionBackend._safetensors_param_count(f) == (2 << 20) + 16
-    # mixed widths: the half load does not narrow (the fp32 tensors are pinned), sizes as stored
+    # A half load keeps the fp32 tensors pinned, so their sizes count as stored.
     assert DiffusionBackend._safetensors_cast_bytes(f, 2) == (4 << 20) + (2 << 20) + 128
     bad = tmp_path / "bad.safetensors"
     bad.write_bytes(b"\x00" * 4)
@@ -119,7 +116,7 @@ def test_local_sizes_pick_default_variant_and_complete_index(tmp_path):
     _write_header(
         root / "transformer" / "diffusion_pytorch_model.fp16.safetensors", {"x": ("F16", 999_999)}
     )
-    # text_encoder with a complete transformers index and a stale diffusers index naming absent shards (LTX-2 layout)
+    # A stale diffusers index names absent shards beside a complete transformers one.
     _write_header(root / "text_encoder" / "model-00001-of-00001.safetensors", {"e": ("F32", 500)})
     (root / "text_encoder" / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {"e": "model-00001-of-00001.safetensors"}})
@@ -127,7 +124,7 @@ def test_local_sizes_pick_default_variant_and_complete_index(tmp_path):
     (root / "text_encoder" / "diffusion_pytorch_model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {"e": "diffusion_pytorch_model-00001-of-00009.safetensors"}})
     )
-    # a partially downloaded component: its index lists a shard that is not there -> unknown, never smaller
+    # An index that lists a missing shard is unknown, never a smaller size.
     _write_header(
         root / "vae" / "diffusion_pytorch_model-00001-of-00002.safetensors", {"v": ("BF16", 10)}
     )
@@ -183,7 +180,6 @@ def test_video_roles(tmp_path):
         )
     triple = dcs.video_header_components_gb(_fam("ltx-2.5"), dcs.local_component_sizes(ltx25))
     assert triple == pytest.approx((37.98, 23.92, 6.34 + 1.45 + 0.11 + 0.26 + 1.0), abs = 1e-6)
-    # an audio family without its audio VAE is incomplete
     (ltx25 / "audio_vae" / "diffusion_pytorch_model.safetensors").unlink()
     assert dcs.video_header_components_gb(_fam("ltx-2.5"), dcs.local_component_sizes(ltx25)) is None
 
@@ -199,7 +195,7 @@ def test_video_roles(tmp_path):
     )
 
     moe = _fam("wan2.2-t2v-a14b")
-    # a first-expert-only checkpoint is a complete single denoiser (video._transformer_names)
+    # A first-expert-only checkpoint is a complete single denoiser.
     assert dcs.video_header_components_gb(moe, dcs.local_component_sizes(wan))[0] == pytest.approx(
         2.84
     )
@@ -219,22 +215,19 @@ def test_reconcile_rules(monkeypatch):
         11.4,
         2.8,
     )
-    # base repo: a real disagreement keeps the table and is recorded for review
     assert dcs.reconcile_with_table((12.0, 11.4, 2.8), table, is_base = True, key = ("f", "b")) == table
     assert dcs.table_mismatches()[("f", "b")] == ((12.0, 11.4, 2.8), table)
-    # a variant the table does not describe: the larger of its headers and the table, per term
+    # A variant takes the larger of its headers and the table, per term.
     assert dcs.reconcile_with_table((12.04, 11.4, 2.8), table, is_base = False) == (12.0, 11.4, 2.8)
     assert dcs.reconcile_with_table((8.0, 12.0, 1.0), table, is_base = False) == (10.0, 12.0, 2.8)
 
 
 def _stub_for_table(root: Path, fam) -> None:
-    """A snapshot whose headers reproduce ``fam.bf16_components_gb`` exactly (stub for un-cached families)."""
     denoiser, text, vae = fam.bf16_components_gb
     experts = ("transformer", "transformer_2") if fam.is_moe else ("transformer",)
     for name in experts:
         _component(root, name, denoiser / len(experts))
-    # every optional folder the family loads (connectors / vocoder / upsampler / a second text encoder) is present,
-    # so the stub is a COMPLETE snapshot; their small sizes come out of the same table term
+    # Optional folders are stubbed so the snapshot is complete, not partial.
     extra_text = [n for n in dcs.video_loaded_roles(fam) if n.startswith("text_encoder_")]
     for n in extra_text:
         _component(root, n, 0.1, stem = "model")
@@ -262,17 +255,14 @@ def test_stub_headers_reproduce_every_video_table(tmp_path, monkeypatch, fam):
     assert dcs.video_header_components_gb(fam, sizes) == pytest.approx(
         fam.bf16_components_gb, abs = 1e-6
     )
-    # the base repo resolving to these headers keeps the table exactly
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: tmp_path)
     assert dcs.video_components_gb(fam) == fam.bf16_components_gb
-    # a larger denoiser on the base repo is reported and the table still answers
     _component(tmp_path, "transformer", fam.bf16_components_gb[0] + 2.0)
     if fam.is_moe:
         (tmp_path / "transformer_2").rename(tmp_path / "unused")
         _component(tmp_path, "transformer_2", 0.0001)
     assert dcs.video_components_gb(fam) == fam.bf16_components_gb
     assert (fam.name, fam.base_repo) in dcs.table_mismatches()
-    # the same headers on a variant repo price the variant
     variant = dcs.video_components_gb(fam, str(tmp_path))
     assert variant[0] == pytest.approx(
         round(fam.bf16_components_gb[0] + 2.0 + (0.0001 if fam.is_moe else 0), 1)
@@ -312,16 +302,15 @@ def test_hub_reads_are_disabled_offline(monkeypatch):
     assert dcs.hub_component_sizes("Wan-AI/Wan2.2-TI2V-5B-Diffusers") is None
 
 
-# Header-vs-table disagreements (Hub, 2026-10-13); each needs a human decision before a table changes.
+# Header-vs-table disagreements; each needs a human decision before its table changes.
 KNOWN_TABLE_DELTAS = {
-    # 42.0 is the single-file DiT incl. ~4 GB connectors, already in the companion term: over-states the pack.
+    # The single-file DiT header includes connectors that the companion term already counts.
     ("ltx-2.5", 0): 4.03,
-    # Qwen2.5-VL 7B (14.14) + ByT5 (0.44 at bf16) = 14.58, table 14.8; VAE 2.52 at bf16 (5.04 stored fp32), table 2.4.
     ("hunyuanvideo-1.5", 1): -0.22,
     ("hunyuanvideo-1.5", 2): 0.12,
     ("hunyuanvideo-1.5-720p", 1): -0.22,
     ("hunyuanvideo-1.5-720p", 2): 0.12,
-    # image: Qwen-Image-2.1's VAE is stored fp32 (1.35 GB) and loads at bf16 (0.68 GB); the table holds the stored size.
+    # The VAE is stored fp32 but loads at bf16; the table holds the stored size.
     ("qwen-image-2.1", 2): -0.72,
 }
 
@@ -399,7 +388,7 @@ class _Pipe:
 
 
 def _on_card_placement(monkeypatch):
-    # A peak is recorded only under a known placement; the fake pipe's denoiser stays on the card.
+    # A peak is recorded only under a known placement; the fake denoiser stays on the card.
     from core.inference import diffusion_memory
     monkeypatch.setattr(diffusion_memory, "stream_window_pad_mib", lambda pipe: 0)
 
@@ -421,9 +410,8 @@ def test_calibration_records_and_reuses_for_any_family(monkeypatch):
     assert vsr.record_request_peak(pipe) == 3000
     work = 64 * 32 * 9
     assert vsr.measured_extra_mib(key, work) == 3000
-    assert vsr.measured_extra_mib(key, work - 1) == 3000  # a smaller request is covered
-    assert vsr.measured_extra_mib(key, work + 1) is None  # a larger one is not
-    # a reload of the same model (fresh module) reuses the process-wide record
+    assert vsr.measured_extra_mib(key, work - 1) == 3000
+    assert vsr.measured_extra_mib(key, work + 1) is None
     reloaded = _Pipe()
     reloaded.transformer._unsloth_video_calibration_key = key
     assert vsr._measured_extra_mib(reloaded.transformer, work) == 3000
@@ -446,11 +434,9 @@ def test_shortfall_uses_a_measured_peak_only_when_smaller():
     )
     base = video_offload_shortfall_message(available_mib = 1, **kwargs)
     needed = float(base.split("needs about ")[1].split(" GiB")[0])
-    # unchanged without a measurement
     assert (
         video_offload_shortfall_message(available_mib = 1, measured_extra_mib = None, **kwargs) == base
     )
-    # a large measured peak never raises the bar
     assert (
         video_offload_shortfall_message(available_mib = 1, measured_extra_mib = 10**6, **kwargs) == base
     )
@@ -476,12 +462,9 @@ def test_float8_tensors_are_floating_parameters(tmp_path):
 
 
 def test_optional_folders_do_not_send_a_cached_model_to_the_hub(tmp_path, monkeypatch):
-    fam = _fam(
-        "wan2.2-ti2v-5b"
-    )  # non-MoE, no audio: no transformer_2 / audio_vae / connectors / vocoder
+    fam = _fam("wan2.2-ti2v-5b")
     _stub_for_table(tmp_path, fam)
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: tmp_path)
-    # the ref still points at the cached snapshot, so only the folder rule is under test
     monkeypatch.setattr(dcs, "resolve_ref", lambda *a, **k: tmp_path.name)
     monkeypatch.setattr(
         dcs, "hub_component_sizes", lambda *a, **k: pytest.fail("hub read for a fully cached model")
@@ -490,14 +473,13 @@ def test_optional_folders_do_not_send_a_cached_model_to_the_hub(tmp_path, monkey
         dcs.video_components_gb(fam, "someone/finetune", allow_hub = True) == fam.bf16_components_gb
     )
     assert dcs.video_required_roles(fam) == ("transformer", "text_encoder", "vae")
-    # the second expert is loaded only when shipped (present or in the manifest), so never required
+    # The second expert is loaded only when shipped or named by the manifest.
     assert dcs.video_required_roles(_fam("wan2.2-t2v-a14b")) == (
         "transformer",
         "text_encoder",
         "vae",
     )
     assert dcs.video_required_roles(_fam("ltx-2.5"))[-1] == "audio_vae"
-    # optional folders are still counted when present
     ltx = _fam("ltx-2.5")
     root = tmp_path / "ltx"
     _stub_for_table(root, ltx)
@@ -505,10 +487,7 @@ def test_optional_folders_do_not_send_a_cached_model_to_the_hub(tmp_path, monkey
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: root)
     monkeypatch.setattr(dcs, "resolve_ref", lambda *a, **k: root.name)
     got = dcs.video_components_gb(ltx, "someone/ltx-finetune", allow_hub = True)
-    assert got[2] == pytest.approx(
-        round(ltx.bf16_components_gb[2] - 0.1 + 1.0, 1)
-    )  # stub connectors 0.1 -> 1.0
-    # a missing required folder still asks the Hub (with the load's token)
+    assert got[2] == pytest.approx(round(ltx.bf16_components_gb[2] - 0.1 + 1.0, 1))
     (root / "vae" / "diffusion_pytorch_model.safetensors").unlink()
     calls = []
     monkeypatch.setattr(
@@ -561,17 +540,15 @@ def test_hub_cache_revalidates_mutable_refs_by_commit(monkeypatch):
 
     monkeypatch.setattr(_time, "monotonic", lambda: clock[0])
     assert dcs.hub_component_sizes("o/r", token = "t1").revision == "a" * 40
-    assert dcs.hub_component_sizes("o/r", token = "t1").revision == "a" * 40  # fresh: no call
+    assert dcs.hub_component_sizes("o/r", token = "t1").revision == "a" * 40
     assert reads == ["a" * 40] and tokens == ["t1"]
     clock[0] += dcs.HUB_REFRESH_SECONDS + 1
-    # stale ref, same commit: one metadata call, no header re-read
     assert dcs.hub_component_sizes("o/r", token = "t1").revision == "a" * 40
     assert reads == ["a" * 40] and tokens == ["t1", "t1"]
     clock[0] += dcs.HUB_REFRESH_SECONDS + 1
-    shas[0] = "b" * 40  # the branch moved
+    shas[0] = "b" * 40
     assert dcs.hub_component_sizes("o/r", token = "t1").revision == "b" * 40
     assert reads == ["a" * 40, "b" * 40]
-    # a pinned commit never revalidates
     pinned = "c" * 40
     shas[0] = pinned
     dcs.hub_component_sizes("o/r", revision = pinned)
@@ -579,7 +556,7 @@ def test_hub_cache_revalidates_mutable_refs_by_commit(monkeypatch):
     n = len(tokens)
     dcs.hub_component_sizes("o/r", revision = pinned)
     assert len(tokens) == n
-    # another token is a separate cache partition (and is the one sent)
+    # A different token is a separate cache partition.
     dcs.hub_component_sizes("o/r", token = "t2")
     assert tokens[-1] == "t2"
 
@@ -638,7 +615,6 @@ def test_generate_keys_calibration_on_the_load_configuration():
         "variant_id",
     ):
         assert f'"{field}"' in call, field
-    # the cache mode is the one this request runs (see test_auto_cache_decision_is_shared_and_retags_the_calibration)
     assert "transformer_cache = request_cache_mode" in call
 
 
@@ -647,7 +623,6 @@ def _index(path: Path, shards: list) -> None:
 
 
 def test_incomplete_preferred_index_is_unknown_even_beside_a_complete_one(tmp_path):
-    # diffusers folder: the preferred diffusion_pytorch_model index is incomplete, a stale model index is complete
     t = tmp_path / "transformer"
     _write_header(t / "model-00001-of-00001.safetensors", {"a": ("BF16", 10)})
     _index(t / "model.safetensors.index.json", ["model-00001-of-00001.safetensors"])
@@ -659,7 +634,6 @@ def test_incomplete_preferred_index_is_unknown_even_beside_a_complete_one(tmp_pa
             "diffusion_pytorch_model-00002-of-00002.safetensors",
         ],
     )
-    # transformers folder: the preferred model index is incomplete, a diffusers index beside it is complete
     e = tmp_path / "text_encoder"
     _write_header(e / "diffusion_pytorch_model-00001-of-00001.safetensors", {"c": ("BF16", 10)})
     _index(
@@ -672,7 +646,7 @@ def test_incomplete_preferred_index_is_unknown_even_beside_a_complete_one(tmp_pa
         ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"],
     )
     assert dcs.local_component_sizes(tmp_path) is None
-    # the preferred stem's unindexed file wins over a lower-priority index
+    # The preferred stem's unindexed file beats any lower-priority index.
     v = tmp_path / "vae"
     _write_header(v / "diffusion_pytorch_model.safetensors", {"v": ("BF16", 7)})
     _write_header(v / "model-00001-of-00001.safetensors", {"w": ("BF16", 999)})
@@ -732,11 +706,10 @@ def test_hub_result_with_a_failed_header_is_rejected(monkeypatch):
         "transformer",
         "vae",
     )
-    # an optional-but-loaded folder whose header does not read invalidates the whole answer (and is not cached)
+    # An unreadable header in a loaded folder makes the whole answer unknown and uncached.
     _hub_with(monkeypatch, files, lambda f: None if f.startswith("connectors/") else ok)
     assert dcs.hub_component_sizes("o/r") is None
     assert not dcs._HUB_SHA_CACHE
-    # an index that cannot be read is unknown too, not a skipped folder
     _hub_with(
         monkeypatch,
         files[:3] + ["vocoder/diffusion_pytorch_model.safetensors.index.json"],
@@ -755,8 +728,7 @@ def _sharded(n):
 
 
 def _shard_header(f):
-    # every shard different; shard i also repeats shard i - 1's key with a different width, so the first-seen
-    # precedence makes the totals depend on the order the accumulator sees the shards in
+    # Each shard repeats the previous key at another width, so totals depend on accumulation order.
     i = int(f.rsplit("-", 1)[1].split(".")[0]) if "/s-" in f else 0
     width = 10 * (i + 1)
     header = {f"w{i}": {"dtype": "BF16", "shape": [width], "data_offsets": [0, 2 * width]}}
@@ -792,15 +764,13 @@ def test_hub_headers_read_concurrently_bounded_and_in_order(monkeypatch):
     _hub_with(monkeypatch, files, slow)
     monkeypatch.setattr(dcs, "HUB_HEADER_WORKERS", 4)
     pooled = dcs.hub_component_sizes("o/r")
-    assert peak[0] == 4  # overlapped, never past the bound
+    assert peak[0] == 4
     assert pooled.components == serial.components
     assert pooled.get("transformer").files == tuple(f"s-{i:05d}.safetensors" for i in range(9))
-    # the order matters: a swapped pair of later shards would credit the duplicated key to the wrong shard
     assert pooled.get("transformer").stored_bytes == sum(20 * (i + 1) for i in range(9))
 
 
 def test_hub_headers_stream_through_a_bounded_window(monkeypatch):
-    """Parsed headers are handed to the accumulator in order as they arrive, never all held at once."""
     import threading
 
     files = _sharded(24)
@@ -831,7 +801,7 @@ def test_hub_headers_stream_through_a_bounded_window(monkeypatch):
     monkeypatch.setattr(dcs, "_accumulate", counting_accumulate)
     assert dcs.hub_component_sizes("o/r") is not None
     assert consumed[0] == len(files)
-    assert ahead[0] <= 2 * 4  # never more than the window of reads ahead of the accumulator
+    assert ahead[0] <= 2 * 4
 
 
 def test_a_later_shard_failure_returns_before_earlier_slow_reads(monkeypatch):
@@ -866,7 +836,6 @@ def test_hub_concurrent_header_failure_or_deadline_voids_the_answer(monkeypatch)
     assert dcs.hub_component_sizes("o/r") is None
     assert not dcs._HUB_SHA_CACHE
 
-    # one shard that never answers: the shared deadline still bounds the whole read
     def hang(f):
         if f.endswith("s-00002.safetensors"):
             time.sleep(3.0)
@@ -948,13 +917,11 @@ def test_index_fetch_is_streamed_under_the_cap():
     declared = _Session(_Resp([b"x"], length = 100))
     with pytest.raises(ValueError):
         dcs._fetch_capped_text(declared, "u", {}, 1.0, float("inf"), cap = 10)
-    assert declared.resp.pulled == 0  # refused on Content-Length, nothing read
+    assert declared.resp.pulled == 0
     lying = _Session(_Resp([b"x" * 6] * 1000))
     with pytest.raises(ValueError):
         dcs._fetch_capped_text(lying, "u", {}, 1.0, float("inf"), cap = 10)
-    assert (
-        lying.resp.pulled == 2 and lying.resp.closed
-    )  # stopped as soon as the body passed the cap
+    assert lying.resp.pulled == 2 and lying.resp.closed
 
 
 def test_tagged_module_reads_only_its_own_mode(monkeypatch):
@@ -972,7 +939,6 @@ def test_tagged_module_reads_only_its_own_mode(monkeypatch):
     assert vsr._measured_extra_mib(module, 1000) is None
     module._unsloth_video_calibration_key = t2v
     assert vsr._measured_extra_mib(module, 1000) == 3000
-    # Reloaded module, tagged before the fit, still finds the process-wide peak via torch.
     pytest.importorskip("torch")
     reloaded = _Pipe()
     assert vsr.arm_request(
@@ -1046,7 +1012,6 @@ def test_shards_without_an_index_are_unknown(tmp_path):
     assert (
         dcs.select_weight_files(["model-00001-of-00001.safetensors"], folder = "text_encoder") == []
     )
-    # the unsharded file alone is a complete answer, a stray shard beside it is ignored
     _write_header(t / "diffusion_pytorch_model.safetensors", {"c": ("BF16", 30)})
     assert dcs.local_component_sizes(tmp_path).get("transformer").files == (
         "diffusion_pytorch_model.safetensors",
@@ -1059,19 +1024,14 @@ def test_mixed_format_variant_keeps_its_known_larger_terms(tmp_path, monkeypatch
     table = fam.bf16_components_gb
     _component(tmp_path, "transformer", table[0] + 3.0)
     (tmp_path / "text_encoder").mkdir()
-    (tmp_path / "text_encoder" / "pytorch_model.bin").write_bytes(
-        b"\0" * 16
-    )  # header-less: unknown term
+    (tmp_path / "text_encoder" / "pytorch_model.bin").write_bytes(b"\0" * 16)
     _component(tmp_path, "vae", 0.1, "F32")
     terms = dcs.video_header_terms(fam, dcs.local_component_sizes(tmp_path))
     assert terms[1] is None and terms[0] == pytest.approx(table[0] + 3.0)
     got = dcs.video_components_gb(fam, str(tmp_path))
-    # known larger denoiser wins, unknown text encoder and smaller VAE take the table
     assert got == (round(table[0] + 3.0, 1), table[1], table[2])
-    # the base repo keeps the table on every term
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: tmp_path)
     assert dcs.video_components_gb(fam) == table
-    # without a table an unknown term means no answer
     assert dcs.reconcile_with_table((1.0, None, 1.0), None, is_base = False) is None
 
 
@@ -1105,7 +1065,6 @@ def test_pytorch_model_stem_and_its_index_are_recognised(tmp_path):
         assert dcs._DEFAULT_WEIGHT_RE.match(name) and _DEFAULT_PIPELINE_WEIGHT_RE.match(name)
     assert dcs._INDEX_RE.match("pytorch_model.safetensors.index.json")
     assert _DEFAULT_PIPELINE_WEIGHT_INDEX_RE.match("pytorch_model.safetensors.index.json")
-    # an incomplete pytorch_model index is unknown, like the others
     (t / "pytorch_model-00002-of-00002.safetensors").unlink()
     assert dcs.local_component_sizes(tmp_path) is None
 
@@ -1114,9 +1073,7 @@ def test_complete_local_snapshot_is_revalidated_online(tmp_path, monkeypatch):
     fam = _fam("wan2.2-ti2v-5b")
     snap = tmp_path / ("a" * 40)
     _stub_for_table(snap, fam)
-    _component(
-        snap, "transformer", fam.bf16_components_gb[0] + 5.0
-    )  # the cached (old) commit is larger
+    _component(snap, "transformer", fam.bf16_components_gb[0] + 5.0)
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: snap)
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_HEADER_FETCH", raising = False)
@@ -1132,14 +1089,11 @@ def test_complete_local_snapshot_is_revalidated_online(tmp_path, monkeypatch):
         dcs, "resolve_ref", lambda repo, revision = None, **k: ref_calls.append(repo) or head[0]
     )
     expected_old = round(fam.bf16_components_gb[0] + 5.0, 1)
-    # the ref still points at the cached snapshot: local answer, no header reads
     assert dcs.video_components_gb(fam, "o/variant", allow_hub = True)[0] == expected_old
     assert hub_calls == [] and ref_calls == ["o/variant"]
-    # the ref moved: hub sizing
     head[0] = "b" * 40
     assert dcs.video_components_gb(fam, "o/variant", allow_hub = True) == fam.bf16_components_gb
     assert hub_calls == ["o/variant"]
-    # offline / local-only / allow_hub=False stay local without resolving
     ref_calls.clear()
     assert dcs.video_components_gb(fam, "o/variant", allow_hub = False)[0] == expected_old
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -1176,24 +1130,22 @@ def test_resolve_ref_is_ttl_cached(monkeypatch):
     monkeypatch.setattr(_time, "monotonic", lambda: clock[0])
     assert dcs.resolve_ref("o/r") == "c" * 40
     assert dcs.resolve_ref("o/r") == "c" * 40
-    assert calls == [False]  # one cheap call (no files metadata) inside the TTL
+    assert calls == [False]
     clock[0] += dcs.HUB_REFRESH_SECONDS + 1
     sha[0] = "d" * 40
     assert dcs.resolve_ref("o/r") == "d" * 40 and len(calls) == 2
-    assert dcs.resolve_ref("o/r", "e" * 40) == "e" * 40 and len(calls) == 2  # pinned: no call
+    assert dcs.resolve_ref("o/r", "e" * 40) == "e" * 40 and len(calls) == 2
 
 
 def test_companion_folders_follow_the_family_or_manifest(tmp_path):
-    wan = _fam("wan2.2-ti2v-5b")  # no audio, not LTX
+    wan = _fam("wan2.2-ti2v-5b")
     _stub_for_table(tmp_path, wan)
     base = dcs.video_header_terms(wan, dcs.local_component_sizes(tmp_path))[2]
     for folder in ("connectors", "vocoder", "audio_vae"):
         _component(tmp_path, folder, 1.0)
-    # leftover companion folders are not counted for a family that does not load them
     assert dcs.video_header_terms(wan, dcs.local_component_sizes(tmp_path))[2] == pytest.approx(
         base
     )
-    # ... unless model_index.json names them
     (tmp_path / "model_index.json").write_text(
         json.dumps(
             {
@@ -1207,21 +1159,20 @@ def test_companion_folders_follow_the_family_or_manifest(tmp_path):
     sizes = dcs.local_component_sizes(tmp_path)
     assert sizes.manifest == frozenset({"vae", "vocoder"})
     assert dcs.video_header_terms(wan, sizes)[2] == pytest.approx(base + 1.0)
-    # the LTX family loads connectors, an audio family audio_vae and vocoder
     ltx = _fam("ltx-2")
     ltx_root = tmp_path / "ltx"
     _stub_for_table(ltx_root, ltx)
     before = dcs.video_header_terms(ltx, dcs.local_component_sizes(ltx_root))[2]
     _component(ltx_root, "connectors", 1.0)
     _component(ltx_root, "vocoder", 0.5)
-    # the stub already holds 0.1 GB of each; they grew to 1.0 and 0.5
+    # The stub holds 0.1 GB of each, so only the growth is added.
     assert dcs.video_header_terms(ltx, dcs.local_component_sizes(ltx_root))[2] == pytest.approx(
         before + 0.9 + 0.4
     )
 
 
 def test_sub_byte_floats_count_parameters_by_bit_width(tmp_path):
-    # safetensors packs sub-byte dtypes: shape is the logical element count, bytes = numel * bits / 8
+    # Sub-byte dtypes are packed: shape counts logical elements, bytes = numel * bits / 8.
     header = {
         "__metadata__": {},
         "f4": {"dtype": "F4", "shape": [4, 16], "data_offsets": [0, 32]},
@@ -1254,10 +1205,9 @@ def test_unresolved_ref_probes_the_hub_and_falls_back_to_local(tmp_path, monkeyp
     hub = [dcs.local_component_sizes(fresh_root)]
     calls = []
     monkeypatch.setattr(dcs, "hub_component_sizes", lambda repo, **k: calls.append(repo) or hub[0])
-    # head unknown: the Hub answers
     assert dcs.video_components_gb(fam, "o/variant", allow_hub = True) == fam.bf16_components_gb
     assert calls == ["o/variant"]
-    # head unknown and the Hub probe fails too: the cached local sizes stand (no refusal on a network blip)
+    # A failed Hub probe keeps the cached local sizes; a network blip is no refusal.
     hub[0] = None
     got = dcs.video_components_gb(fam, "o/variant", allow_hub = True)
     assert got[0] == round(fam.bf16_components_gb[0] + 5.0, 1) and len(calls) == 2
@@ -1284,7 +1234,6 @@ def test_extra_text_encoders_need_the_family_or_manifest(tmp_path):
     assert dcs.video_header_terms(wan, dcs.local_component_sizes(tmp_path))[1] == pytest.approx(
         base + 1.0
     )
-    # HunyuanVideo-1.5 loads its ByT5 text_encoder_2 without a manifest
     hv = _fam("hunyuanvideo-1.5")
     root = tmp_path / "hv"
     _stub_for_table(root, hv)
@@ -1332,7 +1281,7 @@ def test_hub_skips_folders_the_manifest_does_not_load(monkeypatch):
     )
     monkeypatch.setattr(dcs, "_fetch_capped_text", lambda *a, **k: manifest)
     sizes = dcs.hub_component_sizes("o/r")
-    # latent_upsampler is attached by Studio outside the manifest, so it is still read
+    # Studio attaches latent_upsampler outside the manifest, so it is still read.
     assert sizes is not None and sizes.names() == (
         "connectors",
         "latent_upsampler",
@@ -1340,25 +1289,23 @@ def test_hub_skips_folders_the_manifest_does_not_load(monkeypatch):
         "transformer",
         "vae",
     )
-    # a LOADED folder that fails stays fatal
     _hub_with(monkeypatch, files, lambda f: None if f.startswith("connectors/") else ok)
     monkeypatch.setattr(dcs, "_fetch_capped_text", lambda *a, **k: manifest)
     assert dcs.hub_component_sizes("o/r") is None
 
 
 def test_loaded_role_with_unreadable_size_makes_its_term_unknown(tmp_path, monkeypatch):
-    ltx = _fam("ltx-2")  # loads connectors and vocoder
+    ltx = _fam("ltx-2")
     _stub_for_table(tmp_path, ltx)
     _component(tmp_path, "connectors", 1.0)
     import shutil
 
-    shutil.rmtree(tmp_path / "vocoder")  # the stub's safetensors vocoder becomes a .bin one
+    shutil.rmtree(tmp_path / "vocoder")
     (tmp_path / "vocoder").mkdir()
     (tmp_path / "vocoder" / "diffusion_pytorch_model.bin").write_bytes(b"\0" * 8)
     sizes = dcs.local_component_sizes(tmp_path)
     assert "vocoder" in sizes.unknown
-    assert dcs.video_header_terms(ltx, sizes)[2] is None  # not the remaining folders summed
-    # a loaded extra text encoder stored as .bin: the text term is unknown
+    assert dcs.video_header_terms(ltx, sizes)[2] is None
     hv = _fam("hunyuanvideo-1.5")
     root = tmp_path / "hv"
     _stub_for_table(root, hv)
@@ -1366,18 +1313,16 @@ def test_loaded_role_with_unreadable_size_makes_its_term_unknown(tmp_path, monke
     (root / "text_encoder_2").mkdir()
     (root / "text_encoder_2" / "pytorch_model.bin").write_bytes(b"\0" * 8)
     assert dcs.video_header_terms(hv, dcs.local_component_sizes(root))[1] is None
-    # an unloaded leftover .bin folder changes nothing
     wan = _fam("wan2.2-ti2v-5b")
     w = tmp_path / "wan"
     _stub_for_table(w, wan)
     (w / "vocoder").mkdir()
     (w / "vocoder" / "diffusion_pytorch_model.bin").write_bytes(b"\0" * 8)
     assert None not in dcs.video_header_terms(wan, dcs.local_component_sizes(w))
-    # end to end: a variant whose loaded companion is unknown takes the table for that term
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: tmp_path)
     monkeypatch.setattr(dcs, "resolve_ref", lambda *a, **k: tmp_path.name)
     monkeypatch.setattr(dcs, "hub_component_sizes", lambda *a, **k: None)
-    # ... and the readable siblings stay a lower bound: never below their known sum
+    # Readable siblings still form a lower bound for the term.
     known = dcs.video_header_parts(ltx, dcs.local_component_sizes(tmp_path))[2]
     assert known[1] is False
     got = dcs.video_components_gb(ltx, "o/ltx2-variant", allow_hub = True)[2]
@@ -1387,7 +1332,6 @@ def test_loaded_role_with_unreadable_size_makes_its_term_unknown(tmp_path, monke
 def test_no_index_fallback_takes_only_loader_names(tmp_path):
     for name in ("adapter_model.safetensors", "weights.safetensors"):
         assert dcs.select_weight_files([name], folder = "transformer") == []
-    # A lone .fp16 twin is read; beside a default it is not.
     twin = "diffusion_pytorch_model.fp16.safetensors"
     assert dcs.select_weight_files([twin], folder = "transformer") == [twin]
     assert dcs.select_weight_files(
@@ -1426,28 +1370,27 @@ def test_snapshot_missing_a_loaded_role_is_incomplete(tmp_path, monkeypatch):
 
     for name, folder, term in (
         ("ltx-2.5", "latent_upsampler", 2),  # Studio-attached, never in model_index.json
-        ("ltx-2", "vocoder", 2),  # family rule
-        ("hunyuanvideo-1.5", "text_encoder_2", 1),  # family rule
+        ("ltx-2", "vocoder", 2),
+        ("hunyuanvideo-1.5", "text_encoder_2", 1),
     ):
         fam = _fam(name)
         root = tmp_path / name
         _stub_for_table(root, fam)
         assert folder in dcs.video_loaded_roles(fam)
         shutil.rmtree(root / folder)
-        # the absent loaded role makes its term unknown (table), never the rest summed
+        # An absent loaded role makes its term unknown, never a partial sum.
         assert dcs.video_header_terms(fam, dcs.local_component_sizes(root))[term] is None
         monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None, root = root: root)
         monkeypatch.setattr(dcs, "resolve_ref", lambda *a, root = root, **k: root.name)
         calls = []
         monkeypatch.setattr(dcs, "hub_component_sizes", lambda repo, **k: calls.append(repo))
         got = dcs.video_components_gb(fam, "o/variant", allow_hub = True)
-        assert calls == ["o/variant"], name  # incomplete local snapshot: the Hub is probed
-        # the Hub failed too: the known part plus an allowance for the absent folder, never below the table
+        assert calls == ["o/variant"], name
+        # If the Hub fails too, the known part plus an allowance, never below the table.
         known = dcs.video_header_parts(fam, dcs.local_component_sizes(root))[term][0]
         allowance = 1.0 if folder == "latent_upsampler" else fam.bf16_components_gb[term]
         assert got[term] == max(fam.bf16_components_gb[term], round(known + allowance, 1)), name
         assert got[term] >= fam.bf16_components_gb[term]
-    # a manifest-loaded extra counts too
     wan = _fam("wan2.2-ti2v-5b")
     w = tmp_path / "wan"
     _stub_for_table(w, wan)
@@ -1465,7 +1408,7 @@ def test_index_fetch_is_bounded_by_the_deadline_while_a_peer_trickles():
     class _Trickle(_Resp):
         def iter_content(self, chunk_size = 1):
             yield b"{"
-            release.wait(30)  # a peer that never completes the chunk
+            release.wait(30)
             yield b"}"
 
     resp = _Trickle([])
@@ -1473,7 +1416,7 @@ def test_index_fetch_is_bounded_by_the_deadline_while_a_peer_trickles():
     with pytest.raises(TimeoutError):
         dcs._fetch_capped_text(_Session(resp), "u", {}, 30.0, _time.monotonic() + 0.5)
     assert _time.monotonic() - start < 5  # the whole fetch, not one 30 s read
-    assert resp.closed  # interrupted (no urllib3 raw here, so closed)
+    assert resp.closed
     release.set()
 
 
@@ -1481,7 +1424,6 @@ def test_ltx_bundled_connector_tensors_leave_the_denoiser_term(tmp_path):
     fam = _fam("ltx-2.5")
     _stub_for_table(tmp_path, fam)
     clean = dcs.video_header_terms(fam, dcs.local_component_sizes(tmp_path))[0]
-    # a variant whose transformer/ also carries the connector tensors (single-file style keys, both prefixes)
     _write_header(
         tmp_path / "transformer" / "diffusion_pytorch_model.safetensors",
         {
@@ -1496,13 +1438,11 @@ def test_ltx_bundled_connector_tensors_leave_the_denoiser_term(tmp_path):
     assert dcs.video_header_terms(fam, dcs.local_component_sizes(tmp_path))[0] == pytest.approx(
         clean
     )
-    # the same split for LTX-2; a non-LTX family keeps every tensor
     assert dcs.video_header_terms(_fam("ltx-2"), dcs.local_component_sizes(tmp_path))[
         0
     ] == pytest.approx(clean)
     wan = dcs.video_header_terms(_fam("wan2.2-ti2v-5b"), dcs.local_component_sizes(tmp_path))[0]
     assert wan == pytest.approx(clean + 3.5)
-    # base plans are unchanged: the table still answers for the base repo
     from unittest import mock
 
     with mock.patch.object(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: tmp_path):
@@ -1521,7 +1461,7 @@ def test_latent_upsampler_is_loaded_only_when_attached(tmp_path, monkeypatch):
     assert "latent_upsampler" not in dcs.video_loaded_roles(fam, dev = True)
     shutil.rmtree(tmp_path / "latent_upsampler")
     sizes = dcs.local_component_sizes(tmp_path)
-    # two-stage distilled: the absent upsampler makes the term unknown; dev: it is not loaded, the term is known
+    # Dev does not load the upsampler, so its absence leaves the term known.
     assert dcs.video_header_terms(fam, sizes)[2] is None
     assert dcs.video_header_terms(fam, sizes, dev = True)[2] is not None
     monkeypatch.setattr(video_ltx25, "two_stage_enabled", lambda: False)
@@ -1547,22 +1487,17 @@ def test_moe_second_expert_is_optional_unless_shipped(tmp_path):
     _component(tmp_path, "vae", 0.254, "F32")
     sizes = dcs.local_component_sizes(tmp_path)
     assert "transformer_2" not in dcs.video_loaded_roles(moe, sizes)
-    assert dcs.video_header_terms(moe, sizes)[0] == pytest.approx(
-        28.6
-    )  # the known first expert is kept
-    # named by the manifest but absent: loaded, so the snapshot is incomplete and the term unknown
+    assert dcs.video_header_terms(moe, sizes)[0] == pytest.approx(28.6)
     (tmp_path / "model_index.json").write_text(
         json.dumps({"transformer": ["d", "W"], "transformer_2": ["d", "W"]})
     )
     sizes = dcs.local_component_sizes(tmp_path)
     assert "transformer_2" in dcs.video_loaded_roles(moe, sizes)
     assert dcs.video_header_terms(moe, sizes)[0] is None
-    # present: both experts count
     _component(tmp_path, "transformer_2", 28.6)
     assert dcs.video_header_terms(moe, dcs.local_component_sizes(tmp_path))[0] == pytest.approx(
         57.2
     )
-    # a non-MoE family never counts a stray transformer_2
     assert dcs.video_header_terms(_fam("wan2.2-ti2v-5b"), dcs.local_component_sizes(tmp_path))[
         0
     ] == pytest.approx(28.6)
@@ -1573,9 +1508,7 @@ def test_partial_term_keeps_its_known_sum_as_a_lower_bound(tmp_path, monkeypatch
 
     ltx = _fam("ltx-2")
     _stub_for_table(tmp_path, ltx)
-    _component(
-        tmp_path, "vae", ltx.bf16_components_gb[2] + 4.0
-    )  # readable siblings far above the table term
+    _component(tmp_path, "vae", ltx.bf16_components_gb[2] + 4.0)
     shutil.rmtree(tmp_path / "vocoder")
     (tmp_path / "vocoder").mkdir()
     (tmp_path / "vocoder" / "diffusion_pytorch_model.bin").write_bytes(b"\0" * 8)
@@ -1585,7 +1518,7 @@ def test_partial_term_keeps_its_known_sum_as_a_lower_bound(tmp_path, monkeypatch
     monkeypatch.setattr(dcs, "resolve_ref", lambda *a, **k: tmp_path.name)
     monkeypatch.setattr(dcs, "hub_component_sizes", lambda *a, **k: None)
     got = dcs.video_components_gb(ltx, "o/variant", allow_hub = True)
-    assert got[2] == round(known, 1)  # never below what did read
+    assert got[2] == round(known, 1)
     assert dcs.reconcile_with_table(
         (None, None, None), (1.0, 1.0, 1.0), is_base = False, lower = (None, 2.04, None)
     ) == (1.0, 2.0, 1.0)
@@ -1599,17 +1532,14 @@ def test_dev_table_term_drops_the_upsampler_before_reconciling(monkeypatch, tmp_
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: None)
     monkeypatch.setattr(video_ltx25, "two_stage_enabled", lambda: True)
     assert dcs.video_components_gb(fam) == table
-    # dev: the table's companion term loses the upsampler constant, so it compares with a header term without it
+    # Dev drops the upsampler from the table's companion term to match headers.
     dev = dcs.video_components_gb(fam, dev = True)
     assert dev == (table[0], table[1], round(table[2] - video_ltx25.LTX25_LATENT_UPSAMPLER_GB, 3))
     monkeypatch.setattr(video_ltx25, "two_stage_enabled", lambda: False)
     assert dcs.video_components_gb(fam) == dev
-    # a dev variant whose headers equal the table minus the upsampler agrees, no mismatch recorded
     monkeypatch.setattr(dcs, "_MISMATCHES", {})
-    _stub_for_table(tmp_path, fam)  # two-stage off: no upsampler folder in the stub
-    _component(
-        tmp_path, "vae", 0.1 + 0.0
-    )  # shrink the stub's companion term by the upsampler the table includes
+    _stub_for_table(tmp_path, fam)
+    _component(tmp_path, "vae", 0.1 + 0.0)
     vae_known = dcs.video_header_parts(fam, dcs.local_component_sizes(tmp_path))[2][0]
     _component(tmp_path, "vae", 0.1 + dev[2] - vae_known)
     monkeypatch.setattr(dcs, "local_snapshot_dir", lambda repo, cache_dir = None: tmp_path)
@@ -1651,12 +1581,12 @@ def test_dev_load_never_probes_the_upsampler_on_the_hub(monkeypatch):
 def test_manifest_is_authoritative_for_the_second_expert(tmp_path):
     moe = _fam("wan2.2-t2v-a14b")
     _component(tmp_path, "transformer", 28.6)
-    _component(tmp_path, "transformer_2", 28.6)  # a stale folder
+    _component(tmp_path, "transformer_2", 28.6)
     _component(tmp_path, "text_encoder", 11.4, stem = "model")
     _component(tmp_path, "vae", 0.254, "F32")
     assert dcs.video_header_terms(moe, dcs.local_component_sizes(tmp_path))[0] == pytest.approx(
         57.2
-    )  # no manifest
+    )
     (tmp_path / "model_index.json").write_text(
         json.dumps({"transformer": ["d", "W"], "transformer_2": [None, None]})
     )
@@ -1674,7 +1604,6 @@ def test_checkpoint_fingerprint_tracks_the_exact_weights(tmp_path, monkeypatch):
     assert first and first == dcs.checkpoint_fingerprint(str(root))
     (root / "transformer" / "config.json").write_text('{"a": 2}')
     assert dcs.checkpoint_fingerprint(str(root)) != first
-    # a repo id resolves to its cache snapshot commit
     from utils import hf_cache_settings
 
     cache = tmp_path / "hub"
@@ -1745,7 +1674,7 @@ def test_manifest_predicate_matches_the_loader(tmp_path):
         )
     )
     assert dcs._manifest_names(tmp_path) == frozenset({"vae"})
-    # the loader's staging selection uses the same predicate (no second copy to drift)
+    # The loader's staging uses the same predicate, so the two cannot drift.
     src = inspect.getsource(diffusion)
     assert "manifest_entry_loaded(name, spec)" in src
     assert "len(spec) >= 2" not in src
@@ -1774,7 +1703,6 @@ def test_auto_cache_decision_is_shared_and_retags_the_calibration():
         src.index('video_stream_residency.retag(state.pipe, "transformer_cache", toggled)')
         > toggle_at
     )
-    # the retag rewrites only that entry, so the recorded peak lands under the mode that ran
     pipe = _Pipe()
     key = vsr.calibration_key(
         "wan", "r", "group", "cuda:0", transformer_cache = "fbcache", dtype = "bf16"
@@ -1800,7 +1728,7 @@ def test_retagged_peak_is_recorded_under_the_mode_that_ran(monkeypatch):
     predicted = vsr.calibration_key("wan", "r", "group", "cuda:0", transformer_cache = "fbcache")
     pipe = _Pipe()
     vsr.arm_request(pipe, key = predicted, width = 8, height = 8, frames = 1, device = "cuda:0")
-    vsr.retag(pipe, "transformer_cache", None)  # the runner-aware toggle ran uncached
+    vsr.retag(pipe, "transformer_cache", None)
     alloc["peak"] = 500 << 20
     vsr.record_request_peak(pipe)
     ran = vsr.with_extra(predicted, "transformer_cache", None)
@@ -1816,7 +1744,7 @@ def test_pre_download_plan_threads_the_dev_flag():
     seed = inspect.getsource(video._video_seed_stays_resident)
     assert "dev = ltx25_dev" in seed
     planned = inspect.getsource(video.VideoBackend._video_planned_auto_denoiser_scheme)
-    assert planned.count("ltx25_dev = ltx25_dev,") == 3  # every seed check
+    assert planned.count("ltx25_dev = ltx25_dev,") == 3
     for caller in (video.VideoBackend._run_load, video.VideoBackend.download_plan):
         src = inspect.getsource(caller)
         call = src[src.index("_video_planned_auto_denoiser_scheme(") :]
@@ -1830,14 +1758,10 @@ def test_unknown_loaded_folder_gets_an_allowance(tmp_path, monkeypatch):
 
     ltx = _fam("ltx-2")
     _stub_for_table(tmp_path, ltx)
-    _component(
-        tmp_path, "vae", ltx.bf16_components_gb[2] + 4.0
-    )  # known siblings above the table term
+    _component(tmp_path, "vae", ltx.bf16_components_gb[2] + 4.0)
     shutil.rmtree(tmp_path / "vocoder")
     (tmp_path / "vocoder").mkdir()
-    (tmp_path / "vocoder" / "diffusion_pytorch_model.bin").write_bytes(
-        b"\0" * 300_000_000
-    )  # 0.3 GB on disk
+    (tmp_path / "vocoder" / "diffusion_pytorch_model.bin").write_bytes(b"\0" * 300_000_000)
     sizes = dcs.local_component_sizes(tmp_path)
     assert dict(sizes.unknown_bytes)["vocoder"] == 300_000_000
     known = dcs.video_header_parts(ltx, sizes)[2][0]
@@ -1846,7 +1770,7 @@ def test_unknown_loaded_folder_gets_an_allowance(tmp_path, monkeypatch):
     monkeypatch.setattr(dcs, "hub_component_sizes", lambda *a, **k: None)
     got = dcs.video_components_gb(ltx, "o/variant", allow_hub = True)
     assert got[2] == round(known + 0.3, 1)  # the .bin's stored bytes are its allowance, not dropped
-    # no file and no own constant: one whole table term for the unestimated folders
+    # Unestimated folders add one whole table term to the lower bound.
     assert dcs._term_lower_bound(2.0, ("a", "b"), sizes, 5.0) == 7.0
     assert dcs._term_lower_bound(2.0, ("vocoder",), sizes, 5.0) == pytest.approx(2.3)
     assert dcs._term_lower_bound(2.0, ("latent_upsampler",), sizes, 5.0) == pytest.approx(3.0)
@@ -1898,7 +1822,6 @@ def test_transformers_folders_recognise_only_transformers_stems(tmp_path):
     assert dcs._pick_files(["model.safetensors"], lambda n: "", "image_encoder") == [
         "model.safetensors"
     ]
-    # pytorch_model.bin: what transformers reads next, not sized here -> unknown, with its bytes as the allowance
     te = tmp_path / "text_encoder"
     te.mkdir()
     (te / "pytorch_model.bin").write_bytes(b"\0" * 1000)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-chat settings checks; with no model loaded the Search and Code pills stay clickable."""
-
 import json
 import os
 import sys
@@ -28,7 +26,7 @@ ART.mkdir(parents = True, exist_ok = True)
 
 TIMEOUT_MS = int(os.environ.get("STUDIO_UI_TIMEOUT_MS", "30000"))
 
-# loadPermissionMode falls back to the legacy confirm toggle, so writing it would leak globally.
+# Writing the legacy confirm toggle leaks globally: loadPermissionMode falls back to it.
 GLOBAL_KEYS = (
     "unsloth_chat_tools_enabled",
     "unsloth_chat_code_tools_enabled",
@@ -101,7 +99,7 @@ def api(
     body = None,
     token = None,
 ):
-    """Call the backend from the page so the request carries the session cookie."""
+    """Called from the page so the request carries the session cookie."""
     result = page.evaluate(
         """async ([url, method, body, token]) => {
             const headers = { "Content-Type": "application/json" };
@@ -155,7 +153,6 @@ def sign_in(page):
 
 
 def app_created_thread_id():
-    """Thread id as the app stores it (__LOCALID_<id>); the prefix does not show whether a row exists."""
     return f"__LOCALID_{uuid.uuid4().hex}"
 
 
@@ -165,7 +162,6 @@ def seed_thread(
     title,
     thread_id = None,
 ):
-    """Create a saved chat with one message, the state the sidebar and the loader expect."""
     thread_id = thread_id or str(uuid.uuid4())
     now = int(time.time() * 1000)
     api(
@@ -209,7 +205,6 @@ def stored_settings(page, token, thread_id):
 
 
 def wait_for_stored_settings(page, token, thread_id, key, value):
-    """Block until the debounced snapshot write for `thread_id` has landed."""
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         settings = stored_settings(page, token, thread_id)
@@ -220,7 +215,6 @@ def wait_for_stored_settings(page, token, thread_id, key, value):
 
 
 def new_chat_in_page(page):
-    """Start a new chat from the sidebar, which routes without reloading the document."""
     button = page.locator('[data-sidebar="menu-button"]').filter(has_text = "New Chat").first
     button.wait_for(state = "visible", timeout = TIMEOUT_MS)
     button.click()
@@ -228,7 +222,6 @@ def new_chat_in_page(page):
 
 
 def open_thread_in_page(page, title):
-    """Switch chats the way a user does, without reloading the document."""
     entry = page.locator('[data-testid="recent-thread"]').filter(has_text = title).first
     entry.wait_for(state = "visible", timeout = TIMEOUT_MS)
     entry.click()
@@ -245,7 +238,7 @@ def open_thread(page, thread_id):
 
 
 def unload_any_model(page, token):
-    """Search and Code pills are disabled while a model without tool support is loaded, so unload it."""
+    """Search and Code pills are disabled while a model without tool support is loaded."""
     status = page.evaluate(
         """async ({ base, token }) => {
             const res = await fetch(base + "/api/inference/status", {
@@ -306,7 +299,6 @@ def _loaded_model(page, token):
 
 
 def settle(page):
-    """Wait for the composer, then for the thread's snapshot to have been applied."""
     page.locator('button[data-pill-label="Search"]:visible').first.wait_for(
         state = "visible", timeout = TIMEOUT_MS
     )
@@ -364,7 +356,7 @@ def _wait_globals(
     expected,
     key = "unsloth_chat_tools_enabled",
 ):
-    """Polls up to 10 s for a pill default to read expected; on timeout the caller's check reports."""
+    """A timeout does not fail here; the caller's check reports it."""
     try:
         wait_until(
             lambda: read_globals(page)[key] == expected,
@@ -407,7 +399,7 @@ def check_reasoning_transcript(page, token):
         body = {"messages": messages},
     )
     open_thread(page, thread_id)
-    # By slot, not label: the trigger's product copy has been reworded before.
+    # By slot, not label: the trigger's copy gets reworded.
     trigger = page.locator('[data-slot="reasoning-trigger"]').first
     if trigger.get_attribute("data-state") == "open":
         trigger.click()
@@ -428,7 +420,7 @@ def check_reasoning_transcript(page, token):
     viewport = page.locator(".aui-thread-viewport")
     box = viewport.bounding_box()
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-    # A virtualized transcript grows as estimated passages mount, so one wheel does not reach the end.
+    # A virtualized transcript grows as passages mount, so one wheel does not reach the end.
     for _ in range(12):
         page.mouse.wheel(0, 100000)
         page.wait_for_timeout(250)
@@ -457,7 +449,7 @@ def main():
         browser = playwright.chromium.launch(args = ["--no-sandbox", "--disable-dev-shm-usage"])
         context = browser.new_context(viewport = {"width": 1280, "height": 900})
         context.add_init_script(CHAT_TRAFFIC_JS)
-        # "Run automatically" only applies immediately when the OS sandbox works; stub it for the host.
+        # "Run automatically" only applies at once with a working OS sandbox; stub it.
         context.route(
             "**/api/sandbox/capability*",
             lambda route: route.fulfill(
@@ -478,9 +470,9 @@ def main():
         page.goto(f"{BASE}/chat", wait_until = "domcontentloaded", timeout = 60_000)
 
         step("an unsaved chat still edits the installation defaults")
-        # Plain /chat has a runtime-made thread id with no row; it must not count as an open chat.
+        # Plain /chat has a runtime-made thread id with no row; it must not count as open.
         settle(page)
-        # Search and Tools default on, and earlier tests share this home: pin both off first.
+        # Earlier tests share this home and Search and Tools default on, so pin both off.
         for label, key in (
             ("Search", "unsloth_chat_tools_enabled"),
             ("Tools", "unsloth_chat_code_tools_enabled"),
@@ -502,7 +494,6 @@ def main():
             fail(f"toggling back never reached the defaults: {disabled_globals!r}")
 
         step("pin the installation default every later step compares against")
-        # Earlier UI tests share this Unsloth home and leave a permission level behind.
         choose_permission(page, "Approve for me")
         print(
             f"[thread-settings]   defaults now {read_globals(page)!r}",
@@ -510,7 +501,7 @@ def main():
         )
 
         step("seed two saved chats")
-        # App-created chats keep their `__LOCALID_` id as the row key; imported ones do not. Seed both.
+        # App-created chats keep their __LOCALID_ id as row key, imported ones do not.
         thread_a = seed_thread(page, token, "Chat A", app_created_thread_id())
         thread_b = seed_thread(page, token, "Chat B")
         print(f"[thread-settings]   A={thread_a} B={thread_b}", flush = True)
@@ -561,7 +552,7 @@ def main():
         expect_pills(page, "B after switching back", False, True, "Run automatically")
 
         step("and a sidebar switch, with no reload, does the same")
-        # Only the reload-free path has the outgoing chat's values in the store when the snapshot applies.
+        # Only the reload-free path has the outgoing chat's values in the store on apply.
         open_thread_in_page(page, "Chat A")
         expect_pills(page, "A after an in-page switch", True, False, "Ask for approval")
         open_thread_in_page(page, "Chat B")
@@ -585,7 +576,6 @@ def main():
             fail("the installation defaults changed at some point during the run")
 
         step("a chat edited before it had modes of its own keeps the new defaults")
-        # No chat is open, so this moves the defaults every snapshot-less chat follows.
         pill(page, "Search").click()
         _wait_globals(page, "true")
         moved = read_globals(page)

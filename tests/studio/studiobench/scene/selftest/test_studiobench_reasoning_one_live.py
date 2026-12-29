@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Times one pane's expansion, unlike reasoning_toggle; its cost must not scale with thread length."""
-
 from __future__ import annotations
 
 import sys
@@ -20,7 +18,7 @@ from studiobench.scene import actions as A  # noqa: E402
 
 _DOM_JS = _STUDIO_TESTS / "studiobench" / "scene" / "dom.js"
 
-#: Radix keeps collapsed content mounted, so only root `data-state` tells open from closed.
+# Radix keeps collapsed content mounted; only root `data-state` shows open.
 BODY_TEMPLATE = """<!doctype html><meta charset=utf-8><title>t</title>
 <div class="aui-thread-root"><div class="aui-thread-viewport" id="vp"></div></div>
 <script>
@@ -94,7 +92,7 @@ def make_page(browser):
             "__SPANS__", str(spans_per_pane)
         )
         page.set_content(body)
-        # `set_content` does not reliably run init scripts, so attach the module after.
+        # set_content may not run init scripts.
         page.add_script_tag(content = _DOM_JS.read_text(encoding = "utf-8"))
         opened.append(page)
         return page
@@ -128,7 +126,6 @@ def test_it_opens_exactly_one_pane_and_leaves_the_rest_shut(make_page):
 
 
 def test_the_cost_does_not_scale_with_thread_length(make_page):
-    """Cost must not grow with thread length: one pane's spans are materialised, not the whole thread's."""
     small = A.reasoning_toggle_one(_ctx(make_page(panes = 2, spans_per_pane = 4)))
     large = A.reasoning_toggle_one(_ctx(make_page(panes = 40, spans_per_pane = 4)))
     assert small.ran and large.ran
@@ -142,7 +139,6 @@ def test_a_thread_with_no_reasoning_pane_is_NOT_RUN(make_page):
 
 
 def test_it_refuses_a_thread_that_is_already_open(make_page):
-    """An already-open pane would make the measure read a CLOSE as an open, so it refuses."""
     page = make_page(panes = 3)
     page.evaluate("() => window.__sb.dom.reasoningTriggers()[0].click()")
     got = A.reasoning_toggle_one(_ctx(page))
@@ -151,7 +147,7 @@ def test_it_refuses_a_thread_that_is_already_open(make_page):
 
 
 def test_it_is_not_in_the_standard_film(make_page):
-    """Not in the standard film: a new slot shifts later windows and breaks comparison with old payloads."""
+    """A new film slot shifts later windows, breaking old-payload comparison."""
     schedule = (Path(_STUDIO_TESTS) / "studiobench" / "scene" / "schedule.py").read_text(
         encoding = "utf-8"
     )

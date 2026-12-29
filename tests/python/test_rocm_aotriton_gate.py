@@ -1,4 +1,4 @@
-"""Set `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL` by bare setdefault before the first ROCm SDPA probe."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import functools
@@ -23,7 +23,6 @@ def _source(path):
 
 
 def _gate_statement(path):
-    """The top-level statement that opens the gate, with any block it sits in."""
     for node in ast.parse(_source(path)).body:
         if _GATE in ast.unparse(node):
             return node
@@ -31,7 +30,6 @@ def _gate_statement(path):
 
 
 def _open_gate(path, modules, environ):
-    """Runs the statement against fake sys.modules and environ, so a re-added guard is caught."""
     scope = {
         "os": types.SimpleNamespace(environ = environ),
         "sys": types.SimpleNamespace(modules = modules),
@@ -40,7 +38,6 @@ def _open_gate(path, modules, environ):
 
 
 def _first_torch_import(path):
-    """Where the file first imports torch, at any nesting depth."""
     return min(
         (
             node.lineno
@@ -67,8 +64,7 @@ def test_an_unset_gate_is_opened(path):
 
 @_GATE_FILES
 def test_an_already_imported_torch_does_not_skip_the_write(path):
-    """The regression a `"torch" not in sys.modules` guard reintroduces: torch has not read
-    the variable yet, so the write still decides the gate."""
+    """torch has not read the variable yet at import, so a sys.modules guard is wrong."""
     environ = {}
     _open_gate(path, {"torch": types.ModuleType("torch")}, environ)
     assert environ.get(_GATE) == "1"
@@ -77,7 +73,7 @@ def test_an_already_imported_torch_does_not_skip_the_write(path):
 @_GATE_FILES
 @pytest.mark.parametrize("value", ["0", "1"])
 def test_an_explicit_value_is_never_overwritten(path, value):
-    """`c10::utils::check_env` reads "0" as the opt-out, so it must survive both orderings."""
+    """c10::utils::check_env reads "0" as the opt-out, so it must survive."""
     for modules in ({}, {"torch": types.ModuleType("torch")}):
         environ = {_GATE: value}
         _open_gate(path, modules, environ)
@@ -86,8 +82,6 @@ def test_an_explicit_value_is_never_overwritten(path, value):
 
 @_GATE_FILES
 def test_the_gate_is_a_bare_setdefault_that_cannot_reach_torch(path):
-    """Exactly `os.environ.setdefault(<name>, "1")` with two literals, so nothing it runs can
-    import torch or grow a policy that has to track AOTriton's experimental set."""
     node = _gate_statement(path)
     assert isinstance(node, ast.Expr), ast.unparse(node)
     call = node.value
@@ -99,7 +93,7 @@ def test_the_gate_is_a_bare_setdefault_that_cannot_reach_torch(path):
 
 @_GATE_FILES
 def test_the_gate_precedes_the_files_own_torch_import(path):
-    """Only read at the first SDPA probe, but staying above every torch import keeps it so."""
+    """The variable is read only at the first SDPA probe."""
     assert _gate_statement(path).lineno < _first_torch_import(path)
 
 
@@ -112,14 +106,12 @@ def test_studio_opens_the_gate_before_route_and_hardware_imports():
 
 
 def test_all_studio_launches_converge_on_the_main_gate():
-    """`run.py` execs the app, so it cannot disagree with a direct `uvicorn main:app`."""
     source = _source(_STUDIO_RUN)
     assert _GATE not in source
     assert "from main import app" in source
 
 
 def test_installers_never_persist_the_gate():
-    """The AOTriton opt-in belongs to Unsloth processes, not system or user config."""
     for name in (
         "install.sh",
         "install.ps1",
@@ -131,7 +123,6 @@ def test_installers_never_persist_the_gate():
 
 
 def _run(code, **env):
-    """Run `code` in a fresh interpreter, so no module state leaks between cases."""
     path = [str(_ROOT)]
     if os.environ.get("PYTHONPATH"):
         path.append(os.environ["PYTHONPATH"])
@@ -164,7 +155,6 @@ _REPORT = "import os, unsloth\nprint('GATE', os.environ.get({name!r}))".format(n
     ids = ["unsloth_first", "torch_first"],
 )
 def test_importing_unsloth_opens_the_gate(prologue):
-    """The end-to-end shape of #8819, both ways round."""
     _needs_unsloth()
     out = _run(prologue + _REPORT)
     assert out.returncode == 0, out.stderr

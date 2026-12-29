@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GET /v1/models lists the full server catalog (loaded + locally available)."""
-
 import asyncio
 import json
 import sys
@@ -20,13 +18,12 @@ import pytest
 
 @pytest.fixture(autouse = True)
 def _no_host_default_hf_cache(monkeypatch, tmp_path):
-    """/v1/models appends media rows from a scan that walks every known HF cache home, a host
-    HF_HOME and the platform default included; keep it off whatever the host has downloaded."""
+    """The media scan walks host HF caches; keep it off the host's downloads."""
     from utils import hf_cache_settings
 
     monkeypatch.delitem(hf_cache_settings._EXPLICIT_CACHE_ENV, "HF_HOME", raising = False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    # The scan also reads hf_default_cache_dir() (ignores XDG), the LM Studio / Hermes / Ollama / oMLX dirs and ./models.
+    # The scan also reads dirs that ignore XDG, and ./models.
     import utils.paths
 
     monkeypatch.setattr(utils.paths, "hf_default_cache_dir", lambda: tmp_path / "default_hub")
@@ -52,7 +49,7 @@ def _no_host_default_hf_cache(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(local_inventory, "_local_inventory_sources", lambda: sources)
     monkeypatch.chdir(tmp_path)
-    # Module state an earlier test may leave: its media picks and a resident image or video engine.
+    # Clears module state an earlier test may leave.
     monkeypatch.setattr(inf, "_MEDIA_PICK_CACHE", {"at": None, "picks": {}})
     monkeypatch.setattr(inf, "_resident_media_status", lambda task: None)
 
@@ -68,7 +65,7 @@ class _Info:
         self.id = id
         self.display_name = display_name
         self.model_id = model_id
-        self.is_gguf = is_gguf  # drives the files-based GGUF check in the test
+        self.is_gguf = is_gguf
 
 
 class _FakeLlama:
@@ -138,12 +135,11 @@ def test_catalog_lists_loaded_and_available(monkeypatch):
             _Info("/data/models/Llama-8B-Q8.gguf", "Llama-8B-Q8"),
             # HF-cache GGUF has model_format unset, so only a files-based check lists it.
             _Info("models--org--Foo", "Foo", model_id = "org/Foo"),
-            # Non-GGUF (safetensors/MLX): the orchestrator serves it, so it is listed too.
             _Info("/data/models/Mistral-7B", "Mistral-7B", is_gguf = False),
         ]
 
     monkeypatch.setattr(inf, "_cached_local_catalog", _fake_catalog)
-    # Format and the quant labels come from one on-disk scan; drive both off the flag.
+    # Format and quant labels come from one on-disk scan.
     monkeypatch.setattr(
         resolver,
         "local_servable_model",
@@ -170,7 +166,6 @@ def test_catalog_lists_loaded_and_available(monkeypatch):
 
 
 def test_a_resident_non_gguf_model_is_marked_loaded_and_stays_quantless(monkeypatch):
-    # llama-only residency lists the serving model as unloaded; ungated hf_variant stamps a stale quant.
     class _Orchestrator:
         active_model_name = "/data/models/Mistral-7B"
         models: dict = {}
@@ -261,7 +256,7 @@ def test_non_gguf_catalog_dedupe_keeps_a_distinct_same_basename_path(monkeypatch
 
 
 def test_catalog_lock_is_per_loop():
-    # A module-level asyncio.Lock binds to its first loop and can hang others, so the lock is per-loop.
+    # A module-level asyncio.Lock binds to its first loop and can hang others.
     async def _get():
         return inf._catalog_lock()
 
@@ -272,7 +267,6 @@ def test_catalog_lock_is_per_loop():
 
 
 def test_empty_and_errored_scans_are_cached(monkeypatch):
-    # Cache validity keys on timestamp, so empty or errored scans are still cached for the TTL.
     for outcome in ("empty", "error"):
         calls = {"n": 0}
 
@@ -324,8 +318,6 @@ def test_catalog_ttl_starts_after_scan_completes(monkeypatch):
 
 
 def test_retrieve_loaded_model_skips_catalog_scan(monkeypatch):
-    # Retrieving a loaded id must resolve from the loaded set alone, never paying
-    # for the filesystem scan that _cached_local_catalog drives.
     monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: _FakeLlama())
     monkeypatch.setattr(inf, "get_inference_backend", lambda: _FakeUnsloth())
 
@@ -341,7 +333,6 @@ def test_retrieve_loaded_model_skips_catalog_scan(monkeypatch):
 
 
 def test_cached_local_catalog_offloads_and_caches(monkeypatch):
-    # Scan off the loop via asyncio.to_thread and cache it, so bursts do not re-scan.
     calls = {"scan": 0, "threaded": 0}
 
     def _fake_collect(_root, **_kwargs):
@@ -372,7 +363,7 @@ def test_cached_local_catalog_offloads_and_caches(monkeypatch):
 
 
 def test_monitor_active_model_is_a_public_id_not_a_host_path(monkeypatch):
-    # The settings UI renders this and --secure serves it publicly, so never a load path.
+    # The settings UI shows this and --secure serves it publicly, so never a load path.
     class _Llama:
         is_loaded = True
         model_identifier = "/home/me/.cache/huggingface/hub/models--org--A-GGUF/snapshots/abc"
@@ -396,7 +387,7 @@ def test_monitor_active_model_cleans_a_path_with_no_advertised_id(monkeypatch):
 
 
 def test_monitor_reports_nothing_once_a_non_gguf_model_is_unloaded(monkeypatch):
-    # Unload clears active_model_name but not the alias; reading it ungated reported a ghost model.
+    # Unload clears active_model_name but not the alias.
     class _Orchestrator:
         active_model_name = None
         _openai_advertised_id = "unsloth/Qwen3-MLX"
@@ -458,17 +449,15 @@ def test_a_standalone_gguf_does_not_advertise_a_quant_that_stops_resolving(monke
     llama.model_identifier = "org/Foo"
     assert inf._openai_model_objects()[0]["quant"] == "Q4_K_M"
 
-    # A cold index cannot prove a reference; publishing unproven pins hands out ones that fail.
+    # A cold index cannot prove a reference.
     monkeypatch.setattr(resolver, "_scan", (0.0, {}))
-    # Stub the walk: a real multi-root scan can exceed the cold-wait budget and 503 under load.
+    # Stubbed: a real multi-root scan can exceed the cold-wait budget and 503.
     monkeypatch.setattr(resolver, "_build_index", lambda: {})
     monkeypatch.setattr(resolver, "warm_index_soon", lambda: None)
     assert "quant" not in inf._openai_model_objects()[0]
 
 
 def test_a_loaded_alias_advertises_the_quant_that_is_actually_loaded(monkeypatch):
-    # Marking the alias loaded while still publishing the preferred on-disk quant said
-    # alias:Q4 was loaded while Q8 was serving, and pinning that 404s with switching off.
     monkeypatch.setattr(inf, "get_inference_backend", lambda: _FakeUnsloth())
     llama = _FakeLlama()
     llama.hf_variant = "Q8_0"
@@ -488,7 +477,7 @@ def test_a_loaded_alias_advertises_the_quant_that_is_actually_loaded(monkeypatch
 
 
 def test_a_nested_model_directory_is_not_the_resident_one(monkeypatch):
-    # Indexed models can nest; a plain prefix test marked the outer model resident. Innermost wins.
+    # Indexed models can nest; the innermost wins over a plain prefix match.
     outer = _Info("/models/A", "A", model_id = "publisher/A")
     outer.path = "/models/A"
     inner = _Info("/models/A/sub/B", "B", model_id = "publisher/B")
@@ -503,13 +492,11 @@ def test_a_nested_model_directory_is_not_the_resident_one(monkeypatch):
 
     assert inf._resolves_to_resident("/models/A/sub/B") is True
     assert inf._resolves_to_resident("/models/A") is False
-    # Empty index: no nesting to tell apart, so the directory-to-file match must still hold.
     monkeypatch.setitem(inf._CATALOG_CACHE, "models", [])
     assert inf._resolves_to_resident("/models/A") is True
 
 
 def test_a_transformers_model_does_not_mark_a_gguf_alias_loaded(monkeypatch):
-    # A Transformers model in a dir holding GGUF exports is not GGUF; marking it loaded pins bad quants.
     unsloth = _FakeUnsloth()
     unsloth.active_model_name = "/srv/models"
     monkeypatch.setattr(inf, "get_inference_backend", lambda: unsloth)
@@ -528,7 +515,7 @@ def test_a_transformers_model_does_not_mark_a_gguf_alias_loaded(monkeypatch):
 
 
 def test_an_alias_for_the_resident_weights_is_not_listed_as_unloaded(monkeypatch):
-    # Absolute-path GGUF keys by basename, so id-only dedup would re-emit the alias as not loaded.
+    # An absolute-path GGUF keys by basename, so id-only dedup would re-emit the alias.
     monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: _FakeLlama())
     monkeypatch.setattr(inf, "get_inference_backend", lambda: _FakeUnsloth())
 
@@ -725,7 +712,6 @@ def test_retrieve_pin_404s_when_the_quant_or_model_is_not_listed(monkeypatch):
             _retrieve(missing)
         assert err.value.status_code == 404, missing
 
-    # Indexed but not in this caller's listing (e.g. hidden from a managed account).
     _pin_setup(monkeypatch, [])
     with pytest.raises(HTTPException):
         _retrieve("publisher/Qwen3:Q4_K_M")
@@ -784,7 +770,6 @@ def test_list_names_every_on_disk_quant_of_a_multi_quant_repo(monkeypatch):
     ids = [m["id"] for m in _listed()]
     at = ids.index("publisher/Qwen3")
     assert ids[at : at + 3] == ["publisher/Qwen3", "publisher/Qwen3:Q8_0", "publisher/Qwen3:Q4_K_M"]
-    # One quant on disk, or no quant at all: the bare id already names it.
     assert not [i for i in ids if i.startswith(("org/Foo:", "Mistral-7B:"))]
     rows = {m["id"]: m for m in _listed()}
     assert rows["publisher/Qwen3"]["quant"] == "Q8_0"
@@ -798,11 +783,10 @@ def test_list_names_every_on_disk_quant_of_a_multi_quant_repo(monkeypatch):
         "status": {"value": "unloaded"},
         "quant": "Q4_K_M",
     }
-    # Every listed pin retrieves as the same object, so validating clients accept it.
     # Less "created": each call stamps its own second.
     for mid in ("publisher/Qwen3:Q8_0", "publisher/Qwen3:Q4_K_M"):
         assert {**_retrieve(mid), "created": 0} == {**rows[mid], "created": 0}
-    # Internal callers (404 messages, retrieve) keep the bare catalog.
+    # Internal callers keep the bare catalog.
     assert "publisher/Qwen3:Q8_0" not in {
         m["id"] for m in asyncio.run(inf._openai_catalog_objects())
     }
@@ -832,12 +816,12 @@ def test_list_skips_a_quant_pin_the_resolver_would_not_honour(monkeypatch):
 
 
 def test_list_builds_the_index_for_quant_pins_only_when_it_never_was(monkeypatch):
-    # The index TTL is 5 s; rebuilding it per listing is the multi-root scan the catalog caches avoid.
+    # The index TTL is 5 s; rebuilding per listing is a costly multi-root scan.
     _multi_quant_listing(monkeypatch, _FakeLlama(loaded = False))
     monkeypatch.setattr(resolver, "_index", lambda: pytest.fail("listing rebuilt the index"))
     assert "publisher/Qwen3:Q4_K_M" in [m["id"] for m in _listed()]
 
-    # Build the index when unbuilt, or a client that lists once at connect never sees a pin.
+    # Build an unbuilt index, or a client that lists once at connect never sees a pin.
     built = resolver._scan[1]
     monkeypatch.setattr(resolver, "_scan", (0.0, {}))
     monkeypatch.setattr(resolver, "_index", lambda: built)

@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+@property --edit-split {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 50%;
+}
+@keyframes edit-offer-sweep {
+  from {
+    --edit-split: 100%;
+  }
+}
+.edit-offer-picture {
+  animation: edit-offer-sweep 1.1s cubic-bezier(0.22, 1, 0.36, 1) 150ms both;
+}
+.edit-offer-before {
+  clip-path: inset(0 calc(100% - var(--edit-split)) 0 0);
+}
+.edit-offer-line {
+  left: var(--edit-split);
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not(.force-motion) .edit-offer-picture {
+    animation: none;
+  }
+}

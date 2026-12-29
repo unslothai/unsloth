@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
 import importlib.util
@@ -65,21 +52,23 @@ def test_fsdp2_optimizer_refuses(tmp_path, old_torch):
     p = tmp_path / "optimizer.pt"
     p.write_bytes(b"x")
     with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
-        m.native_load_optimizer(None, None, str(p))
+        m.native_load_optimizer(torch.nn.Linear(1, 1), None, str(p))
     assert old_torch == []
 
 
-def test_tp_resume_payload_refuses(tmp_path, old_torch, monkeypatch):
+@pytest.mark.parametrize(
+    "optim", ["adamw_torch", "adafactor"]
+)  # adafactor reads the saved layout first
+def test_tp_resume_payload_refuses(tmp_path, old_torch, monkeypatch, optim):
     m = _load("unsloth.models.tp_native")
-    p = tmp_path / "rank0.pt"
+    p = tmp_path / "unsloth_tp" / "rank0.pt"
+    p.parent.mkdir()
     p.write_bytes(b"x")
     monkeypatch.setattr(m, "_ckpt_path", lambda checkpoint, rank: str(p))
 
-    class T:
-        pass
-
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(optim = optim))
     with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
-        m._tp_resume_payload(T(), str(tmp_path))
+        m._tp_resume_payload(trainer, str(tmp_path))
     assert old_torch == []
 
 

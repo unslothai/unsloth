@@ -1,12 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A single-AMD-GPU host must not install itself into a loop (#8335).
-# Under Windows PowerShell 5.1, .Count on a lone CimInstance or [pscustomobject] is $null
-# (strings and ints still answer 1), so setup saw "gpu none" and judged the ROCm venv stale.
-# Under 5.1 this reproduces it for real; under pwsh 7 the cases assert the source shape.
-# Run: pwsh -NoProfile -File tests/studio/test_amd_venv_repair_loop.ps1
-#  or: powershell -NoProfile -File tests\studio\test_amd_venv_repair_loop.ps1   (5.1, Windows)
+# Single-AMD-GPU hosts looped (#8335): on PS 5.1 a lone CimInstance's .Count is $null.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -18,7 +13,6 @@ function Check($name, $cond) {
     else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:failures++ }
 }
 
-# Source text of each named function, to be Invoke-Expression'd at script scope by the caller.
 function Get-HelperSources($path, $names) {
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
@@ -50,11 +44,9 @@ Check "an if-expression unrolls a one-element array" (-not ($unwrapped -is [arra
 Check "the @() wrap keeps it an array"               ($wrapped -is [array])
 Check "the wrapped value still counts one GPU"       ($wrapped.Count -eq 1)
 
-# Only some types return $null on 5.1; pinning the String case documents that.
 Check "a String scalar answers 1 on every PowerShell" ((("x")).Count -eq 1)
 Check "so does the unrolled string array"             ($unwrapped.Count -eq 1)
 
-# [pscustomobject] stands in for CimInstance and is available on Linux pwsh.
 $_countless = ([pscustomobject]@{ Name = "AMD Radeon PRO W7900" }).Count
 if ($is51) {
     Check "5.1: a Count-less scalar answers `$null"   ($null -eq $_countless)
@@ -64,8 +56,6 @@ if ($is51) {
 
 Write-Host ""
 Write-Host "=== #8335 itself, against a real CIM instance ==="
-# Windows only: Win32_OperatingSystem always returns one instance, reproducing one GPU.
-# $IsWindows does not exist on 5.1, which is Windows by construction.
 if ($is51 -or $IsWindows) {
     $_cim = @(Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue)
     Check "exactly one CIM instance to work with" ($_cim.Count -eq 1)
@@ -88,14 +78,11 @@ if ($is51 -or $IsWindows) {
 
 Write-Host ""
 Write-Host "=== Test-VenvTorchIsRocm reads the wheel off disk ==="
-# AMD counterpart of Test-VenvTorchIsXpu: reads files only, launching no interpreter.
 foreach ($srcText in (Get-HelperSources $setup @("Test-VenvTorchIsRocm"))) { Invoke-Expression $srcText }
-# @() then [0]: a one-element result unrolls to a String, and [0] would take its first char.
+# @() then [0]: a lone String unrolls, and [0] would take its first char.
 $isRocmFn = @(Get-HelperSources $setup @("Test-VenvTorchIsRocm"))[0]
-# An empty extraction would make every case below pass vacuously.
 Check "extraction kept the version file" ($isRocmFn -match 'version\.py')
 
-# Filesystem cmdlets are shadowed so this runs on Linux CI and checks the content read.
 function Invoke-IsRocm {
     param([string] $VenvPath, [string] $VersionPyBody, [switch] $Missing, [switch] $Throws)
     $sb = [scriptblock]::Create(@"
@@ -124,14 +111,12 @@ Test-VenvTorchIsRocm -VenvPath '$VenvPath'
 $XPU  = "__version__ = '2.9.1+xpu'`ndebug = False"
 $CU   = "__version__ = '2.9.1+cu128'`ncuda: Optional[str] = '12.8'"
 $BARE = "__version__ = '2.9.1'"
-# Windows ROCm wheels use a three-part label (2.11.0+rocm7.13.0); Linux uses 2.8.0+rocm6.4.
 # "+rocm" is what matters; the "+gfx" arm is defensive.
 Check "rocm6.4 wheel"        (Invoke-IsRocm "C:\v" "__version__ = '2.8.0+rocm6.4'")
 Check "rocm7.0 wheel"        (Invoke-IsRocm "C:\v" "__version__ = '2.9.0+rocm7.0'")
 Check "rocm7.13.0 wheel (#8335)" (Invoke-IsRocm "C:\v" "__version__ = '2.11.0+rocm7.13.0'")
 Check "gfx1151 wheel"        (Invoke-IsRocm "C:\v" "__version__ = '2.9.0+gfx1151'")
 Check "gfx110X-all wheel"    (Invoke-IsRocm "C:\v" "__version__ = '2.7.1+gfx110X.all'")
-# A dev/nightly segment precedes the local label.
 Check "nightly rocm wheel"   (Invoke-IsRocm "C:\v" "__version__ = '2.12.0.dev20260801+rocm7.2'")
 Check "nightly cuda wheel"   (-not (Invoke-IsRocm "C:\v" "__version__ = '2.12.0.dev20260801+cu130'"))
 Check "source build"         (-not (Invoke-IsRocm "C:\v" "__version__ = '2.9.0a0+git1a2b3c'"))
@@ -139,7 +124,6 @@ Check "cuda wheel"           (-not (Invoke-IsRocm "C:\v" $CU))
 Check "xpu wheel"            (-not (Invoke-IsRocm "C:\v" $XPU))
 Check "untagged wheel"       (-not (Invoke-IsRocm "C:\v" $BARE))
 Check "cpu wheel"            (-not (Invoke-IsRocm "C:\v" "__version__ = '2.10.0+cpu'"))
-# Only __version__ decides; git_version can name a branch.
 Check "gfx in git_version"   (-not (Invoke-IsRocm "C:\v" ($CU + "`ngit_version = 'rocm-branch-gfx1100'")))
 # CUDA builds carry a `hip` attribute too, so only the __version__ label decides.
 Check "hip attr but cuda wheel"  (-not (Invoke-IsRocm "C:\v" ($CU + "`nhip: Optional[str] = None")))
@@ -150,8 +134,6 @@ Check "no venv path"         (-not (Invoke-IsRocm "" "__version__ = '2.8.0+rocm6
 
 Write-Host ""
 Write-Host "=== Invoke-BoundedPythonProbe keeps the reason it failed ==="
-# Both installers carry a copy. The probe must keep stderr, stay bounded and drain async, so a
-# real child process is launched.
 $py = (Get-Command python3 -ErrorAction SilentlyContinue)
 if (-not $py) { $py = (Get-Command python -ErrorAction SilentlyContinue) }
 Check "an interpreter is available to probe" ($null -ne $py)
@@ -178,7 +160,6 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
 
         Check "an empty code string is refused"      (-not (Invoke-BoundedPythonProbe -PythonExe $py.Source -Code '').Ok)
     }
-    # No interpreter: Process.Start throws, and its text is all there is to report.
     $gone = Invoke-BoundedPythonProbe -PythonExe (Join-Path $root "no-such-python-XYZ") -Code 'print(1)'
     Check "a missing interpreter reads as not Ok"    (-not $gone.Ok)
     Check "a missing interpreter reports why"        (-not [string]::IsNullOrWhiteSpace($gone.Error))
@@ -186,7 +167,7 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
 
 Write-Host ""
 Write-Host "=== source shapes ==="
-# Normalised to LF once, or \n-anchored patterns match nothing and -not checks pass vacuously.
+# Normalise to LF, or -anchored -not checks pass vacuously.
 $setupText = (Get-Content -Raw $setup) -replace "`r`n", "`n"
 
 Write-Host "the AMD WMI fallback survives a single-GPU host"
@@ -195,11 +176,9 @@ $_wmiPat = '(?s)(\$amdGpus = @\(Get-CimInstance Win32_VideoController.*?\$ROCmGp
 $_wmi = if ($setupText -match $_wmiPat) { $Matches[1] } else { "" }
 Check "the WMI fallback was found"        ($_wmi -ne "")
 Check "CRLF is normalised, not tolerated" (-not (($setupText -replace "`n", "`r`n") -match $_wmiPat))
-# The #8335 assertion: a shape, not a behaviour (see header).
 Check "the healthy/all choice is @() wrapped" (
     $_wmi -match '\$wmiGpus = @\(if \(\$healthyGpus\.Count -gt 0\) \{ \$healthyGpus \} else \{ \$amdGpus \}\)')
 Check "the unwrapped form is gone"        (-not ($_wmi -match '\$wmiGpus = if \('))
-# Wrapped in @() for the same reason: Where-Object returns a bare scalar when one item matches.
 Check "the adapter list is @() wrapped"   ($_wmi -match '\$amdGpus = @\(Get-CimInstance')
 Check "the healthy list is @() wrapped"   ($_wmi -match '\$healthyGpus = @\(\$amdGpus \| Where-Object')
 
@@ -212,12 +191,10 @@ Check "CRLF is normalised, not tolerated"  (-not (($setupText -replace "`n", "`r
 Check "an unreadable flavour is rescued off disk" ($_rescue -match 'elseif \(Test-VenvTorchIsRocm -VenvPath \$VenvDir\)')
 Check "the rescue classifies it as rocm"   ($_rescue -match '(?s)elseif \(Test-VenvTorchIsRocm.*?\$installedTorchTag = "rocm"')
 Check "the rescue never sets shouldRebuild" (-not ($_rescue -match '(?s)elseif \(Test-VenvTorchIsRocm[^}]*\$shouldRebuild = \$true'))
-# Avoids launching a second interpreter after the first hung.
 Check "the rescue launches no interpreter" (-not ($_rescue -match '(?s)elseif \(Test-VenvTorchIsRocm.*?Invoke-BoundedPythonProbe'))
-# Matched on the substep argument, since the comment above the branch names the driver too.
+# Match the substep argument: the comment above the branch names the driver too.
 Check "the rescue names the driver fix"    ($_rescue -match 'substep "[^"]*Adrenalin')
 Check "other families still rebuild"       ($_rescue -match '(?s)\} else \{\s*\$shouldRebuild = \$true')
-# The XPU rescue must stay ahead of it: an Arc box names a different driver.
 Check "the XPU rescue is untouched"        ($_rescue -match 'elseif \(Test-VenvTorchIsXpu -VenvPath \$VenvDir\)')
 Check "XPU is judged before ROCm"          (
     $_rescue.IndexOf('Test-VenvTorchIsXpu -VenvPath') -ge 0 -and
@@ -229,44 +206,38 @@ $_repairPat = '(?s)(\$reason = \$null\n.*?Rename-Item -LiteralPath \$VenvDir)'
 $_repair = if ($setupText -match $_repairPat) { $Matches[1] } else { "" }
 Check "the stale-venv decision was found"  ($_repair -ne "")
 Check "CRLF is normalised, not tolerated"  (-not (($setupText -replace "`n", "`r`n") -match $_repairPat))
-# install.ps1 restores the previous env on failure, so aborting here can never converge.
 # Bounded to the branch: the delete below has its own Exit-SetupFailure calls.
 $_managedPat = '(?s)(if \(\$shouldRebuild -and \$InstallerManagedSetup\) \{.*?\n    \}\n)'
 $_managed = if ($_repair -match $_managedPat) { $Matches[1] } else { "" }
 Check "the installer-managed branch was found" ($_managed -ne "")
 Check "an installer-managed run does not abort" (-not ($_managed -match 'Exit-SetupFailure'))
-# Matched on the argument, since the comment above quotes the old advice.
+# Match the argument: the comment above quotes the old advice.
 Check "the advice that pointed at itself is gone" (
     -not ($setupText -match 'Write-StudioLine "\s*Re-run install\.ps1'))
 Check "the abort message is gone too"      (-not ($setupText -match 'The existing Unsloth environment needs repair'))
 Check "an installer-managed run repairs in place" ($_managed -match '\$script:PinChangedForceReinstall = \$true')
 Check "and clears the rebuild flag"        ($_managed -match '\$shouldRebuild = \$false')
-# install.ps1 runs setup through the venv's own unsloth.exe, so deleting was never possible.
 Check "it does not try to wipe the venv it runs from" (-not ($_managed -match 'Remove-Item'))
 Check "a direct update still rebuilds"     ($_repair -match 'Stale venv detected \(\$reason\) -- rebuilding')
-# A running image cannot be deleted, so an update from the venv's python repairs in place.
 Check "a direct update from inside the venv repairs in place" (
     $_repair -match '(?s)\$_hostPy = Get-SetupHostInterpreterInVenv -VenvDir \$VenvDir.*?\$script:PinChangedForceReinstall = \$true.*?\$shouldRebuild = \$false')
-# A rename fails whole; a recursive delete can stop at a locked file and leave a broken venv.
+# A rename fails whole; a recursive delete can stop midway and break the venv.
 Check "the rebuild moves the venv aside before deleting" (
     $_repair -match 'Rename-Item -LiteralPath \$VenvDir' -and -not ($_repair -match 'Remove-Item -LiteralPath \$VenvDir'))
 Check "the custom-home guard still gates the wipe" ($_repair -match '\$StudioHomeIsCustom')
-# The sweep runs ahead of the guard on every run, so it asks the same ownership question.
 Check "the sweep reads the same ownership guard" ($_repair -match '\$_studioRootIsOurs')
 Check "the sweep wants more than a matching name" (
     $_repair -match 'foreach \(\$_sign in @\("pyvenv\.cfg", \$StudioOwnedMarker, \$StudioStaleMarker\)\)')
 Check "a taken stale name takes a suffix"        ($_repair -match '\$_staleTry -lt 64')
 Check "the sweep recognises that suffix"         ($_repair -match '\(\?:-\[0-9\]\+\)\?\$')
-# Distinguishes a faulted GPU driver from a missing wheel for the user.
 Check "the swallowed probe error is surfaced" ($_repair -match '\$_verProbe\.Error')
 Check "the probe handle is declared up front" ($setupText -match '(?m)^\s*\$_verProbe = \$null')
-# Assigned only inside the venv-exists block, so fresh installs would fail under Set-StrictMode.
+# Declared outside the venv block, or fresh installs fail under Set-StrictMode.
 Check "the force-reinstall flag is declared outside the venv block" (
     $setupText -match '(?m)^\$script:PinChangedForceReinstall = \$false$')
 
 Write-Host "the surfaced probe error survives a stderr that is only whitespace"
-# Blank-line stderr passes the guard but leaves nothing for [0], fatal under Set-StrictMode
-# (setup.bat runs without -NoProfile). Driven for real with the old form as a control.
+# Whitespace-only stderr leaves no line for [0], fatal under Set-StrictMode.
 $_strictNewOk = $true
 try {
     & {
@@ -298,8 +269,6 @@ Check "a real stderr still yields its last line" ($_realLine -match 'WinError 12
 
 Write-Host ""
 Write-Host "=== an interpreter-less venv is not repaired in place, it is refused ==="
-# A venv dir with no python.exe is incomplete, not stale. Dot-sourcing a missing Activate is
-# non-terminating at "Continue", so pip installs outside the venv and exits 0. Prove it first.
 $_dotSourceKeptGoing = $false
 & {
     $ErrorActionPreference = "Continue"
@@ -308,8 +277,6 @@ $_dotSourceKeptGoing = $false
 } 2>$null
 Check "dot-sourcing a missing script does not stop the script" $_dotSourceKeptGoing
 
-# Bounded to the reuse branch (the not-found branch has its own Exit-SetupFailure); ends after a
-# non-newline token so CRLF fails the match.
 $_reusePat = '(?s)(substep "reusing existing virtual environment at \$VenvDir"\n.*?Exit-SetupFailure "No interpreter at [^\n]*\n)'
 $_reuse = if ($setupText -match $_reusePat) { $Matches[1] } else { "" }
 Check "the reuse branch was found"         ($_reuse -ne "")
@@ -318,14 +285,11 @@ Check "it refuses a venv with no interpreter" ($_reuse -match '(?s)\} else \{.*?
 Check "the refusal precedes the activation" (
     $setupText.IndexOf('Exit-SetupFailure "No interpreter at') -lt
     $setupText.IndexOf('$ActivateScript = Join-Path $VenvDir'))
-# Not a wipe: this venv may hold the only copy of the previous one's contents.
 Check "it does not delete the venv"        (-not ($_reuse -match 'Remove-Item'))
 Check "it says incomplete, not out of date" ($_reuse -match 'incomplete rather than out of date')
 Check "a venv with an interpreter still just prints its version" (
     $_reuse -match '(?s)if \(Test-Path -LiteralPath \$_venvPyExe\) \{.*?--version')
 
-# Activate.ps1 must exist too: install.ps1 leaves Scripts off PATH, so a missing one hits the
-# same hazard.
 Check "it refuses a venv with no activation script" (
     $_reuse -match 'Exit-SetupFailure "No activation script at')
 Check "the activation script path is built next to the interpreter" (
@@ -341,8 +305,6 @@ Check "it does not delete that venv either" (-not ($_reuse -match 'Remove-Item')
 
 Write-Host ""
 Write-Host "=== a present activation script is not the same as an activated venv ==="
-# Activate.ps1 updates PATH in its last statement, so a truncated copy silently does nothing and
-# an unparseable one is non-terminating. Prove both hazards before asserting the guard.
 $_actRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("unsloth-activate-" + [guid]::NewGuid().ToString("N"))
 try {
     New-Item -ItemType Directory -Path $_actRoot -Force | Out-Null
@@ -364,12 +326,10 @@ try {
     Check "a truncated activation script does not stop the script" $_truncKeptGoing
     Check "and raises no error at all" ($Error.Count -eq 0)
     Check "and leaves PATH exactly as it found it" ($env:PATH -eq $_pathBefore)
-    # It still set VIRTUAL_ENV-like state, which is why the guard checks the resolved interpreter.
     Check "while still setting the state that precedes the PATH line" ($env:UNSLOTH_ACTIVATE_PROBE -eq "reached")
 
     $env:UNSLOTH_ACTIVATE_PROBE = $null
 
-    # Runs in a child host to match setup.ps1: script-scope "Continue", no enclosing try.
     $_hostExe = try { [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch { $null }
     Check "the host executable is known" ($_hostExe -and (Test-Path -LiteralPath $_hostExe))
     $_child = Join-Path $_actRoot "child.ps1"
@@ -380,8 +340,7 @@ try {
         'if ($env:PATH -eq $before) { Write-Output "PATH-UNTOUCHED" }',
         'Write-Output "SURVIVED"',
         'exit 0')
-    # 5.1 applies $ErrorActionPreference to native stderr (7.1+ does not), so scope "Stop" off for
-    # this call; the exit code is what is judged.
+    # 5.1 applies $ErrorActionPreference to native stderr, so "Stop" is off for this call.
     $_childOut = & {
         $ErrorActionPreference = "Continue"
         & $_hostExe -NoProfile -File $_child 2>$null
@@ -391,14 +350,11 @@ try {
     Check "and it leaves PATH untouched too" ($_childOut -match 'PATH-UNTOUCHED')
     Check "and the run still exits 0" ($_childRc -eq 0)
 
-    # Caught rather than thrown, so a tree without the guard reports every check as FAIL.
     $_assertFn = try { @(Get-HelperSources $setup @("Assert-VenvActivated"))[0] } catch { "" }
-    # An empty extraction would make every case below pass vacuously.
     Check "extraction kept the interpreter lookup" ($_assertFn -match 'Get-Command python')
-    # A VIRTUAL_ENV check is the wrong answer (see truncation above); -ne "" is the anti-vacuity half.
+    # VIRTUAL_ENV proves nothing if Activate.ps1 is truncated; -ne "" prevents a vacuous pass.
     Check "the guard does not settle for VIRTUAL_ENV" (($_assertFn -ne "") -and -not ($_assertFn -match 'VIRTUAL_ENV'))
 
-    # Real directories: separators and case folding are the whole risk.
     $_venvOk = Join-Path $_actRoot "venv"
     $_venvOkPy = Join-Path (Join-Path $_venvOk "Scripts") "python.exe"
     New-Item -ItemType File -Path $_venvOkPy -Force | Out-Null
@@ -408,7 +364,6 @@ try {
     $_ambientPy = Join-Path (Join-Path $_actRoot "WindowsApps") "python.exe"
     New-Item -ItemType File -Path $_ambientPy -Force | Out-Null
 
-    # Returns the refusal message, or $null when the guard let the run continue.
     function Invoke-AssertVenv {
         param([string] $VenvDir, [string] $PythonSource, [string] $CommandType = 'Application', [switch] $NoPython)
         $sb = [scriptblock]::Create(@"
@@ -436,16 +391,13 @@ Assert-VenvActivated -VenvDir `$Venv
         (Invoke-AssertVenv -VenvDir $_venvOk -PythonSource $_ambientPy) -match 'WindowsApps')
     Check "no python at all is refused" (
         (Invoke-AssertVenv -VenvDir $_venvOk -NoPython) -match 'did not put its interpreter on PATH')
-    # A prefix compare without a separator would call venv2 a child of venv.
     Check "a sibling venv is not mistaken for this one" (
         (Invoke-AssertVenv -VenvDir $_venvOk -PythonSource $_venvSiblingPy) -match 'did not put its interpreter on PATH')
 
-    # False positives matter more: refusing a working install is worse than the bug.
     Check "a trailing separator on the venv path still passes" (
         $null -eq (Invoke-AssertVenv -VenvDir ($_venvOk + [System.IO.Path]::DirectorySeparatorChar) -PythonSource $_venvOkPy))
     Check "a differently cased venv path still passes" (
         $null -eq (Invoke-AssertVenv -VenvDir $_venvOk -PythonSource ($_venvOkPy.ToUpperInvariant())))
-    # An alias or function named python has no Source, so nothing can be proven.
     Check "a non-application python is left alone" (
         $null -eq (Invoke-AssertVenv -VenvDir $_venvOk -PythonSource $_ambientPy -CommandType 'Function'))
     Check "an unresolvable venv path is left alone" (
@@ -454,8 +406,6 @@ Assert-VenvActivated -VenvDir `$Venv
     Remove-Item -LiteralPath $_actRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Ends after a non-newline token so CRLF fails the match. The dot-source is reached through
-# Enter-StudioVenv, so the region spans that helper.
 $_actPat = '(?s)(\$ActivateScript = Join-Path \$VenvDir "Scripts\\Activate\.ps1"\n.*?\. \$ActivateScript\n.*?Assert-VenvActivated -VenvDir \$VenvDir\n)'
 $_act = if ($setupText -match $_actPat) { $Matches[1] } else { "" }
 Check "the activation block was found"     ($_act -ne "")
@@ -464,56 +414,44 @@ Check "the assertion follows the dot-source" (
     $setupText.IndexOf('. $ActivateScript') -ge 0 -and
     $setupText.IndexOf('. $ActivateScript') -lt
     $setupText.IndexOf('Assert-VenvActivated -VenvDir $VenvDir'))
-# Fast-Install is where a wrong interpreter starts receiving the stack.
 Check "it lands before Fast-Install resolves python" (
     $setupText.IndexOf('Assert-VenvActivated -VenvDir $VenvDir') -ge 0 -and
     $setupText.IndexOf('Assert-VenvActivated -VenvDir $VenvDir') -lt
     $setupText.IndexOf('function Fast-Install'))
-# The re-activation after Refresh-Environment is in a catch that swallows everything.
 Check "the re-activation is covered as well" (
     ([regex]::Matches($setupText, [regex]::Escape('Assert-VenvActivated -VenvDir $VenvDir'))).Count -ge 2)
 Check "and that one is outside the swallowing catch" (
     $setupText.IndexOf('} catch { }') -ge 0 -and
     $setupText.IndexOf('} catch { }') -lt
     $setupText.LastIndexOf('Assert-VenvActivated -VenvDir $VenvDir'))
-# It refuses only. Env: is exempt: the staged branch clears PYTHONHOME like Activate.ps1 does.
+# Env: removal is exempt: the staged branch clears PYTHONHOME.
 Check "the guard does not delete anything" (
     ($_act -ne "") -and -not ($_act -match 'Remove-Item(?!\s+Env:)'))
 
 Write-Host ""
 Write-Host "=== an installer-managed repair never moves a GPU wheel to another family ==="
-# setup re-probes hardware after install.ps1 installed torch; a disagreeing probe (cpu or another
-# GPU vendor) must not force-reinstall over install.ps1's chosen wheel and then exit 0.
 $_guardPat = '(?s)(if \(\$shouldRebuild -and \$InstallerManagedSetup -and\n.*?\n    \}\n)'
 $_guard = if ($setupText -match $_guardPat) { $Matches[1] } else { "" }
 Check "the downgrade guard was found"       ($_guard -ne "")
 Check "CRLF is normalised, not tolerated"   (-not (($setupText -replace "`n", "`r`n") -match $_guardPat))
 Check "it only fires under the installer"   ($_guard -match '\$InstallerManagedSetup')
 Check "it only fires on a GPU wheel"        ($_guard -match '\$installedTorchTag -and \$installedTorchTag -ne "cpu"')
-# Not narrowed to a cpu rescan: GPU-to-GPU disagreements must be covered too.
 Check "it is not narrowed to a cpu rescan"  (-not ($_guard -match '\$expectedTorchTag -eq "cpu"'))
-# $expectedTorchTag may be unassigned when torch fails to import; reading it in the condition
-# is fatal under Set-StrictMode.
+# Reading the maybe-unassigned $expectedTorchTag is fatal under Set-StrictMode.
 Check "the condition never reads the expected tag" (
     -not (($_guard -split '\{', 2)[0] -match '\$expectedTorchTag'))
 Check "it clears the rebuild flag"          ($_guard -match '\$shouldRebuild = \$false')
 Check "it does not raise force-reinstall"   (-not ($_guard -match 'PinChangedForceReinstall = \$true'))
 Check "it does not wipe the venv"           (-not ($_guard -match 'Remove-Item'))
-# A kept xpu venv needs the xpu index lock, or triton-windows lands over torch's XPU triton.
 Check "a kept xpu venv still locks the xpu index" (
     $_guard -match 'if \(\$installedTorchTag -eq "xpu"\) \{ \$script:PreservedXpuVenv = \$true \}')
-# Two install arms force torch back regardless of PinChangedForceReinstall, so the kept family
-# must reach index selection, declared outside the venv block.
 
-# A GPU wheel in the venv is not proof this run chose it (legacy-layout migration leaves old
-# wheels), so install.ps1 reports its family and only a matching wheel is preserved.
 $installText = (Get-Content -Raw (Join-Path $root "install.ps1")) -replace "`r`n", "`n"
 Check "install.ps1 reports the family it settled on" (
     $installText -match '\$env:UNSLOTH_INSTALLER_TORCH_TAG = if \(\$SkipTorch\) \{ "" \} else \{')
 Check "it reports the resolved flavor, not the raw index URL" (
     $installText -match '\[string\]\(Get-ExpectedTorchFlavorTag -TorchIndexUrl \$TorchIndexUrl -ROCmIndexUrl \$ROCmIndexUrl\)')
-# Assigned unconditionally so a second install in the same session does not inherit it; ""
-# clears it on every edition. The -match half is the anti-vacuity half.
+# Assigned unconditionally so a second install in the session does not inherit it.
 Check "the report is assigned on every run, not only when known" (
     ($installText -match '(?m)^\s*\$env:UNSLOTH_INSTALLER_TORCH_TAG = ') -and
     ($installText -notmatch 'if \([^\n]*\) \{\s*\$env:UNSLOTH_INSTALLER_TORCH_TAG = (?!\$previous)'))
@@ -521,7 +459,7 @@ Check "it is handed over before setup is invoked" (
     $installText.IndexOf('$env:UNSLOTH_INSTALLER_TORCH_TAG') -ge 0 -and
     $installText.IndexOf('$env:UNSLOTH_INSTALLER_TORCH_TAG') -lt
     $installText.IndexOf('$studioArgs = @(''studio'', ''setup'')'))
-# setup.ps1 and install.ps1 ship separately, so absent or blank means unknown, not mismatch.
+# setup.ps1 and install.ps1 ship separately, so absent or blank means unknown.
 Check "setup.ps1 reads the reported family"  (
     $setupText -match '(?m)^\$InstallerTorchTag = if \(\[string\]::IsNullOrWhiteSpace\(\$env:UNSLOTH_INSTALLER_TORCH_TAG\)\) \{ \$null \}')
 Check "an absent report is unknown, not a mismatch" (
@@ -545,7 +483,6 @@ Check "the guard precedes the in-place repair" (
     $setupText.IndexOf('if ($shouldRebuild -and $InstallerManagedSetup) {'))
 Write-Host ""
 Write-Host "--- driven end to end, over setup.ps1's own source"
-# The whole decision cascade is lifted from setup.ps1 verbatim and executed, never retyped.
 $_cascadePat = '(?s)(    if \(\$shouldRebuild -and \$_pinnedIdx -and \$installedTorchTag\) \{.*?\n    if \(\$shouldRebuild -and \$InstallerManagedSetup\) \{.*?\n    \}\n)'
 $_cascade = if ($setupText -match $_cascadePat) { $Matches[1] } else { "" }
 Check "the decision cascade was found"     ($_cascade -ne "")
@@ -555,7 +492,6 @@ $_cuTagPat = '(?s)(if \(\$PinnedTorchIndexUrl\) \{\n    \$CuTag = Get-TorchIndex
 $_cuTag = if ($setupText -match $_cuTagPat) { $Matches[1] } else { "" }
 Check "the index selection was found"      ($_cuTag -ne "")
 Check "CRLF is normalised, not tolerated"  (-not (($setupText -replace "`n", "`r`n") -match $_cuTagPat))
-# These arms force torch back on their own; their extracted conditions are evaluated below.
 Check "the AMD arm forces on any non-rocm tag" (
     $setupText -match 'if \(\$installedTorchTag -ne "rocm"\) \{ \$rocmForce = @\("--force-reinstall"\) \}')
 Check "the AMD arm no longer forces unconditionally" (
@@ -571,46 +507,37 @@ foreach ($srcText in (Get-HelperSources $setup @("Test-CudaFamilyLeaf"))) { Invo
 Check "Test-CudaFamilyLeaf came across"    ((Test-CudaFamilyLeaf "cu128") -and -not (Test-CudaFamilyLeaf "rocm"))
 function Get-PytorchCudaTag { return "cu128" }
 
-# One case = one host. InstallerTag "" is no answer, $null an installer too old to say; Has*
-# must agree with Expected. Runs at script scope so `$script:` writes and reads share scope.
+# InstallerTag "" is no answer, $null an old installer; Has* must agree with Expected.
 $_cases = @(
     @{ Name = "rocm wheel the installer chose, rescan says cu128"; Installed = "rocm"; InstallerTag = "rocm"; Expected = "cu128"; Nvidia = $true;  Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $true;  CuTag = "cpu";   Amd = $false; XpuArm = $false }
     @{ Name = "cu128 wheel the installer chose, rescan says rocm";  Installed = "cu128"; InstallerTag = "cu128"; Expected = "rocm";  Nvidia = $false; Xpu = $false; Rocm = $true;  Gfx = "gfx1151"
        Keep = $true;  CuTag = "cu128"; Amd = $false; XpuArm = $false }
-    # The xpu promotion is gated on -not $HasNvidiaSmi.
     @{ Name = "xpu wheel the installer chose, rescan says cu128";   Installed = "xpu";   InstallerTag = "xpu"; Expected = "cu128"; Nvidia = $true;  Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $true;  CuTag = "xpu";   Amd = $false; XpuArm = $true }
     @{ Name = "rocm wheel the installer chose, rescan says cpu";    Installed = "rocm";  InstallerTag = "rocm"; Expected = "cpu";   Nvidia = $false; Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $true;  CuTag = "cpu";   Amd = $false; XpuArm = $false }
     @{ Name = "cu128 wheel the installer chose, rescan says cpu";   Installed = "cu128"; InstallerTag = "cu128"; Expected = "cpu";   Nvidia = $false; Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $true;  CuTag = "cu128"; Amd = $false; XpuArm = $false }
-    # An installer too old to set the variable must keep preserving its choice.
     @{ Name = "rocm wheel, installer did not say, rescan says cu128"; Installed = "rocm"; InstallerTag = $null; Expected = "cu128"; Nvidia = $true;  Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $true;  CuTag = "cpu";   Amd = $false; XpuArm = $false }
-    # Wheels the installer did NOT choose: a stale cu118 from a legacy-layout upgrade.
     @{ Name = "stale cu118 wheel the installer did not choose, rescan says cpu"; Installed = "cu118"; InstallerTag = "cpu"; Expected = "cpu"; Nvidia = $false; Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $false; CuTag = "cpu";   Amd = $false; XpuArm = $false }
-    # Keeping cu118 would also block the ROCm reroute, which needs $CuTag -eq "cpu".
     @{ Name = "stale cu118 wheel the installer did not choose, rescan says rocm"; Installed = "cu118"; InstallerTag = "cpu"; Expected = "rocm"; Nvidia = $false; Xpu = $false; Rocm = $true; Gfx = "gfx1151"
        Keep = $false; CuTag = "cpu";   Amd = $true;  XpuArm = $false }
     @{ Name = "stale rocm wheel the installer did not choose, rescan says cu128"; Installed = "rocm"; InstallerTag = "cpu"; Expected = "cu128"; Nvidia = $true; Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $false; CuTag = "cu128"; Amd = $false; XpuArm = $false }
-    # Blank is unknown, like absent, so this preserves.
     @{ Name = "rocm wheel, installer reported blank, rescan says cu128"; Installed = "rocm"; InstallerTag = ""; Expected = "cu128"; Nvidia = $true;  Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $true;  CuTag = "cpu";   Amd = $false; XpuArm = $false }
-    # Repairs that must still happen, or the loop is back.
     @{ Name = "cpu wheel on a ROCm host";       Installed = "cpu";   InstallerTag = "rocm"; Expected = "rocm";  Nvidia = $false; Xpu = $false; Rocm = $true;  Gfx = "gfx1151"
        Keep = $false; CuTag = "cpu";   Amd = $true;  XpuArm = $false }
     @{ Name = "cpu wheel on a CUDA host";       Installed = "cpu";   InstallerTag = "cu128"; Expected = "cu128"; Nvidia = $true;  Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $false; CuTag = "cu128"; Amd = $false; XpuArm = $false }
-    # A cu* move is a repair and escapes before the guard.
     @{ Name = "cu126 wheel on a cu128 host";    Installed = "cu126"; InstallerTag = "cu128"; Expected = "cu128"; Nvidia = $true;  Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $false; CuTag = "cu128"; Amd = $false; XpuArm = $false }
     @{ Name = "torch that will not import";     Installed = $null;   InstallerTag = "cu128"; Expected = $null;   Nvidia = $true;  Xpu = $false; Rocm = $false; Gfx = $null
        Keep = $false; CuTag = "cu128"; Amd = $false; XpuArm = $false }
 )
-# Executed from setup.ps1 so the blank-value behaviour matches the running edition.
 $_tagReadPat = '(?m)^(\$InstallerTorchTag = if \(\[string\]::IsNullOrWhiteSpace\(\$env:UNSLOTH_INSTALLER_TORCH_TAG\)\) \{ \$null \}\n\s+else \{[^\n]*\}\n)'
 $_tagRead = if ($setupText -match $_tagReadPat) { $Matches[1] } else { "" }
 Check "the installer-report read was found" ($_tagRead -ne "")
@@ -618,13 +545,12 @@ Check "the installer-report read was found" ($_tagRead -ne "")
 foreach ($case in $_cases) {
     if ($null -eq $case.InstallerTag) { Remove-Item Env:UNSLOTH_INSTALLER_TORCH_TAG -ErrorAction SilentlyContinue }
     else { $env:UNSLOTH_INSTALLER_TORCH_TAG = $case.InstallerTag }
-    # Guarded: Invoke-Expression "" is terminating under "Stop" and would hide every case below.
+    # Invoke-Expression "" is terminating under "Stop", hiding every case below.
     if ($_tagRead) { Invoke-Expression $_tagRead }
     else { Remove-Variable -Name InstallerTorchTag -Scope Script -ErrorAction SilentlyContinue }
     $script:shouldRebuild = $true
     $script:InstallerManagedSetup = $true
     $script:installedTorchTag = $case.Installed
-    # Left unassigned when the probe failed, as setup.ps1 does.
     if ($null -ne $case.Expected) { $script:expectedTorchTag = $case.Expected }
     else { Remove-Variable -Name expectedTorchTag -Scope Script -ErrorAction SilentlyContinue }
     $script:_pinnedIdx = $null
@@ -655,13 +581,11 @@ foreach ($case in $_cases) {
     Check "    AMD arm runs = $($case.Amd)"     ($_amdRuns -eq $case.Amd)
     Check "    XPU arm runs = $($case.XpuArm)"  ($_xpuRuns -eq $case.XpuArm)
     Check "    torch is force-reinstalled = $(-not $case.Keep)" ($_forced -eq (-not $case.Keep))
-    # Only when the wheel was kept, or a repaired case drags the old family into the install arms.
     Check "    kept family recorded = $($case.Keep)" (
         [bool]$script:PreservedInstallerTorchTag -eq $case.Keep)
 }
 Remove-Item Env:UNSLOTH_INSTALLER_TORCH_TAG -ErrorAction SilentlyContinue
 
-# The guard must not read $expectedTorchTag before $installedTorchTag is assigned (StrictMode throws)
 $_strictUnassignedThrew = $false
 try {
     & {
@@ -674,8 +598,7 @@ Check "reading the unassigned expected tag really does throw" $_strictUnassigned
 
 Write-Host ""
 Write-Host "=== the AMD fast-path probe is bounded too ==="
-# The rescue keeps a venv whose import hung, so the AMD fast path must be bounded. The leading
-# \n and indent matter: two earlier `elseif ($script:ROCmGfxArch) {` would match otherwise.
+# Anchor on \n and indent, or an earlier `elseif ($script:ROCmGfxArch) {` matches.
 $_amdFastPat = '(?s)(\n        if \(\$script:ROCmGfxArch\) \{\n.*?reinstalling ROCm PyTorch[^\n]*\n)'
 $_amdFast = if ($setupText -match $_amdFastPat) { $Matches[1] } else { "" }
 Check "the AMD fast-path escape was found"  ($_amdFast -ne "")
@@ -683,7 +606,6 @@ Check "CRLF is normalised, not tolerated"   (-not (($setupText -replace "`n", "`
 Check "no bare interpreter call is left"    (-not ($_amdFast -match '&\s*python -c'))
 Check "it goes through the bounded probe"   ($_amdFast -match 'Invoke-BoundedPythonProbe -PythonExe "python"')
 Check "it still asks torch.cuda.is_available" ($_amdFast -match 'torch\.cuda\.is_available')
-# A timed-out probe must read as CPU, the safe direction.
 Check "an unanswered probe still reads as CPU" ($_amdFast -match '\$_torchIsCpu = -not \$_rocmTorchProbe\.Ok')
 
 Write-Host ""

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""triton-lang/triton#12486 fix: the sm_8x prefetch pass is skipped only for 8-bit tl.dot modules."""
-
 from __future__ import annotations
 
 import ast
@@ -140,7 +138,6 @@ def test_triton_before_the_regression_is_left_alone(fake_triton, version):
 
 @pytest.mark.parametrize("version", ["3.8.0", "3.9.0", "3.10.0", "4.0.0+git12ab"])
 def test_every_later_triton_with_the_pass_is_fixed(fake_triton, version):
-    """Default-on from 3.8 for as long as the installed pipeline still adds the pass for sm_8x."""
     fake_triton.triton.__version__ = version
     assert patches.fix_triton_sm8x_8bit_prefetch() is True
     assert _compile(fake_triton.backend, _I8, 89) == 0
@@ -213,7 +210,6 @@ def test_skip_does_not_leak_to_other_threads(fake_triton):
 
 
 def test_concurrent_first_installs_share_one_skip_flag(fake_triton, monkeypatch):
-    """Two threads installing at once must not leave make_ttgir and add_prefetch on different flags."""
     both_read, second_done = threading.Barrier(2, timeout = 0.5), threading.Event()
     stores = []
 
@@ -300,7 +296,7 @@ def real_triton(monkeypatch):
     if getattr(saved_hash, patches._TRITON_PREFETCH_SENTINEL, False):
         backend.hash = saved_hash.__wrapped__
     saved_prefetch = real_passes.ttgpuir.add_prefetch
-    # Another test (or the int8 GEMM) may have installed the fix already: start from stock Triton.
+    # The fix may already be installed by earlier code, so start from stock Triton.
     stage = getattr(saved_stage, "__func__", saved_stage)
     if getattr(stage, patches._TRITON_PREFETCH_SENTINEL, False):
         backend.make_ttgir = staticmethod(stage.__wrapped__)
@@ -428,7 +424,7 @@ def test_install_patches_already_imported_modules_now(clean_meta_path, monkeypat
     monkeypatch.setattr(patches, "_POST_IMPORT", {"already_here": lambda m: seen.append(m)})
     before = list(sys.meta_path)
     assert patches.install_triton_prefetch_fix() is True
-    assert seen == [module] and sys.meta_path == before  # nothing left to wait for
+    assert seen == [module] and sys.meta_path == before
 
 
 class _FakePool:
@@ -455,7 +451,7 @@ def test_compile_pool_gets_the_fixing_pickler(fake_pool, monkeypatch):
     module, sentinel = fake_pool
     monkeypatch.setattr(patches, "_workers_can_import_this_module", lambda: True)
     assert patches._cover_inductor_workers(module) is True
-    assert patches._cover_inductor_workers(module) is False  # once
+    assert patches._cover_inductor_workers(module) is False
     assert module.SubprocPool(4).pickler is sentinel
     given = object()
     assert module.SubprocPool(4, pickler = given).pickler is given
@@ -491,12 +487,11 @@ def test_worker_pickler_is_found_by_name_and_is_a_subproc_pickler():
 
 
 def test_real_inductor_compile_worker_runs_with_the_fix(real_triton, monkeypatch):
-    """CPU only: a real Inductor SubprocPool sidecar reports the fix installed in its forked worker."""
     pytest.importorskip("torch")
     from torch._inductor.compile_worker import subproc_pool
 
     saved = subproc_pool.SubprocPool.__dict__["__init__"]
-    # an earlier test (any Studio diffusion entry point) may already have wrapped the pool: start from stock
+    # An earlier test may already have wrapped the pool, so start from stock.
     stock = saved.__wrapped__ if getattr(saved, patches._TRITON_PREFETCH_SENTINEL, False) else saved
     monkeypatch.setattr(subproc_pool.SubprocPool, "__init__", stock)
     assert patches._cover_inductor_workers(subproc_pool) is True
@@ -512,8 +507,7 @@ def test_real_inductor_compile_worker_runs_with_the_fix(real_triton, monkeypatch
 
 
 def test_real_triton_cache_keeps_one_entry_per_fix_state(real_triton, monkeypatch, tmp_path):
-    """CPU only: a warm Triton cache filled without the fix (an older Studio, or the kill switch) must not be
-    reused under it, and a kernel compiled with the fix must not outlive the kill switch."""
+    """A warm cache from either fix state must not be reused under the other."""
     monkeypatch.setattr(real_triton.knobs.compilation, "always_compile", False)
     monkeypatch.setattr(real_triton.knobs.cache, "dir", str(tmp_path))
     kernel = _repro_kernel(real_triton)
@@ -533,10 +527,10 @@ def test_real_triton_cache_keeps_one_entry_per_fix_state(real_triton, monkeypatc
     assert patches.fix_triton_sm8x_8bit_prefetch() is True
     fixed = build()
     assert fixed[0] != stale[0] and fixed[1] == 0
-    assert build(arch = 90) == stock_sm90  # other cards keep their cache entries
+    assert build(arch = 90) == stock_sm90
     assert build("*fp16", "*fp32")[0] != stock_fp16[0]  # sm_8x: one recompile per fix state
     monkeypatch.setenv(patches._TRITON_PREFETCH_ENV, "0")
-    assert build() == stale  # the kill switch finds the stock entry again
+    assert build() == stale
     monkeypatch.setenv(patches._TRITON_PREFETCH_ENV, "1")
     assert build() == fixed
 
@@ -549,7 +543,7 @@ def test_backend_hash_is_salted_only_on_sm8x_with_the_fix_on(fake_triton, monkey
         for arch in (80, 86, 89, 90, 100, 120)
     }
     assert patches.fix_triton_sm8x_8bit_prefetch() is True
-    assert patches.fix_triton_sm8x_8bit_prefetch() is True  # no double salt
+    assert patches.fix_triton_sm8x_8bit_prefetch() is True
 
     def key(arch):
         return backend.hash(types.SimpleNamespace(target = types.SimpleNamespace(arch = arch)))
@@ -603,13 +597,12 @@ def test_fx_graph_cache_key_is_tagged_per_fix_state(
     else:
         monkeypatch.setenv(patches._TRITON_PREFETCH_ENV, mode)
     assert patches._salt_fx_graph_cache(module) is True
-    assert patches._salt_fx_graph_cache(module) is False  # idempotent
+    assert patches._salt_fx_graph_cache(module) is False
     expected = expected.format(salt = getattr(patches, "_TRITON_PREFETCH_SALT", None)) or tag
     assert module.FxGraphHashDetails(tag).cache_key_tag == expected
 
 
 def test_real_fx_graph_cache_key_changes_with_the_tag(monkeypatch):
-    """CPU only: the tag the wrapper appends enters a real FX graph cache key, and the hook covers codecache."""
     torch = pytest.importorskip("torch")
     from torch._inductor import codecache
 

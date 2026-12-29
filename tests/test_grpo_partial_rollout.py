@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in GRPO partial rollout (UNSLOTH_GRPO_PARTIAL_ROLLOUT): a fake vLLM engine whose next token is a function of
-the whole sequence so far, so a row cut and resumed under new weights must come out token for token as if it had run
-in one piece, while each token keeps the logprob of the policy version that sampled it. Also checks group integrity,
-the per-step trained group counts, the max-age bound, the refusals, and in float64 that the Unsloth GRPO loss of a
-carried batch equals the same tokens scored as a fresh rollout with the stored logprobs."""
-
 import copy
 import enum
 import types
@@ -47,8 +41,7 @@ def next_token(
     version,
     draw = 0,
 ):
-    """A fresh row's first token comes from `draw` (the sampler's randomness); every later token, the row's length and
-    every logprob are a function of the sequence so far, so they do not depend on how generation was split."""
+    """Only a row's first token uses `draw`; the rest depends on the sequence, not on how generation split."""
     generated = len(seq) - prompt_len
     if generated == 0:
         token = 10 + draw % 50
@@ -89,7 +82,7 @@ class FakeState:
 
 
 class FakeEngine:
-    """One token per step for at most `slots` running requests (the rest wait), like a scheduler with max_num_seqs."""
+    """At most `slots` requests advance per step; the rest wait."""
 
     def __init__(self, slots = 6):
         self.slots = slots
@@ -161,7 +154,6 @@ class FakeEngine:
 
 
 def reference(prompt_ids, first):
-    """The row generated in one piece from its first token (logprobs at version 0)."""
     seq, toks, lps = list(prompt_ids), [], []
     while True:
         token, lp = next_token(seq, len(prompt_ids), 0, first - 10)
@@ -225,7 +217,6 @@ class FakeTrainer:
 
 
 def original_gas(trainer, inputs):
-    """What TRL's _generate_and_score_completions needs from generation: prompts in, completions back, in order."""
     prompt_ids, _, _ = trainer._tokenize_prompts([x["prompt"] for x in inputs])
     completion_ids, logprobs, _ = trainer._generate_single_turn(
         prompt_ids, None, {}, trainer.num_generations
@@ -316,13 +307,13 @@ def test_carry_resume_is_token_exact(on):
     seen_stale = 0
     for step, out in enumerate(outs):
         rows = out["inputs"]
-        for g in range(0, len(rows), 4):  # whole groups of one prompt
+        for g in range(0, len(rows), 4):
             assert len({r["prompt"] for r in rows[g : g + 4]}) == 1
         for pids, toks, lps in zip(out["prompt_ids"], out["completion_ids"], out["logprobs"]):
             want, base_lps = reference(pids, toks[0])
             assert toks == want, "a carried row did not continue exactly where it stopped"
-            assert toks[-1] == EOS or len(toks) == MAX_TOKENS  # only finished rows train
-            # each token keeps the logprob of the version that sampled it: base - 0.125 * version
+            assert toks[-1] == EOS or len(toks) == MAX_TOKENS
+            # Each token keeps its sampling version's logprob: base - 0.125 * version.
             offsets = [round((b - l) / 0.125) for b, l in zip(base_lps, lps)]
             assert all(0 <= o <= step for o in offsets) and offsets == sorted(offsets)
             seen_stale += any(o != step for o in offsets)
@@ -338,6 +329,26 @@ def test_carry_resume_is_token_exact(on):
         4.0,
     ]
     assert max(trainer._metrics["train"]["partial_rollout/token_staleness_mean"]) > 0
+
+
+def test_every_rollout_tokenizes_with_its_own_rows_tools(on):
+    trainer = FakeTrainer(FakeEngine())
+    tokenize = trainer._tokenize_prompts
+
+    def with_tools(prompts):
+        names = [tools[0]["name"] for _, tools, _ in trainer._unsloth_batch_tools]
+        assert names == [f"f{prompt}" for prompt in prompts]
+        return tokenize(prompts)
+
+    def scorer(trainer, inputs):
+        trainer._unsloth_batch_tools = pr.grpo_batch_tools(inputs)
+        return original_gas(trainer, inputs)
+
+    trainer._tokenize_prompts = with_tools
+    for step in range(3):
+        inputs = [{**row, "tools": [{"name": f"f{row['prompt']}"}]} for row in batch(step)]
+        pr.partial_rollout_generate_and_score(trainer, scorer, inputs)
+        trainer.state.global_step += 1
 
 
 def test_max_age_bounds_staleness(on, monkeypatch):
@@ -379,7 +390,7 @@ def test_uncuttable_params_train_everything(on):
     trainer = FakeTrainer(engine)
     trainer.params_kw = dict(stop = ["\n\n"])
     out = pr.partial_rollout_generate_and_score(trainer, original_gas, batch(0))
-    assert len(out["inputs"]) == 16 and not engine.aborted  # identical to a normal rollout
+    assert len(out["inputs"]) == 16 and not engine.aborted
     assert "stop" in trainer._unsloth_partial_rollout_refused
     out = pr.partial_rollout_generate_and_score(trainer, original_gas, batch(1))
     assert len(out["inputs"]) == 16 and not engine.aborted
@@ -393,7 +404,7 @@ def test_wrapper_keeps_source_reachable():
             return "_unsloth_grpo_is_truncated(self, completion_ids_list"
 
     pr.wrap_grpo_partial_rollout(T)
-    pr.wrap_grpo_partial_rollout(T)  # idempotent
+    pr.wrap_grpo_partial_rollout(T)
     fn = T._generate_and_score_completions
     assert (
         fn._unsloth_partial_rollout_wrapped
@@ -402,7 +413,6 @@ def test_wrapper_keeps_source_reachable():
     assert "_unsloth_grpo_is_truncated(self, completion_ids_list" in inspect.getsource(fn)
 
 
-# --------------------------------------------------------------------------------------------- float64 loss check
 def _pad(rows, value, dtype):
     width = max(len(r) for r in rows)
     out = torch.full((len(rows), width), value, dtype = dtype)
@@ -414,7 +424,6 @@ def _pad(rows, value, dtype):
 
 
 def _policy_logps(completion_ids, seed):
-    """A float64 stand-in for the trainer's current-policy per-token logprobs (a function of the token ids)."""
     gen = torch.Generator().manual_seed(seed)
     table = -torch.rand(200, dtype = torch.float64, generator = gen) * 2
     pos = torch.arange(completion_ids.shape[1], dtype = torch.float64) * 1e-3
@@ -439,7 +448,7 @@ def _zoo_loss(new, sampling, completion_ids, mask, advantages):
 
 
 def _reference_loss(new, sampling, mask, advantages):
-    """DAPO, beta = 0, num_iterations = 1, token-level truncated IS (cap 3) in float64."""
+    """DAPO, beta = 0, num_iterations = 1, token-level truncated IS (cap 3)."""
     ratio = torch.exp(new - new.detach())
     w = torch.exp(new.detach() - sampling).clamp(max = 3.0)
     per_token = (
@@ -459,8 +468,7 @@ def test_float64_loss_of_carried_rows_equals_fresh_rollout(on):
     assert any(v and min(v) < 3 for v in versions), "the checked batch holds no carried token"
     completion_ids, mask = _pad(out["completion_ids"], 0, torch.long)
     carried_lps, _ = _pad(out["logprobs"], 0.0, torch.float64)
-    # The same tokens as a fresh rollout: one generate call per row, logprobs taken from the engine at the version
-    # each token was sampled under (what the stored logprobs are supposed to be).
+    # Fresh-rollout logprobs, each at the version its token was sampled under.
     fresh_lps = []
     for pids, toks, v in zip(out["prompt_ids"], out["completion_ids"], versions):
         seq, row = list(pids), []
@@ -486,8 +494,7 @@ def test_float64_loss_of_carried_rows_equals_fresh_rollout(on):
     ref = _reference_loss(_policy_logps(completion_ids, 3407), fresh_lps, mask, advantages)
     torch.testing.assert_close(got[0], ref[0], rtol = 1e-12, atol = 1e-12)
     torch.testing.assert_close(got[1], ref[1], rtol = 1e-12, atol = 1e-12)
-    # Negative control: rescoring the carried tokens at the current version (losing the stored logprobs) changes
-    # the IS weights and the loss, so the equality above is not vacuous.
+    # Negative control: rescoring at the current version must change the loss.
     current = []
     for pids, toks in zip(out["prompt_ids"], out["completion_ids"]):
         seq, row = list(pids), []
@@ -502,9 +509,8 @@ def test_float64_loss_of_carried_rows_equals_fresh_rollout(on):
     assert not torch.allclose(wrong[0], got[0])
 
 
-# ------------------------------------------------------------------------------------------ review regressions
 def test_two_value_single_turn_keeps_its_arity(on):
-    """TRL 1.0-1.16 return (completion_ids, logprobs); the replay must return the same shape."""
+    """TRL 1.0-1.16 return (completion_ids, logprobs)."""
     engine = FakeEngine(slots = 6)
     trainer = FakeTrainer(engine)
     three = trainer._generate_single_turn
@@ -580,7 +586,7 @@ def test_failed_scoring_keeps_the_previous_carry(on):
         (g.serial, [list(r.tokens) for r in g.rows]) for g in trainer._unsloth_partial_rollout.carry
     ]
     assert after == before
-    out = pr.partial_rollout_generate_and_score(trainer, original_gas, batch(2))  # the retry
+    out = pr.partial_rollout_generate_and_score(trainer, original_gas, batch(2))
     serials = [g.serial for g in trainer._unsloth_partial_rollout.carry]
     assert len(out["inputs"]) == 16 and len(set(serials)) == len(serials)
 
@@ -607,9 +613,7 @@ def test_new_training_run_drops_the_carry(on):
     assert trainer._unsloth_partial_rollout.carry
     trainer.state = types.SimpleNamespace(global_step = 0)  # train() / resume_from_checkpoint
     out = pr.partial_rollout_generate_and_score(trainer, original_gas, batch(9))
-    assert {r["prompt"] for r in out["inputs"]} <= {
-        9 * 4 + g for g in range(4)
-    }  # nothing from the old run
+    assert {r["prompt"] for r in out["inputs"]} <= {9 * 4 + g for g in range(4)}
     assert len(out["inputs"]) == 12  # a fresh pool: B - E
 
 
@@ -668,15 +672,13 @@ def ckpt_steps(trainer, start, stop):
     for step in range(start, stop):
         trainer.engine.version = trainer.state.global_step
         outs.append(trainer._generate_and_score_completions(batch(step, trainer.groups)))
-        trainer._step += (
-            trainer.args.gradient_accumulation_steps
-        )  # every micro-step of the generation buffer
+        trainer._step += trainer.args.gradient_accumulation_steps
         trainer.state.global_step += 1
     return outs
 
 
 def resumed_trainer(old, global_step):
-    """Sampler draw counter carries over: it stands in for a seeded vLLM sampler, so both runs see the same draws."""
+    """The draw counter carries over like a seeded vLLM sampler, so both runs see the same draws."""
     engine = FakeEngine(slots = old.engine.slots)
     engine.draws = old.engine.draws
     trainer = CkptTrainer(engine, groups = old.groups, G = old.num_generations)
@@ -741,7 +743,7 @@ def _fresh_first_step(trainer, step):
     out = ckpt_steps(trainer, step, step + 1)[0]
     assert not getattr(trainer, "_unsloth_partial_rollout_restored", None)
     assert {x["prompt"] for x in out["inputs"]} <= {step * 4 + g for g in range(4)}
-    assert len(out["inputs"]) == 12  # an empty pool: B - E groups
+    assert len(out["inputs"]) == 12
     return out
 
 
@@ -850,7 +852,7 @@ def test_restored_carry_of_another_run_is_dropped(on, tmp_path):
     first = _saved(tmp_path)
     second = resumed_trainer(first, 3)
     second._load_rng_state(str(tmp_path))
-    second.state = types.SimpleNamespace(global_step = 3)  # another train() replaced TrainerState
+    second.state = types.SimpleNamespace(global_step = 3)
     _fresh_first_step(second, 3)
 
 
@@ -867,8 +869,6 @@ def test_malformed_binding_is_refused_not_raised(on, tmp_path, binding):
 
 
 class _FingerprintedRows(list):
-    """A list with a datasets-style fingerprint."""
-
     def __init__(self, rows, fingerprint):
         super().__init__(rows)
         self._fingerprint = fingerprint
@@ -891,7 +891,7 @@ class _Tok:
 
 def _restored_first_step(trainer, step, carry):
     out = ckpt_steps(trainer, step, step + 1)[0]
-    assert len(out["inputs"]) == 16  # B groups: the restored group trained
+    assert len(out["inputs"]) == 16
     assert {r.input["prompt"] for g in carry for r in g.rows} <= {
         x["prompt"] for x in out["inputs"]
     }
@@ -941,7 +941,7 @@ def test_same_step_overwrite_removes_the_old_carry(on, tmp_path, monkeypatch):
     assert (tmp_path / pr.CARRY_FILE).is_file()
     monkeypatch.delenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT")
     other = CkptTrainer(FakeEngine(slots = 6))
-    ckpt_steps(other, 0, 3)  # another run, partial rollouts off, saves into the same checkpoint-3
+    ckpt_steps(other, 0, 3)
     other._save_rng_state(str(tmp_path))
     assert not (tmp_path / pr.CARRY_FILE).exists()
     monkeypatch.setenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT", "0.25")
@@ -954,9 +954,7 @@ def test_resume_on_the_same_trainer_with_a_consumed_buffer(on, tmp_path):
     first = _saved(tmp_path)
     carry = first._unsloth_partial_rollout.carry
     first._buffered_inputs = [{"consumed": True}, {"consumed": True}]  # TRL keeps the last buffer
-    first.state = types.SimpleNamespace(
-        global_step = 3
-    )  # train(resume_from_checkpoint=...) on the same trainer
+    first.state = types.SimpleNamespace(global_step = 3)
     first._step = 0
     first._load_rng_state(str(tmp_path))
     assert first._unsloth_partial_rollout_restored.carry
@@ -989,7 +987,7 @@ def test_carry_file_write_error_does_not_fail_the_checkpoint(on, tmp_path):
     first = CkptTrainer(FakeEngine(slots = 6))
     ckpt_steps(first, 0, 3)
     (tmp_path / (pr.CARRY_FILE + ".tmp")).mkdir()
-    first._save_rng_state(str(tmp_path))  # must not raise
+    first._save_rng_state(str(tmp_path))
     assert first.rng_saved == [str(tmp_path)] and not (tmp_path / pr.CARRY_FILE).exists()
 
 

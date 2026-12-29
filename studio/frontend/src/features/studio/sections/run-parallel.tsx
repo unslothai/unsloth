@@ -34,8 +34,7 @@ export function RunParallelChip({
   );
 }
 
-/** One line per GPU of the run, so a rank running out of memory is visible without switching the
- * monitor's GPU picker. Ranks follow `gpu_ids` order (rank r = r-th GPU of the run). */
+/** Ranks follow `gpu_ids` order: rank r is the r-th GPU of the run. */
 export function RankMemoryStrip({
   parallel,
   devices,

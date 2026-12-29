@@ -89,7 +89,6 @@ def test_generated_trainer_has_no_plain_text_call(name):
     assert cls.__name__.startswith("Unsloth"), f"{cls} was not patched"
     source = inspect.getsource(cls.__mro__[1])
     if "_unsloth_tokenize_prompts(" not in source:
-        # TRL 0.22 to 0.25 passes add_special_tokens = False for every text prompt.
         assert "self.processing_class(text=prompts)" not in source
         pytest.skip("this TRL adds no BOS to text prompts")
     assert callable(vars(sys.modules[cls.__mro__[1].__module__])["_unsloth_tokenize_prompts"])
@@ -112,6 +111,16 @@ def test_plain_and_no_bos_batches_take_the_stock_call_once():
     tokenizer = _tokenizer(adds_bos = False)
     prompts = ["<s> hi", "<s><s> you", "there"]
     assert tokenize_prompts(tokenizer, prompts)["input_ids"] == [[0, 4], [0, 0, 6], [5]]
+
+
+def test_processor_with_only_the_bos_text(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RL_SINGLE_BOS", raising = False)
+    from unsloth.utils.single_bos import tokenize_prompts
+
+    processor = _Counting(_tokenizer())
+    processor.bos_token = "<s>"
+    prompts, expected = CASES["mixed"]
+    assert tokenize_prompts(processor, prompts, padding = False)["input_ids"] == expected
 
 
 def test_kill_switch(monkeypatch):
@@ -146,6 +155,93 @@ def test_every_trl_spelling_is_per_row(arguments):
         }
         exec(source, scope)
         assert scope["ids"] == expected
+
+
+_OLDER_CALLS = {
+    "0.24": """
+generate_inputs = self.processing_class(
+    text=prompts_text,
+    return_tensors="pt",
+    padding=True,
+    padding_side="left",
+    max_length=self.max_prompt_length,
+    truncation=True,
+    add_special_tokens=False,
+    **kwargs,
+)
+""",
+    "0.25": """
+processor_kwargs = {
+    "return_tensors": "pt",
+    "padding": True,
+    "padding_side": "left",
+    "max_length": self.max_prompt_length,
+    "truncation": True,
+    "add_special_tokens": False,
+}
+generate_inputs = self.processing_class(text=prompts, **processor_kwargs)
+""",
+}
+
+
+def _run_older_call(version, processing_class, prompts, **kwargs):
+    from unsloth.models import rl_replacements as R
+    from unsloth.utils.single_bos import tokenize_prompts
+
+    source = _OLDER_CALLS[version]
+    for edit in R.RL_FUNCTIONS["grpo_trainer"]:
+        source = edit("_generate_single_turn", source)
+    scope = {
+        "self": types.SimpleNamespace(processing_class = processing_class, max_prompt_length = 2),
+        "prompts": prompts,
+        "prompts_text": prompts,
+        "kwargs": kwargs,
+        "_unsloth_tokenize_prompts": tokenize_prompts,
+    }
+    exec(source, scope)
+    return scope["generate_inputs"]
+
+
+@pytest.mark.parametrize("version", sorted(_OLDER_CALLS))
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_grpo_generate_call_of_trl_024_and_025(version, case, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RL_SINGLE_BOS", raising = False)
+    prompts, expected = CASES[case]
+    out = _run_older_call(version, _tokenizer(), prompts)
+    mask = out["attention_mask"].bool()
+    assert [x[m].tolist() for x, m in zip(out["input_ids"], mask)] == expected
+
+
+@pytest.mark.parametrize("version", sorted(_OLDER_CALLS))
+def test_grpo_generate_call_kill_switch(version, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_RL_SINGLE_BOS", "0")
+    out = _run_older_call(version, _tokenizer(), ["<s> hi"])
+    assert out["input_ids"].tolist() == [[0, 0, 4]]
+
+
+@pytest.mark.parametrize(
+    "prompts, switch, bos",
+    [
+        (["<s> hi"], "1", 1),
+        (["hi"], "1", 1),
+        (["<s> hi", "hi"], "1", 2),
+        (["<s> hi"], "0", 2),
+    ],
+)
+def test_grpo_generate_call_with_pictures_is_one_processor_call(prompts, switch, bos, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_RL_SINGLE_BOS", switch)
+    pictures, calls = [["picture"]] * len(prompts), []
+
+    class Processor:
+        bos_token, tokenizer = "<s>", _tokenizer()
+
+        def __call__(self, images, **kwargs):
+            calls.append(images)
+            return self.tokenizer(**kwargs)
+
+    out = _run_older_call("0.24", Processor(), prompts, images = pictures)
+    assert calls == [pictures]
+    assert int((out["input_ids"][0] == 0).sum()) == bos
 
 
 _CPU_PROBE = """

@@ -254,6 +254,28 @@ def test_a_refused_get_peft_model_keeps_the_adapter(base_dir, tmp_path, other, e
     torch.testing.assert_close(_encode(_add_lora(model)), want, atol = 1e-5, rtol = 1e-5)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_a_refused_get_peft_model_keeps_float32_adapters(base_dir, tmp_path, dtype):
+    options = dict(r = 4, lora_alpha = 8, modules_to_save = ["pooler"])
+    folder = str(tmp_path / "lora")
+    model = _load(base_dir)
+    model = FastSentenceTransformer.get_peft_model(model, target_modules = ["query"], **options)
+    _fill(model).save_pretrained(folder)
+    model = FastSentenceTransformer.from_pretrained(folder, dtype = dtype, device_map = "cpu")
+
+    def trainable():
+        return {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
+
+    before = trainable()
+    assert before and {p.dtype for p in before.values()} == {torch.float32}
+    with pytest.raises(TypeError, match = "other modules"):
+        FastSentenceTransformer.get_peft_model(model, target_modules = ["value"], **options)
+    after = trainable()
+    assert before.keys() == after.keys()
+    for name in before:
+        torch.testing.assert_close(after[name], before[name], atol = 0, rtol = 0)
+
+
 def test_get_peft_model_refuses_several_adapters(base_dir):
     model = _trained(base_dir)
     encoder = model[0].auto_model
@@ -416,3 +438,42 @@ def test_a_missing_hub_normalize_folder_keeps_the_module(base_dir, monkeypatch):
     )
     modules, _ = FastSentenceTransformer._load_modules("me/repo", None, None, None, 32, "mean")
     assert type(modules["2"]).__name__ == "Normalize"
+
+
+@pytest.mark.parametrize("name", ["cache_dir", "cache_folder"])
+def test_a_decoder_loads_offline_from_its_own_cache(tmp_path, monkeypatch, name):
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3Model
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from unsloth.models import sentence_transformer as module
+
+    words = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1, "red": 2, "square": 3}, "[UNK]"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = words, unk_token = "[UNK]", pad_token = "[UNK]"
+    )
+    config = Qwen3Config(
+        vocab_size = 4,
+        hidden_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        intermediate_size = 32,
+        architectures = ["Qwen3Model"],
+    )
+    repo = tmp_path / "filled" / "models--someone--tiny-decoder"
+    (repo / "refs").mkdir(parents = True)
+    (repo / "refs" / "main").write_text("0" * 40)
+    config.save_pretrained(repo / "snapshots" / ("0" * 40))
+    tokenizer.save_pretrained(repo / "snapshots" / ("0" * 40))
+    given = {}
+
+    def load(**kwargs):
+        given.update(kwargs)
+        return Qwen3Model(config), tokenizer
+
+    monkeypatch.setattr(module.FastModel, "from_pretrained", staticmethod(load))
+    model = _load("someone/tiny-decoder", local_files_only = True, **{name: str(tmp_path / "filled")})
+    assert "cache_folder" not in given
+    assert given["cache_dir"] == str(tmp_path / "filled")
+    assert _encode(model).shape == (3, 16)

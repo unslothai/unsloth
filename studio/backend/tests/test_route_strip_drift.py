@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The display strip keeps a rehearsal quoted in code, as the canonical strip and the parser do."""
-
 import sys
 from pathlib import Path
 
@@ -44,7 +42,7 @@ def test_route_strip_keeps_a_rehearsal_quoted_in_code(route_strip, text):
         ('Checking. get_weather[ARGS]{"city": "Paris"}', "Checking. "),
         ('Checking. get_weather[ARGS]{"city": "Par', "Checking. "),
         ("Checking. unknown_tool[ARGS]{}", "Checking. unknown_tool[ARGS]{}"),
-        # Markup quoted in a kept example stays; a real call after the code block still goes.
+        # Quoted markup stays; a real call after the code block still goes.
         (
             'Try `other[ARGS]{"query":"<tool_call>"}` to search for the literal tag.',
             'Try `other[ARGS]{"query":"<tool_call>"}` to search for the literal tag.',
@@ -57,7 +55,7 @@ def test_route_strip_keeps_a_rehearsal_quoted_in_code(route_strip, text):
             '<tool_call>{"name":"web_search","arguments":{"q":"web_search[ARGS]{ syntax"}}</tool_call>Here.',
             "Here.",
         ),
-        # An example the rehearsal arm over-matches (3-level JSON, unbalanced placeholder) ends at its body and span.
+        # An over-matched example ends at its body and code span.
         (
             '```\nsearch[ARGS]{"a": {"b": {"c": 1}}}\n```\nOK <tool_call>{"name":"search","arguments":{}}</tool_call>',
             '```\nsearch[ARGS]{"a": {"b": {"c": 1}}}\n```\nOK ',
@@ -66,7 +64,7 @@ def test_route_strip_keeps_a_rehearsal_quoted_in_code(route_strip, text):
             '```\nsearch[ARGS]{"a": {"b": {"c": 1}}} <|tool_call>call:search{}<tool_call|>\n```',
             '```\nsearch[ARGS]{"a": {"b": {"c": 1}}} \n```',
         ),
-        # An example whose body is unbalanced in its span, or holds a call the parser runs, goes as before.
+        # Unbalanced bodies, or ones holding a parser-run call, are still stripped.
         ("`search[ARGS]{` and `}` done", "`` done"),
         (
             '```\nsearch[ARGS]{\n<tool_call>{"name":"search","arguments":{}}</tool_call>\n}\n```\nDone.',
@@ -76,13 +74,13 @@ def test_route_strip_keeps_a_rehearsal_quoted_in_code(route_strip, text):
             '~~~\nsearch[ARGS]{\n<|content_invoke_tool_json|>{"name":"search","args":{}}<|end_message|>\n}\n~~~',
             "~~~\n",
         ),
-        # A fence closed after a quoted think block is not reopened by the segment split.
+        # The segment split must not reopen a fence closed after a quoted think block.
         ("```xml\n<think>x</think>\n```\nsearch[ARGS]{}", "```xml\n<think>x</think>\n```\n"),
         (
             "```xml\n<think>x</think>\n```\nUse `search[ARGS]{}` here.",
             "```xml\n<think>x</think>\n```\nUse `search[ARGS]{}` here.",
         ),
-        # A backtick inside reasoning is masked, as the parser masks it.
+        # The parser masks a backtick inside reasoning.
         ("`<think>`example</think> `search[ARGS]{}`", "`<think>`example</think> ``"),
     ],
 )

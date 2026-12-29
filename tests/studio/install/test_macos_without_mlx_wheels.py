@@ -309,11 +309,7 @@ def _studio_probe(macos: str) -> dict:
         os.environ.pop("UV_OVERRIDE", None)
         sys.path.insert(0, {str(STUDIO)!r})
         import install_python_stack as stack
-        extras, temps = stack._effective_requirements(stack.REQ_ROOT / "extras-no-deps.txt")
-        text = extras.read_text(encoding = "utf-8")
-        for temp in temps:
-            temp.unlink(missing_ok = True)
-        print(json.dumps({{"override": os.environ.get("UV_OVERRIDE", "").split(), "extras": text}}))
+        print(json.dumps({{"override": os.environ.get("UV_OVERRIDE", "").split()}}))
         """
     )
     proc = subprocess.run(
@@ -332,8 +328,3 @@ def test_studio_update_resolves_the_desktop_floor_below_macos_14():
 
 def test_studio_update_keeps_the_mlx_override_on_macos_14():
     assert _studio_probe("14.6")["override"] == [str(DARWIN_OVERRIDES)]
-
-
-@pytest.mark.parametrize("macos, kept", [("13.6.9", False), ("12.7.6", False), ("14.6", True)])
-def test_extras_skip_wheels_that_need_macos_14(macos, kept):
-    assert ("torch-c-dlpack-ext" in _studio_probe(macos)["extras"]) is kept

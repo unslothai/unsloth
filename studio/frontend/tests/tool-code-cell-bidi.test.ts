@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The code an approval card shows is the code that runs: a bidi control in it is shown as
-// `\uXXXX` instead of reordering what the user reads, while Copy and Download keep it as is.
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";

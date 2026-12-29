@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests the analysis in _code_block_flicker_analysis.py, which avoids importing playwright."""
-
 import ast
 import sys
 from pathlib import Path
@@ -34,7 +32,6 @@ def frame(
     scroll_height: float | None = None,
     **overrides,
 ) -> dict:
-    """One sampled frame. Defaults are a still thread: nothing scrolls, nothing moves."""
     base = {
         "t": 0.0,
         "heights": list(heights),
@@ -50,7 +47,6 @@ def frame(
 
 
 def test_a_one_frame_collapse_to_the_placeholder_is_a_collapse() -> None:
-    """The measured shape: 1722px, one frame at 226px, back to 1722px."""
     frames = [frame([1722.0])] * 3 + [frame([226.0])] + [frame([1722.0])] * 3
     result = analyse_stream(frames)
     assert result["collapses"] == 1
@@ -61,7 +57,6 @@ def test_a_one_frame_collapse_to_the_placeholder_is_a_collapse() -> None:
 
 
 def test_a_collapse_that_deepens_reports_its_deepest_point() -> None:
-    """A drop over several frames is one collapse, measured to its deepest floor, not its first step."""
     frames = [frame([1700.0]), frame([700.0]), frame([200.0]), frame([1700.0])]
     result = analyse_stream(frames)
     assert result["collapses"] == 1
@@ -70,7 +65,6 @@ def test_a_collapse_that_deepens_reports_its_deepest_point() -> None:
 
 
 def test_each_block_is_counted_separately() -> None:
-    """Three fences in one reply collapse one after another, and that is three, not one."""
     tall = [1700.0, 1700.0, 1700.0]
     frames = [frame(tall)] * 2
     for index in range(3):
@@ -81,8 +75,7 @@ def test_each_block_is_counted_separately() -> None:
 
 
 def test_a_collapse_below_the_placeholder_band_still_counts() -> None:
-    """`contain-intrinsic-size: auto none` collapses toward zero, not to 200px: a different
-    fallback, not a different bug, so it counts but claims no placeholder attribution."""
+    """`contain-intrinsic-size: auto none` collapses toward zero, not 200px."""
     frames = [frame([1700.0])] * 2 + [frame([2.0])] + [frame([1700.0])] * 2
     result = analyse_stream(frames)
     assert result["collapses"] == 1
@@ -107,7 +100,6 @@ def test_a_still_thread_reports_nothing() -> None:
 
 
 def test_a_block_that_goes_short_and_stays_short_is_not_a_flicker() -> None:
-    """A drop with no recovery is a separate bug, still recorded with a null recovery frame."""
     frames = [frame([1700.0])] * 3 + [frame([226.0])] * (RECOVERY_FRAMES + 5)
     result = analyse_stream(frames)
     assert result["collapses"] == 0
@@ -116,7 +108,6 @@ def test_a_block_that_goes_short_and_stays_short_is_not_a_flicker() -> None:
 
 
 def test_a_drop_still_open_when_the_log_ends_is_recorded() -> None:
-    """A drop open at log end is recorded in detail, since it never recovers within RECOVERY_FRAMES."""
     frames = [frame([1700.0])] * 3 + [frame([226.0])] * 150
     result = analyse_stream(frames)
     assert result["collapses"] == 0, "it never came back, so it is not a flicker"
@@ -126,20 +117,18 @@ def test_a_drop_still_open_when_the_log_ends_is_recorded() -> None:
 
 
 def test_a_block_growing_as_its_content_arrives_is_not_a_collapse() -> None:
-    """A fence gets taller line by line while it streams. Nothing here is a drop."""
     frames = [frame([200.0 * (i + 1)]) for i in range(12)]
     assert analyse_stream(frames)["collapses"] == 0
 
 
 def test_a_short_block_is_never_read_as_a_collapsed_tall_one() -> None:
-    """A two-line fence really is 120px. Without the floor it would look like a placeholder."""
+    """Without the TALL_PX floor a real 120px fence would look like a placeholder."""
     assert TALL_PX > PLACEHOLDER_HI
     frames = [frame([TALL_PX - 40.0])] * 2 + [frame([120.0])] + [frame([TALL_PX - 40.0])] * 2
     assert analyse_stream(frames)["collapses"] == 0
 
 
 def test_a_thread_that_simply_gets_shorter_is_not_a_dip() -> None:
-    """Deleting a message shortens the column and it stays short. That is not a flicker."""
     frames = [frame([1700.0, 1700.0], scroll_height = 3400.0)] * 3 + [
         frame([1700.0], scroll_height = 1700.0)
     ] * 20
@@ -147,7 +136,7 @@ def test_a_thread_that_simply_gets_shorter_is_not_a_dip() -> None:
 
 
 def test_blocks_appearing_and_disappearing_are_not_collapses() -> None:
-    """An absent block has no height, not zero; reading it as zero turns every teardown into collapses."""
+    """An absent block has no height; zero would make every teardown a collapse."""
     appearing = [frame([1700.0])] * 3 + [frame([1700.0, 900.0])] * 3
     assert analyse_stream(appearing)["collapses"] == 0
 
@@ -156,7 +145,6 @@ def test_blocks_appearing_and_disappearing_are_not_collapses() -> None:
 
 
 def test_scrolling_does_not_move_the_anchor() -> None:
-    """The anchor is read in document space, so a scroll of 400px a frame is not a shift."""
     frames = [frame([1700.0], anchorTop = -400.0 * i, scrollTop = 400.0 * i) for i in range(10)]
     assert analyse_stream(frames)["anchorShiftPx"] == 0.0
 
@@ -179,7 +167,6 @@ def test_a_sweep_over_a_thread_that_knows_its_own_size_reports_no_shift() -> Non
 
 
 def test_a_block_expanding_as_it_is_reached_moves_everything_below_it() -> None:
-    """The placeholder cost, in the phase where the user sees it."""
     before = {"tops": [0.0, 226.0, 452.0], "scrollHeight": 678.0, "heights": [226.0] * 3}
     after = {"tops": [0.0, 1700.0, 1926.0], "scrollHeight": 2152.0, "heights": [1700.0] * 3}
     result = analyse_sweep([before, before, after, after])
@@ -189,7 +176,6 @@ def test_a_block_expanding_as_it_is_reached_moves_everything_below_it() -> None:
 
 
 def test_sub_pixel_wobble_is_not_a_shift() -> None:
-    """Fractional layout differences are not the page moving under the user."""
     assert SHIFT_PX >= 1
     a = {"tops": [0.0, 1700.0], "scrollHeight": 3400.0, "heights": [1700.0, 1700.0]}
     b = {"tops": [0.0, 1700.4], "scrollHeight": 3400.4, "heights": [1700.0, 1700.4]}
@@ -201,7 +187,7 @@ def harness_source() -> str:
 
 
 def module_assignment(source: str, name: str) -> ast.expr | None:
-    """Parsed, since a substring check passes on a constant renamed to NAME_DISABLED and left unread."""
+    """Parsed: a substring check passes on a constant renamed to NAME_DISABLED and left unread."""
     tree = ast.parse(source)
     for node in tree.body:
         if isinstance(node, ast.Assign):
@@ -212,7 +198,6 @@ def module_assignment(source: str, name: str) -> ast.expr | None:
 
 
 def test_the_run_drives_a_variant_that_is_required_to_flicker() -> None:
-    """Without one, "no flicker" cannot be told apart from "measured nothing"."""
     source = harness_source()
     must = module_assignment(source, "MUST_FLICKER")
     must_not = module_assignment(source, "MUST_NOT_FLICKER")
@@ -225,8 +210,6 @@ def test_the_run_drives_a_variant_that_is_required_to_flicker() -> None:
 
 
 def test_a_filtered_variant_set_cannot_drop_every_positive_control() -> None:
-    """`SMOKE_FLICKER_VARIANTS=tree` would otherwise pass while proving nothing. The verdict loop
-    only judges variants it ran, so a set keeping no MUST_FLICKER member is refused up front."""
     source = harness_source()
     assert (
         "MUST_FLICKER & set(VARIANTS)" in source
@@ -236,7 +219,6 @@ def test_a_filtered_variant_set_cannot_drop_every_positive_control() -> None:
 
 
 def test_the_fixture_offers_the_state_the_override_was_added_for() -> None:
-    """The pre-override stylesheet has to be reachable, or the flicker cannot be reproduced."""
     fixture = FIXTURE.read_text(encoding = "utf-8")
     assert "streamdown:" in fixture
     assert "content-visibility: auto" in fixture
@@ -244,7 +226,6 @@ def test_the_fixture_offers_the_state_the_override_was_added_for() -> None:
 
 
 def test_the_variant_stylesheets_are_checked_to_have_won_the_cascade() -> None:
-    """A variant that loses the cascade measures the tree; identical results once looked fine."""
     source = harness_source()
     settled = module_assignment(source, "EXPECTED_COMPUTED")
     running = module_assignment(source, "EXPECTED_COMPUTED_RUNNING")

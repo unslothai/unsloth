@@ -8,10 +8,7 @@ import { stripTrailingTemplatePlaceholder } from "../src/features/chat/utils/tra
 
 import { readSrc } from "./helpers/kit.ts";
 
-/**
- * A FINISHED reply's trailing `${...}` strip, run on every streamed prefix, permanently cut
- * any prefix ending at a complete `${...}`. Old vs new placement of the same function.
- */
+/** Stripping a trailing `${...}` on each streamed prefix permanently cuts reply text. */
 
 function replayPerArrival(chunks: readonly string[]): string {
   let buffer = "";
@@ -42,7 +39,6 @@ type Case = {
   name: string;
   chunks: string[];
   expect: string;
-  /** `true` marks a case that alone discriminates the fix from the bug. */
   lostBefore: boolean;
 };
 
@@ -56,7 +52,7 @@ const CASES: Case[] = [
     lostBefore: true,
   },
   {
-    // Mistral magistral leaks a fragment onto a finished answer; this is why the strip exists.
+    // Mistral magistral leaks a fragment onto a finished answer; hence the strip.
     name: "a fragment genuinely at the end of a finished reply is still removed",
     chunks: ["The answer ", "is 42.", " ${answer}"],
     expect: "The answer is 42.",
@@ -118,7 +114,6 @@ test("every case survives the stream intact", () => {
 });
 
 test("the cases that discriminate really did lose text before", () => {
-  // Guards against a corpus that never exercised the bug.
   for (const item of CASES) {
     const before = replayPerArrival(item.chunks);
     assert.equal(
@@ -174,7 +169,6 @@ test("chunk-independence is a claim the old placement fails", () => {
 });
 
 test("the finished reply is always a prefix of what the model sent", () => {
-  // The strip only removes a suffix, so a correct placement can never rewrite the middle.
   for (const item of CASES) {
     const whole = item.chunks.join("");
     const atEnd = replayAtEnd(item.chunks);
@@ -249,7 +243,6 @@ test("randomised replies keep the two placements apart", () => {
 
 const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
 
-/** Read from the source so the corpus runs through the placement that ships. */
 function shippedReplay(): {
   replay: (chunks: readonly string[]) => string;
   loopStart: number;
@@ -297,7 +290,6 @@ test("the corpus is run through the placement the adapter actually ships", () =>
   }
 });
 
-/** The strip is skipped unless this run appended reply text of its own. */
 function replayRun(seed: string, chunks: readonly string[]): string {
   let buffer = seed;
   let produced = false;
@@ -311,8 +303,7 @@ function replayRun(seed: string, chunks: readonly string[]): string {
 const SEEDED_PARTIAL = "greet(`Hi, ${name}";
 
 test("a continuation that adds nothing leaves the seeded partial alone", () => {
-  // A Continue run that emits only a tool call holds just the seeded partial, the middle of a
-  // reply; trimming its tail would lose text.
+  // A Continue run with only a tool call holds a mid-reply seed; trimming it loses text.
   assert.equal(replayRun(SEEDED_PARTIAL, []), SEEDED_PARTIAL);
   assert.equal(stripTrailingTemplatePlaceholder(SEEDED_PARTIAL), "greet(`Hi,");
 });

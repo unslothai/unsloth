@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Folds an unchanged LoRA set into a resident dense denoiser's weights, and restores them bit-exactly before a change.
-
-PEFT runs every adapted layer as ``base(x) + B(A(x)) * scale``: two extra GEMMs per layer on every step. Once the
-same set renders twice, the second render folds ``B @ A * scale`` into the base weights (fp32 add, one rounding to the
-weight dtype) and marks each layer merged, so PEFT's forward runs the base layer alone. The original weights are kept
-on the card when it has ample room (a restore is then a device copy), else in host chunks (pinned on a discrete card,
-only while the host keeps its RAM reserve), and copied back
-before any change, so the weights-only fast path (``set_adapters``) runs on exactly the weights it would have seen
-unfused. Opt in per load (``lora_fuse="on"``) or install-wide with UNSLOTH_DIFFUSION_LORA_FUSE=1: rounding the merged weight to bf16 lands further from an fp32
-reference than PEFT's unfolded branch, and the restore copy costs a full set of adapted weights."""
-
 from __future__ import annotations
 
 import os
@@ -25,6 +14,8 @@ HOST_GUARD_ENV = "UNSLOTH_DIFFUSION_LORA_FUSE_HOST_GUARD"
 POW2_PACK_ENV = "UNSLOTH_DIFFUSION_LORA_FUSE_POW2_PACK"
 _DEVICE_BACKUP_MIN_FREE = 8 << 30
 _FUSED_ATTR = "_unsloth_lora_fused"
+# its pages are process memory already: a later fold must not count them again
+_WRITTEN_ATTR = "_unsloth_lora_fold_written"
 _ALIGN = 64
 _CHUNK = 64 << 20  # a power of two: no rounding waste in the pinned host allocator
 _PINNED_CHUNK = 512 << 20
@@ -37,7 +28,6 @@ SOURCE_DEFAULT = "default"
 
 
 def normalize_lora_fuse(value: Any) -> Optional[str]:
-    """ "on" / "off", or None for auto (unset, "", "auto"); anything else raises."""
     if value is None:
         return None
     if isinstance(value, bool):
@@ -51,7 +41,6 @@ def normalize_lora_fuse(value: Any) -> Optional[str]:
 
 
 def resolve(request: Any = None) -> tuple[bool, str]:
-    """(fold allowed, source): per-load beats the env switch, which beats the default (off)."""
     choice = normalize_lora_fuse(request)
     if choice is not None:
         return choice == "on", SOURCE_PER_LOAD
@@ -62,7 +51,7 @@ def resolve(request: Any = None) -> tuple[bool, str]:
 
 
 def enabled(request: Any = None) -> bool:
-    """Off by default: measured on L4 and A100-40, PEFT's unfolded path is closer to an fp32 reference."""
+    """Off by default: on L4 and A100-40, PEFT's unfolded path measured closer to an fp32 reference."""
     return resolve(request)[0]
 
 
@@ -95,8 +84,7 @@ def denoisers_resident(
     denoisers: list,
     request: Any = None,
 ) -> bool:
-    """Folded weights must not move: group offload qualifies only if opted in and every denoiser is whole on the
-    card, unhooked."""
+    """Folded weights must not move: group offload needs opt-in and every denoiser whole on the card, unhooked."""
     from .diffusion_memory import OFFLOAD_GROUP, OFFLOAD_NONE, keeps_denoiser_streamed
 
     if offload_policy == OFFLOAD_NONE:
@@ -119,7 +107,6 @@ def _lora_layers(module: Any) -> list:
 
 
 def _plan(denoisers: list) -> Optional[list]:
-    """(layer, active adapters, base weight) per adapted layer, or None when any layer cannot fold exactly."""
     import torch
 
     plan = []
@@ -178,7 +165,6 @@ def fuse(
     denoisers: list,
     logger: Any = None,
 ) -> bool:
-    """Fold the active adapters into ``denoisers``' weights; True when they are folded (now or already)."""
     if fused(pipe):
         return True
     plan = _plan(denoisers)
@@ -200,7 +186,7 @@ def fuse(
         # pinned allocator rounds every block up to a power of two: charge what it really holds
         places, sizes = _layout(nbytes_list, pow2 = True)
         total = sum(sizes)
-    if not on_device and not _host_backup_fits(total):
+    if not on_device and not _host_backup_fits(total, _mapped_mib(device, plan)):
         if logger is not None:
             logger.info(
                 "diffusion.lora_fuse: a %d MiB host backup would cut into the host RAM reserve, staying unfused",
@@ -212,8 +198,11 @@ def fuse(
             chunks = [torch.empty(n, dtype = torch.uint8, device = device) for n in sizes]
         else:
             chunks = [torch.empty(n, dtype = torch.uint8, pin_memory = pin) for n in sizes]
-    except Exception:  # noqa: BLE001 - no room for the backup: stay unfused
+    except Exception:  # no room for the backup: stay unfused
         return False
+    from .diffusion_prequant_cache import before_host_weights_change
+
+    before_host_weights_change(logger)
     entries = []
     try:
         names = {
@@ -231,10 +220,11 @@ def fuse(
                 # W + scale * (B @ A) in fp32, rounded to the weight dtype once
                 merged = weight.float() + delta
                 weight.copy_(round_merged(merged, weight, weight.dtype, names[id(layer)]))
+            setattr(weight, _WRITTEN_ATTR, True)
             layer.merged_adapters = list(active)
             entries.append((layer, weight, backup))
         _sync(device)
-    except Exception as exc:  # noqa: BLE001 - put back what was folded, stay unfused
+    except Exception as exc:  # put back what was folded, stay unfused
         _restore(entries)
         if logger is not None:
             logger.warning("diffusion.lora_fuse: fold failed, staying unfused: %s", exc)
@@ -255,7 +245,7 @@ def _pow2_pack_enabled() -> bool:
 
 
 def _layout(nbytes_list: list, pow2: bool) -> tuple:
-    """(chunk, offset) per weight and chunk sizes. ``pow2``: largest-first into power-of-two chunks (pinned memory)."""
+    """(chunk, offset) per weight and chunk sizes; pow2 packs largest-first for pinned memory."""
     places, sizes = [None] * len(nbytes_list), []
     if not pow2:
         used = _CHUNK
@@ -295,8 +285,7 @@ def _restore(entries: list) -> None:
 
 
 def _backup_on_device(device: Any, nbytes: int) -> bool:
-    """Keep the backup beside the weights (a restore is then a device copy, not a host upload) only when the card keeps
-    max(8 GiB, a quarter of it) free after it; UNSLOTH_DIFFUSION_LORA_FUSE_BACKUP=host / device forces either."""
+    """Auto mode keeps the backup on the card only if max(8 GiB, a quarter of the card) stays free after it."""
     mode = (os.environ.get(BACKUP_ENV) or "auto").strip().lower()
     if device.type != "cuda" or mode == "host":
         return False
@@ -304,8 +293,9 @@ def _backup_on_device(device: Any, nbytes: int) -> bool:
         return True
     try:
         import torch
-        free, total = torch.cuda.mem_get_info(device)
-    except Exception:  # noqa: BLE001 - unreadable: the host
+        from .diffusion_memory import cuda_mem_get_info
+        free, total = cuda_mem_get_info(device)
+    except Exception:  # unreadable: the host
         return False
     return int(free) - int(nbytes) >= max(_DEVICE_BACKUP_MIN_FREE, int(total) // 4)
 
@@ -315,7 +305,7 @@ def _host_guard_enabled() -> bool:
 
 
 def _host_backup_pinned(device: Any) -> bool:
-    """Pinned only on a discrete card: an integrated GPU's memory is this RAM (host_pinning)."""
+    """Pinned only on a discrete card: an integrated GPU's memory is this RAM."""
     if device.type != "cuda":
         return False
     if not _host_guard_enabled():
@@ -325,14 +315,28 @@ def _host_backup_pinned(device: Any) -> bool:
     return host_pinning_allowed(device)
 
 
-def _host_backup_fits(nbytes: int) -> bool:
-    """Leaves the small-host reserve of RAM free; an unreadable host keeps the allocation."""
+def _mapped_mib(device: Any, plan: list) -> int:
+    """Weights on the processor may be the model file's own pages, which the first fold writes to."""
+    if device.type != "cpu":
+        return 0
+    from .video_load_host_ram import mapped_host_mib
+
+    return mapped_host_mib(
+        [layer for layer, _active, weight in plan if not getattr(weight, _WRITTEN_ATTR, False)]
+    )
+
+
+def _host_backup_fits(nbytes: int, written_mib: int = 0) -> bool:
     if not _host_guard_enabled():
         return True
     try:
         from .diffusion_small_host import host_ram_mib, host_reserve_mib
         total_mib, available_mib = host_ram_mib()
-    except Exception:  # noqa: BLE001 - unreadable: keep the allocation
+        if written_mib and available_mib is not None:
+            from .diffusion_memory import _host_memory_after_writing_mib
+            after_mib = _host_memory_after_writing_mib(written_mib)
+            available_mib = min(after_mib, total_mib or after_mib)
+    except Exception:  # unreadable: keep the allocation
         return True
     if available_mib is None:
         return True
@@ -346,7 +350,6 @@ def _sync(device: Any) -> None:
 
 
 def unfuse(pipe: Any) -> bool:
-    """Copy the original weights back (bit-exact) and run the adapters unfused again; True when anything was folded."""
     state = getattr(pipe, _FUSED_ATTR, None)
     if not state:
         return False

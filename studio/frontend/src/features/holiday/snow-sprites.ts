@@ -1,42 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sparse snow for software-composited Chromium. A window-wide canvas for about ten 10 px flakes made the compositor
-// copy, blend and redraw the whole window for every step. Here each flake is a layer of its own size and the
-// compositor moves it, so a step redraws only the box around the flakes and the page itself has no frame at all.
+// One layer per flake: a window-wide canvas redrew the whole window in software compositing.
 
 import { STEP_MS, stepEdge } from "./compositor-steps.ts";
+import { holidayHeld, holidayTime, onHolidayHold } from "./hold.ts";
 
 export type SnowSprite = {
   size: number;
   alpha: number;
-  /** Centre of the flake, in px, `t` seconds in. */
+  /** Flake centre in px at t seconds. */
   path: (t: number, w: number, h: number) => [number, number];
 };
 
-/** Steps per animation (20 s); it is rebuilt from the current step before it ends. */
+/** 20 s per animation. */
 export const RUN_STEPS = 300;
 const REBUILD_EARLY_STEPS = 15;
 
-// A canvas redraws a flake at its exact place, so its few pixels change with every fraction of a pixel it moves.
-// A moved picture would lose that and blur. So the picture is a sheet of the flake drawn at each 1/8 px offset: the
-// flake moves by whole bitmap pixels and the sheet slides to the offset left over.
+// Moving a bitmap by fractions of a pixel blurs it.
 export const PHASES = 8;
 const MARGIN = 1;
 
-/** Bitmap pixels per side of one drawing on the sheet: the flake, a pixel of offset and a clear edge. */
 function cellPx(size: number, px: number): number {
   return Math.ceil(size * px) + 1 + 2 * MARGIN;
 }
 
-/** The whole bitmap pixel and the 1/8 offset that place a flake's edge at `at` px. */
+/** Returns [whole bitmap px, 1/8 px offset 0..7]. */
 export function snap(at: number, px: number): [number, number] {
   const eighths = Math.round(at * px * PHASES);
   const whole = Math.floor(eighths / PHASES);
   return [whole, eighths - whole * PHASES];
 }
 
-/** One keyframe per step, from `from` seconds on, so nothing is interpolated: where the flake is and which drawing. */
 export function flight(
   sprite: SnowSprite,
   from: number,
@@ -150,18 +145,24 @@ export function createSnowSprites(
         fill: "both",
       });
       a.startTime = edge;
+      if (holidayHeld()) {
+        a.pause();
+      }
       running.push(a);
     };
     for (const [i, { frame, art }] of els.entries()) {
       const { place, drawing } = flight(
         sprites[i],
-        (edge - start) / 1000,
+        (holidayTime(edge) - start) / 1000,
         w,
         h,
         px,
       );
       run(frame, place);
       run(art, drawing);
+    }
+    if (holidayHeld()) {
+      return;
     }
     timer = setTimeout(fly, (RUN_STEPS - REBUILD_EARLY_STEPS) * STEP_MS);
   };
@@ -173,6 +174,17 @@ export function createSnowSprites(
   });
   ro.observe(field);
   document.addEventListener("visibilitychange", fly);
+  const stopHolding = onHolidayHold((held) => {
+    if (!held) {
+      fly();
+      return;
+    }
+    clearTimeout(timer);
+    timer = undefined;
+    for (const a of running) {
+      a.pause();
+    }
+  });
 
   return {
     paint(img) {
@@ -180,6 +192,7 @@ export function createSnowSprites(
       paint();
     },
     destroy() {
+      stopHolding();
       land();
       ro.disconnect();
       document.removeEventListener("visibilitychange", fly);

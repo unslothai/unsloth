@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Host RAM at load under a memory limit: the MiniMax-H3-Image plan reads the container, not the host, and the
-streaming-group pinner unmaps the checkpoint pages its pinned copies replaced. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -29,7 +26,6 @@ def _psutil_available(monkeypatch, nbytes: int) -> None:
 def test_h3_image_host_reading_is_the_container_not_the_host(monkeypatch):
     from utils import host_memory
 
-    # RTX 5080 box: 84 GiB free on the host, a 50.7 GiB container holding 12.5 GiB of it.
     _psutil_available(monkeypatch, 88 * _GB)
     monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: 30 * 1024)
     monkeypatch.delenv(h3.HOST_BUDGET_ENV, raising = False)
@@ -56,7 +52,6 @@ def test_h3_image_host_budget_env_still_wins(monkeypatch):
 def test_pin_budget_never_reads_more_than_the_limit_it_was_given(monkeypatch):
     from utils import host_memory
 
-    # A looser ancestor level (or the live host) reports more headroom than the container limit allows.
     monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: 32_768)
     monkeypatch.setattr(mem, "_system_memory_mib", lambda: (524_288, 400_000))
     monkeypatch.setattr(mem, "_available_system_memory_mib", lambda: 20_000)
@@ -140,15 +135,14 @@ def test_release_unmaps_the_checkpoint_pages_a_pin_replaced(tmp_path):
     release = pf.mapped_source_releaser()
     assert release is not None
     sources = pf._cpu_leaves(module)
-    # what a pin does: the module now points at new host copies; something else still holds the views
     for p in module.parameters():
         p.data = p.data.clone()
-    assert release(module, sources) is None  # queued: the madvise runs on the worker
+    assert release(module, sources) is None
     freed = release.finish()
     assert freed >= 3 * (4 << 20) - 3 * 2 * 4096
     assert _mapped_rss_kib(path) <= 3 * 2 * 4
     for i, src in enumerate(sources):
-        assert torch.equal(src, data[f"w{i}"])  # a later read faults the same bytes back
+        assert torch.equal(src, data[f"w{i}"])
     for i, p in enumerate(module.parameters()):
         assert torch.equal(p, data[f"w{i}"])
 
@@ -172,7 +166,7 @@ def test_release_never_drops_written_private_pages(tmp_path):
     if _mapped_rss_kib(path) < 1024:
         pytest.skip("this safetensors build does not map tensors")
     sources = pf._cpu_leaves(module)
-    sources[0].fill_(7.0)  # copy-on-write: those pages are anonymous now
+    sources[0].fill_(7.0)  # Copy-on-write makes these pages anonymous.
     release = pf.mapped_source_releaser()
     for p in module.parameters():
         p.data = p.data.clone()
@@ -199,7 +193,7 @@ def test_release_skips_anonymous_sources_without_reading_smaps(monkeypatch):
         pytest.skip("no file mappings in this process")
     release(module, sources)
     assert release.finish() == 0
-    assert calls == []  # an anonymous source never pays for the smaps read
+    assert calls == []
     assert bool((sources[0] == 3.0).all())
 
 
@@ -216,17 +210,17 @@ def test_release_is_off_under_the_kill_switch(monkeypatch):
             27.6,
             0.0,
             True,
-        ),  # RTX 5080 container: the mapped source cannot sit beside the pins
+        ),
         (
             24.39,
             140.0,
             0.0,
             False,
-        ),  # large host: the kernel never needs those pages back, the load keeps its speed
-        (14.79, 40.0, 0.0, False),  # the DiT on the 5080 left room for its source
-        (7.32, 8.2, 0.0, True),  # a split encoder pin at the budget's edge
-        (10.0, 30.0, 13.0, True),  # the reserve the caller keeps counts against the room
-        (10.0, None, 0.0, True),  # unknown budget: release
+        ),
+        (14.79, 40.0, 0.0, False),
+        (7.32, 8.2, 0.0, True),
+        (10.0, 30.0, 13.0, True),
+        (10.0, None, 0.0, True),
     ],
 )
 def test_release_only_where_the_host_cannot_hold_the_mapped_source(
@@ -260,10 +254,10 @@ def test_clean_mappings_exclude_written_pages_even_when_swapped_out(tmp_path):
     smaps = tmp_path / "smaps"
     smaps.write_text(
         _smaps_entry(0x1000, 0x3000, "rw-p", "/m/clean.safetensors", 0, 0)
-        # a copy-on-write edit that was swapped out: Anonymous reads 0, the edit lives only in swap
+        # Swapped-out edit: Anonymous reads 0, the edit lives only in swap.
         + _smaps_entry(0x4000, 0x6000, "rw-p", "/m/edited_swapped.safetensors", 0, 8)
         + _smaps_entry(0x7000, 0x9000, "rw-p", "/m/edited.safetensors", 4, 0)
-        # mprotect'ed read-only after an edit: still private anonymous pages
+        # Read-only after an edit: still private anonymous pages.
         + _smaps_entry(0xA000, 0xC000, "r--p", "/m/edited_ro.safetensors", 4, 0)
         + _smaps_entry(0xD000, 0xF000, "r--p", "/m/ro.safetensors", 0, 0)
         + _smaps_entry(0x10000, 0x12000, "r--s", "/m/shared_ro.bin", 0, 0)
@@ -275,7 +269,6 @@ def test_clean_mappings_exclude_written_pages_even_when_swapped_out(tmp_path):
 
 @linux_only
 def test_no_release_outlives_the_load_so_later_writes_survive(tmp_path):
-    """A LoRA merge or in-place edit after the load writes copy-on-write pages; no queued madvise may reach them."""
     path, module, data = _mapped_module(tmp_path)
     if _mapped_rss_kib(path) < 1024:
         pytest.skip("this safetensors build does not map tensors")
@@ -287,15 +280,13 @@ def test_no_release_outlives_the_load_so_later_writes_survive(tmp_path):
     release(module, sources)
     release.finish()
     assert release._pool is None and not release._futures
-    sources[0].fill_(5.0)  # written after the release: anonymous now
+    sources[0].fill_(5.0)
     import time
 
     time.sleep(0.2)
     assert bool((sources[0] == 5.0).all())
-    # a second release over the same, now written, mapping leaves the edit alone
     again = pf.mapped_source_releaser()
     again(module, sources)
     again.finish()
     assert bool((sources[0] == 5.0).all())
-    # a dtype or device conversion of a released source reads the file's bytes back
     assert torch.equal(sources[1].to(torch.float16).float(), data["w1"])

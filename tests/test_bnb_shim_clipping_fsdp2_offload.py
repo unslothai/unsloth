@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The stand-in's clipping under the FSDP2 local-shard optimizer and the optimizer-state offload chunk loop, CPU:
-resuming a checkpoint saved without percentile clipping with clipping on moves the weights on the first resumed
-step (the FSDP2 loader allocates a zero history that must be seeded, not clipped against), on 2 Gloo ranks,
-through the optimizer state dict, the native full optimizer.pt and the native sharded checkpoint, also after a
-save made before the first resumed step; a sharded or full checkpoint with clipping history resumes on another
-world size (2 -> 1 and 1 -> 2 ranks) with a fresh history; an invalid per-weight percentile or optim_bits
-override on a later weight is refused before any weight steps, in the FSDP2 step loop (2 Gloo ranks) and in the
-offload chunk loop (one chunk per weight)."""
-
 import json
 import os
 import subprocess
@@ -328,7 +319,7 @@ def fsdp2(tmp_path_factory):
     directory = tmp_path_factory.mktemp("fsdp2_clip")
     script = directory / "worker.py"
     script.write_text(textwrap.dedent(FSDP2))
-    # 1 and 2 ranks save clipping history (2 ranks also run the other cases); then each resumes on the other
+    # 1 and 2 ranks save clipping history, then each resumes on the other's world size.
     out = _ranks(script, 1, "save", directory)
     out.update(_ranks(script, 2, "main", directory))
     out.update(_ranks(script, 2, "kernel", directory))
@@ -364,21 +355,21 @@ def test_fsdp2_resume_without_history_moves_on_first_step(fsdp2, bits, percentil
 @pytest.mark.parametrize("fmt", _FORMATS)
 @pytest.mark.parametrize("bits", [8, 32])
 def test_fsdp2_checkpoint_without_history_moves_on_first_step(fsdp2, fmt, bits):
-    # Before (pt): torch's full-state load template kept its zero-gradient-step history, read as restored.
+    # torch's full-state load template holds a zero history that must not be read as restored.
     assert fsdp2[f"native_{fmt}_{bits}"] == 1, fsdp2
 
 
 @pytest.mark.parametrize("fmt", _FORMATS)
 @pytest.mark.parametrize("bits", [8, 32])
 def test_fsdp2_save_before_first_step_keeps_history_unseeded(fsdp2, fmt, bits):
-    # Before: the re-save exported the pending zero history and the next resume clipped against it.
+    # A save before the first resumed step must not export the pending zero history.
     assert fsdp2[f"resaved_{fmt}_{bits}"] == 1, fsdp2
 
 
 @pytest.mark.parametrize("fmt", _FORMATS)
 @pytest.mark.parametrize("bits", [8, 32])
 def test_fsdp2_wrapper_seeds_history_for_bitsandbytes_kernel(fsdp2, fmt, bits):
-    # bitsandbytes fills the history only on step 1, so the FSDP2 wrapper seeds it before a resumed step.
+    # bitsandbytes fills the history only on step 1, so the FSDP2 wrapper seeds it on resume.
     assert fsdp2[f"kernel_{fmt}_{bits}"] == 1, fsdp2
     assert fsdp2[f"kernel_resaved_{fmt}_{bits}"] == 1, fsdp2
 
@@ -391,7 +382,7 @@ def test_fsdp2_restored_history_is_kept(fsdp2, fmt):
 @pytest.mark.parametrize("fmt", ["pt", "dcp"])
 @pytest.mark.parametrize("saved, loaded", [(2, 1), (1, 2)])
 def test_fsdp2_history_resumes_on_another_world_size(fsdp2, fmt, saved, loaded):
-    # Before (dcp): the mesh-sized history failed dcp.load's size check before the loader could drop it.
+    # A mesh-sized history must be dropped before dcp.load's size check.
     assert fsdp2[f"resized_{fmt}_{saved}_{loaded}"] == 1, fsdp2
 
 

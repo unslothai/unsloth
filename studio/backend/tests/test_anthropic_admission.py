@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Admission wiring for /v1/messages; the FIFO queue itself is tested in test_llama_admission.py."""
-
 from __future__ import annotations
 
 import asyncio
@@ -231,7 +229,7 @@ async def _until_queued(
     key = _KEY,
     timeout = 5.0,
 ):
-    """Wait for ``task`` to reach the admission queue; a fixed 0.1 s sleep raced the handler on a loaded runner."""
+    """Poll the queue; a fixed 0.1 s sleep raced the handler on loaded runners."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while _snapshot(key).queued < n:
@@ -241,7 +239,6 @@ async def _until_queued(
 
 
 def _occupy(key, capacity, n):
-    """Hold ``n`` slots on the queue so the next reserve must wait; returns leases."""
     leases = []
     for _ in range(n):
         reservation = get_llama_admission_queue(key).reserve(
@@ -533,7 +530,6 @@ def test_streaming_disconnect_while_queued_frees_slot(monkeypatch):
 
 
 def test_shares_queue_with_openai_by_base_url(monkeypatch):
-    """Reserves through the OpenAI helper, so the test fails if either API derives a different queue key."""
     _install_backend(monkeypatch, slots = 1)
 
     async def _run():
@@ -604,7 +600,7 @@ def test_fifo_fairness_across_many_waiters(monkeypatch):
             order.append(i)
             return resp
 
-        # Admission awaits prompt preparation first: queue each waiter before the next so arrival order is fixed.
+        # Admission awaits prompt prep, so queue each waiter before the next to fix order.
         tasks = []
         for i in range(8):
             tasks.append(asyncio.create_task(_one(i)))
@@ -665,7 +661,6 @@ def test_streaming_midstream_cancel_finalizes_the_monitor(monkeypatch):
 
 
 def test_streaming_give_up_while_queued_finalizes_the_monitor(monkeypatch):
-    # Cancelled before the body ran, so the wrapper must close the entry.
     monkeypatch.setenv(ADMISSION_KEEPALIVE_INTERVAL_ENV, "0.05")
     _install_backend(monkeypatch, slots = 1)
 
@@ -809,7 +804,6 @@ def _passthrough_payload(**fields):
 
 
 def test_response_pre_start_cleanup_leaves_no_passthrough_tracker(monkeypatch):
-    """A disconnect before the body starts must return the slot and register no tracker."""
     backend = _install_backend(monkeypatch, slots = 1)
     backend.supports_tool_passthrough = True
     monkeypatch.setattr(inf_mod, "_CANCEL_REGISTRY", {})
@@ -869,7 +863,6 @@ def test_stream_setup_failure_returns_the_slot(monkeypatch):
 
 
 def test_queued_non_stream_cancel_does_not_leak_a_coroutine(monkeypatch):
-    # Giving up while queued must close the pre-built generation coroutine.
     _install_backend(monkeypatch, slots = 1)
 
     async def _run():
@@ -915,8 +908,6 @@ def test_stream_timeout_marks_the_monitor_entry_as_error(monkeypatch):
 
 
 class _RespawnBackend:
-    """Backend whose base_url moves to a new port once respawned."""
-
     def __init__(
         self,
         *,

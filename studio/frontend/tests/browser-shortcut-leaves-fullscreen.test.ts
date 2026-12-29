@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Page-relayed Cmd/Ctrl+F, L, D must leave fullscreen, or the find/address bar opens unseen.
+// Relayed Cmd/Ctrl+F, L, D must leave fullscreen or the bar opens unseen.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A batched LTX-2.5 render (``video_batch.per_row_encode``) encodes its clips' uncached prompts in one worker request:
-one denoiser lease and one encoder onload for the batch, each prompt still a batch-1 forward, so every row equals its
-solo encode. The render counts once (the first render never asks the worker to pin early). One-clip renders and the
-kill switch keep one request per clip."""
-
 from __future__ import annotations
 
 import queue
@@ -26,8 +21,6 @@ PROMPTS = ["a cat on a sofa", "a dog in the snow", "rain on a window", "a red ki
 
 
 class _Tokenizer:
-    """Characters as ids, left-padded to ``max_length`` (the worker sets ``padding_side``)."""
-
     padding_side = "right"
     pad_token = "<pad>"
     eos_token = "<eos>"
@@ -44,7 +37,7 @@ class _Tokenizer:
 
 
 def _model(width = 8):
-    """Gemma 4 layout in miniature, with attention across tokens so batch shape could matter."""
+    """Attention across tokens lets batch shape matter."""
 
     class Model(torch.nn.Module):
         def __init__(self):
@@ -99,8 +92,7 @@ def _host_only_to(real_to):
 
 
 class _Rig:
-    """The real client and the real worker loop (in a thread) on a simulated discrete card: every encode request
-    onloads the encoder whole (``_Onload.add``) and restores it, as a non-resident Low VRAM worker does."""
+    """Simulated discrete card: every request onloads the whole encoder and restores it."""
 
     def __init__(
         self,
@@ -176,7 +168,7 @@ class _Rig:
             return real_put(msg, *args, **kwargs)
 
         self.client._cmd, self.client._resp = SimpleNamespace(put = put), resp
-        # Embeddings land in the worker's config "_embed_host_bytes" probe; pre-answered (no file mapping here).
+        # Pre-answer the _embed_host_bytes probe: there is no file mapping here.
         config = dict(self.client.config, _embed_host_bytes = 0)
         self.thread = threading.Thread(
             target = worker.run_text_encoder_worker,
@@ -243,7 +235,6 @@ def rig(monkeypatch):
 
 
 def _solo(make, prompts, **kw):
-    """Each prompt's own one-clip render, each on a fresh load."""
     rows = []
     for prompt in prompts:
         r = make()
@@ -260,7 +251,6 @@ def test_a_batch_encodes_under_one_lease_one_onload_one_request(rig, size, with_
     assert r.restores == 1
     assert r.requests[0]["rows"] is True and r.requests[0]["prompts"] == PROMPTS[:size]
     assert out[0].shape[0] == size and out[2] is None
-    # The client's cache is back to its size once the batch has read its rows.
     assert len(r.client._cache) == v25.Ltx25TextEncoderClient._CACHE_ENTRIES and r.client._hold == 0
 
 
@@ -289,7 +279,6 @@ def test_the_first_batched_render_counts_once_and_never_pins_early(rig):
     r.batched(PROMPTS)
     assert r.client.renders == 1
     assert [m["pin_host"] for m in r.requests] == [False] and r.pins == []
-    # The next render (new prompts) is the second: its request may pin.
     r.batched(["a boat", "a bird"])
     assert r.client.renders == 2 and r.requests[-1]["pin_host"] is True
 
@@ -299,7 +288,6 @@ def test_prompts_the_caches_hold_skip_the_worker(rig):
     r.encode(PROMPTS[1])
     before = r.counts()
     out = r.batched(PROMPTS)
-    # The prompt cache answers clip 1; the other three share one request.
     assert r.requests[-1]["prompts"] == [PROMPTS[0]] + PROMPTS[2:]
     assert {k: r.counts()[k] - before[k] for k in before} == {
         "leases": 1,

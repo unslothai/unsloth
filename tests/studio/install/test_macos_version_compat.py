@@ -1,4 +1,4 @@
-"""Host-macOS-version-aware llama.cpp prebuilt selection; Mach-O samples synthesized in-process, all I/O monkeypatched."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import hashlib
 import importlib.util
@@ -49,11 +49,9 @@ def thin_macho(
     cputype = _CPU_TYPE_ARM64,
     build_version = True,
 ):
-    """Synthesize a minimal little-endian 64-bit Mach-O carrying a macOS
-    minimum-version load command."""
     encoded = (minos[0] << 16) | (minos[1] << 8)
     if build_version:
-        # LC_BUILD_VERSION: cmd, cmdsize, platform(=1 macOS), minos, sdk, ntools
+        # LC_BUILD_VERSION: cmd, cmdsize, platform(1=macOS), minos, sdk, ntools
         load_command = struct.pack("<6I", 0x32, 24, 1, encoded, encoded, 0)
     else:
         # LC_VERSION_MIN_MACOSX: cmd, cmdsize, version, sdk
@@ -63,7 +61,7 @@ def thin_macho(
 
 
 def fat_macho(slices):
-    """Synthesize a big-endian universal binary from (cputype, thin_bytes)."""
+    """Big-endian universal binary from (cputype, thin_bytes)."""
     header = struct.pack(">2I", 0xCAFEBABE, len(slices))
     data_offset = 8 + 20 * len(slices)
     arch_entries = b""
@@ -122,7 +120,6 @@ class TestMachoMinimumMacos:
         assert ILP.macho_minimum_macos(path) == (14, 0)
 
     def test_universal_prefers_host_arch_slice(self, tmp_path):
-        # arm64 slice needs macOS 14, x86_64 slice needs macOS 26.
         path = tmp_path / "fat"
         path.write_bytes(
             fat_macho(
@@ -207,7 +204,7 @@ class TestPreflightMacosInstalledBinaries:
 
 
 class TestMacosDyldLoadProbe:
-    """A minos scan cannot see an install name that exists only on the builder; the dyld probe must run."""
+    """A minos scan misses builder-only install names; the dyld probe must run."""
 
     def _bundle(
         self,
@@ -218,7 +215,7 @@ class TestMacosDyldLoadProbe:
     ):
         bin_dir = tmp_path / "build" / "bin"
         bin_dir.mkdir(parents = True)
-        # A spawnable non-Mach-O: macho_minimum_macos returns None, so the dyld probe decides.
+        # Spawnable non-Mach-O: macho_minimum_macos returns None, so the dyld probe decides.
         server = bin_dir / "llama-server"
         server.write_text(f'#!/bin/sh\necho "{message}" >&2\nexit {exit_code}\n')
         server.chmod(0o755)
@@ -248,14 +245,11 @@ class TestMacosDyldLoadProbe:
         ILP.preflight_macos_installed_binaries(binaries, install_dir, make_macos_host((15, 5)))
 
     def test_a_binary_that_cannot_be_spawned_is_not_a_link_failure(self, tmp_path):
-        """A refusal to exec says nothing about the link graph, and treating it as
-        a verdict would reject healthy bundles on a loaded or locked-down host."""
         install_dir, binaries = self._bundle(tmp_path, exit_code = 0)
         binaries[0].chmod(0o644)
         ILP.preflight_macos_installed_binaries(binaries, install_dir, make_macos_host((15, 5)))
 
     def test_the_probe_still_runs_when_the_host_version_is_unknown(self, tmp_path):
-        """The dyld probe runs without a known host version; only the static minos check needs one."""
         install_dir, binaries = self._bundle(
             tmp_path,
             exit_code = 1,
@@ -265,7 +259,7 @@ class TestMacosDyldLoadProbe:
             ILP.preflight_macos_installed_binaries(binaries, install_dir, make_macos_host(None))
 
     def test_a_nonzero_exit_with_program_output_is_not_a_link_failure(self, tmp_path):
-        """llama-quantize --version exits non-zero after printing output; that is not a link failure."""
+        """llama-quantize --version exits non-zero after output; not a link failure."""
         install_dir, binaries = self._bundle(
             tmp_path,
             exit_code = 1,
@@ -277,8 +271,7 @@ class TestMacosDyldLoadProbe:
         ILP.preflight_macos_installed_binaries(binaries, install_dir, make_macos_host((15, 5)))
 
     def test_the_referencing_dylib_survives_into_the_message(self, tmp_path):
-        """dyld names the missing library and the dylib that asked for it; that second half shows
-        libggml-rpc, not llama-server, is at fault, so keep the tail."""
+        """dyld's "Referenced from" names the dylib at fault, so keep the tail."""
         real = (
             "dyld[41694]: Library not loaded: /usr/lib/librdma.dylib\\n"
             "  Referenced from: /Users/r/.unsloth/llama.cpp/build/bin/libggml-rpc.0.dylib\\n"
@@ -325,9 +318,7 @@ class TestLooksLikeMacosLoaderFailure:
 
 class TestTheProbeEnvironment:
     def test_dyld_diagnostics_are_kept_out_of_the_probe(self, tmp_path, monkeypatch):
-        """A user's DYLD_PRINT_* would otherwise be echoed into the output the
-        probe reads, and llama-quantize's nonzero --version would turn that
-        narration into a rejection."""
+        """A user's DYLD_PRINT_* output plus a nonzero exit would read as a rejection."""
         monkeypatch.setenv("DYLD_PRINT_LIBRARIES", "1")
         monkeypatch.setenv("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib")
         seen = {}
@@ -355,7 +346,7 @@ class TestTheProbeEnvironment:
 
 
 def _fixture_digest(name: str) -> str:
-    """Stand-in for the digest GitHub publishes; a fixture without one selects nothing."""
+    """A fixture without a digest selects nothing."""
     return hashlib.sha256(name.encode()).hexdigest()
 
 
@@ -376,8 +367,6 @@ def _fake_macos_releases(tags):
 
 
 class TestMacosReleasePin:
-    """Pre-26 upstream macOS pins the last loadable ggml-org release."""
-
     TAGS = [f"b{n}" for n in range(9442, 9400, -1)]  # newest-first, includes b9415
 
     def _patch_releases(self, monkeypatch):
@@ -424,8 +413,6 @@ class TestMacosReleasePin:
 
 
 class TestForwardsBackwardsCompat:
-    """The gate is host >= prebuilt minos with no hardcoded version; each host takes the newest release it can load across a multi-tier release set."""
-
     RELEASES = [
         ("b9600", (27, 0)),
         ("b9450", (26, 0)),
@@ -451,10 +438,10 @@ class TestForwardsBackwardsCompat:
         "host_version, expected",
         [
             ((13, 0), "b8300"),
-            ((14, 7), "b9415"),  # backwards: skip 26/27, take newest that loads
+            ((14, 7), "b9415"),
             ((15, 5), "b9415"),
             ((26, 0), "b9450"),
-            ((27, 1), "b9600"),  # forwards: future host takes the future build
+            ((27, 1), "b9600"),
         ],
     )
     def test_selects_newest_loadable(self, tmp_path, host_version, expected):

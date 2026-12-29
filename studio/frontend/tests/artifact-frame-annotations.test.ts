@@ -7,7 +7,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 const backend = readFileSync(new URL("../../backend/routes/inference.py", import.meta.url), "utf8");
-// Decode the Python string's escaped quotes/backslashes without importing the GPU backend.
+// Decode the Python string's escapes without importing the GPU backend.
 const shell = backend.match(/_ARTIFACT_PREVIEW_FRAME_HTML = """([\s\S]*?)"""/)![1]!
   .replace(/\\(["\\])/g, "$1");
 const script = shell.match(/<script>([\s\S]*?)<\/script>/)![1]!;
@@ -86,6 +86,6 @@ test("Request edits preserves the selected file view", () => {
 
 test("switching a file's view keeps its saved annotations", () => {
   const panel = readFileSync(new URL("../src/features/browser/browser-panel.tsx", import.meta.url), "utf8");
-  // A view in the key remounts the layer, dropping saved comments on a Markdown Preview/Source switch.
+  // A view in the key would remount the layer and drop saved comments.
   assert.match(panel, /<AnnotateLayer\s+key=\{`\$\{activeTab\.id\}:\$\{activeEntry\.fileId\}`\}/);
 });

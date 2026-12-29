@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// tests/fixtures/audio-edit-requests.json pins the run bodies built here against the backend.
+// A test fixture pins these run bodies to the backend.
 
 import type { AudioOptionValues } from "./audio-options";
 import type {
@@ -18,7 +18,6 @@ import {
 import type { AudioModelContext } from "./tools/types";
 
 export const FIRERED_MAX_CHANGES = 5;
-/** The route's limit on one FireRedAudio instruction. */
 const FIRERED_INSTRUCTION_MAX_CHARS = 300;
 
 export const EDIT_TOO_LONG = `Keep the transcript under ${EDIT_DIFF_MAX_WORDS} words.`;
@@ -31,7 +30,6 @@ export const DOTS_BAD_CHARACTERS =
   "Remove quotes and angle brackets from the changed words for DotTTS Edit.";
 export const DOTS_ANGLE_BRACKETS =
   "Remove angle brackets from the transcript for DotTTS Edit.";
-/** Mirrors `AudioRunEdit.markup` (max_length = 8000) so the cap is a hint here, not a 422. */
 export const DOTS_MARKUP_MAX_CHARS = 8000;
 export const DOTS_MARKUP_TOO_LONG =
   "Make fewer changes at once for DotTTS Edit, or shorten the transcript.";
@@ -56,25 +54,21 @@ export interface EditRunInput {
 
 export interface EditAdapter {
   family: string;
-  label: string;
   style: "markup" | "sentence" | "instructions";
-  /** Spec options the adapter sets itself, which Advanced leaves out. */
   claims: readonly string[];
-  maxChanges: number | null;
-  /** Speed [min, max, step] and raise-only pitch steps [min, max]; null without delivery control. */
+  /** speed is [min, max, step], raise-only pitchSteps [min, max]; null without delivery control. */
   delivery: {
     speed: readonly [number, number, number];
     pitchSteps: readonly [number, number];
   } | null;
   howItEdits: (changes: number) => string;
-  /** Zero changes is not an error here: editBlocker reports it with its own action. */
+  /** Zero changes is not an error here; editBlocker reports it. */
   validateWords: (original: string, edited: string) => string | null;
   buildEdit: (
     input: Pick<EditRunInput, "transcript" | "edited" | "mode" | "delivery">,
   ) => AudioRunEditPart;
 }
 
-/** DotTTS Edit markup: transcript words joined by single spaces, each change wrapped. */
 export function markupFor(original: string, edited: string): string | null {
   const ops = diffWords(original, edited);
   if (!ops) return null;
@@ -103,7 +97,6 @@ export function markupFor(original: string, edited: string): string | null {
   return pieces.join(" ");
 }
 
-/** Null for an insert with no word after it: FireRedAudio can only insert before an anchor. */
 function fireredInstruction(change: EditChange): string | null {
   const old = change.old.join(" ");
   const added = change.new.join(" ");
@@ -124,7 +117,7 @@ const isUnchangedSpeed = (speed: number | null | undefined): boolean =>
   !Number.isFinite(speed) ||
   Math.abs(speed - 1) < 1e-6;
 
-/** Mirrors the backend's `delivery_instructions` (Python `{x:g}` formatting). */
+/** Mirrors the backend's delivery_instructions (Python {x:g} formatting). */
 export function deliveryInstructions(
   speed: number | null | undefined,
   pitchSteps: number | null | undefined,
@@ -152,15 +145,13 @@ const plural = (count: number, word: string) =>
 export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   dots_tts: {
     family: "dots_tts",
-    label: "DotTTS Edit",
     style: "markup",
     claims: STRUCTURAL_CLAIMS,
-    maxChanges: null,
     delivery: null,
     howItEdits: (changes) =>
       changes > 1
-        ? `Redoes the ${plural(changes, "changed word group")} in one pass and keeps the rest of the recording.`
-        : "Redoes only the changed words in one pass and keeps the rest of the recording.",
+        ? `Your ${plural(changes, "change")} are made in one go. The rest of the recording stays as it is.`
+        : "Only the words you change are made again. The rest of the recording stays as it is.",
     validateWords: (original, edited) => {
       const changes = changesBetween(original, edited);
       if (changes === null) return EDIT_TOO_LONG;
@@ -184,13 +175,11 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
   vevo2: {
     family: "vevo2",
-    label: "Vevo2",
     style: "sentence",
     claims: STRUCTURAL_CLAIMS,
-    maxChanges: null,
     delivery: null,
     howItEdits: () =>
-      "Speaks the whole edited sentence again in the recording's voice, in one pass.",
+      "The whole sentence is spoken again, in the same voice.",
     validateWords: (original, edited) =>
       changesBetween(original, edited) === null ? EDIT_TOO_LONG : null,
     // Vevo2 reads the edited `text` itself.
@@ -198,15 +187,13 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
   firered_audio: {
     family: "firered_audio",
-    label: "FireRedAudio",
     style: "instructions",
     claims: ["template_name", "instruction"],
-    maxChanges: FIRERED_MAX_CHANGES,
     delivery: { speed: [0.5, 2, 0.1], pitchSteps: [1, 6] },
     howItEdits: (changes) =>
       changes > 1
-        ? `Applies ${plural(changes, "change")}, one pass each, every pass editing the last one's result.`
-        : "Applies each change in its own pass, every pass editing the last one's result.",
+        ? `Your ${plural(changes, "change")} are made one after the other, so more of them take longer.`
+        : "Changes are made one after the other, so more of them take longer.",
     validateWords: (original, edited) => {
       const changes = changesBetween(original, edited);
       if (changes === null) return EDIT_TOO_LONG;
@@ -240,7 +227,7 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
 };
 
-/** Needs the edit workflow too: DotTTS-MF is dots_tts but cannot edit. */
+/** DotTTS-MF is dots_tts but cannot edit. */
 export function editAdapterFor(
   ctx: Pick<AudioModelContext, "audioFamily" | "audioWorkflows">,
 ): EditAdapter | null {

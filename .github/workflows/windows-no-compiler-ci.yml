@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Fails on csc/vbc/cvtres (4688 audit) or a temp DLL; positive control (Add-Type) must fire both
-# detectors first; shell leg measures released setup.ps1; desktop leg needs --local and overlay.
+# The positive control (Add-Type) must fire both detectors, or the run proves nothing.
 
 name: Windows No Compiler CI
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs skip drafts, so marking ready must start the run.
+    # Jobs skip drafts, so marking ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'install.ps1'
@@ -19,11 +18,8 @@ on:
       - 'studio/src-tauri/src/install.rs'
       - 'studio/src-tauri/src/process.rs'
       - 'tests/studio/test_installer_av_shapes.py'
-      # The watcher implements both detectors.
       - '.github/scripts/Watch-ForCompiler.ps1'
-      # Its Windows-only ACL control needs a Windows runner.
       - 'tests/python/test_compiler_watch_temp_scan.py'
-      # Reached by the installers this workflow triggers on.
       - 'studio/nvidia_probe.py'
       - 'studio/prebuilt_core.py'
       - 'studio/setup.sh'
@@ -33,7 +29,6 @@ on:
       - 'studio/install_*.py'
       - 'studio/node_prebuilt_pins.json'
       - '.github/workflows/windows-no-compiler-ci.yml'
-      # The desktop leg hands setup to this checkout's CLI, which spawns PowerShell.
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
   push:
@@ -57,7 +52,6 @@ on:
       - 'studio/install_*.py'
       - 'studio/node_prebuilt_pins.json'
       - '.github/workflows/windows-no-compiler-ci.yml'
-      # The desktop leg hands setup to this checkout's CLI, which spawns PowerShell.
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
   workflow_dispatch:
@@ -77,7 +71,6 @@ jobs:
     timeout-minutes: 60
 
     env:
-      # Outside any user profile, so paths do not depend on whose profile ran.
       UNSLOTH_STUDIO_HOME: 'C:\Users\Public\no-compiler-home'
       UNSLOTH_EVIDENCE: 'C:\Users\Public\no-compiler-evidence'
 
@@ -114,7 +107,6 @@ jobs:
           . "$env:GITHUB_WORKSPACE\.github\scripts\Watch-ForCompiler.ps1"
 
           $probe = {
-              # The only Add-Type in CI, here to prove the detector works.
               Add-Type -TypeDefinition 'public static class UnslothCompilerProbe { public static int N() { return 1; } }'
               [UnslothCompilerProbe]::N() | Out-Null
           }
@@ -139,7 +131,7 @@ jobs:
           . "$env:GITHUB_WORKSPACE\.github\scripts\Watch-ForCompiler.ps1"
 
           $install = {
-              # Not --tauri, which refuses UNSLOTH_STUDIO_HOME; spawn a child powershell.exe.
+              # Not --tauri, which refuses UNSLOTH_STUDIO_HOME.
               New-Item -ItemType Directory -Force -Path logs | Out-Null
               # 'Continue' around the child only: under 'Stop' any stderr line raises NativeCommandError.
               $outer = $ErrorActionPreference
@@ -183,7 +175,6 @@ jobs:
           # --local measures this checkout's setup.ps1; a release fallback is void.
           $desktop = {
               Remove-Item Env:\UNSLOTH_STUDIO_HOME -ErrorAction SilentlyContinue
-              # 'Continue' around the child only: under 'Stop' any stderr line raises NativeCommandError.
               $outer = $ErrorActionPreference
               $ErrorActionPreference = 'Continue'
               & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
@@ -213,7 +204,6 @@ jobs:
               "sha256=$((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash)" |
                   Out-File "$env:UNSLOTH_EVIDENCE\setup-measured.txt" -Encoding utf8 -Append
           }
-          # A burst of temp writes can overflow the watcher; that run is void, so measure again.
           $seen = Invoke-WithCompilerWatch -Name 'installer-tauri' -Action $desktop `
               -EvidenceRoot $env:UNSLOTH_EVIDENCE -Attempts 2
 

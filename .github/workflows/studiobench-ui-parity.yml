@@ -1,58 +1,41 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Does this PR change what is on screen? Merge base and head run the same scripted
-# actions in ONE browser session and their DOM digests are compared, scored against a
-# concurrent base-vs-base null control. Never gates on timing. Fails if too little was
-# compared (--min-compared), since blank pages have identical digests.
-
 name: studiobench UI parity
 
 on:
   pull_request:
     paths:
-      # The digest is CSS-blind (scene/parity.js), so stylesheet-only changes pass vacuously.
+      # The digest is CSS-blind, so stylesheet-only changes pass vacuously.
       - 'studio/frontend/src/**'
-      # main.py injects into index.html, so edits land in the DOM.
       - 'studio/frontend/index.html'
       - 'studio/frontend/public/crypto-boot.js'
       - 'studio/frontend/public/theme-boot.js'
-      # Library bumps change markup and the data-slot/data-state attributes the digest keys on.
       - 'studio/frontend/package.json'
       - 'studio/frontend/package-lock.json'
       - 'studio/frontend/vite.config.ts'
-      # Picker rows come from backend; routes/video.py and routes/rag.py deliberately absent.
+      # routes/video.py and routes/rag.py are deliberately absent.
       - 'studio/backend/hub/**'
       - 'studio/backend/picker/**'
       - 'studio/backend/utils/models/**'
       - 'studio/backend/routes/models.py'
       - 'studio/backend/routes/settings.py'
       - 'studio/backend/models/models.py'
-      # The seeder writes and reopens every digested message through this route.
       - 'studio/backend/routes/chat_history.py'
-      # The storage layer behind chat_history.py.
       - 'studio/backend/storage/studio_db.py'
-      # Creates the provider rows `model_change` clicks in the picker overlay.
       - 'studio/backend/routes/providers.py'
-      # The route's models, info helpers and storage: one surface across three files.
       - 'studio/backend/models/providers.py'
       - 'studio/backend/core/inference/providers.py'
       - 'studio/backend/storage/providers_db.py'
-      # Guards provider registration and every scripted chat request.
       - 'studio/backend/routes/provider_credentials.py'
-      # Where the scripted turn goes; also the corpus token-count fallback.
       - 'studio/backend/routes/inference.py'
-      # The `custom` provider path studiobench takes (SSE relayed verbatim).
       - 'studio/backend/core/inference/external_provider.py'
       - 'studio/backend/core/inference/sse_control_frames.py'
-      # Login and password rotation; a change here can stop one arm from rendering.
       - 'studio/backend/routes/auth.py'
-      # Decides WHICH dist is served and rewrites the HTML on the way out.
       - 'studio/backend/main.py'
       - 'studio/backend/run.py'
       - 'tests/studio/studiobench/**'
       - '.github/workflows/studiobench-ui-parity.yml'
-      # parity-install-side.sh runs install.sh --local on each side.
       - 'studio/setup.sh'
       - 'studio/install_*.py'
       - 'studio/prebuilt_core.py'
@@ -86,8 +69,7 @@ permissions:
 
 jobs:
   arms:
-    # Cannot shard scenes, so both builds share one browser session; ui_parity confines the null's
-    # excuses to what the scored runner reproduces (in_arm_repeatability, confine_to_runner).
+    # Scenes cannot be sharded, so both builds share one browser session.
     name: ${{ matrix.label }}
     runs-on: ubuntu-latest
     # Backstop above the per-step caps (44), so a hang names its step.
@@ -156,7 +138,6 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/side_a" "${{ steps.refs.outputs.merge_base }}"
           git worktree add --detach "$RUNNER_TEMP/side_b" "${{ steps.refs.outputs.side_b }}"
 
-      # Through the action that owns the key (tests/studio/test_uv_cache_discipline.py).
       - name: Restore the uv download cache
         id: uv-cache
         uses: ./.github/actions/uv-cache-restore
@@ -201,7 +182,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-c-v2
 
-      # Chromium only, without --with-deps; 2 x 300s + 125s lock wait fits 12 minutes.
+      # 2 x 300s + 125s lock wait fits 12 minutes.
       - name: Install the Chromium engine
         id: pw-install
         timeout-minutes: 12
@@ -239,7 +220,6 @@ jobs:
             probe
           fi
 
-      # Two instances, homes and ports; each boot puts its side's venv first on PATH.
       - name: Boot both Unsloth instances
         timeout-minutes: 3
         run: |
@@ -261,7 +241,7 @@ jobs:
           boot "$HOME_A" "$PORT_A" a
           boot "$HOME_B" "$PORT_B" b
 
-      # Both arms must start empty; read sqlite since authenticated routes 403 until the password changes.
+      # Read sqlite: authenticated routes 403 until the password changes.
       - name: Both arms start from an empty thread list
         timeout-minutes: 2
         run: |
@@ -298,8 +278,7 @@ jobs:
               sys.exit(1)
           PY
 
-      # --reps 2 is load-bearing: derive_unstable needs 2 observations, else scoring silently falls
-      # back to declared list; --windowed-arm on both sides (threads mount only near rows).
+      # --reps 2 is required: derive_unstable needs 2 observations.
       - name: Drive both sides through one session
         timeout-minutes: 9
         run: |
@@ -317,7 +296,6 @@ jobs:
             --parity-shots "$SHOT_DIR" \
             --out "$OUT_DIR"
 
-      # Missed on both arms gives NOT_EXERCISED; a slot missed on one arm is only a warning.
       - name: The payload records a session at all
         run: |
           test -s "$OUT_DIR/payload.jsonl"
@@ -346,7 +324,6 @@ jobs:
           kill "${STUDIO_a_PID:-0}" 2> /dev/null || true
           kill "${STUDIO_b_PID:-0}" 2> /dev/null || true
 
-      # Delete shots of actions whose arms matched; keep missing-digest actions. Never fatal.
       - name: Drop the shots of actions whose two arms matched
         if: always()
         continue-on-error: true
@@ -355,7 +332,6 @@ jobs:
             --prune --payload "$OUT_DIR" --shots "$SHOT_DIR"
           echo "  $(find "$SHOT_DIR" -name '*.png' 2> /dev/null | wc -l) screenshot(s) left to upload"
 
-      # Always: the verdict job runs elsewhere and reads only this payload.
       - name: Upload the payload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -374,7 +350,6 @@ jobs:
     needs: arms
     runs-on: ubuntu-latest
     env:
-      # A release published mid-run puts an update card over the controls the scripts click.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
     permissions:
       contents: read
@@ -395,7 +370,7 @@ jobs:
           pattern: studiobench-parity-*
           path: artifacts
 
-      # Multi-path uploads root at common ancestor; ui_parity.shards_of takes a dir per shard.
+      # upload-artifact roots multi-path uploads at their common ancestor.
       - name: Lay the shards out where ui_parity looks for them
         run: |
           set -euo pipefail
@@ -417,7 +392,6 @@ jobs:
             echo "$arm: $(find "outputs/shots-$arm" -name '*.png' | wc -l) screenshot(s)"
           done
 
-      # The null's own score against the DECLARED list; a non-zero exit is the reading.
       - name: The null control's own score
         run: |
           # `set +e`: run: blocks use `bash -e`, and ui_parity exits non-zero to report a difference.
@@ -442,8 +416,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Null must decide each rung/action an excuse may change (else scoring falls back to declared
-      # list); it need not find differences; --min-reps must match the verdict.
+      # --min-reps must match the verdict's.
       - name: The null control decided the actions it exercised
         run: |
           python -m tests.studio.studiobench.sweep.ui_parity \
@@ -452,33 +425,7 @@ jobs:
             --min-reps 2 \
             outputs/parity-null-control
 
-      # Exit 1 when a STABLE action rendered differently in BOTH repetitions, 2
-      # when there was no parity data to read at all -- an empty comparison is
-      # reported as an empty comparison rather than as a pass, which is the shape
-      # a job like this fails silently in.
-      #
-      # --min-reps 2 is the discriminator, and it is the one the data chose. A
-      # build renders the same way every time it renders, so a stable action that
-      # differs on one pass and matches on the next is a fact about the run. That
-      # is what every measured false alarm has been: over 264 scored pairs of
-      # base-vs-base films -- the shape a pull request with no UI change presents
-      # -- 41 were red at --min-reps 1 and ZERO at 2. The probe that adds one
-      # <span> inside the thread root, which is as real as a UI change gets,
-      # stays red at 2 because it differs on every pass of five actions.
-      #
-      # Where those 41 came from is worth recording, because it is not what it
-      # looks like: every one of them used one of the last films of that sweep as
-      # its NULL. A null control that happened to be QUIET excuses little, and
-      # then the result's ordinary noise has nothing to hide behind. So the
-      # failure mode is not a noisy null, it is a null quieter than the result it
-      # is scoring -- which is exactly what corroboration is immune to.
-      #
-      # The cost is stated in `corroborated()`: a genuine change that can only
-      # render in one repetition is demoted to UNCORROBORATED and printed rather
-      # than counted.
-      #
-      # `affects UI#` declares a UI change: rendering differences are reported, behaviour differences still fail.
-      # Live labels, not `github.event.pull_request.labels` (stale on a re-run); a failed read is undeclared.
+      # Live labels, not `github.event.pull_request.labels`, which is stale on a re-run.
       - name: Read the PR's labels
         id: labels
         env:
@@ -532,7 +479,6 @@ jobs:
           fi
           exit "$rc"
 
-      # Pairs come from the digests' own session; re-driving usually shows identical pages.
       - name: Draw the before/after pairs for what turned it red
         if: failure() || steps.verdict.outputs.declared_diff == 'true'
         env:

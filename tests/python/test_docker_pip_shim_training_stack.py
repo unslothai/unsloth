@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""_KEEP is for packages whose replacement breaks the tested stack or unsloth, not any notebook dep."""
+"""_KEEP is only for packages whose replacement breaks the tested stack or unsloth."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class _Exec(Exception):
 
 
 class _BakedImage:
-    """Only membership is asked, so the prefix rule keeps nvidia-* wheels present; a _KEEP set cannot."""
+    """Computes membership so the nvidia-* prefix rule applies, which a set cannot do."""
 
     def __init__(self, mod):
         self._mod = mod
@@ -61,7 +61,6 @@ def _run(
     tool = "pip",
     sub = "install",
 ):
-    """Args after the subcommand, or None when the shim no-op'd; constraints pair dropped."""
     argv = ["uv", "pip", sub, *args] if tool == "uv" else ["pip", sub, *args]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim.sys, "argv", argv)
@@ -186,12 +185,10 @@ def test_protection_survives_an_editable_vcs_install(shim):
     assert _run(shim, ["-e", "git+https://github.com/huggingface/trl.git", UNBAKED]) == [UNBAKED]
 
 
-# An unbaked protected package must install, not be silently dropped.
 MISSING = "vllm"
 
 
 def _without(mod, missing):
-    """_installed_names() for an image whose `missing` bake was skipped."""
     baked = _BakedImage(mod)
 
     class _Partial:
@@ -203,13 +200,11 @@ def _without(mod, missing):
 
 @pytest.fixture()
 def shim_without_vllm(shim, monkeypatch):
-    """The same shim over an image whose vLLM bake was skipped."""
     monkeypatch.setattr(shim, "_installed_names", lambda: _without(shim, MISSING))
     return shim
 
 
 def test_the_baked_premise_holds_before_the_absence_tests_mean_anything(shim):
-    """Non-vacuity: the two views must disagree, or every test below is trivial."""
     assert _run(shim, [MISSING]) is None
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim, "_installed_names", lambda: _without(shim, MISSING))
@@ -239,15 +234,12 @@ def test_the_absence_check_reaches_the_flag_target_path(shim_without_vllm):
 
 
 def test_an_unreadable_metadata_scan_keeps_the_stricter_answer(shim, monkeypatch):
-    """Never open the stack up because the venv could not be read."""
     monkeypatch.setattr(shim, "_installed_names", lambda: None)
     assert _run(shim, [MISSING]) is None
     assert _run(shim, ["torch"]) is None
 
 
 def test_installed_names_reads_a_real_venv(shim):
-    """The helper itself, unpatched: a stub returning an empty set would pass every
-    test above while forwarding the whole baked stack in the image."""
     spec = importlib.util.spec_from_file_location("unsloth_pip_shim_unpatched", SHIM_PATH)
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
@@ -258,7 +250,6 @@ def test_installed_names_reads_a_real_venv(shim):
 
 
 def test_every_drop_decision_goes_through_the_one_predicate(shim):
-    """The three call sites drifted apart before; keep them on _is_protected."""
     source = SHIM_PATH.read_text(encoding = "utf-8")
     raw = [
         line
@@ -269,8 +260,6 @@ def test_every_drop_decision_goes_through_the_one_predicate(shim):
 
 
 def test_the_dockerfile_still_lets_a_protected_bake_fail(shim):
-    """Premise pin: if every bake becomes mandatory, the absence path is dead code and
-    this file should be revisited rather than left asserting a case that cannot arise."""
     dockerfile = (REPO_ROOT / "docker" / "Dockerfile").read_text(encoding = "utf-8")
     assert "torchcodec bake skipped" in dockerfile
     assert "fail-soft on non-amd64" in dockerfile

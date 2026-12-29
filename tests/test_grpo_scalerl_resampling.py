@@ -1,4 +1,4 @@
-"""GRPO ScaleRL (arXiv 2510.13786): No-Positive-Resampling sampler + pass-rate counters, truncation warning."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import inspect
@@ -13,7 +13,7 @@ import torch
 
 from unsloth.models import rl_replacements as R  # noqa: E402
 
-# Optional: a checkout holding temp/upstream_rl/trl (TRL main) to check the anchors there too.
+# Optional checkout with temp/upstream_rl/trl (TRL main) to check the anchors against.
 WS = os.environ.get("UNSLOTH_TEST_UPSTREAM_ROOT", "")
 
 
@@ -66,7 +66,6 @@ def test_hooks_install_on_trl_sources(which):
         if "_unsloth_grpo_npr_record(" in new:
             assert "_unsloth_npr_keys = _unsloth_grpo_npr_row_keys(inputs)" in new
     assert found_trunc and found_npr
-    # Other methods pass through untouched.
     other = _method(src, "_get_eval_sampler")
     assert R.grpo_trainer_scalerl_hooks("_get_eval_sampler", other) == other
 
@@ -127,8 +126,7 @@ def test_solved_prompts_dropped_next_epoch(monkeypatch):
     t = _trainer(G)
     s = R._unsloth_grpo_npr_sampler(t, s)
     epoch1 = list(s)
-    # One generation batch: prompts 0..4, rewards [correct, format]; prompt 1 and 3 pass 4 / 4,
-    # prompt 2 passes 3 / 4 (0.75 < 0.9), prompt 4 has one unscored completion and 3 / 3 passes.
+    # Prompts 1, 3 pass 4/4, prompt 2 passes 3/4 (< 0.9), prompt 4 passes 3/3 with one unscored.
     inputs, rows = [], []
     for i in range(5):
         for g in range(G):
@@ -148,16 +146,15 @@ def test_solved_prompts_dropped_next_epoch(monkeypatch):
     epoch2 = list(s)
     seen = set(epoch2)
     assert seen.isdisjoint({1, 3, 4}) and seen
-    # Refilled from the unsolved prompts: the epoch keeps its length, so max_steps is still reached.
+    # Refill keeps the epoch length, so max_steps is still reached.
     assert len(epoch2) == len(epoch1) == len(s)
-    # Layout: each prompt repeated G times consecutively; chunks of per_chunk prompts repeated `repeat` times.
+    # Layout: each prompt G times consecutively; each per_chunk-prompt chunk repeated `repeat` times.
     assert len(epoch2) % (G * per_chunk * repeat) == 0
     for i in range(0, len(epoch2), G):
         assert len(set(epoch2[i : i + G])) == 1
     block = G * per_chunk
     for c in range(0, len(epoch2), block * repeat):
         assert epoch2[c : c + block] == epoch2[c + block : c + 2 * block]
-    # Epoch 1 had every prompt (15 // 3 full chunks).
     assert set(epoch1) == set(range(15))
 
 
@@ -215,7 +212,6 @@ def test_key_tells_apart_rows_sharing_a_prompt():
     k = R._unsloth_grpo_npr_key
     assert k({"prompt": prompt, "image": red}) != k({"prompt": prompt, "image": blue})
     assert k({"prompt": "q", "answer": "1"}) != k({"prompt": "q", "answer": "2"})
-    # A fresh decode of the same image and TRL's singular -> list normalisation keep the key.
     same = PIL.new("RGB", (4, 4), (255, 0, 0))
     assert k({"prompt": prompt, "image": red}) == k({"prompt": prompt, "image": same})
     assert k({"prompt": prompt, "image": red}) == k(
@@ -293,7 +289,7 @@ def test_refill_scans_the_dataset_once(monkeypatch):
     assert len(calls) <= 1000
     calls.clear()
     list(s)
-    assert len(calls) == 0  # keys are cached per index
+    assert len(calls) == 0
 
 
 def test_pass_rate_accumulates_across_batches(monkeypatch):
@@ -303,15 +299,15 @@ def test_pass_rate_accumulates_across_batches(monkeypatch):
     x = {"prompt": "p"}
     R._unsloth_grpo_npr_record(
         t, "train", R._unsloth_grpo_npr_row_keys([x, x]), torch.tensor([[1.0, 0.0], [0.0, 0.0]])
-    )  # 1 / 2
+    )
     assert not t._unsloth_npr_solved
     R._unsloth_grpo_npr_record(
         t, "train", R._unsloth_grpo_npr_row_keys([x, x]), torch.tensor([[1.0, 0.0], [1.0, 0.0]])
-    )  # 3 / 4
+    )
     assert t._unsloth_npr_solved == {R._unsloth_grpo_npr_key(x)}
     R._unsloth_grpo_npr_record(
         t, "eval", R._unsloth_grpo_npr_row_keys([x, x]), torch.tensor([[0.0, 0.0], [0.0, 0.0]])
-    )  # eval ignored
+    )
     assert t._unsloth_npr_stats[R._unsloth_grpo_npr_key(x)] == (3.0, 4.0)
 
 
@@ -336,7 +332,7 @@ def test_truncation_warning(monkeypatch, caplog):
         assert "25% of completions hit max_completion_length" in caplog.text
         caplog.clear()
         t.state.global_step = 10
-        R._unsloth_grpo_truncation_warn(t, "train")  # rate limited (< 50 steps)
+        R._unsloth_grpo_truncation_warn(t, "train")
         assert caplog.text == ""
         t.state.global_step = 60
         R._unsloth_grpo_truncation_warn(t, "train")

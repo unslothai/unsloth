@@ -9,10 +9,12 @@ import {
   MATH_BLOCK_CONTAINMENT_ATTRIBUTE,
   MATH_BLOCK_CONTAINMENT_ON,
   SHIP_DEFAULT,
-  gateOnEngine,
-  isRuntimeForced,
   resolveMathBlockMode,
 } from "../src/components/assistant-ui/math-block-mode.ts";
+import {
+  gateOnEngine,
+  isRuntimeForced,
+} from "../src/components/assistant-ui/containment-flag.ts";
 
 test("an install that has never set the flag gets the ship default", () => {
   assert.equal(
@@ -27,7 +29,7 @@ test("an install that has never set the flag gets the ship default", () => {
 });
 
 test("a mistyped build flag turns it OFF, and does not fall back to the ship default", () => {
-  // With an ON default, a typo resolves to off since the user was reaching to disable it.
+  // With an ON default, a typo means off: the user meant to disable it.
   assert.equal(SHIP_DEFAULT, "contain", "PRECONDITION: this row is about an ON default");
   assert.equal(resolveMathBlockMode(undefined, "conatin"), "off");
   assert.equal(resolveMathBlockMode(undefined, "true"), "off");
@@ -61,7 +63,7 @@ test("a non-string, non-boolean runtime value falls through to the build flag", 
 });
 
 test("the attribute the stylesheet reads is the one the stylesheet reads", () => {
-  // index.css cannot import this; math-block-containment-wiring.test.ts pins the stylesheet side.
+  // index.css cannot import these; the wiring test pins it.
   assert.equal(MATH_BLOCK_CONTAINMENT_ATTRIBUTE, "data-math-block-containment");
   assert.equal(MATH_BLOCK_CONTAINMENT_ON, "on");
 });

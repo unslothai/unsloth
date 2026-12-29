@@ -100,8 +100,7 @@ test("existing saves default to Auto and a fixed choice persists across hydratio
   assert.equal(useVoiceSettingsStore.getState().sttContextLength, 0);
 });
 
-// Run the actual request builders with a fake transport, avoiding the browser runtime
-// imported by the full dictation adapter. This checks the emitted requests, including Auto=0.
+// The full dictation adapter imports the browser runtime.
 function requestFunction<T>(
   path: string,
   name: string,

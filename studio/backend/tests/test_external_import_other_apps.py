@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 import storage.studio_db as studio_db
-from core.external_import import dsh, gemini, jan, lmstudio, ollama, pi, run_import, thread_id_for
+from core.external_import import dsh, gemini, lmstudio, ollama, pi, run_import, thread_id_for
 
 from .test_external_import import _write
 from .test_external_import import client  # noqa: F401
@@ -72,28 +72,6 @@ def _gemini_path(home):
 _GEMINI_HEAD = {"sessionId": "abcd1234", "startTime": "2026-08-01T10:00:00Z", "kind": "main"}
 
 
-def test_jan_threads_land_in_recents_with_tool_results(monkeypatch, tmp_path):
-    home = _home(monkeypatch, tmp_path, "UNSLOTH_JAN_HOME")
-    thread = home / "threads" / "t1"
-    _json(thread / "thread.json", {"id": "t1", "title": "Rates", "updated": 1774089171.9})
-    call = {"type": "tool_call", "tool_call_id": "c1", "tool_name": "search", "input": {}}
-    ask = [{"type": "text", "text": {"value": "Rates?", "annotations": []}}]
-    answer = [{**call, "output": [{"text": "1.08"}]}, _txt({"value": "1 USD is 0.93 EUR."})]
-    _write(
-        thread / "messages.jsonl",
-        [
-            {"id": "m1", "role": "user", "created_at": 1774089172024, "content": ask},
-            {"id": "m2", "role": "assistant", "created_at": 1774089204135, "content": answer},
-        ],
-    )
-    (home / "threads" / ".deleting-t2").mkdir()
-    assert jan.SOURCE.session_count() == 1
-    assert run_import(jan.SOURCE).new_chats == 1
-    chat, rows = _chat(jan.SOURCE, "t1")
-    assert (chat["title"], chat["projectId"]) == ("Rates", None)
-    assert _texts(rows) == ["Rates?", "1.08", "1 USD is 0.93 EUR."]
-
-
 def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
     harmony = "<|channel|>analysis<|message|>think<|end|><|start|>assistant<|channel|>final<|message|>Paris."
@@ -111,7 +89,7 @@ def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_pat
         home / "conversations" / "Folder" / "17.conversation.json",
         {"name": "France", "createdAt": 1757985544936, "messages": messages},
     )
-    assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "Paris", "Paris."]
+    assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "hmm", "Paris", "Paris."]
     assert _chat(lmstudio.SOURCE, "17")[0]["title"] == "France"
 
 
@@ -188,11 +166,12 @@ def test_ollama_reads_the_desktop_database(monkeypatch, tmp_path):
     run_import(ollama.SOURCE)
     chat, rows = _chat(ollama.SOURCE, "c1")
     assert chat["title"] == "Weather"
-    assert [(m["role"], t) for m, t in zip(rows, _texts(rows))] == [
-        ("user", "Weather in Paris?"),
-        ("assistant", "18C"),
-        ("assistant", "It is 18C."),
+    assert [(m["role"], [p["type"] for p in m["content"]]) for m in rows] == [
+        ("user", ["text"]),
+        ("assistant", ["reasoning", "tool-call"]),
+        ("assistant", ["text"]),
     ]
+    assert _texts(rows) == ["Weather in Paris?", "thinking", "18C", "It is 18C."]
 
 
 _OLLAMA_SCHEMA = """

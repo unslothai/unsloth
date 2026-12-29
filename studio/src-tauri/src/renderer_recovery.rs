@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Reloads the main window when its renderer process dies; the backend lives in another process
-//! and is left running. WebKitGTK and WebView2 otherwise leave the window blank.
+//! Reloads the main window when its renderer dies, else WebKitGTK and WebView2 leave it blank.
 
 use log::{info, warn};
 use std::collections::VecDeque;
@@ -94,7 +93,7 @@ fn reload_main_window(app: &tauri::AppHandle) {
     });
 }
 
-/// Replaces Tauri's unbounded reload: browser pages keep it, the main window gets the limit.
+/// Replaces Tauri's unbounded reload; only the main window gets the limit.
 #[cfg(target_os = "macos")]
 pub fn web_content_terminated(webview: &tauri::Webview) {
     if webview.label() == "main" {
@@ -104,8 +103,7 @@ pub fn web_content_terminated(webview: &tauri::Webview) {
     }
 }
 
-/// `key` is the character the key produces. A layout with no Latin R falls back to the key's
-/// position (`hardware_r`); an ASCII key never does, or Dvorak's P would reload.
+/// The key position counts only for non-ASCII keys, or Dvorak's P would reload.
 #[cfg(any(target_os = "linux", test))]
 fn is_reload_chord(
     key: Option<char>,
@@ -294,9 +292,7 @@ mod tests {
     fn only_ctrl_shift_r_is_the_reload_chord() {
         assert!(is_reload_chord(Some('R'), true, true, true, false));
         assert!(is_reload_chord(Some('r'), true, true, true, false));
-        // Dvorak: R is typed on another key.
         assert!(is_reload_chord(Some('r'), false, true, true, false));
-        // Ctrl+R, Shift+R and AltGr combinations stay with the page.
         assert!(!is_reload_chord(Some('r'), true, true, false, false));
         assert!(!is_reload_chord(Some('R'), true, false, true, false));
         assert!(!is_reload_chord(Some('R'), true, true, true, true));
@@ -305,9 +301,7 @@ mod tests {
 
     #[test]
     fn the_key_position_only_counts_without_a_latin_letter() {
-        // Dvorak: the key in R's position types P.
         assert!(!is_reload_chord(Some('P'), true, true, true, false));
-        // Cyrillic: the same key types a non-Latin letter.
         assert!(is_reload_chord(Some('\u{41a}'), true, true, true, false));
         assert!(is_reload_chord(None, true, true, true, false));
         assert!(!is_reload_chord(Some('\u{41a}'), false, true, true, false));

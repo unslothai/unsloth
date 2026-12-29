@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Card regex keys run on every send and a JS RegExp can backtrack for minutes, so keys compile to a
-// Thompson NFA (linear in the text). Backreferences and lookaround have no linear form: null, skipped.
+// A JS RegExp can backtrack for minutes, so card keys compile to a linear Thompson NFA.
 
 import { escapeRegExp } from "./escape-regexp.ts";
 
@@ -21,13 +20,13 @@ type Node =
   | { t: "repeat"; node: Node; min: number; max: number };
 
 const MAX_PROGRAM = 256;
-// Nodes visited while compiling: a repeat of something empty, (?:a{0}){100}, emits nothing yet still costs work.
+// Empty repeats like (?:a{0}){100} emit nothing but still cost compile work.
 const MAX_COMPILE_STEPS = 4096;
 const MAX_REPEAT = 100;
 
 class Unsupported extends Error {}
 
-/** NFA steps left to spend; shared so one prompt's keys together stay bounded. */
+/** Shared so one prompt's keys together stay bounded. */
 export type StepBudget = { left: number };
 
 const QUANTIFIER_AHEAD = /^(?:[*+?]|\{\d+(?:,\d*)?\})/;
@@ -46,13 +45,12 @@ function parse(pattern: string, flags: string): Node {
   const namedGroups = /\(\?<[^=!]/.test(pattern);
 
   function escapeAt(): string {
-    // pattern[pos] is the backslash; returns the escape's source and moves past it.
     const start = pos;
     pos += 1;
     const ch = pattern[pos];
     if (ch === undefined) throw new Unsupported();
     if (/[1-9]/.test(ch) || (ch === "k" && (unicode || namedGroups))) throw new Unsupported();
-    // Without u, a malformed \x, \u or \p is just its letter (Annex B), so only the letter is consumed.
+    // Without u, a malformed \x, \u or \p is just its letter (Annex B).
     if (unicode && (ch === "p" || ch === "P" || ch === "u") && pattern[pos + 1] === "{") {
       const end = pattern.indexOf("}", pos);
       if (end < 0) throw new Unsupported();
@@ -99,7 +97,7 @@ function parse(pattern: string, flags: string): Node {
         pos += 2;
         return { t: "assert", kind: next };
       }
-      // Without u, \c before a non-letter is a literal backslash and the c reads on as itself.
+      // Without u, \c before a non-letter is a literal backslash.
       if (next === "c" && !unicode && !/[A-Za-z]/.test(pattern[pos + 2] ?? "")) {
         pos += 1;
         return { t: "char", test: charTest("\\\\", charFlags) };
@@ -115,7 +113,7 @@ function parse(pattern: string, flags: string): Node {
       return { t: "char", test: charTest(".", charFlags) };
     }
     if (QUANTIFIER_AHEAD.test(pattern.slice(pos)) || (unicode && /[{}\]]/.test(ch))) throw new Unsupported();
-    // In u mode a literal is a whole code point, as the text is read.
+    // In u mode a literal is a whole code point.
     const literal = unicode ? String.fromCodePoint(pattern.codePointAt(pos)!) : ch;
     pos += literal.length;
     return { t: "char", test: charTest(escapeRegExp(literal), charFlags) };
@@ -228,7 +226,6 @@ function compile(root: Node): Inst[] {
 const WORD = /[A-Za-z0-9_]/;
 const LINE_END = /[\n\r\u2028\u2029]/;
 
-/** A tester for a lorebook regex key that runs in linear time, or null when the key needs backtracking. */
 export function linearRegex(source: string, flags: string): ((text: string, steps?: StepBudget) => boolean) | null {
   let program: Inst[];
   try {
@@ -252,7 +249,6 @@ export function linearRegex(source: string, flags: string): ((text: string, step
     const mark = new Int32Array(program.length).fill(-1);
     let current: number[] = [];
     let next: number[] = [];
-    // Follows jumps and zero-width steps from pc; true once a thread reaches match.
     const add = (list: number[], start: number, at: number, step: number): boolean => {
       const stack = [start];
       while (stack.length) {
@@ -270,7 +266,6 @@ export function linearRegex(source: string, flags: string): ((text: string, step
       return false;
     };
     for (let at = 0; at <= chars.length; at += 1) {
-      // Search: a new thread starts at every position, or only at the start for a sticky key.
       if ((!sticky || at === 0) && add(current, 0, at, at)) return true;
       if (at === chars.length) break;
       // Out of budget counts as no match: the key is skipped, not the prompt.

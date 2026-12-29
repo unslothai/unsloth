@@ -2,6 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+from datetime import datetime
+from itertools import count
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,6 +36,22 @@ def test_cursor_survives_new_records_and_deletion():
     assert gallery.list_transcripts(before = page["next_cursor"])["transcripts"] == [
         gallery.summary(first)
     ]
+
+
+def test_search_looks_through_titles_and_words_and_pages_like_the_rest():
+    bees = gallery.save({"text": "The hive hums in winter", "model": "tiny"}, "Priya and Tom.mp3")
+    save("staff meeting.m4a")
+    later = gallery.save({"text": "A quiet winter", "model": "tiny"}, "memo.wav")
+
+    def found(**kwargs):
+        return [row["id"] for row in gallery.list_transcripts(**kwargs)["transcripts"]]
+
+    assert found(search = "HIVE priya") == [bees["id"]]
+    assert found(search = "winter") == [later["id"], bees["id"]]
+    page = gallery.list_transcripts(limit = 1, search = "winter")
+    assert found(before = page["next_cursor"], search = "winter") == [bees["id"]]
+    assert found(search = "nobody said this") == []
+    assert len(found(search = "  ")) == 3
 
 
 def test_clear_keeps_archived_transcripts():
@@ -208,7 +227,49 @@ def test_speaker_names_are_validated_cleared_and_written_atomically(monkeypatch)
     assert not list(gallery.gallery_dir().glob(".*.tmp"))
 
 
+def test_set_content_replaces_only_what_it_is_given():
+    record = save_details()
+    gallery.set_archived(record["id"], True)
+    word = {**DETAILS["words"][0], "word": "Fixed", "confidence": 0.4}
+    fixed = gallery.set_content(record["id"], "Fixed text", None, [word])
+    assert fixed["archived"] is True and fixed["text"] == "Fixed text"
+    assert fixed["words"] == [word] and fixed["segments"] == record["segments"]
+    assert "words" not in gallery.set_content(record["id"], None, None, [])
+    with pytest.raises(gallery.TranscriptPatchError):
+        gallery.set_content(record["id"], "Half", None, None, {"S09": "Ghost"})
+    assert gallery.get(record["id"])["text"] == "Fixed text"
+    both = gallery.set_content(record["id"], "Both", None, None, {"S01": "Al"})
+    assert both["text"] == "Both" and both["speaker_names"] == {"S01": "Al"}
+    assert gallery.set_content("e" * 32, "x", None, None) is None
+
+
 def test_unknown_and_unsafe_ids_have_no_speakers_to_name():
     (gallery.gallery_dir() / ("f" * 32 + ".json")).write_text(json.dumps({"text": "foreign"}))
     for transcript_id in ("../private", "e" * 32, "f" * 32):
         assert gallery.set_speaker_names(transcript_id, {"S01": "x"}) is None
+
+
+def test_other_orders_page_through_the_whole_list(monkeypatch):
+    ticks = count(1)
+    clock = SimpleNamespace(now = lambda tz: datetime.fromtimestamp(next(ticks), tz))
+    monkeypatch.setattr(gallery, "datetime", clock)
+
+    def add(title, seconds):
+        return gallery.save({"text": "x", "model": "tiny", "duration": seconds}, title)["id"]
+
+    ten, nine, apple = add("Part 10.wav", 5.0), add("part 9.wav", 20.0), add("Apple.wav", None)
+
+    def order(**kwargs):
+        ids, before = [], None
+        while True:
+            page = gallery.list_transcripts(limit = 2, before = before, **kwargs)
+            ids += [row["id"] for row in page["transcripts"]]
+            before = page["next_cursor"]
+            if before is None:
+                return ids
+
+    assert order() == [apple, nine, ten]
+    assert order(ascending = True) == [ten, nine, apple]
+    assert order(sort = "name", ascending = True) == [apple, nine, ten]
+    assert order(sort = "name") == [ten, nine, apple]
+    assert order(sort = "size") == [nine, ten, apple]

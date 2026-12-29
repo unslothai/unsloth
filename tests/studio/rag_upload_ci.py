@@ -65,8 +65,7 @@ def python_in(directory):
 assert run("bootstrap", [sys.executable, "-m", "venv", root / "bootstrap"])
 bootstrap = python_in(root / "bootstrap")
 assert run("install-uv", [bootstrap, "-m", "pip", "install", "uv==0.11.0"])
-# setup-python's macOS builds lack loadable sqlite extensions, so sqlite-vec cannot load. Read the path
-# off the managed list: uv's resolvers answered with the runner's own framework build.
+# macOS setup-python sqlite lacks extensions; uv resolvers pick it.
 if hasattr(sqlite3.connect(":memory:"), "enable_load_extension"):
     interpreter = sys.executable
 else:

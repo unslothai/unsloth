@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Decode MLPs reuse `up` as down_proj's output only when intermediate_size >= hidden_size."""
-
 import types
 
 import pytest
@@ -49,3 +47,4 @@ def test_down_proj_out_matches_its_output(monkeypatch, module, fn, hidden, inter
         ref = mlp.down_proj(act(mlp.gate_proj(X)) * mlp.up_proj(X))
     torch.testing.assert_close(y, ref)
     assert (outs[-1] is not None) == (intermediate >= hidden)
+    assert outs[-1] is None or outs[-1].is_contiguous()

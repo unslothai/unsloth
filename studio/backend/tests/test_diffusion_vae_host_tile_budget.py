@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU / MPS wide-tile decodes size their tiles from the live host budget instead of always taking the 32-latent
-floor (64x64 latents: 9 floor tiles, 9216 decoded latents, vs one 4096-latent tile)."""
-
 from __future__ import annotations
 
 import types
@@ -65,7 +62,7 @@ def test_cpu_budget_engages_and_grows_the_tiles(monkeypatch):
     _memory(monkeypatch, "cpu", free_mib = 48 * 1024, total_mib = 64 * 1024)
     vae, z = _vae(torch.float32), torch.zeros(1, 16, 1, 64, 64)
     budget = vt.decode_tile_budget(vae, z)
-    # system memory keeps max(1 GiB, 10% of total) back; fp32 prices 2x the bf16 coefficient
+    # System memory reserves max(1 GiB, 10% of total); fp32 prices 2x the bf16 coefficient.
     assert budget == _expected(48 * 1024, 64 * 1024, z, 4, max(1024, int(64 * 1024 * 0.10)))
     assert budget >= 64 * 64
     assert vt.choose_tiles(64, 64, budget) == (64, 64)
@@ -95,11 +92,9 @@ def test_explicit_max_tile_still_wins(monkeypatch):
 
 
 def test_mps_reads_the_planners_unified_budget(monkeypatch):
-    """MPS takes snapshot_device_memory's reading, as the load planner does: Metal's working set less what Metal
-    holds, widened to the RAM reading only when that leaves more."""
     z = types.SimpleNamespace(device = torch.device("mps"), shape = (1, 16, 1, 64, 64), dim = lambda: 5)
     vae = _vae(torch.bfloat16)
-    # 64 GB Mac, 20 GiB RAM free, 48 GiB working set of which Metal holds 30: the working set (18 GiB) wins.
+    # 64 GB Mac: the 18 GiB working-set headroom wins over the RAM reading.
     _memory(monkeypatch, "mps", 20 * 1024, 64 * 1024, working_set = 48 * 1024, in_use = 30 * 1024)
     assert vt.decode_tile_budget(vae, z) == _expected(
         18 * 1024, 48 * 1024, z, 2, int(48 * 1024 * 0.15)
@@ -112,7 +107,7 @@ def test_mps_reads_the_planners_unified_budget(monkeypatch):
 
 
 def test_cpu_budget_is_capped_by_the_cgroup_and_windows_commit(monkeypatch):
-    """A container's enforcing limit, not host RAM: past it the process is killed, with no OOM to retry on."""
+    """Past a container's limit the process is killed, with no OOM to retry on."""
     _memory(monkeypatch, "cpu", free_mib = 48 * 1024, total_mib = 64 * 1024)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 3 * 1024)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 4 * 1024)
@@ -143,7 +138,6 @@ def test_other_devices_never_take_the_host_reading(monkeypatch):
 
 
 def test_cuda_path_is_unchanged(monkeypatch):
-    """A CUDA latent never reaches the host reading; its budget is the mem_get_info formula."""
     monkeypatch.setattr(vt, "_host_free_mib", lambda *a: pytest.fail("host reading on CUDA"))
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (20 * 2**30, 24 * 2**30))
     monkeypatch.setattr(dm, "cuda_reusable_cache_bytes", lambda device = None: 0)
@@ -161,7 +155,6 @@ def test_cuda_path_is_unchanged(monkeypatch):
 
 
 def test_floor_shortfall_and_untiled_release_stay_cuda_only(monkeypatch):
-    """The floor is still always tried off CUDA, and the untiled-decode release never fires on CPU."""
     _memory(monkeypatch, "cpu", free_mib = 100, total_mib = 8 * 1024)
     vae, z = _vae(), torch.zeros(1, 16, 1, 64, 64)
     assert vt.floor_shortfall(vae, z) is None

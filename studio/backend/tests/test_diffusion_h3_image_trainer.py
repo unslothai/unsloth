@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image LoRA training on CPU with the tiny random native release: the 6-step objective, the trainer end
-to end (loss falls on a fixed picture, adapter saved with the trunk keys only), the adapter merged into the
-inference load (keys match, output changes, weight 0 is the base), routing, family facts and the refusals."""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +44,7 @@ def dataset(tmp_path_factory):
     from PIL import Image
 
     d = tmp_path_factory.mktemp("h3img_data")
-    # One picture, one caption: a fixed batch the loss must fit.
+    # One picture and caption: a fixed batch the loss must fit.
     rng = np.random.default_rng(0)
     yy, xx = np.mgrid[0:96, 0:64]
     pic = np.stack([(xx * 4) % 256, (yy * 2) % 256, ((xx + yy) * 3) % 256], -1).astype(np.uint8)
@@ -64,6 +60,7 @@ def _train(
     out,
     monkeypatch,
     steps = 24,
+    should_stop = None,
     **extra,
 ):
     from core.training import diffusion_h3_image_trainer as trainer
@@ -75,7 +72,7 @@ def _train(
         "load_text_encoder",
         lambda cfg, r: (te, ref["tokenizer"], ref["processor"]),
     )
-    # The tiny release shares the encoder across runs: the trainer frees its storage after encoding.
+    # The tiny release shares the encoder across runs, so its storage must not be freed.
     monkeypatch.setattr(trainer, "release_text_encoder", lambda m: None)
     monkeypatch.setattr(trainer, "resolve_train_device", lambda: "cpu")
     # the real training adapter is for the 33B DiT, not the tiny one
@@ -95,7 +92,7 @@ def _train(
         **extra,
     )
     assert get_trainer("minimax-h3-image") is trainer.run_h3_image_lora_training
-    trainer.run_h3_image_lora_training(cfg, on_event = events.append)
+    trainer.run_h3_image_lora_training(cfg, on_event = events.append, should_stop = should_stop)
     return events
 
 
@@ -108,7 +105,7 @@ def test_six_step_objective_uses_one_head_per_sampler_step():
     assert [k for _s, _t, k in steps] == list(range(6))
     table = h3i.table_timesteps()
     for sigma, t, _k in steps:
-        # every training timestep is a row of the AdaLN table, so the table form trains exactly
+        # Every training timestep must be a row of the AdaLN table.
         assert t in table
         assert abs((1.0 - sigma) - t) < 1e-6
     assert steps[0][0] == pytest.approx(1.0)
@@ -133,7 +130,6 @@ def test_trainer_end_to_end_loss_falls_and_saves_trunk_keys(
     done = [e for e in events if e["type"] == "complete"][-1]
     path = Path(done["lora_path"])
     assert path.is_file()
-    # published to the Images LoRA catalog, which Deploy, Export and the picker read
     assert done["catalog_path"] and Path(done["catalog_path"]).parent == catalog
     assert Path(done["catalog_path"]).read_bytes() == path.read_bytes()
     with safe_open(str(path), framework = "pt") as f:
@@ -151,6 +147,49 @@ def test_trainer_end_to_end_loss_falls_and_saves_trunk_keys(
     }
     adapter = json.loads(meta["lora_adapter_metadata"])
     assert adapter["transformer.r"] == 4
+
+
+@pytest.mark.parametrize("save", [True, False])
+@pytest.mark.parametrize("at_step", [0, 2])
+def test_a_stop_during_the_preview_ends_the_run(
+    release, dataset, tmp_path, monkeypatch, at_step, save
+):
+    _stack()
+    import queue
+
+    from core.training import diffusion_samples
+    from core.training.diffusion_lora_trainer import _drain_stop_queue
+
+    monkeypatch.setattr("core.inference.diffusion_lora.loras_dir", lambda: tmp_path)
+    stop_queue = queue.Queue()
+    real_round = diffusion_samples.run_sample_round
+
+    def round_with_stop(plan, step, render, *args, **kwargs):
+        def render_then_stop(index, prompt):
+            image = render(index, prompt)
+            if step == at_step and index == 0:
+                # What the service sends, once, while the first of two previews is drawn.
+                stop_queue.put(True if save else {"save": False})
+            return image
+
+        return real_round(plan, step, render_then_stop, *args, **kwargs)
+
+    monkeypatch.setattr(diffusion_samples, "run_sample_round", round_with_stop)
+    events = _train(
+        release,
+        dataset,
+        tmp_path / "out",
+        monkeypatch,
+        steps = 3,
+        should_stop = lambda: _drain_stop_queue(stop_queue, None),
+        sample_every = 2,
+        sample_prompts = ("a cat", "a dog"),
+    )
+    assert not [e for e in events if e["type"] == "warning" and "Sample" in e["message"]]
+    done = [e for e in events if e["type"] == "complete"][-1]
+    assert (done["stopped"], done["steps_run"]) == (True, at_step)
+    # Nothing was trained at step 0, so there is no adapter to keep there.
+    assert bool(done["lora_path"]) is (save and at_step > 0)
 
 
 def test_trained_adapter_merges_into_the_inference_load_and_changes_the_output(
@@ -175,7 +214,7 @@ def test_trained_adapter_merges_into_the_inference_load_and_changes_the_output(
     _base_pipe, base = render()
     pipe, with_lora = render([(str(lora), 1.0)])
     _p0, zero = render([(str(lora), 0.0)])
-    # every trained layer found its Linear: 2 blocks x 6 projections
+    # 2 blocks x 6 projections.
     assert pipe._unsloth_h3_lora_layers == 12
     assert not torch.equal(base, with_lora)
     assert torch.equal(base, zero)
@@ -200,7 +239,7 @@ def test_merge_matches_peft_on_the_dense_layer():
 
 
 def _small_lora(rows = 256, cols = 512):
-    """A weight and a LoRA of a real one's size: 0.2% of it, below half a bf16 step for most entries."""
+    """LoRA is 0.2% of the weight, below half a bf16 step for most entries."""
     torch = _stack()
     gen = torch.Generator().manual_seed(5)
     w = (torch.randn(rows, cols, generator = gen) * 0.05).to(torch.bfloat16)
@@ -218,9 +257,7 @@ def test_a_small_lora_keeps_its_strength_in_16_bit_weights():
 
     w, a, b, scale = _small_lora()
     delta = scale * b @ a
-    assert (
-        _kept((w.float() + delta).to(torch.bfloat16), w, delta) < 0.9
-    )  # nearest rounding drops it
+    assert _kept((w.float() + delta).to(torch.bfloat16), w, delta) < 0.9
     out = []
     for _ in range(2):
         state = {"x.weight": w.clone()}
@@ -249,7 +286,7 @@ def test_an_int8_build_quantizes_a_merged_lora_from_float32(cols):
     )
     exact = w.float() + scale * b @ a
     assert torch.allclose(state["attn.to_q.weight"], exact, atol = 1e-7)
-    # not a layer the quantizer takes: it has to compute in the block's dtype
+    # The quantizer skips this layer, so it must stay in the block's dtype.
     assert state["adaln_proj.linear.weight"].dtype == torch.bfloat16
 
     block = nn.Module()
@@ -303,7 +340,6 @@ def test_lora_reader_scales_by_alpha_over_rank(tmp_path):
     ((ra, rb, scale),) = deltas["transformer_blocks.1.ff.net.2"]
     assert torch.equal(ra, a) and torch.equal(rb, b)
     assert scale == pytest.approx(8 / 4 * 0.5)
-    # kohya-style names with an alpha key
     path2 = tmp_path / "k.safetensors"
     save_file(
         {
@@ -409,7 +445,7 @@ def test_auto_precision_follows_free_memory():
     assert pick("int8", 200.0) == "int8"
     with pytest.raises(ValueError):
         pick("fp8", 80.0)
-    # no functional int8 (ROCm, torchao stub): bf16 when it fits, else a clear refusal, never a dense "int8" base
+    # No functional int8 (ROCm, torchao stub): never return a dense "int8" base.
     assert pick("auto", 79.0, int8_ok = False) == "bf16"
     with pytest.raises(ValueError, match = "torchao"):
         pick("auto", 39.0, int8_ok = False)
@@ -438,13 +474,13 @@ def test_backend_runs_only_the_load_time_lora_set_for_h3_image():
     )
     apply = types.MethodType(DiffusionBackend._apply_loras, backend)
     cancel = threading.Event()
-    apply(state, [("style", 1.0)], cancel)  # the baked set: a no-op
+    apply(state, [("style", 1.0)], cancel)
     with pytest.raises(ValueError, match = "Reload the model with the LoRA selection"):
         apply(state, [("style", 0.5)], cancel)
     with pytest.raises(ValueError, match = "Reload the model with the LoRA selection"):
         apply(state, [], cancel)
     pipe._unsloth_loras = ()
-    apply(state, [], cancel)  # nothing baked, nothing asked
+    apply(state, [], cancel)
 
 
 def test_sd_cpp_says_h3_image_loras_need_the_diffusers_engine():
@@ -466,8 +502,6 @@ def test_sd_cpp_says_h3_image_loras_need_the_diffusers_engine():
 
 
 def test_training_target_is_the_samplers_velocity_sign():
-    """An Euler step of the inference scheduler fed the training target (x0 - noise) lands exactly on the next noise
-    level of the same (x0, noise) pair, and the x0 estimate is exact; the negated output moves away from x0."""
     torch = _stack()
     from core.inference import diffusion_minimax_h3_image as h3i
     from core.training.diffusion_h3_image_trainer import training_sigmas
@@ -483,7 +517,7 @@ def test_training_target_is_the_samplers_velocity_sign():
         nxt = float(sched.sigmas[k + 1])
         stepped = sched.step(target, t, x_t)[0]
         assert torch.allclose(stepped, (1 - nxt) * x0 + nxt * noise, atol = 1e-5)
-        # x0 estimate the sampler forms (x - out * sigma with out = -model_output) is exact
+        # The sampler forms x0 as x - out * sigma, with out = -model_output.
         assert torch.allclose(x_t + sigma * target, x0, atol = 1e-5)
         sched._step_index = k
         wrong = sched.step(-target, t, x_t)[0]
@@ -499,14 +533,13 @@ def test_training_sigmas_are_the_samplers_not_the_nominal_grid():
     used = [s for s, _t, _k in training_sigmas()]
     nominal = list(h3i.H3_IMAGE_SIGMAS[:-1])
     assert [round(float(s), 6) for s in h3i.reference_sigmas(6)[:-1]] == [round(s, 6) for s in used]
-    # the sampler's sigmas sit within 1e-3 of the published grid, each nearest its own head
     for k, (u, n) in enumerate(zip(used, nominal)):
         assert abs(u - n) < 1e-3
         assert min(range(6), key = lambda j: abs(nominal[j] - u)) == k
 
 
 def test_native_ai_toolkit_lora_names_merge_like_the_converted_weights():
-    """ai-toolkit's qkv B is in the repack layout (contiguous thirds), so it merges into the reordered weight."""
+    """ai-toolkit's qkv B is in the repack layout (contiguous thirds)."""
     torch = _stack()
     from core.inference import diffusion_minimax_h3_image as h3i
 
@@ -583,9 +616,7 @@ def test_training_adapter_auto_falls_back_and_explicit_values(tmp_path, monkeypa
 def test_x0_error_eval_covers_all_six_heads_and_grads_reach_the_adapter(
     release, dataset, tmp_path, monkeypatch
 ):
-    """The diagnostic the GPU sweep reads (UNSLOTH_H3_IMAGE_TRAIN_EVAL=1): the sampler's x0-estimate error from the
-    MODEL output per head, before / after; every head is trained, and the adapter gets gradient through checkpointing.
-    (The tiny random DiT's gates are ~0.05, so its error barely moves; the real reduction is measured on GPU.)"""
+    """The tiny DiT's gates are ~0.05, so its x0 error barely moves."""
     torch = _stack()
     from core.training import diffusion_h3_image_trainer as trainer
 

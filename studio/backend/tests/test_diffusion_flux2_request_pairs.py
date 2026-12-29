@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Concurrent FLUX.2 Klein requests on a load with a denoiser copy on a second card share a call two at a time, so each
-card renders one image, and one request for several images renders them two at a time the same way, from the first
-step on. Every other FLUX.2 load renders as before. CPU only."""
-
 from __future__ import annotations
 
 import asyncio
@@ -106,13 +102,13 @@ def _engine(
 
 def test_two_waiting_requests_pair_on_a_two_card_load(monkeypatch):
     engine = _engine(monkeypatch)
-    # The rule for the load itself stays "serial": resident weights gain nothing from a shared call on one card.
+    # Resident weights gain nothing from a shared call on one card, so the load's rule stays serial.
     assert engine.request_batching()["mode"] == "serial"
     assert engine.coalesce_plan("a fox", False) == (PAIR_KEY, False)
     assert engine.coalesce_plan("a fox", True) == (PAIR_KEY, True)
     assert engine.coalesce_batch_sizes(1024, 1024, guidance = 1.0, steps = 4) == frozenset({2})
     assert engine.coalesce_batch_sizes(1024, 1024) == frozenset({2})
-    # A fixed seed keeps its solo render: no verdict admits it into a shared call.
+    # A fixed seed keeps its solo render.
     assert engine.coalesce_seeded_sizes(1024, 1024, 1.0, 1, steps = 4) == frozenset()
 
 
@@ -160,7 +156,7 @@ def _status():
 
 
 def test_four_users_render_as_two_pairs(studio):  # noqa: F811
-    # The pair left out of the first call rejoins before that call takes the slot; it must not render alone.
+    # The left-out pair must rejoin before the first call takes the slot, not render alone.
     app, backend, _saved = studio
     backend.status = _status
     backend.coalesce_plan = lambda prompt, loras: (PAIR_KEY, bool(loras))
@@ -195,7 +191,7 @@ def test_four_users_render_as_two_pairs(studio):  # noqa: F811
     responses = _post_while_rendering(app, backend, posts, waiting = 4, then = free_the_slot)
     assert [r.status_code for r in responses] == [200] * 4
     assert [len(call["prompts"] or ()) for call in backend.calls] == [2, 2]
-    # One user's prompts list to the engine: labelled as a batch of 2, the rows would not go one per card.
+    # Labelled as a batch of 2, one user's prompts would not go one row per card.
     assert batch_labels == [None, None]
 
 
@@ -250,7 +246,7 @@ def _rows(kwargs):
 
 
 def _two_card_load(monkeypatch):
-    """A fresh load: the engine, its denoiser behind the real router (both "cards" the CPU), and each card's calls."""
+    """Both "cards" are the CPU."""
     engine = _engine(monkeypatch, router = None)
     pipe, model = engine._state.pipe, _denoiser()
     pipe.transformer = model
@@ -281,7 +277,6 @@ def _two_card_load(monkeypatch):
 
 
 def _request(engine, jobs, latents, emb):
-    """generate()'s own plan for these jobs, then one denoise loop per planned call."""
     import torch
 
     state, model, outs = engine._state, engine._state.pipe.transformer, []
@@ -318,7 +313,7 @@ def test_the_first_request_of_a_load_sends_one_image_to_each_card_from_step_0(mo
     alone = torch.cat([_denoise(solo, latents[i : i + 1], emb[i : i + 1]) for i in range(n)])
     engine, _router, calls = _two_card_load(monkeypatch)
     images = _request(engine, jobs, latents, emb)
-    # No call of 4 (step 0) or 2 (every later step): on a fresh compiled load each is one more graph to build.
+    # No call of 4 or 2: on a fresh compiled load each is one more graph to build.
     assert calls == {"primary": [1] * (STEPS * n // 2), "replica": [1] * (STEPS * n // 2)}
     assert torch.equal(images, alone)
 
@@ -345,8 +340,6 @@ def test_every_other_load_keeps_its_batched_multi_image_call(monkeypatch, case):
 
 
 def test_a_second_card_too_full_for_the_next_encode_gets_no_copy_and_keeps_the_images(monkeypatch):
-    """The text encoder sits on the second card. Room for the copy but not for the next encode beside it: the copy is
-    refused before a byte is allocated, and both images still render as single images on the first card."""
     import torch
 
     jobs, latents, emb = _inputs(2)
@@ -365,9 +358,7 @@ def test_a_second_card_too_full_for_the_next_encode_gets_no_copy_and_keeps_the_i
     assert calls == {"primary": [1] * (2 * STEPS), "replica": []}
     assert f"{encode} MiB more for the next encode" in router.disabled_reason
     assert torch.equal(images, alone)
-    assert (
-        engine._flux3_rows_alone(engine._state, 1.0) is False
-    )  # and the load goes back to its batched call
+    assert engine._flux3_rows_alone(engine._state, 1.0) is False
 
 
 def test_the_step_cache_reads_this_requests_steps(monkeypatch):
@@ -514,7 +505,6 @@ def test_a_canvas_too_large_for_the_second_card_does_not_pair(monkeypatch):
     monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (3000, 15109))
     assert engine.coalesce_batch_sizes(*small, guidance = 1.0, steps = STEPS) == frozenset({2})
     assert engine.coalesce_batch_sizes(2048, 2048, guidance = 1.0, steps = STEPS) == frozenset()
-    # The next request of the size the copy was built for still pairs.
     assert router.disabled_reason is None
 
 
@@ -523,7 +513,6 @@ def _two_users(
     studio,
     on_step = None,
 ):  # noqa: F811
-    """Alice (FOX) and Bob (CAT) wait behind Carol (OWL) and share one call."""
     app, _fake, saved = studio
     engine, router = _tiny_engine(monkeypatch, two_cards = True)
     engine.status = lambda: {

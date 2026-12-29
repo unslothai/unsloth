@@ -144,11 +144,11 @@ test("residency remains a cache mutation safety input", () => {
 
   assert.match(
     ggufCard,
-    /mutationBlocked=\{\s*runPending \|\|\s*isLoadingThisModel \|\|\s*\(isActive && item\.key === activeVariantKey\)/,
+    /inUse=\{isActive && item\.key === activeVariantKey\}\s*loading=\{runPending \|\| isLoadingThisModel\}/,
   );
   assert.match(
     ggufCard,
-    /canDelete=\{[\s\S]*?!selectedIsActive[\s\S]*?!isLoadingThisModel[\s\S]*?\}/,
+    /deleteBlocked=\{deleteBlocker\(\{\s*inUse: Boolean\(selectedIsActive\),\s*loading: isLoadingThisModel \|\| runPending,/,
   );
   assert.match(
     ggufCard,
@@ -164,7 +164,7 @@ test("residency remains a cache mutation safety input", () => {
   );
   assert.match(
     safetensorsCard,
-    /const canDelete =[\s\S]*?!isActive &&[\s\S]*?!isLoadingThisModel &&[\s\S]*?!runPending;/,
+    /const deleteBlocked = deleteBlocker\(\{\s*inUse: isActive,\s*loading: isLoadingThisModel \|\| runPending,/,
   );
 });
 
@@ -352,8 +352,7 @@ test("the Run handoff opens configuration immediately and remains nonce-scoped",
     // A layout effect, so the override is in place before the input's own autofocus effect.
     /useLayoutEffect\(\(\) => \{\s*const input = inputRef\.current;\s*if \(composerFocusable \|\| !input\)\s*\{?\s*return;\s*\}?\s*input\.focus = \(\) => \{\};\s*return \(\) => \{\s*Reflect\.deleteProperty\(input, "focus"\);\s*\};\s*\}, \[composerFocusable, isDictating\]\);/,
   );
-  // Neither gated autoFocus, which focuses the composer when the picker closes, nor inert, which
-  // blocks a press on it and reads as Chat being covered.
+  // Not inert: it blocks presses on the composer.
   assert.match(thread, /autoFocus=\{!disabled\}/);
   assert.doesNotMatch(thread, /inert=\{!composerFocusable\}/);
 });

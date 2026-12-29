@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiles GGUF dequant with dynamic=True for the default tier and for max where the block cannot
-compile; never where max compiles the block (would break it); torch and diffusers imported
-lazily; UNSLOTH_DIFFUSION_GGUF_COMPILE_DEQUANT=0 disables.
-
-Q8_0 GGUFLinear weights also get one fused dequant+cast kernel (UNSLOTH_DIFFUSION_GGUF_FUSED_Q8_0=0 disables): the
-stock forward runs the compiled dequant (fp16 out, several kernels) and then an eager ``.to(compute_dtype)`` copy per
-linear per forward. The fused kernel keeps the fp16 rounding of ``d * q`` before the cast (see ``_q8_0_blocks_dequant_cast``),
-so the weight it produces is bit-identical to the stock one.
-
-Other fp16-dequantised types under a bf16 compute dtype are cast in the dequant's own buffer, bit-identical to the stock
-cast (UNSLOTH_DIFFUSION_GGUF_FUSED_CAST=0 disables); a compiled-in cast was not bit-identical for Q4_K / Q5_K.
-diffusion_gguf_exact types compile its dequant per type, cast inside the kernel."""
+"""Compiled GGUF dequant; it must stay off where max compiles the block."""
 
 from __future__ import annotations
 
@@ -33,7 +22,6 @@ def _enabled(env_name: str) -> bool:
 
 
 def _gguf_utils():
-    """The diffusers GGUF utils module, or None if this diffusers build lacks it."""
     try:
         from diffusers.quantizers.gguf import utils as gguf_utils  # noqa: PLC0415
         return gguf_utils
@@ -49,7 +37,7 @@ _ENV_FUSED_Q8_0 = "UNSLOTH_DIFFUSION_GGUF_FUSED_Q8_0"
 _FORWARD_ATTR = "forward_native"
 _Q8_0 = 8  # gguf.GGMLQuantizationType.Q8_0
 _Q8_0_TYPE_SIZE = 34  # one fp16 scale + 32 int8 codes per block
-# torch 2.6 inductor miscompiles the fused kernel (wrong weights on CUDA, no build on CPU); 2.7.1+ is bit-identical.
+# torch 2.6 inductor miscompiles the fused kernel; 2.7.1+ is bit-identical.
 _FUSED_Q8_0_MIN_TORCH = (2, 7)
 _fused_q8_0_installed = False
 
@@ -59,8 +47,7 @@ _forward_patched = False
 
 
 def _q8_0_blocks_dequant_cast(raw: Any, dtype: Any) -> Any:
-    """Q8_0 bytes (n_blocks*34) to (n_blocks, 32) in dtype; Inductor fuses fp16 product (rounds
-    once, no overflow); int16 bitcast forces store rounding; & -1 stops folding; eager no-op."""
+    """The int16 bitcast and & -1 stop Inductor fusing away the fp16 rounding."""
     import torch  # noqa: PLC0415
 
     blocks = raw.reshape(-1, _Q8_0_TYPE_SIZE)
@@ -71,7 +58,7 @@ def _q8_0_blocks_dequant_cast(raw: Any, dtype: Any) -> Any:
 
 
 def _cast_in_place(half: Any, dtype: Any) -> Any:
-    """``half.to(dtype)`` for an fp16 weight and a 2-byte ``dtype``, written over ``half`` (same conversion kernel)."""
+    """``dtype`` must be 2 bytes wide."""
     dense = half.view(dtype)
     dense.copy_(half)
     return dense
@@ -86,8 +73,6 @@ def _q8_0_dequant_cast(
     dtype: Any,
     blocks_fn: Any = None,
 ) -> Any:
-    """Q8_0 bytes ``(rows, n_blocks * 34)`` -> ``(rows, n_blocks * 32)`` weight in ``dtype``; ``blocks_fn`` is the
-    (compiled) block dequant, eager by default. The final reshape is a free view of the contiguous block output."""
     return (blocks_fn or _q8_0_blocks_dequant_cast)(raw, dtype).reshape(raw.shape[0], -1)
 
 
@@ -109,13 +94,10 @@ def is_compiled_dequant_installed() -> bool:
 
 
 def compile_error() -> str | None:
-    """Why the installed compiled dequant now runs eager, or None while it still compiles."""
     return _compile_error if _compiled_dequant_installed else None
 
 
 def install_compiled_dequant(logger: Any = None) -> bool:
-    """Replace ``dequantize_gguf_tensor`` with ``torch.compile(orig, dynamic=True)`` via the patch
-    backend. Idempotent. Returns True if the compiled dequant is in place, False otherwise."""
     global _compiled_dequant_installed, _compile_error
     if not _enabled(_ENV_COMPILE_DEQUANT):
         return False
@@ -129,7 +111,7 @@ def install_compiled_dequant(logger: Any = None) -> bool:
 
         eager = gguf_utils.dequantize_gguf_tensor
         compiled = _guard(torch.compile(eager, dynamic = True), eager, logger)
-        # force=True: the compiled fingerprint differs, which can_safely_patch would reject.
+        # force=True: can_safely_patch would reject the compiled fingerprint.
         if apply_patch(gguf_utils, _DEQUANT_ATTR, compiled, force = True):
             _compiled_dequant_installed = True
             _compile_error = None
@@ -146,8 +128,7 @@ def install_compiled_dequant(logger: Any = None) -> bool:
 
 
 def _guard(compiled: Any, eager: Any, logger: Any) -> Any:
-    """``compiled`` behind an eager fallback, like the block and VAE decode compiles: a lazy compile that fails on
-    the first generation (#9897, Triton could not build its driver) ran nothing, so the stock dequant answers."""
+    """A lazy compile can fail on the first generation, so fall back to eager."""
     failed: list = []
 
     from . import diffusion_compile_config  # noqa: PLC0415
@@ -156,7 +137,7 @@ def _guard(compiled: Any, eager: Any, logger: Any) -> Any:
     def guarded(*args: Any, **kwargs: Any) -> Any:
         from .diffusion_bg_compile import eager_forced  # noqa: PLC0415
         if not failed and not eager_forced():
-            # The lazy compile runs in the caller's context; on torch 2.12+ the load's knob writes may not be visible.
+            # On torch 2.12+ the load's knob writes may not reach this context.
             diffusion_compile_config.apply()
             try:
                 return compiled(*args, **kwargs)
@@ -179,7 +160,6 @@ def _guard(compiled: Any, eager: Any, logger: Any) -> Any:
 
 
 def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
-    """GGUFLinear.forward_native: Q8_0 fused dequant+cast, fp16 in-place bf16 cast, else stock."""
     global _fused_q8_0_installed, _fused_cast_installed, _forward_patched
     q8_0 = _enabled(_ENV_FUSED_Q8_0)
     fused_cast = _enabled(_ENV_FUSED_CAST)
@@ -198,7 +178,6 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
 
         compiled = torch.compile(_q8_0_blocks_dequant_cast, dynamic = True)
         blocks_fn = _guard(compiled, _q8_0_blocks_dequant_cast, logger)
-        # one compile per type, so no type evicts another
         exact_fns = {fn: _guard(torch.compile(fn), fn, logger) for fn in gguf_exact.EXACT_FUNCTIONS}
         stock_forward = getattr(linear_cls, _FORWARD_ATTR)
         F = torch.nn.functional
@@ -237,7 +216,7 @@ def _install_fused_q8_0(gguf_utils: Any, logger: Any) -> bool:
                     dense = _cast_in_place(half, dtype)
                 else:
                     dense = half.to(dtype)
-                del half  # as in the stock forward, an fp32 dequant is freed before the matmul
+                del half
             bias = self.bias.to(dtype) if self.bias is not None else None
             if int8 and dense.dtype == torch.bfloat16:
                 codes = gguf_w8a8.dense_codes(dense)
@@ -268,7 +247,6 @@ def _uninstall_fused_q8_0(gguf_utils: Any) -> None:
 
 
 def uninstall_compiled_dequant() -> None:
-    """Restore the original ``dequantize_gguf_tensor`` and ``GGUFLinear.forward_native``. Idempotent."""
     global _compiled_dequant_installed
     if not _compiled_dequant_installed:
         return
@@ -283,7 +261,6 @@ def uninstall_compiled_dequant() -> None:
 
 
 def uninstall_all() -> None:
-    """Uninstall the GGUF accelerator. Idempotent; safe to call on every unload."""
     uninstall_compiled_dequant()
 
 

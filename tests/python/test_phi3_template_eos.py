@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expected strings from the official Phi-3 / Phi-3.5 templates (tokenizer_config.json), hard coded for offline runs."""
+"""Expected strings copy the official Phi-3 templates."""
 
 import pytest
 from tokenizers import Tokenizer, models
@@ -11,7 +11,7 @@ from unsloth.chat_templates import get_chat_template
 
 @pytest.fixture(autouse = True)
 def _scratch_cwd(tmp_path, monkeypatch):
-    # get_chat_template writes a scratch dir under CWD; isolate it per test and xdist worker.
+    # get_chat_template writes under CWD.
     monkeypatch.chdir(tmp_path)
 
 

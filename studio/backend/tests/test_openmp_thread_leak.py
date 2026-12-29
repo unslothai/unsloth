@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Repeated calls from new threads must not add OS threads (#25444). Only Windows builds of torch leak here."""
+"""Only Windows builds of torch leak OS threads here (#25444)."""
 
 import threading
 
@@ -25,7 +25,6 @@ def _parallel_op():
 
 
 def _growth(call):
-    """OS threads that ``_CALLS`` calls leave behind, after a first call that starts the long-lived ones."""
     call()
     before = psutil.Process().num_threads()
     for _ in range(_CALLS):

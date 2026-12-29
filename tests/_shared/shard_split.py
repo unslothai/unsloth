@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""``UNSLOTH_TEST_SPLIT=k/n`` keeps part k of n of the collected tests and deselects the rest.
-
-Every xdist worker must compute the same parts from the collected ids alone. An ``xdist_group`` stays whole
-(its tests share a module-scoped run or must meet on one worker); units are weighted by shard_durations.json and
-assigned heaviest first to the lightest part. Stale weights only unbalance parts, never drop a test.
-Refresh: ``python tests/_shared/shard_split.py --update a.xml b.xml ...``."""
+"""Every xdist worker must compute the same parts from the collected ids alone."""
 
 from __future__ import annotations
 
@@ -23,7 +18,6 @@ LISTED_FROM_SECONDS = 5
 
 
 def parse(spec: str | None) -> tuple[int, int] | None:
-    """(k, n) from "k/n" with 1 <= k <= n; None when unset or empty."""
     if not spec or not spec.strip():
         return None
     try:
@@ -79,7 +73,6 @@ def parts(
 
 
 def select(config: Any, items: list) -> None:
-    """Keeps part k of n of ``items`` in place; the rest are reported deselected."""
     spec = parse(os.environ.get(ENV))
     if spec is None:
         return
@@ -93,7 +86,6 @@ def select(config: Any, items: list) -> None:
 
 
 def update(junit_files: list[str]) -> dict:
-    """Weights from junit XML (setup + call + teardown per test): the median of every sample, whole seconds."""
     import xml.etree.ElementTree as ET
 
     samples: dict[str, dict[str, list[float]]] = {}

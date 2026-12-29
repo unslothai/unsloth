@@ -36,10 +36,6 @@ def _quant_blob(conf: dict) -> "torch.Tensor":
     return torch.tensor(list(json.dumps(conf).encode("utf-8")), dtype = torch.uint8)
 
 
-# ----------------------------------------------------------------------------------------------------------------------
-# Spec parsing and trust
-
-
 def test_parse_local_absolute_relative_and_bare(tmp_path):
     models = tmp_path / "ComfyUI" / "models"
     te = _save(models / "text_encoders" / "clip_l.safetensors", {"x": torch.zeros(1)})
@@ -163,10 +159,6 @@ def test_normalize_text_encoder_files():
         C.normalize_text_encoder_files(["a", "b", "c", "d", "e"])
 
 
-# ----------------------------------------------------------------------------------------------------------------------
-# Classification and key rules (real ComfyUI key layouts, tiny shapes)
-
-
 @pytest.mark.parametrize(
     "keys, kind",
     [
@@ -285,10 +277,6 @@ def test_match_keys_tied_lm_head_may_be_missing():
     assert km.dead_missing == ["lm_head.weight"]
     with pytest.raises(C.ComponentFileError):
         C.match_keys({"model.embed_tokens.weight": (10, 4)}, expected)
-
-
-# ----------------------------------------------------------------------------------------------------------------------
-# Building real (tiny) transformers encoders from ComfyUI-layout files
 
 
 def _tiny_clip():
@@ -521,8 +509,7 @@ def test_comfy_convrot_avoids_unscaled_fp16_overflow(tmp_path, dtype):
 
 
 def test_int8_convrot_encoder_releases_the_file_once_its_weights_are_repointed(tmp_path):
-    """Streaming re-points every host tensor at its pinned copy with ``.data =``; an int8 code buffer that was still a
-    view of the file mapping kept the whole file mapped (and undeletable on Windows) for the model's life."""
+    """Re-point tensors with .data =, or a view keeps the file mapped (undeletable on Windows)."""
     import gc
     import os
     import sys
@@ -598,8 +585,7 @@ def test_unsupported_comfy_quant_formats_refused_by_name(tmp_path, conf):
 
 
 def _comfy_fp8mixed_qwen3(ref: "torch.nn.Module") -> tuple[dict, dict]:
-    """Writes ComfyUI's qwen_3_8b_fp8mixed layout (float8_e4m3fn and nvfp4 Linears, plus mxfp8) via
-    the independent encoder; returns tensors and each key's dense weight."""
+    """Writes the layout via the independent encoder; returns each key's dense weight."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
@@ -641,8 +627,7 @@ def _comfy_fp8mixed_qwen3(ref: "torch.nn.Module") -> tuple[dict, dict]:
 
 
 def test_qwen3_comfy_fp8mixed_with_nvfp4_and_mxfp8_dequantizes(tmp_path):
-    """ComfyUI's qwen_3_8b_fp8mixed (FLUX.2 klein 9B) mixes fp8 with nvfp4 Linears, whose packed weight is half
-    the logical width. It used to fail as "85 shape mismatches"; every layer now loads dense, bit for bit."""
+    """nvfp4 Linears pack two columns per byte, so their packed weight is half the logical width."""
     cfg, ref = _tiny_qwen3()
     out, want = _comfy_fp8mixed_qwen3(ref)
     path = _save(tmp_path / "qwen_3_8b_fp8mixed.safetensors", out)
@@ -680,10 +665,6 @@ def test_wrong_class_refused_with_diagnostics(tmp_path):
         C.build_text_encoder(
             path, encoder_cls = transformers.Qwen3Model, config = qcfg, dtype = torch.float32
         )
-
-
-# ----------------------------------------------------------------------------------------------------------------------
-# VAEs
 
 
 def _ldm_vae_header(
@@ -832,9 +813,6 @@ def test_wan_nested_vae_names_and_time_axis_squeeze():
     )
     assert tuple(fitted["a"].shape) == (4, 2, 3, 3) and tuple(fitted["b"].shape) == (4, 2, 1, 3, 3)
 
-
-# ----------------------------------------------------------------------------------------------------------------------
-# Assignment, pricing, wiring
 
 FLUX_INDEX = {
     "text_encoder": ["transformers", "CLIPTextModel"],

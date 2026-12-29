@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CPU-only: narrow-row RMSNorm selection per backend, read from the kernel source (no GPU, no import).
-
-CUDA keeps the 32-lane replay and settings it shipped with; ROCm divides by the wavefront width.
-"""
+"""CPU-only: reads the kernel source, no GPU or import."""
 
 import ast
 import functools

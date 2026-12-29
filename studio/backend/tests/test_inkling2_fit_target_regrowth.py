@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 under --fit on: llama.cpp's fitter sizes only the load-time compute reserve, so
---fit-target also keeps free the growth the banded buffer takes after the first prompt."""
-
 from __future__ import annotations
 
 import sys
@@ -81,7 +78,6 @@ def _flag(cmd, name):
 
 
 def _norm(cmd, root):
-    """argv with the per-run port and temp paths masked."""
     out = [str(t).replace(str(root), "X") for t in cmd]
     for flag in ("--port", "--api-key-file"):
         if flag in out:
@@ -94,8 +90,7 @@ def _ub(cmd):
     return int(v) if v else None
 
 
-# Inkling-2-Mini UD-IQ1_S, CUDA, -np 4 --kv-unified, slot filled to 90%: compute buffer at load
-# and after the prompt (MiB). #399 = llama.cpp #399 build b12628, old = shipped b12602.
+# Mini CUDA compute MiB at load and after prompt; new is llama.cpp #399 (b12628), old is b12602.
 MEASURED = [
     ("new", "f16", 512, 32768, 258, 747),
     ("new", "q8_0", 512, 32768, 258, 747),
@@ -141,7 +136,7 @@ def test_reserve_bound_stays_under_every_measured_reserve(build, kv, ub, ctx, lo
 
 
 def test_runtime_estimate_is_left_as_it_is():
-    # #18919's estimate is unchanged; the margin's runtime floor only engages past ~262K cells.
+    # The margin's runtime floor only engages past ~262K cells.
     b = ink._inkling2_mini(ink.NEW_CUDA)
     assert round(ink._compute(b, 131072, "f16", ub = 2048, slots = 4) / (1024 * 1024)) == 4036
     assert round(ink._compute(b, 524288, "f16", ub = 2048, slots = 4) / (1024 * 1024)) == 5572
@@ -171,8 +166,7 @@ def test_unknown_context_takes_the_largest_growth():
 
 @pytest.mark.parametrize("ub", [512, 2048])
 def test_older_build_growth_does_not_rise_past_the_measured_trend(ub):
-    # Older builds measured 270 then 140 MiB of growth at 32K and 128K: the reserve outgrows the
-    # runtime, so long contexts must not keep a planner bound's surplus free as growth.
+    # Older builds' reserve outgrows the runtime; long contexts must not keep surplus as growth.
     b = ink._inkling2_mini(ink.OLD_CUDA)
     by_ctx = [b._inkling2_fit_regrowth_mib(c, ub, "f16") for c in (32768, 131072, 524288, 1048576)]
     assert by_ctx == sorted(by_ctx, reverse = True)
@@ -184,7 +178,7 @@ def test_older_build_growth_does_not_rise_past_the_measured_trend(ub):
 @pytest.mark.parametrize(
     "support, kv",
     [
-        # Pre-#399 q8_0 runs dense, and Metal has no banded kernel: nothing modelled.
+        # Pre-#399 q8_0 runs dense and Metal has no banded kernel.
         (ink.OLD_CUDA, "q8_0"),
         (lc._Inkling2BandedSupport("metal", False), "f16"),
     ],
@@ -205,7 +199,7 @@ def test_regrowth_is_zero_off_inkling2():
 
 @pytest.mark.parametrize("kv", ["f16", "q8_0"])
 def test_fit_on_ub_2048_launch_spells_the_margin(tmp_path, monkeypatch, kv):
-    # Experts in RAM raise -ub to 2048: 1024 default + 2690 MiB growth (measured 2547; #18919: unspelled).
+    # Experts in RAM raise -ub to 2048: 1024 MiB default + 2690 MiB growth.
     _b, cmd = _launch(
         tmp_path, monkeypatch, [(0, 48000, 49140)], ink.NEW_CUDA, n_ctx = 32768, cache_type_kv = kv
     )
@@ -225,7 +219,6 @@ def test_fit_on_launch_keeps_the_regrowth_free(tmp_path, monkeypatch, kv):
     assert _flag(cmd, "--fit") == "on"
     regrowth = b._inkling2_fit_regrowth_mib(32768, _ub(cmd), kv)
     assert regrowth > 1000
-    # llama.cpp's 1024 MiB default plus the regrowth, where main left the default unspelled.
     assert _flag(cmd, "--fit-target") == str(int(lc._LLAMA_FIT_TARGET_DEFAULT_MIB) + regrowth)
 
 
@@ -276,7 +269,6 @@ def test_a_metal_build_and_a_legacy_dense_q8_keep_todays_margin(tmp_path, monkey
 
 @pytest.mark.parametrize("arch", ["qwen3moe", "inkling", "llama"])
 def test_other_models_launch_byte_identical(tmp_path, monkeypatch, arch):
-    # The regrowth helper forced to a large value must not reach a non-Inkling 2 argv.
     _b, before = _launch(
         tmp_path / "a", monkeypatch, [(0, 48000, 49140)], ink.NEW_CUDA, arch = arch, n_ctx = 32768
     )
@@ -308,8 +300,7 @@ def _margins_with_and_without_regrowth(tmp_path, monkeypatch, memory, fraction, 
 
 
 def test_regrowth_sits_on_the_floored_margin_under_a_full_budget(tmp_path, monkeypatch):
-    # A 100% budget on a 48 GB card asks for a margin below the 512 MiB floor; the growth goes
-    # on top of the floored margin instead of being eaten by the negative balance.
+    # A margin below the 512 MiB floor gets the growth on top of the floored value.
     regrowth, with_growth, without = _margins_with_and_without_regrowth(
         tmp_path, monkeypatch, [(0, 48000, 49140)], 1.0, per_device = False
     )
@@ -318,8 +309,7 @@ def test_regrowth_sits_on_the_floored_margin_under_a_full_budget(tmp_path, monke
 
 
 def test_regrowth_sits_on_each_floored_per_device_margin(tmp_path, monkeypatch):
-    # 98%: the 48 GB card stays above the floor (533 MiB), the 80 GB card hits it; little free
-    # memory keeps the load on llama.cpp's fitter.
+    # At 98% the 48 GB card stays above the margin floor and the 80 GB card hits it.
     regrowth, with_growth, without = _margins_with_and_without_regrowth(
         tmp_path, monkeypatch, [(0, 20000, 49140), (1, 30000, 81559)], 0.98, per_device = True
     )

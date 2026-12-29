@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Publish Diffusers offload tiers so 24-48 GB cards avoid the slower GGUF row; 864x480 must not 422."""
+"""Diffusers offload tiers let 24-48 GB cards avoid GGUF; 864x480 must not 422."""
 
 import ast
 import importlib
@@ -28,7 +28,7 @@ def test_the_tiers_are_published_on_the_system_route():
 
 
 class _Uninstalled:
-    """Import hook. A None in sys.modules will not do: diffusion_compiling takes the key for a loaded torch."""
+    """A None in sys.modules won't do: diffusion_compiling takes the key for a loaded torch."""
 
     names = ("torch", "diffusers", "torchao")
 
@@ -167,7 +167,7 @@ _STREAMED_SET_TIER_GIB = _streamed_set_tier_gib()
 def test_each_widening_follows_the_kill_switch_of_the_behaviour_it_relies_on(
     monkeypatch, te_stream, arena, expected
 ):
-    # Each wide tier depends on its streaming behaviour; disabling one must withdraw only its widening.
+    # Disabling a streaming behaviour must withdraw only its own widening.
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     for name, value in (
         ("UNSLOTH_H3_TE_STREAM", te_stream),
@@ -203,7 +203,7 @@ def test_a_streamed_int8_set_is_priced_at_the_measured_floor_not_the_component_s
     )
     assert summed == pytest.approx(64.5)
     assert streamed == H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB < summed
-    # A 58 GiB cgroup (62.3 GB) holds the measured set: main renders it there.
+    # A 58 GiB cgroup (62.3 GB) holds the streamed set.
     assert streamed < 58 * 2**30 / 1e9
     assert estimate_h3_diffusers_host_ram_gb(
         30.0, text_encoder_gb = 66.7, transformer_gb = 20.3, text_encoder_streamed = True
@@ -231,7 +231,7 @@ def test_the_guard_prices_a_streamed_conditioner_at_the_streamed_set_floor(monke
 
 
 def test_the_vram_tier_admits_only_cards_that_render_the_default_request(monkeypatch):
-    """The picker's tier keeps the old charge, so 12 GB cards are not in it (see test_h3_12gb_picker_row.py)."""
+    """The picker's tier excludes 12 GB cards (see test_h3_12gb_picker_row.py)."""
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     monkeypatch.delenv("UNSLOTH_H3_TE_STREAM", raising = False)
     from core.inference.video_families import detect_video_family

@@ -1873,11 +1873,11 @@ def test_fallback_build_releases_the_speculative_encoder(tmp_path, monkeypatch):
     # An input embedding that is not a plain nn.Embedding sends the build back to laya's own builder.
     monkeypatch.setattr(ModernBertModel, "get_input_embeddings", lambda self: torch.nn.Identity())
     gc.collect()
-    before = sum(isinstance(o, ModernBertModel) for o in gc.get_objects())
+    before = sum(issubclass(type(o), ModernBertModel) for o in gc.get_objects())
     during = []
 
     def original(cfg, encoder_dir = None):
-        during.append(sum(isinstance(o, ModernBertModel) for o in gc.get_objects()))
+        during.append(sum(issubclass(type(o), ModernBertModel) for o in gc.get_objects()))
         return "laya"
 
     assert laya_runtime._build_model(cfg, encoder_dir, original) == "laya"

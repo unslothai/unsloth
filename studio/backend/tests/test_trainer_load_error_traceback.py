@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#15583: a failed training model load logs its traceback, so a bare "[WinError 6]" names the failing call."""
+"""#15583: a failed training model load must log its traceback."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stubs a dep the backend pytest job lacks, so collection succeeds; real installs are left alone."""
     if name in sys.modules:
         return
     try:
@@ -92,6 +91,5 @@ def test_model_load_error_is_logged_with_its_traceback(monkeypatch, error):
     message, kwargs, active = recorder.errors[-1]
     assert message.startswith("Error loading model:")
     assert kwargs.get("exc_info") is True
-    # Logged inside the handler, so exc_info=True resolves to the load's own exception.
     assert active is error
     assert progress_errors[-1] == str(error)

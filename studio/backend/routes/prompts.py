@@ -3,7 +3,7 @@
 
 """Prompt storage API routes backed by studio.db."""
 
-from typing import Annotated
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -32,6 +32,8 @@ class PromptEntry(BaseModel):
     text: str = Field(max_length = 100_000)
     createdAt: SqliteInt
     updatedAt: SqliteInt
+    kind: Optional[Literal["image", "video", "audio", "music"]] = None
+    itemId: Optional[str] = Field(default = None, max_length = 512)
 
 
 class PromptList(BaseModel):

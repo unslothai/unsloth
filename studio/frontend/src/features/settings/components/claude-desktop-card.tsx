@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { authFetch } from "@/features/auth";
 import { useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useState } from "react";
 import { AgentIcon } from "./agent-command-block";
 import {
@@ -111,11 +112,18 @@ export function ClaudeDesktopCard() {
           {status.connected && status.model ? ` · ${status.model}` : ""}
         </span>
         <span
-          className={
-            error ? "text-xs text-destructive" : "text-xs text-muted-foreground"
-          }
+          className={cn(
+            "text-xs",
+            error
+              ? "text-destructive"
+              : status.notice
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-muted-foreground",
+          )}
         >
-          {error ?? t("settings.agents.claudeDesktop.description")}
+          {error ??
+            status.notice ??
+            t("settings.agents.claudeDesktop.description")}
         </span>
       </div>
       {intents.map((intent) => (

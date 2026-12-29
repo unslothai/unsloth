@@ -13,6 +13,7 @@ from typing import Optional
 import pytest
 
 from storage import studio_db
+from hub.services.models.folder_browser import _is_path_inside_allowlist
 from utils.paths import external_media
 
 
@@ -252,7 +253,6 @@ def test_legacy_browse_allowlist_includes_linux_run_media_mounts(monkeypatch, tm
     function_names = {
         "_build_browse_allowlist",
         "_browse_relative_parts",
-        "_is_path_inside_allowlist",
         "_match_browse_child",
         "_normalize_browse_request_path",
         "_resolve_browse_target",
@@ -304,6 +304,7 @@ def test_legacy_browse_allowlist_includes_linux_run_media_mounts(monkeypatch, tm
         "Optional": Optional,
         "_safe_is_dir": lambda p: Path(p).is_dir(),
         "_resolve_hf_cache_dir": lambda: tmp_path / "missing-hf",
+        "_is_path_inside_allowlist": _is_path_inside_allowlist,
         "logger": SimpleNamespace(debug = lambda *_args, **_kwargs: None),
     }
     exec(compile(module, "<extracted routes/models.py>", "exec"), ns)

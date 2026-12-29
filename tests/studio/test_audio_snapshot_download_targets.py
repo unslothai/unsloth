@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spark-TTS must go to the shared HF cache, not a relative local_dir resolved against the CWD."""
+"""Spark-TTS must use the shared HF cache, not a local_dir relative to the CWD."""
 
 from __future__ import annotations
 
@@ -75,7 +75,6 @@ def _is_anchored(
     assigned: dict[str, ast.expr],
     depth: int = 0,
 ) -> bool:
-    """True when the target is built from an explicit base rather than the CWD."""
     if depth > 3:
         return False
     if isinstance(expr, ast.Name):

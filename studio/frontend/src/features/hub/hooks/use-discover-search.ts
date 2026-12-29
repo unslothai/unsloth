@@ -95,7 +95,6 @@ function discoverErrorTitle(kind: DiscoverErrorKind, hub: string): string {
   }
 }
 
-// Toast history retains the callback after the catalog unmounts.
 function useDiscoverRetry(retrySearch: () => void) {
   return useCallback(() => {
     clearRemoteBackoff();
@@ -133,12 +132,10 @@ export function useDiscoverSearch({
 }): DiscoverSearch {
   const { phase, failure } = useHubAvailability();
   const hub = useHubName();
-  // "probing" counts: a lapsed backoff is when the next request should test the network.
   const canProbe = phase !== "unavailable";
-  // Only a success promotes to "available", never a lapsed backoff.
   const online = phase === "available";
 
-  // Gated on the live backoff only, or typing through an outage re-arms the window each tick.
+  // Gated on live backoff only, or typing through an outage re-arms it.
   const modelSearch = useHubModelSearch(debouncedQuery, {
     accessToken,
     sortBy,
@@ -154,7 +151,7 @@ export function useDiscoverSearch({
   });
   const datasetSearch = useHubDatasetSearch(debouncedQuery, {
     accessToken,
-    // Not folded into `enabled`, which returns [] when false and would blank rendered rows.
+    // Not in `enabled`: false returns [] and would blank rendered rows.
     enabled: isDiscoverTab && isDatasetMode,
     paused: !canProbe,
     sortBy: hubListingSort(sortBy),
@@ -179,7 +176,6 @@ export function useDiscoverSearch({
     ? datasetSearch.needsRestart
     : modelSearch.needsRestart;
   const searchError = isDiscoverTab ? rawSearchError : null;
-  // A 401 is not a network failure. Memoised: the toast effect depends on it.
   const searchFailure = useMemo(
     () =>
       isDiscoverTab
@@ -189,7 +185,7 @@ export function useDiscoverSearch({
   );
   const fetchMore = useCallback(() => {
     if (!canProbe || !hasMore) return false;
-    // A failed page took the iterator with it; resuming would silently end pagination.
+    // A failed page killed the iterator; resuming would silently end pagination.
     if (needsRestart()) {
       retrySearch();
       return true;
@@ -218,10 +214,9 @@ export function useDiscoverSearch({
     });
   }, [isDiscoverTab, searchError, searchFailure, online, handleRetrySearch, hub]);
 
-  // Driven by a successful request, never a lapsed timer (that caused an offline/online loop).
+  // Reconnect needs a successful request; a lapsed timer causes an offline/online loop.
   const wasUnavailableRef = useRef(phase !== "available");
   const lastReconnectAtRef = useRef(0);
-  // Latched while this feed has a request in flight so the reconnect effect knows whose recovery it is.
   const selfProbedRef = useRef(false);
   useEffect(() => {
     if (isLoading || isLoadingMore) {
@@ -240,7 +235,7 @@ export function useDiscoverSearch({
         toast.success("Back online", {
           description: "Refreshing the discovery feed.",
         });
-        // Only when another surface proved reachability; our own success already rendered results.
+        // Our own successful request already rendered its results.
         if (!selfProbed) retrySearch();
       }
     }

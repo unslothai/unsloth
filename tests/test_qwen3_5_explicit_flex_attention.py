@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""attn_implementation="flex_attention" on Qwen3.5 (#22204): transformers leaves
-`_supports_flex_attn` unset for qwen3_5, so an explicit request must opt the architecture in,
-not only the large-head-dim routing (which a card whose SDPA reaches cuDNN at head_dim 256, or
-lacks the shared memory, never takes)."""
+"""#22204: an explicit flex_attention request must opt qwen3_5 in."""
 
 import pytest
 
@@ -70,8 +67,6 @@ def test_explicit_flex_request_builds_the_model(_no_head_dim_preference, class_n
         cls, config, requested_attn_implementation = "flex_attention"
     )
     assert impl == "flex_attention"
-    # transformers validates the request at init: on main this raised
-    # "Qwen3_5ForConditionalGeneration does not support ... flex_attention".
     model = cls._from_config(config, attn_implementation = impl)
     assert model.config._attn_implementation == "flex_attention"
 
@@ -94,8 +89,7 @@ def test_kill_switch_still_refuses(_no_head_dim_preference, monkeypatch):
 
 
 def test_explicit_request_does_not_opt_in_other_architectures(_no_head_dim_preference):
-    # GIT carries the interface markers but its decoder only takes eager; the class flag would
-    # outlive the failed load and route later default loads to flex.
+    # GIT's decoder only takes eager; a leaked class flag would route later default loads to flex.
     git = pytest.importorskip("transformers.models.git.modeling_git")
     from transformers import GitConfig
 
