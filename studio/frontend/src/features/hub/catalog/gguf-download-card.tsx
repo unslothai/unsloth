@@ -297,6 +297,7 @@ function runSelection(variant: GgufVariantDetail): HubModelRunSelection {
   return {
     ggufVariant: variant.quant,
     ggufFilename: variant.filename,
+    audioTools: variant.audio_tools,
     expectedBytes:
       variant.download_size_bytes && variant.download_size_bytes > 0
         ? variant.download_size_bytes
@@ -703,6 +704,7 @@ export function GgufDownloadCard({
   preferredFile = null,
 
   preferredFileIntent = 0,
+  startQuant = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -726,6 +728,7 @@ export function GgufDownloadCard({
   preferredFile?: string | null;
 
   preferredFileIntent?: number;
+  startQuant?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -842,13 +845,20 @@ export function GgufDownloadCard({
     overrideFromState &&
     selectedQuantState.adopted === true &&
     sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
+  const first = sortedVariants?.[0];
+  const start = startQuant
+    ? sortedVariants?.find((v) => ggufVariantsMatch(v.quant, startQuant))
+    : undefined;
+  const firstDoesTheJob =
+    first?.downloaded === true &&
+    first.audio_tools?.some((tool) => start?.audio_tools?.includes(tool)) === true;
   const selectedQuant =
     (selectedQuantOverride && !adoptedOverOnDevice
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
         )?.quant
       : null) ??
-    sortedVariants?.[0]?.quant ??
+    (firstDoesTheJob ? first : (start ?? first))?.quant ??
     null;
   const selected =
     sortedVariants?.find((v) => ggufVariantsMatch(v.quant, selectedQuant)) ??

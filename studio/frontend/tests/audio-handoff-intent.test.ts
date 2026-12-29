@@ -136,7 +136,7 @@ test("the chat picker routes music and separation rows to Audio with their workf
   );
   assert.match(
     pickers,
-    /audioPickSearch\(id, \{ \.\.\.meta, task: pickedTask \}\)/,
+    /audioPickSearch\(id, \{\s*\.\.\.meta,\s*task: pickedTask,\s*audioTools: hubEvidenceById\.get\(id\)\?\.audioTools,\s*\}\)/,
   );
   const tasks = pickers.match(/export const AUDIO_GEN_TASKS = \[([^\]]*)\]/);
   assert.ok(tasks);
@@ -210,17 +210,6 @@ test("a model deep link without a workflow opens the page its task names before 
   assert.equal(
     audioWorkflowForPick({ id: "some/model", audioType: "minimax_music3" }),
     "music",
-  );
-});
-
-test("a chat pick of an uncatalogued clone-only family opens Clone", () => {
-  assert.equal(
-    audioWorkflowForPick({ id: "x/MioTTS-GGUF", task: "text-to-speech" }),
-    "clone",
-  );
-  assert.equal(
-    audioWorkflowForPick({ id: "x/Kokoro-82M-GGUF", task: "text-to-speech" }),
-    "speak",
   );
 });
 

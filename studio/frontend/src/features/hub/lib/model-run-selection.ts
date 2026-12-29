@@ -25,6 +25,7 @@ export interface HubModelRunSelection {
   /** ggufVariant is an MLX precision folder; the load fetches it. */
   precisionFolder?: boolean;
   downloaded?: boolean;
+  audioTools?: readonly string[] | null;
 }
 
 function isPresent(value: string | null | undefined): value is string {
@@ -180,6 +181,8 @@ export function hubModelRunsOnAudioPage(
   if (!id || !routableToMediaPage(model.kind, model.localSource)) return false;
   // The shared audio.cpp repo's many models are listed on the Audio page.
   if (id.toLowerCase() === AUDIO_CPP_REPO.toLowerCase()) return false;
+  if (model.audioUnsupported) return false;
+  if (model.audioTools?.length) return true;
   task = hubAudioTask(model, task);
   const audioType = model.audioType ?? null;
   if (audioWorkflowForPick({ id, task, audioType }) === null) return false;
@@ -210,10 +213,24 @@ const LLAMA_CPP_GGUF_LIBRARIES: ReadonlySet<string> = new Set([
   "llama.cpp",
 ]);
 
+export function hubSelectionRunsInChat(
+  model: SelectedModelView,
+  selection: HubModelRunSelection,
+): boolean {
+  return (
+    model.runtimeCanChat &&
+    Boolean(model.audioTools?.length) &&
+    Boolean(selection.ggufVariant) &&
+    !selection.audioTools?.length
+  );
+}
+
 export function hubAudioRunRefused(
   model: SelectedModelView,
   task: string | null,
 ): boolean {
+  if (model.audioUnsupported) return true;
+  if (model.audioTools?.length) return false;
   const id = model.hubRepoId;
   if (!id || !routableToMediaPage(model.kind, model.localSource)) return false;
   const audioTask = hubAudioTask(model, task);
@@ -245,7 +262,7 @@ export function isHubModelRunEligible({
   mediaRuntime: boolean;
   nonGgufRuntimeAvailable: boolean;
 }): boolean {
-  if (!model || isDataset) {
+  if (!model || isDataset || model.audioUnsupported) {
     return false;
   }
 

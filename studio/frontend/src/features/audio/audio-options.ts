@@ -5,6 +5,13 @@ export type AudioOptionType = "bool" | "int" | "float" | "string" | "enum";
 export type AudioOptionValue = boolean | number | string;
 export type AudioOptionValues = Record<string, AudioOptionValue>;
 
+export interface AudioVoiceFacts {
+  id: string;
+  name: string;
+  gender?: string | null;
+  language?: string | null;
+}
+
 export interface AudioOptionSpec {
   name: string;
   type: AudioOptionType;
@@ -13,6 +20,7 @@ export interface AudioOptionSpec {
   min?: number | null;
   max?: number | null;
   values?: readonly string[] | null;
+  voices?: readonly AudioVoiceFacts[] | null;
   required?: boolean | null;
 }
 
@@ -26,6 +34,11 @@ const OPTION_TYPES: ReadonlySet<string> = new Set([
 
 const finite = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
+
+const isVoiceFacts = (value: unknown): value is AudioVoiceFacts => {
+  const { id, name } = (value ?? {}) as Partial<AudioVoiceFacts>;
+  return typeof id === "string" && typeof name === "string" && name !== "";
+};
 
 export function parseAudioOptions(raw: unknown): AudioOptionSpec[] {
   if (!Array.isArray(raw)) return [];
@@ -51,6 +64,7 @@ export function parseAudioOptions(raw: unknown): AudioOptionSpec[] {
       values,
       required: item.required === true,
     };
+    if (Array.isArray(item.voices)) spec.voices = item.voices.filter(isVoiceFacts);
     spec.default = coerceAudioOptionValue(spec, item.default) ?? null;
     specs.push(spec);
   }
@@ -255,6 +269,17 @@ export function audioVoiceLabel(voice: string, family?: string | null): string {
   if (family === "pocket_tts" && (POCKET_WOMEN.has(voice) || POCKET_MEN.has(voice)))
     return `${name} (${POCKET_WOMEN.has(voice) ? "female" : "male"})`;
   return name;
+}
+
+export function optionVoiceLabel(
+  spec: AudioOptionSpec | undefined,
+  voice: string,
+  family?: string | null,
+): string {
+  const facts = spec?.voices?.find(({ id }) => id === voice);
+  if (!facts) return audioVoiceLabel(voice, family);
+  const about = [facts.language, facts.gender].filter(Boolean).join(", ");
+  return about ? `${facts.name} (${about})` : facts.name;
 }
 
 export function audioOptionFloatStep(min: number, max: number): number {
