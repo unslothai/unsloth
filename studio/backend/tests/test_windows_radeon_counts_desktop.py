@@ -157,7 +157,7 @@ def test_qwen4_keeps_lending_its_unused_kv(plans, held, ram):
 
 @pytest.mark.parametrize("held", HELD)
 def test_a_prompt_buffer_made_on_a_full_card_stays_in_video_memory(plans, held):
-    # #27950: prompt buffers in system RAM made long prompts 3 to 7 times slower.
+    # #27950: system-RAM prompt buffers made long prompts 3 to 7 times slower.
     _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{QWEN}|v16|g4|r64|auto"))
     others = free - (total - held) if held else 0
     row = plans[_cid(QWEN, held)]
