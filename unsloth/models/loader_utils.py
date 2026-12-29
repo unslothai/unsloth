@@ -8173,12 +8173,16 @@ def _resolve_checkpoint_tokenizer_name(
     kwargs,
     require_processor = False,
     hub_adapter = None,
+    fast_inference = False,
 ):
     """Always pops tokenizer_name from kwargs, since callers also pass it explicitly downstream."""
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
     if hub_adapter is not None and not os.path.isdir(old_model_name):
+        # load_vllm uses the base tokenizer and accepts no separate tokenizer or revision.
+        if fast_inference:
+            return None
         return _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
     has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
     if not (has_config and _has_local_tokenizer_files(old_model_name)):

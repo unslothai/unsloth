@@ -3029,12 +3029,12 @@ class FastLanguageModel(FastLlamaModel):
             use_gradient_checkpointing, max_seq_length, dtype
         )
 
-        tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name, kwargs, False, hub_adapter
-        )
-
         if fast_inference:
             fast_inference, model_name = fast_inference_setup(model_name, model_config)
+
+        tokenizer_name = _resolve_checkpoint_tokenizer_name(
+            old_model_name, kwargs, False, hub_adapter, fast_inference
+        )
 
         # For PEFT, model_name is the base model here, while `revision` names the adapter.
         if not is_peft:
@@ -3303,6 +3303,7 @@ from ..kernels import (
 from .vision import (
     FastBaseModel,
     _audio_lm_class,
+    _config_maps_audio_auto_class,
     _is_text_seq2seq_config,
     restore_embedding_for_trained_tokens,
 )
@@ -3317,6 +3318,20 @@ try:
     AutoModelForVision2Seq = AutoModelForImageTextToText
 except:
     from transformers import AutoModelForVision2Seq
+
+
+def _checkpoint_needs_processor(config):
+    if _is_text_seq2seq_config(config):
+        return False
+    return (
+        _has_vision_config(config)
+        or any(
+            name.endswith("ForConditionalGeneration")
+            for name in (getattr(config, "architectures", None) or ())
+        )
+        or getattr(config, "audio_config", None) is not None
+        or _config_maps_audio_auto_class(config)
+    )
 
 
 class FastModel(FastBaseModel):
@@ -4297,15 +4312,12 @@ class FastModel(FastBaseModel):
                 supports_sdpa = False
         auto_model = _compiled_auto_model(auto_model)
 
-        # A VLM checkpoint dir also needs local processor files; else the base repo's tokenizer is used.
-        _ckpt_arch = getattr(model_config, "architectures", None) or []
-        _ckpt_is_vlm = any(
-            x.endswith("ForConditionalGeneration") for x in _ckpt_arch
-        ) or _has_vision_config(model_config)
-        # T5 / BART end in ForConditionalGeneration too but ship a tokenizer, not a processor.
-        _ckpt_is_vlm = _ckpt_is_vlm and not _is_text_seq2seq_config(model_config)
         tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name, kwargs, _ckpt_is_vlm, hub_adapter
+            old_model_name,
+            kwargs,
+            _checkpoint_needs_processor(model_config),
+            hub_adapter,
+            fast_inference,
         )
 
         _qwen3_asr_key_mapping = None

@@ -24,6 +24,7 @@ def resolve(request, tmp_path, monkeypatch):
         require_processor = False,
         revision = None,
         kwargs = None,
+        fast_inference = False,
     ):
         files = ("adapter_config.json", "adapter_model.safetensors", *files)
         listing = SimpleNamespace(siblings = [SimpleNamespace(rfilename = name) for name in files])
@@ -38,7 +39,7 @@ def resolve(request, tmp_path, monkeypatch):
             (snapshot / name).write_text("{}")
         hub = dict(token = None, revision = revision, cache_dir = str(tmp_path))
         name = L._resolve_checkpoint_tokenizer_name(
-            REPO, {} if kwargs is None else kwargs, require_processor, hub
+            REPO, {} if kwargs is None else kwargs, require_processor, hub, fast_inference
         )
         return "adapter" if name == (REPO if online else str(snapshot)) else name
 
@@ -79,6 +80,16 @@ def test_a_vision_adapter_also_needs_its_processor(resolve):
 
 def test_a_vision_adapter_with_a_processor_keeps_it(resolve):
     assert resolve((*WHOLE, "processor_config.json"), require_processor = True) == "adapter"
+
+
+def test_fast_inference_keeps_the_engine_tokenizer(resolve):
+    assert resolve(WHOLE, fast_inference = True) is None
+
+
+def test_speech_without_architectures_needs_a_processor(resolve):
+    from transformers import Wav2Vec2Config
+    from unsloth.models.loader import _checkpoint_needs_processor
+    assert resolve(WHOLE, require_processor = _checkpoint_needs_processor(Wav2Vec2Config())) is None
 
 
 def test_an_explicit_tokenizer_name_wins(resolve):
