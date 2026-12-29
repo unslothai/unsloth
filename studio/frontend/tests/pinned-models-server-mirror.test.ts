@@ -335,3 +335,22 @@ test("a pin added while storage refused writes survives a reload once it accepts
   assert.deepEqual(server.pinned, ["b", "a"]);
   assert.deepEqual(pinned(), ["b", "a"]);
 });
+
+test("a connected pin storage once refused stays removed when another browser removes it", async (t) => {
+  reset();
+  const connected = () => usePinnedConnectedModelsStore.getState();
+  const { server } = serve({ connected: ["a"] });
+  await syncPins();
+  const acceptWrites = refuseStorageWrites(t);
+  connected().togglePinnedConnected("b");
+  await syncPins();
+  assert.deepEqual(server.connected, ["b", "a"]);
+  acceptWrites();
+  await syncPins();
+  server.connected = ["a"];
+  await syncPins();
+  assert.deepEqual(connected().pinned, ["a"]);
+  connected().togglePinnedConnected("c");
+  await syncPins();
+  assert.deepEqual(server.connected, ["c", "a"]);
+});

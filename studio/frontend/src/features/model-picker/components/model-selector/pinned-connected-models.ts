@@ -171,7 +171,11 @@ function reloadFromRecord(): void {
   });
 }
 
-onPinsRestored("connected", reloadFromRecord);
+onPinsRestored("connected", () => {
+  storageWritable = true;
+  unpersisted.clear();
+  reloadFromRecord();
+});
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
