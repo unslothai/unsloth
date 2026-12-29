@@ -4,6 +4,7 @@
 """An audio request to a repo of several models loads the file that does what was asked."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -150,6 +151,7 @@ def index(hub, monkeypatch):  # noqa: F811
         return {REPO: entry} if entry else {}
 
     monkeypatch.setattr(local_model_resolver, "_index", read)
+    monkeypatch.setattr(local_model_resolver, "index_is_built", lambda: False)
     return read
 
 
@@ -216,6 +218,17 @@ def test_a_chat_opens_a_file_the_loader_has(hub, index):  # noqa: F811
     assert inf._chat_file_ref(REPO) == REPO
     _put(new, "chat-Q8_0.gguf", chat)
     assert _file_of_a_chat(index) == str(new / "chat-Q8_0.gguf")
+
+
+def test_a_chat_request_does_not_wait_for_a_new_scan(hub, index, monkeypatch):  # noqa: F811
+    _with_chat_file(hub)
+    built = (time.monotonic() - 60, index())
+    monkeypatch.setattr(local_model_resolver, "_snapshot", lambda: built)
+    monkeypatch.setattr(local_model_resolver, "index_is_built", lambda: True)
+    monkeypatch.setattr(local_model_resolver, "_index", lambda: pytest.fail("scanned again"))
+    warmed = []
+    monkeypatch.setattr(local_model_resolver, "warm_index_soon", lambda: warmed.append(1))
+    assert inf._chat_file_ref(REPO) == f"{REPO}:Chat/chat-Q4_K_M" and warmed
 
 
 def test_the_codec_of_another_engine_is_no_chat_model(loads, hub, index):  # noqa: F811
@@ -301,6 +314,19 @@ def test_a_repo_with_a_chat_file_is_audio_only_when_an_audio_file_is_named(hub):
     assert _audio_cpp_repo_audio_type(REPO, None, True) is None
     assert audio_cpp_audio_type(REPO) is None
     assert audio_cpp_audio_type(f"{REPO}:kokoro-q8_0") == "audiocpp_tts"
+
+
+def test_a_folder_of_the_shared_repo_stays_audio_beside_an_unknown_file(hub):  # noqa: F811
+    from core.inference.native_audio import audio_cpp_audio_type
+
+    folder, snap = f"{acm.AUDIO_CPP_REPO}/Kokoro-82M-GGUF", _snapshot(hub)
+    _put(snap, "Kokoro-82M-GGUF/notes-Q4_K_M.gguf", _gguf_bytes(arch = "llama"))
+    voice = _gguf_bytes(family = "kokoro_tts", spec = {"tasks": ["tts"]})
+    _put(snap, "Kokoro-82M-GGUF/kokoro-q8_0.gguf", voice)
+    acm.forget()
+    assert acm.resolve(folder, network = False).others
+    assert audio_cpp_audio_type(folder) == "audiocpp_tts"
+    assert inf._chat_file_ref(folder) == folder
 
 
 def test_transcription_only_is_still_refused_for_speech(loads):

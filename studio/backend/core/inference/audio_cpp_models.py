@@ -3281,8 +3281,8 @@ def is_audio_cpp_repo(identifier: Optional[str]) -> bool:
 
 
 def is_chat_by_name(model: "AudioCppModel", identifier: str) -> bool:
-    """A repo of chat and audio files, named without a file, is a chat model."""
-    return bool(model.others) and split_variant_ref(identifier)[1] is None
+    """A repo of chat and audio files, named without a file, is a chat model; a folder names its own."""
+    return bool(model.others) and not model.folder and split_variant_ref(identifier)[1] is None
 
 
 def is_spec_vouched_id(identifier: Optional[str]) -> bool:

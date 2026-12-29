@@ -1252,7 +1252,13 @@ def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
     """The complete GGUFs a load of the repo can pick: variant, path in the repo, path on disk."""
     from pathlib import Path
 
-    entry = _index().get(repo_id.lower())
+    # Asked on chat requests, so a built index is read as it is and refreshed in the background.
+    if index_is_built():
+        index = _snapshot()[1]
+        warm_index_soon()
+    else:
+        index = _index()
+    entry = index.get(repo_id.lower())
     if entry is None:
         return []
     root = Path(entry.load_path)

@@ -13725,7 +13725,12 @@ def _audio_cpp_switch_target(
 ) -> Optional[tuple]:
     """HF cache only: the local index can't key umbrella ids, and llama-server must not get audio.cpp GGUFs."""
     from core.inference import audio_cpp_files
-    from core.inference.audio_cpp_models import parse_identifier, resolve, split_variant_ref
+    from core.inference.audio_cpp_models import (
+        is_chat_by_name,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
     from core.inference.audio_cpp_server import model_runtime_problem
 
     if not isinstance(requested_model, str):
@@ -13739,7 +13744,7 @@ def _audio_cpp_switch_target(
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
         return None
     if model is not None and not (named or ref.variant_hint):
-        if model.others and not workflow:
+        if is_chat_by_name(model, requested_model) and not workflow:
             return None
         if workflow:
             # The repo's first file can be another kind of model than the one asked for.
@@ -13765,6 +13770,8 @@ def _chat_variant(model) -> Optional[str]:
     from utils.models.gguf_metadata import read_gguf_architecture
     from utils.models.model_config import _pick_best_gguf
 
+    if model.folder:
+        return None
     others = {f.path for f in model.others if not is_companion_gguf_path(f.path)}
     chats = {}
     for variant, name, path in local_gguf_files(model.repo_id) if others else ():
