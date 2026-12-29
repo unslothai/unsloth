@@ -1931,11 +1931,19 @@ export async function listChatMessages(
 type MessagesBatch = {
   messagesByThreadId: Record<string, MessageRecord[]>;
   revisions?: Record<string, string> | null;
+  /** Threads left for the next page; the first goes on after the message `after`. */
+  rest?: string[];
+  after?: string | null;
 };
 
 async function fetchMessagesBatch(
   threadIds: string[],
-  options: { view?: "search"; knownRevisions?: Record<string, string> },
+  options: {
+    view?: "search";
+    knownRevisions?: Record<string, string>;
+    pageBytes?: number;
+    after?: string | null;
+  },
 ): Promise<MessagesBatch> {
   const response = await authFetch("/api/chat/messages:batch", {
     method: "POST",
@@ -1982,19 +1990,38 @@ export async function batchListChatSearchMessages(
     const revision = known.get(id);
     if (revision !== undefined) knownRevisions.push([id, revision]);
   }
-  const data = await fetchMessagesBatch(threadIds, {
-    view: "search",
-    knownRevisions: Object.fromEntries(knownRevisions),
-  });
-  for (const id of threadIds) {
-    const revision = data.revisions?.[id];
-    if (typeof revision === "string") revisions.set(id, revision);
-    const list = data.messagesByThreadId[id];
-    if (!list && typeof revision === "string" && revision === known.get(id)) {
-      continue;
+  const knownThreads = Object.fromEntries(knownRevisions);
+  let asked = threadIds;
+  let after: string | null | undefined;
+  while (asked.length > 0) {
+    const data = await fetchMessagesBatch(asked, {
+      view: "search",
+      knownRevisions: knownThreads,
+      pageBytes: MESSAGES_PAGE_BYTES,
+      after,
+    });
+    const rest = data.rest ?? [];
+    for (const id of asked) {
+      const list = data.messagesByThreadId[id];
+      if (!list && rest.includes(id)) continue;
+      const revision = data.revisions?.[id];
+      const goesOn = Boolean(after) && id === asked[0];
+      const begun = goesOn ? messages.get(id) : undefined;
+      if (goesOn && (!begun || revision !== revisions.get(id))) {
+        // Written to between its pages: left out, the caller reads it on its own.
+        messages.delete(id);
+        revisions.delete(id);
+        continue;
+      }
+      if (typeof revision === "string") revisions.set(id, revision);
+      if (!list && typeof revision === "string" && revision === known.get(id)) {
+        continue;
+      }
+      messages.set(id, begun ? begun.concat(list ?? []) : list ?? []);
+      confirmChatMessages(id, list ?? []);
     }
-    messages.set(id, list ?? []);
-    confirmChatMessages(id, list ?? []);
+    asked = rest;
+    after = data.after;
   }
   return { messages, revisions };
 }

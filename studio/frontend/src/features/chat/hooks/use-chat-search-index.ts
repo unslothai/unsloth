@@ -220,11 +220,28 @@ async function listSearchMessages(
   return { messages, revisions };
 }
 
-function buildItemText(
+const WORK_SLICE_MS = 8;
+
+/** Nothing to wait for until a slice of work is over; then the page gets its turn. */
+function workSlices(): () => Promise<void> | undefined {
+  let start = performance.now();
+  return () => {
+    if (performance.now() - start <= WORK_SLICE_MS) return undefined;
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        start = performance.now();
+        resolve();
+      }, 0);
+    });
+  };
+}
+
+async function buildItemText(
   title: string,
   threadIds: string[],
   messagesByThread: ReadonlyMap<string, MessageRecord[]>,
-): Pick<ItemText, "empty" | "searchText" | "userSearchText"> {
+  pause: () => Promise<void> | undefined,
+): Promise<Pick<ItemText, "empty" | "searchText" | "userSearchText">> {
   const merged: MessageRecord[] = [];
   for (const tid of threadIds) {
     const arr = messagesByThread.get(tid);
@@ -236,6 +253,8 @@ function buildItemText(
   const userParts: string[] = [folded];
   const allParts: string[] = [folded];
   for (const m of merged) {
+    const turn = pause();
+    if (turn) await turn;
     const raw = extractText(m);
     if (!raw) continue;
     const text = foldSearchText(raw);
@@ -378,16 +397,14 @@ export async function buildChatSearchIndex(
 
   const results: ChatSearchItem[] = [];
   const nextTexts = new Map<string, ItemText>();
-  let sliceStart = performance.now();
+  const pause = workSlices();
   for (const [key, { item, threadIds }] of itemThreadIds) {
-    if (performance.now() - sliceStart > 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      sliceStart = performance.now();
-    }
+    const turn = pause();
+    if (turn) await turn;
     if (obsolete()) return { items: [], complete: false };
     const loaded = threadIds.filter((id) => loadedIds.has(id));
     const kept = reusable.get(key);
-    const text = kept ?? buildItemText(item.title, loaded, messagesByThread);
+    const text = kept ?? (await buildItemText(item.title, loaded, messagesByThread, pause));
     for (const id of loaded) messagesByThread.delete(id);
     if (kept) {
       nextTexts.set(key, kept);
