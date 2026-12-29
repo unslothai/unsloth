@@ -808,6 +808,7 @@ def _other_owner_on(ordinal: Optional[int]) -> Optional[str]:
     """Call under the run lock, after the handover fence; ordinal None is Apple's Metal device."""
     try:
         from core.inference import gpu_arbiter
+
         if gpu_arbiter.benchmark_restoring():
             return gpu_arbiter.LLAMA_BENCH
         held = gpu_arbiter.residents()

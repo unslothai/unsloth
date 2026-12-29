@@ -191,7 +191,10 @@ async function readMeta(
     getJson("/api/system", signal),
   ]);
   const gpu = (hw?.gpu ?? null) as Record<string, unknown> | null;
-  const cards = vulkanCards(sys, status.resident_vulkan_mib);
+  const held = status.resident_vulkan_mib;
+  const cards = vulkanCards(sys, held);
+  // Held on Vulkan by a card it couldn't look up: torch's name may be another card's.
+  const unnamed = !cards && Object.values(held ?? {}).some((mib) => mib > 0);
   const versions = (hw?.versions ?? null) as Record<string, unknown> | null;
   const cpu = (sys?.cpu ?? null) as Record<string, unknown> | null;
   const memory = (sys?.memory ?? null) as Record<string, unknown> | null;
@@ -204,8 +207,8 @@ async function readMeta(
       ? `CUDA ${str(versions?.cuda)}`
       : null;
   return {
-    gpu: cards?.name ?? str(gpu?.gpu_name),
-    vramGb: cards ? cards.gb || null : num(gpu?.vram_total_gb),
+    gpu: cards?.name ?? (unnamed ? null : str(gpu?.gpu_name)),
+    vramGb: cards ? cards.gb || null : unnamed ? null : num(gpu?.vram_total_gb),
     backend: str(llama?.backend),
     runtime,
     llamaTag: str(llama?.installed_tag),
