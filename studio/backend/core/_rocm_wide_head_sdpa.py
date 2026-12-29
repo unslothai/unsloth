@@ -99,7 +99,6 @@ def _card_untrusted(device: Any) -> bool:
 
 
 def linux_host_may_have_gfx11() -> bool:
-    """Whatever this torch does now: an older one here may have computed wide heads wrongly."""
     try:
         import torch
 

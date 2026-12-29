@@ -187,15 +187,12 @@ def test_kernels_the_probe_turned_off_do_not_count_as_wrong(
     [("gfx1151", True, True), ("gfx1151", False, True), ("gfx1201", True, False)],
 )
 def test_latents_from_a_wrong_vae_are_not_reused(linux_rocm, arch, takes, apart):
-    """Not after an update either: the new PyTorch refuses the head, the old one wrote the latents."""
     from core.training import diffusion_train_extras as X
-
     linux_rocm([arch], takes = takes)
     assert bool(X._latent_cache_salt()) is apart
 
 
 def test_a_card_is_judged_while_another_one_is_current(linux_rocm, monkeypatch):
-    """PyTorch's availability checks look at the current card, whatever card the tensor is on."""
     G = linux_rocm(["gfx1036", "gfx1100"])
     current = _one_current_card(monkeypatch, refusing = 0)
     assert G.linux_wide_heads_untrusted(torch.device("cuda", 1)) is True

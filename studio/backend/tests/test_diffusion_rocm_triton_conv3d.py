@@ -1156,7 +1156,7 @@ def test_a_child_that_starts_as_a_tight_clip_begins_is_ended(cold, monkeypatch):
     hold = R.hold_builds(True)
 
     def spawn(*_args, **_kw):
-        hold.__enter__()  # finds no child yet: this one is not registered
+        hold.__enter__()
         stopped.clear()
         return True
 

@@ -1086,7 +1086,6 @@ def _install(
     env_force = setting == "force" and I8.env_forced(policy)
     cards = [index] + [c for c in _secondary_cards(index, _dits(pipe)) if c != index]
     dits = {id(dit): dit for dit in ltx2.values()}.values() if rocm and not forced else ()
-    # hosted INT8 weights and GGUF each have their own list of cards
     closed = {(id(dit), card) for dit in dits for card in cards if not _ltx2_int8(dit, card)}
     report: dict = {}
     routed = 0

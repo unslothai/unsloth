@@ -260,7 +260,7 @@ def test_a_mixed_load_routes_on_the_listed_card_only(radeon, monkeypatch):
     archs[1] = "gfx1201"
     assert _load_attention(pipe) == I.BACKEND
     assert attn.processor._attention_backend.cards == {0: 8192, 1: 8192}
-    archs[1] = "gfx1200"  # measured for GGUF weights only, these are INT8
+    archs[1] = "gfx1200"
     assert _load_attention(pipe) == I.BACKEND
     assert attn.processor._attention_backend.cards == {0: 8192}
     archs[0] = "gfx1100"

@@ -154,7 +154,6 @@ def test_mixed_cards_are_judged_one_by_one(linux_rocm, sdpa_log):
 
 
 def test_a_card_is_judged_while_another_one_is_current(linux_rocm, sdpa_log, monkeypatch):
-    """PyTorch's availability checks look at the current card, whatever card the tensor is on."""
     linux_rocm([GFX1201, GFX1151], ["gfx1036", "gfx1151"])
     current = [0]
 

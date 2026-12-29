@@ -268,7 +268,7 @@ def test_a_load_that_needed_the_whole_card_is_not_limited_again(card):
 def test_the_first_clip_with_a_swapped_lora_leaves_room(card):
     pipe = SimpleNamespace()
     state = SimpleNamespace(device = "cuda", pipe = pipe)
-    R.new_kernels_ahead(pipe)  # no clip yet
+    R.new_kernels_ahead(pipe)
     assert [_limited(card, state) for _ in range(5)] == [True] * 4 + [False]
     R.new_kernels_ahead(pipe)
     assert [_limited(card, state) for _ in range(3)] == [True, False, False]

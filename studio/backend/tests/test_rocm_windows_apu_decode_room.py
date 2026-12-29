@@ -139,7 +139,6 @@ def test_a_higher_driver_reading_stands(apu):
 
 
 def test_a_decode_stays_in_memory_the_firmware_set_aside(apu, monkeypatch):
-    """128 GB, half of it for the GPU: a picture is held to that half, the counters also see shared memory."""
     gib = 1024 * MIB
     monkeypatch.setattr(host_memory, "system_total_mib", lambda: 63 * 1024)
     records = {LUID: {"dedicated_memory_bytes": 64 * gib}}

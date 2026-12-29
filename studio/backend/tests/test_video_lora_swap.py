@@ -108,7 +108,7 @@ def test_another_lora_is_what_a_load_with_it_gives(lora, loaded, rank):
     vars(pipe)[rocm_card_room._DONE_ATTR] = {"renders": 9, "loras": (), "whole": False}
     new = [(lora("two", rank), 0.7)]
     assert ask(new)
-    assert vars(pipe)[rocm_card_room._DONE_ATTR]["loras"] is None  # the next clip leaves room again
+    assert vars(pipe)[rocm_card_room._DONE_ATTR]["loras"] is None
     assert _same(pipe.transformer, new)
     assert all(a is b for a, b in zip(_b(pipe.transformer), params))
     assert video_lora.baked_lora_names(pipe) == ["two"]
