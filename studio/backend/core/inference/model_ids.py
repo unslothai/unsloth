@@ -155,6 +155,6 @@ def trains_as_deepseek_ocr(model, model_name: Optional[str] = None) -> bool:
 
 def model_changed_msg(kind: str) -> str:
     return (
-        f"Another {kind} model was loaded in a different window or on a different device. "
-        "Check the settings for the model shown now, then try again."
+        f"The {kind} model changed in another window or on another device. "
+        "Check the model and its settings, then try again."
     )

@@ -572,7 +572,7 @@ def test_a_page_that_shows_another_model_gets_no_clip_of_it(client, monkeypatch)
     for other in ({"gguf_filename": "other.gguf"}, {"h3_task": "ref2va"}):
         monkeypatch.setattr(_FakeBackend, "status", lambda self: {**real(self), **other})
         refused = client.post(url, json = {"prompt": "b"}, params = {"expect_model": shown})
-        assert refused.status_code == 409 and "Another video model" in refused.json()["detail"]
+        assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
         assert status()["model_ref"] != shown
     assert client.post(url, json = {"prompt": "c"}).status_code == 200
 

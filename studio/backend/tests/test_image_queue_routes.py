@@ -1046,7 +1046,7 @@ def test_a_page_that_shows_another_model_gets_no_picture_of_it(gated):
     ask = {"params": {"expect_model": shown}}
     for path, prompt in ((GENERATE, "direct"), (QUEUE, "queued")):
         refused = client.post(path, json = {"prompt": prompt}, **ask)
-        assert refused.status_code == 409 and "Another image model" in refused.json()["detail"]
+        assert refused.status_code == 409 and "The image model changed" in refused.json()["detail"]
     assert order == [] and _jobs(client) == []
     # Without the parameter nothing changes, and the page may ask again once it shows the new model.
     assert client.post(GENERATE, json = {"prompt": "without"}).status_code == 200
@@ -1087,4 +1087,4 @@ def test_with_nothing_loaded_the_page_reads_that_and_not_a_changed_model(client,
     assert client.get("/api/inference/images/status").json()["model_ref"] is None
     for path in (GENERATE, QUEUE):
         refused = client.post(path, json = {"prompt": "x"}, params = {"expect_model": "a:b"})
-        assert refused.status_code == 409 and "Another" not in refused.json()["detail"]
+        assert refused.status_code == 409 and "changed" not in refused.json()["detail"]
