@@ -184,7 +184,8 @@ def test_numeric_match_compares_assignments_by_name(answer, reply, score):
         ("q = 2, p = 7", "p = 7\n\tq = 2", 1),
         ("q = 2, p = 7", "- $p = 7$\n- $q = 2$", 1),
         ("q = 2, p = 7", "q = 5\np = 7", 0),
-        ("q = 2, p = 7", "-q = 2\np = 7", 1),
+        ("q = 2, p = 7, r = 1", "p = 7, r = 1, -q = 2", 0),
+        ("-q = 2, p = 7, r = 1", "r = 1", 1),
         ("q = 2, p = 7", "q = \\sqrt{4} = 2\np = 7", 1),
         ("q = 2, p = 7", "q = 2, p = 7\nThe sum is 9.", 0),
         ("q = 2, p = 7", "For n = 14, p = 7, q = 2", 1),
@@ -193,6 +194,7 @@ def test_numeric_match_compares_assignments_by_name(answer, reply, score):
         ("q = 2, p = 7", "P = 7; Q = 2", 1),
         ("q = 2, p = 7", "(2, 7)", 1),
         ("q = 2, p = 7", "q = 2 cm, p = 7 cm", 1),
+        ("q = 2, p = 7", "q is two\np = 7", 1),
         ("a = 1, A = 2", "A = 1, a = 2", 0),
         (r"\alpha = 2, \varphi = 3", r"\phi = 3, \alpha = 2", 1),
         (r"\alpha = 2, \beta = 3", r"\alpha = 9, \beta = 3", 0),
@@ -211,22 +213,135 @@ def test_named_answers_do_not_take_points_from_right_replies(answer, reply, scor
     assert _score({"type": "numeric_match"}, completions, [answer]) == [score]
 
 
+_NAMED = r"\( q = 2, p = 7 \)"
+
+
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        (_NAMED, r"p = 7 \text{ and } q = 2", 1),
+        (_NAMED, r"p = 2 \text{ and } q = 7", 0),
+        (_NAMED, "q = 2, p = 7", 1),
+        (_NAMED, "(p, q) = (7, 2)", 1),
+        (_NAMED, "(p, q) = (2, 7)", 0),
+        (_NAMED, "(p = 7, q = 2)", 1),
+        (_NAMED, "$p=7$ and $q=2$", 1),
+        (_NAMED, "p = 7\nq = 2", 1),
+        (_NAMED, "\\[\np = 7\n\\]\n\\[\nq = 2\n\\]", 1),
+        (_NAMED, r"\begin{cases} p = 7 \\ q = 2 \end{cases}", 1),
+        (_NAMED, r"\begin{align} p &= 7 \\ q &= 2 \end{align}", 1),
+        (_NAMED, "**p = 7, q = 2**\n\nHope this helps!", 1),
+        (_NAMED, "First p = 1, q = 3.\nNo: p = 7 and q = 2", 1),
+        (_NAMED, "First p = 7, q = 2.\nThat fails, so p = 5 and q = 7", 0),
+        (_NAMED, "Take p = 7.\nThis is wrong.\nTake q = 2", 0),
+        (_NAMED, "We reject p = 7, q = 2; the answer is 9.", 0),
+        (_NAMED, "Not p = 7, q = 2.\nIt is 9.", 0),
+        (_NAMED, "p = 7x, q = 2", 0),
+        (_NAMED, "p = 7, r = 2", 0),
+        (_NAMED, "p = 7", 0),
+        (_NAMED, "7", 0),
+        (_NAMED, "(2, 7)", 1),
+        (_NAMED, "(7, 2)", 1),
+        (_NAMED, "(9, 7)", 0),
+        ("(x, y) = (3, 1)", "x = 3, y = 1", 1),
+        ("(x, y) = (3, 1)", "x = 1, y = 3", 0),
+        ("$(a,b,c)=(1,3,7)$", "(1, 3, 7)", 1),
+        (r"$x = \frac{1}{2}$ and $y = -1$", "(y, x) = (-1, 0.5)", 1),
+        ("(x = 1,000, y = 2)", "y = 2, x = 1000", 1),
+        ("x = 1000, y = 2", "y = 2, x = 1,000", 1),
+        ("a_1 = 1, a_2 = 5", "a_{2} = 5, a_{1} = 1", 1),
+        ("x = 2, y = 3", "a = 2, b = 3", 1),
+        ("x = 2, y = 3", "(3, 2)", 0),
+        ("a = 2, b = 3, c = 2", "(2, 3, 2) and (3, 2, 2)", 1),
+        ("x = 2, y = 3", "From x + y = 5 and x - y = -1 we get x = 2 and y = 3", 1),
+        (_NAMED, "(p,q) = (7,2)", 1),
+        (_NAMED, "(p,q) = (2,7)", 0),
+        (_NAMED, "So p = 7 and q = 2.\n\nHope this helps!", 1),
+        (_NAMED, "So the answer is $p = 7$, $q = 2$.", 1),
+        (_NAMED, "**p = 7, q = 2**", 1),
+        (_NAMED, "p=7", 0),
+        (_NAMED, "Two values, 2 and 7", 1),
+        (_NAMED, "p = 7.0, q = 2.0", 1),
+        (_NAMED, "p = 7 cm, q = 2 cm", 1),
+        (_NAMED, "q = 2, p = 14/2", 1),
+        ("(x, y) = (3, 1)", "(x,y)=(3,1)", 1),
+        ("(x, y) = (3, 1)", "x=1,y=3", 0),
+        ("x = 1, y = 2", r"x = 1 \quad y = 2", 1),
+        (r"$x = \frac{1}{2}$ and $y = -1$", "(y,x)=(-1,0.5)", 1),
+        (r"$x = \frac{1}{2}$ and $y = -1$", r"y = -1, x = \frac12", 1),
+        ("x = 1,000, y = 2", "y = 2, x = 1000", 1),
+        ("(x, y) = (1,000, 2)", "y = 2, x = 1000", 1),
+        ("x = 2 and x = 3", "x = 3", 1),
+        ("x = 2, y = 3", "a = 9, b = 3", 0),
+        ("x = 2, y = 3", "x = 2, y = 3, so x + y = 5", 0),
+        ("x = 2, y = 3", "y = x + 1 = 3 and x = 2", 0),
+        ("x = −2, y = 3", "y = 3, x = -2", 1),
+        ("(x=2, y=3)", "y = 3, x = 2", 1),
+        # An answer that cannot be read as a list, and references that are not one: the last number.
+        ("x = 2, y = 3", "Two and three, that is 2 and 3", 1),
+        ("x = 2 or x = 3", "3", 1),
+        ("x = 5", "5", 1),
+    ],
+)
+def test_numeric_match_compares_named_values_by_name(answer, reply, score):
+    for completion in (_chat(f"<answer>{reply}</answer>"), reply):
+        assert _score({"type": "numeric_match"}, [completion], [answer]) == [score]
+
+
+@pytest.mark.parametrize(
+    "reply, score",
+    [
+        (r"\boxed{p = 7, q = 2}", 1),
+        (r"So $p = \boxed{7}$ and $q = \boxed{2}$.", 1),
+        (r"So $p = \boxed{2}$ and $q = \boxed{7}$.", 0),
+        (r"So $p = \boxed{9}$ and $q = \boxed{2}$.", 0),
+        (r"\boxed{p = 7}, \boxed{q = 2}", 1),
+        ("$$p = \\boxed{7}$$\n$$q = \\boxed{2}$$\nCheck: 7 + 2 = 9", 1),
+        (r"So $(p, q) = \boxed{(7, 2)}$", 1),
+        (r"So $(p, q) = \boxed{(2, 7)}$", 0),
+        (r"p = 7 and q = 2, so \boxed{7}", 0),
+        (r"\boxed{7}", 0),
+    ],
+)
+def test_numeric_match_reads_names_around_the_box(reply, score):
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [_NAMED]) == [score]
+    assert _score({"type": "numeric_match", "extract": "boxed"}, [reply], [_NAMED]) == [score]
+
+
+def test_numeric_match_reads_named_boxes():
+    replies = [
+        (r"\boxed{x = 2},\ \boxed{y = 3}", 1),
+        (r"So $x = \boxed{2}$ and $y = \boxed{3}$.", 1),
+        (r"So $x = \boxed{9}$ and $y = \boxed{3}$.", 0),
+        (r"\boxed{3}", 0),
+    ]
+    for reply, score in replies:
+        assert _score({"type": "numeric_match"}, [reply], ["x = 2, y = 3"]) == [score]
+
+
+def test_numeric_match_named_values_keep_the_tolerance_and_last_number_mode():
+    spec = {"type": "numeric_match", "tolerance": 0.5}
+    assert _score(spec, ["p = 7.4, q = 2.4", "p = 7.6, q = 2"], [_NAMED] * 2) == [1, 0]
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, ["p = 1, q = 7"], [_NAMED]) == [1]
+
+
 @pytest.mark.parametrize("mode", ["auto", "boxed", "last_line"])
 def test_named_answers_in_several_boxes_or_lines_keep_their_credit(mode):
     spec = {"type": "numeric_match", "extract": mode}
     several = _chat("So $\\boxed{q = 2}$\nand $\\boxed{p = 7}$")
-    assert _score(spec, [several], ["q = 2, p = 7"]) == [1]
+    bare = _chat("So $\\boxed{2}$\nand $\\boxed{7}$")
+    assert _score(spec, [several, bare], ["q = 2, p = 7"] * 2) == [1, 1]
     hashes = _chat("#### q = 2\n#### p = 7")
     assert _score({**spec, "extract": "auto"}, [hashes], ["q = 2, p = 7"]) == [1]
     braced = _chat(r"\boxed{x_{1} = 2}" "\n" r"\boxed{x_{2} = 7}")
     assert _score(spec, [braced], ["x_1 = 2, x_2 = 7"]) == [1]
-    assert _score(spec, [_chat("So $\\boxed{p = 7}$")], ["q = 2, p = 7"]) == [
-        1 if mode == "last_line" else 0
-    ]
+    assert _score(spec, [_chat("So $\\boxed{p = 7}$")], ["q = 2, p = 7"]) == [0]
 
 
 def test_named_answers_stay_linear_on_endless_output():
     units = ["a=1,", "a=1\n", "(a,", "x_{a", "\\a_", "- ", " ", "\n", "and "]
+    units.append("".join(f"x_{i} = {i}\n" for i in range(14_000)))
     replies = [_chat("q=2 " + unit * (200_000 // len(unit)) + " p=7") for unit in units]
     start = time.perf_counter()
     _score({"type": "numeric_match"}, replies, ["q=2, p=7"] * len(units))

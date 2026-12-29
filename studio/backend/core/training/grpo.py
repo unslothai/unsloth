@@ -767,90 +767,102 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
     return None if None in values else values
 
 
-# x, x_1, x_{12} or \alpha; a word such as "area" is no name.
-_NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_\w+|_\{\w+\})?"
-_NAMED = _re.compile(rf"\s*({_NAME})\s*=\s*({_COORDINATE})\s*")
-_NAMES = rf"\(\s*{_NAME}(?:\s*,\s*{_NAME}){{1,7}}\s*\)"
-_NAMED_TUPLE = _re.compile(rf"({_NAMES})\s*=\s*\(({_COORDINATES.pattern})\)")
-_NAMED_START = _re.compile(rf"(?:(?<![\\\w]){_NAME}|{_NAMES})\s*=")
-_FINAL_PARTS = _re.compile(r"\\boxed\{(?:[^{}]|\{[^{}]*\})*|####[^\n]*")
+_NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\w+|\{\w+\}))?"
+# The value must end there: "x = 2y" and "x = 2 + y" do not say that x is 2.
+_VALUE_END = r"(?!\.?\w|[\^({]|,\d|\s*(?:[-+*/=^]|\\(?!(?:text|end)\b)))"
+# Group 1 is an operator: "p + q = 9" gives no value to q.
+_NAMED = _re.compile(
+    rf"([-+*/]\s*)?(?:\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)"
+    rf"|(?<![\w\\^{{])({_NAME})\s*=\s*({_COORDINATE}){_VALUE_END})"
+)
 _ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
+_BULLET = _re.compile(r"^[ \t]*[-•][ \t]+", _re.M)
+_GROUPED_VALUE = _re.compile(rf"=\s*-?{_THOUSANDS.pattern}")
 
 
 def _name(text: str) -> str:
-    return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}()\s]", "", text)
+    return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}\s]", "", text)
 
 
-def _named_line(line: str, is_reference: bool) -> Optional[dict[str, float]]:
-    line = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1].strip(" .*")
-    if line.startswith("(") and line.endswith(")") and not _NAMED_TUPLE.fullmatch(line):
-        line = line[1:-1].strip()
-    first = _NAMED_START.search(line)
-    if not first:
-        return None
-    before, line = line[: first.start()], line[first.start() :]
-    if before.strip():
-        bullet = before.startswith("- ") and not before[1:].strip()
-        # "p + q = 9" and "\sin x = 1" give no value to q or x; "So q = 9" does.
-        prose = _re.fullmatch(r"[A-Za-z]{2,}[,.]?", before.split()[-1])
-        if is_reference or not (bullet or prose):
-            return None
-    found = _NAMED_TUPLE.fullmatch(line)
-    if found:
-        pairs = list(zip(found[1].split(","), found[2].split(",")))
-        if found[1].count(",") != found[2].count(","):
-            return None
-    else:
-        named = [_NAMED.fullmatch(part) for part in _re.split("[,;]", _AND.sub(",", line))]
-        if not all(named):
-            return None
-        pairs = [match.groups() for match in named]
-    values = {_name(name): parse_number("".join(number.split())) for name, number in pairs}
-    return None if len(values) != len(pairs) or None in values.values() else values
+def _names_in(line: str) -> list[tuple[str, float]]:
+    pairs = []
+    for operator, names, numbers, name, number in _NAMED.findall(line):
+        if _re.search(r",\s", numbers):
+            numbers = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), numbers)
+        names, numbers = (names or name).split(","), (numbers or number).split(",")
+        if not operator and len(names) == len(numbers):
+            values = [parse_number("".join(number.split())) for number in numbers]
+            pairs += zip(map(_name, names), values)
+    return [pair for pair in pairs if pair[1] is not None]
 
 
-def _named_values(text: str, is_reference: bool) -> Optional[dict[str, float]]:
-    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else None."""
-    lines = [line for line in text.splitlines() if line.strip()]
-    while not is_reference and lines and not any(map(str.isdecimal, lines[-1])):
-        lines.pop()
+def _named_values(text: str, is_reference: bool) -> dict[str, float]:
+    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else {}."""
+    if "=" not in text or (is_reference and len(text) > 500):
+        return {}
+    text = _plain_math(text).replace(r"\\", "\n").replace("&", "").replace(r"\boxed{", " ")
+    text = _BULLET.sub("", _MATH_LAYOUT.sub(" ", text))
+    text = _GROUPED_VALUE.sub(lambda m: m[0].replace(",", ""), text)
+    if is_reference:
+        pairs = _names_in(text)
+        # Prose, "or" and a name with two values are not one named answer.
+        rest = _AND.sub("", _NAMED.sub(lambda m: m[1] or "", text)).strip(" \n,;.()")
+        return dict(pairs) if not rest and 1 < len(dict(pairs)) == len(pairs) else {}
     values = {}
-    for line in reversed(lines):
-        found = _named_line(line, is_reference)
-        if not found or found.keys() & values.keys():
-            if is_reference:
-                return None
+    # Only the last lines give the answer, and not if another number follows the names.
+    for line in reversed(text.splitlines()):
+        pairs = _names_in(line)
+        after = _NAMED.sub(lambda m: m[0] if m[1] else "\n", line).rpartition("\n")[2]
+        if pairs and (values or not any(map(str.isdecimal, after))):
+            for name, value in reversed(pairs):
+                values.setdefault(name, value)
+        elif any(map(str.isdecimal, line)) or (values and line.strip(" .*{}")):
             break
-        values.update(found)
-    return values or None
+    return values
+
+
+def _all_close(found: list[float], values: list[float], tolerance: float) -> bool:
+    return len(found) == len(values) and all(
+        abs(got - want) <= tolerance for got, want in zip(found, values)
+    )
 
 
 def _named_match(
-    reference: str, text: str, tolerance: float, completion: Any, mode: str
+    want: dict[str, float], text: str, completion: Any, mode: str, tolerance: float
 ) -> Optional[bool]:
-    """Whether each name has its value; None if either side cannot be compared by name."""
-    if "=" not in text or not all("=" in line for line in reference.splitlines()):
-        return None
-    want = _named_values(_MATH_LAYOUT.sub(" ", _plain_math(reference)), True)
-    if not want or len(want) < 2:
-        return None
-    text = _MATH_LAYOUT.sub(" ", _plain_math(text))
+    """Whether the reply gives each name its value; None if that cannot be told."""
     got = _named_values(text, False)
-    if not got:
-        return None
-    if not want.keys() <= got.keys():
+    whole = _completion_text(completion).rpartition("</think>")[2]
+    boxes = whole.count("\\boxed{") if mode in ("auto", "boxed") else 0
+    if boxes and want.keys() - got.keys() and (mode == "boxed" or "</answer>" not in whole):
+        # The names may stand outside the box: "x = \boxed{2} and y = \boxed{3}".
+        end = whole.find("\n", whole.rfind("\\boxed{"))
+        got = _named_values(whole[: end if end >= 0 else None], False) or got
+    if want.keys() - got.keys():
         folded = [{name.casefold(): v for name, v in side.items()} for side in (want, got)]
-        if [len(side) for side in folded] != [len(want), len(got)]:
-            return None
-        want, got = folded
-        missing = want.keys() - got.keys()
+        if [len(side) for side in folded] == [len(want), len(got)]:
+            want, got = folded
+    if want.keys() & got.keys():
+        missing = {name.casefold() for name in want.keys() - got.keys()}
         if missing:
-            # The value may be there in a form not read here, in another box or on another line.
-            whole = _completion_text(completion)
-            text += whole if mode == "last_line" else " ".join(_FINAL_PARTS.findall(whole))
-            seen = {_name(name).casefold() for name in _ANY_NAME.findall(text)}
+            # The value may be there in a form that is not read, such as "x = \sqrt{4} = 2".
+            lines = whole.splitlines() if mode == "last_line" else [text]
+            lines += [line for line in whole.splitlines() if "\\boxed{" in line or "####" in line]
+            seen = {_name(name).casefold() for name in _ANY_NAME.findall(" ".join(lines))}
             return None if missing & seen else False
-    return all(abs(got[name] - value) <= tolerance for name, value in want.items())
+        return all(abs(got[name] - value) <= tolerance for name, value in want.items())
+    found = _coordinates(text, False)
+    if found is None:
+        several = len(_NUMBER.findall(text)) >= len(want) or boxes > 1 or mode == "last_line"
+        return None if several else False
+    # A list without names has the order of the reference or of the alphabet.
+    values = list(want.values())
+    if any(
+        _all_close(found, v, tolerance) for v in (values, [want[name] for name in sorted(want)])
+    ):
+        return True
+    # The same values in another order may be a second solution: "(2, 3, 2) and (3, 2, 2)".
+    return None if _all_close(sorted(found), sorted(values), tolerance) else False
 
 
 def _numeric_match(spec: dict) -> Callable:
@@ -868,18 +880,15 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
-            if mode != "last_number":
-                named = _named_match(reference, text, tolerance, completion, mode)
-                if named is not None:
-                    scores.append(1.0 if named else 0.0)
-                    continue
+            named = _named_values(reference, True) if mode != "last_number" else None
+            same = _named_match(named, text, completion, mode, tolerance) if named else None
+            if same is not None:
+                scores.append(1.0 if same else 0.0)
+                continue
             pair = _coordinates(reference, True) if mode != "last_number" else None
             if pair is not None:
                 found = _coordinates(text, False) or []
-                same = len(found) == len(pair) and all(
-                    abs(got - want) <= tolerance for got, want in zip(found, pair)
-                )
-                scores.append(1.0 if same else 0.0)
+                scores.append(1.0 if _all_close(found, pair, tolerance) else 0.0)
                 continue
             want, got = _numeric_values(reference, text)
             if want is None or got is None:
