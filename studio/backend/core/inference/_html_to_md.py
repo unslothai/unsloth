@@ -105,7 +105,7 @@ def _numbers(text: str) -> set[str]:
 
 # Some shops hide the price they draw from screen readers and say it in an aria-label instead.
 class _NumberLabel:
-    __slots__ = ("at", "cell", "text", "numbers", "read", "hidden", "link", "passed")
+    __slots__ = ("at", "cell", "text", "numbers", "read", "visible", "hidden", "link", "passed")
 
     def __init__(self, at: int, cell: int, text: str, numbers: set[str], link: bool):
         self.at = at
@@ -113,12 +113,26 @@ class _NumberLabel:
         self.text = text
         self.numbers = numbers
         self.read: set[str] = set()
+        self.visible: list[str] = []
         self.hidden: list[str] = []
         self.link = link
         self.passed = False
 
+    def missing(self, numbers: set[str]) -> bool:
+        if not numbers:
+            return False
+        if self.visible:
+            # A decimal point and its digits can arrive in separate text nodes.
+            self.read |= _numbers("".join(self.visible)) & self.numbers
+            self.visible.clear()
+        return not numbers <= self.read
+
     def hidden_numbers(self) -> set[str]:
-        # £12 and .50 can be two elements
+        if not self.hidden:
+            return set()
+        if len(self.hidden) == 1:
+            numbers = _numbers(self.hidden[0])
+            return numbers if numbers <= self.numbers else set()
         parts = [_numbers(text) for text in self.hidden]
         joined = _numbers("".join(self.hidden)).difference(*parts) & self.numbers
         return joined.union(*(numbers for numbers in parts if numbers <= self.numbers))
@@ -790,6 +804,7 @@ class _TableFrame:
     __slots__ = (
         "current_row",
         "cell_parts",
+        "cell_label",
         "cell_icons",
         "cell_marks",
         "in_cell",
@@ -808,6 +823,7 @@ class _TableFrame:
     def __init__(self, renderer: _MarkdownRenderer):
         self.current_row = renderer._current_row
         self.cell_parts = renderer._cell_parts
+        self.cell_label = renderer._cell_label
         self.cell_icons = renderer._cell_icons
         self.cell_marks = renderer._cell_marks
         self.in_cell = renderer._in_cell
@@ -1188,12 +1204,11 @@ class _MarkdownRenderer(HTMLParser):
         self._open_at: dict[str, list[int]] = {}
         self._closable_open: int = 0
         self._hidden_marks: list[int] = []
-        # Hidden from screen readers only.
         self._drawn: bool = False
         self._labels: list[_NumberLabel] = []
         self._label_beside: _NumberLabel | None = None
         self._hidden_parts: list[str] = []
-        self._cell_hidden: list[tuple[int, _NumberLabel, str]] = []
+        self._cell_label: _NumberLabel | None = None
 
         self._strip_header = strip_header
         self._header_stack: list[_HeaderFrame] = []
@@ -1436,6 +1451,7 @@ class _MarkdownRenderer(HTMLParser):
         if self._in_table:
             self._table_stack.append(_TableFrame(self))
         self._in_table = True
+        self._cell_label = None
         self._current_row = []
         self._cell_parts = []
         self._cell_icons = []
@@ -1463,6 +1479,7 @@ class _MarkdownRenderer(HTMLParser):
         nested = "".join(frame.parts)
         self._current_row = frame.current_row
         self._cell_parts = frame.cell_parts
+        self._cell_label = frame.cell_label
         self._cell_icons = frame.cell_icons
         self._cell_marks = frame.cell_marks
         self._in_cell = frame.in_cell
@@ -1480,7 +1497,10 @@ class _MarkdownRenderer(HTMLParser):
     def _finish_cell(self) -> None:
         if not self._in_cell:
             return
-        self._read_cell_hidden()
+        self._label_beside = None
+        if self._cell_label is not None:
+            self._read_cell_hidden()
+            self._cell_label = None
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
         named_by_button = None in self._cell_icons
@@ -1634,11 +1654,12 @@ class _MarkdownRenderer(HTMLParser):
         if self._hidden_parts and self._hidden_marks[0] >= index:
             self._read_hidden_parts()
         while self._labels and self._labels[-1].at >= index:
-            self._label_beside = self._labels.pop()
-            if self._label_beside.hidden_numbers() - self._label_beside.read:
-                self._emit(f" {self._label_beside.text} ")
-                self._label_beside.read |= self._label_beside.numbers
-            self._label_beside.hidden = []
+            label = self._labels.pop()
+            if label.missing(label.hidden_numbers()):
+                self._emit(f" {label.text} ")
+                label.read |= label.numbers
+            label.hidden.clear()
+            self._label_beside = label
         # One wrapper may close first: <div><a aria-label="Pan, $9"></a></div><div aria-hidden="true">$9</div>
         if self._label_beside is not None and (
             self._label_beside.at > index + 1
@@ -1913,15 +1934,6 @@ class _MarkdownRenderer(HTMLParser):
             self.h1_starts.append(self.getpos())
         if self._scope_tags is not None and self._scope_depth == 0:
             return False
-        if (label := attr_dict.get("aria-label")) and tag not in _VOID_TAGS:
-            label = " ".join(label.split())
-            if len(label) <= _MAX_LABEL_CHARS and (numbers := _numbers(label)):
-                cell = self._cell_seq if self._in_cell else -1
-                if tag in _TABLE_CELL_TAGS:
-                    cell = self._next_cell_seq + 1
-                at = len(self._open_tags) - 1
-                self._labels.append(_NumberLabel(at, cell, label, numbers, tag == "a"))
-                self._label_beside = None
         return True
 
     def _exit_tag(self, tag: str) -> bool:
@@ -2213,6 +2225,16 @@ class _MarkdownRenderer(HTMLParser):
                 self._link_had_heading = False
         if not entered:
             return
+
+        if (label := attr_dict.get("aria-label")) and tag not in _VOID_TAGS:
+            label = " ".join(label.split())
+            if len(label) <= _MAX_LABEL_CHARS and (numbers := _numbers(label)):
+                cell = self._cell_seq if self._in_cell else -1
+                if (part or tag) in _TABLE_CELL_TAGS:
+                    cell = self._next_cell_seq + 1
+                at = len(self._open_tags) - 1
+                self._labels.append(_NumberLabel(at, cell, label, numbers, tag == "a"))
+                self._label_beside = None
 
         if (
             (self.tab_labels or self.panel_labels or self.order_labels)
@@ -2588,25 +2610,36 @@ class _MarkdownRenderer(HTMLParser):
             return True
         return self._scope_tags is not None and self._scope_depth == 0
 
+    def _enclosing_label(self) -> _NumberLabel | None:
+        if not self._labels:
+            return None
+        label = self._labels[-1]
+        if not self._in_cell or label.cell == self._cell_seq:
+            return label
+        # A row's label is shared, but equal amounts in different cells are not duplicates.
+        if self._cell_label is None:
+            self._cell_label = _NumberLabel(
+                label.at, self._cell_seq, label.text, label.numbers, False
+            )
+        return self._cell_label
+
     def _match_labels(self, data: str) -> None:
         if self._hidden_marks:
             if self._drawn and len(self._hidden_marks) == 1 and not self._in_pre:
                 self._hidden_parts.append(data)
             return
-        if self._cell_hidden and data.strip():
+        if self._cell_label is not None and self._cell_label.hidden and data.strip():
             self._read_cell_hidden()
         if self._label_beside is not None and data.strip():
             self._label_beside.passed = True
             self._label_beside.hidden = []
-        # The .99 of £149<sup>.99</sup> is not the £99 a label may say.
-        numbers = set() if re.match(r"\s*[.,]\d", data) else _numbers(data)
-        for label in (self._label_beside, self._labels[-1] if self._labels else None):
+        for label in (self._label_beside, self._enclosing_label()):
             if label is not None:
-                label.read |= numbers
+                label.visible.append(data)
 
     def _read_hidden_parts(self) -> None:
         parts, self._hidden_parts = self._hidden_parts, []
-        beside, around = self._label_beside, self._labels[-1] if self._labels else None
+        beside = self._label_beside
         if beside is not None:
             beside.hidden += (re.sub(r"\s+", " ", part) for part in parts)
             drawn = "".join(beside.hidden)
@@ -2618,29 +2651,23 @@ class _MarkdownRenderer(HTMLParser):
             if found or full:
                 beside.hidden = []
             if found:
-                if found - beside.read:
+                if beside.missing(found):
                     self._emit(f" {drawn if whole else beside.text} ")
                     beside.read |= beside.numbers
                 return
-        if around is None:
-            return
-        # A label outside this cell would land outside the table, so the number stands for it.
-        if self._in_cell and around.cell != self._cell_seq:
-            self._cell_hidden += [(self._cell_seq, around, part) for part in parts]
-        else:
+        if (around := self._enclosing_label()) is not None:
             around.hidden += parts
 
     def _read_cell_hidden(self) -> None:
-        parts: list[str] = []
-        while self._cell_hidden and self._cell_hidden[-1][0] == self._cell_seq:
-            _, label, part = self._cell_hidden.pop()
-            parts.append(part)
-        parts.reverse()
+        label = self._cell_label
+        if label is None or not label.hidden:
+            return
+        parts, label.hidden = label.hidden, []
         joined = "".join(parts)
         split = _numbers(joined) != set().union(*map(_numbers, parts))
         for part in [joined] if split else parts:
             numbers = _numbers(part)
-            if numbers <= label.numbers and not numbers <= label.read:
+            if numbers <= label.numbers and label.missing(numbers):
                 text = " ".join(part.split())
                 self._emit(f" {label.text if split and text not in label.text else text} ")
                 label.read |= numbers

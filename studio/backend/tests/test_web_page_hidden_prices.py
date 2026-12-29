@@ -90,6 +90,25 @@ def test_prices_in_a_table_stay_in_their_cell():
     assert out.splitlines()[2:] == ["| S | £5 |", "| M | Was £8, now £6 |"]
 
 
+@pytest.mark.parametrize("table,cell", [("table", "cell"), ("grid", "gridcell")])
+def test_aria_prices_keep_their_cell_label(table, cell):
+    out = _read(
+        f'<div role="{table}"><div role="row"><div role="{cell}" aria-label="Was £8, now £6">'
+        f'{_drawn("£8", "£6")}</div></div></div>'
+    )
+    assert out.splitlines()[0] == "| Was £8, now £6 |"
+
+
+@pytest.mark.parametrize("first", ["", ' aria-label="£8"'])
+def test_a_size_and_two_prices_can_have_the_same_number(first):
+    price = f'<td>{_drawn("£8")}</td>'
+    out = _read(
+        f'<table><tr aria-label="Size 8, price £8"><td>8</td>'
+        f'<td{first}>{_drawn("£8")}</td>{price}</tr></table>'
+    )
+    assert out.splitlines()[0] == "| 8 | £8 | £8 |"
+
+
 @pytest.mark.parametrize(
     "html",
     [
@@ -176,9 +195,16 @@ def test_other_hidden_text_stays_out(html):
         assert hidden not in out
 
 
-def test_the_pence_of_an_old_price_are_not_the_new_price():
-    html = '<div aria-label="Was £149.99, now £99"><s>£149<sup>.99</sup></s><span aria-hidden="true">£99</span></div>'
+@pytest.mark.parametrize("old", ["£149<sup>.99</sup>", "£149<i>.</i>99", "£99<sup>.99</sup>"])
+def test_a_piece_of_an_old_price_is_not_the_new_price(old):
+    was = re.sub("<[^>]+>", "", old)
+    html = f'<div aria-label="Was {was}, now £99"><s>{old}</s>{_drawn("£99")}</div>'
     assert "now £99" in html_to_markdown(html)
+
+
+def test_a_visible_split_price_is_not_repeated():
+    out = _read(f'<div aria-label="Now £49.99">£49<sup>.99</sup>{_drawn("£49.99")}</div>')
+    assert out == "£49.99"
 
 
 @pytest.mark.parametrize("main_content", [False, True])
