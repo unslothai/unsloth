@@ -267,6 +267,7 @@ pub async fn launch_starts_managed_backend() -> bool {
         return false;
     }
 
+    // Leave any listener (and any uncertainty) to the window's normal discovery.
     let mut ports = crate::desktop_backend_owner::desktop_candidate_ports();
     if let Some(listening) = crate::tcp_listeners::loopback_listening_ports() {
         return !ports.any(|port| listening.contains(&port));
