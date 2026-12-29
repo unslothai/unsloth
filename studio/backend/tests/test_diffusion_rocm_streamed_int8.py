@@ -81,7 +81,6 @@ def test_int8_streams_from_7_gib_of_card_memory(monkeypatch, total_mib, streams)
 
 
 def _loaded_pipe(monkeypatch, transformer_mib):
-    """Whole-module offload lands as it would with weights of this size."""
     from core.inference import diffusion as d
 
     seen = []
@@ -100,7 +99,7 @@ def _loaded_pipe(monkeypatch, transformer_mib):
         return d.replace(plan, offload_policy = "streaming") if streams else plan
 
     monkeypatch.setattr(d, "refine_memory_plan_for_components", refine)
-    monkeypatch.setattr(dm, "_apply_streaming_offload", lambda *a, **k: None)  # stand-in weights
+    monkeypatch.setattr(dm, "_apply_streaming_offload", lambda *a, **k: None)
     return seen
 
 
@@ -112,7 +111,7 @@ def test_whole_module_offload_that_lands_as_streaming_takes_int8(load, monkeypat
     assert status["offload_policy"] == "streaming"
     policy, sizes, streams = seen[0]
     assert (policy, streams) == ("model", True) and 11_000 < sizes["transformer"] < 14_000
-    assert seen[1][0] == "streaming"  # the load places the plan the choice was made from
+    assert seen[1][0] == "streaming"
 
 
 def test_other_models_keep_16_bits_when_they_land_as_streaming(load, monkeypatch):  # noqa: F811
@@ -137,7 +136,7 @@ def test_the_landing_is_sized_with_the_int8_weights():
 
         def __init__(self):
             super().__init__()
-            self.blocks = torch.nn.ModuleList(Block() for _ in range(5))  # 20 MiB
+            self.blocks = torch.nn.ModuleList(Block() for _ in range(5))
 
     net = Denoiser()
     pipe = SimpleNamespace(transformer = net, components = {"transformer": net})

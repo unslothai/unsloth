@@ -15870,7 +15870,6 @@ class DiffusionBackend:
                                         ),
                                         text_encoder_quant = text_encoder_quant,
                                     )
-                                    # The placement below turns whole-module offload into streaming where int8 is over the budget.
                                     landed = (
                                         refine_memory_plan_for_components(
                                             pipe,
