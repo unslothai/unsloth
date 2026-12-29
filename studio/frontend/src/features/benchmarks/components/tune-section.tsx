@@ -103,7 +103,7 @@ export function TuneVerdictCard({
             value={String(variant.load.speculative_type ?? "auto")}
           />
           <Row
-            label="Draft tokens"
+            label="Draft Tokens"
             value={
               variant.load.spec_draft_n_max == null
                 ? "auto"
