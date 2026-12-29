@@ -60,6 +60,7 @@ return async function send(send = {}) {
   const runModelIntentAtStart = persistChatModelSelection.intent();
   const clearSelectedImageEditReference = () => {}, queuedEmptyModelSampling = () => ({});
 ${cut("          store.clearPendingImageEditReference();\n        }\n      };\n", "      if (\n        options.pairId &&\n        (options.modelType").replace(/^.*\n.*\n.*\n/, "")}
+  if (send.thinking) return [params.checkpoint, runtime.reasoningEnabled];
   return send.sampling ? [params.checkpoint, params.temperature, params.topP] : params.checkpoint;
 };`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
@@ -89,13 +90,13 @@ const deps: Record<string, unknown> = {
   withCompareSettings: (runtime: unknown) => runtime,
   mergeQueuedModelCapabilities: () => [],
   resolveCharacterTurn: async (input: { threadId: string }) => character(input.threadId),
-  speakerModelRun: async (turn: { answers: string | null }, runtime: State) =>
-    turn.answers
-      ? {
-          runtime: { ...runtime, params: { ...runtime.params, checkpoint: turn.answers } },
-          chatModel: { checkpoint: runtime.params.checkpoint, variant: null },
-        }
-      : { runtime },
+  speakerModelRun: async ({ answers }: { answers: string | null }, runtime: State) => {
+    if (!answers || answers === runtime.params.checkpoint) return { runtime, matchedAssignment: Boolean(answers) };
+    return {
+      runtime: { ...runtime, params: { ...runtime.params, checkpoint: answers } },
+      chatModel: { checkpoint: runtime.params.checkpoint, variant: null },
+    };
+  },
   restoreDisplacedChatModel: async () => {},
 };
 let serverLoads: Promise<void> | null = null;
@@ -214,6 +215,21 @@ test("a message sent with no model selected stays on the model that was loaded f
   assert.equal(await autoLoad, OLD);
 });
 
+test("a background auto-load keeps the Think setting captured with its sampling", async () => {
+  store.getState().setCheckpoint("");
+  store.setState({ localPick: null, modelLoading: false, reasoningEnabled: true });
+  search = async () => {
+    store.setState({ activeThreadId: "chat-b" });
+    store.getState().setCheckpoint(CLOUD);
+    return { loaded: true, modelRuntime: { checkpoint: NEW, supportsReasoning: true, samplingReasoningEnabled: false } };
+  };
+  try {
+    assert.deepEqual(await send({ thinking: true }), [NEW, false]);
+  } finally {
+    search = null;
+  }
+});
+
 test("a connected model picked by hand while Studio looks for a running one gets the message", async () => {
   for (const threadId of ["chat-a", "chat-b"]) {
     store.getState().setCheckpoint("");
@@ -256,6 +272,7 @@ test("a chat of a connected model opened while Studio looks for a running one do
     isTranslationHeldSlot: () => false,
     isMultimodalResponse: () => false,
     reasoningCapsFromLoad: () => ({}),
+    autoLoadReasoningEnabled: () => false,
     loadedContextFields: () => ({}),
     resolvePreserveThinkingOnLoad: () => false,
     queuedResolvedModelFromStore: (state: State) => ({ checkpoint: state.params.checkpoint }),
@@ -477,6 +494,10 @@ test("a character's own model answers, and its fallback is not the connected mod
   character = () => ({ answers: OLD });
   later(failed);
   assert.equal(await send(), OLD);
+  character = () => ({ answers: CLOUD });
+  store.setState({ ...pick("loading"), modelLoading: true });
+  later(failed);
+  assert.equal(await send(), CLOUD);
   character = () => ({ answers: null });
   store.setState({ ...pick("loading"), modelLoading: true });
   later(failed);

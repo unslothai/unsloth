@@ -3143,7 +3143,7 @@ type QueuedResolvedModelRuntime = {
   modelCapabilities: QueuedModelCapabilities | null;
   sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
   samplingThreadId?: string | null;
-  samplingReasoningEnabled?: boolean;
+  samplingReasoningEnabled: boolean;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -3374,7 +3374,7 @@ type AutoLoadOptions = {
 };
 
 function autoLoadReasoningEnabled(
-  loadResp: LoadModelResponse,
+  loadResp: LoadModelResponse | InferenceStatusResponse,
   modelId: string,
   loadPath = modelId,
   catalogId?: string,
@@ -4947,6 +4947,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal, connectedP
             supportsTools: status.supports_tools ?? false,
             supportsReasoning: status.supports_reasoning ?? false,
             reasoningAlwaysOn: status.reasoning_always_on ?? false,
+            samplingReasoningEnabled: autoLoadReasoningEnabled(status, checkpoint),
             ...reasoningCapsFromLoad(status),
             supportsPreserveThinking:
               status.supports_preserve_thinking ?? false,
@@ -5791,6 +5792,7 @@ export function createOpenAIStreamAdapter(
         ? {
             ...runtimeAtSend,
             ...found,
+            reasoningEnabled: found.samplingReasoningEnabled,
             params: { ...runtimeAtSend.params, ...found.sampling, checkpoint: found.checkpoint },
             models: mergeQueuedModelCapabilities(runtimeAtSend.models, found.checkpoint, found.modelCapabilities),
           }
@@ -5823,11 +5825,13 @@ export function createOpenAIStreamAdapter(
       });
       let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
       let speakerServedModel: string | undefined;
+      let speakerUsesOwnModel = false;
       if (characterTurn && !options.pairId) {
         const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);
         runtime = speaking.runtime;
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
+        speakerUsesOwnModel = Boolean(speaking.chatModel || speaking.matchedAssignment);
         speakerServedModel = speaking.served;
       } else if (!options.pairId) {
         await restoreDisplacedChatModel(
@@ -5836,7 +5840,7 @@ export function createOpenAIStreamAdapter(
           abortSignal,
         );
       }
-      if (!speakerChatModel && (isUnpicked(runtime) || (pickMissed && !bringsItsModel))) {
+      if (!speakerUsesOwnModel && (isUnpicked(runtime) || (pickMissed && !bringsItsModel))) {
         clearSelectedImageEditReference();
         if (userId) refusedMessageIntents.set(userId, runModelIntentAtStart);
         refuseToSend(chatIds, pick);
