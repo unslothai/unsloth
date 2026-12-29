@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Collapse-tool-activity preference in a real browser across 16 scenes; exits non-zero on any miss."""
+
 from __future__ import annotations
 
 import argparse
@@ -28,7 +30,7 @@ PREFERENCES_KEY = "unsloth_chat_preferences"
 # Radix animates for 200ms and the scroll lock holds as long.
 SETTLE_MS = 600
 
-# Longer than the trigger's 60-character slice, so the label alone cannot satisfy it.
+# Past the 60-character slice the trigger shows, so the trigger label alone cannot satisfy it.
 APPROVAL_TAIL = "--and-then-something-nobody-can-see"
 
 CARDS = ("controlled", "uncontrolled", "approval")
@@ -52,6 +54,9 @@ def probe(page) -> dict:
           const out = {};
           for (const name of cards) out[name] = read(name);
           out.group = read("group");
+          out.wrap_group = read("wrap");
+          out.wrap_card0 = read("wrap-card-0");
+          out.wrap_card1 = read("wrap-card-1");
           const answer = document.querySelector('[data-probe="answer"]');
           const viewport = document.querySelector('[data-probe="viewport"]');
           out.answer_top = answer ? Math.round(answer.getBoundingClientRect().top) : null;
@@ -81,7 +86,9 @@ def click_open(
     name: str,
     timeout_ms: int = 5_000,
 ) -> None:
-    """A fixed sleep lost the second of two quick clicks on a loaded runner."""
+    """Waits, bounded, until the trigger reports open: a fixed sleep lost the second of two quick
+    clicks on a loaded runner, since the first card's 200ms expansion was still moving it; a card
+    that never opens still fails, as the caller reads aria-expanded."""
     selector = f'[data-probe="{name}-trigger"]'
     page.click(selector)
     try:
@@ -120,6 +127,7 @@ def set_pref(page, value: bool) -> None:
 
 
 def fresh(page, base_url: str, preference: bool, **kwargs) -> None:
+    """A page whose cards mounted with `preference` already in force."""
     open_page(page, base_url, **kwargs)
     page.evaluate("(v) => window.__setPreference(v)", preference)
     page.evaluate("() => window.__remount()")
@@ -131,6 +139,7 @@ def run(base_url: str, pw) -> dict:
     p = results["problems"]
     s = results["scenes"]
 
+    # `msedge` is a Chromium channel that trails Chromium by weeks.
     if ENGINE == "msedge":
         browser = pw.chromium.launch(channel = "msedge")
     else:
@@ -156,6 +165,7 @@ def run(base_url: str, pw) -> dict:
     if s["2_fresh_mount"]["answer_top"] >= s["1_baseline"]["answer_top"]:
         p.append("2: the answer did not move up when activity collapsed")
 
+    # --- 3 manual expansion ----------------------------------------------
     click_open(page, "controlled")
     click_open(page, "uncontrolled")
     settle(page)
@@ -185,6 +195,7 @@ def run(base_url: str, pw) -> dict:
         elif after[name]["aria_expanded"] == "true":
             p.append(f"4: {name} ignored the preference turning on while mounted")
 
+    # --- 5 persistence ----------------------------------------------------
     stored = page.evaluate("(k) => window.localStorage.getItem(k)", PREFERENCES_KEY)
     open_page(page, base_url)
     scene = probe(page)
@@ -197,8 +208,9 @@ def run(base_url: str, pw) -> dict:
         if scene[card]["aria_expanded"] == "true":
             p.append(f"5: {card} is open after a reload with the preference stored")
 
+    # --- 6 scroll ---------------------------------------------------------
     def close_one_card(via: str) -> tuple[int, int]:
-        """Scroll the card into view first: click() doing the scrolling faked a height difference."""
+        """Scroll the card, not the answer, into view: click() scrolling first faked a ~665px difference."""
         fresh(page, base_url, False, query = "&only=uncontrolled")
         page.evaluate(
             """() => document.querySelector('[data-probe="uncontrolled-trigger"]')
@@ -258,6 +270,7 @@ def run(base_url: str, pw) -> dict:
         if granted[card]["aria_expanded"] == "true":
             p.append(f"7: the {card} card stayed pinned open after approval was granted")
 
+    # --- 8 strict mode ----------------------------------------------------
     fresh(page, base_url, True, query = "&strict=1")
     scene = probe(page)
     s["8_strict_mode"] = scene
@@ -268,6 +281,7 @@ def run(base_url: str, pw) -> dict:
     if loop_errors:
         p.append(f"8: React reported a render loop: {loop_errors[0]}")
 
+    # --- 9 rtl ------------------------------------------------------------
     fresh(page, base_url, True, query = "&rtl=1")
     scene = probe(page)
     s["9_rtl"] = scene
@@ -275,6 +289,7 @@ def run(base_url: str, pw) -> dict:
         if scene[card]["aria_expanded"] == "true":
             p.append(f"9: {card} is open under dir=rtl with the preference ON")
 
+    # --- 10 reduced motion ------------------------------------------------
     reduced = browser.new_context(viewport = {"width": 1200, "height": 900}, reduced_motion = "reduce")
     reduced_page = reduced.new_page()
     fresh(reduced_page, base_url, True)
@@ -299,7 +314,7 @@ def run(base_url: str, pw) -> dict:
     if scene["uncontrolled"]["aria_expanded"] != "false":
         p.append("11: the uncontrolled card did not converge after 40 preference flips")
 
-    # Safari private browsing and blocked cookies make localStorage throw.
+    # Storage denied: Safari private browsing and blocked cookies make localStorage throw.
     denied = browser.new_context(viewport = {"width": 1200, "height": 900})
     denied.add_init_script(
         """() => {
@@ -338,6 +353,7 @@ def run(base_url: str, pw) -> dict:
         p.append(f"12: the page does not survive a denied localStorage: {exc}")
     denied.close()
 
+    # --- 13 malformed record -----------------------------------------------
     malformed: dict = {}
     for label, raw in [
         ('string "false"', '"false"'),
@@ -356,6 +372,7 @@ def run(base_url: str, pw) -> dict:
             if raw is None
             else '{"state":{"collapseToolActivityByDefault":' + raw + '},"version":0}'
         )
+        # add_init_script takes no arguments, so values are baked in via json.dumps.
         seeded.add_init_script(
             f"window.localStorage.setItem({json.dumps(PREFERENCES_KEY)}, {json.dumps(blob)});"
         )
@@ -368,6 +385,51 @@ def run(base_url: str, pw) -> dict:
             p.append(f"13: {label} takes the page down")
         seeded.close()
     s["13_malformed_record"] = malformed
+
+    # --- 14 manual expansion survives the next tool call appending ------------
+    fresh(page, base_url, True)
+    page.evaluate("() => window.__setRunning(true)")
+    settle(page)
+    click_open(page, "controlled")
+    click_open(page, "uncontrolled")
+    settle(page)
+    page.evaluate("() => window.__setRunning(false)")  # the call finishes
+    settle(page)
+    page.evaluate("() => window.__setRunning(true)")  # the next call appends
+    settle(page)
+    round_flip = probe(page)
+    s["14_round_flip"] = round_flip
+    for card in ("controlled", "uncontrolled"):
+        if round_flip[card]["aria_expanded"] != "true":
+            p.append(
+                f"14: {card} collapsed when the next tool call appended "
+                "(hand-set intent must survive activity flips)"
+            )
+
+    # --- 15 a remount re-finds hand-set intent -------------------------------
+    fresh(page, base_url, True)
+    click_open(page, "controlled")
+    page.evaluate("() => window.__remount()")
+    settle(page)
+    remounted = probe(page)
+    s["15_remount"] = remounted
+    if remounted["controlled"]["aria_expanded"] != "true":
+        p.append("15: the hand-set expansion did not survive a remount")
+
+    # --- 16 wrapping into a group inherits hand-opened cards ------------------
+    fresh(page, base_url, True, query = "&only=wrap")
+    page.evaluate("() => window.__setWrapCount(1)")
+    settle(page)
+    click_open(page, "wrap-card-0")
+    settle(page)
+    page.evaluate("() => window.__setWrapCount(2)")
+    settle(page)
+    wrapped = probe(page)
+    s["16_wrap_inherit"] = wrapped
+    if wrapped["wrap_card0"]["aria_expanded"] != "true":
+        p.append("16: the hand-opened card did not stay open across the wrap")
+    if wrapped["wrap_group"]["aria_expanded"] != "true":
+        p.append("16: the group did not inherit the hand-opened card's intent")
 
     # Reported, not asserted: `??` accepts any non-nullish JSON value.
     results["console"] = console
