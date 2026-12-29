@@ -2387,15 +2387,15 @@ _WHOLE_FIRST_DENOISERS = (
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )
-# The same, but only on exactly two equal cards.
+# The same, but only on exactly two equal NVIDIA cards; no AMD pair has run them.
 _WHOLE_FIRST_ON_EQUAL_CARDS = ("Flux2Transformer2DModel", "MOSSImageTransformer")
 # Two cards of one model may report a few MiB apart.
 _EQUAL_CARDS_MIB = 256
 
 
 def _two_equal_cards(selection: Any) -> bool:
-    """Exactly two cards of one model and memory size; an unreadable name or size is not equal."""
-    if len(selection.secondaries) != 1:
+    """Exactly two NVIDIA cards of one model and memory size; an unreadable name or size is not equal."""
+    if len(selection.secondaries) != 1 or _rocm_torch():
         return False
     cards = (int(selection.primary), int(selection.secondaries[0]))
     try:

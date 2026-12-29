@@ -323,6 +323,16 @@ def test_only_two_cards_of_one_model_and_size_are_equal(monkeypatch, names, tota
     assert mg._two_equal_cards(mg.MultiGpuSelection(0, (1,))) is equal
 
 
+def test_two_equal_amd_cards_keep_their_plan(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda ordinal = 0: "AMD Radeon RX 9070 XT")
+    monkeypatch.setattr(mg, "_free_total_mib", lambda o: (16000, 16368))
+    pair = mg.MultiGpuSelection(0, (1,))
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
+    assert mg._two_equal_cards(pair)
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: True)
+    assert not mg._two_equal_cards(pair)
+
+
 def _note_guided(monkeypatch):
     monkeypatch.setattr(
         mg,
