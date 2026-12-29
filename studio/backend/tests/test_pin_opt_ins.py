@@ -37,7 +37,7 @@ ALL = (
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
-    "GGML_CUDA_GRAPH_RESERVE_MIB",
+    *("GGML_CUDA_GRAPH_RESERVE_MIB",) * 2,
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
@@ -1081,13 +1081,11 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     assert value("", env = {"LLAMA_ARG_N_PARALLEL": "4"}) == "64"
     assert value(env = {name: "0"}) == "0"
     assert value(arch = "gemma4") is None
-    assert (
-        value(fit = "on")
-        is value(more = CACHE)
-        is value(more = CPU_EXPERTS)
-        is value(more = ["--cpu-moe"])
-        is None
-    )
+    # Part of the model in RAM without the expert cache, as in a PC with 16 GB of RAM, on any card.
+    assert value(more = CPU_EXPERTS) == value(more = ["--cpu-moe"]) == "64"
+    for free in (15827, 20992, 23084, 31800):
+        assert value(fit = "on", gpu_free_mib = [free]) == "64"
+    assert value("1", fit = "on") is value(more = CACHE) is None
     for backend in ("rocm", "vulkan", "cpu"):
         assert value(backend = backend) is None
     monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
@@ -1133,7 +1131,8 @@ def _whole(
         (_whole(), 31800, 89, None),
         (_whole("Q4_K_S"), 24109, 89, "320"),
         (_whole("Q4_K_S", slots = "1"), 24109, 89, "320"),
-        (_whole("Q4_K_S"), 24109, 86, None),
+        (_whole("Q4_K_S"), 24109, 86, "320"),
+        (_whole("Q4_K_S"), 24109, 120, None),
         (_whole("IQ4_XS"), 24109, 89, None),
         (_whole("Q4_K_XL"), 24109, 89, None),
         (_whole(more = []), 24109, 89, None),

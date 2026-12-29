@@ -13,6 +13,7 @@ os.environ.setdefault("ACCELERATE_MIXED_PRECISION", "no")
 
 import importlib
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -921,3 +922,137 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
             f"(train {float(grads[n].norm()):.6e}, oracle {float(want.norm()):.6e}); "
             f"use_reentrant = {trainer.args.gradient_checkpointing_kwargs.get('use_reentrant')}"
         )
+
+
+def _trainer_classes(algo):
+    import trl
+
+    where = (
+        trl
+        if hasattr(trl, f"{algo}Trainer")
+        else importlib.import_module(f"trl.experimental.{algo.lower()}")
+    )
+    trainer = getattr(where, f"{algo}Trainer")
+    if not trainer.__name__.startswith("Unsloth"):
+        pytest.skip(f"Unsloth leaves {algo}Trainer of this TRL as it is")
+    return getattr(where, f"{algo}Config"), trainer
+
+
+def _trainer_with_peft_config(
+    tmp_path,
+    algo,
+    prepare = lambda model: model,
+    peft_config = None,
+):
+    import copy
+
+    from datasets import Dataset
+    from peft import LoraConfig
+
+    Config, Trainer = _trainer_classes(algo)
+    model, tokenizer = _load_plain()
+    turns = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "yes"}]
+    row = dict(
+        prompt = "hello",
+        chosen = " yes",
+        rejected = " no",
+        completion = " yes",
+        label = True,
+        text = "hello there, this is a row",
+        messages = turns,
+    )
+    columns = dict(
+        SFT = ["text"],
+        KTO = ["prompt", "completion", "label"],
+        GRPO = ["prompt"],
+        RLOO = ["prompt"],
+        GKD = ["messages"],
+    ).get(algo, ["prompt", "chosen", "rejected"])
+    extra = {}
+    if algo in ("GRPO", "RLOO"):
+        extra["reward_funcs"] = lambda completions, **k: [0.0] * len(completions)
+    if algo == "GKD":
+        extra["teacher_model"] = copy.deepcopy(model)
+        tokenizer.chat_template = (
+            "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}\n{% endfor %}"
+        )
+    if peft_config is None:
+        peft_config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    return Trainer(
+        model = prepare(model),
+        args = Config(
+            output_dir = str(tmp_path),
+            report_to = "none",
+            use_cpu = True,
+            bf16 = False,
+            fp16 = False,
+            max_steps = 1,
+            save_strategy = "no",
+            per_device_train_batch_size = 2,
+            gradient_checkpointing = False,
+        ),
+        processing_class = tokenizer,
+        train_dataset = Dataset.from_list([{k: row[k] for k in columns}] * 8),
+        peft_config = peft_config,
+        **extra,
+    )
+
+
+def _assert_trains_only_a_lora(trainer):
+    trained = {n for n, p in trainer.model.named_parameters() if p.requires_grad}
+    assert trained and all("lora_" in n for n in trained), trained
+
+
+_REFUSED = r"get_peft_model\(model, r = 4, .*target_modules = \['q_proj'\]"
+
+
+@pytest.mark.parametrize("algo", ["SFT", "KTO", "ORPO", "GRPO", "RLOO", "Reward"])
+def test_a_peft_config_without_a_lora_is_refused(tmp_path, algo):
+    with pytest.raises(ValueError, match = _REFUSED):
+        _trainer_with_peft_config(tmp_path, algo)
+
+
+def test_dpo_builds_the_lora_or_refuses_the_peft_config(tmp_path):
+    try:
+        trainer = _trainer_with_peft_config(tmp_path, "DPO")
+    except ValueError as error:
+        assert re.search(_REFUSED, str(error)), error
+    else:
+        _assert_trains_only_a_lora(trainer)  # e.g. TRL 0.24
+
+
+def test_gkd_still_builds_the_lora_from_a_peft_config(tmp_path):
+    _assert_trains_only_a_lora(_trainer_with_peft_config(tmp_path, "GKD"))
+
+
+@pytest.mark.parametrize("kind", ["prompt tuning", "LoHa"])
+def test_a_config_other_than_a_lora_is_sent_to_pefts_get_peft_model(tmp_path, kind):
+    from peft import LoHaConfig, PromptTuningConfig
+    if kind == "LoHa":
+        config = LoHaConfig(r = 4, target_modules = ["q_proj"])
+    else:
+        config = PromptTuningConfig(task_type = "CAUSAL_LM", num_virtual_tokens = 2)
+    with pytest.raises(ValueError, match = r"peft\.get_peft_model\(model, peft_config\)"):
+        _trainer_with_peft_config(tmp_path, "SFT", peft_config = config)
+
+
+@pytest.mark.parametrize("where", ["model", "submodule"])
+def test_a_model_with_a_lora_still_takes_a_peft_config(tmp_path, where):
+    from peft import LoraConfig, get_peft_model
+
+    def prepare(model):
+        if where == "model":
+            config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+            return get_peft_model(model, config)
+        model.requires_grad_(False)
+        model.model = get_peft_model(model.model, LoraConfig(r = 4, target_modules = ["q_proj"]))
+        return model
+
+    try:
+        trainer = _trainer_with_peft_config(tmp_path, "SFT", prepare)
+    except ValueError as error:
+        if "You passed a `PeftModel`" not in str(error):
+            raise
+        pytest.skip("this TRL itself refuses a PeftModel together with a peft_config")
+    trainer.train()
+    _assert_trains_only_a_lora(trainer)

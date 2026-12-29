@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Expert parallel parity on tiny MoE families, including per-expert Linear lists."""
 
+import importlib
 import multiprocessing
 import os
 
@@ -448,6 +449,8 @@ def _case_family(
                 lambda m, a, out: unsorted.append(int((out[-1].diff(dim = -1) < 0).any(-1).sum()))
             )
     group = epn._mesh(model).get_group()
+    # As after a load: transformers 5.0 to 5.15 order the RoPE buffers by set order, and DDP copies them by position.
+    importlib.import_module("unsloth._rope_buffers").keep_rope_out_of_ddp(model)
     ddp = DistributedDataParallel(model)
     loss = _sum_loss(ddp, *rows[rank]) * world / n
     loss.backward()
@@ -928,7 +931,9 @@ def _check_family(
         assert set(got) == set(want), sorted(set(got) ^ set(want))[:6]
         assert any(".experts." in k and "lora_" in k for k in want)
         for k in want:
-            torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = 1e-6, msg = k)
+            # Tokens grouped another way round differently, also in one process: about 1e-5 of the largest gradient.
+            atol = max(1e-6, 5e-5 * float(want[k].abs().max()))
+            torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = atol, msg = k)
 
 
 def test_ep_two_replica_groups_of_two_match_one_process():

@@ -11,6 +11,7 @@ import threading
 import types
 import torch
 
+from ._no_network import loads_without_network
 from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
 from ._rope_buffers import keep_rope_out_of_ddp
@@ -164,18 +165,20 @@ fix_transformers_torchao_checkpoint_message()
 del fix_transformers_torchao_checkpoint_message
 
 from .import_fixes import (
+    patch_peft_float8_adapter_upcast,
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
     patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
 
+patch_peft_float8_adapter_upcast()
 patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
 patch_peft_slow_adapter_filter()
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
-del patch_peft_slow_adapter_filter
+del patch_peft_slow_adapter_filter, patch_peft_float8_adapter_upcast
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
@@ -717,6 +720,7 @@ class FastLanguageModel(FastCPUModel):
         return _attach_cpu_lora_gguf(model)
 
 
+@loads_without_network
 def _cpu_load(
     *args,
     unsloth_tiled_mlp = False,
