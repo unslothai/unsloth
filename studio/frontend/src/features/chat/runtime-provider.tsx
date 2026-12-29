@@ -4063,9 +4063,9 @@ const THREAD_READ_RETRY_MS = 1_500;
 const THREAD_READ_RETRIES = 2;
 const THREAD_READ_TIMEOUT_MS = 8_000;
 
-function isOnOtherModel(modelId: string | undefined): boolean {
+function isOnOtherModel(modelId: string | undefined): boolean | undefined {
   const { checkpoint } = useChatRuntimeStore.getState().params;
-  return Boolean(modelId) && !chatModelIsResident({ modelId: modelId ?? "" }, checkpoint, null);
+  return modelId ? !chatModelIsResident({ modelId }, checkpoint, null) : undefined;
 }
 
 // Await hydration, or the first settings response overwrites thread values.

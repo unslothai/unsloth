@@ -169,6 +169,7 @@ async function select(t: TestContext, options: Options = {}) {
   await runtime.flushPendingChatSettings();
   await runtime.awaitStartedThreadScopedSettingsWrites();
   return {
+    runtime,
     adopted: state.params.checkpoint === MODEL,
     thinking: state.reasoningEnabled,
     effort: state.reasoningEffort,
@@ -270,6 +271,7 @@ test("a chat without saved thinking follows its model each time it is opened", a
   for (const [name, options] of Object.entries({
     "switched before the first save": {},
     "switched after the first save": { saveFirst: true },
+    "switched before its settings were read": { held: true },
     "another setting still being saved": { whileWaiting: editTemperature },
     "another setting saved first": { whileWaiting: saveTemperature },
     "left before the model was loaded": { saveFirst: true, status: { active_model: OTHER } },
@@ -287,4 +289,60 @@ test("a chat that was just sent keeps the thinking it was sent with", async (t) 
     const sent = await select(t, { ...setup, created: true, saveFirst });
     assert.deepEqual([sent.thinking, sent.saved.reasoningEnabled], [true, true]);
   }
+  const { runtime } = await select(t, { ...setup, created: true });
+  const { applyThreadScopedSettings } = runtime.useChatRuntimeStore.getState();
+  applyThreadScopedSettings("chat", null, { onOtherModel: false });
+  assert.equal(runtime.useChatRuntimeStore.getState().reasoningEnabled, true);
+});
+
+test("a chat without saved thinking keeps its model's when its settings are applied again", async (t) => {
+  const setup = { modelThinking: false, otherModelThinking: true };
+  for (const again of ["refreshed from another tab", "left and reopened"]) {
+    for (const neighbor of [{ reasoningEnabled: true, reasoningEffort: "medium" }, null]) {
+      const { runtime } = await select(t, { ...setup, saveFirst: true });
+      const state = () => runtime.useChatRuntimeStore.getState();
+      const thinking = () => [state().reasoningEnabled, state().reasoningEffort];
+      const apply = (id: string, options = {}) =>
+        state().applyThreadScopedSettings(id, threadRows.rows.get(id) ?? null, {
+          onOtherModel: false,
+          ...options,
+        });
+      const open = async (id: string) => {
+        state().setActiveThreadId(id);
+        state().applyThreadScopedSettings(null, null);
+        await runtime.awaitThreadScopedSettingsWrite(id);
+        apply(id);
+      };
+      if (again === "left and reopened") {
+        if (neighbor) threadRows.rows.set("neighbor", neighbor);
+        await open("neighbor");
+        assert.deepEqual(thinking(), neighbor ? [true, "medium"] : [false, "high"], "neighbor");
+        await open("chat");
+      } else {
+        apply("chat", { fromRemote: true });
+      }
+      assert.deepEqual(thinking(), [false, "high"], again);
+      state().setParams({ ...state().params, temperature: 0.37 });
+      await runtime.awaitThreadScopedSettingsWrite("chat");
+      const { temperature, reasoningEnabled, reasoningEffort } = threadRows.rows.get("chat") ?? {};
+      assert.deepEqual([temperature, reasoningEnabled, reasoningEffort], [0.37, false, "high"], again);
+    }
+  }
+});
+
+test("a chat without saved thinking takes its model's when that model is already selected", async (t) => {
+  const openNeighbor = ({ useChatRuntimeStore }: ChatRuntime) => {
+    const { setActiveThreadId, applyThreadScopedSettings } = useChatRuntimeStore.getState();
+    setActiveThreadId("neighbor");
+    applyThreadScopedSettings(null, null);
+    applyThreadScopedSettings("neighbor", null, { onOtherModel: false });
+    return useChatRuntimeStore.getState().reasoningEnabled;
+  };
+  const chat = { reasoningEnabled: true, reasoningEffort: "medium" };
+  const picked = await select(t, { chat, modelThinking: false, otherModelThinking: true });
+  assert.equal(openNeighbor(picked.runtime), false, "the user's choice for the model");
+  const loaded = await select(t, { otherModelThinking: false });
+  loaded.runtime.useChatRuntimeStore.setState({ reasoningEnabled: true });
+  loaded.runtime.noteLoadedModelReasoningMode(MODEL, true, true);
+  assert.equal(openNeighbor(loaded.runtime), true, "the model's default from its load");
 });

@@ -43,6 +43,7 @@ import {
   localReasoningEffort,
   persistLocalReasoningEffort,
   persistReasoningEnabled,
+  pinnedReasoningEnabled,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
@@ -1316,6 +1317,7 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   if (isClampedPillKey(key)) {
     return pillOverride(key) as ThreadScopedSettings[K] | undefined;
   }
+  if (unsavedThinking.has(key)) return undefined;
   // Effort is captured before a model pin can overwrite the live value.
   if (key === "reasoningEffort" && activeThreadScopedSettings?.reasoningEffort !== undefined) {
     return activeThreadScopedSettings.reasoningEffort as ThreadScopedSettings[K];
@@ -1459,7 +1461,6 @@ export function openChatThinking<K extends ChatThinkingKey>(
   if (isHeldThreadScopedField(key) || explicitlyEditedThreadFields.has(key)) {
     return useChatRuntimeStore.getState()[key] as ThreadScopedSettings[K];
   }
-  if (unsavedThinking.has(key)) return undefined;
   return activeThreadScopedSettings?.[key] ?? threadScopedOverride(key);
 }
 
@@ -3888,7 +3889,12 @@ type ChatRuntimeStore = {
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
-    options?: { fromRemote?: boolean; temporary?: boolean; onOtherModel?: boolean },
+    options?: {
+      fromRemote?: boolean;
+      temporary?: boolean;
+      /** Whether the selected model is not the chat's. Undefined when the chat has no model. */
+      onOtherModel?: boolean;
+    },
   ) => void;
   giveUpDraft: () => void;
   setActiveProjectId: (projectId: string | null) => void;
@@ -5332,6 +5338,21 @@ function loadEstablishedReasoningMode(
     return { enabled: loaded.enabled };
   }
   return null;
+}
+
+/** What a chat that saved no thinking shows on its own model. The defaults may hold another model's. */
+function thinkingOfLocalModel(state: ChatRuntimeStore): ThreadScopedSettings {
+  const { checkpoint } = state.params;
+  const { reasoningEffortLevels: levels, reasoningEffortDefault: effort } = state;
+  if (!state.supportsReasoning || isExternalModelId(checkpoint)) return {};
+  return {
+    reasoningEnabled:
+      state.reasoningAlwaysOn ||
+      (pinnedReasoningEnabled(checkpoint) ?? loadEstablishedReasoningMode(state)?.enabled),
+    reasoningEffort:
+      localReasoningEffort([checkpoint], levels, effort) ??
+      levels.find((level) => level === effort),
+  };
 }
 
 function qwenMigrationThinkingOn(
@@ -7020,6 +7041,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           if (stored?.[key] === undefined && !heldFields.has(key)) unsavedThinking.add(key);
         }
       }
+      const ofModel =
+        options?.onOtherModel === false && sentFromDraft?.threadId !== threadId
+          ? thinkingOfLocalModel(state)
+          : {};
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};
@@ -7085,6 +7110,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
             ? effortOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
+                ofModel[key],
                 npuPillDefault(checkpoint, key),
                 globalThreadScopedDefaults?.[key],
               );
