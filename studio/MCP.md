@@ -142,7 +142,9 @@ need another redirect URL. Wait for Studio to exchange the code and list the too
 
 A custom connector left on **OAuth 2.0** whose server asks for no sign-in is saved without
 one. When a provider does not register apps automatically, Studio opens **Advanced** so you
-can enter the client ID and secret of an OAuth app you created with that provider.
+can enter the client ID and secret of an OAuth app you created with that provider. Servers
+that identify apps by their address, such as Home Assistant, need neither. Enter Home
+Assistant's address as its own network settings show it.
 
 Each connector's web sign-in is stored separately on the backend, even when two servers
 share a URL. Cancelling an account switch keeps the previous sign-in. A migrated legacy
