@@ -13,7 +13,7 @@ os.environ.setdefault("ACCELERATE_MIXED_PRECISION", "no")
 
 import functools
 import importlib.util
-import pickle
+import multiprocessing
 import re
 import sys
 from pathlib import Path
@@ -286,16 +286,36 @@ def test_responses_only_does_not_change_another_vision_trainer(tmp_path, from_zo
         assert _first_batch(each)["input_ids"].shape[1] == 512
 
 
-def test_a_number_set_on_the_trainers_own_collator_reaches_spawn_workers():
+def _collate_in_worker(collator, rows):
+    # Unpickling this name first makes a new process import this module, which applies the CUDA spoof.
+    return dict(collator(rows))
+
+
+@pytest.mark.parametrize("start_method", multiprocessing.get_all_start_methods())
+def test_a_number_set_on_the_trainers_own_collator_holds_in_workers(start_method):
+    from torch.utils.data import DataLoader
     from unsloth.trainer import UnslothVisionDataCollator, _own_collator
 
+    rows = _vision_rows()
     collator = UnslothVisionDataCollator(*_load(VLMS[2]), max_seq_length = 2048)
     own = _own_collator(collator)
-    own.max_seq_length = 4096
+    longest = own(rows)["input_ids"].shape[1]
+    # 300 and up: CPython shares smaller ints, which hides a comparison by identity.
+    collator.max_seq_length = own.max_seq_length = 300
+    own(rows)
+    own.max_seq_length, own.ignore_index = longest - 2, -700
     collator.pad_to_multiple_of = 512
-    own = pickle.loads(pickle.dumps(own))
-    assert own(_vision_rows())["input_ids"].shape[1] == 512
-    assert own.max_seq_length == 4096
+    loader = DataLoader(
+        rows,
+        batch_size = 2,
+        collate_fn = functools.partial(_collate_in_worker, own),
+        num_workers = 1,
+        multiprocessing_context = start_method,
+    )
+    batch = next(iter(loader))
+    assert batch["attention_mask"].sum(-1).tolist() == [longest - 2] * 2
+    assert batch["input_ids"].shape[1] == 512
+    assert (batch["labels"] == -700).any() and not (batch["labels"] == -100).any()
 
 
 @pytest.mark.parametrize("max_length", [None, 4096])
