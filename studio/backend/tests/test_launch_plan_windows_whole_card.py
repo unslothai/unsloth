@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows CUDA: a model without experts goes whole on the card if 768 MiB stay free and context, chats and drafter stay."""
-
 from __future__ import annotations
 
 import sys
@@ -63,7 +61,6 @@ def test_whole_on_the_card_with_the_same_context(tmp_path):
 
 @linux_only
 def test_every_other_plan_stays(tmp_path):
-    """Too little free, already whole, 16 GB, other models, experts, other systems."""
     cids = [
         *(_cell(Q9, f"free{free}") for free in (6900, 7000, 7400, 7548)),
         *(_cell(m, f"free{free}") for m in (G12, E4) for free in (7120, 7400)),
@@ -153,7 +150,6 @@ def test_only_the_second_plan_leaves_768_free(monkeypatch):
     assert usual == pytest.approx(1023.5)
     monkeypatch.setattr(L._WHOLE_CARD_PLAN, "plan", L._WholeCardPlan(today), raising = False)
     assert floor(sysmem_fallback = True) == 768 and floor() == other_systems
-    # A small card keeps an eighth of its memory.
     assert L._vram_reserve_floor_mib(4096, sysmem_fallback = True) == 512
     with pytest.raises(L._WholeCardPlan) as back:
         L._WHOLE_CARD_PLAN.plan.settle(today, spilled = True)

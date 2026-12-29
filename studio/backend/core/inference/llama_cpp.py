@@ -6475,8 +6475,6 @@ _SHARED_TABLE_PLAN = threading.local()
 
 
 class _WholeCardPlan(Exception):
-    """Plan again for the context and chats of today, whole on the card; today stands if that fails."""
-
     def __init__(
         self,
         today: _one_card.Plan,
@@ -6503,7 +6501,6 @@ def _plan_again_whole_on_card(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         with self._serial_load_lock:
-            # The load again for the CPU runs inside this one.
             _WHOLE_CARD_PLAN.plan = None
             try:
                 while True:
@@ -7641,10 +7638,8 @@ def _paged_load_needs_fit_headroom() -> bool:
 # WDDM spills VRAM overflow to host RAM instead of failing (NVIDIA driver 536.40 and later).
 _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
-# Enough where a model without experts otherwise leaves layers on the processor (4x slower, measured at 8 GB).
 # Never for a longer context: a browser started later took 671 MiB.
 _WINDOWS_WHOLE_CARD_RESERVE_MIB = 768
-# The one case found at 16 GB (Muse Glimmer 30B, 1 of 53 layers) writes 1.4x as fast: too little for less reserve.
 _WINDOWS_WHOLE_CARD_MAX_TOTAL_MIB = 15 * 1024
 _WINDOWS_WHOLE_CARD_ENV = "UNSLOTH_WINDOWS_WHOLE_CARD"
 
@@ -7655,7 +7650,6 @@ _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
 
 
 def _user_sized_fit(extra_args: Optional[Iterable[str]]) -> bool:
-    """Whether the user set llama.cpp's fitter or the memory it leaves free."""
     return bool(
         last_flag_text(extra_args, ("-fit", "--fit")) is not None
         or os.environ.get("LLAMA_ARG_FIT", "").strip()
