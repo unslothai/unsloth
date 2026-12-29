@@ -8764,7 +8764,6 @@ def _prewarm_base_model_hub_cache(
         # Mirrors the zoo's shard listing, so the cached set covers what the merge looks up.
         shard_names = []
         total_size_in_bytes = 0
-        # The merge reads the commit this model was loaded from; another repo has no pin.
         commit = getattr(model.config, "_commit_hash", None) if model_name == name_or_path else None
         for x in HfFileSystem(token = token).ls(model_name, detail = True, revision = commit):
             if x["name"].endswith(".safetensors"):
