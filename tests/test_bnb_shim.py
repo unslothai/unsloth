@@ -13,7 +13,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 
 PRELUDE = f"""
-import importlib.util, json, os, sys
+import importlib.machinery, importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("_unsloth_bnb_shim", {SHIM_INIT!r})
 shim = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shim)
@@ -528,16 +528,90 @@ def test_torch_adam_steps_small_weights_together_with_the_same_bits():
     assert out["count"] <= 4 * 8, out
 
 
-def test_auto_without_gpu_does_nothing():
+@pytest.mark.parametrize("case, stand_in", [
+    ("missing", True), ("installed", False), ("intel", False), ("mac", True), ("mac_mlx", False), ("off", False),
+    ("old_zoo", False), ("no_zoo", False), ("old_zoo_card", True),
+])  # fmt: skip
+def test_auto_without_gpu_replaces_only_a_missing_package(tmp_path, case, stand_in):
+    # Without a card the stand-in waits for an unsloth_zoo that loads 16-bit wherever it fits.
+    zoo = tmp_path / "unsloth_zoo" / "cpu"
+    zoo.mkdir(parents = True)
+    if not case.startswith("old_zoo"):
+        (zoo / "without_bitsandbytes.py").write_text("", encoding = "utf-8")
     out = run(
-        """
-        shim._real_installed = lambda: False
-        print("OUT " + json.dumps({"installed": shim.install(),
-                                   "finders": [type(f).__name__ for f in sys.meta_path]}))
+        f"""
+        import importlib.metadata as metadata, platform
+        os.environ.pop("UNSLOTH_FORCE_GPU_PATH", None)
+        case = {case!r}
+        real_version, real_spec = metadata.version, importlib.util.find_spec
+        metadata.version = lambda name: ("2.12.0+xpu" if case == "intel" else "2.12.0") if name == "torch" else real_version(name)
+        def spec(name, *a):
+            if name == "bitsandbytes": return object() if case == "installed" else None
+            if name == "mlx": return object() if case == "mac_mlx" else None
+            if name == "unsloth_zoo":
+                found = importlib.machinery.ModuleSpec(name, None, is_package = True)
+                found.submodule_search_locations = [{str(tmp_path / "unsloth_zoo")!r}]
+                return None if case == "no_zoo" else found
+            return real_spec(name, *a)
+        importlib.util.find_spec = spec
+        shim._has_gpu = lambda: case == "old_zoo_card"
+        real = sys.platform
+        if case.startswith("mac"):
+            sys.platform, platform.machine = "darwin", lambda: "arm64"
+        got = shim.install()
+        sys.platform = real
+        print("OUT " + json.dumps({{"got": got, "finders": [type(f).__name__ for f in sys.meta_path]}}))
+        """,
+        mode = "0" if case == "off" else "auto",
+    )
+    assert out["got"] is stand_in and ("_ShimFinder" in out["finders"]) is stand_in
+
+
+@pytest.mark.parametrize(
+    "kind, stand_in", [("leftover", True), ("editable", False), ("broken library", False)]
+)
+def test_auto_without_gpu_looks_into_the_folder_it_finds(tmp_path, kind, stand_in):
+    package = tmp_path / "bitsandbytes"
+    (package / "__pycache__").mkdir(parents = True)
+    if kind != "leftover":
+        failed = "lib = None" if kind == "broken library" else ""
+        (package / "__init__.py").write_text(
+            f"__version__ = '0.51.0'\n{failed}\n", encoding = "utf-8"
+        )
+    out = run(
+        f"""
+        import importlib.machinery as machinery
+        find = machinery.PathFinder.find_spec
+        def only_here(name, path = None, target = None):
+            return find(name, [{str(tmp_path)!r}] if name == "bitsandbytes" and path is None else path, target)
+        class Editable:
+            find_spec = staticmethod(lambda name, path = None, target = None: only_here(name) if name == "bitsandbytes" else None)
+        if {kind!r} == "editable":  # pip's finder for one comes before Python's own
+            sys.meta_path.insert(0, Editable)
+        machinery.PathFinder.find_spec = only_here
+        shim._has_gpu = lambda: False
+        shim._mlx_serves = lambda: False
+        shim._zoo_loads_16bit_first = lambda: True
+        got = shim.install()
+        import bitsandbytes
+        print("OUT " + json.dumps([got, getattr(bitsandbytes, "__unsloth_shim__", False)]))
         """,
         mode = "auto",
     )
-    assert out["installed"] is False and "_ShimFinder" not in out["finders"]
+    assert out == [stand_in, stand_in]
+
+
+def test_auto_with_gpu_needs_no_torch_metadata():
+    out = run(
+        """
+        shim._real_installed = lambda: False
+        shim._torch_not_intel = lambda: False
+        shim._has_gpu = lambda: True
+        print("OUT " + json.dumps(shim.install()))
+        """,
+        mode = "auto",
+    )
+    assert out is True
 
 
 def test_vllm_gate_and_int8_refusal():

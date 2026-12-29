@@ -44,14 +44,7 @@ def _base_in_one_launch(x):
     return K._nf4_lora_linear is not None and K._nf4_lora_takes(x.shape[0], x.device.index, False)
 
 
-def _own_kernel(
-    module,
-    x,
-    quant_state,
-    plain_eager,
-    on_current_cuda,
-    base_alone = True,
-):
+def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     """x [rows, 1, in_features], or [rows, in_features] inside an MoE layer. None: bitsandbytes runs the call."""
     flat = x.dim() == 2
     if (
@@ -65,7 +58,7 @@ def _own_kernel(
     ):
         return None
     rows = x.shape[0]
-    one_launch = base_alone and _base_in_one_launch(x)
+    one_launch = _base_in_one_launch(x)
     least_rows, least_elements = _own_from(x.device)
     few_rows = (
         least_rows <= rows <= K._gemv_rows_cap(x.device)
@@ -185,19 +178,10 @@ def install_lora_decode():
     return True
 
 
-def _stays_with_bitsandbytes(rows, weight, quant_state):
-    """The base alone in a step that is not recorded, once its kernel is ready: small layers and few rows."""
-    if K._RECORDING or K.one_launch_in_plain_steps(rows, weight):
-        return False
-    kept = getattr(quant_state, "__dict__", K._NOTHING).get(K._AGAIN, K._NOTHING)
-    return rows * quant_state.shape[-1] in kept
-
-
 def _holds_nf4(
     module,
     least_elements = 0,
     lora = False,
-    rows = None,
 ):
     for child in module._modules.values():
         if lora and "base_layer" not in getattr(child, "_modules", ()):
@@ -209,8 +193,7 @@ def _holds_nf4(
         if getattr(quant_state, "quant_type", None) == "nf4" and (
             _elements(quant_state) >= least_elements
         ):
-            if rows is None or not _stays_with_bitsandbytes(rows, weight, quant_state):
-                return True
+            return True
     return False
 
 
@@ -231,12 +214,34 @@ def _compiled_forward_steps_aside(args, kwargs):
     if K._nf4_lora_linear is not None and x.dim() == 3:
         if K._nf4_lora_takes(x.shape[0], x.device.index) and _holds_nf4(module, lora = True):
             return True
-    if _base_in_one_launch(x) and _holds_nf4(module, rows = x.shape[0]):
+    if _base_in_one_launch(x) and _holds_nf4(module):
         return True
     least_rows, least_elements = _own_from(x.device)
     if not least_rows <= x.shape[0] <= K._gemv_rows_cap(x.device):
         return False
     return K._USE_NF4_KERNELS and K._TRITON_GEMV_EAGER and _holds_nf4(module, least_elements)
+
+
+def _in_fp16(layer, x, quant_state):
+    """x @ W.T + bias for an fp16 model whose config computes in bf16, on a card without bf16 (T4, RTX 20), or None.
+    Such a card emulates bf16. Staying in fp16 saves two casts, takes the one launch and rounds the result less."""
+    bias = layer.bias
+    if (
+        x.dtype is not torch.float16
+        or layer.compute_dtype is not torch.bfloat16
+        or layer.training  # reentrant checkpointing runs its first pass without gradients
+        or torch.is_grad_enabled()
+        or x.device.index not in K._SHIM_T4
+        or torch.is_autocast_enabled(x.device.type)
+        or (bias is not None and bias.dtype is not torch.float16)
+    ):
+        return None
+    out = K.shim_one_launch_again(x, layer.weight, quant_state, bias)
+    if out is None and x.numel():
+        out = K._shim_one_launch(x.reshape(-1, x.shape[-1]), layer.weight, quant_state, bias)
+        if out is not None:
+            out = out.reshape(*x.shape[:-1], out.shape[-1])
+    return out
 
 
 def install_generic_nf4_decode():
@@ -266,22 +271,19 @@ def install_generic_nf4_decode():
             out = None
             if x.dtype is self.compute_dtype:
                 out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
+            else:
+                out = _in_fp16(self, x, quant_state)
             return direct(self, x, quant_state) if out is None else out
-        base_alone = True
-        if K._AGAIN in getattr(quant_state, "__dict__", K._NOTHING) and (
-            x.dim() == 2 or (x.dim() == 3 and x.shape[1] == 1)
+        if (
+            x.dtype is self.compute_dtype
+            and K._AGAIN in getattr(quant_state, "__dict__", K._NOTHING)
+            and (x.dim() == 2 or (x.dim() == 3 and x.shape[1] == 1))
         ):
-            base_alone = not _stays_with_bitsandbytes(x.shape[0], self.weight, quant_state)
-            if not base_alone and not _own_from(x.device)[0] <= x.shape[0] <= K._gemv_rows_cap(
-                x.device
-            ):
-                return direct(self, x, quant_state)
-            if base_alone and x.dtype is self.compute_dtype:
-                out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
-                if out is not None:
-                    GENERIC_NF4_DECODE_STATS["own"] += 1
-                    return out
-        out = _own_kernel(self, x, quant_state, plain_eager, on_current_cuda, base_alone)
+            out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
+            if out is not None:
+                GENERIC_NF4_DECODE_STATS["own"] += 1
+                return out
+        out = _own_kernel(self, x, quant_state, plain_eager, on_current_cuda)
         return direct(self, x, quant_state) if out is None else out
 
     own_or_direct._unsloth_own_nf4 = True

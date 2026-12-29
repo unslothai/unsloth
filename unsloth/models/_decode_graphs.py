@@ -1999,7 +1999,10 @@ def _capture(
     try:
         with torch.cuda.stream(stream), no_cache():
             # Warmup (JIT, workspaces, lazy casts); its K / V write equals the replay's.
-            _run_step(model, fast_forward_inference, logits_fn, s, st, past_key_values)
+            kernels = sys.modules.get("unsloth.kernels.utils")
+            unpacked = getattr(kernels, "small_layers_unpacked", contextlib.nullcontext)
+            with unpacked():
+                _run_step(model, fast_forward_inference, logits_fn, s, st, past_key_values)
             stream.synchronize()
 
             def split(fn):
@@ -2084,37 +2087,9 @@ def _begin(graph, pool):
     # RNG state tensors made in inference mode break later captures under no_grad (torch 2.10).
     with torch.inference_mode(False):
         graph.capture_begin(pool = pool, capture_error_mode = "thread_local")
-    _tell_kernels(True)
-
-
-def _tell_kernels(recording):
-    kernels = sys.modules.get("unsloth.kernels.utils")
-    if kernels is not None:
-        kernels.recording(recording)
-
-
-@contextlib.contextmanager
-def as_recorded():
-    """An eager step that a recording must repeat bit for bit takes the recording's kernels."""
-    _tell_kernels(True)
-    try:
-        yield
-    finally:
-        _tell_kernels(False)
-
-
-def eager_kernels(model):
-    """The few eager steps around a recording take its kernels, so that a repeated question gets the same tokens."""
-    if torch.compiler.is_compiling() or not enabled():
-        return contextlib.nullcontext()
-    state = _state(model)
-    if state.disabled is not None or state.ineligible_epoch == GENERATION_EPOCH:
-        return contextlib.nullcontext()
-    return as_recorded()
 
 
 def _end(graph):
-    _tell_kernels(False)
     with torch.inference_mode(False):
         graph.capture_end()
 

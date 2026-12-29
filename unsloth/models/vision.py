@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._no_network import loads_without_network
 import torch
 from transformers import (
     BitsAndBytesConfig,
@@ -1939,10 +1940,9 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
             )
             if out is not None:
                 return out
-        with _generic_decode_graphs.eager_kernels(self.model):
-            if self.eager_decodes:
-                return super()._forward(*args, **kwargs)
-            return self.forward(*args, **kwargs)
+        if self.eager_decodes:
+            return super()._forward(*args, **kwargs)
+        return self.forward(*args, **kwargs)
 
     def __enter__(self):
         gguf_generic_decode.prepare(self.model)
@@ -3371,6 +3371,7 @@ from .loader_utils import (
     _load_pretrained_tokenizer_fast,
     _mark_loaded_revision,
     _offline_aware_load,
+    repos_loaded_instead,
 )
 
 
@@ -5122,6 +5123,7 @@ def _give_loading_attributes(config_class):
 
 class FastBaseModel:
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @_offline_aware_load
     def from_pretrained(
         model_name = "unsloth/Llama-3.2-1B-Instruct",

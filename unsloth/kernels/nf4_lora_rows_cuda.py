@@ -29,6 +29,8 @@ _LAUNCHING = (
     threading.Lock()
 )  # setting a launch's values and launching is more than one step of Python
 _TAKES = {}
+_CURRENT_STREAM = getattr(torch._C, "_cuda_getCurrentStream", None)
+_CURRENT_DEVICE = getattr(torch._C, "_cuda_getDevice", None)
 
 _BODY = r"""
 #define LEVEL (BF16 ? 1.4367135f : 1.3661925f)
@@ -381,6 +383,18 @@ class _Arguments:
             C.launch_failed(code, self.launch, arguments)
 
 
+_STREAMS = {}
+
+
+def _stream():
+    """Cached stream handle: torch builds a Stream object per call, slower than a launch."""
+    key = _CURRENT_STREAM(_CURRENT_DEVICE())
+    handle = _STREAMS.get(key)
+    if handle is None:
+        handle = _STREAMS[key] = torch.cuda.current_stream().cuda_stream
+    return handle
+
+
 class _Launch:
     """The kernel for one weight with its adapters: only X, out, their rows and row strides change between calls."""
 
@@ -390,9 +404,12 @@ class _Launch:
         self.main, self.low, self.scratch = main, low, scratch
 
     def __call__(self, x, out, stride, step, M, blocks):
-        current = torch.cuda.current_stream()
-        stream = current.cuda_stream
         low, slots = self.low, self.main.slots
+        if low is None:
+            stream = _stream()
+        else:
+            current = torch.cuda.current_stream()
+            stream = current.cuda_stream
         with _LAUNCHING:
             if low is not None:
                 last = getattr(self.scratch, "_unsloth_stream", current)
