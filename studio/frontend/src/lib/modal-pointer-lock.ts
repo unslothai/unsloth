@@ -138,7 +138,7 @@ export function watchModalPointerLock(doc: Document = document): () => void {
   };
   watchers.set(doc, watcher);
   const read = () => {
-    // Radix keeps the lock when a menu closes together with the dialog it sits in.
+    // Radix keeps the lock when a menu closes with the dialog it sits in.
     if (isBodyLocked(doc) && !doc.body.querySelector(RADIX_LAYER_SELECTOR)) doc.body.style.pointerEvents = "";
     const next = isBodyLocked(doc);
     if (next === watcher.locked) return;

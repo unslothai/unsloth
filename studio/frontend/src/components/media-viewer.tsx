@@ -64,7 +64,6 @@ export interface MediaViewerActions {
 export interface ViewerEditor {
   read: () => Promise<Blob>;
   galleryId?: string;
-  /** Waits in a message. Keyed apart from the Library, where an edit of the same picture leaves the message alone. */
   unsent?: boolean;
   temporaryChat?: string;
   before?: () => Promise<Blob>;

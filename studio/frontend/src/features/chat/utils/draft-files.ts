@@ -216,13 +216,12 @@ export function saveDraftPlaces(files: readonly File[]): void {
 
 const replaced = new WeakMap<File, File>();
 
-/** The file an unsent message has now in place of this one. */
 export function draftFileNow(file: File): File | undefined {
   for (let next = replaced.get(file); next; next = replaced.get(file)) file = next;
   return [...kept].some(([key, files]) => !key.startsWith(QUEUED_FILES_PREFIX) && files.includes(file)) ? file : undefined;
 }
 
-/** Also for a chat that is not on screen. False: the new file could not be stored, and the old one is gone too. */
+/** Also for a chat not on screen. False: the new file was not stored, and the old one is gone too. */
 export async function replaceDraftFile(file: File, next: File): Promise<boolean> {
   if (file === next) return true;
   replaced.set(file, next);

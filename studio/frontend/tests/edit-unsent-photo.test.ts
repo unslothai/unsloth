@@ -34,7 +34,6 @@ const adapterCode = ts.transpileModule(
 const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 const png = (text: string) => new File([text], "photo.png", { type: "image/png" });
 
-/** The real message box, image adapter, viewer list and edit jobs. The browser's canvas and the server are stand-ins. */
 function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCurrent?: () => () => boolean) {
   const errors: string[] = [];
   const toast = { error: (said: string) => errors.push(said), success: () => undefined };
@@ -138,7 +137,6 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
 
   const box = thread.composer as unknown as Composer;
   const open = (composer = box) => {
-    // The page's copy of the message box is a moment behind the box itself.
     let now = composer.getState();
     composer.subscribe(() => setTimeout(() => (now = composer.getState())));
     const shown = { getState: () => now, addAttachment: composer.addAttachment.bind(composer) };
@@ -149,7 +147,6 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
     });
     state().show(pictures);
   };
-  // As in media-viewer.tsx.
   const barKey = (at: number) => {
     const { key, galleryId, unsent } = state().images[at]!;
     return unsent ? key : (galleryId ?? key);
@@ -158,7 +155,6 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
     const key = barKey(at);
     const onEdited = (made: object, _: boolean, from: string) => state().add(from, jobs.galleryViewerImage(made));
     jobs.setEditHost({ key, onEdited });
-    // As `keep` in image-edit-bar.tsx.
     const placed = await viewer.placeEdit(key, { picture: (type) => canvas.encode(image, type), cutout: workflow === "cutout" });
     const done = await jobs.keepCopy(key, { image, workflow, prompt: "" }, placed);
     await settled();

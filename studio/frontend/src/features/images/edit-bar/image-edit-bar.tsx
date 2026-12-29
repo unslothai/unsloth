@@ -474,7 +474,6 @@ export default function ImageEditBar({
     const picture = await openPicture(blob);
     return { picture, from: { galleryId, temporaryChat, original: galleryId ? undefined : await originalUrl(blob, picture) } };
   };
-  /** A message that waits for the picture gets it from the browser at once, the Library when the copy is saved. */
   const keep = async (canvas: HTMLCanvasElement, workflow: "erase" | "cutout" | "resize" | "markup", from: EditSource) => {
     const placed = await placeEdit(itemKey, { picture: (type) => toBlob(canvas, type), cutout: workflow === "cutout" });
     const image = await blobToDataUrl(await toBlob(canvas, "image/png"));

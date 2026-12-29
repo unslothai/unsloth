@@ -318,7 +318,6 @@ test("a dialog and its menu that leave together take the lock with them", () => 
   deliverChildList(body);
   assert.equal(body.style.pointerEvents, "");
   assert.deepEqual(marked(), {});
-  // Radix can put the old lock back after the last layer is gone.
   body.style.pointerEvents = "none";
   deliverStyle(body);
   assert.equal(body.style.pointerEvents, "");

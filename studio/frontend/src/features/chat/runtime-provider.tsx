@@ -630,9 +630,9 @@ class VisionImageAdapter implements AttachmentAdapter {
     }
   }
 
-  /** The newest edit owns the photo from here on, before anything is awaited: no older one can put its picture back. */
+  /** Claims the photo before anything is awaited, so an older edit can't put its picture back. */
   private async *replace(picked: File, edit: PhotoEdit): AsyncGenerator<PendingAttachment, void> {
-    // Its chat was left and opened again: the first try is still cleaned up under the old id.
+    // A reopened chat's edit gets a new id: its first try is cleaned up under the old one.
     const id = edit.ready ? crypto.randomUUID() : edit.id;
     const flagged = edit.toolOnly ?? mcpToolOnlyEnabled().then(Boolean);
     const prepared = Promise.all([flagged, edit.file]).then(async ([toolOnly, file]) => {
@@ -661,11 +661,10 @@ class VisionImageAdapter implements AttachmentAdapter {
     if (toolOnly) this.toolOnlyIds.add(id);
     yield chip(picked, toolOnly, running);
     const made = await held;
-    // At once: what the photo falls back on can be an older edit that takes a while.
+    // At once: the fallback can be an older edit that takes a while.
     if (!made && owns()) yield { ...chip(picked, toolOnly, running), ...{ editFailed: true } };
     const file = made?.file ?? (await edit.otherwise);
     if (!owns()) return;
-    // What stays after a failure can be sent, but not by a Send that waited for the edit.
     if (!made) this.prepared.set(id, readChatImageDataURL(file).then((image) => ({ file, image }), () => null));
     void replaceDraftFile(picked, file).then((stored) => {
       if (!stored) toast.error(translate("chatComposer.toast.editedPhotoNotKept"));

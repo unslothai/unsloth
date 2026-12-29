@@ -5,7 +5,6 @@ import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session-events";
 import { Suspense, lazy, useState } from "react";
 import { create } from "zustand";
 
-/** `picture` can be asked for as JPEG or PNG. Null: the picture stays as it is. */
 export type PictureEdit = { picture: (type: string) => Promise<Blob | null>; cutout?: boolean; original?: boolean };
 
 export type ViewerImage = {
@@ -28,7 +27,6 @@ export type ViewerImage = {
   madeFrom?: string;
   temporaryChat?: string;
   unsent?: boolean;
-  /** Puts an edit in the message this picture waits in. False once the picture has left it. */
   replace?: (edit: PictureEdit) => Promise<boolean>;
 };
 
@@ -42,7 +40,6 @@ type ImageViewerState = {
   pick: (key: string) => void;
   extend: (images: ViewerImage[]) => void;
   add: (key: string, image: ViewerImage) => void;
-  /** Rejects, and drops nothing, when the message can't have the earlier picture back. */
   drop: (key: string) => Promise<void>;
 };
 
@@ -52,7 +49,6 @@ type Place = { put: NonNullable<ViewerImage["replace"]>; holds: string; edits: n
 const places = new Map<string, Place>();
 export const isInMessage = (key: string): boolean => places.has(key);
 
-/** Resolves to a function that takes the key of the edit in the viewer, unless no message holds the picture. */
 export async function placeEdit(from: string, edit: PictureEdit): Promise<((key: string) => void) | undefined> {
   const place = places.get(from);
   if (!place) return;
@@ -65,7 +61,6 @@ export async function placeEdit(from: string, edit: PictureEdit): Promise<((key:
   };
 }
 
-/** Until released, a message with this picture is not sent. False: the edit failed, so it is not sent by itself either. */
 export function holdMessage(key: string): (done: boolean) => void {
   let release: (done: boolean) => void = () => {};
   const ended = new Promise<null>((resolve, reject) => {
