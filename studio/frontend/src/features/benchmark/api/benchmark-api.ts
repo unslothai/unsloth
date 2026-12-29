@@ -40,7 +40,8 @@ export interface BenchmarkOperationResponse {
 
 export interface BenchmarkStatus {
   is_benchmark_active: boolean;
-  last_op_seq?: number;
+  /** The `run_token` of the run this status is about. */
+  run_token?: string | null;
   last_op_status?: "success" | "error" | "cancelled" | null;
   last_op_error?: string | null;
 }
@@ -77,6 +78,7 @@ export interface BenchmarkRunParams {
   batch_size?: string;
   num_fewshot?: number | null;
   max_tokens?: number | null;
+  run_token?: string;
 }
 
 export async function runBenchmark(params: BenchmarkRunParams): Promise<BenchmarkOperationResponse> {

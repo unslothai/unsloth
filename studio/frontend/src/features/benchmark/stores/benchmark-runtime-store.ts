@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import { createNavigationNonce } from "@/lib/navigation-nonce";
 import {
   cancelBenchmark,
   runBenchmark,
@@ -30,15 +31,14 @@ const RECOVERY_MAX_STATUS_FAILS = 5;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Follow the run named `token` to its end; another run's result is never taken for it. */
 async function recoverViaStatus(
-  baseline: number | null,
+  token: string,
   isCurrent: () => boolean,
 ): Promise<void> {
   const start = Date.now();
   let statusFails = 0;
-  let sawActive = false;
-  // This run's number: the next one after the baseline, or the one running when there was no baseline.
-  let ours = baseline === null ? null : baseline + 1;
+  let started = false;
 
   while (Date.now() - start < RECOVERY_MAX_MS) {
     if (!isCurrent()) throw new Error("Benchmark run superseded");
@@ -59,27 +59,20 @@ async function recoverViaStatus(
       continue;
     }
 
-    const seq = st.last_op_seq ?? 0;
-    if (st.is_benchmark_active) ours ??= seq;
-    if (ours !== null && seq > ours) {
-      throw new Error(
-        "Lost track of this run and another has started since. If it finished, its score is in the history.",
-      );
-    }
-    if (st.is_benchmark_active) {
-      sawActive = true;
-      continue;
-    }
-
-    if (sawActive || seq === ours) {
+    if (st.run_token === token) {
+      started = true;
+      if (st.is_benchmark_active) continue;
       if (st.last_op_status === "success") return;
       if (st.last_op_status === "cancelled") throw new BenchmarkCanceledError();
       throw new Error(st.last_op_error || "Benchmark failed");
     }
 
-    if (Date.now() - start > RECOVERY_GRACE_MS) {
+    // Another run took its place, or the request never got there.
+    if (started || Date.now() - start > RECOVERY_GRACE_MS) {
       throw new Error(
-        "The benchmark request failed before the server started the operation.",
+        started || st.is_benchmark_active
+          ? "Lost track of this run. If it finished, its score is in the history."
+          : "The benchmark request failed before the server started the operation.",
       );
     }
   }
@@ -268,15 +261,9 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
     const isCurrent = () => get().runId === runId;
 
     const runRecoverableOp = async (
+      token: string,
       post: () => Promise<BenchmarkOperationResponse>,
     ): Promise<void> => {
-      let baseline: number | null = null;
-      try {
-        baseline = (await getBenchmarkStatus()).last_op_seq ?? 0;
-      } catch {
-        baseline = null;
-      }
-      if (isCurrent() && get().cancelRequested) throw new BenchmarkCanceledError();
       let res: BenchmarkOperationResponse;
       try {
         res = await post();
@@ -284,7 +271,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
         if (!isRecoverableTransportError(err)) throw err;
         set({ reconnecting: true });
         try {
-          await recoverViaStatus(baseline, isCurrent);
+          await recoverViaStatus(token, isCurrent);
         } finally {
           if (isCurrent()) set({ reconnecting: false });
         }
@@ -304,8 +291,9 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
         batch_size: extraParams?.batch_size ?? "auto",
         num_fewshot: extraParams?.num_fewshot ?? null,
         max_tokens: extraParams?.max_tokens ?? null,
+        run_token: createNavigationNonce(),
       };
-      await runRecoverableOp(() => runBenchmark(apiParams));
+      await runRecoverableOp(apiParams.run_token, () => runBenchmark(apiParams));
       if (!isCurrent()) return;
 
       set({

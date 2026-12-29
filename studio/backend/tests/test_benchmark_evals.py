@@ -194,16 +194,28 @@ def test_another_accounts_run_is_hidden(monkeypatch):
     assert not benchmark_routes._run_hidden_from(backend, bob)
 
 
-def test_status_of_another_accounts_run_says_only_that_it_runs_and_its_number(monkeypatch):
+def test_status_names_the_run_it_is_about_but_not_to_another_account(monkeypatch):
     import asyncio
 
     backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
-    backend.try_begin(AccountContext("alice-id", "alice"))
-    backend.finish(error = "alice's error")
     monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
-    monkeypatch.setattr(benchmark_routes, "_run_hidden_from", lambda *_: True)
-    seen = asyncio.run(benchmark_routes.get_benchmark_status(via_api_key = False))
-    assert seen.model_dump(exclude_none = True) == {"is_benchmark_active": False, "last_op_seq": 1}
+    hidden = False
+    monkeypatch.setattr(benchmark_routes, "_run_hidden_from", lambda *_: hidden)
+
+    def status():
+        seen = asyncio.run(benchmark_routes.get_benchmark_status(via_api_key = False))
+        return seen.model_dump(exclude_none = True)
+
+    seq = backend.try_begin(run_token = "tab-1")
+    assert status() == {"is_benchmark_active": True, "run_token": "tab-1"}
+    backend.run({}, op_seq = seq)
+    backend.finish(op_seq = seq)
+    # Refused after claiming the slot: the last run keeps its name along with its outcome.
+    backend.release(backend.try_begin(run_token = "tab-2"))
+    done = {"is_benchmark_active": False, "last_op_status": "success", "run_token": "tab-1"}
+    assert status() == done
+    hidden = True
+    assert status() == {"is_benchmark_active": False}
 
 
 def test_each_account_keeps_its_own_eval_history(monkeypatch, tmp_path):
@@ -1202,7 +1214,9 @@ def _runnable(monkeypatch, task):
     http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
 
     def call(name = "arc_easy", model = "m.gguf"):
-        req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = model, task = name)
+        req = benchmark_routes.BenchmarkRunRequest(
+            checkpoint_path = model, task = name, run_token = "tab-1"
+        )
         return asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
 
     return backend, call
@@ -1277,6 +1291,7 @@ def test_a_result_that_cannot_be_saved_is_an_error(monkeypatch, tmp_path):
     backend, call = _runnable(monkeypatch, lambda params: ARC_RESULTS)
     with pytest.raises(benchmark_routes.HTTPException) as exc:
         call()
+    assert backend.get_run_token() == "tab-1"
     assert exc.value.status_code == 500 and "History" in exc.value.detail
     assert backend.get_last_op_status() == "error" and not backend.is_active()
 

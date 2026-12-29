@@ -13,6 +13,7 @@ async function setup(api: Record<string, unknown>) {
       zustand: await import("zustand"),
       "../api/benchmark-api": { isRecoverableTransportError: () => false, ...api },
       "../lib/log-entry": {},
+      "@/lib/navigation-nonce": { createNavigationNonce: () => "ours" },
       "@/features/benchmarks/stores/benchmarks-store": {
         useBenchmarksStore: { getState: () => ({ live: null }) },
       },
@@ -24,28 +25,10 @@ const until = async (done: () => boolean) => {
   while (!done()) await new Promise((r) => setTimeout(r, 5));
 };
 
-test("Stop pressed before the run was sent keeps it from being sent", async () => {
-  const answers: ((status: object) => void)[] = [];
-  let sent = 0;
-  const store = await setup({
-    getBenchmarkStatus: () => new Promise((r) => answers.push(r)),
-    runBenchmark: async () => (sent++, { success: true }),
-    cancelBenchmark: async () => ({ success: true, details: { cancelled: false } }),
-  });
-  const run = store.getState().run("m.gguf");
-  await until(() => answers.length > 0);
-  const stop = store.getState().requestCancel();
-  answers[0]({ last_op_seq: 0 });
-  await Promise.all([run, stop]);
-  assert.equal(sent, 0);
-  assert.equal(store.getState().phase, "canceled");
-});
-
 test("Stop is asked for again when it reached the server before the run", { timeout: 5000 }, async () => {
   let end: ((response: object) => void) | null = null;
   let stops = 0;
   const store = await setup({
-    getBenchmarkStatus: async () => ({ last_op_seq: 0 }),
     runBenchmark: () => new Promise((r) => (end = r)),
     cancelBenchmark: async () => {
       const cancelled = ++stops === 2;
@@ -63,7 +46,6 @@ test("Stop is asked for again when it reached the server before the run", { time
 test("signing out stops this tab's run first, then clears its log", async () => {
   let end: ((response: object) => void) | null = null;
   const store = await setup({
-    getBenchmarkStatus: async () => ({ last_op_seq: 0 }),
     runBenchmark: () => new Promise((r) => (end = r)),
     cancelBenchmark: async () => {
       end?.({ success: false, details: { cancelled: true } });
@@ -87,34 +69,44 @@ test("signing out stops this tab's run first, then clears its log", async () => 
   assert.equal(store.getState().phase, "idle");
 });
 
-test("a run whose answer was lost never takes another run's result", { timeout: 15000 }, async () => {
-  const active = (last_op_seq: number) => ({ is_benchmark_active: true, last_op_seq });
-  const ended = (last_op_seq: number, last_op_status: string) => ({
+test("a run whose answer was lost never takes another run's result", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const active = (run_token: string | null) => ({ is_benchmark_active: true, run_token });
+  const ended = (run_token: string | null, last_op_status: string) => ({
     is_benchmark_active: false,
-    last_op_seq,
+    run_token,
     last_op_status,
   });
-  // The first status is the one read before the run is sent.
   const outcome = async (...statuses: object[]) => {
+    let sent: { run_token?: string } = {};
     const store = await setup({
       isRecoverableTransportError: () => true,
       getBenchmarkStatus: async () => (statuses.length > 1 ? statuses.shift() : statuses[0]),
-      runBenchmark: async () => {
+      runBenchmark: async (params: object) => {
+        sent = params;
         throw new Error("connection lost");
       },
     });
-    await store.getState().run("m.gguf");
+    let done = false;
+    const run = store.getState().run("m.gguf").finally(() => (done = true));
+    while (!done) {
+      await new Promise((r) => setImmediate(r));
+      t.mock.timers.tick(1500);
+    }
+    await run;
+    assert.equal(sent.run_token, "ours");
     const { phase, error } = store.getState();
-    return error?.startsWith("Lost track of this run") ? "lost" : phase;
+    return error ? error.split(/[.] | before/)[0] : phase;
   };
-  assert.deepEqual(
-    await Promise.all([
-      outcome(ended(4, "error"), active(5), ended(5, "success")),
-      outcome(ended(4, "error"), ended(5, "success")),
-      // Another tab's run, seen running, then seen only once it ended.
-      outcome(ended(4, "success"), active(6), ended(6, "success")),
-      outcome(ended(4, "success"), active(5), ended(6, "success")),
-    ]),
-    ["success", "success", "lost", "lost"],
-  );
+  const LOST = "Lost track of this run";
+  assert.equal(await outcome(active("ours"), ended("ours", "success")), "success");
+  assert.equal(await outcome(ended("ours", "cancelled")), "canceled");
+  // Replaced by another tab's run, seen running or only once it ended.
+  assert.equal(await outcome(active("ours"), active("theirs"), ended("theirs", "success")), LOST);
+  assert.equal(await outcome(active("ours"), ended("theirs", "success")), LOST);
+  // Refused because another tab, or another account, started first, with the refusal lost too.
+  assert.equal(await outcome(active("theirs")), LOST);
+  assert.equal(await outcome(active(null)), LOST);
+  // Never reached the server: the last run's result isn't this one's.
+  assert.equal(await outcome(ended("theirs", "success")), "The benchmark request failed");
 });

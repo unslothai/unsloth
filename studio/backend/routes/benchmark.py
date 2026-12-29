@@ -463,7 +463,7 @@ async def run_benchmark(
         # Claimed before the first await: checking here and claiming later on
         # the executor thread let two concurrent requests both start a run.
         account = current_account()
-        run_seq = backend.try_begin(account)
+        run_seq = backend.try_begin(account, request.run_token)
         if run_seq is None:
             raise HTTPException(
                 status_code = 409,
@@ -474,7 +474,7 @@ async def run_benchmark(
         # A sweep or llama-bench reloads the one llama-server: the Eval would score its variants.
         from routes.benchmarks import claim_run_lease
 
-        # Secret: a lease holder's loads pass the Eval fence, and run_seq is public through /status.
+        # Secret: a lease holder's loads pass the Eval fence, and run_seq is easy to guess.
         holder = f"evals-{run_seq}-{secrets.token_urlsafe(16)}"
         if not claim_run_lease(holder, "evals"):
             raise HTTPException(
@@ -691,12 +691,8 @@ async def get_benchmark_status(
     try:
         backend = get_benchmark_backend()
         if _run_hidden_from(backend, current_account()):
-            # Busy-ness stays visible so Run reports the 409, and the counter so a client that lost
-            # its own run's answer can tell this one isn't it. Nothing else does.
-            return BenchmarkStatusResponse(
-                is_benchmark_active = backend.is_active(),
-                last_op_seq = backend.get_op_seq(),
-            )
+            # Busy-ness stays visible so Run reports the 409, nothing else does.
+            return BenchmarkStatusResponse(is_benchmark_active = backend.is_active())
         error = backend.get_last_error()
         if error and not host_paths_visible(via_api_key):
             error = redact_paths_in_text(error)
@@ -704,7 +700,7 @@ async def get_benchmark_status(
             is_benchmark_active = backend.is_active(),
             last_op_status = backend.get_last_op_status(),
             last_op_error = error,
-            last_op_seq = backend.get_op_seq(),
+            run_token = backend.get_run_token(),
         )
     except Exception as e:
         logger.error(f"Error getting benchmark status: {e}", exc_info = True)

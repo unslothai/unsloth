@@ -46,6 +46,9 @@ class BenchmarkRunRequest(BaseModel):
     max_tokens: Optional[int] = Field(
         None, ge = 1, description = "Maximum tokens to generate per sample (None = 32768)"
     )
+    run_token: Optional[str] = Field(
+        None, max_length = 64, description = "The caller's own ID for this run; /status names it back"
+    )
 
 
 class BenchmarkStatusResponse(BaseModel):
@@ -65,9 +68,9 @@ class BenchmarkStatusResponse(BaseModel):
         None,
         description = "Error message of the most recently finished op, if it failed",
     )
-    last_op_seq: Optional[int] = Field(
+    run_token: Optional[str] = Field(
         None,
-        description = "Counter of runs started; tells a client whether the finished op is the one it started",
+        description = "The run_token of the run this status is about, so a client can tell its own",
     )
 
 

@@ -156,6 +156,7 @@ class BenchmarkOrchestrator:
         # Lets a client whose /run dropped tell whether the outcome on /status is its run.
         self._last_op_status: Optional[str] = None
         self._op_seq: int = 0
+        self._run_token: Optional[str] = None
         self._result_account = None
 
         self._cancel_event = threading.Event()
@@ -234,10 +235,17 @@ class BenchmarkOrchestrator:
     def get_op_seq(self) -> int:
         return self._op_seq
 
+    def get_run_token(self) -> Optional[str]:
+        return self._run_token
+
     def get_latest_progress(self) -> Optional[dict]:
         return get_latest_progress()
 
-    def try_begin(self, account = None) -> Optional[int]:
+    def try_begin(
+        self,
+        account = None,
+        run_token: Optional[str] = None,
+    ) -> Optional[int]:
         """Claim the run slot, or None when it's taken. Synchronous so the route claims it
         before its first await; two concurrent requests could otherwise both start."""
         from utils.account_context import current_account
@@ -252,8 +260,10 @@ class BenchmarkOrchestrator:
                 self._cancel_requested,
                 self._log_buffer,
                 self._run_start_seq,
+                self._run_token,
             )
             self._op_seq += 1
+            self._run_token = run_token
             # Together with the account: another account's log must never show under this one.
             self._log_buffer = deque(maxlen = _LOG_BUFFER_MAXLEN)
             self._run_start_seq = self._log_seq
@@ -270,7 +280,7 @@ class BenchmarkOrchestrator:
 
     def release(self, op_seq: int) -> None:
         """Free a slot claimed with ``try_begin`` whose run never started. The previous run's
-        outcome and sequence come back, so a client still recovering that run through /status
+        outcome, sequence and token come back, so a client still recovering that run through /status
         doesn't read the refused one as its own."""
         with self._lock:
             if self._active and op_seq == self._op_seq:
@@ -283,6 +293,7 @@ class BenchmarkOrchestrator:
                         self._cancel_requested,
                         self._log_buffer,
                         self._run_start_seq,
+                        self._run_token,
                     ) = self._prior_outcome
                     self._prior_outcome = None
                     self._op_seq -= 1
