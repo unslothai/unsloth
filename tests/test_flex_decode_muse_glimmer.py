@@ -62,7 +62,19 @@ def test_muse_glimmer_flex_decode_matches_sdpa_past_the_window(flex, monkeypatch
 
 def test_muse_glimmer_takes_flex_decode_by_default(flex, monkeypatch):
     model = _muse(32)
+    text = model.config.text_config
+    card = lambda *c: monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda device = None: c
+    )
     monkeypatch.setenv(FD.ENV, "auto")
-    assert FD.routable(model, model.config.text_config)
+    for timed in ((8, 0), (8, 6), (8, 9), (12, 0)):
+        card(*timed)
+        assert FD.routable(model, text)
+    card(9, 0)
+    assert not FD.routable(model, text)
+    monkeypatch.setenv(FD.ENV, "1")
+    assert FD.routable(model, text)
+    monkeypatch.setenv(FD.ENV, "auto")
+    card(8, 9)
     monkeypatch.setattr(FD, "MODEL_TYPES", FD.MODEL_TYPES - {"muse_glimmer_text"})
-    assert not FD.routable(model, model.config.text_config)
+    assert not FD.routable(model, text)
