@@ -473,18 +473,9 @@ def _has_active_lora_bias(proj):
 
 
 def _has_lora_dropout_module(proj):
-    dropout = getattr(proj, "lora_dropout", None)
-    if not dropout:
-        return False
-    adapters = getattr(proj, "active_adapters", None)
-    if adapters is None:
-        adapters = getattr(proj, "active_adapter", ())
-    if isinstance(adapters, str):
-        adapters = (adapters,)
-    return any(
-        adapter in dropout and type(dropout[adapter]) is not torch.nn.Identity
-        for adapter in adapters
-    )
+    dropouts = (getattr(proj, "lora_dropout", None) or {}).items()
+    adapters = getattr(proj, "active_adapters", None) or ()
+    return any(name in adapters and type(p) is not torch.nn.Identity for name, p in dropouts)
 
 
 def has_mxfp4_base(*projs):
@@ -2869,10 +2860,10 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     # Forward AD: the decode kernels below drop or reject tangents.
     if q_len != 1 or _forward_ad_active():
-        # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
-        result = matmul_lora(
-            X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
-        )
+        # FP8 trains a configured lora_dropout base first; prefill must sample from the same model.
+        fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
+        fused = not (fp8 and _has_lora_dropout_module(proj))
+        result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
         # matmul_lora is bias-free.
         if bias is not None:
             result += bias
@@ -3002,8 +2993,6 @@ def fast_linear_forward(
             lora_A is not None
             and lora_B is not None
             and _decode_lora_first_ok(X, W, lora_A, lora_B, out)
-            # Training and prefill keep the old order for these adapters: decode must sample from the same model.
-            and not _has_lora_dropout_module(proj)
         ):
             # The LoRA goes first and the base GEMM adds onto it: a rounded base product would lose most of a young adapter.
             if lora_cast is None:
@@ -3415,7 +3404,7 @@ def matmul_lora(
     fused_checked = None,
 ):
     # XA: X @ A.t() already computed by the caller (shared across projections reading the same X).
-    # fused = False: the caller's module needs the base-then-LoRA order (dropout, lora_bias, a weight
+    # fused = False: the caller's module needs the base-then-LoRA order (lora_bias, a weight
     # converted before this call); _lora_fused_ok decides the rest.
     # fused_checked: the dtype the caller already ran _lora_fused_ok(W, W_quant, dtype) for, True.
     dtype = X.dtype
