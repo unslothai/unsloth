@@ -2388,7 +2388,7 @@ _WHOLE_FIRST_DENOISERS = (
     "ZImageTransformer2DModel",
 )
 # The same, but only on exactly two equal NVIDIA cards; no AMD pair has run them.
-_WHOLE_FIRST_ON_EQUAL_CARDS = ("Flux2Transformer2DModel", "MOSSImageTransformer")
+_WHOLE_FIRST_ON_EQUAL_CARDS = ("MOSSImageTransformer",)
 # Two cards of one model may report a few MiB apart.
 _EQUAL_CARDS_MIB = 256
 
@@ -2399,12 +2399,12 @@ def _two_equal_cards(selection: Any) -> bool:
         return False
     cards = (int(selection.primary), int(selection.secondaries[0]))
     try:
-        cuda = _torch().cuda
-        names = [str(cuda.get_device_name(o)) for o in cards]
+        # one source for both: nvidia-smi and PyTorch give the same card totals hundreds of MiB apart
+        first, second = (_torch().cuda.get_device_properties(o) for o in cards)
+        apart = abs(int(first.total_memory) - int(second.total_memory)) >> 20
+        return str(first.name) == str(second.name) and apart <= _EQUAL_CARDS_MIB
     except Exception:  # noqa: BLE001
         return False
-    totals = [_free_total_mib(o)[1] for o in cards]
-    return names[0] == names[1] and all(totals) and abs(totals[0] - totals[1]) <= _EQUAL_CARDS_MIB
 
 
 def _whole_denoiser_plan(

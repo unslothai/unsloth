@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import types
 import sys
 from pathlib import Path
 
@@ -35,17 +36,6 @@ MOSS = {
     "text_encoder": (10950, "text_encoder"),
     "vae": (287, "other"),
 }
-KLEIN2 = {
-    "transformer": (3883, "dit"),
-    "text_encoder": (3968, "text_encoder"),
-    "vae": (191, "other"),
-}
-KLEIN2_9B = {
-    "transformer": (8997, "dit"),
-    "text_encoder": (8133, "text_encoder"),
-    "vae": (191, "other"),
-}
-
 QWEN21 = {
     "transformer": (6922, "dit"),
     "text_encoder": (8917, "text_encoder"),
@@ -77,10 +67,6 @@ class Krea2Transformer2DModel(torch.nn.Linear):
     pass
 
 
-class LongCatImageTransformer2DModel(torch.nn.Linear):
-    pass
-
-
 def _card(
     index,
     total,
@@ -107,6 +93,26 @@ def _no_probes(monkeypatch):
     monkeypatch.setattr(mg, "_smi_util_pct", lambda o: 0.0)
 
 
+# What nvidia-smi adds to PyTorch's total on an RTX 3060 (12,288 and 11,909 MiB).
+SMI_GAP_MIB = 379
+
+
+def _torch_reads_less_than_smi(monkeypatch, cards):
+    from utils import hardware
+
+    def mem_get_info(ordinal, *, module = None):
+        card = cards[int(ordinal)]
+        return card.free_mib << 20, (card.total_mib - SMI_GAP_MIB) << 20
+
+    def properties(ordinal):
+        card = cards[int(ordinal)]
+        total = (card.total_mib - SMI_GAP_MIB) << 20
+        return types.SimpleNamespace(name = card.name, total_memory = total)
+
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", mem_get_info)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+
+
 def _place(
     monkeypatch,
     cards,
@@ -122,6 +128,7 @@ def _place(
     set_up_for_cut = None,
 ):
     Host(cards).install(monkeypatch)
+    _torch_reads_less_than_smi(monkeypatch, cards)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _: dict(sizes))
     dit = sizes["transformer"][0]
     monkeypatch.setattr(
@@ -230,7 +237,7 @@ def test_the_encoder_leaves_the_card_that_the_copy_would_nearly_fill(monkeypatch
 
 
 @pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
-@pytest.mark.parametrize("model", [Krea2Transformer2DModel, LongCatImageTransformer2DModel])
+@pytest.mark.parametrize("model", [Krea2Transformer2DModel, Flux2Transformer2DModel])
 def test_a_model_no_pair_has_run_whole_keeps_its_placement(monkeypatch, model, policy):
     one, two, decision = _place(monkeypatch, _pair(12288), policy = policy, model = model)
     assert one.resident_transformer_mib == Z_IMAGE["transformer"][0]
@@ -249,8 +256,8 @@ SMALL_PAIRS = pytest.mark.parametrize(
 )
 NEW_MODELS = pytest.mark.parametrize(
     "model, sizes, peak",
-    [(MOSSImageTransformer, MOSS, 2560), (Flux2Transformer2DModel, KLEIN2, 3072)],
-    ids = ["moss-image", "flux.2-klein-4b"],
+    [(MOSSImageTransformer, MOSS, 2560)],
+    ids = ["moss-image"],
 )
 
 
@@ -258,9 +265,7 @@ NEW_MODELS = pytest.mark.parametrize(
 @pytest.mark.parametrize("lora_mib", [0, 300], ids = ["plain", "lora"])
 @SMALL_PAIRS
 @NEW_MODELS
-def test_moss_image_and_flux2_klein_4b_stay_whole(
-    monkeypatch, model, sizes, peak, cards, lora_mib, policy
-):
+def test_moss_image_stays_whole(monkeypatch, model, sizes, peak, cards, lora_mib, policy):
     one, two, decision = _place(monkeypatch, cards, sizes, policy, lora_mib, model = model, peak = peak)
     assert one.resident_transformer_mib == sizes["transformer"][0]
     assert two.layer_split is None and two.resident_transformer_mib == one.resident_transformer_mib
@@ -308,24 +313,22 @@ def test_cards_that_are_not_two_equal_ones_keep_their_plan(
         (("A", "A"), (12288, 12282), True),
         (("A", "A"), (16380, 8188), False),
         (("A", "B"), (12288, 12288), False),
-        (("A", "A"), (12288, None), False),
         ((None, None), (12288, 12288), False),
     ],
 )
 def test_only_two_cards_of_one_model_and_size_are_equal(monkeypatch, names, totals, equal):
-    def name(ordinal = 0):
+    def properties(ordinal):
         if names[ordinal] is None:
-            raise RuntimeError("no name")
-        return names[ordinal]
+            raise RuntimeError("no such card")
+        return types.SimpleNamespace(name = names[ordinal], total_memory = totals[ordinal] << 20)
 
-    monkeypatch.setattr(torch.cuda, "get_device_name", name)
-    monkeypatch.setattr(mg, "_free_total_mib", lambda o: (totals[o], totals[o]))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
     assert mg._two_equal_cards(mg.MultiGpuSelection(0, (1,))) is equal
 
 
 def test_two_equal_amd_cards_keep_their_plan(monkeypatch):
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda ordinal = 0: "AMD Radeon RX 9070 XT")
-    monkeypatch.setattr(mg, "_free_total_mib", lambda o: (16000, 16368))
+    card = types.SimpleNamespace(name = "AMD Radeon RX 9070 XT", total_memory = 16368 << 20)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda ordinal: card)
     pair = mg.MultiGpuSelection(0, (1,))
     monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
     assert mg._two_equal_cards(pair)
@@ -360,22 +363,6 @@ def test_a_second_card_that_a_chat_model_fills_gives_moss_image_the_one_card_pla
     )
     assert decision.chosen == "offload"
     assert two is one
-
-
-def test_flux2_klein_9b_that_one_card_cannot_hold_is_not_held_whole(monkeypatch):
-    one, two, _ = _place(
-        monkeypatch, _pair(12288), KLEIN2_9B, dm.OFFLOAD_STREAMING, model = Flux2Transformer2DModel
-    )
-    assert one.resident_transformer_mib < KLEIN2_9B["transformer"][0]
-    pair = mg.MultiGpuSelection(0, (1,))
-    assert mg._two_equal_cards(pair)
-    assert mg._whole_denoiser_plan(_flux2_pipe(), one, KLEIN2_9B, pair) is None
-
-
-def _flux2_pipe():
-    pipe = _Pipe()
-    pipe.transformer = Flux2Transformer2DModel(2, 2)
-    return pipe
 
 
 def test_cards_the_user_picked_are_not_cut_either(monkeypatch):
