@@ -579,7 +579,10 @@ class _Values:
                 return [v and _Mixed(v) for v in lists]
             return [type(v)(v[::-1]) if v and name == "reversed" else v for v in lists]
         if name == "enumerate":
-            return [tuple(itertools.zip_longest((), _items(v))) for v in first]
+            return [
+                (_Mixed if isinstance(v, _Mixed) else tuple)((None, item) for item in _items(v))
+                for v in first
+            ]
         if name == "zip":
             return [_zipped(row) for row in _rows(given)]
         if isinstance(func, ast.Attribute) and name in ("items", "values", "get"):
@@ -796,7 +799,7 @@ class _Values:
                         self._write_out(node, inner)
         return self._handed, self._unsure
 
-    def _mode_at(self, node, on_path: bool) -> int:
+    def _mode_at(self, node, columns) -> int:
         name = _name_of(node.func)
         if isinstance(node.func, ast.Name):
             name = self._aliases.get(name, name)
@@ -805,20 +808,24 @@ class _Values:
         for i, keyword in enumerate(node.keywords, len(node.args) + 1):
             if keyword.arg == "mode":
                 return i
-        at = 1 if on_path else 2
+            if keyword.arg is None and any(
+                isinstance(v, _Pairs) and any(k == "mode" for k, _ in v) for v in columns[i]
+            ):
+                return i
+        at = 1 if columns[0] else 2
         return at if at <= len(node.args) else 0
 
     def _is_sure(self, columns, parts, at: int, scope) -> bool:
-        modes = columns[at]
+        modes = [dict(v).get("mode", "r") if isinstance(v, _Pairs) else v for v in columns[at]]
         # An unknown mode counts as writing.
         writes = any(_gate._mode_arg_writes(_as_code(mode)) for mode in modes)
         if not writes or len(set(modes)) < 2:
             return True
         if any(map(_is_maybe, modes)):
             return False
-        source = self._filled_by(parts[at - 1], scope)
+        source = self._filled_by(parts[at], scope)
         paths = [c for i, c in enumerate(columns) if i != at and len(set(c)) > 1]
-        beside = [self._filled_by(part, scope) for i, part in enumerate(parts, 1) if i != at]
+        beside = [self._filled_by(part, scope) for i, part in enumerate(parts) if i != at and part]
         together = len(source) == 1 and all(source <= other for other in beside if other)
         return together and all(len(c) == len(modes) for c in paths)
 
@@ -829,8 +836,9 @@ class _Values:
         receiver = self._values(func.value, scope) if isinstance(func, ast.Attribute) else []
         parts = [*node.args, *(k.value for k in node.keywords)]
         columns = [receiver, *(self._values(part, scope) for part in parts)]
-        at = self._mode_at(node, bool(receiver))
-        sure = not at or self._is_sure(columns, parts, at, scope)
+        at = self._mode_at(node, columns)
+        target = func.value if receiver else None
+        sure = not at or self._is_sure(columns, [target, *parts], at, scope)
         if not sure:
             # Each of the files may be the one that is written.
             columns[at] = ["w"]

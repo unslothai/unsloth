@@ -329,6 +329,17 @@ def test_forwarded_positional_mode(mode, writing):
     assert _host_path_operands("python", code) == [(_A, writing)]
 
 
+@pytest.mark.parametrize("options,calls", [("**opts", "mode="), ("*opts", "")])
+@pytest.mark.parametrize("opener", ["open(p, {})", "Path(p).open({})"])
+def test_unpacked_modes_do_not_shift_across_loop_iterations(options, calls, opener):
+    code = (
+        f"from pathlib import Path\ndef use(paths, {options}):\n    for p in paths: {opener.format(options)}\n"
+        f"use(['{_A}', '{_B}'], {calls}'r')\nuse(['out.txt'], {calls}'w')"
+    )
+    assert not any(writing for _path, writing in _host_path_operands("python", code))
+    assert is_high_risk_tool_call("python", {"code": code}) is True
+
+
 @pytest.mark.parametrize("alias", ["from io import open as read", "read = open"])
 def test_aliased_opener_uses_the_same_modes(alias):
     code = (
@@ -415,6 +426,13 @@ def test_every_index_opens_every_item(loop):
 )
 def test_filtered_paths_are_not_definite_writes(use):
     code = f"paths = ['{_A}', '{_B}']\n{use}"
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+def test_enumerating_does_not_determine_the_order():
+    code = (
+        f"paths = ['{_A}', '{_B}']\nopen(list(enumerate(sorted(paths, reverse=True)))[0][1], 'w')"
+    )
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
