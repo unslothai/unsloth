@@ -347,9 +347,9 @@ def _files_from_name(config):
                 break
         else:
             return []
-    from .loader_utils import _checkpoint_file_taken
+    from ._weight_file import checkpoint_file_taken
 
-    file = _checkpoint_file_taken(folder, config)
+    file = checkpoint_file_taken(folder, config)
     if file is None:
         return sorted(glob.glob(os.path.join(folder, "*.safetensors"))) if local else []
     paths = [os.path.join(folder, file)]

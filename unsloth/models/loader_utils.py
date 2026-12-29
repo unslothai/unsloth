@@ -4392,8 +4392,10 @@ def _load_fp8_weight_map(
     else:
         index_path = None
     if index_path is not None:
+        from ._weight_file import checkpoint_file_taken
+
         folder = os.path.dirname(index_path)
-        file = _checkpoint_file_taken(folder, config, variant)
+        file = checkpoint_file_taken(folder, config, variant)
         if file not in (None, index_file):
             index_path = os.path.join(folder, file)
         if index_path.endswith(".safetensors"):
@@ -7054,30 +7056,6 @@ def _explicit_weights_filename(transformers_weights, model_dir = None):
     except ValueError:
         contained = False
     return transformers_weights if contained else _ESCAPING_WEIGHTS_FILENAME
-
-
-def _checkpoint_file_taken(
-    folder,
-    config = None,
-    variant = None,
-):
-    """The weight file or index transformers takes from `folder`, which can hold more than one save, else None."""
-    if config is not None:
-        named = getattr(config, "transformers_weights", None)
-    else:
-        try:
-            with open(os.path.join(folder, "config.json"), encoding = "utf-8") as f:
-                named = json.load(f).get("transformers_weights")
-        except OSError:
-            named = None
-    if named is not None:
-        if _explicit_weights_filename(named, folder) != named:
-            raise ValueError(f"Unsloth: cannot read transformers_weights = {named!r} of {folder}.")
-        return named
-    for file in ("model.safetensors", "model.safetensors.index.json"):
-        if os.path.isfile(os.path.join(folder, _with_variant(file, variant))):
-            return _with_variant(file, variant)
-    return None
 
 
 def _checkpoint_tensor_dtypes(

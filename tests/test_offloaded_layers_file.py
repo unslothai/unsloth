@@ -71,7 +71,6 @@ def checkpoint(request, tmp_path, monkeypatch):
 
 
 def test_tensor_parallel_reads_the_same_file(checkpoint):
-    pytest.importorskip("unsloth.models.loader_utils", exc_type = ImportError)
     tp_native = pytest.importorskip("unsloth.models.tp_native", exc_type = ImportError)
     name, folder, shard = checkpoint
     of = lambda **kwargs: os.path.basename(

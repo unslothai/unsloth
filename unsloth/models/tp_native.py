@@ -7211,11 +7211,11 @@ def _checkpoint_index(name, kwargs):
         with safe_open(path, framework = "pt", device = "cpu") as f:
             return {key: path for key in f.keys()}
 
-    from .loader_utils import _checkpoint_file_taken
+    from ._weight_file import checkpoint_file_taken
 
     if os.path.isdir(name):
         root = os.path.join(name, sub)
-        file = _checkpoint_file_taken(root, kwargs.get("config"))
+        file = checkpoint_file_taken(root, kwargs.get("config"))
         path = os.path.join(root, file or "")
         if os.path.isfile(path):
             if not file.endswith(".index.json"):
@@ -7240,7 +7240,7 @@ def _checkpoint_index(name, kwargs):
     except Exception:
         index = None
     path = index or hf_hub_download(name, "model.safetensors", **hub)
-    file = _checkpoint_file_taken(os.path.dirname(path), kwargs.get("config"))
+    file = checkpoint_file_taken(os.path.dirname(path), kwargs.get("config"))
     if file != os.path.basename(path):
         path = hf_hub_download(name, file, **hub)
     if not file.endswith(".index.json"):
