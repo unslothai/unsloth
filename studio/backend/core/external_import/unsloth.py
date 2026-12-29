@@ -290,11 +290,13 @@ def _save_scene(db: Path, thread_id: str, scene: dict) -> None:
             _copy_row(conn, "chat_cast", {**member, **row})
 
 
-def _document_here(scope: str, sha256: Optional[str]) -> Optional[str]:
+def _document_here(scope: str, document: dict) -> Optional[str]:
     from core.rag import ingestion, store
     try:
         with closing(ingestion.rag_db.get_connection()) as conn:
-            return store.document_by_hash(conn, scope, sha256)
+            return store.document_by_hash(
+                conn, scope, document.get("sha256"), document["filename"]
+            )
     except Exception:
         logger.warning("external_import_document_lookup_failed", exc_info = True)
         return None
@@ -340,7 +342,7 @@ def copy_documents(
         if document.get("linked_folder_id") or document.get("status") == "failed":
             continue
         if not is_new:
-            if here := _document_here(scope, document.get("sha256")):
+            if here := _document_here(scope, document):
                 copies[document["id"]] = here
             continue
         stored = None

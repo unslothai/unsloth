@@ -453,13 +453,14 @@ def document_by_hash(
     conn: sqlite3.Connection,
     scope: str,
     sha256: str,
-    filename: str | None = None,
+    filename: str = "",
 ) -> str | None:
+    """A file in a folder matches only its own path, so removing the folder leaves a loose copy."""
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
-        "AND linked_folder_id IS NULL AND (? IS NULL OR filename=?) "
+        "AND linked_folder_id IS NULL AND filename=COALESCE(?, REPLACE(filename, '/', '')) "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (scope, sha256, filename, filename),
+        (scope, sha256, filename if "/" in filename else None),
     ).fetchone()
     return row["id"] if row else None
 
@@ -503,12 +504,12 @@ def failed_documents_by_hash(
     conn: sqlite3.Connection,
     scope: str,
     sha256: str,
-    filename: str | None = None,
+    filename: str = "",
 ) -> list[dict]:
     rows = conn.execute(
         "SELECT id, stored_path FROM documents WHERE scope=? AND sha256=? AND status='failed' "
-        "AND linked_folder_id IS NULL AND (? IS NULL OR filename=?)",
-        (scope, sha256, filename, filename),
+        "AND linked_folder_id IS NULL AND filename=COALESCE(?, REPLACE(filename, '/', ''))",
+        (scope, sha256, filename if "/" in filename else None),
     ).fetchall()
     return [dict(r) for r in rows]
 

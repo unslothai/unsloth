@@ -217,7 +217,7 @@ def test_ingestion_dedupe_by_hash(rag_home, stub_embeddings, tmp_path):
         conn.close()
 
 
-def test_identical_files_at_two_folder_paths_stay_two_documents(
+def test_identical_files_in_folders_and_loose_stay_separate_documents(
     rag_home, stub_embeddings, tmp_path
 ):
     scope = store.kb_scope("K1")
@@ -232,13 +232,19 @@ def test_identical_files_at_two_folder_paths_stay_two_documents(
     one = upload("Book/one/cast.txt")
     two = upload("Book/two/cast.txt")
     assert upload("Book/one/cast.txt") == one
+    loose = upload("cast.txt")
+    assert upload("renamed.txt") == loose
     conn = rag_db.get_connection()
     try:
         docs = store.list_documents(conn, scope)
         hits = store.search_lexical(conn, scope, "bravo", 5, document_id = two)
     finally:
         conn.close()
-    assert sorted(d["filename"] for d in docs) == ["Book/one/cast.txt", "Book/two/cast.txt"]
+    assert sorted(d["filename"] for d in docs) == [
+        "Book/one/cast.txt",
+        "Book/two/cast.txt",
+        "cast.txt",
+    ]
     assert hits
 
 

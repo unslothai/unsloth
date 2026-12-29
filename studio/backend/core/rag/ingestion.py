@@ -984,7 +984,7 @@ def start_ingestion(
             raise RuntimeError("Owning scope is being deleted")
         # Old doc deleted only after the replacement completes, so a failed re-index keeps it.
         replaces: tuple[str, str | None] | None = None
-        existing = store.document_by_hash(conn, scope, sha, folder_path) if dedupe else None
+        existing = store.document_by_hash(conn, scope, sha, filename) if dedupe else None
         if existing is not None:
             doc = store.get_document(conn, existing)
             in_progress = doc.get("status") in {"pending", "running"}
@@ -1029,7 +1029,7 @@ def start_ingestion(
                 _emit(job_id, None)
                 return existing, job_id
         if dedupe:
-            for failed in store.failed_documents_by_hash(conn, scope, sha, folder_path):
+            for failed in store.failed_documents_by_hash(conn, scope, sha, filename):
                 store.delete_document(conn, failed["id"], commit = False)
                 _remove_upload(failed.get("stored_path"), keep_path = stored_path)
 
