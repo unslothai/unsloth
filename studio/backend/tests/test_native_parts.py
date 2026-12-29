@@ -3,6 +3,7 @@
 
 """Which native files the backend loads: Smart App Control can refuse each of them."""
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -131,6 +132,7 @@ del sys.modules["av"]
     assert _loaded(code, "av") == {"av": False}
 
 
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason = "this model needs PyTorch")
 def test_a_video_plan_does_not_load_the_encoder():
     pytest.importorskip("av")
     code = """
