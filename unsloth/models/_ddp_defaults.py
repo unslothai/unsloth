@@ -420,23 +420,15 @@ def _token_selector_params(model):
     return [name for name, _ in named], [p for _, p in named]
 
 
+_DDP_PLACEHOLDER = "_unsloth_ddp_placeholder"
+
+
 def _exclude_towers_from_ddp(model):
     """Reentrant checkpointing rules out unused-parameter search, so skipped towers and indexers stay out of DDP."""
     if os.environ.get("UNSLOTH_DDP_TOWER_SYNC", "1") == "0":
         return False
     names, params = _tower_params(model)
     selector_names, selector_params = _token_selector_params(model)
-    if names:
-        ours = {
-            *names,
-            *selector_names,
-            *(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ()),
-        }
-        if not any(p.requires_grad and n not in ours for n, p in model.named_parameters()):
-            names, params = (
-                [],
-                [],
-            )  # only towers train: DDP refuses a model without a weight of its own
     n_towers = len(params)
     names, params = names + selector_names, params + selector_params
     if not params:
@@ -449,6 +441,12 @@ def _exclude_towers_from_ddp(model):
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
     vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
     model._unsloth_ddp_tower_params = params
+    seen.update(added)
+    if not any(p.requires_grad and n not in seen for n, p in model.named_parameters()):
+        # DDP refuses a model with nothing to reduce. Never used, this weight never starts a reduction.
+        model.register_parameter(
+            _DDP_PLACEHOLDER, torch.nn.Parameter(torch.zeros(1, device = params[0].device))
+        )
     if n_towers:
         _note(
             "tower",
@@ -956,7 +954,10 @@ def install_unsloth_ddp_comm_defaults(trainer):
                     )
                 except Exception as e:
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")
-            out = prepare_model(*args, **kwargs)
+            try:
+                out = prepare_model(*args, **kwargs)
+            finally:
+                getattr(model, "_parameters", {}).pop(_DDP_PLACEHOLDER, None)
             ddp = getattr(out, "_orig_mod", out)
             try:
                 install_ddp_skip_anchor(getattr(ddp, "module", None))
