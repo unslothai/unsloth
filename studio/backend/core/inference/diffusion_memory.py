@@ -5762,6 +5762,11 @@ def _resident_te_room_mib(
     free = getattr(memory, "free_mib", None)
     if free is None or _env_off(TE_RESIDENT_ROOM_ENV) or _free_reading_untrusted():
         return 0
+    from .windows_card_limit import applies
+
+    if applies():
+        # Measured with Qwen-Image-2.1 INT8 on 16 GB: 1% faster from text, but an edit ran out at the limit.
+        return 0
     return min(
         int(encoders_mib),
         max(

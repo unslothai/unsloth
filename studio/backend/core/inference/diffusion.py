@@ -23417,7 +23417,9 @@ class DiffusionBackend:
                                 steps_done[0] = max(steps_done[0], gen.step)
                                 note_rows = 0
                                 logger.warning(
-                                    "diffusion.card_limit: out of memory; once more with system memory beside the card (slower)"
+                                    "diffusion.card_limit: out of memory; once more with system memory beside the card, "
+                                    "slower (%s)",
+                                    str(exc)[:200],
                                 )
                                 continue
                             if len(chunk) < 2 or not oom:

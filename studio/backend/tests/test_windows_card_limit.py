@@ -113,7 +113,7 @@ def test_old_cache_is_returned_before_the_card_overflows(card):
     _picture(card)
     assert card.spilled > 3_000  # without a limit
     card.empty_all()
-    assert W.hold(STATE) == (16_303 - 1_323 - 256) * MIB
+    assert W.hold(STATE) == (16_303 - 1_323 - 64) * MIB
     _picture(card)
     assert card.spilled == 0 and card.emptied
 
@@ -122,7 +122,7 @@ def test_a_card_that_overflowed_already_is_emptied_first(card):
     card.cached = 9_000
     W.hold(STATE)
     assert card.emptied == 1 and card.cached == 0
-    assert card.fraction * card.total == pytest.approx(16_303 - 1_323 - 256, abs = 1)
+    assert card.fraction * card.total == pytest.approx(16_303 - 1_323 - 64, abs = 1)
 
 
 def test_memory_that_other_programs_take_lowers_the_limit_of_the_next_picture(card):
@@ -228,6 +228,19 @@ def test_an_unreadable_card_renders_as_before(card, monkeypatch):
 
     monkeypatch.setattr(hardware, "trusted_mem_get_info", broken)
     assert W.hold(STATE) is None and card.fraction == 1.0
+
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_the_text_encoder_keeps_no_share_of_a_limited_card(card, monkeypatch, limited):
+    from core.inference import diffusion_memory as dm
+
+    monkeypatch.delenv(dm.TE_RESIDENT_ROOM_ENV, raising = False)
+    monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: False)
+    if not limited:
+        monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: False)
+    memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 14_980, 16_303)
+    room = dm._resident_te_room_mib(memory, 8_917, 6_922, 2_000, 644)
+    assert (room == 0) == limited
 
 
 class _FullCardPipe(_CountingPipe):

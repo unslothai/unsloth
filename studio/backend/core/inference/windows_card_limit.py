@@ -13,9 +13,8 @@ import threading
 from typing import Any, Optional
 
 LIMIT_ENV = "UNSLOTH_DIFFUSION_CARD_LIMIT"
-MARGIN_BYTES = (
-    256 << 20
-)  # kernels and small driver buffers of a picture; CUDA's free reading keeps its own reserve
+# CUDA's free reading keeps over 1 GB of the card for itself; this is for small driver buffers of a picture.
+MARGIN_BYTES = 64 << 20
 _LOCK = threading.RLock()  # a finalizer may return a range while this thread holds it
 # card -> bytes that PyTorch and the stable re-pin ranges may hold together
 _SHARE: dict[int, int] = {}
@@ -38,6 +37,13 @@ def _card(device: Any) -> Optional[int]:
     if dev.type != "cuda" or is_rocm_torch(torch) or device_integrated_status(dev) is True:
         return None
     return torch.cuda.current_device() if dev.index is None else int(dev.index)
+
+
+def applies(device: Any = "cuda") -> bool:
+    try:
+        return _card(device) is not None
+    except Exception:  # noqa: BLE001 - unreadable: plan as before
+        return False
 
 
 def _mapped(index: int) -> int:
