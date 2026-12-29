@@ -171,6 +171,8 @@ test("a copied reply loses its source marks", () => {
     ["Due [1]  \nand £25 [2]\r\nlate.", "Due  \nand £25\r\nlate."],
     ["| Rent |\n| --- |\n| £950 [1] |", "| Rent |\n| --- |\n| £950 |"],
     ["Bins 【1】free, 家賃【2】です", "Bins free, 家賃です"],
+    ["<b>Rent [1]</b>, the <code> tag [2].", "<b>Rent</b>, the <code> tag."],
+    ["A <code>b</code> c [1], <code>d</code>.", "A <code>b</code> c, <code>d</code>."],
   ])
     assert.equal(withoutSourceMarks(written, LEASE), copied);
 });
@@ -191,6 +193,9 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "| Files |\n| --- |\n| [1] lease.pdf<br>[2] rota.pdf |",
     "[2] lease.pdf\n1. [3] rota.pdf",
     "Paid[^1].\n\n[^1]: By bank.",
+    "Use <code>argv[1]</code>, <CODE class=\"x\">**b[2]**</CODE> or <pre>c[1]</pre>.",
+    'See <a href="https://a.example">page [1]</a>.',
+    "| Name |\n| --- |\n| <code>argv[1]</code> |",
   ])
     assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th [2].`, LEASE), `${kept}\n\nDue on the 5th.`);
   const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }];

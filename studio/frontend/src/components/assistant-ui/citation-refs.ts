@@ -260,6 +260,25 @@ const PLAIN_LINE =
   /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
 
 const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
+const UNBROKEN_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])/i;
+
+function unbrokenHtml(nodes: readonly Nodes[]): [number, number][] {
+  const opened = new Map<string, number>();
+  const out: [number, number][] = [];
+  for (const node of nodes) {
+    const tag = node.type === "html" && UNBROKEN_TAG.exec(node.value);
+    if (!tag) continue;
+    const name = tag[2].toLowerCase();
+    const at = node.position?.start.offset ?? 0;
+    const start = opened.get(name);
+    if (!tag[1]) opened.set(name, at);
+    else if (start !== undefined) {
+      out.push([start, at]);
+      opened.delete(name);
+    }
+  }
+  return out;
+}
 
 /** Where a number would change what is written: 1-based lines of code blocks, and offsets of inline spans. */
 function untouchable(markdown: string) {
@@ -318,14 +337,21 @@ export function withoutSourceMarks(
     passes,
   );
   const found: [number, number][] = [];
+  const literal: [number, number][] = [];
   const visit = (node: Nodes) => {
     if (UNBROKEN.has(node.type)) return;
-    if ("children" in node) node.children.forEach(visit);
+    if ("children" in node) {
+      literal.push(...unbrokenHtml(node.children));
+      node.children.forEach(visit);
+    }
     if (node.type !== "text" || !node.position) return;
     const start = node.position.start.offset ?? 0;
     const text = shown.slice(start, node.position.end.offset);
-    for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT))
-      found.push([start + index, start + index + marks.length]);
+    for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT)) {
+      const from = start + index;
+      if (!literal.some(([open, close]) => open < from && from < close))
+        found.push([from, from + marks.length]);
+    }
   };
   visit(
     fromMarkdown(shown, {
