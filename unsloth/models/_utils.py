@@ -13664,7 +13664,28 @@ def planned_prefetch_depth(device_map_planner_kwargs, auto_depth = None):
     return depth if depth == "auto" else int(depth)
 
 
-def _block_swap_targets(model, lora_config, swapped):
+def _holds_swapped(
+    module,
+    swapped,
+    wrapped = True,
+):
+    """The swap engine holds the tensors inside a torchao weight, not the weight itself."""
+    tensors = list(module.parameters())
+    while tensors:
+        t = tensors.pop()
+        if id(t) in swapped:
+            return True
+        if wrapped and hasattr(type(t), "__tensor_flatten__"):
+            tensors += [getattr(t, name) for name in t.__tensor_flatten__()[0]]
+    return False
+
+
+def _block_swap_targets(
+    model,
+    lora_config,
+    swapped,
+    wrapped = True,
+):
     if lora_config is None:
         return True
     from copy import copy
@@ -13675,8 +13696,7 @@ def _block_swap_targets(model, lora_config, swapped):
 
     config = _maybe_include_all_linear_layers(copy(lora_config), model)
     return any(
-        check_target_module_exists(config, name)
-        and any(id(param) in swapped for param in module.parameters())
+        check_target_module_exists(config, name) and _holds_swapped(module, swapped, wrapped)
         for name, module in model.named_modules()
     )
 
@@ -13691,6 +13711,23 @@ def _dora_reads_offloaded_weights(swapper):
     return getattr(DoraLinearLayer.update_layer, "_unsloth_block_swap", False) and any(
         live is swapper for live in list(_LIVE_SWAPS)
     )
+
+
+@contextlib.contextmanager
+def _shaped_between_reads(swapper, shaped):
+    """A DoRA read ends by emptying its layer, but PEFT sizes the next Conv1D there by its weight."""
+    with shaped:
+        kept = [(b, b.empties) for b in swapper.blocks]
+        try:
+            for b, empties in kept:
+                b.empties = [e.new_zeros(()).expand(sig[0]) for e, sig in zip(empties, b.sig)]
+            yield
+        finally:
+            for b, empties in kept:
+                b.empties = empties
+                if not b.resident:
+                    for p, e in zip(b.params, empties):
+                        p.data = e
 
 
 def block_swap_shaped(
@@ -13725,7 +13762,8 @@ def block_swap_shaped(
                 "moved them to host memory. Load without offload_layers and pass "
                 "get_peft_model(offload_layers = ...) instead, which swaps the layers after the init."
             )
-    if use_dora and _dora_reads_offloaded_weights(swapper):
+    reads = bool(use_dora) and _dora_reads_offloaded_weights(swapper)
+    if reads:
         use_dora = False
     if use_dora or use_kasa or modules_to_save:
         evicted = {
@@ -13735,7 +13773,8 @@ def block_swap_shaped(
             for param in block.params
         }
         if evicted and (use_dora or use_kasa):
-            if _block_swap_targets(model, lora_config, evicted):
+            # A saved DoRA adapter brings its own magnitudes.
+            if _block_swap_targets(model, lora_config, evicted, wrapped = not loading_adapter):
                 variant = "DoRA" if use_dora else "KaSA"
                 raise ValueError(
                     f"Unsloth: {variant} needs real base weights to initialize, "
@@ -13743,8 +13782,8 @@ def block_swap_shaped(
                 )
         if evicted and modules_to_save and not loading_adapter:
             for name, module in model.named_modules():
-                if any(name.endswith(target) for target in modules_to_save) and any(
-                    id(param) in evicted for param in module.parameters()
+                if any(name.endswith(target) for target in modules_to_save) and _holds_swapped(
+                    module, evicted
                 ):
                     raise ValueError(
                         f"Unsloth: modules_to_save needs the real weights of '{name}', "
@@ -13754,7 +13793,8 @@ def block_swap_shaped(
     if swapper is None or init_lora_weights not in (True, False, "gaussian", "eva"):
         return contextlib.nullcontext()
     shaped = getattr(swapper, "shaped", None)
-    return shaped() if shaped is not None else _block_swap_shaped_fallback(swapper)
+    context = shaped() if shaped is not None else _block_swap_shaped_fallback(swapper)
+    return _shaped_between_reads(swapper, context) if reads else context
 
 
 @contextlib.contextmanager
