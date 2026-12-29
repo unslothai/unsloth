@@ -243,6 +243,33 @@ def test_an_igpu_in_the_subset_counts_against_host_ram():
     assert host_use(mixed) <= room < host_use(mixed + 256)
 
 
+def test_an_all_shared_igpu_load_keeps_the_host_ram_bound(tmp_path, _moe_cache_host):
+    """A lone Vulkan iGPU's pool and the spilled experts come out of the same RAM."""
+    backend, gguf = placement._backend(tmp_path, vulkan = True, memory = [(0, 23_900, 0)])
+    backend._get_gguf_size_bytes = lambda _path: int(33 * GIB)
+    backend._n_layers = 40
+    backend._n_experts = 256
+    backend._leading_dense_block_count = 0
+    backend._context_length = 1048576
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TABLE_TENSORS), 20 * GIB)
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    seen = []
+    search = backend._spilled_moe_context
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("host_mib"))
+        return search(*args, **kwargs)
+
+    backend._spilled_moe_context = spy
+    placement._launch(backend, gguf, n_ctx = 0)
+    assert seen and all(h is not None for h in seen), seen
+
+
 def test_every_launch_gpu_holds_its_compute_reserve():
     """The smallest card must still hold its replicated compute scratch."""
     gib = 1024**3

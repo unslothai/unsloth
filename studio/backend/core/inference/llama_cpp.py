@@ -53032,10 +53032,7 @@ class LlamaCppBackend:
                                             ),
                                             lazy_bytes = _auto_ctx_lazy_bytes(),
                                             others_mib = _ctx_others_mib,
-                                            # An iGPU's "host RAM" is its own pool, already in the budget.
-                                            host_mib = None
-                                            if _ranked_all_shared(ranked)
-                                            else self._host_ram_budget_mib(),
+                                            host_mib = self._host_ram_budget_mib(),
                                             shared_budget_mib = lambda s: _pool_budget_mib(
                                                 [g for g in s if g[0] in _shared_gpu_ids],
                                                 pin_fraction,
