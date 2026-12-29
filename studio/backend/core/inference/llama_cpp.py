@@ -18806,7 +18806,7 @@ _MEASURED_RESERVES = (
         288,
     ),
     # Less free VRAM plans q8_0 KV that lends nothing; a floor of 320 slowed 8K prompts.
-    # From 14 GB: without a floor, a Tesla T4 got down to 128 to 132 MiB free.
+    # Above 14 GB: without a floor, a Tesla T4 fell to 128-132 MiB free.
     _MeasuredReserve(
         (14336, 16384),
         _GEMMA4_ARCHS,
