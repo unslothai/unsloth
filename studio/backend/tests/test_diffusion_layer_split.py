@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import sys
 
 import pytest
 import torch
@@ -316,6 +317,138 @@ def test_lazy_routing_moves_only_at_card_and_list_boundaries(monkeypatch):
     assert rec.out_moves == ["cuda:1", "cuda:0", "cuda:0"]
     assert split.lazy_calls == 1 and split.eager_calls == 0
     assert not split.lazy_now
+
+
+def _small_moss():
+    from core.inference.diffusion_moss_image import MOSSImageTransformer
+    dit = MOSSImageTransformer(
+        dim = 64, ffn_dim = 96, num_heads = 2, num_layers = 4, text_dim = 24, freq_dim = 16, latent_channels = 8
+    )
+    return dit, dict(
+        hidden_states = torch.randn(1, 8, 4, 6),
+        timestep = torch.tensor([500.0]),
+        encoder_hidden_states = torch.randn(1, 5, 24),
+    )
+
+
+def _small_moss_batch():
+    dit, call = _small_moss()
+    return dit, {
+        "hidden_states": torch.randn(2, 8, 4, 6),
+        "timestep": call["timestep"],
+        "encoder_hidden_states": torch.randn(2, 5, 24),
+    }
+
+
+def _small_chroma():
+    from diffusers import ChromaTransformer2DModel
+    dit = ChromaTransformer2DModel(
+        in_channels = 16,
+        num_layers = 4,
+        num_single_layers = 2,
+        attention_head_dim = 16,
+        num_attention_heads = 2,
+        joint_attention_dim = 24,
+        axes_dims_rope = (4, 6, 6),
+        approximator_num_channels = 16,
+        approximator_hidden_dim = 32,
+        approximator_layers = 1,
+    )
+    return dit, dict(
+        hidden_states = torch.randn(1, 12, 16),
+        encoder_hidden_states = torch.randn(1, 5, 24),
+        timestep = torch.tensor([0.5]),
+        img_ids = torch.zeros(12, 3),
+        txt_ids = torch.zeros(5, 3),
+        attention_mask = torch.ones(1, 17),
+    )
+
+
+def _small_anima():
+    from diffusers import CosmosTransformer3DModel
+    dit = CosmosTransformer3DModel(
+        in_channels = 16,
+        out_channels = 16,
+        num_attention_heads = 2,
+        attention_head_dim = 16,
+        num_layers = 4,
+        mlp_ratio = 2.0,
+        text_embed_dim = 16,
+        adaln_lora_dim = 4,
+        max_size = (2, 16, 16),
+        patch_size = (1, 2, 2),
+        rope_scale = (1.0, 1.0, 1.0),
+        concat_padding_mask = True,
+        extra_pos_embed_type = None,
+    )
+    return dit, dict(
+        hidden_states = torch.randn(1, 16, 1, 8, 8),
+        timestep = torch.tensor([0.5]),
+        encoder_hidden_states = torch.randn(1, 5, 16),
+        padding_mask = torch.zeros(1, 1, 8, 8),
+    )
+
+
+def _small_ideogram46():
+    from core.inference.diffusion_ideogram4_6 import transformer_class
+
+    dit = transformer_class()(
+        in_channels = 128,
+        ref_in_channels = 512,
+        num_layers = 4,
+        attention_head_dim = 32,
+        num_attention_heads = 2,
+        intermediate_size = 128,
+        adaln_dim = 16,
+        llm_features_dim = 13 * 16,
+        rope_theta = 5000000,
+        mrope_section = [6, 5, 5],
+        norm_eps = 1e-5,
+    )
+    module = sys.modules[type(dit).__module__]
+    role = torch.full((1, 12), module.OUTPUT_IMAGE_INDICATOR)
+    role[:, :4] = module.LLM_TOKEN_INDICATOR
+    return dit, dict(
+        hidden_states = torch.randn(1, 12, 128),
+        timestep = torch.tensor([0.5]),
+        encoder_hidden_states = torch.randn(1, 12, 13 * 16),
+        position_ids = torch.arange(12).view(1, 12, 1).expand(1, 12, 3),
+        segment_ids = torch.ones(1, 12, dtype = torch.long),
+        indicator = role,
+    )
+
+
+@pytest.mark.parametrize(
+    "build",
+    [_small_moss, _small_moss_batch, _small_chroma, _small_anima, _small_ideogram46],
+    ids = lambda f: f.__name__[7:],
+)
+def test_a_cut_denoiser_hands_its_blocks_results_straight_on(monkeypatch, build):
+    torch.manual_seed(0)
+    dit, call = build()
+    dit = dit.eval()
+    with torch.inference_mode():
+        reference = dit(**call, return_dict = False)[0]
+    blocks = ls.find_blocks(dit)
+    main_list = next(g for _, g, _ in blocks if g in ("layers", "transformer_blocks"))
+    mine = [q for q, g, _ in blocks if g == main_list]
+    before = [q for q, _, _ in blocks][: [q for q, _, _ in blocks].index(mine[2])]
+    plan = ls.assigned_plan(
+        dit,
+        primary = "cuda:0",
+        assignment = {q: "cuda:0" if q in before else "cuda:1" for q, _, _ in blocks},
+    )
+    split = ls._Split(dit, torch.device("cuda", 0), type(dit).__name__ in ls.LAZY_CLASSES)
+    ls._install_boundary(dit, plan, blocks, split)
+    rec = _Recorder(monkeypatch)
+    with torch.inference_mode():
+        out = dit(**call, return_dict = False)[0]
+    assert torch.equal(out, reference)
+    # to card 2 once, and home once at the end of each block list there; MOSS-Image runs its rows one by one
+    lists_on_card_2 = len({g for q, g, _ in blocks if q not in before})
+    rows = call["hidden_states"].shape[0]
+    assert rec.out_moves == (["cuda:1"] + ["cuda:0"] * lists_on_card_2) * rows
+    assert split.lazy_calls == 1 and split.eager_calls == 0
 
 
 def test_eager_routing_with_a_residual_kwarg(monkeypatch):

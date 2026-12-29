@@ -30,9 +30,13 @@ LAZY_CLASSES: frozenset[str] = frozenset(
         "HiDreamImageTransformer2DModel",
         "HunyuanVideo15Transformer3DModel",
         "Ideogram4Transformer2DModel",
+        "Ideogram46Transformer2DModel",
         "Krea2Transformer2DModel",
         "Lumina2Transformer2DModel",
         "MiniMaxH3Transformer3DModel",
+        "MOSSImageTransformer",
+        "ChromaTransformer2DModel",
+        "CosmosTransformer3DModel",
     }
 )
 # Block lists that run in another order than registered; forward order enters each card once.
