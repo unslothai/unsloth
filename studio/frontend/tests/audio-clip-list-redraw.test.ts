@@ -7,6 +7,7 @@ import test from "node:test";
 import type { LibraryItem } from "../src/features/library/api.ts";
 import { formatDate } from "../src/lib/intl-cache.ts";
 import * as selection from "../src/lib/strip-selection.ts";
+import { TIME_ZONE_STORAGE_KEY, displayDay } from "../src/lib/time-format.ts";
 import { type Props, jsxRuntime, open, react } from "./helpers/component-view.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -23,6 +24,13 @@ const load = (path: string, stubs: Record<string, unknown>) =>
   );
 const store = (state: () => object) => (select: (state: object) => unknown) => select(state());
 
+const settings: { clock: string; zone: string | null } = { clock: "system", zone: null };
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: { getItem: (key: string) => (key === TIME_ZONE_STORAGE_KEY ? settings.zone : null) },
+});
+test.beforeEach(() => Object.assign(settings, { clock: "system", zone: null }));
+
 const DAY = 86_400_000;
 const items = (count: number, age: (at: number) => number) =>
   Array.from({ length: count }, (_, at) => ({ id: `audio:${at}`, name: `clip ${at}`, createdAt: Date.now() - age(at) })) as LibraryItem[];
@@ -30,7 +38,6 @@ const items = (count: number, age: (at: number) => number) =>
 /** The list with a page around it that hands over new functions every time, as typing does. */
 function list(found: LibraryItem[]) {
   const drawn: string[] = [];
-  const settings = { clock: "system", zone: "UTC" };
   const memo = (component: (props: Props) => unknown) => {
     const before = new Map<string, { props: Props; out: unknown }>();
     return function Memoized(props: Props) {
@@ -66,7 +73,7 @@ function list(found: LibraryItem[]) {
     "@/i18n": { useLocale: () => "en", useT: () => String },
     "@/lib/intl-cache": { formatDate },
     "@/lib/strip-selection": selection,
-    "@/lib/time-format": { useTimeFormat: () => settings.clock, useTimeZone: () => settings.zone },
+    "@/lib/time-format": { displayDay, useTimeFormat: () => settings.clock, useTimeZone: () => settings.zone },
     "@/lib/utils": { cn: () => "" },
     "../components/waveform-peaks": { formatSeconds: () => "0:01" },
     "../records/use-record": named({
@@ -102,7 +109,7 @@ function list(found: LibraryItem[]) {
     await page.settle();
     return [...drawn];
   };
-  return { ...page, draws, row, opened, settings, letters: () => letter, picked: () => [...picked.ids], pick: view.setPicked };
+  return { ...page, draws, row, opened, letters: () => letter, picked: () => [...picked.ids], pick: view.setPicked };
 }
 
 const lineOf = (element: { props: Props }) => JSON.stringify(element.props.children ?? "");
@@ -142,16 +149,28 @@ test("the times and the day headings follow the clock without a new list", async
   await page.draws();
   const sunday = new Date(2026, 11, 27).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
   assert.deepEqual(headings(page), ["Yesterday", sunday]);
-  page.settings.zone = "Asia/Tokyo";
+  settings.zone = "Asia/Tokyo";
   assert.equal((await page.draws()).length, 2);
-  page.settings.clock = "24h";
+  settings.clock = "24h";
   assert.equal((await page.draws()).length, 2);
   assert.match(page.find("span").map(lineOf).join(), /minutes, 24h, Asia\/Tokyo/);
+});
+
+test("the day headings use the time zone chosen in Settings, as the times do", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 28, 12) });
+  settings.zone = "UTC";
+  const page = list(items(2, (at) => at * 3 * 3_600_000));
+  await page.draws();
+  assert.deepEqual(headings(page), ["Today"]);
+  settings.zone = "Pacific/Kiritimati";
+  await page.draws();
+  assert.deepEqual(headings(page), ["Today", "Yesterday"]);
 });
 
 test("a day heading reads as the browser writes it", () => {
   const { dayOf } = load("features/audio/simple/clip-list.tsx", {
     "@/lib/intl-cache": { formatDate },
+    "@/lib/time-format": { displayDay },
   }) as unknown as { dayOf: (ts: number) => string };
   for (let days = 2; days < 800; days += 1) {
     const at = new Date();

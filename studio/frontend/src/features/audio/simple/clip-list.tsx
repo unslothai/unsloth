@@ -31,7 +31,7 @@ import { useLocale, useT } from "@/i18n";
 import { formatDate } from "@/lib/intl-cache";
 import { StopIcon } from "@/lib/media-control-icons";
 import { extended, toggled } from "@/lib/strip-selection";
-import { useTimeFormat, useTimeZone } from "@/lib/time-format";
+import { displayDay, useTimeFormat, useTimeZone } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { formatSeconds } from "../components/waveform-peaks";
 import type { RecordStep } from "../records/record-page";
@@ -152,13 +152,12 @@ function PlainArt({
 }
 
 export const dayOf = (ts: number) => {
-  const day = new Date(ts);
-  const from = new Date();
-  from.setHours(0, 0, 0, 0);
-  const days = Math.round((from.getTime() - day.setHours(0, 0, 0, 0)) / 864e5);
+  const day = displayDay(ts);
+  const midnight = (date: Date) => new Date(date).setHours(0, 0, 0, 0);
+  const days = Math.round((midnight(displayDay(Date.now())) - midnight(day)) / 864e5);
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";
-  return formatDate(new Date(ts), undefined, {
+  return formatDate(day, undefined, {
     weekday: days < 7 ? "long" : undefined,
     day: "numeric",
     month: "long",
