@@ -707,10 +707,19 @@
 }
 
 @layer utilities {
+  /* The composer's bleed margins overshoot the Hub column and clip; span the column instead. */
   .hub-page .model-defaults-config [data-pinned-footer] {
     bottom: 0;
     margin-bottom: 0;
+    margin-inline: 0;
+    padding-inline: 0;
     background-color: var(--background);
+  }
+
+  /* Clear thins --background to a tint, so blur like Glass's sticky bars or rows read through. */
+  html[data-glass-clear] .hub-page .model-defaults-config [data-pinned-footer] {
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
   }
 
   .hub-tag-soft,
