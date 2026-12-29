@@ -46,7 +46,6 @@ def _digest_source(source):
     return hashlib.sha256(" ".join(kept).encode()).hexdigest()[:16]
 
 
-# Known digests: TRL's walk (1.19; 1.20 also moves offloaded shards to device), its sync loop, and send_weights.
 _KNOWN_WALKS = frozenset(("b21d64571d7850c0", "7bc40c4c546f078e"))
 # TRL 1.21's walks (AsyncGRPO, AsyncDistillation) also send checkpoint names and layout.
 _REVERTING_WALKS = frozenset(("f56e1d2abece869e", "98ba1ad7d173f491"))
@@ -97,7 +96,6 @@ def _recognised(trainer):
 
 
 def _reverter(module):
-    """TRL 1.21's own (base model, name, tensor) -> [(checkpoint name, tensor)]."""
     revert = getattr(module, "_revert_weight_conversion", None)
     if callable(revert):
         return lambda base, name, tensor: list(revert(base, name, tensor))
@@ -194,7 +192,6 @@ def _plan(trainer, module, count, device):
 
 
 def _revert_plan(trainer, revert, base, params):
-    """Manifest entries per parameter (read on meta, as TRL builds its manifest), and whether casts commute."""
     cached = getattr(trainer, "_unsloth_sharded_sync_revert", None)
     if cached is None or len(cached[0]) != len(params):
         counts = [
@@ -279,7 +276,7 @@ def _stream(
     plan = iter(plan)
     for (name, param), count in zip(params, counts):
         entries = list(itertools.islice(plan, count))
-        # One parameter can be several manifest entries: gather it once, narrowed only if all agree.
+        # One parameter can be several manifest entries: gather it once.
         dtype = entries[0][0] if len({entry[0] for entry in entries}) == 1 else None
         if not layout_only:
             dtype = None

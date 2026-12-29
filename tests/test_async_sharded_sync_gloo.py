@@ -75,12 +75,11 @@ class _TRL121:
 
 
 def _with_trl_1_21():
-    """The installed trainers, and the first one with TRL 1.21's walk in its place."""
     out = [(cls.__name__, module, cls) for module, cls in _trl_trainer_modules()]
     try:
         from transformers.core_model_loading import revert_weight_conversion
     except ImportError:
-        return out  # transformers < 5 has no conversions
+        return out
     if not out or not hasattr(out[0][1], "_merge_lora"):
         return out
     _, module, cls = out[0]
@@ -119,7 +118,6 @@ def _moe_model():
 
 
 def _reverted(module, base, name, tensor):
-    """The checkpoint entries this TRL sends for one parameter."""
     if hasattr(module, "_revert_weight_conversion"):
         return list(module._revert_weight_conversion(base, name, tensor))
     if hasattr(module, "revert_weight_conversion"):
