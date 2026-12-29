@@ -61,7 +61,7 @@ export function nearlyAnswersSearch(
   return asked.startsWith(answered) || answered.startsWith(asked);
 }
 
-interface SearchableChat {
+export interface SearchableChat {
   userSearchText: string;
   searchText: string;
   unloadedThreadIds?: string[];
@@ -98,6 +98,21 @@ export function selectVisibleChats<T extends SearchableChat>(
     }
   }
   return [userHits, replyHits];
+}
+
+/** Once every answered word is typed on, only the chats that matched them all can still match. */
+export function chatsLeftToSearch<T extends SearchableChat>(
+  chats: T[],
+  search: string,
+  answered: UnloadedChatMatches,
+): T[] {
+  const asked = serverTerms(search);
+  // Saved tool results can escape these three twice, so the server may miss a chat until another word is typed.
+  const narrows = (word: string) =>
+    !/["\\/]/.test(word) && asked.some((term) => term.includes(word));
+  return answered.terms.length > 0 && answered.terms.every(narrows)
+    ? selectVisibleChats(chats, answered.terms.join(" "), answered).flat()
+    : chats;
 }
 
 export function filterRows<T extends ChatSearchRow>(rows: T[], search: string): T[] {

@@ -177,6 +177,7 @@ export const tr = {
     modelReady: "{model} düzenlemeye hazır",
     failedModel: "{model} hazırlanamadı",
     moreModels: "Tüm modeller ve ayarlarla düzenle",
+    getAnother: "Başka bir model indir",
     thisComputer: "Bu bilgisayar",
     connected: "Bağlı",
     addReference: "Referans görsel ekle",
@@ -3579,19 +3580,20 @@ export const tr = {
       fullInstall: {
         label: "Kurulum türü",
         description:
-          "Yalnızca sohbet (GGUF). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
+          "Hafif kurulum (GGUF). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
         descriptionMlx:
-          "Yalnızca sohbet (GGUF/MLX). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
+          "Hafif kurulum (GGUF/MLX). Tam kurulum; eğitim, dışa aktarma, video, safetensors modelleri ve ek görüntü üretme özellikleri ekler.",
         descriptionCpu:
-          "Yalnızca sohbet (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
+          "Hafif kurulum (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
         action: "Tam kuruluma yükselt",
         confirmTitle: "Tam kuruluma yükseltilsin mi?",
         confirmDescription:
-          "Bu Yalnızca sohbet kurulumu GGUF modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Bu hafif kurulum GGUF modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
         confirmDescriptionMlx:
-          "Bu Yalnızca sohbet kurulumu GGUF/MLX modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Bu hafif kurulum GGUF/MLX modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
         confirmDescriptionCpu:
-          "Bu Yalnızca sohbet kurulumu GGUF modellerini çalıştırır. Bu makinede desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU için PyTorch ekler; bu da CPU üzerinde eğitimi etkinleştirir. CPU üzerinde eğitim, GPU'ya göre çok daha yavaştır. En az 5 GB disk alanı gerektirir ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Bu hafif kurulum GGUF modellerini çalıştırır. Bu makinede desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU için PyTorch ekler; bu da CPU üzerinde eğitimi etkinleştirir. CPU üzerinde eğitim, GPU'ya göre çok daha yavaştır. En az 5 GB disk alanı gerektirir ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+        runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
         confirmAction: "Yükselt",
         keywords:
           "tam kurulum yükselt kurulum türü yalnızca sohbet gguf eğitim eğit ince ayar pytorch torch dışa aktar video görüntü üretme safetensors full install upgrade chat only training fine-tune export image generation",
@@ -3604,8 +3606,6 @@ export const tr = {
         confirmTitle: "Bu kurulum onarılsın mı?",
         confirmDescription:
           "Sunucuyu durdurur ve yükleyiciyi yeniden çalıştırır; yükleyici, bu makinenin GPU'su için PyTorch'u desteklenen en yeni sürümle yeniden kurar. Sohbetler ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmDescriptionChatOnly:
-          "Sunucuyu durdurur ve yükleyiciyi yeniden çalıştırır. Bu bir Yalnızca sohbet kurulumu olduğundan yükleyici onu PyTorch ile tam kuruluma da yükseltir; toplamda birkaç gigabayt. Sohbetler ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
         confirmAction: "Şimdi onar",
         recommendedTorch:
           "Onarım önerilir: bu kurulumda PyTorch {torch} var; bu, RTX 50 serisi GPU'ların desteklendiği yönetilen {managedTorch} sürümünden eski.",
@@ -8287,7 +8287,7 @@ export const tr = {
     checking: "Denetleniyor...",
     installPrompt: "Unsloth'u kurmak için Başlayın'a tıklayın.",
     getStarted: "Başlayın",
-    chatOnly: "Yalnızca sohbet: daha küçük kurulum, eğitim yok",
+    includeTraining: "Eğitimi de yükle (yaklaşık 5 GB). Daha sonra ekleyebilirsiniz.",
     installLocation: "Kurulum konumu:",
     changeLocation: "Değiştir",
     useDefaultLocation: "Varsayılanı kullan",
@@ -8327,6 +8327,7 @@ export const tr = {
         "Bu makinenin GPU'su için PyTorch ve kütüphaneleri indiriliyor. Bu işlem birkaç dakika sürebilir.",
       wontTakeLong: "Bu uzun sürmeyecek.",
       upgradeFailed: "Tam kuruluma yükseltilemedi",
+      keepCurrent: "Unsloth'u bu olmadan kullanmaya devam et",
       updateFailed: "Güncelleme başarısız oldu",
     },
     closing: "Unsloth Desktop kapatılıyor...",
@@ -8588,6 +8589,7 @@ export const tr = {
       ram: "{size} GB RAM",
       chat: "Sohbet",
       train: "Eğitim",
+      trainLater: "Eğitim (sonra eklenebilir)",
       image: "Görsel üretimi",
       video: "Video üretimi",
     },
@@ -9853,6 +9855,7 @@ export const tr = {
       noModels: "Model yok",
       ggufMlxOnly: "Bu cihaz yalnızca GGUF ve MLX modellerini çalıştırır.",
       ggufOnly: "Bu cihaz yalnızca GGUF modellerini çalıştırır.",
+      needsFullInstall: "Bu kurulum GGUF modellerini çalıştırır. Safetensors modelleri tam kurulum gerektirir.",
     },
     connections: {
       fallbackName: "Sağlayıcı",

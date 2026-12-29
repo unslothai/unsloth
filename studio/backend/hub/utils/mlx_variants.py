@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import os
 import re
-import threading
-import time
 from collections.abc import Callable, Iterator
 from itertools import chain
 from pathlib import Path
@@ -375,32 +373,10 @@ def commit_hashes(
     return hashes
 
 
-_HUB_SIBLINGS: dict[tuple[str, str, str], tuple[list, float]] = {}
-_HUB_SIBLINGS_LOCK = threading.Lock()
-_HUB_SIBLINGS_TTL = 60.0
-
-
 def _hub_siblings(repo_id: str, hf_token) -> list:
-    from huggingface_hub import HfApi
-
-    from hub.utils.hf_tokens import call_with_anonymous_retry
-    from hub.utils.inventory_scan import token_fingerprint
-
-    key = (os.environ.get("HF_ENDPOINT", ""), repo_id.lower(), token_fingerprint(hf_token))
-    with _HUB_SIBLINGS_LOCK:
-        hit = _HUB_SIBLINGS.get(key)
-    if hit is not None and time.monotonic() - hit[1] < _HUB_SIBLINGS_TTL:
-        return hit[0]
-    info = call_with_anonymous_retry(
-        lambda token: HfApi(token = token).model_info(repo_id, files_metadata = True, timeout = 5.0),
-        hf_token,
-    )
-    siblings = list(info.siblings or ())
-    with _HUB_SIBLINGS_LOCK:
-        if len(_HUB_SIBLINGS) >= 256:
-            _HUB_SIBLINGS.clear()
-        _HUB_SIBLINGS[key] = (siblings, time.monotonic())
-    return siblings
+    # The picker lists the repo's variants just before: share that answer, and a remembered 429.
+    from hub.utils.gguf import _hub_model_info
+    return list(_hub_model_info(repo_id, hf_token).siblings or ())
 
 
 def root_checkpoint_update_available(
