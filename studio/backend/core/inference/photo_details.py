@@ -5,10 +5,13 @@ import base64
 import collections
 import hashlib
 import io
+import json
 import re
 import threading
 import zlib
-from typing import Any
+from typing import Any, Optional
+
+from core.inference.mcp_images import SENTINEL
 
 _PICTURE_FIELDS = {
     "image_url",
@@ -132,7 +135,7 @@ def _upright(raw: bytes) -> bytes:
             if key in _TURNED:
                 _TURNED.move_to_end(key)
                 return _TURNED[key]
-        turned = _turned(image, len(raw))
+        turned = _turned(image, len(raw)) or raw
     with _TURNED_LOCK:
         _TURNED[key] = turned
         while sum(map(len, _TURNED.values())) > _TURNED_MAX_BYTES:
@@ -140,7 +143,7 @@ def _upright(raw: bytes) -> bytes:
     return turned
 
 
-def _turned(image: Any, size: int) -> bytes:
+def _turned(image: Any, size: int) -> Optional[bytes]:
     from PIL import JpegImagePlugin
 
     from core.inference.image_orientation import exif_upright
@@ -150,21 +153,21 @@ def _turned(image: Any, size: int) -> bytes:
     if upright.size != image.size:
         # Turned with the picture, or it loses more than it has to.
         tables = [[table[i % 8 * 8 + i // 8] for i in range(64)] for table in tables]
-    for optimize in (False, True):
+    # Some cameras pack tighter than Pillow does at first, and providers limit the size.
+    for optimize, coarser in ((False, 1), (True, 1), (True, 1.2), (True, 1.5)):
         out = io.BytesIO()
         upright.save(
             out,
             format = "JPEG",
-            qtables = tables,
+            qtables = [[min(255, round(step * coarser)) for step in table] for table in tables],
             subsampling = JpegImagePlugin.get_sampling(image),
             icc_profile = image.info.get("icc_profile"),
             progressive = bool(image.info.get("progressive")),
             optimize = optimize,
         )
-        # Some cameras pack tighter than Pillow does at first, and providers limit the size.
-        if out.tell() <= size * 1.02:
-            break
-    return out.getvalue()
+        if out.tell() <= size:
+            return out.getvalue()
+    return None
 
 
 def _boxes(data: bytearray, at: int, end: int):
@@ -235,10 +238,23 @@ def without_details(url: str) -> str:
     return url if clean == raw else head + comma + base64.b64encode(clean).decode("ascii")
 
 
+# Another Unsloth gets a tool's pictures inside the text of its answer.
+def _tool_text(text: str) -> str:
+    head, mark, rest = text.rpartition("\n" + SENTINEL)
+    if not mark:
+        return text
+    try:
+        images, end = json.JSONDecoder().raw_decode(rest)
+        clean = [{**image, "data": without_details(image["data"])} for image in images]
+    except Exception:  # noqa: BLE001 - only mentions the mark
+        return text
+    return text if clean == images else head + mark + json.dumps(clean) + rest[end:]
+
+
 # Changes a request in place, wherever its pictures are.
 def drop_photo_details(value: Any, picture: bool = False) -> Any:
     if isinstance(value, str):
-        return without_details(value) if picture else value
+        return without_details(value) if picture else _tool_text(value)
     if isinstance(value, (dict, list)):
         for key in value if isinstance(value, dict) else range(len(value)):
             value[key] = drop_photo_details(value[key], picture or key in _PICTURE_FIELDS)

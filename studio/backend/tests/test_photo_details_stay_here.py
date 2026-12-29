@@ -5,12 +5,14 @@ import asyncio
 import base64
 import collections
 import io
+import json
 import threading
 
 import pytest
 from PIL import Image, ImageChops, ImageCms, ImageDraw, PngImagePlugin
 
 from core.inference.image_orientation import exif_upright
+from core.inference.mcp_images import SENTINEL
 from core.inference.photo_details import without_details
 from models.inference import ChatMessage
 from routes import inference as routes
@@ -57,6 +59,13 @@ def _cleaned(raw: bytes) -> bytes:
     return _raw(without_details(_url(raw)))
 
 
+def _turned_photo(image, **extra) -> bytes:
+    exif, out = Image.Exif(), io.BytesIO()
+    exif[0x0112] = 6
+    image.save(out, format = "JPEG", exif = exif, **extra)
+    return out.getvalue()
+
+
 def _open(raw: bytes):
     return Image.open(io.BytesIO(raw))
 
@@ -80,6 +89,44 @@ def test_a_chat_photo_leaves_without_its_place_and_camera(provider, turn, size):
     raw = _raw(_sent(_url(photo), provider_type = provider))
     assert b"SECRET" not in raw and not _open(raw).getexif()
     assert _open(raw).size == size
+
+
+def _tool_answer(photo: bytes, note: str = "") -> str:
+    images = [{"data": base64.b64encode(photo).decode(), "mimeType": "image/jpeg", "name": "a.jpg"}]
+    return "[1 image returned]\n" + SENTINEL + json.dumps(images) + note
+
+
+@pytest.mark.parametrize("tool", ["mcp__photos__get", "read", "view_image"])
+@pytest.mark.parametrize("provider", [*PROVIDERS, "unsloth_studio", "claude_agent"])
+def test_a_photo_a_tool_opened_leaves_without_its_place(provider, tool):
+    call = {"id": "c1", "type": "function", "function": {"name": tool, "arguments": "{}"}}
+    messages = [
+        ChatMessage(role = "assistant", content = "", tool_calls = [call]),
+        ChatMessage(role = "tool", tool_call_id = "c1", content = _tool_answer(_file())),
+        ChatMessage(role = "user", content = "Where is this?"),
+    ]
+    built = asyncio.run(
+        routes._build_external_messages_async(messages, True, provider_type = provider)
+    )
+    assert SENTINEL not in json.dumps(built)
+    (picture,) = [part for part in built[-1]["content"] if part["type"] == "image_url"]
+    raw = _raw(picture["image_url"]["url"])
+    assert b"SECRET" not in raw and not _open(raw).getexif()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\n" + SENTINEL,
+        "\n" + SENTINEL + "[1, 2]",
+        "\n" + SENTINEL + '{"data": "/9j/"}',
+        "\n" + SENTINEL + '[{"data":"/9j/"}]',
+        "\n" + SENTINEL + '[{"data": null}]',
+    ],
+)
+def test_text_that_only_mentions_tool_pictures_stays_as_it_is(text):
+    message = {"role": "tool", "content": text}
+    assert routes.drop_photo_details([message]) == [{"role": "tool", "content": text}]
 
 
 def test_a_model_on_this_computer_gets_the_photo_as_it_is():
@@ -146,6 +193,24 @@ def test_a_turned_photo_arrives_upright_and_looks_the_same(turn):
     assert after.info["icc_profile"] == ICC
     worst = max(high for _, high in ImageChops.difference(after, shown).getextrema())
     assert worst <= 24
+
+
+@pytest.mark.parametrize("packed", [{"optimize": True}, {"progressive": True}])
+def test_a_turned_photo_never_grows_past_a_size_limit(packed):
+    rows = Image.effect_noise((1, 512), 90).resize((768, 512)).convert("RGB")
+    before = _turned_photo(rows, quality = 96, **packed)
+    after = _cleaned(before)
+    assert len(after) <= len(before)
+    assert _open(after).size == (512, 768) and not _open(after).getexif()
+
+
+def test_a_photo_that_only_fits_unturned_still_says_how_it_is_turned(monkeypatch):
+    from core.inference import photo_details
+
+    monkeypatch.setattr(photo_details, "_TURNED", collections.OrderedDict())
+    monkeypatch.setattr(photo_details, "_turned", lambda *_: None)
+    after = _cleaned(_file(turn = 6, comment = b"SECRET"))
+    assert b"SECRET" not in after and dict(_open(after).getexif()) == {0x0112: 6}
 
 
 def test_a_follow_up_does_not_turn_the_photo_again(monkeypatch):

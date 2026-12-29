@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 from starlette.requests import Request
 
 import routes.inference as ri
@@ -711,6 +712,31 @@ def test_a_photo_for_the_peers_tools_leaves_its_place_here():
     assert text == question[0]
     for sent in (picture["image_url"]["url"], relay.body["image_base64"]):
         assert b"SECRET" not in base64.b64decode(sent.rpartition(",")[2])
+
+
+@pytest.mark.parametrize(
+    "note", ["", "\n\n[mcp__photos__get returned exactly this 2 times; it will not change]"]
+)
+def test_a_photo_a_tool_opened_here_leaves_its_place_here(note):
+    from test_photo_details_stay_here import _file, _tool_answer
+    from core.inference.mcp_images import split_images
+
+    name = "mcp__photos__get"
+    call = {"id": "c1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+    answer = _tool_answer(_file(comment = b"SECRET"), note)
+    relay = _chat(
+        remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE,
+        messages = [
+            {"role": "user", "content": "Open the photo"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": answer},
+            {"role": "user", "content": "Where is this?"},
+        ],
+    )
+    text, (image,) = split_images(relay.body["messages"][2]["content"])
+    assert text == "[1 image returned]" + note and image["name"] == "a.jpg"
+    raw = base64.b64decode(image["data"])
+    assert raw.startswith(b"\xff\xd8") and b"SECRET" not in raw
 
 
 def test_a_peer_refusal_reaches_the_chat_with_its_reason():
