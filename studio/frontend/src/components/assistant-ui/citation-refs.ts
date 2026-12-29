@@ -301,9 +301,9 @@ function untouchable(markdown: string) {
 }
 
 const BETWEEN = String.raw`[ \t,;،、，]*`;
-const SUBSCRIPT = new RegExp(String.raw`^((?:\[\d+\])+)` + BETWEEN);
+const LEADING_GAP = new RegExp("^" + BETWEEN);
 const FILE_REF = new RegExp(
-  String.raw`\b[a-zA-Z_]\w*(?:\[\d+\])+|` + MARKER.source,
+  String.raw`\b([a-zA-Z_]\w*)((?:\[\d+\])+)|` + MARKER.source,
   "gi",
 );
 const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
@@ -323,18 +323,19 @@ function unknownMarks(marks: string, known: ReadonlySet<number>): string {
 function belongsToText(
   before: string,
   after: string,
+  subscript: boolean,
   writtenInFile: boolean,
 ): boolean {
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
   if (
-    /[\p{L}\p{N}_-]$/u.test(before) &&
+    subscript && /[\p{L}\p{N}_-]$/u.test(before) &&
     /^(?:\.(?:[a-z]|[A-Z]{2})|[ \t]*=)/.test(after)
   )
     return true;
   return (
-    (writtenInFile || /[A-Za-z_]$/.test(before)) &&
+    (writtenInFile || (subscript && /[A-Za-z_]$/.test(before))) &&
     /^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) &&
     !/[.!?…:;][*_"'”’)]*\s*$/.test(before)
   );
@@ -348,8 +349,16 @@ export function withoutSourceMarks(
   const known = new Set(passages.map(({ number }) => number));
   if (!hasCitationMarker(markdown, known)) return markdown;
   const inFiles = new Set<string>();
+  const indices = new Map<string, Set<string>>();
   for (const { text } of passages) {
-    for (const [token] of text.matchAll(FILE_REF)) inFiles.add(token);
+    for (const [token, name, suffix] of text.matchAll(FILE_REF)) {
+      if (!name) inFiles.add(token);
+      else {
+        const seen = indices.get(name) ?? new Set<string>();
+        seen.add(suffix);
+        indices.set(name, seen);
+      }
+    }
   }
   const escapes: TextEdit[] = [];
   const passes = [escapes];
@@ -373,10 +382,16 @@ export function withoutSourceMarks(
       let from = start + index;
       const to = from + marks.length;
       if (literal.some(([open, close]) => open < from && from < close)) continue;
-      const subscript = inFiles.size && SUBSCRIPT.exec(marks);
-      if (subscript) {
+      if (indices.size && marks.startsWith("[")) {
         const name = /\b[a-zA-Z_]\w*$/.exec(text.slice(0, index))?.[0];
-        if (name && inFiles.has(name + subscript[1])) from += subscript[0].length;
+        let prefix = 0;
+        for (const suffix of indices.get(name ?? "") ?? []) {
+          if (marks.startsWith(suffix)) prefix = Math.max(prefix, suffix.length);
+        }
+        if (prefix) {
+          from += prefix;
+          if (from < to) from += marks.slice(prefix).match(LEADING_GAP)![0].length;
+        }
       }
       if (from < to) found.push([from, to]);
     }
@@ -404,13 +419,15 @@ export function withoutSourceMarks(
     const before = markdown.slice(line, from);
     const after = markdown.slice(to, to + 8);
     const left = unknownMarks(marks, known);
+    const subscript = /^\[\d+\]/.test(marks);
     if (
       left !== marks &&
-      !(left && /[A-Za-z_]$/.test(before)) &&
-      !belongsToText(before, after, inFiles.has(marks))
+      !(left && subscript && /[A-Za-z_]$/.test(before)) &&
+      !belongsToText(before, after, subscript, inFiles.has(marks))
     ) {
-      const gap = left || /^[\p{L}\p{N}]/u.test(after);
+      const gap = left || /^(?:[*_~`]+|!?\[)?[\p{L}\p{N}]/u.test(after);
       kept += markdown.slice(at, gap ? from : line + before.trimEnd().length) + left;
+      if (!left && /[A-Za-z]$/.test(before) && /^[A-Za-z]/.test(after)) kept += " ";
       at = to;
     }
   }
