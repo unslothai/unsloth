@@ -86,6 +86,7 @@ export interface SelectedModelView {
   audioUnsupported?: string | null;
   audioAbout?: string | null;
   audioStartQuant?: string | null;
+  audioStartTool?: string | null;
   libraryName?: string;
   gated?: false | "auto" | "manual";
   private?: boolean;

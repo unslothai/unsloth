@@ -705,6 +705,7 @@ export function GgufDownloadCard({
 
   preferredFileIntent = 0,
   startQuant = null,
+  startTool = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -729,6 +730,7 @@ export function GgufDownloadCard({
 
   preferredFileIntent?: number;
   startQuant?: string | null;
+  startTool?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -849,20 +851,25 @@ export function GgufDownloadCard({
   const start = startQuant
     ? sortedVariants?.find((v) => ggufVariantsMatch(v.quant, startQuant))
     : undefined;
-  const firstDoesTheJob =
-    first?.downloaded === true &&
-    first.audio_tools?.some((tool) => start?.audio_tools?.includes(tool)) === true;
-  const selectedQuant =
-    (selectedQuantOverride && !adoptedOverOnDevice
+  const downloadedForTool = startTool
+    ? sortedVariants?.find(
+        (v) => v.downloaded && !v.partial && v.audio_tools?.includes(startTool),
+      )
+    : undefined;
+  const override =
+    selectedQuantOverride && !adoptedOverOnDevice
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
-        )?.quant
-      : null) ??
-    (firstDoesTheJob ? first : (start ?? first))?.quant ??
-    null;
+        )
+      : null;
+  const wrongTool =
+    overrideFromState && selectedQuantState.adopted && startTool &&
+    !override?.audio_tools?.includes(startTool);
   const selected =
-    sortedVariants?.find((v) => ggufVariantsMatch(v.quant, selectedQuant)) ??
-    null;
+    override && !wrongTool
+      ? override
+      : (downloadedForTool ?? start ?? first ?? null);
+  const selectedQuant = selected?.quant ?? null;
   const companionBytesByKey = useMediaCompanionBytes(
     mediaPage,
     repoId,

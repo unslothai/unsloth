@@ -106,5 +106,6 @@ export function withAudioFacts(
         : (entry?.unsupported_reason ?? null),
     audioAbout: entry?.description ?? null,
     audioStartQuant: (tool && entry?.tools[tool]) ?? null,
+    audioStartTool: tool,
   };
 }

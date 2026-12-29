@@ -902,6 +902,7 @@ export const ModelInspector = memo(function ModelInspector({
               preferredGgufFile={preferredGgufFile}
               preferredGgufFileIntent={preferredGgufFileIntent}
               startQuant={model.audioStartQuant}
+              startTool={model.audioStartTool}
               isLoadingThisModel={isLoadingThisModel}
               gpuGb={gpuGb}
               gpuCount={gpuCount}
