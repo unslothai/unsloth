@@ -275,6 +275,7 @@ def xtx(amd_windows, monkeypatch):
     amd_windows["records"] = {0xB: {"dedicated_memory_bytes": XTX * MIB}}
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
     monkeypatch.setattr(B, "_installed_ggml_backends", staticmethod(lambda binary = None: {"hip"}))
+    monkeypatch.setattr(B, "_rocm_plans_as_apu", staticmethod(lambda binary = None: False))
     probe = [{"index": 0, "name": "AMD Radeon RX 7900 XTX", "total_mib": XTX}]
     monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: probe))
     clock = [1000.0]
@@ -345,6 +346,84 @@ def test_a_server_of_ours_that_just_stopped_is_not_another_program(xtx):
     assert xtx.clock[0] == start
     xtx(24253)
     assert _net([XTX_ROW], stopped = start)[1] == 0 and xtx.clock[0] <= start + 5.25
+
+
+def test_a_cancelled_load_ends_the_wait(xtx):
+    xtx(24253)
+    backend = B.__new__(B)
+    backend._last_load_warning, backend._last_kill_monotonic = None, 1000.0
+    polls = iter([False, False, True])
+    args = ([XTX_ROW], None, True)
+    backend._net_of_windows_amd_others(*args, cancelled = lambda: next(polls))
+    assert xtx.clock[0] == 1000.5
+
+
+def test_a_radeon_apu_on_rocm_keeps_its_rule(xtx, monkeypatch):
+    monkeypatch.setattr(B, "_rocm_plans_as_apu", staticmethod(lambda binary = None: True))
+    xtx(24253)
+    assert _net([XTX_ROW], vulkan = False, stopped = 1000.0)[0] == [(0, XTX - 24253, XTX)]
+    assert xtx.clock[0] == 1000.0 and _net.warning is None
+
+
+REFUSED = [
+    "E common_fit_check_shortfall: the model does not fit at this context size: Vulkan0 is 220 MiB "
+    "short of its free memory target",
+    "E common_fit_refuses_load: not loading the model: Vulkan0 is 220 MiB short",
+]
+
+
+def _spawned(
+    tmp_path,
+    monkeypatch,
+    *,
+    output = REFUSED,
+    total = XTX,
+    fits = 2000,
+    extra = (),
+    held = 20000,
+):
+    import _sidecar_fit_helpers as h
+
+    backend, gguf = h.cuda_backend(tmp_path, memory = [(0, 24410, total)], vulkan = True)
+    backend._net_of_windows_amd_others = lambda rows, *a, **k: (
+        [(i, free - held, t) for i, free, t in rows],
+        held,
+    )
+
+    def ok(cmd):
+        return h.margin(cmd) <= fits
+
+    cmds = h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: ok(cmd),
+        crash = lambda i, cmd: None if ok(cmd) else 1,
+        stdout = lambda i, cmd: () if ok(cmd) else output,
+        extra_args = ["-c", "524288", *extra],
+    )
+    return cmds, [h.margin(c) for c in cmds], backend
+
+
+def test_a_typed_context_that_v0_1_942_loaded_is_not_refused(tmp_path, monkeypatch):
+    cmds, targets, backend = _spawned(tmp_path, monkeypatch)
+    assert cmds.loaded is True and len(cmds) == 2
+    assert targets[0] - targets[1] == 20000 and targets[1] >= 512
+    first, last = ([a for a in c if a != str(t)] for c, t in zip(cmds, targets))
+    assert first == last and "524288" in last
+    assert "may be slow" in backend.last_load_warning
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"output": ["error: unknown model architecture"]},
+        {"total": 0},
+        {"extra": ("--fit-target", "9000")},
+    ],
+)
+def test_only_a_refusal_on_a_card_drops_the_count(tmp_path, monkeypatch, case):
+    cmds, targets, _backend = _spawned(tmp_path, monkeypatch, fits = 0, **case)
+    assert cmds and len(set(targets)) == 1
 
 
 def test_an_integrated_gpu_still_counts_a_model_that_fills_it(amd_windows):
