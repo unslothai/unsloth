@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import struct
 import sys
 import threading
@@ -109,6 +110,35 @@ def _offline():
     )
 
 
+def _open(
+    request,
+    seconds,
+    context = None,
+):
+    try:
+        return urllib.request.urlopen(request, timeout = seconds, context = context)
+    except urllib.error.URLError as error:
+        if context is not None or not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+        context = _windows_check()
+        if context is None:
+            raise
+    return _open(request, seconds, context)
+
+
+def _windows_check():
+    """Python trips over expired certificates left in the store; Windows itself does not."""
+    package = os.path.dirname(os.path.abspath(__file__))
+    vendor = os.path.join(os.path.dirname(package), "studio", "backend", "vendor")
+    try:
+        if vendor not in sys.path:
+            sys.path.append(vendor)
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        return None
+
+
 def _fetch(
     url,
     size,
@@ -117,7 +147,7 @@ def _fetch(
     until = time.monotonic() + max(seconds, size / 200_000)
     request = urllib.request.Request(url, headers = {"User-Agent": "unsloth"})
     out = io.BytesIO()
-    with urllib.request.urlopen(request, timeout = seconds) as answer:
+    with _open(request, seconds) as answer:
         while True:
             block = answer.read(1 << 18)
             if not block:

@@ -39,6 +39,7 @@ for _dir in (_BACKEND_DIR, _STUDIO_DIR):
         sys.path.insert(1, str(_dir))
 
 import install_manifest  # noqa: E402
+import prebuilt_core  # noqa: E402,F401  its import lets Windows and macOS check certificates
 
 try:
     import nvidia_probe as _nvidia_probe  # noqa: E402

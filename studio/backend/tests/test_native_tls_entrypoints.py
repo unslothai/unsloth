@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import ast
 import importlib
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -116,3 +119,22 @@ def test_prebuilt_installer_core_injects_at_import():
     source = (_BACKEND.parent / "prebuilt_core.py").read_text(encoding = "utf-8")
     assert "UNSLOTH_STUDIO_NATIVE_TLS" in source
     assert "inject_into_ssl" in _import_time_calls(ast.parse(source).body)
+
+
+@pytest.mark.parametrize("flag, module", [("1", "truststore._api"), ("0", "ssl")])
+def test_the_package_installer_checks_certificates_like_the_system(flag, module):
+    """GitHub's chain fails in Python alone when Windows still holds an expired copy of its root (#28213)."""
+    code = (
+        "import os, ssl, sys; sys.path.insert(0, 'studio'); import install_python_stack; "
+        "print(ssl.SSLContext.__module__, 'UV_SYSTEM_CERTS' in os.environ)"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "UV_SYSTEM_CERTS"}
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd = _BACKEND.parents[1],
+        env = {**env, "UNSLOTH_STUDIO_NATIVE_TLS": flag},
+        stdout = subprocess.PIPE,
+        text = True,
+        check = True,
+    )
+    assert run.stdout.split() == [module, "False"]
