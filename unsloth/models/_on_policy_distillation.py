@@ -90,6 +90,12 @@ def _dropout_off(dropouts):
             m.training = True
 
 
+def _draws_attention_dropout(module):
+    """Attention that reads its rate as a number: there is no Dropout module to switch off."""
+    p = getattr(module, "attention_dropout", None)
+    return isinstance(p, (int, float)) and p > 0
+
+
 @contextlib.contextmanager
 def neftune_off(model):
     """NEFTune's hook adds its noise while the input embedding (or PEFT's wrapper of it) is in training mode."""
@@ -126,9 +132,12 @@ class AdapterOffTeacher(torch.nn.Module):
             cached = tuple(
                 m
                 for name, m in self._unsloth_student.named_modules()
-                if isinstance(m, torch.nn.modules.dropout._DropoutNd)
-                and m.p > 0
-                and ".lora_dropout." not in f".{name}."
+                if (
+                    isinstance(m, torch.nn.modules.dropout._DropoutNd)
+                    and m.p > 0
+                    and ".lora_dropout." not in f".{name}."
+                )
+                or _draws_attention_dropout(m)
             )
             object.__setattr__(self, "_unsloth_dropouts", cached)
         return cached

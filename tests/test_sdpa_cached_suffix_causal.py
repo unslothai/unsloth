@@ -127,6 +127,50 @@ def test_attention_dropout_is_training_only(cpu_kernels, arch):
         torch.testing.assert_close(call(1), call(2))
 
 
+@pytest.mark.parametrize("dropout", [0.0, 0.25])
+@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+def test_checkpoint_replay_takes_the_first_pass_route(cpu_kernels, monkeypatch, arch, dropout):
+    attn, forward = _attention_module(arch, 2, dropout = dropout)
+    attn.train()
+    x = torch.randn(2, 8, 32, dtype = torch.float64)
+    tables = _rope_tables(attn.head_dim)
+    pos = torch.arange(8).expand(2, -1)
+    mask = torch.ones(2, 8, dtype = torch.long)
+    mask[0, :3] = 0
+    calls = []
+    sdpa = torch.nn.functional.scaled_dot_product_attention
+
+    def spy(Q, K, V, **kwargs):
+        calls.append((K.shape[1], kwargs.get("enable_gqa", False), kwargs.get("dropout_p")))
+        return sdpa(Q, K, V, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy)
+
+    def call(grad):
+        torch.manual_seed(1)
+        with torch.set_grad_enabled(grad):
+            return forward(
+                attn,
+                x.detach().requires_grad_(grad),
+                attention_mask = mask,
+                position_ids = pos,
+                position_embeddings = tables,
+            )[0].detach()
+
+    first, replay = call(False), call(True)
+    torch.testing.assert_close(first, replay)
+    assert [c[2] for c in calls] == [dropout or None] * 2
+    if dropout:
+        assert calls[0] == calls[1]
+
+
+def test_ring_context_parallel_refuses_dropout(monkeypatch):
+    monkeypatch.setattr(ad, "_ring_attention_active", lambda: True)
+    assert ad.select_attention_backend(False, 0.0) == SDPA
+    with pytest.raises(ValueError, match = "attention dropout"):
+        ad.select_attention_backend(False, 0.1)
+
+
 def test_every_backend_gets_the_dropout_and_none_without():
     config = ad.AttentionConfig(
         backend = SDPA, n_kv_heads = 2, n_groups = 2, flash_dense_kwargs = {"causal": True}

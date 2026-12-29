@@ -1733,6 +1733,7 @@ class AttentionContext:
     kv_seq_len: int
     n_heads: int
     head_dim: int
+    # Also true with dropout: a checkpoint's no_grad pass must draw the replay's mask, so take its route.
     requires_grad: bool
     seq_info: Optional[Tuple[Tensor, Tensor, int]]
     attention_mask: Optional[Tensor]
@@ -1768,6 +1769,12 @@ def select_attention_backend(use_varlen: bool = False, dropout_p: float = 0.0) -
             raise ValueError(
                 "Unsloth: ring context parallelism does not support packing / padding-free; "
                 "use context_parallel_backend = 'ulysses'."
+            )
+        if dropout_p:
+            # torch's ring backward replays every step with the first step's dropout seed.
+            raise ValueError(
+                "Unsloth: ring context parallelism does not support attention dropout; use "
+                "context_parallel_backend = 'ulysses' or set the model's attention_dropout to 0."
             )
         return SDPA
     if HAS_FLASH_ATTENTION:
