@@ -535,6 +535,8 @@ def _frame_jpeg(source: str) -> bytes:
             image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
         image = image.convert("RGB")
         image.thumbnail((_FRAME_MAX_SIDE, _FRAME_MAX_SIDE), Image.LANCZOS)
+        # Pillow would write a comment from the photo into the frame.
+        image.info.clear()
         for quality in (95, 88, 75, 60):
             out = io.BytesIO()
             image.save(out, format = "JPEG", quality = quality, subsampling = 0)

@@ -47,6 +47,7 @@ function apiHarness(response: ReturnType<typeof jsonResponse>) {
       ),
       "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
       "@/features/auth": {
+        getAuthSessionEpoch: () => 0,
         authFetch: async (url: string, init?: RequestInit) => {
           requests.push({ url, init });
           return response;
@@ -181,7 +182,7 @@ function exportHarness() {
     new URL("../src/features/chat/utils/delete-thread-message.ts", import.meta.url),
     {
       "@assistant-ui/core/internal": { MessageRepository },
-      "../api/chat-api": { listChatMessages: async () => [] },
+      "../api/chat-api": { isLongChat: () => false, listChatMessages: async () => [] },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {},
         isThreadIncognito: () => false,

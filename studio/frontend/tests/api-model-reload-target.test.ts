@@ -10,7 +10,7 @@ const hook = readSrc("features/api-monitor/use-api-model-reload.ts");
 const page = readSrc("features/api-monitor/api-monitor-page.tsx");
 
 test("a served row reloads its checkpoint, not the public alias a kept slot is listed under", () => {
-  assert.match(hook, /const target = model\.checkpoint === model\.name \? id : model\.checkpoint;[\s\S]*?id: target,/);
+  assert.match(hook, /const target = withoutNamedQuant\(\s*model\.checkpoint === model\.name \? id : model\.checkpoint,\s*variant,\s*\);[\s\S]*?id: target,/);
   assert.doesNotMatch(hook, /id: standalone \? model\.checkpoint : id,/);
   assert.match(page, /checkpoint: model\.checkpoint \?\? model\.id,/);
 });

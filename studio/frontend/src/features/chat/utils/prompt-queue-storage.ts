@@ -17,6 +17,7 @@ import {
 } from "./draft-files.ts";
 import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 import { type QueuedPrompt, queuedPromptUnread } from "./queued-text-attachments.ts";
+import { noteOutsideText, typedSitesIn } from "./typed-sites.ts";
 
 type QueueItem = QueuedPrompt & { id: string };
 type StoredFile = { name: string; type: string; text: string; base64?: string; projectPlace?: ProjectPlace };
@@ -204,7 +205,8 @@ async function loadStoredFiles(keys: readonly string[]) {
 
 function parseStoredQueue(key: string, loaded: ReadonlyMap<string, QueuedPrompt>): QueuedPrompt[] {
   try {
-    return readStoredQueue(key).map(({ prompt, attachments, files, storedFiles }) => {
+    return readStoredQueue(key).map(({ prompt, attachments, files, storedFiles, typedSites }) => {
+      if (Array.isArray(typedSites)) noteOutsideText(prompt, typedSites);
       if (storedFiles) {
         const found = loaded.get(storedFiles.id);
         return found ? { ...found, prompt } : { prompt, lostFiles: storedFiles.names };
@@ -231,7 +233,9 @@ export function savePromptQueues(
     const write = (inline: boolean) =>
       writeStorage(
         ownKey(threadId),
-        JSON.stringify(items.map((item) => serializeItem(threadId, item, inline))),
+        JSON.stringify(
+          items.map((item) => ({ ...serializeItem(threadId, item, inline), typedSites: typedSitesIn(item.prompt) })),
+        ),
       );
     const written = write(true) || write(false);
     savedQueues.set(threadId, { signature, written });

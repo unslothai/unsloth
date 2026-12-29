@@ -4940,11 +4940,12 @@ def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generatio
     assert research_db.get_run("run-1")["status"] == "cancelled"
 
 
+@pytest.mark.parametrize("via_api_key", [True, False])
 @pytest.mark.parametrize("started", [True, False])
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize("recovered_id", ["gen-1", None], ids = ["recovery", "live-first"])
 def test_recovered_preamble_requires_the_generations_successful_handoff(
-    research_home, started, status, recovered_id
+    research_home, started, status, recovered_id, via_api_key
 ):
     conn = studio_db.get_connection()
     try:
@@ -4953,8 +4954,8 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(
                (id, owner_subject, thread_id, user_message_id, assistant_message_id,
                 request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
                VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
-                       'hash', '{}', 'token', ?, 3, 4, 4)""",
-            (status,),
+                       'hash', ?, 'token', ?, 3, 4, 4)""",
+            (json.dumps({"api_monitor_via_api_key": via_api_key}), status),
         )
         event = {
             "type": "tool_end",
@@ -4999,7 +5000,9 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(
             research_db.create_run(**kwargs)
         assert not research_db.has_thread_claim("thread-1")
         return
-    research_db.create_run(**kwargs)
+    run = research_db.create_run(**kwargs)
+    assert run["config"].get("viaApiKey", False) is via_api_key
+    assert ("namedSites" in run["config"]) is not via_api_key
     metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
     assert metadata["generationSettled"] is True
     assert metadata["generationStatus"] == status

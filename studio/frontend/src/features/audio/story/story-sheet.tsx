@@ -240,7 +240,7 @@ const Paragraph = memo(function Paragraph({
               data-by={speaker}
               data-on={word === piece.text ? "" : undefined}
               aria-label={`${piece.text}: change how it is said`}
-              className="story-odd outline-none"
+              className={cn("story-odd outline-none", /^\d/.test(piece.text) && "whitespace-nowrap")}
             >
               {piece.text}
             </span>
@@ -333,7 +333,7 @@ export function SpeakerMenu({
                   className="size-3 shrink-0 rounded-full"
                   style={{ background: colourAt(colours.get(one.id) ?? 0) }}
                 />
-                <span className="truncate">{one.name}</span>
+                <span className="line-clamp-2 [overflow-wrap:anywhere]">{one.name}</span>
               </button>
             </div>
           ))}
