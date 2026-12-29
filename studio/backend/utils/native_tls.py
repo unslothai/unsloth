@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import ssl
 import sys
 from pathlib import Path
 
@@ -93,7 +94,11 @@ def activate_native_tls() -> bool:
         sys.path.append(_VENDOR_DIR)
     try:
         import truststore
-        truststore.inject_into_ssl()
+        if "urllib3" in sys.modules or "requests" in sys.modules:
+            truststore.inject_into_ssl()
+        else:
+            # The same, without importing both: they copy the class from ssl when something needs them.
+            ssl.SSLContext = truststore.SSLContext
     except Exception as exc:  # noqa: BLE001
         _logger.warning("native TLS unavailable (%s); TLS keeps certifi defaults", exc)
         return False
