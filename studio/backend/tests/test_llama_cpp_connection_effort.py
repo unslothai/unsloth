@@ -302,3 +302,90 @@ def test_discovery_does_not_reload_an_evicted_model_or_cache_a_miss_for_chat():
 
         _run(go)
     assert queries == [{"model": ["a"], "autoload": ["false"]}, {"model": ["a"]}]
+
+
+# Basalt has no Jinja template for Qwen 4: /props names its encoder and /models lists the levels.
+BASALT_TEMPLATE = "qwen4 encoder (serve/models/qwen4_encoding.py)"
+BASALT_ROW = {
+    "id": "qwen4-35b-a3b.basalt",
+    "status": {"value": "loaded"},
+    "reasoning": {"supported_efforts": ["max", "high", "low", "none"], "default_effort": "high"},
+}
+
+
+def _basalt(
+    kind,
+    picked,
+    template = BASALT_TEMPLATE,
+    row = BASALT_ROW,
+) -> tuple:
+    asked = []
+
+    class Handler(_Handler):
+        def do_GET(self) -> None:  # noqa: N802
+            path = urlsplit(self.path).path
+            asked.append(path)
+            answers = {"/props": {"chat_template": template}, "/v1/models": {"data": [row]}}
+            body = json.dumps(answers.get(path, {})).encode()
+            self.send_response(200 if path in answers else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    for cache in (ep_mod._served_templates, ep_mod._published_efforts, ep_mod._served_versions):
+        cache.clear()
+    with _Server(handler = Handler) as server:
+        client = ExternalProviderClient(kind, server.base_url.removesuffix("/v1") + "/v1", "")
+
+        async def go() -> None:
+            async for _ in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = BASALT_ROW["id"],
+                enable_thinking = True,
+                reasoning_effort = picked,
+            ):
+                pass
+
+        _run(go)
+        return server.bodies[-1].get("reasoning_effort"), asked
+
+
+@pytest.mark.parametrize("kind", ["llama_cpp", "vllm"])
+@pytest.mark.parametrize("top", ["xhigh", "max"])
+@pytest.mark.parametrize("picked", ["xhigh", "max"])
+def test_the_top_level_a_server_lists_reaches_it(kind, top, picked):
+    row = {**BASALT_ROW, "reasoning": {"supported_efforts": [top, "high", "low", "none"]}}
+    assert _basalt(kind, picked, row = row)[0] == top
+
+
+@pytest.mark.parametrize("kind", ["llama_cpp", "vllm"])
+@pytest.mark.parametrize("picked", ["low", "medium", "high"])
+def test_a_common_level_is_sent_as_is_without_reading_the_list(kind, picked):
+    sent, asked = _basalt(kind, picked)
+    assert sent == picked
+    assert "/v1/models" not in asked
+
+
+def test_levels_of_a_real_template_win_over_the_list():
+    sent, asked = _basalt("llama_cpp", "max", template = QWEN4_TEMPLATE)
+    assert sent == "xhigh"
+    assert "/v1/models" not in asked
+
+
+@pytest.mark.parametrize("kind,sent", [("llama_cpp", "high"), ("vllm", None)])
+def test_a_server_that_lists_no_level_is_sent_what_it_was_before(kind, sent):
+    for reasoning in (None, {}, {"supported_efforts": ["none"]}):
+        assert _basalt(kind, "xhigh", row = {**BASALT_ROW, "reasoning": reasoning})[0] == sent
+
+
+@pytest.mark.parametrize("template", [BASALT_TEMPLATE, PLAIN_TEMPLATE, None])
+def test_the_listed_levels_are_reported_when_the_template_names_none(template):
+    [entry], _ = _capabilities([BASALT_ROW], {BASALT_ROW["id"]: template})
+    assert entry["reasoning"]["supported_efforts"] == ["low", "high", "max"]
+    assert entry["reasoning"]["default_effort"] == "high"
+    assert entry["reasoning"]["mandatory"] is False
+
+
+def test_a_real_template_is_reported_over_the_listed_levels():
+    [entry], _ = _capabilities([BASALT_ROW], {BASALT_ROW["id"]: QWEN4_TEMPLATE})
+    assert entry["reasoning"]["supported_efforts"] == ["low", "high", "xhigh"]
