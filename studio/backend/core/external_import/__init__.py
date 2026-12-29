@@ -738,9 +738,14 @@ def _import_session(
         ]
         if transcript.forward_parents:
             updates = {m["id"]: m for m in late}
+            available = replayed.union(m["id"] for m in stored)
             for row in stored:
                 parent = transcript.forward_parents.get(row["id"])
-                if parent in replayed and row["id"] not in replayed:
+                if (
+                    parent in available
+                    and row["id"] not in replayed
+                    and (row.get("parentId") is None or parent in replayed)
+                ):
                     updates[row["id"]] = {**updates.get(row["id"], row), "parentId": parent}
             late = list(updates.values())
         pending = upgraded + late + pending

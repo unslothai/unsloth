@@ -300,7 +300,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 seen.add(ancestor)
                 ancestor = parents[ancestor]
             continues_reply = ancestor == active_blocks[-1]
-        if not continues_reply:
+        if not queued and not continues_reply:
             if active_blocks:
                 tail_of.update((block, active_blocks[-1]) for block in active_blocks)
             active_reply = reply
@@ -328,7 +328,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         while parent is not None and parent not in imported and parent not in seen:
             seen.add(parent)
             parent = parents[parent]
-        if seen and node is not None and parent not in seen and max(seen) > node:
+        if (
+            node is not None
+            and parent not in seen
+            and ((queued and active_blocks) or (seen and max(seen) > node))
+        ):
             forward.append((len(messages), node))
         parent = tail_of.get(parent, parent)
         timestamp = iso_ms(record.get("timestamp"))
@@ -355,10 +359,12 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         parent = parents[node]
         while parent is not None and parent not in imported:
             parent = parents[parent]
-        if parent is not None and parent > node:
-            message = messages[index]
+        if parent is None:
+            continue
+        message = messages[index]
+        if parent > node or message["role"] == "user":
             message["parentId"] = imported[tail_of.get(parent, parent)]
-            forward_parents[message["id"]] = message["parentId"]
+        forward_parents[message["id"]] = message["parentId"]
     fallback = title_from(first_user_text(messages), "Claude session")
     return Transcript(
         session_id = session_id,

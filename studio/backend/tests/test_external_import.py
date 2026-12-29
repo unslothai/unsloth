@@ -636,15 +636,29 @@ def test_claude_queued_prompts_written_child_first_stay_on_one_branch(claude_hom
     assert run_import(claude.SOURCE).messages == 0
 
 
-def test_claude_queued_prompt_before_parallel_calls_follows_the_last_block(claude_home):
+def test_claude_sync_connects_a_queued_prompt_through_a_late_hidden_attachment(claude_home):
+    path = _session(claude_home)
+    _append(path, [c_queued("q", "More", "at")])
+    run_import(claude.SOURCE)
+    _append(path, [_attachment("at", "a1"), c_asst("a2", "Done", parent = "q")])
+    run_import(claude.SOURCE)
+    rows = {m["content"][0]["text"]: m for m in _messages(claude.SOURCE, "s1")}
+    assert rows["More"]["parentId"] == rows["Fixed it."]["id"]
+    assert run_import(claude.SOURCE).messages == 0
+
+
+@pytest.mark.parametrize("position", [1, 2])
+def test_claude_queued_prompt_follows_the_last_parallel_block(claude_home, position):
     first = c_asst("a1", "Checking", parent = "u")
     last = c_asst("a2", [{"type": "tool_use", "id": "t", "name": "Read"}], parent = "a1")
     first["message"]["id"] = last["message"]["id"] = "reply"
-    path = _session(
-        claude_home,
-        records = [c_user("u", "Start"), c_queued("q", "More", "a1"), first, last],
-    )
-    _, queued, first, last = claude.read_transcript(path, "t", "s1").messages
+    records = [c_user("u", "Start"), first, last, c_asst("a3", "Done", parent = "a1")]
+    records.insert(position, c_queued("q", "More", "a1"))
+    path = _session(claude_home, records = records)
+    messages = claude.read_transcript(path, "t", "s1").messages
+    queued = messages.pop(position)
+    _, first, last, done = messages
+    assert done["parentId"] == last["id"]
     assert last["parentId"] == first["id"]
     assert queued["parentId"] == last["id"]
 
