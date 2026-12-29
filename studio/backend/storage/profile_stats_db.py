@@ -448,9 +448,12 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                         continue
                     if timelines is None:
                         timelines = _restored_usage(conn, clones, kept)[0]
+                        conn.executemany(
+                            "UPDATE chat_usage_history SET thread_id = ?, pair_id = ? WHERE thread_id = ?",
+                            ((owner, group, key) for key, (owner, group) in timelines.items()),
+                        )
                     timeline = timelines.get(tid)
                     if owner := _usage_owner(conn, source):
-                        timeline = timelines.get(owner[0], owner[:2])
                         stamp = owner[2]
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
@@ -479,6 +482,14 @@ def _restored_usage(conn, clones, kept):
     timelines = {}
     duplicates = set()
     snapshots = {}
+
+    def root(thread, group):
+        while thread in timelines:
+            parent = timelines[thread]
+            timelines[thread] = timelines.get(parent[0], parent)
+            thread, group = timelines[thread]
+        return thread, group
+
     for mid, tid, pair, role, raw in conn.execute(
         """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json
            FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
@@ -492,19 +503,16 @@ def _restored_usage(conn, clones, kept):
         if source in kept and kept[source] != mid:
             duplicates.add(mid)
             continue
-        if source in seen:
-            timelines[tid] = seen[source]
+        owner = seen.get(source) or _usage_owner(conn, source)
+        if owner:
+            current = root(tid, pair)[0]
+            target = root(*owner[:2])
+            if current != target[0]:
+                timelines[current] = target
             duplicates.add(mid)
-        elif owner := _usage_owner(conn, source):
-            timelines[tid] = owner[:2]
-            duplicates.add(mid)
-        seen[source] = timelines.get(tid, (tid, pair))
-    for tid, (owner, pair) in timelines.items():
-        visited = {tid}
-        while owner in timelines and owner not in visited:
-            visited.add(owner)
-            owner, pair = timelines[owner]
-        timelines[tid] = (owner, pair)
+        seen[source] = (tid, pair)
+    for tid in timelines:
+        timelines[tid] = root(tid, None)
     return timelines, duplicates, snapshots
 
 

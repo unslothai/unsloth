@@ -2244,31 +2244,44 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
         assert {m["metadata"]["usageSourceId"] for m in messages} == {"source-u0", "source-a0"}
 
 
-def test_archiving_a_backup_of_a_continued_restore_keeps_one_timeline(stats_db):
+@pytest.mark.parametrize("bridge", [False, True])
+def test_archiving_overlapping_restores_keeps_one_timeline(stats_db, bridge):
     start = datetime.now() - timedelta(hours = 1)
-    turns = [(start + timedelta(seconds = n), _metadata(100, 50)) for n in (0, 20, 40)]
-    for tid, owners in (
-        ("root", [None]),
-        ("continued", ["root", None, None]),
-        ("copy", ["root", "continued"]),
-    ):
+    if bridge:
+        snapshots = {"A": (0, ["src"] * 2), "B": (2, ["src"] * 2), "C": (1, ["src"] * 2)}
+        deletes = ("B", "C", "A")
+    else:
+        snapshots = {
+            "root": (0, [None]),
+            "continued": (0, ["root", None, None]),
+            "copy": (0, ["root", "continued"]),
+        }
+        deletes = ("copy", "continued")
+    for tid, (offset, owners) in snapshots.items():
+        turns = [
+            (start + timedelta(seconds = (offset + i) * 20), _metadata(100, 50))
+            for i in range(len(owners))
+        ]
         with closing(studio_db.get_connection()) as conn:
-            _seed_thread(conn, tid, "m", turns[: len(owners)])
+            _seed_thread(conn, tid, "m", turns)
             conn.commit()
         for message in studio_db.list_chat_messages(tid):
-            if owner := owners[int(message["id"][-1])]:
+            index = int(message["id"][-1])
+            if owner := owners[index]:
                 message["metadata"] = {
                     **(message.get("metadata") or {}),
-                    "usageSourceId": owner + message["id"][len(tid) :],
+                    "usageSourceId": f"{owner}-{message['role'][0]}{offset + index}",
                 }
                 studio_db.upsert_chat_message(message)
         if tid == "root":
             studio_db.clear_chat_history()
-    for tid in (None, "copy", "continued"):
+    for tid in (None, *deletes):
         if tid:
             studio_db.delete_chat_threads([tid])
         totals = _usage_view()["totals"]
-        assert (totals["threads"], totals["chatSeconds"], totals["totalTokens"]) == (1, 50, 450)
+        assert (totals["threads"], totals["chatSeconds"], totals["totalTokens"]) == (
+            (1, 70, 600) if bridge else (1, 50, 450)
+        )
 
 
 @pytest.mark.parametrize("prune", [True, False])
