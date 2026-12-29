@@ -8,7 +8,6 @@ from core.rag import embeddings, store, tool
 from core.rag.chunking import Chunk
 from routes import inference as inference_route
 
-# The stub embeddings carry no meaning, so the ranking is left to the words.
 SCOPE = {
     "thread_id": "side",
     "main_thread_id": "main",

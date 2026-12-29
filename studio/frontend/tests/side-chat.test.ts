@@ -307,7 +307,6 @@ test("the chat beside a side chat is known by the id its files are stored under"
   assert.deepEqual(known(), [null, "nonce", "saved", "other"]);
   followMainThread("single:new", "item-1", "first");
   assert.deepEqual(known(), ["first", "nonce", "saved", "other"]);
-  // Another chat is opened: its key comes first, then its thread.
   followMainThread("single:nonce", "item-1", "first");
   followMainThread("single:nonce", "item-2", null);
   followMainThread("single:nonce", "item-2", "second");
@@ -315,10 +314,8 @@ test("the chat beside a side chat is known by the id its files are stored under"
   assert.deepEqual(known(), ["first", "second", "saved", "other"]);
   followMainThread("single:other", "other", "other");
   assert.deepEqual(known(), ["first", "second", "saved", "other"]);
-  // The first message gives the chat its thread's key.
   followMainThread("single:saved", "item-3", null);
   followMainThread("single:saved", "item-3", "saved");
-  // A second new chat without a key of its own.
   followMainThread("single:new", "item-4", null);
   assert.deepEqual(known(), [null, "second", "saved", "other"]);
 });

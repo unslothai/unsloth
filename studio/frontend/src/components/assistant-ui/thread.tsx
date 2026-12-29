@@ -733,7 +733,6 @@ function followUpShortcutBehavior(event: {
 // module scope and runningByThreadId let queues survive Composer remounts and advance off-screen.
 type PromptQueueTarget = {
   getDocumentThreadId: () => string | null;
-  /** The chat a side chat is beside: its files are searched too. */
   getBesideThreadId?: () => string | null;
   getQueueProjectId: () => string | null;
   getRunningThreadIds: () => string[];

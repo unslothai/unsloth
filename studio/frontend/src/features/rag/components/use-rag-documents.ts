@@ -787,7 +787,6 @@ export function useRagDocuments(
       if (removingProjectId) {
         noteProjectWork(removingProjectId, 1);
       }
-      // A side chat lists this chat's files too.
       const removingThreadId = scope?.type === "thread" ? scope.threadId : null;
       if (removingThreadId) {
         noteKnowledgeBaseUpload(removingThreadId, 1);

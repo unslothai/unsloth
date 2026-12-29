@@ -17959,7 +17959,6 @@ def _build_side_chat_autoinject(
     build = functools.partial(_build_rag_autoinject, conversation, prompt_room = prompt_room)
     found = None
     if not passages_only:
-        # Its own files still go whole when the main chat's do not fit beside them.
         found = build(rag_scope, whole_document_only = True) or build(
             {**rag_scope, "main_thread_id": None},
             whole_document_only = True,
@@ -18164,7 +18163,6 @@ def _build_rag_autoinject(
                     **companion,
                     top_k = top_k,
                     context = context,
-                    # A long document may be shortened later by the stored text of its passages.
                     column_names = not long_document,
                 )
                 proj = None
@@ -18189,7 +18187,6 @@ def _build_rag_autoinject(
                         if covered:
                             proj = (None, covered[0])
                         if proj:
-                            # Every file's best passage first, so a trim takes the extras.
                             best = {s["documentId"]: s["chunkId"] for s in reversed(proj[1])}
                             proj[1].sort(key = lambda s: s["chunkId"] != best[s["documentId"]])
                 except Exception as exc:  # noqa: BLE001
