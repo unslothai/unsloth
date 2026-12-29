@@ -4264,7 +4264,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
         if hasattr(self.model, 'for_training'):
             _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
-            self.model.for_training(use_gradient_checkpointing=_use_gc)"""
+            self.model.for_training(use_gradient_checkpointing=_use_gc)
+            # Score held-out completions in the same mode as the loss, without disabling checkpointing.
+            if mode == "eval":
+                self.model.eval()"""
 
     # TRL 0.22.x-0.23.x has no forward_kwargs / num_images, so a multi-image row is sliced as several rows.
     _legacy_vision_prologue = """
