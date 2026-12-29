@@ -839,6 +839,7 @@ def _keep_sandbox(env, on = True):
 
 def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(env, monkeypatch):
     from auth import policy
+    from core.inference import tool_path_approval
     from state.tool_policy import needs_tool_confirmation
 
     _use_repo(env)
@@ -874,6 +875,14 @@ def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(
     if sys.platform != "win32":
         (env.repo / "link").symlink_to(outside)
         assert asks("terminal", f"cat {repo}/link")
+    # As on a drive under /run/media, where only a folder the user named runs unasked.
+    with monkeypatch.context() as drive:
+        mount = (os.path.normcase(str(env.repo.parent)),)
+        drive.setattr(tool_path_approval, "_USER_STORAGE_MOUNTS", mount)
+        drive.setattr(tool_path_approval, "_WRITABLE_RUNTIME_SUBTREES", mount)
+        for kind, call in reads + writes:
+            assert not asks(kind, call.format(inside)), call
+            assert asks(kind, call.format(outside)), call
     lookups = []
     find = env.tools._user_folder
     monkeypatch.setattr(env.tools, "_user_folder", lambda sid: lookups.append(sid) or find(sid))

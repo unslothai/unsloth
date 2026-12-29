@@ -522,12 +522,10 @@ def _path_needs_approval(text, *, writing: bool = False) -> bool:
     # /run/user and /dev/shm hold user data; checked first so the enclosing root cannot cover them.
     read_roots, write_roots = _silent_roots()
     roots = write_roots if writing else read_roots
-    if _uncovered_runtime_subtree(candidate, roots):
-        return True
-    if not _contained_in(candidate, roots):
+    if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
         # Relative paths in the project's chosen folder run silently, so its full paths do too.
         roots = roots + _chosen_folder_roots()
-        if not _contained_in(candidate, roots):
+        if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
             return True
     # Shared project and tmp bases hold every account's subtree; never silent.
     if _names_a_managed_account_subtree(candidate):
