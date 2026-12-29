@@ -268,6 +268,15 @@ class TestEvaluate:
         rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": "ls {a,b}.txt ${HOME}"}) is None
 
+    @pytest.mark.parametrize("pattern", ["rm -rf", "^python"])
+    def test_code_an_interpreter_runs_is_caught_by_an_unanchored_or_interpreter_rule(
+        self, rules, owner, pattern
+    ):
+        # Rules read the text of a call, not the code an interpreter runs: ^rm -rf alone cannot see it.
+        rules([{"tool": "terminal", "field": "command", "pattern": pattern, "action": "deny"}])
+        command = """python -c 'import os; os.system("rm -rf /tmp/x")'"""
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
     def test_shell_forms_stay_limited_to_the_terminal(self, rules, owner):
         rules([{"tool": "*", "pattern": "^rm -rf", "action": "deny"}])
         assert hooks.evaluate("python", {"code": "x = 1; rm -rf"}) is None
