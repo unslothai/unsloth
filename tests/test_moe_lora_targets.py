@@ -935,7 +935,7 @@ _STACKED = ["GptOss", "Qwen3Moe", "Qwen2Moe", "Olmoe", "Mixtral"]
     [
         (None, "finetune_attention_modules"),
         (_MLP_LEAVES, "finetune_attention_modules"),
-        (_MLP_LEAVES, "finetune_vision_layers"),  # what FastLanguageModel passes
+        (_MLP_LEAVES, "finetune_vision_layers"),
         (["q_proj", *_MLP_LEAVES], "finetune_attention_modules"),
     ],
 )
@@ -949,11 +949,10 @@ def test_a_request_for_the_mlp_alone_trains_the_experts(name, target_modules, of
     ids = torch.randint(1, 100, (2, 12))
     model(input_ids = ids, labels = ids).loss.backward()
     grads = {n: p.grad for n, p in model.named_parameters() if ".lora_B." in n}
-    # Qwen2 MoE also has a shared expert, the only one that Transformers 4 finds by default.
     assert any(".experts." in n or ".shared_expert." in n for n in grads)
     assert any(g is not None and g.any() for g in grads.values())
     if name == "GptOss":
-        assert len(grads) == 4  # gate_up_proj and down_proj in both layers
+        assert len(grads) == 4
 
 
 @pytest.mark.parametrize("name", ["GptOss", "Qwen3Moe"])

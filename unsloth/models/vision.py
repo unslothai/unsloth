@@ -7596,7 +7596,6 @@ class FastBaseModel:
             except RuntimeError as error:
                 if not _only_stacked_experts(error):
                     raise
-                # Transformers 4 has one Linear per expert; Mixtral names them w1, w2 and w3.
                 _missing_mlp = str(error)
                 _expert_leaves = ["gate_proj", "up_proj", "down_proj", "w1", "w2", "w3"]
                 target_modules = native_expert_only_regex(model, _expert_leaves) or []
