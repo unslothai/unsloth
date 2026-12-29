@@ -2699,7 +2699,11 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             name not in _PY_QUALIFIED_READ_CALLS.get(library, ())
             or _ctor_opens_for_write(node)
             # The import may belong to another scope, so a bare open() may be the builtin.
-            or (not is_method and func.id == "open" and not isinstance(second, (ast.List, ast.Tuple)))
+            or (
+                not is_method
+                and func.id == "open"
+                and not isinstance(second, (ast.List, ast.Tuple))
+            )
         ):
             # Method calls: mode first. Module functions (io.open, gzip.open): path first.
             receiver = receiver_name
