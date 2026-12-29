@@ -399,7 +399,11 @@ def test_a_header_without_its_config_is_never_kept(monkeypatch):
         ("b/chat-Q4_K_M.gguf", ["gguf/mmproj-F16.gguf"], None),
         ("gguf/chat-Q4_K_M.gguf", ["gguf/mmproj-F16.gguf"], "gguf/mmproj-F16.gguf"),
         ("chat-Q4_K_M.gguf", ["gguf/mmproj-F16.gguf", "b/mmproj-F16.gguf"], None),
-        ("chat-Q4_K_M.gguf", ["gguf/mmproj-F16.gguf", "gguf/mmproj-F32.gguf"], "gguf/mmproj-F16.gguf"),
+        (
+            "chat-Q4_K_M.gguf",
+            ["gguf/mmproj-F16.gguf", "gguf/mmproj-F32.gguf"],
+            "gguf/mmproj-F16.gguf",
+        ),
         ("chat-Q4_K_M.gguf", ["gguf/ann-mmproj-F16.gguf", "gguf/bob-mmproj-F16.gguf"], None),
         ("chat-Q4_K_M.gguf", ["gguf/mmproj.gguf", "b/mmproj.gguf"], None),
         ("chat-Q4_K_M.gguf", ["gguf/mmproj.gguf", "gguf/mmproj-F16.gguf"], "gguf/mmproj-F16.gguf"),
