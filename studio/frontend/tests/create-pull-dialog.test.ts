@@ -270,6 +270,14 @@ test("GitHub's page gets the description, and the window keeps it until the bran
   assert.equal(await textIn({ git: { head: "b" } }), TEXT, "a refused push has sent nothing");
 });
 
+test("a fork keeps GitHub's choice of base repository and the text in Studio", async () => {
+  const window = await write({ gh: false, into: "parent/b" });
+  await window.submit();
+  assert.deepEqual(window.pages, ["https://github.com/a/b/pull/new/topic"]);
+  assert.equal(await textIn(), TEXT);
+  await (await openWindow({})).cancel();
+});
+
 test("a kept description shows, and is not typed over, while Git is still being read", async () => {
   const changed = files("one.txt");
   const made = { git: { branch: "water-twice" } };
@@ -297,8 +305,8 @@ test("GitHub's address carries the title, and the description when there is one 
     assert.equal(page.pathname, "/a/b/compare/fix/a%231");
     return Object.fromEntries(page.searchParams);
   };
-  assert.deepEqual(carried(TEXT), { expand: "1", title, body: TEXT });
-  for (const body of ["", " ", "x".repeat(2000)]) assert.deepEqual(carried(body), { expand: "1", title });
+  assert.deepEqual(carried(TEXT), { quick_pull: "1", title, body: TEXT });
+  for (const body of ["", " ", "x".repeat(2000), "水".repeat(256)]) assert.deepEqual(carried(body), { quick_pull: "1", title });
   const plain = "https://github.com/a/b/pull/new/fix/a%231";
   assert.equal(newPullUrl(git), plain);
   assert.equal(newPullUrl(git, { title: "水".repeat(256), body: TEXT }), plain);

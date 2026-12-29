@@ -90,7 +90,6 @@ export function branchNameFor(title: string): string {
   return words.replace(/^-+|-+$/g, "") || "changes";
 }
 
-// Windows opens no address past 2081 characters.
 const PULL_URL_MAX = 2000;
 
 export function newPullUrl(
@@ -102,16 +101,14 @@ export function newPullUrl(
   if (!branch || !repository) return null;
   const name = branch.split("/").map(encodeURIComponent).join("/");
   const site = `https://github.com/${repository}`;
-  const { title = "", body = "" } = written ?? {};
-  // An empty body would keep the repository's template out.
-  const texts: Record<string, string>[] = [{ title, body }, { title }];
-  for (const text of texts) {
-    if (!Object.values(text).every((value) => value.trim())) continue;
-    const query = new URLSearchParams({ expand: "1", ...text });
-    const filled = `${site}/compare/${name}?${query}`;
-    if (filled.length <= PULL_URL_MAX) return filled;
-  }
-  return `${site}/pull/new/${name}`;
+  const plain = `${site}/pull/new/${name}`;
+  if (!written?.title.trim()) return plain;
+  const { title, body } = written;
+  const page = `${site}/compare/${name}?${new URLSearchParams({ quick_pull: "1", title })}`;
+  if (page.length > PULL_URL_MAX) return plain;
+  if (page.length + body.length > PULL_URL_MAX || !body.trim()) return page;
+  const filled = `${page}&${new URLSearchParams({ body })}`;
+  return filled.length <= PULL_URL_MAX ? filled : page;
 }
 
 export type Unticked = {

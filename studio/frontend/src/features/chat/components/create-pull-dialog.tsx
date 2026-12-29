@@ -70,7 +70,7 @@ async function send(
   onBranch: (name: string) => void,
 ): Promise<{ url: string; branch: string; sent?: string }> {
   let state = await latest(projectId);
-  const { defaultBranch } = await getPullTarget(projectId);
+  const { defaultBranch, repository } = await getPullTarget(projectId);
   const choice = draft.choiceIn(state);
   if (state.mainBranch || state.branch === defaultBranch) {
     if (choice?.count === 0) throw Object.assign(new Error(), { code: "changed" });
@@ -91,9 +91,9 @@ async function send(
     const { url } = await createPullRequest(projectId, { title, body, draft: kind === "draft", branch, head });
     return { url, branch };
   } catch (error) {
-    if ((error as { code?: string }).code === "gh")
-      return { url: newPullUrl(state, { title, body }) ?? "", branch, sent };
-    throw error;
+    if ((error as { code?: string }).code !== "gh") throw error;
+    const fork = repository && repository.toLowerCase() !== githubRepository(state)?.toLowerCase();
+    return { url: newPullUrl(state, fork ? undefined : { title, body }) ?? "", branch, sent };
   }
 }
 
@@ -176,16 +176,17 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const submit = () =>
     act(async () => {
       let last = key;
-      // From the store: more can be typed, or all of it cancelled, while this runs.
       const keepOn = (name: string | null, sent?: string) => {
+        const current = readWindowDraft<Written>(last);
+        if (!current) return;
         const next = draftKey(name);
-        setWindowDraft(next, { ...UNWRITTEN, ...readWindowDraft<Written>(last), sent });
+        setWindowDraft(next, { ...current, sent });
         setOn(name);
         if (next !== last) setWindowDraft(last, null);
         last = next;
       };
       write({});
-      keepOn(state?.branch ?? null);
+      if (state && key !== draftKey(state.branch)) keepOn(state.branch);
       const draft: Draft = {
         title: title.trim(),
         body,
