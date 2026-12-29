@@ -48,6 +48,7 @@ import tempfile
 import gc
 import time
 import contextvars
+import copy
 import functools
 from transformers.models.llama.modeling_llama import logger
 
@@ -129,7 +130,19 @@ except:
         from huggingface_hub.utils._token import get_token
 from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
-from peft.tuners.tuners_utils import BaseTuner
+from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
+from peft.utils.other import AuxiliaryTrainingWrapper
+
+
+def _unload_changes_base(tuner):
+    for config in tuner.peft_config.values():
+        if getattr(config, "modules_to_save", None) or getattr(config, "bias", "none") != "none":
+            return True
+        init = getattr(config, "init_lora_weights", None)
+        # Residual initializers such as PiSSA subtract from the base even without a merge.
+        if isinstance(init, str) and init.lower() not in ("gaussian", "eva", "orthogonal"):
+            return True
+    return any(isinstance(m, BaseTunerLayer) and m.merged for m in tuner.modules())
 
 
 def _mark_peft_unloads():
@@ -143,10 +156,14 @@ def _mark_peft_unloads():
             self,
             *args,
             _original = original,
+            _merges = name == "merge_and_unload",
             **kwargs,
         ):
+            merged = _merges or _unload_changes_base(self)
             model = _original(self, *args, **kwargs)
             model._unsloth_peft_unloaded = True
+            if merged:
+                model._unsloth_peft_merged = True
             return model
 
         marking._unsloth_marks_unload = True
@@ -937,6 +954,66 @@ def _gguf_dense_load_saveable(model):
             model._weight_conversions = []
 
 
+def base_changed_since_load(model):
+    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was full-finetuned."""
+    base = model.get_base_model() if isinstance(model, PeftModel) else model
+    return getattr(base, "_unsloth_peft_merged", False) or getattr(
+        base, "_unsloth_full_finetuning", False
+    )
+
+
+def _unmerged_copy(layer):
+    # Unmerging in place would round the live weights a second time.
+    layer = copy.deepcopy(layer)
+    while isinstance(layer, BaseTunerLayer):
+        if layer.merged:
+            layer.unmerge()
+        layer = layer.base_layer
+    return layer
+
+
+@contextmanager
+def _without_adapters(model):
+    from .models.quantized_base_export import _method, _quantization_config
+
+    base, swapped, merged = model.get_base_model(), [], {}
+    quant = _quantization_config(base)
+    stream = quant is None or _method(quant) == "bitsandbytes"
+    try:
+        for prefix, parent in base.named_modules():
+            for name, child in parent._modules.items():
+                plain = child
+                while isinstance(plain, (AuxiliaryTrainingWrapper, BaseTunerLayer)):
+                    if isinstance(plain, AuxiliaryTrainingWrapper):
+                        plain = plain.original_module
+                        continue
+                    if plain.merged:
+                        if not stream:
+                            plain = _unmerged_copy(plain).cpu()
+                            break
+                        merged.setdefault(f"{prefix}.{name}" if prefix else name, plain)
+                    plain = plain.base_layer
+                if plain is not child:
+                    parent._modules[name] = plain
+                    swapped.append((parent, name, child))
+        yield base, merged
+    finally:
+        for parent, name, child in swapped:
+            parent._modules[name] = child
+
+
+def write_changed_base(
+    model,
+    directory,
+    dtype = None,
+):
+    from .models.quantized_base_export import write_streamed_merge_base
+    with torch.inference_mode(False), torch.no_grad(), _without_adapters(model) as (base, merged):
+        if write_streamed_merge_base(base, directory, dtype, merged):
+            return
+        unsloth_generic_save(base, None, directory, save_method = "merged_16bit", dtype = dtype)
+
+
 def _merge_needs_cache_purge(model, *directories):
     """The directories may sit on different disks; unmeasurable space means purge."""
     try:
@@ -1589,6 +1666,8 @@ def _gpt_oss_mxfp4_method(
         return None
     if _has_expert_lora(model):
         why = "it keeps the experts of the base model, and this LoRA changes them"
+    elif base_changed_since_load(model):
+        why = "it reads the original base model, and this one changed since it was loaded"
     else:
         name = getattr(model.config, "_name_or_path", None)
         try:
@@ -6014,13 +6093,21 @@ def unsloth_save_pretrained_gguf(
     is_processor = is_vlm and isinstance(tokenizer, ProcessorMixin)
 
     is_gpt_oss = _is_gpt_oss(self)
-    if is_gpt_oss and _has_expert_lora(self):
-        # MXFP4 route keeps downloaded packed experts, silently dropping expert LoRA.
+    if is_gpt_oss and (
+        _has_expert_lora(self) or (isinstance(self, PeftModel) and base_changed_since_load(self))
+    ):
         logger.warning_once(
-            "Unsloth: GPT-OSS with LoRA on the MoE experts is exported from a 16-bit merge, "
-            "since the MXFP4 GGUF route would drop the expert adapter."
+            "Unsloth: exporting GPT-OSS from a 16-bit merge because MXFP4 would discard "
+            "changes to the base weights or the expert adapter."
         )
         is_gpt_oss = False
+        if isinstance(quantization_method, (str, list, tuple)):
+            quantization_method = list(
+                dict.fromkeys(
+                    "bf16" if q == "mxfp4" else q
+                    for q in _normalize_quantization_methods(quantization_method)
+                )
+            )
 
     # With merge_is_disposable=False the caller keeps the 16-bit merge, which streaming never writes.
     if not is_gpt_oss and not is_vlm and merge_is_disposable:
@@ -7013,7 +7100,14 @@ def _inkling2_writer_saves(model):
         return False
     from unsloth.models.gguf_packed import is_gguf_packed_model
 
-    return not is_gguf_packed_model(model)
+    if is_gguf_packed_model(model):
+        return False
+    if base_changed_since_load(model):
+        raise RuntimeError(
+            "Unsloth: this Inkling 2 export reads the original checkpoint, but the base changed since it was loaded. "
+            "Nothing was written. Call `model.merge_and_unload()`, then `save_pretrained_merged` on what it returns."
+        )
+    return True
 
 
 def _defer_to_main_process(is_main_process, model = None):
@@ -9654,7 +9748,6 @@ def unsloth_generic_save(
             )
         from unsloth.models.gguf_packed import gguf_dense_base_for_merge
 
-        # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
         if not in_place:
             from unsloth._no_network import cache_with_the_base_of
