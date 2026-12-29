@@ -444,6 +444,7 @@ import {
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
+import { toPng } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
 import { PaintStage, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
@@ -1389,12 +1390,12 @@ async function buildOutpaint(
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
     return {
-      image: scaleToCanvas(ic, sw, sh).toDataURL("image/png"),
-      mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
+      image: await toPng(scaleToCanvas(ic, sw, sh)),
+      mask: await toPng(scaleToCanvas(mc, sw, sh)),
     };
   }
 
-  return { image: ic.toDataURL("image/png"), mask: mc.toDataURL("image/png") };
+  return { image: await toPng(ic), mask: await toPng(mc) };
 }
 
 function RecipeRow({

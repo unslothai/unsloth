@@ -507,9 +507,9 @@ export default function ImageEditBar({
       const picture = onWhite(source);
       const drawn = marks.length > 0;
       const marked = drawn || written.length > 0;
-      const image = toDataUrl(marked ? withMarks(picture, marks, written) : picture);
+      const image = await toDataUrl(marked ? withMarks(picture, marks, written) : picture);
       const prompt = describePrompt(text, { drawn, pins: written });
-      set({ mode: null, openPin: null });
+      if (stillHere()) set({ mode: null, openPin: null });
       ready();
       const done = await startEdit({
         key: itemKey,
@@ -551,8 +551,8 @@ export default function ImageEditBar({
       }
       const picture = onWhite(source);
       const key = keyColorFor(pixelsOf(picture));
-      const image = toDataUrl(paintedOver(picture, erased, key));
-      set({ mode: null });
+      const image = await toDataUrl(paintedOver(picture, erased, key));
+      if (stillHere()) set({ mode: null });
       ready();
       const done = await startEdit({
         key: itemKey,
@@ -585,7 +585,7 @@ export default function ImageEditBar({
   const cutWith = (model: EditModel, picture: HTMLCanvasElement, from: EditSource) =>
     attempt(async (ready) => {
       const key = keyColorFor(pixelsOf(picture));
-      const image = toDataUrl(picture);
+      const image = await toDataUrl(picture);
       ready();
       await startEdit({
         key: itemKey,
@@ -617,8 +617,8 @@ export default function ImageEditBar({
       }
       const box = grownBox(picture.width, picture.height, ratio);
       const larger = grown(onWhite(picture), box);
-      const image = toDataUrl(larger);
-      set({ mode: null });
+      const image = await toDataUrl(larger);
+      if (stillHere()) set({ mode: null });
       ready();
       const done = await startEdit({
         key: itemKey,
