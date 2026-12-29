@@ -111,8 +111,7 @@ def find(key: str) -> Optional[tuple]:
     return (*tables()[max(found, key = _build_order)], False) if found else None
 
 
-# sha256 of a Windows library -> the version whose tables fit it: they were timed with the Linux library, and all 509
-# kernels of the two hold the same machine code, byte for byte (only their names differ)
+# Windows library sha256 -> the library version it matches: all 509 kernels are byte-identical, so its tables fit.
 _SAME_KERNELS = {"03f720b8c426f5a821aef4716977935b11e628cd5777b19d329904202b30cbe1": "1.0.2"}
 
 
@@ -301,7 +300,6 @@ def _forget(g8: Any, index: int, skeys: set) -> None:
 
 
 def _unseen_for_pictures(cached: dict, seeded: dict, unchecked: dict) -> set:
-    """Points a video load left unchecked at the rows no whole-step check reaches: raced after the first image there."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_gemm as g8
 

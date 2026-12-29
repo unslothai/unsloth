@@ -252,7 +252,6 @@ def test_only_the_shapes_of_the_load_are_timed(monkeypatch, card, timed):
 
 @pytest.mark.parametrize("restart", [True, False])
 def test_a_picture_after_a_video_leaves_no_unchecked_point(monkeypatch, card, timed, restart):
-    """Rows no whole-step check reaches: the video load timed its own shapes only."""
     _ship(card, _doc(OTHER_BUILD, race = {SKEY: dict(SEED_HIT), SKEY2: dict(SEED_HIT)}))
     table: dict = {}
     _load(monkeypatch, table)
@@ -260,7 +259,7 @@ def test_a_picture_after_a_video_leaves_no_unchecked_point(monkeypatch, card, ti
     if restart:
         _restart(monkeypatch)
     _image_load(0, [_rec(), _rec(n = 96)])
-    assert table[CKEY][SKEY] == SEED_HIT  # timed on this card
+    assert table[CKEY][SKEY] == SEED_HIT
     assert table[CKEY][SKEY2] == {"512": None, "4224": 8, "16384": g8._CUT_UNSEEN}
     assert table[pre.provenance_key(CKEY)]["unchecked"] == {SKEY2: ["4224"]}
 
@@ -389,7 +388,6 @@ def test_how_a_seeded_winner_is_timed(monkeypatch, m, short, paired, keep, how):
 def test_a_windows_library_with_the_same_kernels_takes_the_tables(
     monkeypatch, card, tmp_path, name, known
 ):
-    """The tables were timed with the Linux library, whose digest is part of their key."""
     doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
     digest = g8._sources_digest
     _card_key(monkeypatch, doc, *pre._build(doc["key"]))
