@@ -119,6 +119,11 @@ def test_all_linear_reaches_the_feed_forward_layers_of_speech_models(vision, kin
         use_gradient_checkpointing = False,
     )
     assert {name.split("base_model.model.", 1)[-1] for name in _wrapped(out)} == linears
+    if kind == "whisper":
+        labels = torch.randint(3, 128, (2, 6))
+        out(input_features = torch.randn(2, 16, 64), labels = labels).loss.backward()
+        grads = [p.grad for n, p in out.named_parameters() if ".fc" in n and ".lora_B." in n]
+        assert len(grads) == 8 and all(g is not None and g.abs().sum() > 0 for g in grads)
 
 
 def test_an_explicit_list_still_narrows_whisper(vision):
