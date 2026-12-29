@@ -2387,16 +2387,44 @@ _WHOLE_FIRST_DENOISERS = (
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )
+_WHOLE_FIRST_ON_EQUAL_CARDS = ("MOSSImageTransformer",)
+_EQUAL_CARDS_MIB = 256
+# Below every 16 GB card (a T4 reports 14.6).
+_EQUAL_CARDS_BELOW_GIB = 14
+
+
+def _two_equal_12gb_cards(selection: Any) -> bool:
+    if len(selection.secondaries) != 1 or _rocm_torch():
+        return False
+    from .video_minimax_h3 import H3_12GB_TIER_GPU_GIB
+
+    cards = (int(selection.primary), int(selection.secondaries[0]))
+    try:
+        # one source for both: nvidia-smi and PyTorch totals differ by hundreds of MiB
+        first, second = (_torch().cuda.get_device_properties(o) for o in cards)
+        sizes = (int(first.total_memory), int(second.total_memory))
+        if (
+            min(sizes) < H3_12GB_TIER_GPU_GIB * 1024**3
+            or max(sizes) >= _EQUAL_CARDS_BELOW_GIB * 1024**3
+        ):
+            return False
+        apart = (max(sizes) - min(sizes)) >> 20
+        return str(first.name) == str(second.name) and apart <= _EQUAL_CARDS_MIB
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _whole_denoiser_plan(
-    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
+    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]], selection: Any
 ) -> Optional[Any]:
     """Whole-denoiser plan as a group plan, else None: only the group tier takes parked encoders or a CFG replica."""
     policy = getattr(plan, "offload_policy", None)
     if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
         return None
-    if type(getattr(pipe, "transformer", None)).__name__ not in _WHOLE_FIRST_DENOISERS:
+    name = type(getattr(pipe, "transformer", None)).__name__
+    if name not in _WHOLE_FIRST_DENOISERS and not (
+        name in _WHOLE_FIRST_ON_EQUAL_CARDS and _two_equal_12gb_cards(selection)
+    ):
         return None
     if not bool(getattr(plan, "stream_transformer", True)):
         return None  # never cut: refine_plan_for_layer_split declines it
@@ -2548,7 +2576,7 @@ def refine_plan_for_multigpu(
     held = int((card_reserve_mib or {}).get(primary, 0) or 0)
     set_up_for_cut = getattr(pipe, "__dict__", {}).get(SET_UP_FOR_CUT_ATTR)
     whole = (
-        _whole_denoiser_plan(pipe, plan, sizes)
+        _whole_denoiser_plan(pipe, plan, sizes, selection)
         if held <= 0 and set_up_for_cut is not True
         else None
     )
@@ -5783,6 +5811,9 @@ class CfgParallelRouter:
         pending, self.pending = self.pending, None
         if pending is None:
             return None
+        # Only once the replica has launched its step: a check copies from the source card, and PyTorch then makes
+        # everything launched later on the replica's card wait for the source card's queue.
+        pending["job"]["event"].wait()
         actual = _leaves((args, kwargs))
         predicted = pending["leaves"]
         by_value = pending["by_value"]

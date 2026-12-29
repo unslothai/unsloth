@@ -177,6 +177,8 @@ def _render(
     height,
     frames,
     card_mib = 8192,
+    pictures = None,
+    **request,
 ):
     """Runs generate up to the host-RAM check, which follows the VRAM refusal."""
     from diffusers.video_processor import VideoProcessor
@@ -223,9 +225,17 @@ def _render(
         denoiser_streamed = True,
         te_streamed = True,
         h3_residency = residency,
+        h3_task = "ref2va" if pictures else "fl2va",
     )
     try:
-        backend.generate(prompt = "a dog", width = width, height = height, num_frames = frames)
+        backend.generate(
+            prompt = "a dog",
+            width = width,
+            height = height,
+            num_frames = frames,
+            reference_images = pictures,
+            **request,
+        )
     except _PastTheGuard:
         return True, residency
     except RuntimeError as exc:
@@ -293,6 +303,82 @@ def test_windows_and_wsl_keep_the_refusal(monkeypatch, system):
 def test_amd_keeps_the_refusal(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", "7.2", raising = False)
     assert not _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0]
+
+
+@pytest.mark.parametrize("picture", [(1280, 720), (1179, 2556), (1024, 1024)])
+@pytest.mark.parametrize("size", [(864, 480), (480, 864)])
+def test_one_reference_picture_with_the_default_clip(monkeypatch, size, picture):
+    from test_video_h3_portrait_canvas import _picture
+
+    pictures = [_picture(*picture)]
+    admitted, residency = _render(monkeypatch, 7.9, *size, 124, pictures = pictures)
+    assert admitted and residency.fits == [0]
+    assert not _render(monkeypatch, 6.0, *size, 124, pictures = pictures)[0]
+    monkeypatch.setenv(FLOOR, "0")
+    assert not _render(monkeypatch, 7.9, *size, 124, pictures = pictures)[0]
+
+
+@pytest.mark.parametrize(
+    "width,height,frames,count",
+    [(864, 480, 124, 2), (960, 544, 124, 1), (864, 480, 243, 1)],
+)
+def test_more_references_or_larger_clips_keep_the_full_price(
+    monkeypatch, width, height, frames, count
+):
+    from test_video_h3_portrait_canvas import _picture
+    pictures = [_picture(640, 384)] * count
+    assert not _render(monkeypatch, 7.9, width, height, frames, pictures = pictures)[0]
+
+
+def test_a_reference_picture_kept_at_its_full_size_keeps_the_full_price(monkeypatch):
+    from test_video_h3_portrait_canvas import _picture
+
+    pictures = [_picture(1280, 720)]
+    fits = dict(pictures = pictures, reference_image_size = "max")
+    assert not _render(monkeypatch, 7.9, 864, 480, 124, **fits)[0]
+
+
+def test_only_the_measured_reference_case_gets_the_lower_price(monkeypatch):
+    from core.inference import diffusion_memory
+    from utils import hardware
+
+    card = {"mib": 8192, "rocm": False}
+    monkeypatch.setattr(vid, "_h3_vae_device_gb", lambda pipe: VAES_GB)
+    monkeypatch.setattr(vid, "h3_decode_streams_to_host", lambda pipe, fps: True)
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *a, **k: (0, card["mib"] << 20))
+    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: card["rocm"])
+    picture = types.SimpleNamespace(size = (864, 480))
+    loaded = dict(transformer_quant = "int8", denoiser_streamed = True, te_streamed = True)
+
+    def price(
+        refs = None,
+        below_gib = None,
+        **state,
+    ):
+        return vid._h3_sink_decode_vae_gb(
+            types.SimpleNamespace(
+                pipe = object(),
+                device = "cuda",
+                family = vid.detect_video_family("minimax-h3"),
+                **{**loaded, **state},
+            ),
+            24,
+            references = h3.MiniMaxH3References(**{"images": (picture,), **(refs or {})}),
+            clip = (864, 480, 124),
+            below_gib = below_gib,
+        )
+
+    assert price() == VAES_GB
+    assert price(refs = {"videos": (object(),)}) is None
+    assert price(refs = {"audios": (object(),)}) is None
+    assert price(below_gib = h3.H3_SMALL_HOST_CLIP_GPU_GIB) is None
+    assert price(transformer_quant = None) is None
+    assert price(denoiser_streamed = False) is None
+    assert price(te_streamed = False) is None
+    for card["mib"], expected in ((6144, None), (10240, VAES_GB), (12288, None)):
+        assert price() == expected
+    card.update(mib = 8192, rocm = True)
+    assert price() is None
 
 
 def test_references_and_batches_keep_the_full_price():
