@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A compiled 16-bit model takes a LoRA by running uncompiled while it is on, as a fresh load with one does."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -15,7 +13,6 @@ from .diffusion_step_skip import pause_auto_static_skip, resume_auto_static_skip
 
 _REASON = "a LoRA is on, so pictures run uncompiled; without it the model compiles again"
 _SKIP_REASON = "a LoRA is on, so pictures run every step"
-# What describes the compiled denoiser; the rest of the profile (attention, VAE, patches) serves a LoRA too.
 _DENOISER_OPTIMS = ("compiled", "cuda_graph", "fused_qkv")
 
 
@@ -34,7 +31,6 @@ def _entries(state: Any) -> dict:
 
 
 def pause(state: Any, logger: Any) -> None:
-    """Call before the adapters load. The compiled calls stay in place and are not entered."""
     optims = tuple(state.speed_optims)
     entries = _entries(state)
     held = {
@@ -68,7 +64,6 @@ def pause(state: Any, logger: Any) -> None:
 
 
 def resume(state: Any, target: Any, logger: Any) -> dict:
-    """Call once no adapter is attached. Tells what runs beside the renders and is to be started again."""
     held = state.compile_paused
     object.__setattr__(state, "compile_paused", None)
     optims = held["optims"]

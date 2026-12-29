@@ -1201,7 +1201,6 @@ def test_a_model_speed_compiled_takes_a_lora_without_a_reload(
     backend.generate(prompt = "five", loras = [("other", 1.0)])
     assert calls == ["unload_lora_weights", "load_lora_weights", "set_adapters", "eager"]
 
-    # Off again: the same image already runs compiled, and the status is the old one.
     calls.clear()
     backend.generate(prompt = "six")
     assert calls == ["unload_lora_weights", "free"]

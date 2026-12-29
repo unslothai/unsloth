@@ -777,7 +777,6 @@ def mark_step_end(pipe: Any) -> None:
 
 
 def pause_auto_static_skip(pipe: Any) -> bool:
-    """Off until ``resume_auto_static_skip``; a skip the user asked for stays on."""
     skip = _find(pipe)
     if skip is None or not skip.auto or not skip.armed:
         return False

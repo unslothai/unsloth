@@ -2603,7 +2603,6 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
 
 
 def unfuse_qkv(pipe: Any) -> None:
-    """Undoes ``_fuse_qkv``, which joins the VAE's projections too: adapters attach to to_q / to_k / to_v."""
     unet = _denoiser_unet(pipe)
     vae = getattr(pipe, "vae", None)
     for module in (*(_denoiser_dits(pipe) if unet is None else [unet]), vae):
@@ -2614,7 +2613,6 @@ def unfuse_qkv(pipe: Any) -> None:
             continue
         restore_unfused_projections(module)
         module.unfuse_qkv_projections()
-        # diffusers' U-Net keeps the joined copies
         for part in parts:
             for name in ("to_qkv", "to_kv", "to_added_qkv"):
                 if hasattr(part, name):

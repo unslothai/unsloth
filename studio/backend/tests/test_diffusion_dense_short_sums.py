@@ -427,7 +427,6 @@ def test_a_lora_gives_the_weights_back_and_without_it_they_are_served_again(card
     assert converted(root) == [] and same(weights(root), before)
     assert state.speed_optims == ("tf32",)
     assert uncompiled.resume(state, None, dmod.logger)["short_sums"] is True
-    # named again once the idle thread has rewritten the weights
     assert converted(root) == served and ds.SPEED_OPTIM not in state.speed_optims
     assert ds.flip(pipe) > 0
 

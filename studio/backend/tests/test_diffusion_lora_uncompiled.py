@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A real LoRA file on a real compiled denoiser: the picture of a fresh model with it, and back."""
-
 from __future__ import annotations
 
 import threading
@@ -130,7 +128,7 @@ def test_the_lora_picture_is_the_one_of_a_model_never_compiled(kind, fuse, tmp_p
     monkeypatch.setattr(
         D.DiffusionBackend, "_resolve_lora_set", lambda self, specs, **kw: (("style", path, 0.8),)
     )
-    # Fused projections multiply Q, K and V at once, which may round differently on a CPU.
+    # Fused QKV may round differently on a CPU, hence the looser tolerance.
     exact = 0.0 if not fuse else 1e-5
     backend, cancel = D.DiffusionBackend(), threading.Event()
     with torch.no_grad():

@@ -2608,7 +2608,6 @@ class _LoadState:
     eager_patched: bool = False
     # The load stays eager; generate() engages `default` at the 3rd generation.
     speed_deferred: bool = False
-    # What diffusion_lora_uncompiled.pause took off this load while a LoRA is on; None: not paused.
     compile_paused: Optional[dict] = None
     # "compile": the first image's compile, run after the load; any other value: one step. None: nothing.
     after_load: Optional[str] = None
@@ -21314,9 +21313,7 @@ class DiffusionBackend:
             )
 
     def _loras_run_beside_the_model(self, state: _LoadState) -> bool:
-        """Adapters that are loaded for a picture, not baked in with the build."""
         from core.inference import diffusion_lora
-
         family = getattr(state.family, "name", None)
         return (
             family != MINIMAX_H3_IMAGE_FAMILY_NAME
