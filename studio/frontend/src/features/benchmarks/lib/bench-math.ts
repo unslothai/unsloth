@@ -57,7 +57,7 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
   ngram: "Ngram Tuning",
   dspark: "DSpark Tuning",
   kv: "KV Cache Dtype",
-  context: "Context Length",
+  context: "Context",
   parallel: "Parallel Slots",
   offload: "RAM Offload",
   tune: "Auto-tune",

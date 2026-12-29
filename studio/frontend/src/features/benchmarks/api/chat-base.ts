@@ -48,7 +48,7 @@ export function chatSettings(s: ChatState, ownModel = true): BaseSetting[] {
   const rows: BaseSetting[] = [
     {
       field: "max_seq_length",
-      label: "Context Length",
+      label: "Context",
       value: s.customContextLength ? fmtTokens(s.customContextLength) : "Auto",
     },
     {
@@ -123,7 +123,7 @@ export function chatSettings(s: ChatState, ownModel = true): BaseSetting[] {
     },
     {
       field: "gpu_ids",
-      label: "GPU selection",
+      label: "GPUs",
       value: s.selectedGpuIds?.length ? s.selectedGpuIds.join(", ") : "Auto",
     },
     {
@@ -150,7 +150,7 @@ export function chatSettings(s: ChatState, ownModel = true): BaseSetting[] {
   const extra = s.loadedLlamaExtraArgs ?? [];
   rows.push({
     field: "llama_extra_args",
-    label: "Extra llama-server args",
+    label: "Extra Arguments",
     value: extra.length ? extra.join(" ") : "none",
   });
   const p = s.params;

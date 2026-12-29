@@ -437,12 +437,12 @@ test("chat's flags are dropped in every spelling the loader accepts", () => {
 test("a value every row shares prints as pinned, not varied", () => {
   const line = baseLine(
     [
-      { field: "max_seq_length", label: "Context Length", value: "Auto" },
+      { field: "max_seq_length", label: "Context", value: "Auto" },
       { field: "n_cpu_moe", label: "MoE on CPU", value: "0" },
     ],
     offloadVariants({ layers: 48, moeLayers: 40 }),
   );
-  assert.match(line, /Context Length 8192 \(pinned\)/);
+  assert.match(line, /Context 8192 \(pinned\)/);
   assert.match(line, /MoE on CPU varied/);
 });
 
@@ -1259,6 +1259,7 @@ test("a sweep is named like the Run Settings field it varies", () => {
   assert.equal(SWEEP_TITLE.kv, "KV Cache Dtype");
   assert.equal(SWEEP_TITLE.spec, "Speculative Decoding");
   assert.equal(SWEEP_TITLE.parallel, "Parallel Slots");
-  for (const k of ["kv", "spec", "parallel"] as const)
+  assert.equal(SWEEP_TITLE.context, "Context");
+  for (const k of ["kv", "spec", "parallel", "context"] as const)
     assert.ok(en.includes(`label: "${SWEEP_TITLE[k]}"`), k);
 });
