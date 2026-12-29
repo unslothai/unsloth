@@ -500,6 +500,7 @@ def test_a_load_passes_its_family_to_the_tile_choice(tmp_path, monkeypatch, fami
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     monkeypatch.setattr(args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda b: True)
     monkeypatch.setattr(args_mod, "sd_cpp_supports_conv_direct_mode", lambda b: True)
+    monkeypatch.setattr(sys, "platform", "linux")  # a Mac has no direct convolution on the processor
     monkeypatch.delenv(CPU_VAE_TILE_ENV, raising = False)
     monkeypatch.setattr(backend_mod, "_installed_accelerator_of", lambda binary: "vulkan")
     monkeypatch.setattr(backend_mod, "_unmeasured_card_free_mib", lambda *a: (None, None))
