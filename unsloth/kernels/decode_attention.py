@@ -119,21 +119,21 @@ def _precision(dtype):
     return "tf32" if allowed else "ieee"
 
 
+# Compute capabilities with a timed card: RTX 30 (A10), RTX 40 (L4), RTX 50 (RTX PRO Blackwell).
+_TIMED = {(8, 6), (8, 9), (12, 0)}
+
+
 @functools.lru_cache(maxsize = None)
-def _old_card(device):
-    return torch.cuda.get_device_capability(device)[0] < 8
-
-
 def pays_without_padding(device):
     """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
-    return not _old_card(device)
+    return torch.cuda.get_device_capability(device) in _TIMED
 
 
 def parts(cache, padding = False):
     """Programs per head: long caches need more to fill the card, few prompts most of all; short ones only pay for
     joining them. Three and more prompts with padding keep PARTS: an RTX 3090 is up to 8% slower with more."""
     rows, _, bsz, _, _ = cache.shape
-    if rows <= 2048 or (padding and bsz > 2) or _old_card(cache.device):
+    if rows <= 2048 or (padding and bsz > 2) or not pays_without_padding(cache.device):
         return PARTS
     return 4 * PARTS if bsz <= 2 else 2 * PARTS
 
