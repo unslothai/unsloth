@@ -339,7 +339,7 @@ function belongsToText(
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
-  const subscript = /^\(?\[\d+(?:[ \t]*,|\])/.test(marks);
+  const subscript = /^\(?\[["']?\d+["']?(?:[ \t]*,|\])/.test(marks);
   if (subscript) {
     if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
     if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
@@ -397,26 +397,31 @@ export function withoutSourceMarks(
   );
   const found: [number, number][] = [];
   const literal: [number, number][] = [];
-  const closing = new Set<number>();
+  const closing = new Map<number, number>();
+  const opening = new Map<number, number>();
   const labelEnds = new Map<number, number>();
   const visit = (node: Nodes) => {
+    const start = node.position?.start.offset ?? 0;
+    const end = node.position?.end.offset ?? start;
+    if (node.type === "html" && start < end) {
+      if (/^<[a-z]/i.test(node.value)) opening.set(start, end);
+      if (node.value.startsWith("</")) labelEnds.set(end, start);
+    }
     if (node.type === "link" || node.type === "linkReference") {
       const label = node.children.at(-1)?.position?.end.offset;
-      const end = node.position?.end.offset;
-      if (label !== undefined && end !== undefined) labelEnds.set(end, label);
+      if (label !== undefined && label < end) labelEnds.set(end, label);
     }
     if (UNBROKEN.has(node.type)) return;
     if ("children" in node) {
       literal.push(...unbrokenHtml(node.children));
       if (node.type === "strong" || node.type === "emphasis" || node.type === "delete") {
-        const end = node.children.at(-1)?.position?.end.offset;
-        if (end !== undefined) closing.add(end);
+        const inner = node.children.at(-1)?.position?.end.offset;
+        if (inner !== undefined) closing.set(inner, closing.get(end) ?? end);
       }
       node.children.forEach(visit);
     }
     if (node.type !== "text" || !node.position) return;
-    const start = node.position.start.offset ?? 0;
-    const text = shown.slice(start, node.position.end.offset);
+    const text = shown.slice(start, end);
     for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT)) {
       let from = start + index;
       const to = from + marks.length;
@@ -459,16 +464,19 @@ export function withoutSourceMarks(
     const after = markdown.slice(to);
     const left = unknownMarks(marks, known);
     if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
-      const close = closing.has(found[index][1]) ? /^[*_~]+/.exec(after)?.[0] ?? "" : "";
-      const next = /^(?:[*_~`]*!?\[)?[*_~`]*([\p{L}\p{N}])/u.exec(after.slice(close.length))?.[1];
+      const end = found[index][1];
+      const boundary = closing.get(end) ?? end;
+      const close = after.slice(0, boundary - end);
+      let right = boundary;
+      while (opening.has(right)) right = opening.get(right)!;
+      const next = /^(?:[*_~`]*!?\[)?[*_~`]*([\p{L}\p{N}])/u.exec(shown.slice(right))?.[1];
       const trim = !left && (close || !next);
       kept += markdown.slice(at, trim ? line + before.trimEnd().length : from) + left + close;
       if (!left && next) {
         const prefix = (close ? before.trimEnd() : before).replace(/[*_~`]+$/, "");
-        const label = labelEnds.get(found[index][0] - (before.length - prefix.length));
-        const prev = /([\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(
-          label === undefined ? prefix : shown.slice(0, label),
-        )?.[1];
+        let leftEdge = found[index][0] - (before.length - prefix.length);
+        while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
+        const prev = /([\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(shown.slice(0, leftEdge))?.[1];
         if (prev && !UNSPACED.test(prev + next)) kept += " ";
       }
       at = to + close.length;
