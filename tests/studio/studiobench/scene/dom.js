@@ -121,7 +121,7 @@
     },
     appSaysAtBottom() {
       const jump = D.jumpToBottomButton();
-      // null, not false: a build without the control has told us nothing.
+      // null, not false: a build without the control tells us nothing.
       return jump ? jump.classList.contains("invisible") : null;
     },
     distanceFromBottom() {
@@ -179,7 +179,7 @@
       let el = D.actionButton(name);
       while (!el && performance.now() - started < budget) {
         await nextPaint();
-        // The bar unmounts on every re-render, so hover again.
+        // The bar unmounts on every re-render: hover again.
         D.hoverLastAssistantMessage();
         el = D.actionButton(name);
       }
@@ -334,7 +334,7 @@
 
   window.__sb.dom = D;
 
-  // Counters persist in sessionStorage because thread_reopen may navigate.
+  // Counters live in sessionStorage as thread_reopen may navigate.
   const FOLLOW_KEY = "__sb_follow_v1";
   const restore = () => {
     try {

@@ -23,7 +23,7 @@ interface ChartsSectionProps {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
-  /** GRPO runs: reward / KL / completion length per step. */
+  /** GRPO: reward / KL / completion length per step. */
   rlHistory?: RlMetricPoint[];
 }
 
@@ -36,7 +36,7 @@ export function ChartsSection({
   evalLossHistory,
   rlHistory,
 }: ChartsSectionProps): ReactElement | null {
-  // One memo per history, so a step redraws only the charts it changes.
+  // One memo per history: a step redraws only charts it changes.
   const lossSeries = useMemo(
     () => lossHistory.map((point) => ({ step: point.step, loss: point.value })),
     [lossHistory],

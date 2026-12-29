@@ -98,7 +98,7 @@ def declares_audio_token(tok_config: dict) -> bool:
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     added = tok_config.get("added_tokens_decoder") or {}
     token_contents = [value.get("content", "") for value in added.values()]
-    # Count audio_token only beside an image_processor or feature_extractor, i.e. when the model takes input.
+    # Count audio_token only when the model takes input (image_processor or feature_extractor).
     if isinstance(tok_config.get("audio_token"), str) and (
         tok_config.get("image_processor") or tok_config.get("feature_extractor")
     ):

@@ -3108,6 +3108,7 @@ def test_an_overridden_release_skips_the_preflight(fake_settings, monkeypatch, e
 
 @pytest.fixture
 def windows_with_hip_sdk(monkeypatch):
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", lambda *_a: False)
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: True)
     monkeypatch.setattr(sd_backend, "windows_hip_runtime_missing_dlls", lambda: [])
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)

@@ -253,6 +253,8 @@ def test_a_cpu_load_that_cannot_be_priced_keeps_the_default_prompt_cache(monkeyp
     assert backend._sized_cache_ram_mib({**fit, "kv_sized": True}, 0) is None
 
 
+# Counts what one plan asks.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_windows_refuses_no_load_on_a_computer_without_a_card(
     tmp_path, monkeypatch, fresh_verdicts
 ):

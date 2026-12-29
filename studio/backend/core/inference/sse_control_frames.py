@@ -40,6 +40,7 @@ _CONTROL_KEYS = (
     "_mcp_provenance",
     "quote_cut",
     "repeating",
+    "token_limit",
 )
 
 _SUBSTANTIVE_KEYS = ("choices", "usage", "error")
@@ -82,7 +83,7 @@ def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
         if not isinstance(reasoning, str) or not reasoning:
             continue
         if _reasoning_details_text(delta):
-            # OpenRouter repeats the thought in reasoning_details and the client concatenates both.
+            # OpenRouter repeats the thought in reasoning_details; the client joins both.
             continue
         canonical = delta.get("reasoning_content")
         if canonical is not None and (not isinstance(canonical, str) or canonical.strip()):
@@ -223,8 +224,6 @@ def _first_delta(payload: dict[str, Any] | None) -> dict[str, Any]:
 
 
 class ToolRoundTextBreak:
-    """Adds a blank line between the text of two rounds with no tool card between them."""
-
     def __init__(self, enabled: bool = True) -> None:
         self._enabled = enabled
         self._shown = self._due = False
@@ -241,7 +240,7 @@ class ToolRoundTextBreak:
         body = text.lstrip()
         if not body:
             if self._due:
-                # The break goes before this whitespace: it may be the next line's indentation.
+                # Break before this whitespace: it may be the next line's indentation.
                 self._held = text
                 return ""
             self._gap += text
@@ -255,7 +254,7 @@ class ToolRoundTextBreak:
 
 
 class ServerToolCallStripper:
-    """One instance per request. Once a call is withheld, the "stop" llama.cpp and vLLM close it with is blanked."""
+    """One instance per request; after a withheld call, the provider's closing "stop" is blanked."""
 
     def __init__(self) -> None:
         self._pending_call = False
@@ -265,7 +264,7 @@ class ServerToolCallStripper:
         self._turn_called = False
 
     def arm(self) -> None:
-        """For a text-healed call: the loop must call this before releasing the chunk that closes its turn."""
+        """For a text-healed call: call this before releasing the chunk that closes its turn."""
         self._note_call()
         self._pending_call = True
         self._owes_finish = True

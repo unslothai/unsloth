@@ -29,7 +29,6 @@ def install(log = None) -> bool:
                     from core._linux_cc import ensure_linux_c_compiler
                     found = ensure_linux_c_compiler(log, warn = False, download = False)
                     if found is None and sys.platform.startswith("linux"):
-                        # torch.bmm alone is as good without Triton, so no download and no warning.
                         module._DRIVER["ready"] = False
                 return applied
     except Exception as exc:  # noqa: BLE001 - torch then behaves as it does on its own

@@ -16,7 +16,6 @@ PARK_ENV = "UNSLOTH_DIFFUSION_EDIT_VAE_PARK"
 LAYER = "edit_vae_park"
 # Never a scalar _unsloth_* attr: those key the reference latent cache and would make it miss.
 _STATE_ATTR = "_unsloth_vae_park"
-# A park that frees less than this share of the VAE gives no credit again.
 _MIN_FREED_SHARE = 0.9
 
 STATS = {
@@ -99,7 +98,7 @@ def _parkable_bytes(vae: Any, device: Any) -> int:
         key = storage.data_ptr()
         if key in owner:
             if owner[key] is not tensor:
-                return 0  # two tensors over one storage: separate copies would split them
+                return 0  # separate copies would split a shared storage
             continue
         if (
             tensor.storage_offset() != 0

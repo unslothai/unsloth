@@ -113,7 +113,7 @@ def test_matches_one_process(work, mode, layout, world, dp):
     if "qlora" in mode:
         _close_adapter(work, "whole-qlora", f"{layout}-{mode}")
     else:
-        _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}", 5e-4)
+        _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}")
 
 
 def test_a_head_split_by_vocabulary_is_saved_whole(work):
@@ -168,9 +168,7 @@ def test_multimodal_families_match_one_process(work, family, mode):
         assert r["loss"] == pytest.approx(one["loss"], abs = 1e-2 if rounding else 2e-4)
     if "qlora" not in mode:
         assert all(r["norm"][0] == pytest.approx(one["norm"][0], rel = 1e-3) for r in ranks)
-        _same_adapter(
-            work, f"{family}-one-{mode}", f"{family}-{mode}", 2e-3
-        )  # AdamW scales up rounding noise
+        _same_adapter(work, f"{family}-one-{mode}", f"{family}-{mode}")
 
 
 @pytest.mark.parametrize(
@@ -190,7 +188,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     saved = work / "ep=2,tp=2-plain" / "checkpoint-2"
     resumed = _run(work, f"resumed-{name}", world, layout, accumulate, resume = saved, **kwargs)[0]
     assert resumed["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 2e-4)
-    _same_adapter(work, "one2-plain", f"resumed-{name}", 5e-4)
+    _same_adapter(work, "one2-plain", f"resumed-{name}")
 
 
 @pytest.mark.parametrize(
@@ -198,7 +196,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     [
         ("ep=2,tp=2,cp=2", "8", "both tp=2 and cp=2"),
         ("ep=2,tp=2,fsdp=1", "4", "both tp=2 and fsdp=1"),
-        ("ep=2,pp=2,tp=2", "8", "cannot be combined with pp=2"),
+        ("ep=2,pp=2,tp=2", "8", "both tp=2 and pp=2"),
         ("ep=4,tp=2", "4", "must divide the number of ranks"),
         ("ep=2,tp=3", "4", "must divide the number of ranks"),
     ],

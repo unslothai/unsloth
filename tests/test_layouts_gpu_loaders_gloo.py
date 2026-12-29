@@ -34,6 +34,7 @@ _LAYOUTS = {  # layout: (processes, rows of data parallel ranks)
     "ep=2,dp=4": (4, 4),
     "ep=2,tp=2": (4, 2),
     "ep=2,cp=2": (4, 2),
+    "ep=2,pp=2": (4, 2),
     "ep=2,fsdp=1": (2, 2),
     "pp=2,tp=2": (4, 1),
     "tp=2,cp=2": (4, 1),
@@ -41,7 +42,7 @@ _LAYOUTS = {  # layout: (processes, rows of data parallel ranks)
     "dp=2,cp=2,fsdp=1": (4, 2),
     "dp=2,pp=2,fsdp=1": (4, 2),
 }
-_REFUSED = {"ep=2,pp=2": 4, "pp=2,cp=2": 4}
+_REFUSED = {"pp=2,cp=2": 4}
 
 
 @pytest.fixture(scope = "module")
@@ -91,14 +92,14 @@ def test_matches_one_process(work, layout):
     ranks = _run(work, layout, world, layout, mode = "loaded-noaux", family = family)
     size = {k: int(v) for k, v in (part.split("=") for part in layout.split(","))}
     for r in ranks:
-        assert r["wrapped"] == ["tp" in size and "pp" not in size, "ep" in size]
+        assert r["wrapped"] == [key in size and "pp" not in size for key in ("tp", "ep")]
         assert r["stages"] == size.get("pp", 1) and r["fsdp"] == ("fsdp" in size)
         if "pp" not in size:  # a later stage lacks the first layer
             assert r["tokens"] == [12 // size.get("cp", 1)]
         assert r["loss"] == pytest.approx(one["loss"], abs = 2e-4)
         assert r["norm"] == pytest.approx(one["norm"], rel = 1e-3)
-        assert not ("ep=" in layout and "dp=4" not in layout) or r["cut"], "every expert was read"
-    _same_adapter(work, f"{family}-{rows}", layout, 5e-4)
+        assert "ep" not in size or "dp" in size or "pp" in size or r["cut"], "every expert was read"
+    _same_adapter(work, f"{family}-{rows}", layout)
 
 
 @pytest.mark.parametrize("layout", _REFUSED)

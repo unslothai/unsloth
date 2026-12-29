@@ -25,7 +25,7 @@ def test_the_faster_way_stays_and_one_slow_step_does_not_change_it():
     assert trial.wins("a")
     trial.note_shared("a", 20.0, 4000)
     assert trial.wins("a") is False and not trial.share_next("a")
-    assert trial.lost_work == 0  # cards that became busy say nothing about other sizes
+    assert trial.lost_work == 0  # newly busy cards say nothing of other sizes
 
 
 def test_a_gain_inside_the_margin_is_no_gain():
@@ -35,7 +35,7 @@ def test_a_gain_inside_the_margin_is_no_gain():
     assert trial.wins("a") is False
     assert "10.00 s a step on one card, 9.60 s on two" in trial.refusal("a")
     assert trial.refusal("b", 1000) and trial.refusal("b", 4100)
-    assert trial.refusal("b", 8000) is None  # much more work: worth its own try
+    assert trial.refusal("b", 8000) is None  # far more work: worth a try
 
 
 def test_the_clock_waits_for_a_graph_capture_in_another_thread(monkeypatch):

@@ -24,7 +24,7 @@ _REPO_ID_RE = re.compile(r"\w[\w.-]{0,99}/\w[\w.-]{0,99}")
 
 _EXTERNAL_ENCODER_FAMILIES = frozenset({"hidream-i1"})
 
-# encoder repos that always ship sharded, where a missing index means an interrupted download
+# Encoder repos that always ship sharded: a missing index means an interrupted download
 _SHARDED_ENCODER_REPOS = frozenset({"unsloth/Meta-Llama-3.1-8B-Instruct"})
 
 _ENCODER_METADATA_FILES = ("config.json", "tokenizer.json", "tokenizer_config.json")
@@ -72,7 +72,6 @@ def normalized_pick(pick: MediaModelPick) -> MediaModelPick:
 
 
 def is_edit_only(pick: MediaModelPick) -> bool:
-    """Instruction-edit families lack txt2img, though the local catalog tags them text-to-image."""
     from core.inference.diffusion import _family_workflows
 
     fam = detected_image_family(normalized_pick(pick))
@@ -158,36 +157,60 @@ def hidden_ltx23_extras(owner: str, pick: MediaModelPick) -> bool:
     from core.inference.video_ltx2 import ltx23_extras_files
 
     extras = ltx23_extras_files(checkpoint)
-    # Check the exact extras files, since the repo's other checkpoints prove nothing here.
+    # Check the exact extras files: the repo's other checkpoints prove nothing here.
     return bool(extras) and not cache_holds_files(LTX23_EXTRAS_REPO, list(extras))
 
 
+def predicted_engine(
+    pick: MediaModelPick,
+    fam: Any,
+    *,
+    with_loras: bool = False,
+) -> str:
+    from core.inference.diffusion import resolve_model_kind
+    from core.inference.diffusion_engine_router import predict_engine
+    from core.inference.mac_native_route import gguf_outgrows_torch
+
+    kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
+    loras = {"with_loras": True} if with_loras else {}
+    outgrows_torch = gguf_outgrows_torch(
+        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False, **loras
+    )
+    return predict_engine(
+        fam,
+        model_kind = kind,
+        gguf_filename = pick.gguf_filename,
+        **loras,
+        **({"outgrows_torch": True} if outgrows_torch else {}),
+    )
+
+
+def denoiser_missing(pick: MediaModelPick) -> bool:
+    from core.inference.diffusion_families import mirror_repo
+    from core.inference.media_model_index import IMAGE_TASK, resolve_local_media_model
+    from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
+
+    if pick.gguf_filename:
+        return False
+    if Path(pick.model_path).is_dir():
+        return snapshot_pipeline_missing_denoiser(Path(pick.model_path))
+    for repo in (pick.model_path, mirror_repo(pick.model_path)):
+        local = resolve_local_media_model(repo, task = IMAGE_TASK) if repo else None
+        if local is not None:
+            return snapshot_pipeline_missing_denoiser(Path(local.model_path))
+    return False
+
+
 def planners_for(owner: str, pick: MediaModelPick) -> list:
-    """Every engine the pick may load through: sd.cpp can fall back to diffusers, with other companions."""
     if owner != DIFFUSION:
         return [backend_for(owner)]
-    from core.inference.diffusion import resolve_model_kind
-    from core.inference.diffusion_engine_router import (
-        engine_for,
-        native_binary_installed,
-        predict_engine,
-    )
-    from core.inference.mac_native_route import gguf_outgrows_torch
+    from core.inference.diffusion_engine_router import engine_for, native_binary_installed
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
     fam = detected_image_family(pick)
     if fam is None:
         return [backend_for(owner)]
-    kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
-    outgrows_torch = gguf_outgrows_torch(
-        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False
-    )
-    predicted = predict_engine(
-        fam,
-        model_kind = kind,
-        gguf_filename = pick.gguf_filename,
-        **({"outgrows_torch": True} if outgrows_torch else {}),
-    )
+    predicted = predicted_engine(pick, fam)
     names = [predicted]
     if predicted == ENGINE_SD_CPP and not native_binary_installed():
         names.append(ENGINE_DIFFUSERS)
@@ -244,20 +267,23 @@ def plan_gpu_ordinal(
 def catalog_gpu_ranker(
     settings: Optional[dict[str, Any]] = None,
 ) -> Callable[[str, Optional[MediaModelPick]], Optional[int]]:
-    """Returns (owner, pick) -> the card its load plans on; identical visible cards all get None (current device)."""
+    """Maps (owner, pick) to the planned card; None means the current device."""
     pinned, ordinal = planned_gpu_ordinal()
     from core.inference.diffusion_device import (
         auto_cuda_ordinal_for_load,
         auto_cuda_ranking_possible,
+        rocm_card_with_torch_kernels,
     )
     from core.inference.diffusion_memory import upcoming_load_budget
 
     if pinned or not auto_cuda_ranking_possible():
+        if not pinned:
+            ordinal = rocm_card_with_torch_kernels()
         return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
 
-        # Under a CUDA order nvidia-smi does not share, mask ids are not its rows: compare every card.
+        # If CUDA order differs from nvidia-smi's, mask ids are not its rows: compare every card.
         ids = hw.get_parent_visible_gpu_ids() if hw._cuda_order_matches_smi() else None
         if hw._cuda_cards_identical(ids) is True:
             return lambda _owner, _pick: None
@@ -385,7 +411,6 @@ def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
 
 
 def _main_snapshot_repo(path: Any) -> Optional[str]:
-    """Repo id of the HF cache snapshot refs/main points at, else None."""
     try:
         snapshot = Path(path)
         repo_dir = snapshot.parent.parent
@@ -400,7 +425,6 @@ def _main_snapshot_repo(path: Any) -> Optional[str]:
 
 
 def snapshot_load_repo(owner: str, pick: MediaModelPick) -> Optional[str]:
-    """Scoped downloads can store the denoiser or encoder in another repo."""
     path = pick.model_path
     if owner == DIFFUSION:
         repo = flux3_seeded_cache_repo(path)
@@ -412,7 +436,6 @@ def snapshot_load_repo(owner: str, pick: MediaModelPick) -> Optional[str]:
 
 
 def seeded_family_override(local_path: Any, repo_id: str) -> Optional[str]:
-    """The family a seeded snapshot declares when its repo id does not name it, else None."""
     from core.inference.diffusion_families import detect_family_for_pick
 
     local = detect_family_for_pick(str(local_path))
@@ -504,7 +527,7 @@ def _component_present(component: Path, variant: str = "") -> bool:
         return False
     if variant and not any(f".{variant}." in entry.name for entry in files):
         return False
-    # Kept on the full listing so an index whose blob is gone refuses, not passes on a sibling
+    # Checks all entries, so an index whose blob is gone refuses.
     if any(entry.name.endswith(".index.json") for entry in entries):
         return _shards_declared(component)
     if (component / "config.json").is_file():
@@ -596,19 +619,17 @@ def missing_download_bytes(
         return None
     if any(plan.get("plan_failed") for plan in plans):
         return None
-    # A fully cached pick can still be unloadable.
     if any(plan.get("incompatible_reason") for plan in plans):
         return None
     if hidden_ltx23_extras(owner, target):
         return UNSIZED_MISSING
     missing = max((max(0, int(plan.get("total_bytes") or 0)) for plan in plans), default = 0)
-    # both planners coerce an unknown size to zero, so entries decide and bytes only describe
+    # Planners coerce an unknown size to zero, so entries decide.
     if not missing and any(plan.get("entries") for plan in plans):
         return UNSIZED_MISSING
     return missing
 
 
-# Explicit builds a user can load from the Images / Video page, quantized first.
 _CACHED_BUILD_AXES = (
     ("transformer_quant", ("fp8", "int8", "mxfp8", "nvfp4", "none")),
     ("text_encoder_quant", ("int8", "fp8", "nvfp4", "none")),
@@ -616,7 +637,6 @@ _CACHED_BUILD_AXES = (
 
 
 def _shortfall(missing: Optional[int]) -> float:
-    """Orders plans: zero first, then fewest bytes; unsized or unanswered last."""
     return float("inf") if missing is None or missing < 0 else float(missing)
 
 
@@ -632,9 +652,7 @@ def cached_build(
     *,
     reuse_miss: bool = False,
 ) -> tuple[Optional[int], dict]:
-    """(missing bytes, load overrides): the auto build, else an explicit build already downloaded.
-
-    18 plans at most. ``reuse_miss`` lets the catalog refresh skip repeating a search that found nothing."""
+    """(missing bytes, overrides): auto build, else a downloaded one. reuse_miss: don't repeat a failed search."""
     token = {"hf_token": hf_token} if hf_token else {}
     missing = missing_download_bytes(owner, pick, **token)
     # None: the planner did not answer, and each candidate would wait on it again.
@@ -668,7 +686,7 @@ def _search_cached_build(
             return trial
         if _shortfall(got) < _shortfall(missing):
             closer.append((_shortfall(got), trial))
-    # A DiT pick can shrink the shortfall by luck, so the encoder axis is tried on more than one.
+    # A DiT pick can shrink the shortfall by luck, so try the encoder axis on more than one.
     for base in [trial for _gap, trial in sorted(closer, key = lambda c: c[0])[:2]] + [{}]:
         for value in te_values:
             trial = {**base, te_axis: value}
@@ -679,6 +697,7 @@ def _search_cached_build(
 
 __all__ = [
     "cached_build",
+    "denoiser_missing",
     "detected_image_family",
     "encoder_repo_complete",
     "hidden_ltx23_extras",
@@ -692,6 +711,7 @@ __all__ = [
     "plan_gpu_ordinal",
     "planned_gpu_ordinal",
     "planners_for",
+    "predicted_engine",
     "catalog_gpu_ranker",
     "load_cards",
 ]

@@ -41,7 +41,7 @@ export function routeSpeech(text: string): RoutedSpeech | null {
 
 let automatic = false;
 
-/** Auto read may not load a model; the flag covers only the synchronous speak(). */
+/** Auto read may not load models; flag covers only synchronous speak(). */
 export function speakAutomatically(speak: () => void): void {
   automatic = true;
   try {

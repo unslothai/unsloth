@@ -446,6 +446,7 @@ from .utils.ulysses_qwen4 import (
     QWEN4_MODEL_TYPES,
     is_ulysses_qwen4_attention,
     is_ulysses_qwen4_table_layer,
+    needs_newer_transformers,
     wrap_qwen4_attention_forward,
     wrap_qwen4_table_layer,
 )
@@ -1330,10 +1331,10 @@ class ContextParallelManager:
         pad = (-seq_len) % (self.size * self.align if ulysses else 2 * self.size)
         padded = self.__dict__.get("_padded_input_ids")
         prepared = not pad and padded is not None and padded[0]() is input_ids
-        # Before alignment padding and sharding: LongRoPE picks its factors from the caller's positions.
+        self.caller_seq_len = padded[1] if prepared else seq_len
         positions = inputs.get("position_ids")
         self.position_bound = (
-            positions[:, : padded[1] if prepared else seq_len].amax()
+            positions[:, : self.caller_seq_len].amax()
             if isinstance(positions, torch.Tensor)
             else None
         )
@@ -2319,6 +2320,12 @@ def _check_cp_model(
             "Unsloth: this model trains with SFTTrainer under context parallelism, but not yet with DPO or GRPO."
         )
     if not _supports_context_parallel(model, backend):
+        if backend == "ulysses" and needs_newer_transformers(model):
+            import transformers
+            raise NotImplementedError(
+                "Unsloth: context parallelism on this model needs transformers 5.26 or newer, not "
+                f"{transformers.__version__}. Upgrade with: pip install 'transformers>=5.26'"
+            )
         raise NotImplementedError(
             "Unsloth: context parallelism supports Unsloth's fast attention (Llama-style, Qwen3, Mistral, Granite, "
             "Cohere) with either backend, and with Ulysses any Hugging Face attention model (attention through "
@@ -3285,6 +3292,7 @@ def attach_rl_hooks(manager, model) -> None:
     decoders = _decoders(model)
     if not decoders:
         raise NotImplementedError("Unsloth: context parallelism could not find the text decoder.")
+    manager.shard_at_decoder = True
     for decoder in decoders:
         decoder._unsloth_cp_rl_manager = manager
         decoder._unsloth_cp_rl_takes_use_cache = _accepts_keyword(decoder.forward, "use_cache")
@@ -3388,6 +3396,22 @@ def _generation_is_collective(trainer, manager) -> bool:
     return is_native_fsdp2(getattr(trainer, "model", None))
 
 
+def _uses_vllm(trainer) -> bool:
+    return bool(getattr(trainer, "use_vllm", False) or getattr(trainer.args, "use_vllm", False))
+
+
+def _vllm_beside_shards(trainer) -> bool:
+    """vLLM while TP, PP or EP shards the model: those ranks need the same completions, but each would sample its own."""
+    model = getattr(trainer, "model", None)
+    engine = getattr(model, "vllm_engine", None)
+    return bool(
+        getattr(engine, "_unsloth_tensor_parallel", None)
+        or getattr(engine, "_unsloth_expert_parallel", None)
+        or _model_parallel_axes(model)
+        or _expert_parallel_size(model) > 1
+    )
+
+
 def _generation_share(trainer, prompts, args, kwargs, manager):
     """This peer's slice of whole generation groups, or None for the root to generate them all."""
     import os
@@ -3405,7 +3429,7 @@ def _generation_share(trainer, prompts, args, kwargs, manager):
     if (
         getattr(trainer, "environment_factories", None)
         or getattr(trainer, "environments", None)
-        or getattr(trainer, "use_vllm", False)
+        or (_uses_vllm(trainer) and _vllm_beside_shards(trainer))
     ):
         return None
     if not isinstance(prompts, list) or _generation_is_collective(trainer, manager):
@@ -3649,10 +3673,10 @@ def _check_rl_config(self, kind: str) -> None:
                     f"Unsloth: DPO context parallelism does not support {name} = True."
                 )
         return
-    if getattr(self, "use_vllm", False) or getattr(args, "use_vllm", False):
+    if _uses_vllm(self) and _vllm_beside_shards(self):
         raise NotImplementedError(
-            "Unsloth: GRPO context parallelism does not support vLLM generation "
-            "(fast_inference / use_vllm); generate with model.generate instead."
+            "Unsloth: GRPO context parallelism generates with vLLM only without tensor, pipeline or expert parallel "
+            "(cp alone or with dp). Drop tp / pp / ep, or generate with model.generate (use_vllm = False)."
         )
     if getattr(args, "scale_rewards", None) == "batch" or (
         getattr(args, "multi_objective_aggregation", None) == "normalize_then_sum"
@@ -3814,6 +3838,12 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if "_unsloth_cp_bound_methods" not in self.__dict__:
             _bind_instance_methods(self, cp_methods)
         attach_rl_hooks(manager, self.model)
+        if getattr(self.args, "neftune_noise_alpha", None):
+            from .utils.packing import install_packed_neftune_alpha
+
+            # DPO and GRPO shard at the decoder, after the outer model's pre-hooks.
+            for decoder in _decoders(self.model):
+                install_packed_neftune_alpha(decoder)
         _install_cp_router_aux(self, manager, rl = True)
         if kind == "grpo_trainer":
             # CP peers hold the same rollouts, so TRL's world gathers see each row size times: count it once.

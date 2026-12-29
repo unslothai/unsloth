@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Retries apt commands and playwright install --with-deps, with per-attempt timeouts.
+# Retries apt and playwright install --with-deps, with per-attempt timeouts.
 set -uo pipefail
 
 ATTEMPTS="${RETRY_ATTEMPTS:-3}"
@@ -63,7 +63,7 @@ release_apt_locks() {
   sleep 5
 }
 
-# apt fails over only on errors, not on a slow mirror (runner-images #14823).
+# apt fails over only on errors, not slow mirrors (runner-images #14823).
 APT_MIRRORS="${APT_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
 MIRROR_PROBE_SECONDS="${APT_MIRROR_PROBE_SECONDS:-5}"
 
@@ -132,7 +132,7 @@ demote_apt_mirror() {
     && echo "apt mirror ${first} moved last for the retry"
 }
 
-# timeout signals only sudo, so an orphaned apt-get keeps the dpkg lock.
+# timeout signals only sudo, so orphaned apt-get keeps the dpkg lock.
 stop_orphaned_apt() {
   sudo pkill -TERM -x apt-get > /dev/null 2>&1 || true
   sudo pkill -TERM -x apt > /dev/null 2>&1 || true

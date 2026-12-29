@@ -42,7 +42,6 @@ _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
 _CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps the eager CUDA W8A8 kernels.
 NATIVE_INT8_FUSED_ENV = "UNSLOTH_NATIVE_INT8_FUSED"
-# ``0`` joins the eager W8A8 row chunks with torch.cat.
 NATIVE_INT8_OUT_BUFFER_ENV = "UNSLOTH_NATIVE_INT8_OUT_BUFFER"
 # The quantise path writes e4m3fn; e5m2 comes only from a checkpoint.
 NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
@@ -176,7 +175,7 @@ def probe_mps_int8pack(
     device: Any = "mps",
     logger: Any = None,
 ) -> bool:
-    """Time Metal kernel vs dense GEMM on the largest eligible layer; the verdict covers all eligible layers."""
+    """Times Metal kernel vs dense GEMM on the largest eligible layer; the verdict covers all eligible ones."""
     import torch
 
     if mps_int8pack_disabled() or mps_int8pack_forced():
@@ -286,7 +285,7 @@ def int8_out_buffer_disabled() -> bool:
 def _rows_into_output(
     parts: Any, compute: Callable[..., Any], rows: int, cols: int, like: Any, chunk_temp_bytes: int
 ) -> Any:
-    """Chunks fill one output (same bits as torch.cat); torch.cat if a chunk's temporaries outweigh the output."""
+    """Fills one output; uses torch.cat if a chunk's temporaries outweigh the output."""
     import torch
 
     parts = iter(parts)
@@ -452,7 +451,6 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
         _FUSED_STATE["failed"] = "no inductor runtime"
         log.info("diffusion.native_quant: int8 W8A8 linear stays eager (no inductor runtime)")
         return None
-    # A CPU input has no arch to judge.
     if is_rocm_torch(torch) and (device is None or key.type == "cuda"):
         refusal = _rocm_fused_w8a8_refusal(torch, key.index if key.type == "cuda" else None)
         if refusal is not None:
@@ -471,7 +469,6 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
     # Older dynamo guards on len(_FUSED_STATE), so every key must exist before first trace.
     _FUSED_STATE.setdefault("calls", 0)
     fn = torch.compile(_w8a8_rows, dynamic = True, fullgraph = True)
-    # One graph serves every slice offset and chunk height.
     _FUSED_STATE["into"] = torch.compile(_w8a8_rows_into, dynamic = True, fullgraph = True)
     _FUSED_STATE["codes"] = torch.compile(_w8a8_codes, dynamic = True, fullgraph = True)
     from .diffusion_int8_cutlass import native_mm  # noqa: PLC0415
@@ -563,7 +560,6 @@ def fused_w8a8_serves(module: Any) -> bool:
                 device = getattr(getattr(m, "weight_q", None), "device", None)
                 cards.add(_device_key(device if getattr(device, "type", None) == "cuda" else None))
         failed = _FUSED_STATE.get("devices", {})
-        # A card whose compiled linear failed runs eager kernels.
         return any(failed.get(card) is None for card in cards)
     except Exception:  # noqa: BLE001 - unknown keeps the caller's default
         return False
@@ -609,7 +605,6 @@ def _cpu_widen_scratch(numel: int) -> Any:
 
 @lru_cache(maxsize = 1)
 def native_linear_class():
-    """Defined on first use so this module imports torch-free."""
     import torch
     from torch import nn
     from torch.nn import functional as F
@@ -725,11 +720,10 @@ def native_linear_class():
             self._int8pack_scales: dict = {}
             # Probed per card here, in eager, before any trace.
             self._rdna = False
-            # ROCm, shape the kernels take: ``_rdna_on`` then follows the operand's card, not the build card.
+            # ROCm, shape the kernels take: ``_rdna_on`` follows the operand's card, not the build card.
             self._rdna_rocm = False
             if self.act_int8:
                 shape_ok = rdna.shape_supported(self.in_features, self.out_features, self.rot_group)
-                # Probe the card the weight is on, not whichever card is current.
                 src = getattr(linear, "weight", None)
                 weight_device = (
                     src.device if isinstance(src, torch.Tensor) and src.is_cuda else None
@@ -1127,7 +1121,6 @@ def native_linear_class():
             return out
 
         def _forward_fused(self, x: Any) -> Any:
-            """None = use eager kernels (also during CUDA graph capture)."""
             in_f = self.in_features
             rows = x.numel() // max(1, in_f)
             if not self._int_mm_ok(rows) or (
@@ -1191,7 +1184,6 @@ def native_linear_class():
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _int8pack_scale(self, dtype: Any, device: Any) -> Any:
-            """Per-row scale in ``dtype`` if that cast is exact, else None."""
             key = (dtype, str(device))
             # Keyed on storage and version so load_state_dict / copy_ is never served stale.
             stamp = (self.weight_scale.data_ptr(), self.weight_scale._version)
@@ -1236,7 +1228,6 @@ def native_linear_class():
             )
 
         def _forward_int8pack(self, x: Any) -> Any:
-            """None = take the dequantise path."""
             scale = self._int8pack_scale(x.dtype, x.device)
             if scale is None:
                 return None

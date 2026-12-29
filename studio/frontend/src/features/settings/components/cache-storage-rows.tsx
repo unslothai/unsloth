@@ -115,7 +115,7 @@ export function presentCaches(inventory: CacheInventory | null): CacheEntry[] {
     );
 }
 
-/** Rows keep their place while the details are open, even once emptied: else a double click on Clear hits the next cache. */
+/** Emptied rows stay, or a double click on Clear hits the next cache. */
 export function keepRowOrder(
   order: readonly CacheKey[],
   entries: readonly CacheEntry[],
@@ -126,7 +126,7 @@ export function keepRowOrder(
     : order;
 }
 
-// A slow cache may answer from its last walk while re-walking, so ask again until every size is current.
+// A slow cache may answer from its last walk: re-ask.
 const FOLLOW_UP_MS = 2000;
 const FOLLOW_UP_LIMIT = 60;
 
@@ -203,7 +203,7 @@ export function useCacheStorage() {
   useEffect(() => {
     const moved = measuredVersion.current !== inventoryVersion;
     measuredVersion.current = inventoryVersion;
-    // A pending full Recheck must stay full when replaced.
+    // A replaced full Recheck must stay full.
     const changed: CacheReadOptions = rechecking.current
       ? { refresh: true }
       : { refresh: true, group: "models" };

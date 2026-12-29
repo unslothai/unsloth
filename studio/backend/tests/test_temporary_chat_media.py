@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
+import io
 import json
 import os
 import threading
@@ -47,6 +49,7 @@ def in_chat(
     *,
     temporary = True,
     chat = "chat-1",
+    draft = None,
 ):
     """Runs ``run`` where a chat's tools run: inside the request the chat route has read."""
     answer = []
@@ -60,6 +63,7 @@ def in_chat(
         messages = [{"role": "user", "content": "hi"}],
         thread_id = chat,
         **({"temporary_chat": True} if temporary else {}),
+        **({"temporary_chat_draft": draft} if draft else {}),
     )
     request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     with pytest.raises(HTTPException):
@@ -114,6 +118,84 @@ def test_a_temporary_chats_picture_shows_in_the_chat_and_is_listed_once_it_is_sa
     assert listed("image") == ["a private thing"]
     in_chat(monkeypatch, lambda: draw(tmp_path))
     assert len(listed("image")) == 2
+
+
+def test_an_edit_of_a_temporary_chats_picture_is_that_chats_too(isolated, monkeypatch):
+    def keep(prompt, source = None):
+        meta = {"prompt": prompt, "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+        sources = {"init": {"id": source}} if source else None
+        picture = Image.new("RGB", (4, 4))
+        return image_gallery.save(picture, {**meta, "created_at": 1, "sources": sources})["id"]
+
+    public = keep("public")
+    private = in_chat(monkeypatch, lambda: keep("private", public))
+    edit = keep("edited", private)
+    keep("edited again", edit)
+    assert listed("image") == ["public"]
+    assert [record["prompt"] for record in image_gallery.versions(public)] == ["public"]
+    assert len(image_gallery.versions(edit)) == 4
+
+    save_chat()
+    assert set(listed("image")) == {"public", "private", "edited", "edited again"}
+
+
+@pytest.mark.parametrize("chat", ["chat-1", ""])
+def test_an_edit_made_in_the_viewer_of_a_temporary_chat_is_held_with_it(
+    engine, server_loop, isolated, chat, monkeypatch
+):
+    # Jobs that other tests left behind would fail in this queue.
+    monkeypatch.setattr(inference, "_image_queue", None)
+
+    def png(color):
+        out = io.BytesIO()
+        Image.new("RGB", (64, 64), color).save(out, format = "PNG")
+        return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+
+    kept = {"workflow": "markup", "image": png("red"), "source_image": png("blue")}
+    drawn = {"prompt": "drawn", "width": 256, "height": 256}
+
+    async def edit(**where):
+        copy = inference.GalleryCopyRequest(prompt = "marked", **kept, **where)
+        ask = inference.DiffusionGenerateRequest(**drawn, **where)
+        saved = await inference.save_gallery_copy(copy, current_subject = "unsloth")
+        request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+        made = await inference.generate_diffusion_image(ask, request, current_subject = "unsloth")
+        queue = inference._get_image_queue()
+        job = await inference.enqueue_diffusion_image(ask, current_subject = "unsloth")
+        while not queue.get("owner", job.id).finished_at:
+            await asyncio.sleep(0.01)
+        return saved, made.images[0], queue.get("owner", job.id)
+
+    saved, _, job = asyncio.run_coroutine_threadsafe(edit(temporary_chat = chat), server_loop).result(
+        30
+    )
+    assert job.error is None
+    assert listed("image") == []
+    original = Image.open(image_gallery.source_image(saved.id, "init"))
+    assert original.getpixel((0, 0)) == (0, 0, 255)
+
+    if chat:
+        save_chat(chat)
+        assert sorted(listed("image")) == ["drawn", "drawn", "marked"]
+
+
+def test_an_edit_before_the_first_message_goes_with_the_chat_that_message_starts(
+    isolated, monkeypatch
+):
+    def keep(prompt, chat):
+        meta = {"prompt": prompt, "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+        with temporary_media.made_in(chat):
+            image_gallery.save(Image.new("RGB", (4, 4)), {**meta, "created_at": 1})
+
+    keep("before", "draft-aaaaaaaa")
+    keep("other tab", "draft-bbbbbbbb")
+    in_chat(monkeypatch, lambda: None, draft = "draft-aaaaaaaa")
+    keep("late", "draft-aaaaaaaa")
+    assert listed("image") == []
+    save_chat()
+    assert sorted(listed("image")) == ["before", "late"]
+    in_chat(monkeypatch, lambda: None, temporary = False, chat = "chat-2", draft = "draft-bbbbbbbb")
+    assert "other tab" not in listed("image")
 
 
 def test_a_normal_chats_picture_is_listed_at_once(
@@ -483,3 +565,21 @@ def test_the_gallery_lock_can_be_taken_again_by_its_holder(tmp_path):
         assert gallery_flags._file_locked == {tmp_path}
     assert not gallery_flags._file_locked
     assert gallery_flags.is_archived(gallery_flags.read(tmp_path), "a")
+
+
+def test_a_temporary_chats_upload_is_not_kept(monkeypatch, tmp_path):
+    from core.inference import image_sources
+    from models.inference import DiffusionGenerateRequest
+    from routes import inference as routes
+
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda image_id: tmp_path)
+    picture = "iVBORw0KGgo="
+    edit = {"prompt": "p", "workflow": "edit", "init_image": picture}
+    upload = DiffusionGenerateRequest(**edit, reference_images = [picture])
+    drawn = DiffusionGenerateRequest(**edit, source_image_id = "a")
+    assert in_chat(monkeypatch, lambda: routes._record_image_sources(upload)) is None
+    kept = in_chat(monkeypatch, lambda: routes._record_image_sources(drawn))
+    assert kept == {"init": {"id": "a"}}
+    assert not (tmp_path / image_sources.SOURCES_DIR).exists()
+    assert routes._record_image_sources(upload)["init"]["key"]

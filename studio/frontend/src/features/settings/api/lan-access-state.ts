@@ -12,7 +12,6 @@ export type LanAccessAddress = {
 type ApiLanAccessAddress = {
   address: string;
   public: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   host_only?: boolean;
 };
 export type LanAccessAddressChoice = LanAccessAddress & { detected: boolean };
@@ -48,45 +47,26 @@ export type LanAccessStatus = {
 export type ApiLanAccessStatus = {
   state: LanAccessState;
   urls?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   public_urls?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   silent_urls?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   firewall_program?: string | null;
   error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_start: boolean;
 
-  // biome-ignore lint/style/useNamingConvention: API schema
   configured_port?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   active_port?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   configured_addresses?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   available_addresses?: ApiLanAccessAddress[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   configured_public_addresses?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: LanAccessOwner;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_stop: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   block_reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   bind_host?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   wildcard_bind?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   serves_web_ui?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   keyless_lan_eligible?: boolean | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   keyless_scope?: LanKeylessScope | string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   keyless_tools?: boolean | null;
 };
 

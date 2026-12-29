@@ -4,12 +4,9 @@
 
 """Refuse a TypeScript file that binds the same import name twice.
 
-#8470 landed a duplicate import line in `model-selector.tsx`. `tsc -b` rejects
-it with TS2300, so the frontend build fails and every job that builds it goes
-red behind it (eleven, on main and on every open PR branch). eslint is not run
-in CI at all, so nothing saw it until tsc did, inside the slowest job in the
-matrix. This is the cheap Source lint check instead: scan the import prologue of
-every committed `.ts`/`.tsx` file, no npm, no node, no type information.
+A duplicate import in `model-selector.tsx` (#8470) broke the frontend build with TS2300 on main
+and every open PR, and CI does not run eslint. This scans the import prologue of every committed
+`.ts`/`.tsx` file, with no npm, node or type information.
 
 What counts as a binding, per the ES module grammar:
 
@@ -21,8 +18,7 @@ What counts as a binding, per the ES module grammar:
     import "m"                              -> nothing
 
 `import type` collides with a value import of the same name, so the two are not
-distinguished. Two imports of one module are legal when the names differ, so the
-module path is not compared.
+distinguished. Two imports of one module are legal when the names differ.
 
 Exit codes: 0 = clean, 1 = findings, 2 = usage error.
 Run from repo root: python3 scripts/lint_no_duplicate_ts_imports.py

@@ -156,7 +156,7 @@ def _digest_serial(real: str) -> Optional[str]:
 
 
 def _digest_file(real: str) -> Optional[str]:
-    """Reads overlap hashing on a thread because both release the GIL."""
+    """Reads can overlap hashing: both release the GIL."""
     try:
         small = os.path.getsize(real) < _READ_AHEAD_MIN_BYTES
     except OSError:

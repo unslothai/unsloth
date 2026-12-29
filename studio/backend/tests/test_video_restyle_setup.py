@@ -56,6 +56,7 @@ def clean_env(tmp_path, monkeypatch):
     monkeypatch.delenv(vr.MODEL_ENV, raising = False)
     monkeypatch.delenv(vr.VAE_ENV, raising = False)
     monkeypatch.setenv(rs.DIR_ENV, str(tmp_path / "restyle"))
+    monkeypatch.setattr(vr, "engine_problem", lambda binary: None, raising = False)
     # _FakeHub serves files from tmp_path/hub, standing in for Studio's Hub cache entry.
     monkeypatch.setattr(rs, "_hub_repo_dir", lambda repo = rs.MODEL_ID: tmp_path / "hub")
     # The fake VAE has 2 tensors, not the release's 196.
@@ -446,6 +447,7 @@ def test_ensure_engine_uses_studios_installer(monkeypatch, tmp_path):
 
     monkeypatch.setattr("core.inference.sd_cpp_backend.ensure_sd_server_binary", ensure)
     monkeypatch.setattr(rs, "install_accelerator", lambda: "cuda")
+    monkeypatch.setattr(vr, "engine_problem", lambda binary: None, raising = False)
     assert rs._ensure_engine(threading.Event()) == binary
     assert calls == [(True, "cuda")]
     plain = tmp_path / "plain" / "sd-server"

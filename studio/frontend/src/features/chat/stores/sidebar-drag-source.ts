@@ -5,7 +5,6 @@ import type { SidebarDragItem } from "../lib/sidebar-drag.ts";
 
 export type { SidebarDragItem as SidebarDragSource } from "../lib/sidebar-drag.ts";
 
-// dragover can beat commit.
 let source: SidebarDragItem | null = null;
 
 export function setSidebarDragSource(next: SidebarDragItem | null): void {

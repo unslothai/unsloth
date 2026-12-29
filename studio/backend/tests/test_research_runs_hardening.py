@@ -3283,8 +3283,11 @@ def _send_attempts(
     attempts, waits = [], []
     clock, waited = {"t": 0.0}, {"t": 0.0}
     real_sleep = asyncio.sleep
+    owner = threading.get_ident()
 
     async def _sleep(delay, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(delay, *args, **kwargs)
         if delay and delay > 0.25:
             if on_wait is not None:
                 on_wait(clock["t"])

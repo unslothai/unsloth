@@ -37,10 +37,10 @@ COMPANIONS = {KLEIN[0]: (5004, 160), QWEN21[0]: (8917, 644), QWEN[0]: (8559, 242
 
 def _target(backend = "mps"):
     return DiffusionDeviceTarget(
-        device = backend,
+        device = "cuda" if backend == "rocm" else backend,
         dtype = torch.bfloat16,
         backend = backend,
-        vendor = "apple" if backend == "mps" else "nvidia",
+        vendor = {"mps": "apple", "rocm": "amd"}.get(backend, "nvidia"),
         supports_model_cpu_offload = backend == "cuda",
         supports_default_torch_compile = False,
         supports_pinned_transfer = False,
@@ -171,7 +171,7 @@ def test_only_what_the_pytorch_load_refuses_with_4_gib_in_use_moves(
         dm.raise_on_unified_memory_shortfall(plan, family = fam.name)
 
 
-def test_every_family_with_a_hosted_int8_encoder_has_its_exact_size():
+def test_every_family_with_a_hosted_encoder_has_its_exact_size():
     from core.inference import diffusion_families as families
     from core.inference.diffusion_precision import resolve_te_quant_request
     from core.inference.diffusion_te_prequant import te_prequant_sources_for_base
@@ -182,8 +182,9 @@ def test_every_family_with_a_hosted_int8_encoder_has_its_exact_size():
         if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
             continue
         mode, _auto = resolve_te_quant_request(None, fam.te_quant_auto)
-        if te_prequant_sources_for_base(fam, fam.base_repo, te_quant_mode = mode, target = _target()):
-            hosted.add(fam.name)
+        for target in (_target(), _target("rocm")):
+            if te_prequant_sources_for_base(fam, fam.base_repo, te_quant_mode = mode, target = target):
+                hosted.add(fam.name)
     assert hosted == set(_HOSTED_COMPANIONS_MIB)
 
 
@@ -248,6 +249,49 @@ def test_the_plan_and_the_load_take_the_engine_that_fits(
     load = client.post("/api/inference/images/load", json = _body(pick))
     assert load.status_code == 200, load.text
     assert seen == [engine, engine]
+
+
+@pytest.mark.parametrize(
+    "sizes, expected",
+    [
+        ((QWEN21_Q3[2], QWEN21[2]), ["diffusers", "sd_cpp"]),
+        ((QWEN21[2], QWEN21_Q3[2]), ["sd_cpp", "diffusers"]),
+    ],
+)
+def test_changed_local_gguf_is_sized_again(
+    real_choice,
+    client,
+    mac,
+    tmp_path,
+    monkeypatch,
+    sizes,
+    expected,  # noqa: F811
+):
+    import struct
+
+    from core.inference import gpu_residency
+    from ._sparse_file import extend_sparse
+
+    cached_pick = gpu_residency._cached_pick
+    seen = []
+    real_choice(seen)
+    mac(24)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX", raising = False)
+    monkeypatch.setattr(gpu_residency, "_cached_pick", cached_pick)
+    root = tmp_path / "Qwen-Image-2.1-GGUF"
+    root.mkdir()
+    name = "qwen-image-2.1.gguf"
+    body = _body((str(root), name))
+    for size in sizes:
+        replacement = root / "new.gguf"
+        with replacement.open("wb") as handle:
+            handle.write(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+            extend_sparse(handle, size * MIB)
+        replacement.replace(root / name)
+        for endpoint in ("download-plan", "load"):
+            reply = client.post("/api/inference/images/" + endpoint, json = body)
+            assert reply.status_code == 200, reply.text
+    assert seen == [engine for engine in expected for _ in range(2)]
 
 
 def test_load_anyway_still_takes_pytorch(real_choice, client, mac, monkeypatch):  # noqa: F811

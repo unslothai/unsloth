@@ -5,11 +5,9 @@ on:
     paths:
       - .github/workflows/runner-pool-probe.yml
 
-# Latest-only: cancels a superseded ten-runner matrix. Four cells are macOS against an
-# account-wide cap of five concurrent macOS jobs, so the scarce resource is slots.
-# The saving is small: a dispatched cell is one echo, median 4s and longest 6s.
-# `timeout-minutes` below is the cutoff for a cell that hangs.
-# Labels are compared only within one dispatch, so cancelling loses no comparison.
+# Latest-only: four of the ten cells are macOS, under an account-wide cap of five macOS jobs.
+# Cancelling saves little: a cell is one echo, median 4s.
+# `timeout-minutes` is the cutoff for a cell that hangs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

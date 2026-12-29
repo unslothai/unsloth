@@ -1,40 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Notebook regression tests on real Kaggle T4 hardware (sm_75, no bf16, no FA2, 16GB), the card the
-# notebooks target. Four legs in ONE kernel, one per card at a time, longest first; the order lives in
-# .github/scripts/kaggle_t4_ci/legs.py. The Studio GPU smoke rides the same kernel (--with-studio); it
-# does not replace kaggle-t4-studio-gpu-ci.yml. One kernel, not two, leaves the account's second
-# session for that workflow.
+# Notebook regression tests on a Kaggle T4 (sm_75, no bf16, no FA2, 16GB). Four legs, ONE kernel,
+# one per card, ordered by .github/scripts/kaggle_t4_ci/legs.py; --with-studio adds a Studio
+# smoke, not replacing kaggle-t4-studio-gpu-ci.yml.
 #
-# control and canary differ ONLY in installed library versions: canary red + control green means a
-# library release broke Unsloth; both red is not a version bump; control red means the pins in
-# tests/kaggle/t4_smoke/pins/control.txt stopped resolving. Determinism and the reference band apply
-# to control only. Under fp16 the GradScaler skips the first steps, so runs shorter than ~5 steps apply
-# no updates; check_steps.py measures that floor.
+# control and canary differ ONLY in library versions: only canary red: a release broke
+# Unsloth; control red: the pins in tests/kaggle/t4_smoke/pins/control.txt stopped resolving.
+# The fp16 GradScaler skips the first steps: runs under ~5 steps apply no updates.
 #
-# BUDGET. Read this before changing any trigger. Two Kaggle accounts with weekly quotas, shared with
-# kaggle-t4-studio-gpu-ci.yml. The split is Unsloth 35, this leg 15 of the 50h CI allowance; the
-# reserves enforce it (this leg stands down at 40h spent account-wide, Unsloth at 50h).
-# Cost of one invocation (one kernel, Studio install hidden on a CPU lane):
-#   TOTAL, expected                             ~0.25 h  (rounded up)
-# Sampling (--percent 15), solved at the busy end of 88..231 eligible events/week to target 9h:
-#     busy week   231 x 0.15 x 0.25 =   8.7 GPU-h  (35 launches)
-# The rate is for THIS payload set; wiring another leg (e.g. grpo) needs this recomputed.
+# BUDGET. Read this before changing any trigger. Two Kaggle accounts, weekly quotas.
+# The split is Unsloth 35, this leg 15 of the 50h CI allowance; the reserves enforce it.
+#   TOTAL, expected                             ~0.25 h
+#     busy week   231 x 0.15 x 0.25 =   8.7 GPU-h  (--percent 15, 35 launches)
+# Another leg: recompute this.
 #
-# ---------------------------------------------------------------------
-# FAILURE SEMANTICS: red when a payload ran on a T4 and failed, or when the account's
-# WEEKLY accelerator quota is exhausted (the gate says so before any kernel is pushed). An UNREADABLE
-# quota and every other infrastructure outcome skips; the in-job recheck uses --soft-fail.
-# ---------------------------------------------------------------------
-#
-# ---------------------------------------------------------------------
-# ---------------------------------------------------------------------
-# Red only for a failed payload on a T4 or an exhausted weekly quota; every other outcome skips.
-#   -- clone, pip, a Playwright browser download -- so it runs on a lane of its
-# ---------------------------------------------------------------------
-# ---------------------------------------------------------------------
-# ---------------------------------------------------------------------
-# ---------------------------------------------------------------------
+# FAILURE SEMANTICS: red if a payload fails on a T4 or the WEEKLY accelerator quota is exhausted (seen
+# before any kernel). UNREADABLE quota and the rest skip; the recheck is --soft-fail.
 
 name: Kaggle T4 Notebook CI
 

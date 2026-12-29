@@ -22,10 +22,7 @@ def take_rows(
     count: int,
     batch_size: int = 1000,
 ) -> list:
-    """``list(stream.take(count))``, batched for typed streams: per-row reads rebuild the Arrow schema each row.
-
-    Untyped, formatted (stacked-array batches) or schema-mismatched (ArrowException) streams read row by row.
-    """
+    """Batched for typed streams: per-row reads rebuild the Arrow schema each row."""
     taken = stream.take(count)
     if (
         not getattr(stream, "features", None)

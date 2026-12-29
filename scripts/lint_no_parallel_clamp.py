@@ -4,28 +4,19 @@
 
 """Refuse silent llama-server parallel-slot downgrades.
 
-#7717 clamped `--parallel` to 1 whenever MTP resolved, so a batched API caller
-lost 4x throughput with nothing but a log line to show for it. The slot count is
-a user-facing setting: a load may launch fewer slots only when a real resource
-or capability limit forces it, and never as a policy choice.
+#7717 clamped `--parallel` to 1 whenever MTP resolved: 4x less throughput for a batched caller.
+Fewer slots need a real resource or capability limit.
 
-Flagged inside `studio/backend` (tests excluded):
+Flagged in `studio/backend` (tests excluded):
 
-1.  `n_parallel = 1` in a function body, annotated or not -- a downgrade, not a
-    default.
-2.  `n_parallel = <name>` where the name is a saved pre-clamp count, which is
-    how a clamp hands slots back to itself across a retry.
-3.  the same clamp spelled as an expression -- `min(n_parallel, 1)`, or a
-    conditional with a literal 1 branch.
+1.  `n_parallel = 1` in a function body.
+2.  `n_parallel = <name>` where the name is a saved pre-clamp count.
+3.  `min(n_parallel, 1)`, or a conditional with a literal 1 branch.
 
-Tuple unpacking is flattened, and the aliases the same count travels under -- the
-route's `_n_parallel` and the server-wide `llama_parallel_slots` -- count too.
+`_n_parallel`, `llama_parallel_slots` and tuple unpacking count too. Parameter defaults,
+class-body annotations, `self.<attr>` and `max(1, ...)` / `getattr(..., 1)` floors pass.
 
-Parameter defaults, class-body annotations, `self.<attr>` assignments and
-`max(1, ...)` / `getattr(..., 1)` floors are structurally distinct and pass.
-
-A genuine capability or resource limit is allowed with a trailing
-`# allow-slot-clamp: <reason>` comment on the assignment (any line it spans).
+Allow a real limit with a trailing `# allow-slot-clamp: <reason>` on the assignment.
 
 Exit codes: 0 = clean, 1 = findings, 2 = usage error.
 Run from repo root: python3 scripts/lint_no_parallel_clamp.py

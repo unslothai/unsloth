@@ -26,32 +26,9 @@ export function isDetectionDeferred(data: HealthVerdict): boolean {
 }
 
 
-/** /api/health cpu_training on "no_gpu": Train runs on the CPU backend while chat stays GGUF-only. */
+/** Train runs on CPU while chat stays GGUF-only. */
 export function trainsOnCpu(chatOnlyReason: string | null, cpuTraining: boolean): boolean {
   return chatOnlyReason === "no_gpu" && cpuTraining;
-}
-
-export function videoNavHint(
-  chatOnlyMeasured: boolean,
-  chatOnlyReason: string | null,
-  videoCpuOptIn = false,
-  cpuTraining = false,
-): string | undefined {
-  if (!chatOnlyMeasured) return undefined;
-  if (chatOnlyReason === "no_gpu" && videoCpuOptIn) return undefined;
-  if (chatOnlyReason === "no_torch" && cpuTraining)
-    return "Video generation needs an NVIDIA or AMD GPU.";
-  if (chatOnlyReason === "intel_mac")
-    return "Video generation requires Apple Silicon. This Intel Mac has no Metal device to run it.";
-  if (chatOnlyReason === "rosetta")
-    return "Unsloth is running under Rosetta (x86_64 Python). Re-run the installer from a native arm64 terminal to enable video generation.";
-  if (
-    chatOnlyReason === "torch_cpu_build" ||
-    chatOnlyReason === "torch_cuda_unavailable"
-  )
-    return "Video generation needs a working PyTorch GPU build. This machine's GPUs were detected but PyTorch cannot use them; repair the installation.";
-  if (chatOnlyReason === "no_gpu") return "Video generation needs an NVIDIA or AMD GPU.";
-  return undefined;
 }
 
 /** Provisional chat_only can mislabel GPU hosts. */
@@ -95,7 +72,7 @@ export function noteHardwarePageOpened(now: number = Date.now()): void {
   try {
     localStorage.setItem(HARDWARE_PAGE_KEY, String(now));
   } catch {
-    // Storage blocked: the next first click waits for the check.
+    // Storage blocked: next first click awaits check.
   }
 }
 

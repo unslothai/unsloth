@@ -45,34 +45,17 @@ CUDA_TAG = "13"
 
 CUDA_TOOLKIT = "13.0"
 
-# torch 2.7+ is cxx11 ABI only; the tag stays to match upstream filenames.
+# torch 2.7+ is cxx11 ABI only.
 CXX11_ABI = "TRUE"
 
-# Device code is most of every wheel. Upstream flash-attn 2.8.1 compressed all of it; the commit
-# we build from dropped those flags, and in default mode its cubins went in uncompressed (the zip
-# still gets 3.5x out of the 1.49 GB extension; upstream's is 139 MB). Measured on one flash-attn
-# TU (nvcc 13.1, sm_80/90/100/120 + compute_120 PTX): 18.8 MB as is, 3.5 MB with these flags, and
-# the module loads no slower. causal-conv1d's and mamba-ssm's large cubins are already compressed
-# in default mode; repacking the released ones in size mode takes causal_conv1d_cuda from 248 to
-# 103 MB and selective_scan_cuda to about two thirds.
-# The workflow appends this to NVCC_APPEND_FLAGS (Windows already puts _USE_MATH_DEFINES there),
-# which nvcc reads itself, so it reaches every nvcc call each setup.py makes without patching
-# them; it is not in SPECS' env because that is word-split. --compress-mode=size needs a
-# CUDA >= 12.4 driver to load, below the cu13 floor.
+# Not in SPECS' env: that is word-split. Size mode needs a CUDA >= 12.4 driver.
 NVCC_APPEND_FLAGS = "-Xfatbin -compress-all --compress-mode=size"
 
-# ccache does not hash NVCC_APPEND_FLAGS, so this goes into the cache key.
+# In the cache key: ccache does not hash NVCC_APPEND_FLAGS.
 CCACHE_TAG = "fatbin-size-sass"
 
-# SASS targets per package (patch_cuda_targets.py trims each setup.py to these). causal-conv1d's
-# and mamba-ssm's own list also builds sm_87 (Jetson Orin), sm_110 (Jetson Thor) and sm_121 (GB10 /
-# DGX Spark, N1X), which are integrated Arm GPUs: no x86 host can have one, so the x86 wheels drop
-# them and the Arm wheels keep the full list. Every GPU a platform can reach keeps SASS compiled
-# for its own arch (ptxas schedules 87 / 103 / 121 differently from 80 / 100 / 120), so nothing
-# falls back to a sibling's cubin. flash-attn keeps its list in its SPECS env
-# (FLASH_ATTN_CUDA_ARCHS); the patch only drops the PTX its setup.py adds for the newest arch.
-# Arm wheels add one compute_80 PTX (ARM_PTX), the lowest flash-attn supports, so GPUs without SASS JIT it.
-# Windows keeps sm_120 alone: N1X (sm_121) gets the same bytes from nvcc (all 3538 kernels compare equal).
+# patch_cuda_targets.py trims to these. x86 drops sm_87/110/121: integrated Arm GPUs. ARM_PTX: JIT
+# for GPUs without SASS. Windows Arm flash-attn skips sm_121: same bytes as sm_120.
 SSM_SASS = "75;80;90;100;103;120"
 SSM_SASS_ARM = "75;80;87;90;100;103;110;120;121"
 SSM_SASS_BY_PLATFORM = {"linux_aarch64": SSM_SASS_ARM, "win_arm64": SSM_SASS_ARM}
@@ -90,7 +73,7 @@ def cuda_ptx(package: str, platform: str) -> str:
     return ARM_PTX.get(platform, "")
 
 
-# Not manylinux, so pip accepts any glibc; floor is ubuntu-22.04 (2.35), not ubuntu-latest.
+# Not manylinux, so pip accepts any glibc; floor is ubuntu-22.04 (2.35).
 PLATFORM_TAG = "linux_x86_64"
 
 # pytorch_nvcc goes unquoted into build.ninja: no spaces in paths.
@@ -121,8 +104,7 @@ PLATFORMS = {
         "extra_torches": ("2.10.0", "2.11.0", "2.12.0"),
         "extra_torch_packages": ("causal-conv1d", "mamba-ssm"),
     },
-    # Torch 2.14 and 2.15 only: cu134 (CUDA 13.4) is the first toolkit with a Windows ARM64 nvcc.
-    # Each torch builds with the toolkit its own +cuNNN tag names, from WIN_ARM64_CUDA_REDIST.
+    # CUDA 13.4 is the first toolkit with a Windows ARM64 nvcc.
     "win_arm64": {
         "os": "windows",
         "runner": "windows-11-arm",
@@ -153,10 +135,10 @@ WIN_ARM64_CUDA_REDIST = {
 }
 
 _PLATFORM_DEFAULTS = {
-    "torches": None,  # every TORCH_VERSIONS entry
-    "packages": None,  # every SPECS entry
+    "torches": None,
+    "packages": None,
     "extra_pythons": None,  # package -> interpreters beyond PYTHON_VERSIONS
-    # Their .cu sources include no Python header, so one interpreter's warm slices serve all of them.
+    # No Python header in their .cu: one interpreter's warm slices serve all.
     "shared_device_code": (),
     "extra_torch_packages": None,  # packages built for `extra_torches` (None = `packages`)
     "torch_local": "",
@@ -199,7 +181,7 @@ TRITON_WINDOWS = {
 }
 WINDOWS_SMOKE_EXCLUDE = ("triton", "tilelang", "apache-tvm-ffi", "quack-kernels")
 
-# flash-attn 2.8.4 is untagged; this commit has it and the C++20 switch (Dao-AILab/flash-attention#2899).
+# flash-attn 2.8.4 is untagged; this commit has it and C++20 (Dao-AILab/flash-attention#2899).
 SPECS = {
     "flash-attn": {
         "dist": "flash_attn",
@@ -215,7 +197,7 @@ SPECS = {
             "FLASH_ATTENTION_FORCE_CXX11_ABI": CXX11_ABI,
             "FLASH_ATTN_CUDA_ARCHS": "80;90;100;120",
         },
-        # Shards keep the build under GitHub's 6-hour job limit.
+        # Keeps the build under GitHub's 6-hour job limit.
         "shards": 8,
         "build_timeout": "300m",
         "import_names": ["flash_attn", "flash_attn_2_cuda"],
@@ -251,7 +233,7 @@ SPECS = {
         "patch": "cxx20",
         "build_timeout": "180m",
         "import_names": ["mamba_ssm", "selective_scan_cuda"],
-        # The cap catches flags or a trim that never reached nvcc.
+        # Catches flags or a trim that never reached nvcc.
         "max_extension_mb": 130,
     },
 }
@@ -280,8 +262,7 @@ ALLOWED_TORCH = tuple(
     )
 )
 
-# cp313 is the default because each extra interpreter is a whole flash-attn build; 3.14 is absent:
-# torch has a cu130 wheel for it, but nothing here is tested on 3.14; only flash-attn on win_arm64 takes it.
+# No 3.14 by default.
 PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
 
 
@@ -341,7 +322,7 @@ def _split(raw: str) -> list[str]:
 
 
 def _resolve(raw: str, allowed, default, label: str) -> list[str]:
-    """Keeps allowlist order: GitHub dispatches matrix cells in it, so the longest build starts first."""
+    """Allowlist order is GitHub's dispatch order: longest build first."""
     wanted = _split(raw) or list(default)
     unknown = [item for item in wanted if item not in allowed]
     if unknown:
@@ -352,7 +333,7 @@ def _resolve(raw: str, allowed, default, label: str) -> list[str]:
 
 
 def _build_env(spec: dict, platform: str) -> str:
-    """FORCE_CXX11_ABI follows the platform's `abi`, so the wheel name flash-attn writes agrees with the one the build asserts."""
+    """Uses the platform's `abi`: the build asserts the wheel name."""
     abi = PLATFORMS[platform]["abi"]
     pairs = []
     for key, value in spec["env"].items():
@@ -467,12 +448,7 @@ def gpu_matrix(include: list[dict]) -> list[dict]:
     return [cell for cell in include if cell["platform"] == "linux_x86_64"]
 
 
-# mamba-ssm without its CUDA extension. Since 2.3.2.post1 its setup.py builds selective_scan_cuda
-# only with MAMBA_KEEP_CUDA_BUILD=TRUE, and the Mamba-2 hybrids (Nemotron-H, Falcon-H1, Granite-4.0-H,
-# Bamba, Zamba2, Mamba2) never call it on transformers 5: they need mamba_ssm's Triton ops plus a
-# causal conv, which unsloth-zoo supplies in Triton. One py3-none-any wheel (about 224 KB) then serves
-# every torch, Python and OS, instead of a 230 to 594 MB CUDA wheel per cell. Built from the same pin
-# as the CUDA wheel and published beside it whenever a run builds mamba-ssm.
+# No CUDA extension: Mamba-2 hybrids never call it on transformers 5.
 PURE_PACKAGE = "mamba-ssm"
 PURE_SMOKE_TORCH = "2.13.0"
 PURE_SMOKE_TRITON = {"linux": "triton==3.7.1", "windows": "triton-windows==3.7.1.post27"}
@@ -570,7 +546,7 @@ def parse_wheel_name(name: str) -> dict | None:
     return {
         "package": package,
         "dist": dist,
-        # Use the file's version: a leftover older asset differs from SPECS.
+        # The file's version: a leftover older asset differs from SPECS.
         "version": version,
         "torch": torch_part,
         "cuda": CUDA_TAG,
@@ -655,7 +631,7 @@ def render_notes(entries: list[tuple[str, str]], tag: str, repo: str) -> str:
 
 
 def render_sums(entries: list[tuple[str, str]]) -> str:
-    """Pass every wheel on the release, not just this run's: each publish replaces SHA256SUMS."""
+    """Pass all release wheels: each publish replaces SHA256SUMS."""
     rows = []
     for digest, name in entries:
         if not name.endswith(".whl"):
@@ -767,7 +743,7 @@ def _cmd_size_gate(args: argparse.Namespace) -> int:
     return 0
 
 
-# Fatbin header: magic, version 1, 16 bytes; entry kind 1 is PTX, 2 is ELF, arch at byte 28.
+# 16-byte header; entry arch at byte 28
 _FATBIN_MAGIC = (0xBA55ED50).to_bytes(4, "little")
 _FATBIN_PTX, _FATBIN_ELF = 1, 2
 

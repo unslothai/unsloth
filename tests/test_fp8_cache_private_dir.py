@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""On a shared /tmp another account could plant the artifact, loaded with trust_remote_code."""
+"""On shared /tmp another account could plant the artifact, loaded with trust_remote_code."""
 
 from __future__ import annotations
 

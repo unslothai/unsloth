@@ -4,7 +4,7 @@ set -euo pipefail
 
 export JUPYTER_PORT="${JUPYTER_PORT:-8888}"
 export UNSLOTH_STUDIO_PORT="${UNSLOTH_STUDIO_PORT:-8000}"
-# at most five significant digits, or bash arithmetic wraps 18446744073709551617 to 1
+# max five significant digits, else bash arithmetic wraps 18446744073709551617 to 1
 if ! [[ "$UNSLOTH_STUDIO_PORT" =~ ^0*[0-9]{1,5}$ ]] || (( 10#$UNSLOTH_STUDIO_PORT < 1 || 10#$UNSLOTH_STUDIO_PORT > 65535 )); then
     printf "\033[1;31mERROR:\033[0m UNSLOTH_STUDIO_PORT=%s is not a port number (1-65535).\n" "$UNSLOTH_STUDIO_PORT" >&2
     exit 1
@@ -14,7 +14,7 @@ if [[ -n "${SSH_KEY:-${PUBLIC_KEY:-}}" ]] && (( UNSLOTH_STUDIO_PORT == 22 )); th
     printf "\033[1;31mERROR:\033[0m UNSLOTH_STUDIO_PORT=22 is sshd's port inside the container when SSH_KEY or PUBLIC_KEY is set.\n" >&2
     exit 1
 fi
-# JupyterLab binds first so Studio would silently move; compare ports via int() like traitlets.
+# JupyterLab binds first, so Studio would silently move; compare ports like traitlets' int().
 jupyter_port_digits="${JUPYTER_PORT//[[:space:]_]/}"
 jupyter_port_digits="${jupyter_port_digits#+}"
 if [[ "$jupyter_port_digits" =~ ^[0-9]+$ ]] && (( 10#$jupyter_port_digits == UNSLOTH_STUDIO_PORT )); then
@@ -28,12 +28,12 @@ if ! [[ "$UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S" =~ ^[0-9]+$ ]]; then
     exit 1
 fi
 export UNSLOTH_STUDIO_STOP_WAIT_S=$(( 10#$UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S + 30 ))
-# tests run this on the host; everything past here writes /etc/profile.d, /root/.jupyter, /workspace
+# tests run this on the host; all below writes /etc/profile.d, /root/.jupyter, /workspace
 [[ "${UNSLOTH_STUDIO_LAUNCH_CHECK_ONLY:-0}" == 1 ]] && exit 0
 export UNSLOTH_STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"
 export UNSLOTH_JUPYTER_CLOUDFLARE="${UNSLOTH_JUPYTER_CLOUDFLARE:-0}"
 
-# Login shells lack docker run -e vars; no secrets; values are quoted as shells source it.
+# Login shells lack docker run -e vars; no secrets; quote values: shells source it.
 python - > /etc/profile.d/unsloth_env.sh <<'PY' || true
 import os, re, shlex
 keep   = re.compile(r"^(HF_|CUDA_|NCCL_|HSA_|HIP_|ROCM_|ROCR_|ROCBLAS_|JUPYTER_|UNSLOTH_|WANDB_|TRITON_)|^PATH$")
@@ -67,7 +67,7 @@ c.ServerApp.open_browser = False
 c.ServerApp.root_dir = "/workspace"
 c.PasswordIdentityProvider.hashed_password = "${HASH}"
 EOF
-    # mirror unsloth_sync_notebooks.sh's gating, or the view points at a missing dir
+    # mirror unsloth_sync_notebooks.sh gating, or the view points at a missing dir
     _root_dir="/workspace"
     _view_dir="${UNSLOTH_NOTEBOOKS_VIEW_DIR:-/workspace/Unsloth Notebooks}"
     if [[ "${UNSLOTH_SKIP_NOTEBOOK_VIEW:-0}" != "1" \

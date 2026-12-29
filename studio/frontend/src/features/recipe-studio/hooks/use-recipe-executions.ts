@@ -83,7 +83,7 @@ type LocalModelSelection = {
   aliases: string[];
   requestedContextLength?: number | null;
   isMlx?: boolean;
-  /** Requested budget: the effective one folds in LLAMA_ARG_THINK_BUDGET*, so comparing it would reload forever. */
+  /** Requested budget: the effective one includes LLAMA_ARG_THINK_BUDGET*; comparing it reloads forever. */
   reasoningBudget?: number;
   reasoningBudgetMessage?: string;
 };
@@ -233,7 +233,7 @@ function localSelectionMatchesActive(input: {
   );
 }
 
-/** One blob has three spellings and can carry two tags, so the server settles a mismatch. */
+/** A blob has three spellings, maybe two tags: the server settles mismatches. */
 async function localSelectionMatchesResident(input: {
   target: string;
   ggufVariant: string;
@@ -403,7 +403,7 @@ async function loadLocalModelSelection(
 async function loadLocalModelForRecipe(
   selection: LocalModelSelection,
 ): Promise<string | null> {
-  // The load would replace the model that the running job generates with.
+  // The load would replace the running job's model.
   if (await isRecipeJobRunning().catch(() => false)) {
     return "Another recipe run is still in progress. Wait for it to finish or cancel it first.";
   }
@@ -727,7 +727,7 @@ export function useRecipeExecutions({
 
     resetForRecipe(recipeId);
 
-    // Seed previewRows from the loaded run.rows, since the rebuilt payload hardcodes 5.
+    // Seed previewRows from loaded run.rows: the rebuilt payload hardcodes 5.
     if (
       typeof initialRunRows === "number" &&
       Number.isFinite(initialRunRows) &&

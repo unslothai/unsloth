@@ -9,7 +9,7 @@ import re
 from core.inference.context_window import (
     _without_named_lines,
     estimate_messages_tokens_dense,
-    goes_on_from_notes,
+    is_loop_notice,
     newest_users_group,
     window_groups,
 )
@@ -59,7 +59,11 @@ _CONTINUATIONS = frozenset(
     }
 )
 # Keyboards autocorrect "..." to U+2026.
-_PUNCTUATION = re.compile(r"[\s\.,!\?;:\-–—\u2025\u2026]+")
+_MARKS = r"\s\.,!\?;:\-–—\u2025\u2026"
+_PUNCTUATION = re.compile(f"[{_MARKS}]+")
+_MANY_WORDS = re.compile(
+    f"[{_MARKS}]*(?:[^{_MARKS}]+[{_MARKS}]+){{{max(len(c.split()) for c in _CONTINUATIONS)}}}[^{_MARKS}]"
+)
 
 # Words that cannot name a request's subject. Negation left out, as in store._ARCHIVE_STOPWORDS.
 _FUNCTION_WORDS = frozenset(
@@ -88,7 +92,7 @@ def _text_of(message: dict) -> str:
         parts = []
         for part in content:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
-                # Studio's lines beside a tool's pictures hold file names, not the user's words.
+                # Image notes hold file names, not the user's words.
                 if not _is_image_turn_note(part["text"]):
                     parts.append(part["text"])
         return strip_current_date_update_note("\n".join(parts))
@@ -106,13 +110,15 @@ def _has_non_text_part(message: dict) -> bool:
 
 
 def is_substantive(message: dict, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
-    if message.get("role") != "user" or goes_on_from_notes(message):
+    if message.get("role") != "user" or is_loop_notice(message):
         return False
     if _has_non_text_part(message):
         return True
     text = _text_of(message).strip()
     if len(text) < min_chars:
         return False
+    if _MANY_WORDS.match(text):
+        return True
     normalised = _PUNCTUATION.sub(" ", text.lower()).strip()
     return normalised not in _CONTINUATIONS
 
@@ -163,7 +169,6 @@ def pinned_instruction_ids(
     max_tokens: int = PIN_MAX_TOKENS,
     prompt_target: int | None = None,
 ) -> set[int]:
-    """Instructions over max_tokens are skipped whole."""
     if groups <= 0 or not messages:
         return set()
     ceiling = max_tokens

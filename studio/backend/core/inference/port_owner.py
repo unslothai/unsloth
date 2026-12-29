@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Who listens on a local server's port. Imports little: flm_host.py loads it in its own process."""
-
 from __future__ import annotations
 
 import socket
@@ -40,11 +38,10 @@ def listener_is_ours(
     bind_host = None,
     windows: Optional[bool] = None,
 ) -> tuple[bool, str]:
-    """(False, why) when the port is demonstrably foreign; an owner that cannot be read counts as ours."""
+    """An unreadable owner counts as ours."""
     pid = getattr(process, "pid", None)
     if not isinstance(pid, int) or not isinstance(port, int):
         return True, ""
-    # A child that already exited cannot be the server that answered.
     poll = getattr(process, "poll", None)
     if callable(poll) and poll() is not None:
         return False, ""
@@ -71,7 +68,7 @@ def listener_is_ours(
             return False
         if conn.status == psutil.CONN_LISTEN:
             return True
-        # Windows can report the live listener as NONE: a TCP socket with no peer still is one.
+        # Windows can report a listener as NONE.
         return (
             windows
             and conn.status == psutil.CONN_NONE
@@ -94,7 +91,7 @@ def listener_is_ours(
 
     def _named_holders() -> list[int]:
         try:
-            # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
+            # pid 0: unknown owner on Windows.
             return [
                 conn.pid
                 for conn in psutil.net_connections(kind = "inet")
@@ -106,11 +103,9 @@ def listener_is_ours(
     holders = None
     try:
         root = psutil.Process(pid)
-        # The launched process first: its children cost a look at every process on the machine.
         if _member_listens(root):
             return True, ""
         if windows:
-            # Here the socket table is quick (0.3 ms) and any question about parents slow (135 ms).
             holders = _named_holders()
             if not holders:
                 return True, ""
@@ -123,7 +118,7 @@ def listener_is_ours(
         return True, ""
     tree_pids = {pid, *(child.pid for child in children)}
     foreign = None
-    # Look at every holder: a foreign one listed before ours must not refuse our start.
+    # A foreign holder listed first must not refuse us.
     for holder in _named_holders() if holders is None else holders:
         if holder in tree_pids or has_ancestor(holder, pid):
             return True, ""

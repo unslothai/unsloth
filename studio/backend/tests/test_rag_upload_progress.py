@@ -4,6 +4,7 @@
 import runpy
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -456,6 +457,8 @@ def test_an_import_waiting_to_index_does_not_hold_up_an_upload(
     rag_home, stub_embeddings, monkeypatch
 ):
     monkeypatch.setattr(ingestion, "_UPLOADS_IN_FLIGHT", 2)
+    # A worker an earlier test left behind still holds its own entry in the shared one.
+    monkeypatch.setattr(ingestion, "_upload_slots", weakref.WeakValueDictionary())
     imported = threading.Semaphore(0)
     scopes = [store.kb_scope("A"), store.kb_scope("A"), store.kb_scope("B")]
     waiting = [
@@ -535,6 +538,8 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
     rag_home, stub_embeddings, monkeypatch
 ):
     monkeypatch.setattr(ingestion, "_UPLOADS_IN_FLIGHT", 3, raising = False)
+    # Its own: a worker an earlier test left running still holds a slot in the shared one.
+    monkeypatch.setattr(ingestion, "_upload_slots", weakref.WeakValueDictionary())
     release, full, lock = threading.Event(), threading.Event(), threading.Lock()
     running = {"now": 0, "peak": 0}
     real = parsers.parse
@@ -555,10 +560,17 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
                 running["now"] -= 1
 
     monkeypatch.setattr(parsers, "parse", slow)
+    # Every thread, not ``_workers``: a finished job leaves that before it gives up its slot.
+    workers, real_thread = [], ingestion.account_thread
+
+    def account_thread(*args, **kwargs):
+        workers.append(real_thread(*args, **kwargs))
+        return workers[-1]
+
+    monkeypatch.setattr(ingestion, "account_thread", account_thread)
     many, chat = store.kb_scope("A"), store.thread_scope("B")
     try:
         started = [_upload(rag_home, many, f"{n}.txt") for n in range(12)]
-        workers = [ingestion._workers[job] for _, job in started]
         assert full.wait(30)
         chat_doc, chat_job = _upload(rag_home, chat, "chat.txt")
         list(ingestion.job_events(chat_job))
@@ -577,6 +589,7 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
         release.set()
     for worker in workers:
         worker.join(60)
+    assert len(workers) == 13 and not any(worker.is_alive() for worker in workers)
     assert running["peak"] == 3
     states = [ingestion.get_job_status(job)["status"] for _, job in started]
     assert states.count("completed") == 11 and states[waiting[1]] == "cancelled"

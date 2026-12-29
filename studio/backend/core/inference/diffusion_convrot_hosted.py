@@ -87,12 +87,12 @@ def _targets(transformer: Any, family: Optional[str]) -> tuple[list, list]:
 
 def _host_has_room(modules: list, *, copies: int) -> bool:
     """Codes kept in host RAM: rotated ones are private memory, the file's own pages were reclaimable."""
-    from .diffusion_memory import _available_system_memory_mib
+    from .diffusion_memory import _allocatable_host_memory_mib
 
     need = sum(m.weight.qdata.numel() for _n, m in modules if m.weight.qdata.device.type == "cpu")
     if not need:
         return True
-    free = _available_system_memory_mib()
+    free = _allocatable_host_memory_mib()
     return free is not None and free >= copies * (need >> 20) + _HOST_RESERVE_MIB
 
 

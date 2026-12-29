@@ -410,6 +410,34 @@ def test_idle_unload_spares_pinned_and_filling_slots(backends, monkeypatch):
     assert model_slots.slots == []
 
 
+@pytest.mark.parametrize(
+    "primary, extra, shown",
+    [
+        (None, None, None),
+        (False, False, False),
+        (False, True, True),
+        (True, False, True),
+        (None, True, True),
+        (False, None, False),
+    ],
+)
+def test_the_status_tells_a_memory_squeeze_of_any_loaded_model(
+    backends, monkeypatch, primary, extra, shown
+):
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        return InferenceStatusResponse(
+            active_model = llama.model_identifier, gpu_memory_squeezed = llama.gpu_memory_squeezed
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    backends[0].gpu_memory_squeezed = primary
+    backends[1].llama.gpu_memory_squeezed = extra
+    assert asyncio.run(inf.get_status("s")).gpu_memory_squeezed is shown
+    named = asyncio.run(inf.get_status("s", model = "org/B-GGUF"))
+    assert named.gpu_memory_squeezed is extra
+
+
 def test_status_describes_the_named_slot_and_lists_the_rest(backends, monkeypatch):
     async def slot_status(subject):
         return InferenceStatusResponse(active_model = inf.get_llama_cpp_backend().model_identifier)

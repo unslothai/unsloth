@@ -241,6 +241,19 @@ def tensor_parallel_env_load(fn):
         if layout is None or _DEPTH["load"]:
             return fn(*args, **kwargs)
         values = _bound(fn, args, kwargs)
+        int8_stages = False
+        other = ("full_finetuning", "qat_scheme", "fast_inference")
+        if layout.pp > 1 and _int8_lora(values) and not any(values.get(k) for k in other):
+            from . import int8_lora_stage
+            int8_stages = int8_lora_stage.plain_pipeline_launch()
+            if int8_stages:  # a 16-bit load; each stage converts its own layers at the first step
+                from .float8_training import refuse_int8_lora_of_quantized
+
+                refuse_int8_lora_of_quantized(
+                    _four_bit(values, fn), values.get("load_in_8bit"), values.get("load_in_fp8")
+                )
+                kwargs = {**kwargs, "float8_training": None}
+                values = _bound(fn, args, kwargs)
         what = (
             "tensor parallel"
             if layout.pp == 1
@@ -318,6 +331,8 @@ def tensor_parallel_env_load(fn):
                         out = fn(*args, **kwargs)
             finally:
                 _DEPTH["load"] -= 1
+            if int8_stages:
+                int8_lora_stage.ask(out[0] if isinstance(out, tuple) else out)
             return _check_pipeline_model(out, layout)
         mesh = layout.tp_mesh
         from .ep_native import ep_env_size

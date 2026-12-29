@@ -104,7 +104,7 @@ def _send_path_slice() -> str:
     prelude = (
         "export async function buildSendPathOutbound(messages: any, isExternalRequest: boolean) {\n"
         "  const supportsStudioToolsForThisTurn = false, studioLocalCodeTools: string[] = [];\n"
-        "  const sandboxSessionId = undefined;\n"
+        "  const sandboxSessionId = undefined, projectFolder = undefined;\n"
         # An ordinary chat: prepareCharacterRun (stubbed in HARNESS) answers null.
         "  const resolvedThreadId = undefined, runConfig = undefined;\n"
         "  const characterTurn = null, speakerModelMeta = undefined;\n"

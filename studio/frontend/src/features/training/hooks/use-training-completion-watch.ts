@@ -40,7 +40,7 @@ export function useTrainingCompletionWatch(): void {
           runtime.applyStatus(status);
         }
       } catch {
-        // Transient network/auth hiccup; the next tick retries.
+        // Next tick retries.
       }
     });
 

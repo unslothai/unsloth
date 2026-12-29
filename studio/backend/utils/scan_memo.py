@@ -12,7 +12,7 @@ from typing import Any, Callable, Hashable, Iterator, Optional, TypeVar
 
 _T = TypeVar("_T")
 
-# to_thread copies the context, so a scan's threads share the dict.
+# to_thread copies the context, so scan threads share the dict.
 _scope: ContextVar[Optional[dict]] = ContextVar("studio_scan_memo", default = None)
 # Marks an ended scope so outliving tasks or threads stop using it.
 _CLOSED = object()

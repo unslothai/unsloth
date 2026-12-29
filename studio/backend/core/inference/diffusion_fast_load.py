@@ -774,8 +774,8 @@ def _windows_rocm_igpu_ring(device: Any) -> bool:
 
 
 def _mapped_only_ring(device: Any) -> bool:
-    """RTX Spark: the ring takes only mapped-file weights, as the stock ``.to()`` faults those in on one thread."""
-    if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_SPARK_ENV):
+    """RTX/DGX Spark: stock ``.to()`` faults mapped weights one by one (0.13 GB/s even cached), so the ring takes them."""
+    if sys.platform not in ("win32", "linux") or not _switch_on(FAST_UPLOAD_SPARK_ENV):
         return False
     from .host_pinning import cuda_is_integrated
 
@@ -783,9 +783,9 @@ def _mapped_only_ring(device: Any) -> bool:
 
 
 def _with_mapped_weights(sources: list[Any], groups: list[list[Any]]) -> list[Any]:
-    from .mapped_file_read import mapped_file_reader
+    from .mapped_file_read import file_mappings
 
-    reader = mapped_file_reader(sources)
+    reader = file_mappings(sources)
     if reader is None:
         return []
     try:
@@ -830,6 +830,55 @@ def mapped_upload(
     except Exception:  # noqa: BLE001
         wanted = False
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
+
+
+def move_pipeline(
+    pipe: Any,
+    device: Any,
+    logger: Any = None,
+) -> None:
+    components = getattr(pipe, "components", None)
+    modules = list(components.values()) if isinstance(components, dict) else []
+    with mapped_upload(modules, device, logger = logger):
+        pipe.to(device)
+
+
+def _all_in_page_table(tensors: Sequence[Any]) -> list[bool]:
+    page = os.sysconf("SC_PAGE_SIZE")
+    fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+    try:
+        found = []
+        for t in tensors:
+            nbytes = t.numel() * t.element_size()
+            steps = min(64, nbytes // page + 1)
+            offsets = (
+                {(nbytes - 1) * k // max(1, steps - 1) for k in range(steps)} if nbytes else ()
+            )
+            # Bit 63 of an entry: the page is present.
+            found.append(
+                all(
+                    os.pread(fd, 8, (t.data_ptr() + offset) // page * 8)[7] & 0x80
+                    for offset in offsets
+                )
+            )
+        return found
+    finally:
+        os.close(fd)
+
+
+def mapped_tensors_to_device(tensors: Sequence[Any], device: Any) -> Optional[list[Any]]:
+    """Tensors this process does not fully hold go through the ring (stock copies crawl); None: use ``.to()``."""
+    try:
+        if not tensors or not _mapped_only_ring(device):
+            return None
+        held = [False] * len(tensors)
+        if sys.platform == "linux":
+            with contextlib.suppress(OSError, IndexError):
+                held = _all_in_page_table(tensors)
+        ring = iter(_ring_copy([t for t, ok in zip(tensors, held) if not ok], device))
+        return [t.to(device) if ok else next(ring) for t, ok in zip(tensors, held)]
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _commit_room_mib() -> Optional[int]:
@@ -1012,6 +1061,25 @@ def _same_device(a: Any, b: Any) -> bool:
     return index_a == index_b
 
 
+def _file_views(modules: Sequence[Any], device: Any) -> Any:
+    try:
+        if _windows_rocm_igpu_ring(device):
+            from utils.hardware import rocm_windows_apu_own_free_bytes
+
+            from .mapped_file_read import mapped_file_read_enabled, read_only_file_views
+
+            own = rocm_windows_apu_own_free_bytes(device)
+            if own is not None and mapped_file_read_enabled():
+                total = sum(
+                    t.numel() * t.element_size() for t in _upload_candidates(modules, device)
+                )
+                if total <= own:
+                    return read_only_file_views(modules)
+    except Exception:  # noqa: BLE001
+        pass
+    return contextlib.nullcontext(0)
+
+
 @contextlib.contextmanager
 def fast_upload(
     modules: Sequence[Any],
@@ -1019,6 +1087,12 @@ def fast_upload(
     *,
     logger: Any = None,
 ) -> Iterator[int]:
+    with _file_views(modules, device), _upload(modules, device, logger) as staged:
+        yield staged
+
+
+@contextlib.contextmanager
+def _upload(modules: Sequence[Any], device: Any, logger: Any) -> Iterator[int]:
     staged: dict[int, tuple[Any, Any]] = {}
     mode = copies = None
     failed = False

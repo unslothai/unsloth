@@ -4,6 +4,7 @@
 import importlib.util
 import re
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -358,7 +359,10 @@ class TestRdna1CountsAsCoveredEverywhereItIsRouted:
     def test_the_backend_can_repair_an_rdna1_card_on_windows(self, name, expected, monkeypatch):
         import importlib.util as _ilu
 
-        spec = _ilu.spec_from_file_location("hardware_rdna1_route", _HARDWARE_PY)
+        package = types.ModuleType("hardware_rdna1_route")
+        package.__path__ = [str(_HARDWARE_PY.parent)]
+        monkeypatch.setitem(sys.modules, package.__name__, package)
+        spec = _ilu.spec_from_file_location("hardware_rdna1_route.hardware", _HARDWARE_PY)
         hw = _ilu.module_from_spec(spec)
         spec.loader.exec_module(hw)
         monkeypatch.setattr(hw.platform, "system", lambda: "Windows")

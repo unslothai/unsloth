@@ -16,13 +16,9 @@ const MODEL = "unsloth/Muse-Glimmer-30B-unsloth-bnb-4bit";
 
 const BEFORE_INSTALL: TransformersUpgradeCheck = {
   upgrade: {
-    // biome-ignore lint/style/useNamingConvention: API schema
     model_type: "muse_glimmer",
-    // biome-ignore lint/style/useNamingConvention: API schema
     pypi_version: "5.15.0",
-    // biome-ignore lint/style/useNamingConvention: API schema
     supported_in_pypi: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     supported_in_main: true,
   },
   requiresTrustRemoteCode: true,

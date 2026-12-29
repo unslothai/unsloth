@@ -237,6 +237,11 @@ from utils.current_date_prompt_settings import (
     get_current_date_prompt_enabled,
     set_current_date_prompt_enabled,
 )
+from utils.network_firewall import (
+    add_site as add_network_firewall_site_to,
+    get_network_firewall,
+    set_network_firewall,
+)
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
     get_trusted_tool_folders,
@@ -271,6 +276,7 @@ from utils.embedding_model_settings import (
     set_rag_embedding_model,
     validate_embedding_model,
 )
+from utils.reranker_settings import get_reranker_enabled, set_reranker_enabled
 from utils.stt_device_settings import set_stt_device
 from utils.hf_cache_settings import cache_status, get_hf_cache_paths, set_hf_cache_home
 from utils.project_workspace_settings import get_projects_home_status, set_projects_home
@@ -282,7 +288,11 @@ from utils.llama_cpp_path_settings import (
 from utils.media_generation_preset_settings import (
     delete_media_generation_preset,
     get_media_generation_preset_settings,
+    get_image_examples,
+    get_media_model_settings,
     set_media_generation_preset_settings,
+    set_image_examples,
+    set_media_model_settings,
     upsert_media_generation_preset,
 )
 
@@ -706,6 +716,63 @@ def delete_custom_generation_preset(
         raise HTTPException(status_code = 422, detail = "Invalid preset name")
     delete_media_generation_preset(kind, name)
     return {"deleted": True}
+
+
+class MediaModelSettings(BaseModel):
+    """The steps, guidance and size a user keeps for one model."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    steps: int = Field(ge = 1, le = 100)
+    guidance: float = Field(ge = 0, le = 20)
+    width: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+    height: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+
+
+class MediaModelSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    kind: Literal["image", "video"]
+    model: str = Field(min_length = 1, max_length = 4096)
+    settings: Optional[MediaModelSettings] = None
+
+
+@_account_settings_router.get("/media-model-settings")
+def read_media_model_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, list]:
+    return get_media_model_settings()
+
+
+@_account_settings_router.put("/media-model-settings")
+def update_media_model_settings(
+    payload: MediaModelSettingsUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, list]:
+    settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None
+    return set_media_model_settings(payload.kind, payload.model, settings)
+
+
+class ImageExamplesUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    examples: dict[
+        Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")],
+        Optional[Literal["starred", "removed"]],
+    ] = Field(max_length = 100)
+
+
+@_account_settings_router.get("/image-examples")
+def read_image_examples(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, dict[str, str]]:
+    return {"examples": get_image_examples()}
+
+
+@_account_settings_router.put("/image-examples")
+def update_image_examples(
+    payload: ImageExamplesUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, dict[str, str]]:
+    return {"examples": set_image_examples(payload.examples)}
 
 
 class MultiModelPayload(BaseModel):
@@ -3490,6 +3557,18 @@ class EmbeddingDevicePayload(BaseModel):
     device: Literal["auto", "cpu", "gpu"]
 
 
+class RerankerPayload(BaseModel):
+    enabled: StrictBool
+
+
+class RerankerResponse(BaseModel):
+    enabled: bool
+    downloaded: bool
+    repo: str
+    file: str
+    size_bytes: Optional[int] = None
+
+
 class SttDevicePayload(BaseModel):
     device: Literal["auto", "cpu", "gpu"]
     only_if_unset: bool = False
@@ -3819,6 +3898,18 @@ def _cached_embedding_gguf(candidates: list[str], *, require_variant: bool) -> O
     return None
 
 
+def _cached_embedding_gguf_size(repo: str) -> Optional[int]:
+    from pathlib import Path
+    from core.rag.embed_llama_server import LlamaServerBackend
+    from utils.models.model_config import colocated_split_shards
+
+    try:
+        path = LlamaServerBackend._resolve_cached_gguf(repo, require_variant = False)
+        return sum(shard.stat().st_size for shard in colocated_split_shards(Path(path))[0])
+    except Exception:  # noqa: BLE001 - size is advisory, never a blocker
+        return None
+
+
 def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
     from pathlib import Path, PurePosixPath
     from core.rag.embed_llama_server import LlamaServerBackend
@@ -4124,6 +4215,7 @@ def _resolve_embedding_model_plan(
             backend = backend,
             download_repo = cached_repo,
             cached = True,
+            size_bytes = _cached_embedding_gguf_size(cached_repo),
         )
     plan = _remote_embedding_gguf_plan(candidates, token) or _search_hub_for_gguf(resolved, token)
     if plan is None:
@@ -4137,6 +4229,7 @@ def _resolve_embedding_model_plan(
                 backend = backend,
                 download_repo = cached_repo,
                 cached = True,
+                size_bytes = _cached_embedding_gguf_size(cached_repo),
             )
         st_allowed = _sentence_transformers_fallback_allowed(resolved)
         st_unloadable = st_allowed and not _sentence_transformers_can_load(resolved, token)
@@ -4170,6 +4263,7 @@ def _resolve_embedding_model_plan(
             download_repo = repo,
             files = files,
             cached = True,
+            size_bytes = _cached_embedding_gguf_size(repo),
         )
     return EmbeddingModelResolveResponse(
         embedding_model = resolved,
@@ -4420,11 +4514,50 @@ def update_embedding_device(
         )
     if set_embedding_device(payload.device):
         from core.rag import embeddings
+
         embeddings.release_backend()
+        from core.rag import reranker
+
+        reranker.release()
     logger.info(
         "settings.embedding_device_updated subject=%s device=%s", current_subject, payload.device
     )
     return _embedding_model_response()
+
+
+def _reranker_response() -> RerankerResponse:
+    from core.rag import reranker
+    return RerankerResponse(
+        enabled = get_reranker_enabled(),
+        downloaded = reranker.downloaded(),
+        repo = reranker.RERANK_REPO,
+        file = reranker.model_file(),
+        size_bytes = reranker.model_size_bytes(),
+    )
+
+
+@_owner_settings_router.get("/reranker", response_model = RerankerResponse)
+def get_reranker(current_subject: str = Depends(get_current_subject)) -> RerankerResponse:
+    return _reranker_response()
+
+
+@_owner_settings_router.put("/reranker", response_model = RerankerResponse)
+def update_reranker(
+    payload: RerankerPayload, current_subject: str = Depends(get_current_subject)
+) -> RerankerResponse:
+    """Never downloads: the UI fetches the file through the download manager."""
+    from core.rag import reranker
+
+    if payload.enabled and not _llama_runtime_available():
+        raise HTTPException(
+            status_code = 409,
+            detail = "Reranking needs llama.cpp, which is not installed. Install it in Settings first.",
+        )
+    set_reranker_enabled(payload.enabled)
+    if not payload.enabled:
+        reranker.release()
+    logger.info("settings.reranker_updated subject=%s enabled=%s", current_subject, payload.enabled)
+    return _reranker_response()
 
 
 @_owner_settings_router.get("/stt-device", response_model = SttDeviceResponse)
@@ -4560,6 +4693,43 @@ class TrustedToolFoldersPayload(BaseModel):
 
 class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
+
+
+class NetworkFirewallPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    mode: Optional[Literal["open", "ask", "allowlist"]] = None
+    allowed_sites: Optional[list[StrictStr]] = None
+    blocked_sites: Optional[list[StrictStr]] = None
+
+
+class NetworkFirewallSitePayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    kind: Literal["allowed", "blocked"]
+    host: StrictStr = Field(min_length = 1, max_length = 253)
+
+
+class NetworkFirewallResponse(BaseModel):
+    mode: str
+    allowed_sites: list[str]
+    blocked_sites: list[str]
+    level: Literal["locked", "watched"]
+
+
+class NetworkConnection(BaseModel):
+    at: float
+    tool: str
+    host: str
+    port: int
+    verdict: str
+    sent: int
+    received: int
+    count: int
+
+
+class NetworkConnectionsResponse(BaseModel):
+    connections: list[NetworkConnection]
 
 
 class ChatMemoryPayload(BaseModel):
@@ -5011,6 +5181,96 @@ def update_trusted_tool_folders_setting(
         "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
     )
     return TrustedToolFoldersResponse(folders = folders)
+
+
+def _network_firewall_response(stored: dict) -> NetworkFirewallResponse:
+    from auth.policy import installation_has_managed_accounts
+    from core.inference import os_sandbox
+
+    # Managed accounts use environment-based routing, so report watched install-wide.
+    locked = not installation_has_managed_accounts() and os_sandbox.network_confinement_available()
+    return NetworkFirewallResponse(**stored, level = "locked" if locked else "watched")
+
+
+@_owner_settings_router.get("/network-firewall", response_model = NetworkFirewallResponse)
+def get_network_firewall_setting(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = get_network_firewall()
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            "Could not read the network settings.",
+            event = "settings.network_firewall_read_failed",
+            log = logger,
+        ) from exc
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.put("/network-firewall", response_model = NetworkFirewallResponse)
+def update_network_firewall_setting(
+    payload: NetworkFirewallPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = set_network_firewall(
+            mode = payload.mode,
+            allowed_sites = payload.allowed_sites,
+            blocked_sites = payload.blocked_sites,
+        )
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid network settings."),
+            event = "settings.update_network_firewall_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.network_firewall_updated subject=%s mode=%s allowed=%s blocked=%s",
+        current_subject,
+        stored["mode"],
+        len(stored["allowed_sites"]),
+        len(stored["blocked_sites"]),
+    )
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.post("/network-firewall/site", response_model = NetworkFirewallResponse)
+def add_network_firewall_site(
+    payload: NetworkFirewallSitePayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = add_network_firewall_site_to(f"{payload.kind}_sites", payload.host)
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid website."),
+            event = "settings.add_network_firewall_site_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.network_firewall_site_added subject=%s list=%s", current_subject, payload.kind
+    )
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.get(
+    "/network-firewall/connections", response_model = NetworkConnectionsResponse
+)
+def get_network_firewall_connections(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkConnectionsResponse:
+    from state.network_requests import recent_connections
+    return NetworkConnectionsResponse(connections = recent_connections())
 
 
 def _chat_memory_response() -> ChatMemoryResponse:
@@ -5703,6 +5963,7 @@ class ChatPrefsPayload(BaseModel):
     sendShortcut: Optional[Literal["enter", "mod-enter-multiline", "mod-enter"]] = None
     followUpBehavior: Optional[Literal["queue", "steer"]] = None
     confirmDeleteChats: Optional[bool] = None
+    confirmDeleteMessages: Optional[bool] = None
     alwaysDeleteChatFiles: Optional[bool] = None
     showResponseModel: Optional[bool] = None
     showLinkPreviews: Optional[bool] = None

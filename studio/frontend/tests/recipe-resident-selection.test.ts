@@ -20,7 +20,6 @@ const chat = {
     chat.statusFor.push(model);
     return Promise.resolve(chat.status);
   },
-  // biome-ignore lint/style/useNamingConvention: api schema
   validateModel: (request: { model_path: string }) => {
     chat.validated.push(request.model_path);
     return Promise.resolve({ valid: true, resident: chat.resident });
@@ -59,7 +58,6 @@ const LINK = "/home/u/.ollama/.studio_links/ab12cd34ef/llama3-latest.gguf";
 const REF = "ollama-manifest:%2Fh%2F.ollama%2Fmanifests%2Fllama3%2Flatest";
 
 async function loaded(target: string, resident: boolean): Promise<boolean> {
-  // biome-ignore lint/style/useNamingConvention: api schema
   chat.status = { model_identifier: REF, gguf_variant: "" };
   chat.validated = [];
   chat.resident = resident;
@@ -91,7 +89,6 @@ test("only a name that disagrees and is an Ollama one costs a request", async ()
 
 test("the primary of two loaded quants is loaded under its repo name", async () => {
   const repo = "unsloth/SmolLM2-135M-Instruct-GGUF";
-  // biome-ignore lint/style/useNamingConvention: api schema
   chat.status = { model_identifier: `${repo}:Q4_K_M`, gguf_variant: "Q4_K_M" };
   chat.validated = [];
   const selection = { target: repo, ggufVariant: "Q4_K_M", aliases: [] };
@@ -104,7 +101,6 @@ test("the primary of two loaded quants is loaded under its repo name", async () 
 
 test("a recipe asks status for its own quant, and only names a hub repo's quant", async () => {
   const repo = "unsloth/SmolLM2-135M-Instruct-GGUF";
-  // biome-ignore lint/style/useNamingConvention: api schema
   chat.status = { model_identifier: `${repo}:Q8_0`, gguf_variant: "Q8_0" };
   chat.statusFor = [];
   const selection = { target: repo, ggufVariant: "Q8_0", aliases: [] };

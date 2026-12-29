@@ -63,7 +63,7 @@ function findDeltaIndexSlot(
   return -1;
 }
 
-/** Providers restart tool_calls[].index per round: match id first, index slot only if unowned. */
+/** Index restarts per round: id first. */
 export function findStreamedToolCallPartIndex(
   parts: readonly StreamedToolCallPart[],
   partId: string | undefined,

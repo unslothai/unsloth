@@ -36,8 +36,13 @@ def companions_fit_beside_denoiser(pipe: Any, companions: Iterable[Any]) -> bool
         param = next(dits[0].parameters()) if dits else None
         if param is None or param.device.type != "cuda":
             return False
-        free, total = torch.cuda.mem_get_info(param.device)
-        from .diffusion_memory import _user_budget_reserve_mib, cuda_reusable_cache_bytes
+        from .diffusion_memory import (
+            _user_budget_reserve_mib,
+            cuda_mem_get_info,
+            cuda_reusable_cache_bytes,
+        )
+
+        free, total = cuda_mem_get_info(param.device)
 
         idle = cuda_reusable_cache_bytes(param.device)
 

@@ -74,7 +74,7 @@ def mapped_host_mib(modules: Any) -> int:
 
 
 def _host_storages(tensor: Any, depth: int = 0) -> list:
-    """A traceable subclass (torchao int8 / fp8) has no storage of its own; its inner tensors do."""
+    """A torchao int8 / fp8 tensor has no storage of its own; its inner tensors do."""
     flatten = getattr(type(tensor), "__tensor_flatten__", None)
     if flatten is not None and depth < 4:
         try:
@@ -165,7 +165,7 @@ def _compile_threads_knob() -> Any:
 
 
 def _reset_compile_pool(logger: Any = None, *, rewarm: bool = True) -> bool:
-    """AsyncCompile caches its pool, so a new worker count only reaches a pool started after it."""
+    """AsyncCompile caches its pool, so a new worker count needs a new pool."""
     try:
         from torch._dynamo import convert_frame
         from torch._inductor import async_compile as ac

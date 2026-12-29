@@ -101,7 +101,9 @@ def _named_parameters(model):
 
 
 def _trainables(model):
-    return [(n, p) for n, p in _named_parameters(model) if p.requires_grad]
+    from .pp_native import tied_copy_of
+    copy = tied_copy_of(model)
+    return [(n, p) for n, p in _named_parameters(model) if p.requires_grad and p is not copy]
 
 
 def _tree_keys(model):
@@ -534,6 +536,18 @@ def _normalize_entry(
     return out
 
 
+class _SavedEntry:
+    """Float32 moments are built on each dense() call: all of them would not fit on a full card."""
+
+    def __init__(self, raw, eps, shape):
+        self.raw, self.eps, self.shape = raw, eps, shape
+        self.tensors = self.step = None
+
+    def dense(self):
+        entry = _normalize_entry(self.raw, self.eps)
+        return entry and {k: _like(v, self.shape) for k, v in entry.items()}
+
+
 def _local_state(optimizer, raw = None):
     inner = _inner(optimizer)
     if _is_bnb(inner) and not _is_bnb_adam(inner):
@@ -545,11 +559,11 @@ def _local_state(optimizer, raw = None):
     out = {}
     for index, entry in raw["state"].items():
         p = flat[index]
-        entry = _normalize_entry(entry, eps_of[index])
+        local = _local(p)
+        saved = _SavedEntry(entry, eps_of[index], tuple(local.shape))
+        entry = saved.dense()
         if entry is None:
             return None, f"{type(inner).__name__} keeps state that is not two Adam moments"
-        local = _local(p)
-        entry = {k: _like(v, tuple(local.shape)) for k, v in entry.items()}
         for key, value in entry.items():
             if torch.is_tensor(value) and value.ndim > 0:
                 shape = tuple(_local(value).shape) if _is_dtensor(value) else tuple(value.shape)
@@ -558,7 +572,9 @@ def _local_state(optimizer, raw = None):
                         None,
                         f"{type(inner).__name__} state '{key}' is not shaped like its parameter",
                     )
-        out[p] = entry
+        saved.tensors = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
+        saved.step = entry.get("step")
+        out[p] = saved
     return out, None
 
 
@@ -723,9 +739,9 @@ def portable_optimizer_state(
     for n, p in _trainables(model):
         entry = state.get(p)
         if entry is not None:
-            schema[n] = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
-            if _ep_layout(p) is not None and "step" in entry:
-                clocks[n] = float(entry["step"])
+            schema[n] = entry.tensors
+            if _ep_layout(p) is not None and "step" in entry.tensors:
+                clocks[n] = float(entry.step)
         elif _ep_layout(p) is not None:
             clocks[n] = 0.0
     every = _all_gather_object((schema, clocks))
@@ -751,7 +767,7 @@ def portable_optimizer_state(
         keys = union.get(n)
         if keys is None:
             continue
-        entry = state.get(p) or {}
+        entry = state[p].dense() if p in state else {}
         full = {}
         for key in sorted(keys):
             if keys[key]:
@@ -1651,8 +1667,11 @@ def _remap_embedding_bits(
     else:
         decay = set(trainer.get_decay_parameter_names(trainer.model))
         plain = [[], []]
+        from .pp_native import tied_copy_of
+
+        copy = tied_copy_of(trainer.model)
         for name, p in trainer.model.named_parameters():
-            if p.requires_grad:
+            if p.requires_grad and p is not copy:
                 plain[int(name not in decay)].append(p)
     if split_groups is not None:
         # Newer Trainer splits by mesh in first-seen order before AdamW4bit moves embeddings; older leaves it to TP.

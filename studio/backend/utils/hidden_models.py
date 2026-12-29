@@ -16,7 +16,6 @@ _HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][\w.\-]*/[\w.\-]+$")
 _PROBE_REPO_ID = "ggml-org/models"
 # Keeps ".gguf" so unrelated finetune repos named stories260K are not hidden.
 _PROBE_FILENAME = "stories260k.gguf"
-# Old cached defaults stay hidden after settings changes.
 _DEFAULT_EMBEDDING_REPO_IDS = {
     "unsloth/bge-small-en-v1.5",
     "unsloth/bge-small-en-v1.5-GGUF",
@@ -217,10 +216,13 @@ def _path_basename_is_default_embedder(value: str) -> bool:
 
 
 def is_selected_embedder(repo_id: str | None) -> bool:
-    """Settings-picked embedder only; the Hub keeps it as a deletable non-chat row."""
+    """Settings-picked embedder or the reranker; the Hub keeps it as a deletable non-chat row."""
     if not repo_id or not _HF_REPO_ID_RE.match(repo_id):
         return False
     from core.rag import config as rag_config
+
+    if repo_id.lower() == rag_config.RERANK_REPO.lower():
+        return True
 
     defaults = {
         rag_config.EMBEDDING_MODEL.lower(),
@@ -244,6 +246,7 @@ def is_hidden_model(*values: str | None) -> bool:
         *_HIDDEN_STT_REPO_IDS_LOWER,
         *_HIDDEN_AUDIO_CPP_REPO_IDS_LOWER,
         *decision_api_repo_ids(),
+        rag_config.RERANK_REPO.lower(),
     }
     exact_paths: list[str] = []
     for model in {

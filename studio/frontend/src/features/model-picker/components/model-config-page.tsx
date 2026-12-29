@@ -1568,12 +1568,15 @@ function ParallelSlotsRow({
   hint,
   focusOnMount = false,
   served = null,
+  loaded = null,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   hint: TranslationKey;
   focusOnMount?: boolean;
   served?: number | null;
+  /** The number set by hand for the running model, and the number it runs with. */
+  loaded?: { asked: number; running: number } | null;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1593,6 +1596,11 @@ function ParallelSlotsRow({
       <div className="flex min-w-0 items-center gap-1.5">
         <span className={LABEL_CLASS}>{t("modelConfigPage.parallel.label")}</span>
         <InfoHint>{t(hint)}</InfoHint>
+        {loaded && loaded.asked === config.nParallel && loaded.running !== loaded.asked && (
+          <span className="text-ui-11 text-muted-foreground">
+            {t("modelConfigPage.parallel.inUse", { value: loaded.running })}
+          </span>
+        )}
       </div>
       <input
         ref={inputRef}
@@ -2468,6 +2476,7 @@ function GgufAdvancedSettings({
   served: {
     kvCacheDtype: string | null;
     parallelSlots: number | null;
+    slotsByHand: { asked: number; running: number } | null;
     nBatch: number | null;
     nUbatch: number | null;
   } | null;
@@ -2685,6 +2694,7 @@ function GgufAdvancedSettings({
         hint={GGUF_PARALLEL_HINT}
         focusOnMount={focusParallelSlots}
         served={served?.parallelSlots}
+        loaded={served?.slotsByHand}
       />
 
       {!isDiffusion && (
@@ -5046,6 +5056,10 @@ export function ModelConfigPage({
                           loadedConfig?.kvCacheDtype == null ? effectiveKv : null,
                         parallelSlots:
                           loadedConfig?.nParallel == null ? loadedParallelSlots : null,
+                        slotsByHand:
+                          loadedConfig?.nParallel != null && loadedParallelSlots != null
+                            ? { asked: loadedConfig.nParallel, running: loadedParallelSlots }
+                            : null,
                         nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
                         nUbatch:
                           loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,

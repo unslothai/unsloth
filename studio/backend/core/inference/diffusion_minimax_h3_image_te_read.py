@@ -22,6 +22,16 @@ def _ring_bytes() -> int:
     return (CHUNK_BYTES + 2 * _PAGE) * CHUNKS + _PAGE
 
 
+def _page_locked(size: int) -> Any:
+    import torch
+
+    from . import diffusion_memory
+
+    if diffusion_memory.is_rocm_torch(torch):  # registering memory is unmeasured there
+        return torch.empty(size, dtype = torch.uint8, pin_memory = True)
+    return diffusion_memory.registered_pinned_empty(size)
+
+
 class EncoderReadAhead:
     def __init__(self, device: Any, hosts: Sequence[tuple], cached: Any, passing: Any) -> None:
         import torch
@@ -58,13 +68,10 @@ class EncoderReadAhead:
 
     def _allocate(self) -> None:
         import torch
-
-        from . import diffusion_memory
-
         stride = CHUNK_BYTES + 2 * _PAGE
         # an inference tensor could not be written by the reader threads
         with torch.inference_mode(False):
-            ring = diffusion_memory.registered_pinned_empty(_ring_bytes())
+            ring = _page_locked(_ring_bytes())
             if ring is None:
                 raise RuntimeError("no page-locked memory")
             at = -int(ring.data_ptr()) % _PAGE  # direct reads need whole pages
@@ -211,7 +218,13 @@ def encoder_read_ahead(
     return read_ahead(pipe, hosts, device)
 
 
-def read_ahead(owner: Any, hosts: Sequence[tuple], device: Any) -> Optional[EncoderReadAhead]:
+def read_ahead(
+    owner: Any,
+    hosts: Sequence[tuple],
+    device: Any,
+    *,
+    rocm: bool = False,
+) -> Optional[EncoderReadAhead]:
     """``hosts`` as in ``EncoderReadAhead``; ``owner`` keeps the measured disk speed for the next prompts."""
     from .pinned_file_read import _Pace, pinned_file_reader
 
@@ -219,8 +232,8 @@ def read_ahead(owner: Any, hosts: Sequence[tuple], device: Any) -> Optional[Enco
         return None
     # kept for the next prompts, so the disk is measured once per load
     pace = owner.__dict__.setdefault(PACE_ATTR, _Pace((READERS, 1, 0)))
-    passing = pinned_file_reader((host for host, _leaves in hosts), pace)
-    cached = pinned_file_reader((host for host, _leaves in hosts), _Pace((READERS,)))
+    passing = pinned_file_reader((host for host, _leaves in hosts), pace, rocm)
+    cached = pinned_file_reader((host for host, _leaves in hosts), _Pace((READERS,)), rocm)
     if passing is None or cached is None:
         return None
     # Without direct reads, or where the disk is slower with them, copies out of the mapping are faster.

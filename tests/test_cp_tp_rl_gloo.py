@@ -12,11 +12,11 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
-# Up to three training runs per test exceed CI's 330 s on a busy runner.
+# Up to 3 training runs per test may top CI's 330 s.
 pytestmark = pytest.mark.timeout(900)
 LAYERS = 2
 _MOE = ("mm:gemma4_moe", "mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
-# (one process, each cp rank) compiled layers; None: not compared. Qwen4 cp skips 2 of 3 layers.
+# (one process, each cp rank) compiled layers; None: uncompared.
 COMPILED = {
     "mm:qwen4_moe": (3, 1),
     "mm:qwen4_exp": (3, 1),
@@ -56,7 +56,8 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
         command, env = env, cwd = str(tmp), capture_output = True, text = True, timeout = 900
     )
     log = proc.stdout + proc.stderr
-    assert proc.returncode == 0, f"{layout}\n" + log[max(0, log.find("Traceback")) :][:8000]
+    start = max(0, log.find("Timeout (") if "Timeout (" in log else log.find("Traceback"))
+    assert proc.returncode == 0, f"{layout}\n" + log[start:][:8000]
     return [
         torch.load(tmp / f"{kind}_{world}_{rank}.pt", weights_only = False) for rank in range(world)
     ]
@@ -121,12 +122,14 @@ def reference(tmp_path_factory):
     return get
 
 
-def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
-    if kind == "grpo" and tuple(map(int, importlib.metadata.version("trl").split(".")[:2])) < (
-        0,
-        24,
-    ):
+def _skip_grpo_below_trl_0_24():
+    if tuple(map(int, importlib.metadata.version("trl").split(".")[:2])) < (0, 24):
         pytest.skip(reason = "GRPO context parallelism needs TRL >= 0.24 and is refused below it")
+
+
+def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
+    if kind == "grpo":
+        _skip_grpo_below_trl_0_24()
     batch = run.pop("batch", 4)
     compiled = run.pop("compile", False)
     tmp, one = reference(kind, arch, batch * dp, **run)
@@ -149,7 +152,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         assert res["cp_group"] == [first + tp * i for i in range(cp)], (rank, res["cp_group"])
         assert res["exchanges"] >= LAYERS * 2, (rank, res["exchanges"])
         assert res["total_batch"] == batch * dp
-        # Adapter and base layer are both Linear4bit.
+        # Adapter and base are both Linear4bit.
         assert res["four_bit"] == one["four_bit"] == (14 * LAYERS if run.get("four") else 0)
         ran = "block" if compiled and arch != "deepseek_v41" else "eager"
         assert res["ran"] == dict(one["ran"], compile = ran)
@@ -162,7 +165,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
                 )
         if kind != "grpo":
             if run.get("args", {}).get("packing"):
-                # Context parallel cuts packed rows as one long row.
+                # cp cuts packed rows as one long row.
                 assert 0 < max(res["seen"]) < batch * max(one["seen"]) // cp
             elif dp == 1:
                 # DeepSeek-V4.1 shards hold whole token pairs.
@@ -175,7 +178,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
             assert res["generated"] == [batch // cp] * 2, (rank, res["generated"])
             assert res["rewarded"] == [batch] * 2, (rank, res["rewarded"])
         _close(res, one, (layout, rank), near_zero = arch == "deepseek_v41")
-    # In one process TRL counts the padding of packed rows.
+    # One-process TRL counts packed rows' padding.
     if not run.get("args", {}).get("packing"):
         assert results[0]["metrics"] == pytest.approx(one["metrics"], rel = 1e-5)
 
@@ -244,12 +247,11 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
         "mm:qwen3_5": "Qwen3_5Config",
         "mm:qwen4_moe": "Qwen4MoeConfig",
         "mm:qwen4_exp": "Qwen4ExpConfig",
-        "Qwen3Moe": "Gemma4Config",  # transformers 5.x
+        "Qwen3Moe": "Gemma4Config",
     }.get(arch)
     if needs and not hasattr(transformers, needs):
         pytest.skip(reason = f"{arch} needs a newer transformers")
     if arch == "mm:gemma3" and kind != "grpo" and not hasattr(transformers, "Gemma4Config"):
-        # transformers 4.x refuses SFT; its TRL's DPO needs images in every row.
         pytest.skip(reason = "Gemma 3 text rows through the vision model need transformers 5")
     if "packed" in run and (
         kind != "sft" or arch in ("mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
@@ -293,3 +295,15 @@ def test_cp_x_tp_training_modes_match_one_process(reference, kind, run):
     if run.get("four"):
         pytest.importorskip("bitsandbytes")
     _check(reference, kind, "Qwen3", 4, "tp=2,cp=2", 2, 2, 1, **run)
+
+
+def test_grpo_context_parallel_with_a_vllm_server_matches_one_process(reference):
+    _skip_grpo_below_trl_0_24()
+    tmp, one = reference("server", "Qwen3", 8)
+    assert one["served"][0] == [8, 8] and one["served"][1] > 0
+    results = _run(tmp, "server", 4, "Qwen3", 4, "dp=2,cp=2")
+    assert results[0]["served"] == one["served"]
+    for rank, res in enumerate(results):
+        assert res["exchanges"] >= LAYERS * 2 and res["rewarded"] == [4] * 2
+        assert rank == 0 or res["served"] == ([], 0)
+        _close(res, one, rank)

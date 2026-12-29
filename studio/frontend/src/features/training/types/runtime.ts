@@ -11,7 +11,7 @@ export type TrainingPhase =
   | "loading_dataset"
   | "configuring"
   | "training"
-  // Non-terminal: the worker is still saving, so 100% is not success.
+  // Non-terminal: worker is saving; 100% is not success.
   | "finalizing"
   | "training_drafter"
   | "completed"
@@ -145,7 +145,7 @@ export interface TrainingRuntimeState {
   currentStep: number;
   totalSteps: number;
   currentEpoch: number;
-  // null while the latest loss is non-finite
+  // null if latest loss is non-finite
   currentLoss: number | null;
   currentLearningRate: number;
   progressPercent: number;
@@ -155,7 +155,7 @@ export interface TrainingRuntimeState {
   currentGradNorm: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
-  /** Every step up to this one is in the histories below. */
+  /** Histories below hold all steps through this. */
   historyPolledTo: number | null;
   lossHistory: TrainingSeriesPoint[];
   lrHistory: TrainingSeriesPoint[];
@@ -213,9 +213,9 @@ export interface TrainingViewData {
   currentEpoch: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
-  // A resumed run reused this output_dir, so its disk contents differ.
+  // Resumed run reused output_dir: disk files differ.
   resumedLater?: boolean;
-  // False once a past run's output folder is gone; unset if live.
+  // False if past run's output folder is gone; unset if live.
   artifactsAvailable?: boolean;
   progressPercent: number;
   elapsedSeconds: number | null;

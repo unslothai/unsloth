@@ -158,7 +158,7 @@ def train(args, report: dict | None = None) -> dict:
     record("load_seconds", round(time.time() - t0, 1))
     record("engine_built", True)
 
-    # TRL raises without a chat template, and the base model ships none.
+    # TRL raises without a chat template; the base model ships none.
     if not getattr(tokenizer, "chat_template", None):
         tokenizer.chat_template = (
             "{% for message in messages %}"

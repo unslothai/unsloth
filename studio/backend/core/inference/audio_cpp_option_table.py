@@ -542,6 +542,27 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
         ),
         # Base ignores template_name; on Instruct every other template breaks a Clone.
         "fireredtts3": (OptionRule(hidden = {"*": frozenset({"template_name"})}),),
+        "ming3_tts": (
+            OptionRule(
+                hidden = {
+                    "*": frozenset(
+                        {
+                            "template_name",
+                            "instruction_schema",
+                            "speed",
+                            "pitch",
+                            "volume",
+                            "emotion",
+                            "dialect",
+                            "use_speaker_embedding",
+                            "zero_speaker_embedding",
+                            "stream_frames_per_event",
+                            "stream_chunk_policy",
+                        }
+                    )
+                },
+            ),
+        ),
         # Offered on Speak only, so there is no reference to trim.
         "dramabox": (OptionRule(hidden = {"*": frozenset({"reference_duration_sec"})}),),
         # no_ref follows the workflow: a Clone sends a reference. The runtime decides the None defaults.

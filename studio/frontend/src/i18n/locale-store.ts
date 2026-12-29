@@ -28,7 +28,7 @@ export type LocaleChangeResult =
 export type SetLocaleOptions = {
   loadMessages?: (locale: Locale) => Promise<void> | undefined;
   signal?: AbortSignal;
-  /** Hydration only: refusing the server's preference lets a save push back the stale one. */
+  /** Hydration only: refusing server preference lets a save push back the stale one. */
   adoptOnFailure?: boolean;
   /** A late catalog still commits after the timeout. */
   timeoutMs?: number;
@@ -43,7 +43,7 @@ let currentLocale: Locale = DEFAULT_LOCALE;
 let pendingPreference: LocalePreference | null = null;
 let pendingPreferenceShouldPersist = false;
 let areListenersActive = false;
-/** A failed `auto` looks like English, and a Select cannot re-pick its shown value. */
+/** Failed `auto` looks like English; a Select cannot re-pick its shown value. */
 let currentCatalogFailed = false;
 
 export function isLocalePreference(value: unknown): value is LocalePreference {
@@ -160,7 +160,7 @@ function failPreference(
   if (revision !== preferenceRevision || pendingPreference === null) return;
   pendingPreference = null;
   pendingPreferenceShouldPersist = false;
-  // A same-preference refresh onto a failing catalog must flag it.
+  // Same-preference refresh onto a failing catalog must flag it.
   if (preference === currentPreference && locale !== currentLocale) {
     currentCatalogFailed = true;
   }
@@ -282,7 +282,7 @@ function handleStorageEvent(event: StorageEvent): void {
 }
 
 function handleLanguageChange(): void {
-  // A browser language change must not supersede an explicit choice.
+  // Browser language changes must not supersede explicit choices.
   const effectivePreference = pendingPreference ?? currentPreference;
   if (effectivePreference !== AUTO_LOCALE) return;
   void applyPreference(effectivePreference, pendingPreferenceShouldPersist);

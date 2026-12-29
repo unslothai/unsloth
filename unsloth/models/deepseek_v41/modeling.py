@@ -23,6 +23,7 @@ from .packed_experts import (
     converted_experts_format,
     packed_experts_load_pre_hook,
     packed_experts_state_dict_hook,
+    stack_put_on_disk,
     zoo_saves_mxfp4_dense,
 )
 
@@ -140,8 +141,14 @@ def lora_linear(proj, x):
     """Plain single LoRA uses LoRA_W if UNSLOTH_DSV41_FAST_LORA=1; not for o_a_proj, compressor, routed experts"""
     if not _FAST_LORA or _LoRA_W is None or not hasattr(proj, "lora_A"):
         return proj(x)
+    from unsloth.kernels.input_rounding import shared_input_rounding
+
     # Several active adapters or QAT activation / forward-only fake quantization: PEFT's forward handles them.
-    if _has_multiple_active_adapters(proj) or _has_activation_fake_quantizer(proj):
+    if (
+        _has_multiple_active_adapters(proj)
+        or _has_activation_fake_quantizer(proj)
+        or shared_input_rounding((proj,)) is not None
+    ):
         return proj(x)
     extras = _fast_lora_extras((proj,), x)
     if extras is None or extras[0] is not None or extras[1][0] is not None:
@@ -886,17 +893,43 @@ class DeepseekV41TopKRouter(nn.Module):
         return logits, weights * self.route_scale, indices
 
 
+def _mxfp4_grouped_linear(
+    x,
+    param,
+    counts,
+    _transpose_b = True,
+):
+    from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
+    return mxfp4_grouped_linear(x, param, counts)
+
+
 def _packed_grouped_linear(*params):
-    if not all(getattr(p, "packed_format", None) == "gguf" for p in params):
+    if not params:
         return None
-    try:
-        from unsloth_zoo.packed_experts import (
-            PACKED_EXPERT_OWN_GROUPED_LINEAR,
-            packed_expert_grouped_linear,
-        )
-    except Exception:
+    if os.environ.get("UNSLOTH_DSV41_PACKED_GROUPED", "1") == "0" and not all(
+        getattr(p, "packed_format", None) == "gguf" for p in params
+    ):
         return None
-    return packed_expert_grouped_linear if PACKED_EXPERT_OWN_GROUPED_LINEAR else None
+    if all(getattr(p, "packed_format", None) for p in params):
+        try:
+            from unsloth_zoo.packed_experts import (
+                PACKED_EXPERT_OWN_GROUPED_LINEAR,
+                packed_expert_grouped_linear,
+            )
+        except Exception:
+            return None
+        if PACKED_EXPERT_OWN_GROUPED_LINEAR or all(
+            getattr(p, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block") for p in params
+        ):
+            return packed_expert_grouped_linear
+        return None
+    if all(getattr(p, "mxfp4_scales", None) is not None for p in params):
+        try:
+            from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear  # noqa: F401
+        except Exception:
+            return None
+        return _mxfp4_grouped_linear
+    return None
 
 
 def _take_expert_lora(module, name):
@@ -991,15 +1024,24 @@ class _DeepseekV41Experts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
-            blocks = self._parameters.pop(f"{name}_blocks")
-            scales = self._parameters.pop(f"{name}_scales")
+            blocks, scales = (self._parameters[f"{name}_{kind}"] for kind in ("blocks", "scales"))
+            stacks.append((name, blocks, *stack_put_on_disk(blocks, scales)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
+            for kind in ("blocks", "scales"):
+                del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
+            # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
+            param.ds_shape = param._original_shape
             # built mid-load by the EP cut: transformers must not re-initialize it
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
@@ -1071,20 +1113,29 @@ class _DeepseekV41Experts(nn.Module):
             )
             final.index_add_(0, token_idx, out * weights)
             return final.to(hidden_states.dtype)
-        outs = []
-        for expert_idx, chunk in enumerate(torch.split(x, counts.tolist())):
-            gate_up = F.linear(
-                chunk, self._expert_weight(self.gate_up_proj, expert_idx, chunk.dtype)
-            ).float()
-            act = self._apply_gate(gate_up).to(chunk.dtype)
-            outs.append(
-                F.linear(act, self._expert_weight(self.down_proj, expert_idx, chunk.dtype)).float()
-            )
+        gate_up_lora = _take_expert_lora(self, "gate_up_proj")
+        down_lora = _take_expert_lora(self, "down_proj")
         final = torch.zeros(
             n_tok, hidden_states.shape[-1], dtype = torch.float32, device = hidden_states.device
         )
-        if outs:
-            final.index_add_(0, token_idx, torch.cat(outs) * weights)
+        if x.shape[0]:
+            sizes = counts.tolist()
+            gate_ups = [
+                F.linear(
+                    chunk, self._expert_weight(self.gate_up_proj, expert_idx, chunk.dtype)
+                ).float()
+                for expert_idx, chunk in enumerate(torch.split(x, sizes))
+            ]
+            gate_up = _add_expert_lora(torch.cat(gate_ups), x, gate_up_lora, counts, sizes)
+            act = self._apply_gate(gate_up).to(x.dtype)
+            outs = [
+                F.linear(
+                    chunk, self._expert_weight(self.down_proj, expert_idx, chunk.dtype)
+                ).float()
+                for expert_idx, chunk in enumerate(torch.split(act, sizes))
+            ]
+            out = _add_expert_lora(torch.cat(outs), act, down_lora, counts, sizes)
+            final.index_add_(0, token_idx, out * weights)
         return final.to(hidden_states.dtype)
 
 
@@ -2176,6 +2227,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     def _init_weights(self, module):
         std = getattr(self.config.get_text_config(), "initializer_range", 0.02)
         if isinstance(module, nn.Linear):
+            if getattr(module, "weight", None) is None:  # packed: an FP4 export
+                return
             nn.init.normal_(module.weight, mean = 0.0, std = std)
             if module.bias is not None:
                 nn.init.zeros_(module.bias)

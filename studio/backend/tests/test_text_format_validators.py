@@ -200,3 +200,23 @@ def test_json_validator_checks_every_target_column():
 
     assert result["is_valid"].tolist() == [True, False]
     assert "b" in result["error_message"].iloc[1]
+
+
+def test_validate_markdown_text_reads_fences_inside_lists_and_quotes():
+    for text in (
+        "- ```python\n  x = 1\n  ```",
+        "1. ```bash\n   ls\n   ```\n2. Done",
+        "10. ```bash\n    ls\n    ```",
+        "- a\n  - ```\n    x\n    ```",
+        "> - ```\n>   x\n>   ```",
+        "> ~~~\r\n> x\r\n> ~~~~",
+        "1. Run:\n\n   ```bash\n   ls\n   ```",
+    ):
+        assert _validate_markdown_text(text)["is_valid"] is True, text
+    for text in (
+        "- ```python\n  x = 1",
+        "> ```\n> x",
+        "> ~~~\n> x\n\nDone",
+        "- ```\n  x\n  ```\n\n```\ny",
+    ):
+        assert _validate_markdown_text(text)["is_valid"] is False, text

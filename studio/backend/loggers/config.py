@@ -16,8 +16,6 @@ from loggers.handlers import filter_sensitive_data
 
 
 class _DropTorchDtypeDeprecation(logging.Filter):
-    """Drops "is deprecated" torch_dtype logs."""
-
     def filter(self, record: logging.LogRecord) -> bool:
         msg = record.getMessage()
         return not ("torch_dtype" in msg and "deprecated" in msg)
@@ -89,12 +87,12 @@ def _plain_tracebacks_enabled() -> bool:
 _TRACEBACK_ECHO_PREFIX = "| "
 
 
-# Bidi_Control only, not all of Cf: ZWSP, SHY and BOM occur in normal text.
+# Not all of Cf: ZWSP, SHY and BOM are normal text.
 _BIDI_CONTROLS = frozenset("؜‎‏‪‫‬‭‮⁦⁧⁨⁩")
 
 
 def _escape_unprintable(text: str) -> str:
-    """Surrogates crash UTF-8 stdout; ESC and backspace could rewrite output."""
+    """Surrogates crash UTF-8 stdout; ESC can rewrite output."""
     out = []
     for ch in text:
         code = ord(ch)
@@ -174,7 +172,6 @@ def with_readable_traceback(renderer):
     return _render
 
 
-# Marks HF_HUB_DISABLE_PROGRESS_BARS as Unsloth's default, not the operator's.
 _PROGRESS_BARS_DEFAULTED = "UNSLOTH_STUDIO_PROGRESS_BARS_DEFAULTED"
 
 # Matches huggingface_hub's ENV_VARS_TRUE_VALUES.
@@ -217,7 +214,7 @@ class _NullStream:
 
 
 def _silence_datasets_bar_output() -> None:
-    """Keeps bars in tqdm._instances for the chat template poller."""
+    """Bars stay in tqdm._instances for the chat template poller."""
     if "datasets" not in sys.modules:
         return
     try:
@@ -248,7 +245,7 @@ def _redirect_every_bar_output() -> None:
 
         def _quiet_init(self, *args, **kwargs):
             kwargs.setdefault("file", _NullStream())
-            # disable=None means TTY detection; the UI needs counts from a non-TTY.
+            # disable=None means TTY detection; the UI needs non-TTY counts.
             if kwargs.get("disable") is None:
                 kwargs["disable"] = False
             original_init(self, *args, **kwargs)
@@ -445,7 +442,6 @@ class LogConfig:
         if quiet_progress_bars:
             quiet_third_party_progress_bars()
 
-        # Mutes transformers' cosmetic "`torch_dtype` is deprecated" warning.
         _dtype_filter = _DropTorchDtypeDeprecation()
         for _name in (
             "transformers.configuration_utils",

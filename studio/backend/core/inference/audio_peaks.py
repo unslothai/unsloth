@@ -13,7 +13,8 @@ from typing import BinaryIO, Callable
 import numpy as np
 from anyio import CapacityLimiter, to_thread
 
-from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_frames
+from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_frames, load_av
+from utils.media_tracks import UnreadableTrack
 
 # As WAVEFORM_BARS and computePeaks in the frontend's waveform-peaks.ts.
 BARS = 240
@@ -22,7 +23,7 @@ _READ_FRAMES = 1 << 18
 _HEADER_CHUNKS_MAX = 64
 _CACHE_MAX = 256
 _cache: dict[tuple[int, int, int, int], list[float]] = {}
-# A few MB of silent FLAC, or of empty RIFF chunks, can keep a decoder busy for hours.
+# A few MB of silent FLAC or empty RIFF chunks can keep a decoder busy for hours.
 _MAX_SECONDS = 120
 _ADMITTED_MAX = 32
 _slots = CapacityLimiter(2)
@@ -82,7 +83,7 @@ def _scaled(peaks: np.ndarray) -> list[float]:
 
 def _is_pcm16(handle: BinaryIO) -> bool:
     handle.seek(12)
-    # wave walks every chunk before the samples in Python, and a million empty ones freeze all threads.
+    # wave walks every chunk before the samples in Python; a million empty ones freeze all threads.
     for _ in range(_HEADER_CHUNKS_MAX):
         head = handle.read(8)
         if len(head) < 8:
@@ -130,8 +131,7 @@ def _level(samples: np.ndarray) -> float:
 
 
 def _decoded_peaks(handle: BinaryIO) -> np.ndarray:
-    import av
-
+    av = load_av()
     levels, starts = array("d"), array("q")
     total = 0
     handle.seek(0)
@@ -145,6 +145,8 @@ def _decoded_peaks(handle: BinaryIO) -> np.ndarray:
                         total += frame.samples
     except AudioInputError:
         raise
+    except UnreadableTrack as exc:
+        raise AudioInputError(400, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - a corrupt end keeps what decoded, like transcode()
         if not total:
             raise AudioInputError(400, "This file is not audio Unsloth can read.") from exc

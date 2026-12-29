@@ -119,8 +119,6 @@ jobs:
           retry 5 python -m pip install --upgrade pip 'pip-audit>=2.7'
           retry 5 cargo install --locked --version '^0.22' cargo-audit
 
-      # ─────────────────────────────────────────────────────────────
-      # ─────────────────────────────────────────────────────────────
       - name: Build filtered Python requirements set
         # `git+` lines are stripped because pip-audit -r would clone them.
         run: |
@@ -242,8 +240,6 @@ jobs:
             echo "No structural anomalies or known IOC strings."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ─────────────────────────────────────────────────────────────
-      # ─────────────────────────────────────────────────────────────
       - name: npm audit (Unsloth frontend)
         # No --omit=dev: a malicious dev dependency can still steal CI secrets.
         continue-on-error: true
@@ -278,8 +274,6 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
-      # ─────────────────────────────────────────────────────────────
-      # ─────────────────────────────────────────────────────────────
       - name: cargo audit (Unsloth Tauri)
         continue-on-error: true
         working-directory: studio/src-tauri
@@ -294,8 +288,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ─────────────────────────────────────────────────────────────
-      # ─────────────────────────────────────────────────────────────
       - name: Download + verify OSV-Scanner
         # Bump OSV_SHA256 with OSV_VERSION; a hash mismatch fails hard, a download error skips.
         run: |
@@ -436,8 +428,6 @@ jobs:
           # The action already passes --no-update; repeating it is an error.
           extra_args: --only-verified
 
-      # ─────────────────────────────────────────────────────────────
-      # ─────────────────────────────────────────────────────────────
       - name: Generate CycloneDX SBOM
         continue-on-error: true
         run: |
@@ -575,8 +565,6 @@ jobs:
             sbom/
           retention-days: 30
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
   pip-scan-packages:
     # Archives are downloaded, never installed; triton-kernels.txt is git+-only.
     name: ${{ matrix.shard.name }}
@@ -757,8 +745,6 @@ jobs:
             audit-reqs/
           retention-days: 30
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
   npm-scan-packages:
     # Tarballs are hostile: fetch and verify them directly, with no npm install.
     name: npm scan-packages (Unsloth frontend tarballs)

@@ -3,25 +3,20 @@
 
 """Probe: do GPU-to-GPU peer copies on this host actually transfer the data?
 
-On bare-metal Linux with a translating IOMMU, a PCIe peer-to-peer copy between two
-NVIDIA GPUs can be discarded by the chipset while CUDA reports ``cudaSuccess`` and
-``torch.cuda.can_device_access_peer`` returns True, so nothing notices. In
-llama.cpp with ``GGML_CUDA_P2P`` set, the model emits ``!!!!!``, a repeated token
-or word salad, looking exactly like a broken quant or chat template (#10613).
+With a translating IOMMU, the chipset can drop a PCIe peer copy while CUDA reports
+``cudaSuccess``. With ``GGML_CUDA_P2P`` set, llama.cpp then emits ``!!!!!`` or word
+salad (#10613).
 
-The destination is sentinel-filled before each copy, so a transfer that moves
-nothing is distinguishable from one that legitimately writes zeros, and every
-ordered pair is tested at several sizes, since small copies can take a different
-path than large ones. Run with no arguments on the host in question::
+Each destination is filled with a sentinel first, and every ordered pair is tested at
+several sizes. Run it on the host in question::
 
     python scripts/p2p_integrity_probe.py
 
 Exit 0: every peer copy transferred intact. Exit 1: at least one dropped data, so
 do NOT set ``GGML_CUDA_P2P`` here. Exit 2: could not run (no torch, <2 GPUs).
 
-``GGML_CUDA_P2P=0`` does not disable the flag upstream: llama.cpp tests it for
-presence, not value, so it must be unset entirely. Unsloth Studio unsets it for
-you and gates the flag on verified NVLink.
+llama.cpp tests ``GGML_CUDA_P2P`` for presence, so ``=0`` does not disable it: unset it.
+Unsloth Studio does, and gates the flag on verified NVLink.
 """
 
 from __future__ import annotations

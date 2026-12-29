@@ -16,9 +16,7 @@ export type ManagedProviderUrlSettings = {
 
 type ApiManagedProviderUrlSettings = {
   allowed: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_allowed?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   locked_by_environment?: boolean;
 };
 

@@ -7,6 +7,7 @@ import { afterEach, test } from "node:test";
 
 import { DraftScopedAttachmentAdapter } from "../src/features/chat/draft-attachment-adapter.ts";
 import * as accept from "../src/features/chat/open-document-accept.ts";
+import * as photos from "../src/features/chat/photo-edit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
 import { hasPreStreamRunReservation, releasePreStreamRunReservation, reservePreStreamRun } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
@@ -87,6 +88,7 @@ const thread = readSrc("components/assistant-ui/thread.tsx");
 const composerStart = thread.lastIndexOf("  const detached = useInDetachedChat();", thread.indexOf("  const draftThreadId ="));
 const composerCode = compiled(`return function render(props) {
   const {runtimeId: threadListItemId, remoteId: threadListItemRemoteId, text: composerText} = props;
+  const composerIdentity = threadListItemId, requestedThread = props.search.thread ?? threadListItemId;
   const composerAttachmentSignature = props.attachments.map(({id}) => id).join(',');
   const useChatRuntimeStore = (select) => select({incognito: props.incognito});
   useChatRuntimeStore.getState = () => ({incognitoKeepsChat: props.keepsChat});
@@ -198,6 +200,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
   const { useDraftFiles } = loadWithStubs<{ useDraftFiles: unknown }>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => aui },
     react,
+    "../photo-edit": photos,
     "../utils/draft-files": draftFiles,
     "../utils/composer-draft": drafts,
     "../utils/pasted-text": { draftPasteOf },
@@ -218,6 +221,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     clearTemporaryQueryDraft() {},
     flushResourcesSync: (run: () => unknown) => run(),
     toast: { error: (notice: string) => void notices.push(notice) },
+    isThreadIncognito: (id: string) => temporaryThreads.has(id),
     setTimeout: (run: () => void) => (timers.set((ids += 1), run), ids),
     clearTimeout: (id: number) => void timers.delete(id),
   };
@@ -763,6 +767,7 @@ test("a follow-up typed while the first temporary message is sent stays, and New
   written.length = 0;
   await tab.send();
   await tab.type("private follow-up");
+  tab.sent("local-new");
   await tab.update({ remoteId: "local-new" });
   assert.deepEqual(tab.shown(), ["private follow-up"]);
   await tab.rebuild();

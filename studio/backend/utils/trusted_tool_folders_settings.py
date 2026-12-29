@@ -29,7 +29,7 @@ def _stored() -> list[str]:
 
 
 def trusted_tool_folders_for_caller() -> tuple[str, ...]:
-    """Owner's own chats only; managed accounts and API keys still prompt."""
+    """Owner's chats only; managed accounts and API keys still prompt."""
     from utils.account_context import is_owner_context, via_api_key_context
 
     if not is_owner_context() or via_api_key_context():

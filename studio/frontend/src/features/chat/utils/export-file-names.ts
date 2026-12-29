@@ -6,7 +6,6 @@ const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
 
 export function safeFileName(title: string, fallback = "chat"): string {
   const cleaned = title
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what gets stripped.
     .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()

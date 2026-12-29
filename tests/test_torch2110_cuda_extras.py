@@ -140,7 +140,7 @@ def test_cuda132_extras_pin_builds_that_exist(cuda: str, series: str):
         (req,) = reqs[pkg]
         assert str(req.specifier) == f"=={want}"
         assert req.marker is None, f"the {pkg} pin must apply on every machine"
-    # 0.0.36 needs an mslk built for the same torch; the CUDA 13.0 build of 0.0.35 loads with every CUDA 13 torch.
+    # 0.0.36 needs an mslk built for the same torch; 0.0.35's CUDA 13.0 build loads with every CUDA 13 torch.
     _assert_xformers_035(reqs["xformers"], "cu130", f"{cuda}only{series}")
     assert all(r.url for r in reqs["xformers"]), "PyPI's xformers 0.0.35 is built for CUDA 12"
     assert "mslk" not in reqs

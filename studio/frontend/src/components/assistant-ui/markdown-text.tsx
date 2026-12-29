@@ -4,7 +4,8 @@
 "use client";
 
 import { useCharacterReplyText } from "@/features/characters";
-import { openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
 import { filesOpenInBrowser, openFileInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
 import {
@@ -122,6 +123,8 @@ import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
 import { rehypeChatSnippets } from "./chat-snippet-target";
+import { CitationRef, CitationsProvider, type MessageCitations, useMessageCitations } from "./citation-chip";
+import { CITATION_REF_TAG, addMissingCitations, hasCitationMarker, rehypeCitationRefs, rememberCitedReply } from "./citation-refs";
 import { spellLines } from "./reasoning-code-colour";
 import { useThinkingCodeColour } from "./use-thinking-code-colour";
 import { withMathBlockMarker } from "./math-block-marker";
@@ -298,8 +301,26 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
             : "png";
     return `${(alt || tail || "image").replace(/\.[^/.]+$/, "")}.${ext}`;
   };
+  const wrapper = useRef<HTMLSpanElement>(null);
+  const images: ViewerImage[] =
+    failedNow || !resolved
+      ? []
+      : [
+          {
+            key: file ?? resolved,
+            title: alt || "Image",
+            fileName: downloadName,
+            load: () =>
+              file !== null && sandbox.state.status === "loaded"
+                ? Promise.resolve(sandbox.state.blob)
+                : urlToBlob(resolved),
+            fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
+          },
+        ];
+  useSessionImages(wrapper, images);
   return (
     <span
+      ref={wrapper}
       data-streamdown="image-wrapper"
       data-chat-sandbox-path={sandboxPath ?? undefined}
       className="group relative my-4 inline-block"
@@ -321,20 +342,8 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         className={`max-w-full cursor-zoom-in rounded-lg ${failedNow && !sized ? "hidden" : ""} ${className ?? ""}`}
         {...dom}
         onClick={(event) => {
-          if (failedNow || !resolved || event.currentTarget.closest("a")) return;
-          const title = alt || "Image";
-          openImageViewer([
-            {
-              key: resolved,
-              title,
-              fileName: downloadName,
-              load: () =>
-                file !== null && sandbox.state.status === "loaded"
-                  ? Promise.resolve(sandbox.state.blob)
-                  : urlToBlob(resolved),
-              fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
-            },
-          ]);
+          if (images.length === 0 || event.currentTarget.closest("a")) return;
+          openSessionImage(event.currentTarget, images);
         }}
       />
       {failedNow && (
@@ -605,6 +614,7 @@ function SandboxFileLink({
 const STREAMDOWN_COMPONENTS = {
   a: MarkdownLink,
   // Module-scoped: Streamdown's memo comparator ignores `components`.
+  [CITATION_REF_TAG]: CitationRef,
   [SEARCH_IMAGE_TAG]: SearchImageElement,
   img: MarkdownMedia,
   pre: MarkdownPre,
@@ -1563,6 +1573,7 @@ type MarkdownTextRendererProps = {
   statusType: string;
   text: string;
   filePartIndex?: number;
+  citations?: MessageCitations | null;
   partIndex?: number;
 };
 
@@ -1578,6 +1589,7 @@ function MarkdownTextRenderer({
   statusType,
   text,
   filePartIndex,
+  citations = null,
   partIndex,
 }: MarkdownTextRendererProps) {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -1601,14 +1613,25 @@ function MarkdownTextRenderer({
         rehypeAutoDirection,
         rehypeFootnotePosition,
         rehypeChatSnippets,
+        [rehypeCitationRefs, { numbers: citations?.numbers ?? [] }],
       ]),
-    [sandboxSession],
+    [sandboxSession, citations],
   );
   const searchImages = useMemo(
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
     [searchImagesKey],
   );
-  const displayText = useCoalescedStreamingText(text, isStreaming, messageId);
+  const citedText = useMemo(
+    () =>
+      citations && !isStreaming && !hasCitationMarker(text, new Set(citations.numbers))
+        ? addMissingCitations(text, citations.passages)
+        : text,
+    [citations, isStreaming, text],
+  );
+  useEffect(() => {
+    if (citations && !isStreaming && text) rememberCitedReply(text, citations.numbers);
+  }, [citations, isStreaming, text]);
+  const displayText = useCoalescedStreamingText(citedText, isStreaming, messageId);
   const [settledEscapedMath] = useState<SettledEscapedMath>(() => ({
     prefix: "",
     ranges: [],
@@ -1674,7 +1697,7 @@ function MarkdownTextRenderer({
       <SearchImagesContext.Provider value={searchImages}>
         <div data-status={statusType} data-chat-text-part={filePartIndex} className="min-w-0 max-w-full">
           <Streamdown
-            key={`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${cut}`}
+            key={`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${citations?.numbers.join() ?? ""}:${cut}`}
             mode="streaming"
             parseIncompleteMarkdown={!incrementalRender}
             remend={
@@ -1747,20 +1770,25 @@ const MarkdownTextImpl = () => {
       !message.parts.slice((partIndex ?? 0) + 1).some((part) => part.type === "text"),
   );
 
+  const citations = useMessageCitations(allowSearchImages, messageId);
+
   return (
-    <MarkdownTextRenderer
-      isStreaming={status.type === "running"}
-      messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
-      messageId={messageId}
-      filePartIndex={allowSearchImages ? partIndex : undefined}
-      partIndex={partIndex}
-      placedTokens={placedTokens}
-      precedingText={precedingText}
-      cut={cut}
-      searchImagesKey={searchImagesKey}
-      statusType={status.type}
-      text={text}
-    />
+    <CitationsProvider value={citations}>
+      <MarkdownTextRenderer
+        citations={citations}
+        isStreaming={status.type === "running"}
+        messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
+        messageId={messageId}
+        filePartIndex={allowSearchImages ? partIndex : undefined}
+        partIndex={partIndex}
+        placedTokens={placedTokens}
+        precedingText={precedingText}
+        cut={cut}
+        searchImagesKey={searchImagesKey}
+        statusType={status.type}
+        text={text}
+      />
+    </CitationsProvider>
   );
 };
 

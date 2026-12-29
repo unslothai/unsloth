@@ -15,14 +15,14 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Pickle weights run code on load; grouped by family so a safetensors only suppresses the one it replaces.
+# Pickle weights run code on load; grouped by family so a safetensors only suppresses its counterpart.
 _PICKLE_WEIGHT_RE = re.compile(
     r"^(model|pytorch_model|adapter_model|consolidated)(-\d+-of-\d+)?"
     r"\.(bin|pt|pth|ckpt|pkl|pickle)$",
     re.IGNORECASE,
 )
 
-# Any level not listed here blocks, so schema drift fails closed.
+# Unlisted levels block, so schema drift fails closed.
 _NONBLOCKING_LEVELS = frozenset(
     {"", "safe", "pending", "scanning", "queued", "unscanned", "error", "unknown", "none"}
 )
@@ -202,7 +202,7 @@ def _weight_names(folder: Path) -> list:
 
 
 def escaping_weight_references(folder) -> list:
-    """Returns weight names leaving the folder, judged by text (blob symlinks pass) except "..", as the kernel does."""
+    """Weight names leaving the folder, by text except ".." (resolved like the kernel); blob symlinks pass."""
     names = _escaping_weight_references(folder)
     # Loaders open the normalize_path spelling, which can be another folder.
     try:
@@ -298,7 +298,7 @@ def _load_relative_path(norm: str, load_subdirs) -> str:
     for subdir in load_subdirs or ():
         prefix = _normalize_repo_path(subdir).strip("/")
         if prefix and norm.startswith(prefix + "/"):
-            # Load roots nest in the publisher's modules.json order: the innermost one decides.
+            # Load roots nest in publisher's modules.json order: innermost decides.
             relative = min(relative, norm[len(prefix) + 1 :], key = len)
     return relative
 
@@ -318,7 +318,7 @@ def _indexed_shard_paths(
     load_subdirs = (),
     revision: Optional[str] = None,
 ):
-    """An empty set means no index files; None means inconclusive, so block flagged subdir pickles."""
+    """Empty set: no index files; None: inconclusive, so block flagged subdir pickles."""
     import json
 
     try:
@@ -359,11 +359,10 @@ def _indexed_shard_paths(
                 ) or {}
                 for shard in weight_map.values():
                     shard_norm = _normalize_repo_path(str(shard))
-                    # weight_map paths are relative to the index file's directory.
                     if prefix and not shard_norm.startswith(prefix):
                         shard_norm = prefix + shard_norm
                     paths.add(shard_norm)
-                    # The loader joins the entry onto the folder, so weights/./x.bin opens weights/x.bin.
+                    # The loader joins entries onto the folder: weights/./x.bin opens weights/x.bin.
                     paths.add(posixpath.normpath(shard_norm))
             except Exception:
                 inconclusive = True
@@ -424,7 +423,7 @@ def security_load_subdirs(
     hf_token: Optional[str] = None,
     local_files_only: bool = False,
 ) -> tuple:
-    """Callers judging whether an on-disk cache is usable must pass local_files_only."""
+    """Callers judging if an on-disk cache is usable must pass local_files_only."""
     try:
         from utils.models.model_config import detect_audio_type, load_model_defaults
         if (
@@ -441,7 +440,7 @@ def security_load_subdirs(
 
 
 def load_scan_target(model_name: str, load_subdirs: tuple) -> tuple:
-    """The alias <parent>/LLM actually loads LLM/ from unsloth/<parent>; the literal alias fails open."""
+    """The alias <parent>/LLM loads LLM/ from unsloth/<parent>; the literal alias fails open."""
     try:
         from utils.paths import is_local_path
         if is_local_path(model_name):
@@ -588,7 +587,7 @@ def _cached_pickle_weight_files(snapshot: Path, load_subdirs = ()) -> list:
             if root == snapshot:
                 raise
             continue
-        # Only safetensors the loader would actually resolve count; merely case-folding names would fail open.
+        # Only safetensors the loader resolves count; case-folding names would fail open.
         has_direct_base_safetensors = _loader_resolves(root, "model.safetensors")
         has_base_safetensors = has_direct_base_safetensors or _loader_resolves(
             root, "model.safetensors.index.json"
@@ -601,7 +600,7 @@ def _cached_pickle_weight_files(snapshot: Path, load_subdirs = ()) -> list:
             has_alternative = has_adapter_safetensors if is_adapter else has_base_safetensors
             if not has_alternative:
                 _add(path)
-        # Indexed shards can be nested where iterdir misses them; model.safetensors wins over indexes.
+        # Nested shards escape iterdir; model.safetensors wins over indexes.
         for index_name in _TORCH_INDEX_FILES:
             if not _loader_resolves(root, index_name):
                 continue
@@ -727,7 +726,7 @@ def _evaluate_unscanned_listing(
         if is_repo_not_found(exc):
             from utils.utils import hf_cache_snapshot_dir_for_repo
 
-            # The hub falls back to this snapshot, so a load would read its weights.
+            # The hub falls back to this snapshot, so loads read its weights.
             snapshot = hf_cache_snapshot_dir_for_repo(model_name)
             if snapshot is not None:
                 return _evaluate_local_snapshot(
@@ -795,7 +794,7 @@ def evaluate_file_security(
     load_subdirs = (),
     local_only_load: bool = False,
 ) -> FileSecurityDecision:
-    """Call before any load, even without trust_remote_code; unresolved remote refs fail open if no scan exists."""
+    """Call before any load, even without trust_remote_code; unresolved remote refs with no scan fail open."""
     model_name, load_subdirs = load_scan_target(model_name, tuple(load_subdirs))
 
     # Scan an HF-cache snapshot's exact commit so a local path cannot dodge the gate.
@@ -847,7 +846,7 @@ def evaluate_file_security(
                 load_subdirs = load_subdirs,
             )
 
-    # Not gated on scansDone, which is often false even when clean.
+    # Not gated on scansDone, often false even when clean.
     unsafe = []
     skipped = []
     maybe_shard = []

@@ -543,7 +543,7 @@ def _approved_grants(paths: "tuple[str, ...]", *, refused: "tuple[str, ...]") ->
             # tools.py passes realpaths: a link here was swapped in after approval.
             if os.path.realpath(path) not in _sbpl_spellings(path, resolve = False):
                 raise SandboxUnavailableError(f"a symbolic link: {path!r}")
-            # The home itself or an ancestor of it would hand back every credential under it.
+            # The home or an ancestor of it would hand back every credential under it.
             if any(_within(home, spelling) for spelling in spellings):
                 raise SandboxUnavailableError(f"the home or an ancestor of it: {path!r}")
             # Keep the deny, drop the grant: Seatbelt's last-match order must not decide this.
@@ -599,6 +599,7 @@ def _build_profile(
     granted_reads = tuple(
         dict.fromkeys(_approved_grants(approved_read_paths, refused = state) + granted_writes)
     )
+    library = model_library_roots()
     readable_paths = (
         *_READ_ROOTS,
         *_TLS_TRUST_PATHS,
@@ -606,7 +607,7 @@ def _build_profile(
         *developer_paths,
         *_DEVICES,
         *runtime_paths,
-        *model_library_roots(),
+        *library,
         workdir,
         private_tmp,
     )
@@ -668,7 +669,7 @@ def _build_profile(
             else []
         ),
         # After the read allowances: Seatbelt is last-match-wins.
-        *_studio_state_rules(runtime_paths, developer_paths, workdir, private_tmp),
+        *_studio_state_rules((*runtime_paths, *library), developer_paths, workdir, private_tmp),
         _rule("allow file-write*", write_filters),
         *(
             [_rule("allow file-write*", approved_write_filters)]
@@ -756,7 +757,7 @@ def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) ->
             "XDG_RUNTIME_DIR": private_tmp,
             "PIP_PREFIX": packages,
             "PIP_IGNORE_INSTALLED": "1",
-            # <target>/bin goes last: it is tool-writable and must not shadow a command approval treats as safe.
+            # <target>/bin is last: it is tool-writable and must not shadow a command approval treats as safe.
             "PATH": os.pathsep.join(
                 part for part in (env.get("PATH") or "", *session_script_dirs(packages)) if part
             ),
@@ -804,7 +805,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
                     prefix = "us-egress-rc-", dir = "/tmp" if sys.platform == "darwin" else None
                 )
                 sandbox_egress.write_empty_rc_files(rc_dir)
-                proxy = sandbox_egress.EgressProxy()
+                proxy = sandbox_egress.EgressProxy(gate = plan.egress_gate)
             except OSError:
                 logger.warning("Could not start the sandbox egress proxy", exc_info = True)
         egress_url = f"http://127.0.0.1:{proxy.port}" if proxy else None

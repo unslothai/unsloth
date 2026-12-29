@@ -117,6 +117,18 @@ def test_long_command_does_not_crowd_exit_code_out_of_checkpoint(prefix):
     assert task.label in receipt and "exit code 3" in receipt and "report complete" in receipt
 
 
+def test_the_end_of_a_failure_is_its_error_and_not_the_note_under_it():
+    from core.inference.completed_tools import with_tool_receipts
+    from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
+
+    failed = "Exit code 1:\n" + "running a test\n" * 60 + "KeyError: 'total'"
+    user = {"role": "user", "content": "Which errors remain?"}
+    first = {"role": "user", "content": "Run the report tests."}
+    history = [first, *_pair("terminal", "run", failed + TOOL_ERROR_NUDGE), user]
+    kept, _ = with_tool_receipts(history, [user], 20, 2048, lambda rows: len(json.dumps(rows)) // 4)
+    assert kept[-2]["content"].endswith("KeyError: 'total'")
+
+
 @pytest.mark.parametrize("tool", ["terminal", "background_task"])
 def test_older_receipts_stay_paired_bounded_and_idempotent(tool):
     from core.inference import llama_cpp

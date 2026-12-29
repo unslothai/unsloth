@@ -74,3 +74,22 @@ def test_qwen3_instruct_system_prompt_has_no_leading_newline():
     body = _template_body(OLLAMA_TEMPLATES["qwen3-instruct"])
     assert "<|im_start|>system\n{{ if .System }}{{ .System }}\n{{- end }}" in body
     assert "{{- if .Tools }}{{ if .System }}\n\n{{ end }}# Tools" in body
+
+
+@pytest.mark.parametrize("name", ["gemma-3", "gemma3", "gemma-3n", "gemma3n"])
+def test_gemma3_system_prompt_goes_into_the_first_user_turn(name):
+    body = _template_body(OLLAMA_TEMPLATES[name])
+    user_turn = _template_body(OLLAMA_TEMPLATES["gemma3-270m"]).split("{{ if $last }}")[0]
+    assert body.startswith(user_turn)
+    assert body.count("{{ $.System }}") == 1
+    assert '"system"' not in body
+    assert body.endswith(
+        '{{- end }}\n{{- if and (ne .Role "assistant") $last }}<start_of_turn>model\n{{ end }}\n{{- end }}'
+    )
+
+    hf_template = "gemma3n_template" if name.endswith("n") else "gemma3_template"
+    messages = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "Hi"}]
+    prompt = jinja2.Template(_hf_template(hf_template)).render(
+        messages = messages, add_generation_prompt = True, bos_token = ""
+    )
+    assert prompt == "<start_of_turn>user\nSYS\n\nHi<end_of_turn>\n<start_of_turn>model\n"

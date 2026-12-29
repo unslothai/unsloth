@@ -21,6 +21,7 @@ import { pdfDataOptions } from "@/lib/pdf-data";
 import { pdfPassword } from "@/lib/pdf-passwords";
 import { type FileText, pause, useFileText } from "./file-text";
 import type { PageTarget } from "./kind";
+import { type MarkBox, quoteBoxes } from "./pdf-quote";
 import { type FilePlace, type ListPlace, offsetOfPlace, useListPlace, usePlaceReport } from "./list-place";
 import { queueParse } from "./parse-queue";
 import { PageBox } from "./page-box";
@@ -148,15 +149,26 @@ function PdfPage({
   index,
   width,
   aspect,
+  quote,
   onGoTo,
 }: {
   pdf: PdfDocument;
   index: number;
   width: number;
   aspect: number;
+  quote?: string;
   onGoTo?: (page: number) => void;
 }) {
   const t = useT();
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [marks, setMarks] = useState<MarkBox[]>([]);
+  const [layerDrawn, setLayerDrawn] = useState(0);
+  const onLayerDrawn = useCallback(() => setLayerDrawn((n) => n + 1), []);
+  useEffect(() => {
+    const layer = quote && layerDrawn ? boxRef.current?.querySelector(".textLayer") : null;
+    setMarks(layer && quote ? quoteBoxes(layer, quote) : []);
+  }, [quote, layerDrawn]);
+  const firstMark = useCallback((mark: HTMLSpanElement | null) => mark?.scrollIntoView({ block: "center" }), []);
   const [own, setOwn] = useState<{ index: number; aspect: number } | null>(null);
   useEffect(() => {
     let live = true;
@@ -218,6 +230,7 @@ function PdfPage({
   }
   return (
     <PageOverflow.Provider value={markOverflow}>
+      <div ref={boxRef} className="relative">
       <Page
         pageNumber={index + 1}
         width={width}
@@ -226,8 +239,24 @@ function PdfPage({
         customRenderer={PdfCanvas}
         renderAnnotationLayer={false}
         renderTextLayer={selectable === index}
+        onRenderTextLayerSuccess={onLayerDrawn}
         loading={<div style={{ height }} />}
       />
+      {marks.map((mark, i) => (
+        <span
+          key={`${mark.top}:${mark.left}`}
+          ref={i === 0 ? firstMark : undefined}
+          data-slot="pdf-quote"
+          className="pointer-events-none absolute rounded-sm bg-yellow-300/50 mix-blend-multiply"
+          style={{
+            left: `${mark.left * 100}%`,
+            top: `${mark.top * 100}%`,
+            width: `${mark.width * 100}%`,
+            height: `${mark.height * 100}%`,
+          }}
+        />
+      ))}
+      </div>
       {onGoTo ? <PdfLinks pdf={pdf as unknown as LinkedPdf} index={index} height={height} onGoTo={onGoTo} /> : null}
     </PageOverflow.Provider>
   );
@@ -241,6 +270,7 @@ function PdfPages({
   scrollElement,
   place,
   target,
+  marked,
   onApplied,
   onPage,
 }: {
@@ -251,6 +281,7 @@ function PdfPages({
   scrollElement: HTMLElement | null;
   place: RefObject<ListPlace | null>;
   target?: PageTarget;
+  marked?: PageTarget;
   onApplied?: (target: PageTarget) => void;
   onPage?: (page: number) => void;
 }) {
@@ -321,7 +352,14 @@ function PdfPages({
           style={{ transform: `translateY(${item.start}px)`, paddingBottom: PAGE_GAP }}
         >
           <div className="relative bg-white shadow-sm ring-1 ring-black/5" style={{ minHeight: width * aspect }}>
-            <PdfPage pdf={pdf} index={item.index} width={width} aspect={aspect} onGoTo={searched ? goTo : undefined} />
+            <PdfPage
+              pdf={pdf}
+              index={item.index}
+              width={width}
+              aspect={aspect}
+              quote={marked && marked.page === item.index + 1 ? marked.quote : undefined}
+              onGoTo={searched ? goTo : undefined}
+            />
           </div>
         </div>
       ))}
@@ -400,9 +438,13 @@ export default function PdfView({
     applied.current = target;
   }, []);
   const [asked, setAsked] = useState(pageTarget);
+  const [marked, setMarked] = useState(pageTarget);
   if (pageTarget !== asked) {
     setAsked(pageTarget);
-    if (pageTarget) setPending(pageTarget);
+    if (pageTarget) {
+      setPending(pageTarget);
+      setMarked(pageTarget);
+    }
   }
   const goTo = useCallback((next: number) => setPending({ page: next }), []);
   const release = pending
@@ -481,6 +523,7 @@ export default function PdfView({
             scrollElement={container}
             place={place}
             target={firstPageOnly ? undefined : pending}
+            marked={firstPageOnly ? undefined : marked}
             onApplied={onApplied}
             onPage={firstPageOnly ? undefined : setPage}
           />

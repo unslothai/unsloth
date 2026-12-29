@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every kind of long-running Unsloth Studio work behind one interface: ``follow`` reads a job and waits for it to move, ``cancel`` stops one. Each kind plugs in as a ``Kind`` registered here (the built-in ones in job_kinds); get_job and cancel only pick the kind."""
+"""One interface for every kind of long-running work; each plugs in as a Kind registered here (built-in ones in job_kinds)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ KINDS: dict[str, Kind] = {}
 
 
 def register(kind: Kind, *aliases: str) -> Kind:
-    """Plug in a kind of work; ``aliases`` name it too (a model download is "download" to read, "model_download" to cancel)."""
+    """aliases name it too: a model download is "download" to read, "model_download" to cancel."""
     for name in (kind.name, *aliases):
         KINDS[name] = kind
     return kind
@@ -84,7 +84,6 @@ async def follow(
     return_media: ReturnMedia = "inline",
     preview_px: Optional[int] = None,
 ) -> ToolResult:
-    """Read job ``job_id`` of kind ``name`` and, given ``wait_s``, wait for it to finish or move on."""
     kind = kind_of(name)
     if kind.read is None:
         raise ToolError(f"Unknown job kind {name!r}")
@@ -154,7 +153,7 @@ async def cancel(
     job_id: Optional[str],
     save: bool = True,
 ) -> CancelResult:
-    """Stop job ``job_id`` of kind ``name``; ``cancelled`` says whether this call stopped something."""
+    """cancelled says whether this call stopped something."""
     kind = kind_of(name)
     if kind.cancel is None:
         raise ToolError(f"Unknown job kind {name!r}")

@@ -29,14 +29,14 @@ from studio_mcp.outputs import EvictedSlot, LoadResult, SlotModel, UnloadAllResu
 from studio_mcp.tools import as_dict, number, opt_text, route_json, strings, try_json
 
 POLL_INTERVAL_S = 2.0
-# MAX_WAIT_S, the longest load_model or get_job wait, is a user decision; clients must allow more.
+# The longest load_model or get_job wait is a user decision; clients must allow more.
 MAX_WAIT_S = 240
 # Several clients end a tool call at 60 s.
 DEFAULT_WAIT_S = 50
 # Not MAX_WAIT_S: tests patch that while get_job's lazy schema is built.
 WAIT_S_LIMIT = 240
 POLL_AFTER_S = 10
-# Forwarded reads have no HTTP timeout; a status or progress read over READ_S counts as failed.
+# Status or progress reads over READ_S fail; forwarded reads have no HTTP timeout.
 READ_S = 15.0
 
 Progress = Optional[tuple[float, str]]
@@ -77,10 +77,9 @@ class LoadJob(job_store.Job):
     options: Any = None
     fraction: Optional[float] = None
     marks: list[tuple[float, str]] = field(default_factory = list, repr = False)
-    # download: STT download, which unload_model can stop. posted: request is out; cancelling won't stop it.
+    # download: STT download unload_model can stop. posted: cancel won't stop the sent request.
     download: Optional[dict] = None
     posted: bool = False
-    # Shielded: cancelling the job leaves the POST running.
     post: Optional[asyncio.Future] = field(default = None, repr = False)
     load_token: Optional[str] = None
     # A chat tool call's key fingerprint: only that call follows the job, which stops with it.
@@ -411,7 +410,7 @@ async def load_llm(
         body["gguf_variant"] = variant
     if is_lora:
         body["is_lora"] = True
-    # The load routes read the Hub token from the body, not the header.
+    # Load routes read the Hub token from the body, not the header.
     token = hf_token or caller.hf_token
     if token:
         body["hf_token"] = token
@@ -479,7 +478,7 @@ async def load_llm(
             gpu_layers,
         ),
         hub_token = token,
-        # A load with its own settings never attaches: attaching would skip them and the CPU check.
+        # Loads with own settings never attach: that would skip them and the CPU check.
         attach = all(
             v is None
             for v in (max_seq_length, load_in_4bit, device, alongside, kv_cache_type, gpu_layers)
@@ -566,7 +565,7 @@ async def unload_llm(
 ) -> UnloadResult:
     status = await _chat_status(caller)
     was_loading = _loading_name(status, model) is not None
-    # An export loads under a ref: handle, which the status lists by file name.
+    # An export loads under a ref: handle; status lists it by file name.
     own = [
         job
         for job in LOADS.running(caller.account_id)
@@ -584,9 +583,9 @@ async def unload_llm(
             return UnloadResult(kind = kind, unloaded = False)
         target, model = checkpoints[0], (serving[0] if serving else checkpoints[0])
     else:
-        # The route unloads by checkpoint id; checkpoints are listed in the same order as serving.
+        # The route unloads by checkpoint id, listed in serving order.
         target = dict(zip(serving, checkpoints)).get(model, model)
-        # Two loaded quants of one repo share its id: send that id and the route unloads the one it reaches.
+        # Two loaded quants share a repo id: send it; the route unloads the one it reaches.
         copies = [
             c for s, c in zip(serving, checkpoints) if s == model and c.startswith(f"{model}:")
         ]
@@ -595,11 +594,11 @@ async def unload_llm(
     await route_json(
         "POST", "/api/inference/unload", caller = caller, json_body = {"model_path": target}
     )
-    # An unmatched id still answers success, so compare what is resident.
+    # An unmatched id still answers success: compare what is resident.
     status = await _chat_status(caller)
     _serving, _checkpoints, after = _resident_names(status)
     was_loaded = bool({model, target} & before)
-    # Another quant keeps the repo id resident, so check the copy's own name.
+    # Another quant keeps the repo id resident: check the copy's own name.
     named = [c for c in checkpoints if model is not None and c.startswith(f"{model}:")]
     if target in named:
         named = [target]
@@ -728,7 +727,7 @@ async def load_media(
 
     async def run(job: LoadJob, before: dict[str, list[str]]) -> LoadResult:
         await prepare()
-        # An unload this process sent for the slot could cancel this load if it ran later, so wait for it.
+        # Wait for this process's sent unloads for the slot: run later, they could cancel this load.
         while unloading := {u for u in _MEDIA_UNLOADING.get(kind, ()) if not u.done()}:
             await asyncio.wait(unloading)
         # Set the token before the POST, so an unload can end a hung load.
@@ -828,14 +827,13 @@ async def _unload_media(caller: Caller, kind: str) -> UnloadResult:
     # Unloading by load_token never waits on a POST or ends a newer load.
     tokens = list(_MEDIA_TOKENS.get(_media_key(caller, kind), ()))
     tokens += [job.load_token for job in stopped if job.load_token and job.load_token not in tokens]
-    # The unload names the load read here, so a later admission is untouched.
+    # The unload names the load read here, sparing a later admission.
     status_read = asyncio.ensure_future(
         asyncio.wait_for(route_json("GET", routes["status"], caller = caller), READ_S)
     )
     try:
         await asyncio.wait({status_read})
     finally:
-        # End the stopped loads even if this call is cancelled meanwhile.
         ended = [_unload_media_token(caller, kind, token) for token in tokens]
     outcomes = await asyncio.shield(asyncio.gather(*ended)) if ended else []
     try:
@@ -909,7 +907,7 @@ async def _post_media_load(caller: Caller, kind: str, token: str, body: dict) ->
 
 
 def _media_token_ready(caller: Caller, kind: str, token: Optional[str]) -> None:
-    # A load answered before this POST was sent is over; Studio admits one load at a time.
+    # Studio admits one load at a time: one answered before this POST is over.
     tokens = _MEDIA_TOKENS.get(_media_key(caller, kind), {})
     newer = tokens.get(token) if token else None
     if newer is None:
@@ -1007,7 +1005,7 @@ async def catalog_stt_engine(caller: Caller, status: dict, model: str) -> str:
     )
     if known:
         return engine
-    # The audio.cpp catalog has ASR models no status list names until downloaded.
+    # The audio.cpp catalog has ASR models no status list names before download.
     rows = as_dict(await try_json(caller, "/api/inference/audio/catalog")).get("models")
     for row in rows if isinstance(rows, list) else []:
         if (
@@ -1201,14 +1199,14 @@ async def unload_all(caller: Caller) -> UnloadAllResult:
     try:
         serving, checkpoints, _before = await resident()
         pairs = list(zip(serving, checkpoints))
-        # Unload kept models first, so unloading the primary never promotes one.
+        # Unload kept models first so unloading the primary never promotes one.
         for name, target in reversed(pairs):
             await unload(name, target)
         now_serving, now_checkpoints, after = await resident()
         promoted = [pair for pair in zip(now_serving, now_checkpoints) if pair not in pairs]
         for name, target in promoted:
             await unload(name, target)
-        # Models held in memory behind the active one are listed only under loaded.
+        # Models in memory behind the active one appear only under loaded.
         known = {*serving, *checkpoints, *now_serving, *now_checkpoints}
         held = [name for name in after if name not in known]
         for name in held:

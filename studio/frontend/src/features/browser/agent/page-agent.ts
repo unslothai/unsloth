@@ -3,7 +3,7 @@
 
 /** Ships as source: installPageAgent must have no imports or outer references. */
 
-/** x and y are CSS pixels of the visible page. */
+/** x and y: visible-page CSS pixels. */
 export type AgentCommand =
   | { op: "snapshot"; fullPage?: boolean; ref?: string }
   | { op: "find"; query: string }
@@ -130,7 +130,7 @@ export function installPageAgent(): PageAgent {
       lastMutation = performance.now();
     }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   } catch {
-    // A page without a document element yet: settling then reads as quiet.
+    // No document element yet: settling then reads as quiet.
   }
 
   let lastRef = Number.MAX_SAFE_INTEGER;
@@ -177,7 +177,7 @@ export function installPageAgent(): PageAgent {
     }
     return false;
   };
-  // A short drawn label stays visible to the user even when aria-hidden.
+  // A short drawn label stays user-visible even if aria-hidden.
   const ariaHidden = (el: Element): boolean => {
     if (el.getAttribute("aria-hidden") !== "true") return false;
     if ((el.textContent ?? "").trim().length > 40 || el.matches(CONTROL) || el.querySelector(CONTROL)) return true;
@@ -350,7 +350,7 @@ export function installPageAgent(): PageAgent {
     }
   };
 
-  // Check the input type: role="textbox" on a password field must not show its value.
+  // Check input type: role="textbox" on a password field must not show its value.
   const isSecret = (el: Element, role: string | null): boolean =>
     role === "password" ||
     (el.tagName.toLowerCase() === "input" && (el as HTMLInputElement).type.toLowerCase() === "password") ||
@@ -372,7 +372,7 @@ export function installPageAgent(): PageAgent {
       for (const host of Array.from(root.querySelectorAll("*"))) if (host.shadowRoot) visit(host.shadowRoot);
     };
     visit(document);
-    // A frame's fields can't be read from here, so frames are hidden.
+    // Frame fields are unreadable here, so hide frames.
     for (const frame of Array.from(document.querySelectorAll<HTMLElement>("iframe, frame"))) {
       masked.set(frame, frame.getAttribute("style"));
       frame.style.setProperty("visibility", "hidden", "important");
@@ -444,7 +444,7 @@ export function installPageAgent(): PageAgent {
     return parts;
   };
 
-  // A ref is held to the words the model saw, since lists reuse rows.
+  // Refs are held to words the model saw, as lists reuse rows.
   type Words = { role: string; name: string[]; row: string[]; twin: boolean };
   const seen = new WeakMap<Element, Words>();
   const WORD = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]{2,}/gu;
@@ -537,7 +537,7 @@ export function installPageAgent(): PageAgent {
     return `…${keepsLines ? "\n" : ""}${value.slice(start)}`;
   };
 
-  // A child can restore visibility, so an ancestor's visibility isn't checked.
+  // A child can restore visibility, so ancestors' visibility isn't checked.
   const hiddenWithin = (el: Element, top: Element): boolean => {
     for (let up = el.parentElement; up && up !== top; up = up.parentElement) {
       const style = getComputedStyle(up);
@@ -581,7 +581,7 @@ export function installPageAgent(): PageAgent {
     let span = { cols: 1, rows: 1 };
     let rowShown = false;
     const age = (pending: Carry[]) => pending.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0);
-    // Skipped rows still use up a row of each rowspan over them.
+    // Skipped rows still use a row of each rowspan over them.
     const skipRow = (el: Element) => {
       const group = el.parentElement;
       const pending = group && carries.get(group);
@@ -1126,7 +1126,7 @@ export function installPageAgent(): PageAgent {
       },
     };
   })();
-  /** Aim before acting, as a click can remove its own target. */
+  /** Aim before acting: a click can remove its own target. */
   const aimAt = (command: Record<string, unknown>): Point | null => {
     const op = command.op;
     if (op !== "click" && op !== "type" && op !== "select" && op !== "pointer") return null;
@@ -1167,7 +1167,7 @@ export function installPageAgent(): PageAgent {
 
   const describe = (ref: string, value?: unknown, point?: Point | null): Record<string, unknown> => {
     const found = point ? elementAt(point) : ref ? target(ref) : (focused() ?? document.body);
-    // Gate the enclosing button or label's control, since inner clicks reach it.
+    // Gate the enclosing button or label's control: inner clicks reach it.
     const control = point || ref ? (lineage(found).find((node) => roleOf(node) !== null) ?? found) : found;
     const holder = control.closest("button, label") ?? control;
     const el = holder instanceof HTMLLabelElement && holder.control ? holder.control : holder;
@@ -1177,7 +1177,7 @@ export function installPageAgent(): PageAgent {
     const tag = el.tagName.toLowerCase();
     const type = (field.type || "").toLowerCase();
     const submits = Boolean(form) && isSubmitter(el);
-    // Enter submits via the default button, whose formaction/formmethod override.
+    // Enter submits via the default button; its formaction/formmethod override.
     const submitter = submits ? el : defaultButton(form);
     const method = submitter?.getAttribute("formmethod") || form?.getAttribute("method") || "get";
     const action = submitter?.hasAttribute("formaction")
@@ -1217,7 +1217,7 @@ export function installPageAgent(): PageAgent {
     if (typeof expect === "string" && expect && refOf(el) !== expect) {
       throw new AgentError("the page changed under that point; take a screenshot to see it again.");
     }
-    // An href or form can change on the same node between the check and the act.
+    // A node's href or form can change between check and act.
     if (typeof sig === "string" && sig && describe("", undefined, at).sig !== sig) {
       throw new AgentError("the page changed under that point; take a screenshot to see it again.");
     }
@@ -1230,7 +1230,7 @@ export function installPageAgent(): PageAgent {
     const above = lineage(el);
     if (!top || above.includes(top) || lineage(top).includes(el)) return null;
     if ((top as HTMLLabelElement).control === el) return null;
-    // Only an overlay counts: many sites draw a styled box over a real checkbox.
+    // Only overlays count: many sites draw styled boxes over real checkboxes.
     for (const node of lineage(top)) {
       if (node === document.body || above.includes(node)) return null;
       const position = getComputedStyle(node).position;
@@ -1261,7 +1261,7 @@ export function installPageAgent(): PageAgent {
   const linkOf = (el: Element): HTMLAnchorElement | null =>
     lineage(el).find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement && node.hasAttribute("href")) ?? null;
   const INNER = "button, input, select, textarea, summary, [role=button], [role=checkbox], [role=switch]";
-  /** The link is disarmed late so the page's handlers see it whole. */
+  /** Disarm the link late so page handlers see it whole. */
   const linkAfter = (el: Element, act: () => void): string | null => {
     const anchor = linkOf(el);
     const href = anchor?.getAttribute("href");
@@ -1387,7 +1387,7 @@ export function installPageAgent(): PageAgent {
     );
 
   const pointer = (phase: unknown, at: Point, expect: unknown, sig: unknown): Record<string, unknown> => {
-    // Only press and release are held to the elements the user was asked about.
+    // Only press and release must match the elements the user was asked about.
     const el = phase === "down" || phase === "up" ? stillAt(at, expect, sig) : elementAt(at);
     if (phase === "down") {
       if (el.closest(":disabled")) return { ok: false, error: `${refOf(el)} is disabled or read-only.` };
@@ -1434,7 +1434,7 @@ export function installPageAgent(): PageAgent {
         html.over = el;
       }
       html.accepted = !dragEvent(el, "dragover", at, html.data);
-      // Drop zone handlers can rewire the target, so check again before the drop.
+      // Drop zone handlers can rewire the target: recheck before dropping.
       if (expect && stillAt(at, expect, sig) !== el) {
         dragEvent(html.source, "dragend", at, html.data);
         throw new AgentError("the page changed under that point; take a screenshot to see it again.");
@@ -1583,7 +1583,7 @@ export function installPageAgent(): PageAgent {
     return down;
   };
 
-  // The panel drops new-tab targets, so repoint them; restore after they're read.
+  // The panel drops new-tab targets, so repoint them; restore once read.
   const inOwnTab = <T>(act: () => T): T => {
     const restore: Array<() => void> = [];
     const point = (el: unknown, name: string) => {
@@ -1658,7 +1658,7 @@ export function installPageAgent(): PageAgent {
     if (name === "Enter") {
       const field = target as HTMLInputElement;
       const inputType = tag === "input" ? (field.type || "text").toLowerCase() : "";
-      // Only a text field sends its form on Enter, which the panel gates as a submit.
+      // Only text fields send forms on Enter; the panel gates that as a submit.
       if (tag === "input" && field.form && !NOT_TEXT.has(inputType)) {
         // Click the button describe() gated, so page click handlers run.
         const form = field.form;
@@ -1742,7 +1742,7 @@ export function installPageAgent(): PageAgent {
     const slider = tag === "input" && field.type.toLowerCase() === "range";
     if (slider && !Number.isFinite(Number.parseFloat(text))) return { ok: false, error: `${ref} takes a value like a number such as 42.` };
     if (slider || tag === "textarea" || (tag === "input" && TEXT_INPUTS.has(field.type.toLowerCase()))) {
-      // Probe date, time and number values first, so a bad one never blanks the field.
+      // Probe date, time and number values first so bad ones never blank the field.
       const format = DATE_FORMATS[field.type.toLowerCase()] ?? (field.type.toLowerCase() === "number" ? "a number such as 42" : "");
       if (format && text) {
         const probe = document.createElement("input");
@@ -1786,14 +1786,14 @@ export function installPageAgent(): PageAgent {
     clean(option.text, Infinity).toLowerCase() === wanted || option.value.toLowerCase() === wanted;
   const optionsLike = (select: HTMLSelectElement, value: string): HTMLOptionElement[] => {
     const wanted = clean(value, Infinity).toLowerCase();
-    // An empty value would match the first option by inclusion.
+    // An empty value would substring-match the first option.
     if (!wanted) return [];
     const options = Array.from(select.options).filter((option) => !blocked(option));
     const text = (option: HTMLOptionElement) => clean(option.text, Infinity).toLowerCase();
     const exact = options.find((option) => isOption(option, wanted));
     if (exact) return [exact];
     if (Array.from(select.options).some((option) => isOption(option, wanted))) return [];
-    // Match from a word start, so "US" is not Australia; CJK and Thai lack such starts.
+    // Match from a word start, so "US" is not Australia; CJK and Thai have none.
     const spaced = !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(wanted);
     const like = options.filter((option) => {
       const words = text(option);
@@ -1835,7 +1835,7 @@ export function installPageAgent(): PageAgent {
       const onWords = ["true", "on", "yes", "checked", "1", "check"];
       const offWords = ["false", "off", "no", "unchecked", "0", "uncheck"];
       let on = onWords.includes(wanted);
-      // State words keep their meaning even when a label or HTML value says "No".
+      // State words keep their meaning even if a label or HTML value says "No".
       if (!on && !offWords.includes(wanted)) {
         const label = nameOf(el, Infinity);
         on = Boolean(wanted) && (
@@ -1905,7 +1905,7 @@ export function installPageAgent(): PageAgent {
   };
 
   const dispatch = (command: Record<string, unknown>): Record<string, unknown> => {
-    // Refs start at the panel's base, so a ref from the last page misses here.
+    // Refs start at the panel's base, so last page's refs miss here.
     if (nextRef === 1 && typeof command.base === "number" && Number.isSafeInteger(command.base) && command.base > 0) {
       nextRef = command.base;
       if (typeof command.span === "number" && Number.isSafeInteger(command.span) && command.span > 0) {
@@ -1921,7 +1921,7 @@ export function installPageAgent(): PageAgent {
           return {
             ok: true,
             quietMs: Math.round(performance.now() - lastMutation),
-            // Omitted in native views, which count no requests; 0 would read as none open.
+            // Omitted in native views, which count no requests; 0 would mean none open.
             ...(typeof pending === "function" ? { requests: Number(pending(since)) || 0 } : {}),
             title: document.title,
             ...view(),
@@ -1988,7 +1988,7 @@ export function installPageAgent(): PageAgent {
         const move = command.op === "pointer" && command.phase === "move";
         cursor.show(aim, command.op !== "pointer" || command.phase === "down", move ? 40 : 180);
       } catch {
-        // Only a picture: the action already happened.
+        // Only a picture: the action already ran.
       }
     }
     return answer;

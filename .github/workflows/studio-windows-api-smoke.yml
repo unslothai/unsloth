@@ -418,7 +418,7 @@ jobs:
             > logs/studio-update.log 2>&1 &
           PID=$!
           HEALTHY=""
-          # jq, not python: MSYS and native Windows resolve `/tmp` to different directories.
+          # jq, not python: MSYS and native Windows resolve `/tmp` to different dirs.
           for i in $(seq 1 60); do
             if curl -fs http://127.0.0.1:18891/api/health > /tmp/health.json; then
               if jq -e '.status == "healthy"' /tmp/health.json >/dev/null; then
@@ -438,7 +438,7 @@ jobs:
           echo "post-update Unsloth /api/health OK"
 
       - name: Uninstall and verify clean
-        # Last because it is destructive; it runs even when an update step failed.
+        # Last as it is destructive; runs even when an update step failed.
         if: ${{ !cancelled() && steps.install_unsloth.outcome == 'success' }}
         shell: pwsh
         run: |

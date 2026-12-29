@@ -82,12 +82,24 @@ def watch_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-async def fetch_transcript(video_id: str, languages: Sequence[str] = ()) -> Transcript:
+async def fetch_transcript(
+    video_id: str,
+    languages: Sequence[str] = (),
+    *,
+    permitted = None,
+) -> Transcript:
     """Languages in order; within one, human-written beats auto-generated; else default-audio track."""
     if not _VIDEO_ID_RE.fullmatch(video_id):
         raise TranscriptUnavailable("That is not a YouTube video link.")
 
     async with httpx.AsyncClient(timeout = _TIMEOUT, follow_redirects = True) as client:
+        if permitted is not None:
+
+            async def check_destination(request):
+                if not permitted(str(request.url)):
+                    raise TranscriptUnavailable("This destination is not allowed.")
+
+            client.event_hooks["request"].append(check_destination)
         player = await _fetch_player(client, video_id)
         status = (player.get("playabilityStatus") or {}).get("status")
         if status not in (None, "OK"):

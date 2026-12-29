@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import atexit
 import base64
-import logging
 import re
 import shutil
 import socket
@@ -32,7 +31,9 @@ from core.inference.sd_cpp_engine import (
     iter_sd_cpp_records,
     runtime_env,
 )
+from core.inference.sd_cpp_log import EngineLog
 from core.inference.sd_cpp_lora_copies import KeptLoraCopies
+from loggers import get_logger
 from utils import gpu_stop
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.process_lifetime import (
@@ -44,7 +45,7 @@ from utils.process_lifetime import (
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.windows_power import full_speed_without_window
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _TRANSPORT_ERRORS = (
     httpx.ConnectError,
@@ -159,6 +160,7 @@ class SdCppServer:
         self._weights_on_device: Optional[bool] = None
         self.model_dropped = False
         self._tail: deque[str] = deque(maxlen = 200)
+        self._engine_log = EngineLog("sd-server")
         self._lines_seen = 0
         self._stdout_thread: Optional[threading.Thread] = None
         self._lifecycle_lock = threading.Lock()
@@ -173,6 +175,7 @@ class SdCppServer:
         self._vid_gen_features: Optional[dict] = None
         self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
+        self._vid_gen_defaults: dict = {}
         self._stopped = False
         # This client ended a healthy process to stop a job: the backend may start it again.
         self.ended_for_job = False
@@ -207,8 +210,14 @@ class SdCppServer:
         caps = self._vid_gen_capabilities()
         return () if caps is None else caps[1]
 
+    def vid_gen_defaults(self) -> dict:
+        return {} if self._vid_gen_capabilities() is None else self._vid_gen_defaults
+
     def _vid_gen_capabilities(self) -> Optional[tuple[dict, tuple[str, ...]]]:
         if self._vid_gen_features is None:
+            if self.port is None:
+                # Stopped: the render itself reports that, and restarts it.
+                return None
             try:
                 resp = self._client.get(f"{self.base_url}{_CAPABILITIES_PATH}", timeout = 10.0)
                 data = resp.json() if resp.status_code == 200 else {}
@@ -221,6 +230,9 @@ class SdCppServer:
             self._img_gen_features = img_caps if isinstance(img_caps, dict) else {}
             formats = data.get("output_formats_by_mode")
             formats = formats.get("vid_gen") if isinstance(formats, dict) else None
+            defaults = data.get("defaults_by_mode")
+            defaults = defaults.get("vid_gen") if isinstance(defaults, dict) else None
+            self._vid_gen_defaults = defaults if isinstance(defaults, dict) else {}
             self._vid_gen_features = caps if isinstance(caps, dict) else {}
             self._vid_gen_output_formats = tuple(
                 f for f in (formats if isinstance(formats, list) else ()) if isinstance(f, str)
@@ -289,6 +301,7 @@ class SdCppServer:
                 )
             # Clear in place: reassigning [] would drop the maxlen bound.
             self._tail.clear()
+            self._engine_log = EngineLog("sd-server")
             self._resident_params_vram_gb = None
             self._planned_free_vram_mib = {}
             self._weights_on_device = None
@@ -501,7 +514,7 @@ class SdCppServer:
                     self._weights_on_device = same and self._weights_on_device is not False
                 if _MODEL_DROPPED_RE.search(line) is not None:
                     self.model_dropped = True
-                logger.debug("[sd-server] %s", line)
+                self._engine_log.feed(line)
                 cb = self._step_listener
                 if cb is not None:
                     try:
@@ -592,6 +605,7 @@ class SdCppServer:
         payload: dict[str, Any],
         *,
         on_step: Optional[Callable[[str], None]] = None,
+        on_preview: Optional[Callable[[dict[str, Any]], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         poll_interval: float = 0.4,
         submit_timeout: float = 60.0,
@@ -603,6 +617,7 @@ class SdCppServer:
             payload,
             self._decode_images,
             on_step = on_step,
+            on_preview = on_preview,
             cancel_event = cancel_event,
             poll_interval = poll_interval,
             submit_timeout = submit_timeout,
@@ -614,6 +629,7 @@ class SdCppServer:
         payload: dict[str, Any],
         *,
         on_step: Optional[Callable[[str], None]] = None,
+        on_preview: Optional[Callable[[dict[str, Any]], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         poll_interval: float = 0.4,
         submit_timeout: float = 60.0,
@@ -626,6 +642,7 @@ class SdCppServer:
             {**payload, "output_latent": True},
             self._decode_latents,
             on_step = on_step,
+            on_preview = on_preview,
             cancel_event = cancel_event,
             poll_interval = poll_interval,
             submit_timeout = submit_timeout,
@@ -637,6 +654,7 @@ class SdCppServer:
         payload: dict[str, Any],
         *,
         on_step: Optional[Callable[[str], None]] = None,
+        on_preview: Optional[Callable[[dict[str, Any]], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         poll_interval: float = 0.4,
         submit_timeout: float = 60.0,
@@ -648,6 +666,7 @@ class SdCppServer:
             payload,
             self._fetch_video,
             on_step = on_step,
+            on_preview = on_preview,
             cancel_event = cancel_event,
             poll_interval = poll_interval,
             submit_timeout = submit_timeout,
@@ -662,6 +681,7 @@ class SdCppServer:
         decode: Callable[[dict[str, Any]], Any],
         *,
         on_step: Optional[Callable[[str], None]] = None,
+        on_preview: Optional[Callable[[dict[str, Any]], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         poll_interval: float = 0.4,
         submit_timeout: float = 60.0,
@@ -675,7 +695,9 @@ class SdCppServer:
         pid = getattr(self._process, "pid", None)
         gpu_stop.begin_work(pid)
         self._step_listener = on_step
+        self._engine_log.hide((payload.get("prompt"), payload.get("negative_prompt")))
         self.model_dropped = False
+        preview_key: Optional[tuple] = None
         job_mark = self._lines_seen
         job_id: Optional[str] = None
         pacer = _LogPacedWait(getattr(self, "_log_wake", None), poll_interval)
@@ -759,6 +781,12 @@ class SdCppServer:
                         f"sd-server job status returned an unexpected response type: {type(jd)}"
                     )
                 status = jd.get("status")
+                preview = jd.get("preview") if on_preview is not None else None
+                if isinstance(preview, dict) and preview.get("b64_json"):
+                    key = (preview.get("pass"), preview.get("step"))
+                    if key != preview_key:
+                        preview_key = key
+                        on_preview(preview)
                 if status in (_TERMINAL_OK, _TERMINAL_FAIL, _TERMINAL_CANCELLED):
                     gpu_stop.end_work(pid)
                 if status == _TERMINAL_OK:

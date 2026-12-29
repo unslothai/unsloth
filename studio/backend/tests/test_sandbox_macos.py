@@ -1101,6 +1101,35 @@ def test_the_workdir_under_the_studio_home_is_restored_for_the_operation_the_den
     assert str(workdir) in restore
 
 
+def test_a_skill_under_the_studio_home_is_restored(monkeypatch, linkable_tmp_path):
+    base = Path(os.path.realpath(linkable_tmp_path))
+    state = base / "studio"
+    skill = state / "skills" / "report"
+    for folder in (skill, base / "work", base / "tmp"):
+        folder.mkdir(parents = True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: report\ndescription: Works.\n---\nHi\n", encoding = "utf-8"
+    )
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(state))
+    monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(skill.parent))
+
+    profile = backend.build_profile(
+        workdir = str(base / "work"), private_tmp = str(base / "tmp"), runtime_paths = ()
+    )
+
+    assert str(state) in _subpaths(_rule(profile, "(deny file-read-data"))
+    assert _subpaths(_rule(profile, "(allow file-read* file-read-data")) == {str(skill)}
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            [backend.SANDBOX_EXEC, "-p", profile, "--", "/bin/cat", str(skill / "SKILL.md")],
+            capture_output = True,
+            text = True,
+            timeout = 10,
+            check = True,
+        )
+        assert "Works." in result.stdout
+
+
 def test_a_registered_model_folder_is_readable(monkeypatch, tmp_path):
     """The approval gate never prompts for reads from registered model folders."""
     from core.inference import os_sandbox, sandbox_macos

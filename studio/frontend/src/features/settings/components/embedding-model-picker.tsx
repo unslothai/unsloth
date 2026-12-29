@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { MULTILINGUAL_EMBEDDING_MODEL } from "../lib/switch-embedding-model";
+import { useEmbeddingDownloadSizes } from "../lib/use-embedding-download-sizes";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -30,7 +32,7 @@ const EMBEDDING_TASKS: readonly PipelineType[] = [
   "feature-extraction",
 ];
 /** Listed first on an empty search; by downloads a new release sinks. */
-const PINNED_EMBEDDING_MODELS: readonly string[] = ["unsloth/embeddinggemma-2"];
+const PINNED_EMBEDDING_MODELS: readonly string[] = [MULTILINGUAL_EMBEDDING_MODEL];
 type EmbeddingModelPickerProps = {
   value: string;
   onSelect: (model: string) => void;
@@ -118,6 +120,8 @@ export function EmbeddingModelPicker({
     return rows;
   }, [results, value, defaultModel, pinnedModels]);
 
+  const downloadSizes = useEmbeddingDownloadSizes(items, open && !disabled, accessToken);
+
   const pick = (model: string) => {
     setOpen(false);
     setQuery("");
@@ -183,7 +187,7 @@ export function EmbeddingModelPicker({
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={4} className="w-80 gap-0 p-0">
+      <PopoverContent align="end" sideOffset={4} className="w-[calc(26rem*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem*var(--ui-space-scale,1))] gap-0 p-0">
         <div className="relative p-1.5 pb-0.5">
           <HugeiconsIcon
             icon={Search01Icon}
@@ -227,6 +231,7 @@ export function EmbeddingModelPicker({
           ) : (
             items.map((item) => {
               const pinned = pinnedModels?.includes(item.id) ?? false;
+              const sizeBytes = downloadSizes.get(item.id);
               return (
                 <div
                   key={item.id}
@@ -249,18 +254,23 @@ export function EmbeddingModelPicker({
                           className="size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-status-success"
                         />
                       ) : null}
-                      <span className="truncate font-mono text-ui-11">
+                      <span className={`${item.id === MULTILINGUAL_EMBEDDING_MODEL ? "shrink-0" : "truncate"} font-mono text-ui-11`}>
                         {item.id}
                       </span>
+                      {item.id === MULTILINGUAL_EMBEDDING_MODEL && item.id !== defaultModel ? (
+                        <span className="truncate rounded-full bg-muted-foreground/12 px-1.5 py-px text-ui-9 font-medium text-muted-foreground">
+                          {t("settings.general.rag.multilingualTag")}
+                        </span>
+                      ) : null}
                       {item.id === defaultModel ? (
                         <span className="shrink-0 rounded-full bg-emerald-500/12 px-1.5 py-px text-ui-9 font-medium text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
                           {t("settings.general.rag.recommended")}
                         </span>
                       ) : null}
                     </span>
-                    {item.sizeBytes ? (
+                    {sizeBytes ? (
                       <span className="shrink-0 text-ui-10 tabular-nums text-muted-foreground">
-                        {formatBytes(item.sizeBytes)}
+                        {formatBytes(sizeBytes)}
                       </span>
                     ) : null}
                   </button>

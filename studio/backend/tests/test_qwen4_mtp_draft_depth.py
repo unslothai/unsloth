@@ -1197,6 +1197,7 @@ def test_a_target_kept_on_cpu(argv, env, expected):
     assert lc._args_keep_target_on_cpu(argv, env) is expected
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cpu_drafter_keeps_two_with_the_new_head(tmp_path, monkeypatch):
     _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
@@ -1243,6 +1244,7 @@ def test_gpu_ids_price_the_depth_they_launch_over_a_stale_device(tmp_path, monke
 
 
 @pytest.mark.parametrize("extras", [["--n-cpu-moe", "4"], ["--cpu-moe"]])
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_experts_on_cpu_price_the_depth_they_launch(tmp_path, monkeypatch, extras):
     _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")

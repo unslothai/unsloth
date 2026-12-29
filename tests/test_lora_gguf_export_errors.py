@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -125,7 +126,10 @@ def _writer(
         "tempfile": tempfile,
         "Path": pathlib.Path,
         "IS_WINDOWS": False,
-        "_LORA_CONVERTER_RUNNER": _module_constant("_LORA_CONVERTER_RUNNER"),
+        "gguf_folder_name": lambda name: name,
+        "_LORA_CONVERTER_RUNNER": runpy.run_path(str(_SAVE.parent / "_lora_gguf_converter.py"))[
+            "LORA_CONVERTER_RUNNER"
+        ],
         "_WINDOWS_MAX_PATH_CHARS": 259,
     }
     names = {
@@ -474,7 +478,7 @@ def test_expert_adapter_exports_once_the_converter_can_map_it(tmp_path):
 
 _CONVERTER_CHECKS_PER_EXPERT_INPUT = """
 import os, sys
-assert os.path.basename(sys.argv[1]) == "experts", sys.argv[1]
+assert os.path.basename(sys.argv[1]) == "export", sys.argv[1]
 assert open(os.path.join(sys.argv[1], "adapter_model.safetensors")).read() == "per-expert"
 out = sys.argv[sys.argv.index("--outfile") + 1]
 open(out, "wb").write(b"GGUF")
@@ -566,11 +570,14 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
 
     packed = types.ModuleType("unsloth.models.gguf_packed")
     packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
+    packed.is_gguf_dense_load = lambda model: getattr(model, "dense", False)
     monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
     model = _Peft()
     model.modules = lambda: []
     assert note(model, ["q4_k_m"]) is None
-    model.packed = True
+    model.dense = True
+    assert "q4_k_m" in note(model, ["q4_k_m"])
+    model.dense, model.packed = False, True
     for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):

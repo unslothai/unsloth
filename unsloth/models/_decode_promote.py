@@ -32,6 +32,9 @@ _WS = "_unsloth_decode_working_set"
 # On the swap: (working set, KV rows at the end) of the running generate, for before_cache_growth.
 _CALL = "_unsloth_decode_call"
 _PROMOTED = "_unsloth_decode_promoted"
+_RETURN = "_unsloth_layers_return"
+# Reading experts wastes ~40% of a small generate, so a return waits for this multiple of its cost.
+_RETURN_PAYBACK = 5
 
 
 def _enabled():
@@ -305,6 +308,34 @@ def _lift_shortfall(swapper, budget):
     return max(0, layers - int(budget) - sum(n for _, n in swapper._pool_sizes()))
 
 
+def _layers_fit_again(swapper, room):
+    experts = swapper._experts
+    layers = getattr(experts, "layers", None)
+    if (
+        not layers
+        or getattr(swapper, "_disk_tier", None) is not None
+        or len(getattr(experts, "scratch_stacks", ())) != 1
+        or not hasattr(swapper, "lift")
+    ):
+        return False
+    stacks = [sum(e.experts * sum(e.row_bytes) for e in entry) for entry in layers]
+    held = sum(t.numel() * t.itemsize for entry in layers for e in entry for t in e.cache)
+    ((_, scratch),) = experts.scratch_stacks.items()
+    return sum(stacks) <= room + held + scratch * max(stacks)
+
+
+def _return_layers(swapper, room):
+    """The first return is free; later ones wait, or large and small generates in turn copy all layers each time."""
+    fits = _layers_fit_again(swapper, room)
+    state = swapper.__dict__.get(_RETURN)
+    if state is None:
+        return fits
+    state["small"] = fits
+    if not fits:
+        state["waited"] = 0.0
+    return fits and state["waited"] >= _RETURN_PAYBACK * state["cost"]
+
+
 def _promote(
     model,
     swapper,
@@ -316,6 +347,10 @@ def _promote(
     lift_need = need if lift_need is None else min(need, lift_need)
     torch.cuda.empty_cache()
     free = _usable_bytes(model, device)
+    if _caches_experts(swapper) and _return_layers(swapper, free - lift_need):
+        swapper.__dict__[_RETURN] = {"cost": 0.0, "waited": 0.0, "began": time.perf_counter()}
+        demote_for_training(model)
+        free = _usable_bytes(model, device)
     if free < need and _caches_experts(swapper):
         # The cache of experts goes first: the other weights stay for this generate.
         swapper._experts.drop_cache()
@@ -488,6 +523,12 @@ def demote_for_training(model):
     return moved, nbytes
 
 
+def whole_layers_for_export(model):
+    """While experts are cached, their stacks hold other layers' rows, which an older unsloth_zoo exports."""
+    if isinstance(model, torch.nn.Module) and cached_experts(model) is not None:
+        demote_for_training(model)
+
+
 def _after_out_of_memory(swapper):
     """Host RAM layers first retry with the larger floor; otherwise promotion stays off for the process."""
     if (
@@ -629,6 +670,10 @@ def generate_with_decode_promote(generate, for_training = None):
         if _caches_experts(swapper):
             swapper._experts.prepare(rows * prompt_len)
         moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need)
+        returned = swapper.__dict__.get(_RETURN) or {}
+        if "began" in returned:
+            returned["cost"] = time.perf_counter() - returned.pop("began")
+        waits = time.perf_counter() if returned.pop("small", False) else None
         if moved:
             _demote_on_train(self)
             still = sum(getattr(b, "disk", None) is not None for b in swapper.blocks)
@@ -704,6 +749,8 @@ def generate_with_decode_promote(generate, for_training = None):
             if rng is not None:
                 _set_rng_state(rng)
             return generate(self, *args, **kwargs)
+        if waits is not None:
+            returned["waited"] += time.perf_counter() - waits
         if promoted and _eager_redos() > redos:
             # The decode graphs' own fallback repeated this generate, without them.
             _after_out_of_memory(swapper)

@@ -153,7 +153,7 @@ export function mergeLearnedModelCapabilities(
   supportsStudioTools: boolean | undefined,
 ): Record<string, PlanModelCapability> {
   const fromRegistry = registryCapabilities ?? {};
-  // Plan-listed slugs are learned at runtime; the registry alone cannot rebuild the map.
+  // Plan-listed slugs are learned at runtime; the registry alone can't rebuild the map.
   const capabilities: Record<string, PlanModelCapability> = {};
   for (const [modelId, capability] of Object.entries(stored ?? {})) {
     if (modelId !== PROVIDER_CAPABILITY_WILDCARD && !(modelId in fromRegistry)) {
@@ -276,7 +276,7 @@ export async function syncExternalProvidersFromBackend(
     );
     setProviderModelCapabilities(entry.provider_type, capabilities);
   }
-  // Persisted capabilities outlive the backend, so prune providers the registry dropped.
+  // Persisted capabilities outlive the backend: prune providers the registry dropped.
   pruneProviderModelCapabilities(registryRows.map((entry) => entry.provider_type));
   const configRows = await reconcileLegacyProviderKeys(loadedConfigRows, {
     getLegacyKey: getExternalProviderApiKey,
@@ -581,7 +581,7 @@ export function codexCapabilitiesWithPlanModels(
   if (!listed || listed.source !== "subscription") return null;
   if (!entry) return null;
   const registryCapabilities = entry.model_capabilities ?? {};
-  // Keyed by provider type: merge, or a second connection drops what the first one learned.
+  // Keyed by provider type: merge, or a second connection drops what the first learned.
   const capabilities = mergeLearnedModelCapabilities(
     stored,
     registryCapabilities,

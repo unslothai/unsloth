@@ -20,7 +20,7 @@ def _constant(value: Any) -> tuple:
         return ("tuple", tuple(_constant(v) for v in value))
     if kind is frozenset:
         return ("frozenset", tuple(sorted(repr(_constant(v)) for v in value)))
-    if kind is slice:  # a constant since Python 3.14
+    if kind is slice:  # constant since Python 3.14
         return ("slice", tuple(_constant(v) for v in (value.start, value.stop, value.step)))
     if kind in _PLAIN:
         return (kind.__name__, repr(value))

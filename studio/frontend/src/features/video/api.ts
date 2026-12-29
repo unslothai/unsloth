@@ -32,7 +32,7 @@ export interface VideoGenerationDefaults {
   fps_choices?: number[];
   min_num_frames?: number | null;
   max_num_frames?: number | null;
-  // Frame counts are k*frame_step+frame_offset.
+  // Frame counts: k*frame_step+frame_offset.
   frame_step: number;
   frame_offset: number;
   duration_presets: number[];
@@ -45,6 +45,7 @@ export interface VideoGenerationDefaults {
   canvas_max_pixels?: number | null;
   canvas_from_presets?: boolean;
   keyframe_keeps_canvas?: boolean;
+  keyframe_match_source?: boolean;
   default_resolution?: [number, number] | null;
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
@@ -70,6 +71,7 @@ export interface VideoStatus {
   model_kind?: string | null;
   engine?: "diffusers" | "sd_cpp" | null;
   gguf_variant?: string | null;
+  gguf_filename?: string | null;
   offload_policy?: string | null;
   vae_tiling: boolean;
   memory_mode?: string | null;
@@ -90,7 +92,7 @@ export interface VideoStatus {
   has_audio: boolean;
   supports_cfg: boolean;
   supports_keyframes?: boolean;
-  // First frame: all i2v families; last: MiniMax-H3 only; older backends send supports_keyframes.
+  // First frame: all i2v families; last: MiniMax-H3 only; old backends send supports_keyframes.
   supports_first_frame?: boolean;
   supports_last_frame?: boolean;
   supports_references?: boolean;
@@ -102,10 +104,13 @@ export interface VideoStatus {
   load_notice?: string | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
+  baked_lora_files?: Record<string, string>;
   lora_refusal?: string | null;
   lora_fuse?: string | null;
   lora_strength_in_place?: boolean;
+  lora_change_in_place?: boolean;
   switchable_loras?: string[];
+  suggested_lora?: string | null;
   multi_gpu?: MultiGpuStatus | null;
 }
 
@@ -115,11 +120,18 @@ export interface VideoGenerateProgress {
   step: number;
   total: number;
   eta_seconds?: number | null;
+  phase_seconds?: number | null;
+  phase_fraction?: number | null;
+  eta_without_decode?: boolean;
   preview?: string | null;
   preview_seq?: number;
   video?: GalleryVideo | null;
   error?: string | null;
   video_id?: string | null;
+  provider?: string | null;
+  // The provider could not stop it in time: still charged, so it is saved when it comes.
+  stopped_late?: boolean;
+  can_fetch_again?: boolean;
 }
 
 export interface VideoLoadProgress {
@@ -163,30 +175,36 @@ export interface VideoLoadRequest {
   int8_attention?: "auto" | "on" | "off";
   transformer_cache?: "off" | "fbcache" | "static";
   transformer_cache_threshold?: number;
-  // Omit for the hardware ladder; "none" pins bf16. GGUF / single-file carry their own.
+  // Omit for hardware ladder; "none" pins bf16. GGUF / single-file have their own.
   transformer_quant?: "none" | "fp8" | "int8" | "nvfp4" | "mxfp8";
   h3_task?: "fl2va" | "ref2va";
   gpu_ids?: number[];
   // Omit for family default; "none" is bf16; unrunnable schemes 409.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
+  local_files_only?: boolean;
   allow_oversized_load?: boolean;
   loras?: LoraSpecInput[];
 }
 
 export interface VideoReferenceVideo {
-  // Base64/data-URL video file, 2 to 15 seconds.
+  // Base64/data-URL video file, 2 to 15s.
   video: string;
   audio?: string;
-  // Both endpoints are required together; duration must be 2 to 15s.
+  // Send both or neither; duration 2 to 15s.
   trim_start_seconds?: number;
   trim_end_seconds?: number;
 }
 
 export interface VideoGenerateRequest {
   prompt: string;
+  request_id?: string;
+  generator?: string;
+  connection_options?: Record<string, string>;
+  duration_s?: number;
+  aspect_ratio?: string;
   live_preview?: boolean;
   negative_prompt?: string;
-  // If sent, num_frames is k*frame_step+1; size is a preset or fits custom_size and resolution_multiple, else 422.
+  // If sent, num_frames is k*frame_step+1; size is preset or fits custom_size and resolution_multiple, else 422.
   width?: number;
   height?: number;
   num_frames?: number;
@@ -219,14 +237,19 @@ export interface GalleryVideo {
   num_frames: number;
   fps: number;
   duration_s: number;
-  steps: number;
-  guidance: number;
-  seed: number;
+  steps: number | null;
+  guidance: number | null;
+  seed: number | null;
   has_audio: boolean;
   conditioning?: string | null;
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
   model?: string | null;
+  provider?: string | null;
+  generator?: string | null;
+  connection_options?: Record<string, string> | null;
+  aspect_ratio?: string | null;
+  // Values that engaged at load, not the requested ones; absent on older sidecars.
   model_kind?: string | null;
   gguf_filename?: string | null;
   transformer_quant?: string | null;
@@ -235,7 +258,6 @@ export interface GalleryVideo {
   offload_policy?: string | null;
   baked_loras?: string[];
   created_at: string;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -258,7 +280,49 @@ export interface VideoQueueJob {
   created_at: number;
   source: "page" | "api" | "chat";
   error: string | null;
+  provider?: string | null;
 }
+
+export interface VideoCloudRunning {
+  video_id: string;
+  prompt: string;
+  created_at: number;
+  provider: string;
+  generator: string;
+  stopped_late?: boolean;
+}
+
+export interface ConnectedVideoChoice {
+  field: string;
+  label: string;
+  options: string[];
+  default: string;
+  hint: string;
+}
+
+export interface ConnectedVideoModel {
+  provider_id: string;
+  provider_name: string;
+  provider_type: string;
+  id: string;
+  label: string;
+  note: string;
+  durations: number[];
+  default_duration: number;
+  ratios: string[];
+  default_ratio: string;
+  choices: ConnectedVideoChoice[];
+  supports_first_frame: boolean;
+  supports_last_frame: boolean;
+  supports_negative_prompt: boolean;
+  supports_seed: boolean;
+  has_audio: boolean;
+  second_prices?: Record<string, number>;
+}
+
+export type VideoFileSettings = Partial<
+  Omit<GalleryVideo, "id" | "url" | "archived" | "order_at" | "provider" | "generator">
+>;
 
 async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
@@ -286,7 +350,7 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-/** With videoId, an ended clip still reports its outcome after a successor starts. */
+/** With videoId, ended clips report outcomes even after a successor starts. */
 export async function getVideoGenerateProgress(
   videoId?: string,
   signal?: AbortSignal,
@@ -328,20 +392,55 @@ export async function getVideoDownloadPlan(
 export async function generateVideo(
   body: VideoGenerateRequest,
 ): Promise<VideoGenerateResponse> {
-  return parseJson(
-    await authFetch("/api/inference/video/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
+  const response = await authFetch("/api/inference/video/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const unanswered = () =>
+    Object.assign(new Error("Studio did not answer in time."), { unslothTransportFailure: true });
+  // A proxy's error, or a connection dropped before the body, may still mean the clip was taken.
+  if ([502, 504, 520, 522, 524].includes(response.status)) throw unanswered();
+  if (!response.ok) return parseJson(response);
+  return response.json().catch(() => {
+    throw unanswered();
+  });
+}
+
+export async function getVideoQueueState(
+  signal?: AbortSignal,
+): Promise<{ jobs: VideoQueueJob[]; running: VideoCloudRunning[]; failedUnseen: VideoCloudRunning[] }> {
+  const body = await parseJson<{
+    jobs?: VideoQueueJob[];
+    running?: VideoCloudRunning[];
+    failed_unseen?: VideoCloudRunning[];
+  }>(
+    await authFetch("/api/inference/video/queue", { signal }),
   );
+  return { jobs: body.jobs ?? [], running: body.running ?? [], failedUnseen: body.failed_unseen ?? [] };
 }
 
 export async function getVideoQueue(signal?: AbortSignal): Promise<VideoQueueJob[]> {
-  const body = await parseJson<{ jobs: VideoQueueJob[] }>(
-    await authFetch("/api/inference/video/queue", { signal }),
+  return (await getVideoQueueState(signal)).jobs;
+}
+
+export async function listConnectedVideoModels(
+  signal?: AbortSignal,
+): Promise<ConnectedVideoModel[]> {
+  const body = await parseJson<{ models: ConnectedVideoModel[] }>(
+    await authFetch("/api/inference/video/connected-models", { signal }),
   );
-  return body.jobs ?? [];
+  return body.models ?? [];
+}
+
+export async function readVideoSettings(
+  file: File,
+): Promise<{ settings: VideoFileSettings | null; source: "unsloth" | "comfyui" | null }> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return parseJson(
+    await authFetch("/api/inference/video/read-settings", { method: "POST", body: form }),
+  );
 }
 
 export async function cancelVideoGeneration(videoId?: string): Promise<{ cancelled: boolean }> {
@@ -356,6 +455,16 @@ export async function cancelVideoGeneration(videoId?: string): Promise<{ cancell
           }
         : { method: "POST" },
     ),
+  );
+}
+
+export async function fetchVideoAgain(videoId: string): Promise<void> {
+  await parseJson(
+    await authFetch("/api/inference/video/generate/fetch-again", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video_id: videoId }),
+    }),
   );
 }
 
@@ -380,32 +489,9 @@ export async function getVideoGallery(
   );
 }
 
-export async function moveGalleryVideo(id: string, afterId: string | null): Promise<GalleryVideo> {
-  return parseJson(
-    await authFetch(`/api/inference/video/gallery/${id}/move`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ after_id: afterId }),
-    }),
-  );
-}
-
-export async function addGalleryVideoToProject(
-  id: string,
-  projectId: string,
-): Promise<{ path: string; already: boolean }> {
-  return parseJson(
-    await authFetch(`/api/inference/video/gallery/${id}/project`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId }),
-    }),
-  );
-}
-
 export async function setGalleryVideoFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryVideo> {
   return parseJson(
     await authFetch(`/api/inference/video/gallery/${id}`, {
@@ -416,14 +502,9 @@ export async function setGalleryVideoFlags(
   );
 }
 
-export async function deleteGalleryVideo(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
-}
-
-export async function clearVideoGallery(): Promise<void> {
-  const res = await authFetch("/api/inference/video/gallery", { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
+export async function deleteGalleryVideo(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE", keepalive });
+  if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
 export async function fetchGalleryVideoSignedUrl(id: string): Promise<string> {
@@ -433,7 +514,7 @@ export async function fetchGalleryVideoSignedUrl(id: string): Promise<string> {
   if (!res.ok) throw new Error(await readFastApiError(res));
   const body = (await res.json()) as { url?: string };
   if (!body.url) throw new Error("The server returned no video link.");
-  // Absolute URL: Tauri resolves relative paths to the webview.
+  // Absolute: Tauri resolves relative URLs to the webview.
   return apiUrl(body.url);
 }
 
@@ -445,7 +526,7 @@ export async function fetchGalleryVideoThumbnail(
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   const blob = await res.blob();
-  // An empty 200 would be cached and never retried.
+  // An empty 200 would be cached, never retried.
   if (blob.size === 0) throw new Error("The thumbnail response was empty.");
   return { url: URL.createObjectURL(blob), bytes: blob.size };
 }
@@ -467,7 +548,7 @@ export interface VideoRestyleProgress {
   pending?: boolean;
   id?: string;
   phase: string | null;
-  // step and total count latent frames.
+  // step, total count latent frames.
   step?: number;
   total?: number;
   num_frames?: number;

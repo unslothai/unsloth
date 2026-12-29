@@ -5,7 +5,7 @@ import type { Plugin } from "vite";
 
 const RADIX_SELECT = /[\\/]node_modules[\\/]@radix-ui[\\/]react-select[\\/]dist[\\/]index\.mjs(?:$|\?)/;
 const VIEWPORT_STYLE = /jsx\(\s*"style",\s*\{\s*dangerouslySetInnerHTML:\s*\{\s*__html:\s*`([^`]*)`\s*\},\s*nonce\s*\}\s*\)/g;
-/** index.css holds the same rules. */
+/** As in index.css */
 export const VIEWPORT_CSS =
   "[data-radix-select-viewport]{scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;}[data-radix-select-viewport]::-webkit-scrollbar{display:none}";
 
@@ -15,7 +15,7 @@ export function dropViewportStyle(code: string): string | null {
   return code.replace(style[0], "null");
 }
 
-/** Radix Select mounts a <style> per open menu, and WebKit rebuilds the page's styles when it goes. */
+/** Avoids WebKit restyles */
 export function selectViewportStyle(): Plugin {
   return {
     name: "select-viewport-style",

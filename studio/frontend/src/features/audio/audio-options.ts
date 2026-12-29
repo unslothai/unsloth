@@ -73,7 +73,39 @@ export function audioOptionSpecsFor(
   );
 }
 
-/** Without a default a slider would rest at the minimum and look set. */
+const EVERYDAY_OPTIONS: ReadonlySet<string> = new Set([
+  "speed",
+  "speaking_rate",
+  "variation",
+  "emotion",
+  "exaggeration",
+  "bpm",
+  "keyscale",
+  "timesignature",
+  "duration",
+  "duration_sec",
+  "temperature",
+  "num_inference_steps",
+  "guidance_scale",
+  "negative_prompt",
+  "seed",
+]);
+
+export function splitAudioOptions(specs: readonly AudioOptionSpec[]): {
+  everyday: AudioOptionSpec[];
+  advanced: AudioOptionSpec[];
+} {
+  const first = (spec: AudioOptionSpec) =>
+    spec.required === true ||
+    EVERYDAY_OPTIONS.has(spec.name.split(".").pop() ?? spec.name);
+  if (!specs.some(first)) return { everyday: [...specs], advanced: [] };
+  return {
+    everyday: specs.filter(first),
+    advanced: specs.filter((spec) => !first(spec)),
+  };
+}
+
+/** Without a default a slider rests at the minimum and looks set, so such an option gets a number box. */
 export function audioOptionUsesSlider(spec: AudioOptionSpec): boolean {
   return (
     (spec.type === "int" || spec.type === "float") &&
@@ -143,8 +175,15 @@ export function missingRequiredAudioOptions(
   });
 }
 
+const SAID_SIMPLY: Record<string, string> = {
+  num_inference_steps: "Steps",
+  guidance_scale: "Guidance",
+  negative_prompt: "Keep out",
+};
+
 export function audioOptionLabel(name: string): string {
   const leaf = name.split(".").pop() ?? name;
+  if (SAID_SIMPLY[leaf]) return SAID_SIMPLY[leaf];
   const words = leaf.replace(/[_-]+/g, " ").trim();
   return words ? words[0].toUpperCase() + words.slice(1) : name;
 }
@@ -175,6 +214,22 @@ const KOKORO_LANGUAGES: Record<string, string> = {
   z: "Mandarin Chinese",
 };
 
+const POCKET_WOMEN = new Set(
+  "alba anna azelma caro_davy cosette eponine estelle eve fantine jane lola mary vera".split(" "),
+);
+const POCKET_MEN = new Set(
+  "bill_boerst charles george giovanni javert jean juergen marius michael paul peter_yearsley rafael stuart_bell".split(
+    " ",
+  ),
+);
+
+const MING_VOICES: Record<string, string> = {
+  Emma: "female",
+  Charlotte: "female",
+  James: "male",
+  George: "male",
+};
+
 function titleWords(text: string): string {
   return text
     .split(/[_\s-]+/)
@@ -191,7 +246,15 @@ export function audioVoiceLabel(voice: string, family?: string | null): string {
       return `${titleWords(match[3])} (${language}, ${match[2] === "f" ? "female" : "male"})`;
     }
   }
-  return /^[a-z0-9]+(?:[_-][a-z0-9]+)*$/.test(voice) ? titleWords(voice) : voice;
+  if (family === "ming3_tts") {
+    const [from, who] = voice.split("_");
+    if (who && MING_VOICES[who])
+      return `${who} (${from === "UK" ? "British" : "American"}, ${MING_VOICES[who]})`;
+  }
+  const name = /^[a-z0-9]+(?:[_-][a-z0-9]+)*$/.test(voice) ? titleWords(voice) : voice;
+  if (family === "pocket_tts" && (POCKET_WOMEN.has(voice) || POCKET_MEN.has(voice)))
+    return `${name} (${POCKET_WOMEN.has(voice) ? "female" : "male"})`;
+  return name;
 }
 
 export function audioOptionFloatStep(min: number, max: number): number {
@@ -222,7 +285,7 @@ function readAll(): StoredAudioOptions {
   }
 }
 
-/** Saved values are unvalidated and the schema can change; read them via the helpers above. */
+/** Saved values are unvalidated, schema can change; read via helpers above. */
 export function readAudioOptionValues(modelId: string | null | undefined): AudioOptionValues {
   if (!modelId?.trim()) return {};
   const entry = readAll()[storageKey(modelId)];

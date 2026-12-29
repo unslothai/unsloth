@@ -21,7 +21,7 @@ export function isPalette(value: unknown): value is Palette {
   return isColorThemeId(value);
 }
 
-// Allow-listed literals keep synced values from being flagged as sensitive.
+// Allow-listed literals stop synced values being flagged sensitive.
 const STORED_THEME: Record<Theme, Theme> = {
   light: "light",
   dark: "dark",
@@ -79,7 +79,7 @@ export function syncBrowserThemeColor(): void {
 
 export const THEME_SWITCHING_CLASS = "theme-switching";
 
-// Mirrors the two index.css reduced-motion blocks.
+// Mirrors both index.css reduced-motion blocks.
 function reducedMotionActive(el: HTMLElement): boolean {
   if (el.classList.contains("force-reduced-motion")) return true;
   if (el.classList.contains("force-motion")) return false;
@@ -88,7 +88,7 @@ function reducedMotionActive(el: HTMLElement): boolean {
   );
 }
 
-// Only reduced motion needs this (0.01ms `all` transitions); otherwise the extra restyle costs WebKit more.
+// Only for reduced motion (0.01ms `all` transitions); else the extra restyle costs WebKit more.
 export function withoutTransitions(change: () => void): void {
   const el = document.documentElement;
   if (!reducedMotionActive(el)) {
@@ -172,7 +172,7 @@ function getServerSnapshot(): Theme {
   return "system";
 }
 
-// A "system" OS flip keeps the theme string, so snapshot the resolved mode.
+// A "system" OS flip keeps the theme string; snapshot resolved mode.
 function getResolvedSnapshot(): ResolvedTheme {
   return resolveTheme(currentTheme);
 }
