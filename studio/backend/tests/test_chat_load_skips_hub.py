@@ -28,6 +28,7 @@ httpx = getattr(_hub_http, "httpx2", None) or getattr(_hub_http, "httpx")
 
 REPO, QUANT = "org/Tiny-GGUF", "Q4_K_M"
 MAIN, VISION, DRAFTER = "Tiny-Q4_K_M.gguf", "mmproj-F16.gguf", "mtp-Tiny.gguf"
+TABLE = "engram/Tiny-engram-Q8_0.gguf_file"
 OLD, NEW = "a" * 40, "b" * 40
 
 
@@ -60,9 +61,11 @@ def hub(monkeypatch, tmp_path):
         state.waits.append(request.extensions["timeout"]["read"])
         if state.down == "silent":
             state.released.wait(60)
+        if state.down == "slow":
+            state.released.wait(0.5)
         if state.down == 503:
             return httpx.Response(503, request = request)
-        if state.down is not None:
+        if state.down not in (None, "slow"):
             raise state.down("no answer", request = request)
         listed = [
             {"type": "file", "path": name, "size": len(data), "oid": "1" * 40}
@@ -91,6 +94,7 @@ def hub(monkeypatch, tmp_path):
 
     def fetch(_repo, name, *_args, **_kwargs):
         state.fetched.append(name)
+        (state.snapshot / name).parent.mkdir(exist_ok = True)
         (state.snapshot / name).write_bytes(state.files[name])
         return str(state.snapshot / name)
 
@@ -149,11 +153,17 @@ def _fetch_files(
 ):
     asks = dict(hf_repo = intent.hf_repo, hf_token = None)
     with llama_cpp._hf_offline_if_unreachable():
+        engram = intent.engram_precision and llama_cpp._resolve_engram_swap(
+            intent.hf_repo, intent.hf_variant, None, intent.engram_precision
+        )
         main = self._download_gguf(**asks, hf_variant = intent.hf_variant)
         self.files = [
             main,
             self._download_mmproj(**asks, near_path = main) if intent.is_vision else None,
             self._download_mtp(**asks, near_path = main),
+            self._download_engram_table(**asks, table = engram.table, near_path = main)
+            if engram
+            else None,
         ]
     if intent.n_ctx < 0:
         raise RuntimeError("out of memory")
@@ -279,6 +289,20 @@ def test_a_missing_drafter_is_fetched(hub):
     (hub.snapshot / DRAFTER).unlink()
     assert _pick(hub)[0] == [MAIN, VISION, DRAFTER]
     assert hub.fetched == [DRAFTER, DRAFTER]
+
+
+def test_a_chosen_engram_table_is_fetched_over_a_slow_line(hub, monkeypatch):
+    monkeypatch.setattr(hub_replay, "_HASTY_WAIT_SECONDS", 0.2)
+    hub.files[TABLE] = b"table"
+    hub.down = "slow"
+    files = [MAIN, VISION, TABLE.partition("/")[2]]
+    assert _pick(hub, engram_precision = "Q8_0")[0] == files
+    assert hub.fetched == [TABLE]
+    hub.down = None
+    _pick(hub, engram_precision = "Q8_0")
+    hub.down = httpx.ConnectError
+    assert _pick(hub, engram_precision = "q8_0") == (files, 0)
+    assert hub.fetched == [TABLE]
 
 
 def test_a_drafter_missed_without_an_answer_comes_with_the_next_load(hub, monkeypatch):

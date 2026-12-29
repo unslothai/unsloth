@@ -5731,7 +5731,9 @@ def cached_gguf_for_load(
     return None
 
 
-def cached_gguf_files_known(hf_repo: str, hf_variant: Optional[str]) -> Optional[bool]:
+def cached_gguf_files_known(
+    hf_repo: str, hf_variant: Optional[str], engram_precision: Optional[str] = None
+) -> Optional[bool]:
     """None unless the whole quant is cached; False if its vision file could be missing unnoticed."""
     from hub.utils.download_manifest import read_manifest
     from utils.models.model_config import _detect_gguf_from_hf_cache, _gguf_variant_key
@@ -5742,6 +5744,10 @@ def cached_gguf_files_known(hf_repo: str, hf_variant: Optional[str]) -> Optional
     path = cached_gguf_for_load(hf_repo, hf_variant, strict = True)
     snapshot = _snapshot_dir_of(path) if path else None
     if snapshot is None:
+        return None
+    if engram_precision and not find_engram_table(
+        engram_tables(cached_sizes(hf_repo, []).items()), engram_precision
+    ):
         return None
     if _pick_mmproj(_gguf_snapshot_files(snapshot)):
         return True

@@ -514,7 +514,8 @@ def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_Cha
             return None
         if _chat_session() is not None:
             return None
-        known = cached_gguf_files_known(repo, variant)
+        table = getattr(request, "engram_precision", None)
+        known = cached_gguf_files_known(repo, variant, table)
         opened = _open("chat", request, {"repo": repo}, replay = known is not None)
         if opened is None:
             return None
