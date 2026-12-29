@@ -5307,8 +5307,9 @@ _DPO_REF_ADAPTER_BLOCK = re.compile(
     r"(?P=indent))?"
     r"model\.add_adapter\(\s*[\"']ref[\"']\s*,\s*"
     r"(?:ref_config|default_config|model\.peft_config\[\s*[\"']default[\"']\s*\])\s*\)[ \t]*\n"
-    r"(?P<body>.*?ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
-    flags = re.DOTALL | re.MULTILINE,
+    r"(?P<body>(?:(?:(?P=indent)[^\n]*|[ \t]*)\n)*?"
+    r"(?P=indent)[ \t]*ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
+    flags = re.MULTILINE,
 )
 
 

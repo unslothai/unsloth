@@ -198,6 +198,26 @@ def test_an_unknown_reference_block_is_named(caplog, monkeypatch):
     assert "builds the reference" in caplog.text
 
 
+@pytest.mark.parametrize("config", ["default_config", "ref_config"])
+def test_the_match_stays_inside_the_reference_block(config):
+    from unsloth.models import rl
+
+    block = f"""
+        if a:
+            model.add_adapter("ref", {config})
+            for name, param in model.named_parameters():
+                ref_param.data.copy_(param.data)
+        other()
+"""
+    match = rl._DPO_REF_ADAPTER_BLOCK.search(block)
+    assert match.group(0).count("\n") == 2 and match.group(0).endswith("copy_(param.data)")
+    # The block copies in another way; a later loop outside of it must not be taken in.
+    outside = block.replace("ref_param.data.copy_(param.data)", "load(param)") + (
+        "        for param in x:\n            ref_param.data.copy_(param.data)\n"
+    )
+    assert rl._DPO_REF_ADAPTER_BLOCK.search(outside) is None
+
+
 @pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])
 def test_dora_under_tensor_parallel_is_refused_by_name(trainer, monkeypatch):
     monkeypatch.setenv("UNSLOTH_TP_SIZE", "2")

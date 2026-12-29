@@ -208,3 +208,36 @@ print("GUARD", hasattr(PeftModel.add_adapter, "_unsloth_copied_init"))
         env = {**os.environ, "PYTHONPATH": path},
     )
     assert "GUARD True" in out.stdout, (out.stdout[-2000:], out.stderr[-2000:])
+
+
+def _own_config(model, **kwargs):
+    """A config of the user that shares every container with the trained adapter."""
+    default = model.peft_config["default"]
+    names = ("target_modules", "rank_pattern", "alpha_pattern")
+    own = LoraConfig(r = 2, **{name: getattr(default, name) for name in names}, **kwargs)
+    assert all(getattr(own, name) is getattr(default, name) for name in names)
+    return own
+
+
+@pytest.mark.parametrize("init", ["pissa", "olora"])
+def test_an_own_config_that_shares_containers_keeps_its_init(init):
+    model = _model(rank_pattern = {"0": 4}, alpha_pattern = {"0": 8})
+    model.add_adapter("second", _own_config(model, init_lora_weights = init))
+    assert model.peft_config["second"].init_lora_weights == init
+    assert model.base_model.model[0].lora_B["second"].weight.any()
+
+
+@pytest.mark.parametrize("own_first", [False, True])
+def test_an_own_reference_that_shares_containers_is_not_replaced(own_first):
+    model = _model()
+    if own_first:
+        model.add_adapter("ref", _own_config(model))
+    else:
+        _trl_reference(model, copied = True)
+    kept = model.peft_config["ref"]
+    with pytest.raises(ValueError, match = "already exists"):
+        if own_first:
+            _trl_reference(model, copied = True)
+        else:
+            model.add_adapter("ref", _own_config(model))
+    assert model.peft_config["ref"] is kept

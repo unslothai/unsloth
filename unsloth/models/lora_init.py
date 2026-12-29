@@ -311,16 +311,18 @@ def _below_float32(model, adapter_name):
 
 
 def _is_copied_peft_config(peft_config, existing):
-    """The same config, or TRL 1.21's copy.copy of it, which shares its containers."""
+    """The same config, or TRL 1.21's copy.copy of it with only init_lora_weights reset to True."""
     if peft_config is existing:
         return True
     if type(peft_config) is not type(existing):
         return False
-    for attr in ("rank_pattern", "alpha_pattern", "target_modules"):
-        val = getattr(peft_config, attr, None)
-        if isinstance(val, (dict, set, list)) and val is getattr(existing, attr, None):
-            return True
-    return False
+    new, old = vars(peft_config), vars(existing)
+    # Compare by identity: a user's own config can share target_modules or rank_pattern, but not every field.
+    return (
+        new.get("init_lora_weights") is True
+        and new.keys() == old.keys()
+        and all(new[name] is old[name] for name in new if name != "init_lora_weights")
+    )
 
 
 def guard_copied_adapter_init():
