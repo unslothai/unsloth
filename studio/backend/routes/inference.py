@@ -59978,8 +59978,6 @@ async def _external_image_generation(
         timeout = 600.0,
     )
     if on_computer:
-        peer_body = remote_unsloth_images.peer_body(body)
-        await asyncio.to_thread(drop_photo_details, peer_body)
         return await _remote_unsloth_image_generation(
             body,
             external_model,
@@ -59991,7 +59989,7 @@ async def _external_image_generation(
                 client._auth_headers(),
                 name = config["display_name"],
                 model = external_model,
-                body = peer_body,
+                body = remote_unsloth_images.peer_body(body),
                 fit_size = request is None,
             ),
             request.headers.get("x-unsloth-run-sequence") if request is not None else None,
