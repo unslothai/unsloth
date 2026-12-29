@@ -239,6 +239,20 @@ def test_an_online_transient_failure_still_retries_immediately(monkeypatch):
     assert len(probes) == 3, probes
 
 
+@pytest.mark.parametrize("extra", [{}, {"extra_special_tokens": ["<|en|>", "<|transcribe|>"]}])
+def test_whisper_without_a_token_table_is_detected(tmp_path, extra):
+    """openai/whisper-tiny.en to medium.en, and any Whisper that Transformers 5 saved."""
+    config = {"tokenizer_class": "WhisperTokenizer", "processor_class": "WhisperProcessor", **extra}
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config), encoding = "utf-8")
+    assert detect_audio_type_checked(str(tmp_path)) == ("whisper", True)
+
+
+def test_a_whisper_tokenizer_alone_is_not_a_speech_model(tmp_path):
+    config = {"tokenizer_class": "WhisperTokenizer", "processor_class": "OtherProcessor"}
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config), encoding = "utf-8")
+    assert detect_audio_type_checked(str(tmp_path))[0] is None
+
+
 def test_every_pattern_has_a_marker_so_the_parse_can_be_skipped():
     """Every pattern needs a marker here, or large tokenizer_configs skip parsing and miss it."""
     from utils.audio_tokens import AUDIO_TOKEN_MARKERS, may_hold_audio_tokens

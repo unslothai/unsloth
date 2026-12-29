@@ -67,6 +67,7 @@ AUDIO_TOKEN_PATTERNS = {
 AUDIO_TOKEN_MARKERS = (
     "<|AUDIO|>",
     "<|startoftranscript|>",
+    "WhisperProcessor",
     "<|bicodec_",
     "<|audio_start|>",
     "<custom_token_",
@@ -104,7 +105,8 @@ def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     ):
         token_contents.append(tok_config["audio_token"])
     if not token_contents:
-        return None
+        # OpenAI .en checkpoints and Transformers 5 saves omit added_tokens_decoder.
+        return "whisper" if tok_config.get("processor_class") == "WhisperProcessor" else None
     for audio_type, check_fn in AUDIO_TOKEN_PATTERNS.items():
         if check_fn(token_contents):
             return audio_type
