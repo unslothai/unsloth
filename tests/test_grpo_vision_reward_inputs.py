@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""GRPO reward rewrite: TRL VLM tool-image branch (no prompts_text) and TRL 1.15 (no completions_text)."""
+"""GRPO reward rewrite: tool images, TRL 1.15 (no completions_text) and TRL 1.21 (no prompts_text)."""
 
 from __future__ import annotations
 
@@ -66,9 +66,17 @@ def test_vision_prompts_get_text_trl_115_without_completions_text():
     assert f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], [["img"]]) == (["p"], ["decoded:7"])
 
 
+def test_vision_prompts_get_text_trl_121_without_prompts_text():
+    f = _run("prompt_ids = [3]\n")
+    out = f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], [["img"]])
+    assert out == (["decoded:3"], ["decoded:7"])
+
+
 def test_tool_image_branch_keeps_messages():
     f = _run("pass\n")
-    assert f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], [["tool_img"]]) == (["msgs"], ["cmsgs"])
+    trainer = _Self()
+    trainer.tools = [len]
+    assert f(trainer, [], ["msgs"], ["cmsgs"], [7], [[7]], [["tool_img"]]) == (["msgs"], ["cmsgs"])
 
 
 def test_text_only_keeps_messages():
