@@ -64,7 +64,6 @@ def wrap_rl_scoring_overlength(trainer_cls, trainer_file):
 
 
 def wrap_unpatched_trl_scoring(trainer_cls):
-    """SDPO and IW-OPD run TRL's own class, so they are wrapped when the first one is built."""
     for cls in trainer_cls.__mro__:
         file = cls.__module__.rpartition(".")[2]
         if file in ("sdpo_trainer", "iw_opd_trainer") and cls.__module__.startswith("trl."):

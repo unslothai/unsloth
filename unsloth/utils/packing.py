@@ -186,7 +186,7 @@ _OVERLENGTH_LOCK = threading.Lock()
 
 
 def _fast_backbones(models):
-    """The modules whose forward cuts at max_seq_length. Not modules(): a MoE model has tens of thousands."""
+    """Collect backbones by walking down, not modules(): a MoE model has tens of thousands."""
     found, stack = {}, list(models)
     while stack:
         module = stack.pop()
