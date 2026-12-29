@@ -186,3 +186,23 @@ def test_ok_rejects_what_it_cannot_take():
     assert not fast_add_rms_layernorm_inference_ok(X.transpose(0, 2), R.transpose(0, 2), W)
     assert not fast_add_rms_layernorm_inference_ok(X[..., ::2], R[..., ::2], W[::2])
     assert not fast_add_rms_layernorm_inference_ok(X, R, W[:-1])
+
+
+@torch.inference_mode()
+def test_ok_rejects_broadcast_overlapping_empty_and_float64():
+    from unsloth.kernels.fused_add_rms_layernorm import fast_add_rms_layernorm_inference_ok
+
+    X, R, W = _inputs(2, 2048, torch.bfloat16, torch.bfloat16, seed = 0)
+    assert fast_add_rms_layernorm_inference_ok(X, R.float(), W)
+    assert fast_add_rms_layernorm_inference_ok(X[:1].expand(1, 1, 2048), R[:1], W)
+    assert not fast_add_rms_layernorm_inference_ok(X[:1].expand(2, 1, 2048), R, W)
+    assert not fast_add_rms_layernorm_inference_ok(X, R[:1].expand(2, 1, 2048), W)
+    base = torch.randn(2049, device = "cuda", dtype = torch.bfloat16)
+    overlap = base.as_strided((2, 1, 2048), (1, 2048, 1))
+    assert not fast_add_rms_layernorm_inference_ok(overlap, R, W)
+    assert not fast_add_rms_layernorm_inference_ok(X, overlap, W)
+    assert not fast_add_rms_layernorm_inference_ok(X[:, :0, :], R[:, :0, :], W)
+    assert not fast_add_rms_layernorm_inference_ok(X[..., :0], R[..., :0], W[:0])
+    assert not fast_add_rms_layernorm_inference_ok(X.double(), R, W)
+    assert not fast_add_rms_layernorm_inference_ok(X, R.double(), W)
+    assert not fast_add_rms_layernorm_inference_ok(X, R, W.double())
