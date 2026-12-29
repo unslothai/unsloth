@@ -220,10 +220,17 @@ def test_an_igpu_in_the_subset_counts_against_host_ram():
     subsets = [(2, [(0, 0), (1, 0)])]
     host_mib = 20 * 1024
     igpu_mib = 4 * 1024
-    discrete_only = b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, host_mib = host_mib, **kw)
+    discrete_only = b._spilled_moe_context(
+        "m.gguf", 8192, 1 << 22, subsets, host_mib = host_mib, **kw
+    )
     mixed = b._spilled_moe_context(
-        "m.gguf", 8192, 1 << 22, subsets, host_mib = host_mib,
-        shared_budget_mib = lambda s: igpu_mib if (1, 0) in s else 0, **kw,
+        "m.gguf",
+        8192,
+        1 << 22,
+        subsets,
+        host_mib = host_mib,
+        shared_budget_mib = lambda s: igpu_mib if (1, 0) in s else 0,
+        **kw,
     )
     room = (
         host_mib * lc._REASONING_SPILL_HOST_SHARE

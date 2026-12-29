@@ -38051,15 +38051,26 @@ class LlamaCppBackend:
             if host_mib is not None:
                 # Each token of context pushes as many expert bytes off the card; past RAM they page from disk.
                 room = (
-                    host_mib * _REASONING_SPILL_HOST_SHARE
-                    - _LLAMA_SERVER_HOST_MIB
-                    - _HOST_RAM_HEADROOM_MIB
-                ) * 1024 * 1024
+                    (
+                        host_mib * _REASONING_SPILL_HOST_SHARE
+                        - _LLAMA_SERVER_HOST_MIB
+                        - _HOST_RAM_HEADROOM_MIB
+                    )
+                    * 1024
+                    * 1024
+                )
                 # What an iGPU in the subset holds is host RAM too.
                 if shared_budget_mib is not None:
                     room -= max(0.0, shared_budget_mib(subset)) * 1024 * 1024
 
-                def holds(c, _ctx_of = ctx_of, _l = launch_holds, _b = budget, _d = dense, _r = room):
+                def holds(
+                    c,
+                    _ctx_of = ctx_of,
+                    _l = launch_holds,
+                    _b = budget,
+                    _d = dense,
+                    _r = room,
+                ):
                     return _d + experts + _ctx_of(c) - _b <= _r and (_l is None or _l(c))
 
             ctx = _spilled_moe_auto_ctx(
