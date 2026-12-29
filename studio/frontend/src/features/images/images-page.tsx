@@ -7115,6 +7115,7 @@ export function ImagesPage({
     };
     if (!unused("create", typed)) return;
     const before = latestPrompts.current[next];
+    if (written?.writing) latestIdeas.current.undo();
     setPrompts((now) => ({ ...now, create: "", [next]: typed }));
     if (before === typed || !unused(next, before)) return;
     toast("Your text was replaced", {

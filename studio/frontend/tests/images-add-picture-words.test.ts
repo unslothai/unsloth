@@ -16,7 +16,6 @@ const now = {
   tool: "create",
   opens: "edit",
   words: {} as Words,
-  suggesting: null as string | null,
   whileRead: () => {},
   undo: [] as (() => void)[],
 };
@@ -32,9 +31,7 @@ const scope: Record<string, unknown> = {
   get latestPrompts() {
     return { current: now.words };
   },
-  get latestIdeas() {
-    return { current: { written: now.suggesting === null ? null : { before: now.suggesting, writing: true } } };
-  },
+  latestIdeas: { current: {} },
   get withTypedWords() {
     return code("withTypedWords");
   },
@@ -63,11 +60,10 @@ function add({
   edit = OLD,
   zone = null as string | null,
   opens = "edit",
-  suggesting = null as string | null,
   whileRead = () => {},
 } = {}) {
   const words: Words = { create, edit, reference: "", transform: "" };
-  Object.assign(now, { tool: "create", opens, words, suggesting, whileRead, undo: [] });
+  Object.assign(now, { tool: "create", opens, words, whileRead, undo: [] });
   if (zone) code("dropPicture")(zone, { file: {} });
   else code("addPicture")({});
   return now.words[now.tool];
@@ -88,8 +84,32 @@ test("words typed while the picture is read come along", () => {
   assert.equal(add({ create: "make the", whileRead }), TYPED);
 });
 
-test("a half-written suggestion is no instruction, the words it started from are", () => {
-  assert.equal(add({ create: "A vast purple", suggesting: TYPED }), TYPED);
+test("leaving a running rewrite transfers the original words only once", async () => {
+  const path = "features/create/ideas.tsx";
+  const leave = { current: null as (() => void) | null };
+  const setPrompt = (text: string) => { now.words.create = text; };
+  const writer = {
+    leave, prompt: TYPED, setPrompt, put: setPrompt,
+    run: { current: null as AbortController | null },
+    mine: { current: new Set<string>() },
+    writers: [], choose: () => ({ id: "writer" }),
+    written: null as unknown,
+    setWritten: (value: unknown) => { writer.written = value; },
+    writePrompt: () => new Promise((_, reject) =>
+      writer.run.current!.signal.addEventListener("abort", () => reject(new Error("cancelled"))),
+    ),
+  };
+  const pending = handler<Run>(path, "write", writer)({ words: TYPED });
+  scope.latestIdeas = { current: { written: writer.written, undo: handler<Run>(path, "undo", writer) } };
+  try {
+    assert.equal(add({ create: "A vast purple" }), TYPED);
+    leave.current?.();
+    assert.equal(writer.run.current?.signal.aborted, true);
+    await pending;
+    assert.equal(now.words.create, "");
+  } finally {
+    scope.latestIdeas = { current: {} };
+  }
 });
 
 test("the prompt of a finished picture stays where it is", () => {
