@@ -423,6 +423,17 @@ def test_pages_hold_the_same_texts_as_one_answer(history, page_bytes):
     assert (pages == 1) == (page_bytes == 10**6)
 
 
+def test_after_belongs_to_the_first_thread_asked_for(history):
+    _write("t1", "first")
+    _write("t2", "second")
+    first = _changes({}, ["t1", "t2"])
+    page = studio_db.list_changed_chat_messages_for_threads(
+        ["t1", "t2"], {"t1": first["revisions"]["t1"]}, max_bytes = 10**6, after = "t1-u"
+    )
+    assert page.changed == ["t2"]
+    assert [m["id"] for m in page.messages] == [m["id"] for m in first["messagesByThreadId"]["t2"]]
+
+
 def test_a_thread_from_before_the_counters_is_known_too(history):
     conn = studio_db.get_connection()
     conn.execute("DELETE FROM chat_history_revisions")

@@ -1981,6 +1981,7 @@ export interface ChatSearchMessages {
 export async function batchListChatSearchMessages(
   threadIds: string[],
   known: ReadonlyMap<string, string>,
+  obsolete = () => false,
 ): Promise<ChatSearchMessages> {
   const messages = new Map<string, MessageRecord[]>();
   const revisions = new Map<string, string>();
@@ -1993,7 +1994,7 @@ export async function batchListChatSearchMessages(
   const knownThreads = Object.fromEntries(knownRevisions);
   let asked = threadIds;
   let after: string | null | undefined;
-  while (asked.length > 0) {
+  while (asked.length > 0 && !obsolete()) {
     const data = await fetchMessagesBatch(asked, {
       view: "search",
       knownRevisions: knownThreads,
@@ -2007,7 +2008,7 @@ export async function batchListChatSearchMessages(
       const revision = data.revisions?.[id];
       const goesOn = Boolean(after) && id === asked[0];
       const begun = goesOn ? messages.get(id) : undefined;
-      if (goesOn && (!begun || revision !== revisions.get(id))) {
+      if (goesOn && revision !== revisions.get(id)) {
         // Written to between its pages: left out, the caller reads it on its own.
         messages.delete(id);
         revisions.delete(id);
@@ -2022,6 +2023,10 @@ export async function batchListChatSearchMessages(
     }
     asked = rest;
     after = data.after;
+    if (after && !messages.has(asked[0])) {
+      asked = asked.slice(1);
+      after = undefined;
+    }
   }
   return { messages, revisions };
 }

@@ -7400,7 +7400,7 @@ def list_changed_chat_messages_for_threads(
 ) -> ChangedMessages:
     """One read transaction keeps revisions consistent with messages.
 
-    With max_bytes it stops there, after at least one message; `after` continues in the first thread."""
+    With max_bytes it stops there, after at least one message; `after` continues in the first thread asked for."""
     unique_thread_ids = list(dict.fromkeys(thread_ids))
     revisions: dict[str, str] = {}
     conn = get_connection()
@@ -7428,7 +7428,7 @@ def list_changed_chat_messages_for_threads(
         size = 0
         columns = "*" if include_metadata else _COLUMNS_WITHOUT_METADATA
         for i, thread_id in enumerate(changed):
-            last = after if i == 0 else None
+            last = after if thread_id == unique_thread_ids[0] else None
             for row in _message_rows_after(conn, thread_id, last, columns):
                 size += _message_bytes(row)
                 if messages and size > max_bytes:

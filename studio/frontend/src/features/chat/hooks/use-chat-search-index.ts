@@ -201,6 +201,7 @@ function sameIds(a: string[], b: string[]): boolean {
 async function listSearchMessages(
   threadIds: string[],
   known: ReadonlyMap<string, string>,
+  obsolete: () => boolean,
 ): Promise<ChatSearchMessages> {
   // One response for every thread can exceed V8's string cap and fail whole.
   const chunks: string[][] = [];
@@ -210,7 +211,7 @@ async function listSearchMessages(
   const messages: ChatSearchMessages["messages"] = new Map();
   const revisions: ChatSearchMessages["revisions"] = new Map();
   for (const batch of await Promise.all(
-    chunks.map((ids) => batchListChatSearchMessages(ids, known).catch(() => null)),
+    chunks.map((ids) => batchListChatSearchMessages(ids, known, obsolete).catch(() => null)),
   )) {
     for (const [id, list] of batch?.messages ?? []) messages.set(id, list);
     for (const [id, revision] of batch?.revisions ?? []) {
@@ -241,6 +242,7 @@ async function buildItemText(
   threadIds: string[],
   messagesByThread: ReadonlyMap<string, MessageRecord[]>,
   pause: () => Promise<void> | undefined,
+  obsolete: () => boolean,
 ): Promise<Pick<ItemText, "empty" | "searchText" | "userSearchText">> {
   const merged: MessageRecord[] = [];
   for (const tid of threadIds) {
@@ -255,6 +257,7 @@ async function buildItemText(
   for (const m of merged) {
     const turn = pause();
     if (turn) await turn;
+    if (obsolete()) break;
     const raw = extractText(m);
     if (!raw) continue;
     const text = foldSearchText(raw);
@@ -356,6 +359,7 @@ export async function buildChatSearchIndex(
   const { messages: messagesByThread, revisions } = await listSearchMessages(
     loadedThreadIds,
     known,
+    obsolete,
   );
   const unchanged = (id: string) =>
     !messagesByThread.has(id) &&
@@ -369,7 +373,7 @@ export async function buildChatSearchIndex(
     otherSides.push(...text.threadIds.filter(unchanged));
   }
   if (otherSides.length > 0 && !obsolete()) {
-    const sides = await listSearchMessages(otherSides, new Map());
+    const sides = await listSearchMessages(otherSides, new Map(), obsolete);
     for (const id of otherSides) revisions.delete(id);
     for (const [id, list] of sides.messages) messagesByThread.set(id, list);
     for (const [id, revision] of sides.revisions) revisions.set(id, revision);
@@ -404,7 +408,8 @@ export async function buildChatSearchIndex(
     if (obsolete()) return { items: [], complete: false };
     const loaded = threadIds.filter((id) => loadedIds.has(id));
     const kept = reusable.get(key);
-    const text = kept ?? (await buildItemText(item.title, loaded, messagesByThread, pause));
+    const text = kept ?? (await buildItemText(item.title, loaded, messagesByThread, pause, obsolete));
+    if (obsolete()) return { items: [], complete: false };
     for (const id of loaded) messagesByThread.delete(id);
     if (kept) {
       nextTexts.set(key, kept);

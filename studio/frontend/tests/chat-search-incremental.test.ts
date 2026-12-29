@@ -61,6 +61,7 @@ class Server {
   afterRead: (() => void) | null = null;
   readThreads: string[] = [];
   bytes = 0;
+  batches = 0;
   searchFailures = 0;
   searches: number[] = [];
 
@@ -138,6 +139,7 @@ class Server {
       });
     }
     assert.equal(url, "/api/chat/messages:batch");
+    this.batches++;
     const { threadIds, knownRevisions, pageBytes, after } = JSON.parse(String(init?.body)) as {
       threadIds: string[];
       knownRevisions?: Record<string, string>;
@@ -459,14 +461,40 @@ test("a chat written to between its pages is read again, not patched together", 
   const texts = (prefix: string) => [1, 2, 3, 4, 5].map((n) => message("t1", n, `${prefix}${n}`));
   server.setMessages("t1", texts("old"));
   server.afterRead = () => {
-    server.afterRead = null;
+    if (server.batches !== 2) return; // t0 fills the first page, t1 starts on the second
     server.setMessages("t1", texts("new"));
   };
   const { items, complete } = await index.buildChatSearchIndex();
   assert.equal(complete, true);
   assert.equal(items.find((i) => i.id === "t1")?.searchText, "chat t1 new5 new4 new3 new2 new1");
   assert.equal(items.length, 3);
+  assert.equal(server.batches, 4);
   assert.deepEqual(await index.buildChatSearchIndex(), await fullBuild());
+});
+
+test("a chat deleted between its pages leaves the others whole", async () => {
+  newServer(3);
+  server.perPage = 2;
+  server.setMessages("t1", [1, 2, 3, 4, 5].map((n) => message("t1", n, `w${n}`)));
+  server.afterRead = () => {
+    if (server.batches !== 2) return;
+    server.deleteThread("t1");
+  };
+  const { items } = await index.buildChatSearchIndex();
+  assert.deepEqual(items.map((i) => i.id).sort(), ["t0", "t2"]);
+  assert.equal(server.batches, 3);
+  assert.deepEqual(await index.buildChatSearchIndex(), await fullBuild());
+});
+
+test("a search box closed between two pages asks for no more of them", async () => {
+  newServer(3);
+  server.perPage = 1;
+  let closed = false;
+  server.afterRead = () => {
+    closed = true;
+  };
+  assert.deepEqual(await index.buildChatSearchIndex(() => closed), { items: [], complete: false });
+  assert.equal(server.batches, 1);
 });
 
 for (const perPage of [null, 1, 3]) test(`random edits: every build equals a full one (${perPage ?? "all"} messages an answer)`, async () => {
