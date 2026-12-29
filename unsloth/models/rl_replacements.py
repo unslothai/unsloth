@@ -11401,6 +11401,9 @@ def _unsloth_gkd_jsd_supported(trainer_class):
     )
     known = set(required) | {
         "@staticmethod",
+        # TRL 1.21; our loss scores in float32 too.
+        "student_logits = student_logits.float()",
+        "teacher_logits = teacher_logits.float()",
         "def generalized_jsd_loss(student_logits, teacher_logits, labels=None, beta=0.5, temperature=1.0, reduction='batchmean'):",
         "def generalized_jsd_loss(student_logits, teacher_logits, labels=None, beta=0.5, temperature=1.0, reduction='batchmean', num_items_in_batch=None):",
         "else:",

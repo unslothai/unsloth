@@ -283,7 +283,7 @@ def test_chunked_loss_matches_trl(beta, shift, monkeypatch):
     assert got is not None, "chunked path declined a model that honours the flag"
     assert os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES") == "0", "flag not restored"
     got_grads = torch.autograd.grad(got, (student.embed, student.mix))
-    torch.testing.assert_close(got.double(), want, rtol = 1e-5, atol = 1e-7)
+    torch.testing.assert_close(got.double(), want.double(), rtol = 1e-5, atol = 1e-7)
     for g, w in zip(got_grads, want_grads):
         torch.testing.assert_close(g, w, rtol = 1e-4, atol = 1e-7)
 
@@ -303,7 +303,7 @@ def test_num_items_in_batch_only_where_trl_uses_it(monkeypatch):
         trainer, student, inputs, torch.tensor(1000), {"shift": "shift", "num_items_in_batch": True}
     )
     n = int((inputs["labels"][:, 1:] != -100).sum())
-    torch.testing.assert_close(scaled * 1000, local * n, rtol = 1e-5, atol = 1e-8)
+    torch.testing.assert_close(scaled.double() * 1000, local.double() * n, rtol = 1e-5, atol = 1e-8)
 
 
 def _generated(layout_source):
@@ -348,7 +348,7 @@ def test_every_answer_token_of_an_update_weighs_the_same(source, chunked, monkey
         beta = 0.5,
     )
     got = sum(trainer.compute_loss(student, b, num_items_in_batch = total) for b in batches)
-    torch.testing.assert_close(got.double(), want, rtol = 1e-5, atol = 1e-7)
+    torch.testing.assert_close(got.double(), want.double(), rtol = 1e-5, atol = 1e-7)
     torch.testing.assert_close(
         *(torch.autograd.grad(loss, student.mix)[0] for loss in (got, want)), rtol = 1e-4, atol = 1e-7
     )
@@ -372,7 +372,7 @@ def test_two_ranks_give_the_loss_and_gradient_of_one_process(chunked, monkeypatc
     want = loss(inputs, 1)
     ranks = [{k: v[rows] for k, v in inputs.items()} for rows in (slice(1), slice(1, 3))]
     got = sum(loss(batch, 2) for batch in ranks) / 2
-    torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-7)
+    torch.testing.assert_close(got.double(), want.double(), rtol = 1e-5, atol = 1e-7)
     grads = [torch.autograd.grad(x, student.mix)[0] for x in (got, want)]
     torch.testing.assert_close(*grads, rtol = 1e-4, atol = 1e-7)
     trainer.args.average_tokens_across_devices = False
@@ -793,7 +793,7 @@ def test_left_padded_rows_score_as_if_unpadded(shift, monkeypatch):
     trainer.__dict__.update(_trainer(0.5, student, teacher).__dict__)
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES")
     torch.testing.assert_close(
-        trainer.compute_loss(student, inputs).double(), want, rtol = 1e-5, atol = 1e-7
+        trainer.compute_loss(student, inputs).double(), want.double(), rtol = 1e-5, atol = 1e-7
     )
     if shift == "prompt":
         monkeypatch.setenv("UNSLOTH_GKD_CHUNKED", "0")
