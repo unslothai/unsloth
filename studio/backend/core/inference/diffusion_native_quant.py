@@ -34,6 +34,32 @@ _INT8PACK_PROBE_ROWS = 1024
 _INT8PACK_PROBED: dict = {}
 # torch._int_mm needs M > 16 and K, N multiples of 8.
 _INT_MM_MIN_ROWS = 17
+_TOKEN_HALVES = threading.local()
+
+
+@contextlib.contextmanager
+def token_halves():
+    previous = getattr(_TOKEN_HALVES, "on", False)
+    _TOKEN_HALVES.on = True
+    try:
+        yield
+    finally:
+        _TOKEN_HALVES.on = previous
+
+
+def short_token_half(x: Any) -> int:
+    """Tokens to pad a half run too short for the int8 GEMM but not its whole run; unpadded, the picture changes."""
+    if (
+        getattr(_TOKEN_HALVES, "on", False)
+        and not _thread_compiling()
+        and x.dim() == 3
+        and x.shape[0] == 1
+        and x.shape[1] < _INT_MM_MIN_ROWS <= 2 * x.shape[1]
+    ):
+        return int(x.shape[1])
+    return 0
+
+
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
@@ -53,6 +79,9 @@ NATIVE_QUANT_SHARED_SOURCE_ENV = "UNSLOTH_NATIVE_QUANT_SHARED_SOURCE"
 NATIVE_QUANT_KEEP_ENV = "UNSLOTH_NATIVE_QUANT_KEEP_ON_CARD"
 _KEEP_BUILT: contextvars.ContextVar = contextvars.ContextVar(
     "native_quant_keep_built", default = False
+)
+_DROP_READ_PAGES: contextvars.ContextVar = contextvars.ContextVar(
+    "native_quant_drop_read_pages", default = False
 )
 _HOST_QUANT_DEVICE: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_native_host_quant_device", default = None
@@ -1239,7 +1268,13 @@ def native_linear_class():
                 out = out + self.bias.to(out.dtype)
             return out.reshape(*x.shape[:-1], self.out_features)
 
+        def _short_half(self, x: Any) -> int:
+            return short_token_half(x) if self.act_int8 else 0
+
         def forward(self, x: Any) -> Any:
+            short = self._short_half(x)
+            if short:
+                return self.forward(F.pad(x, (0, 0, 0, short)))[:, :short]
             if (
                 self.act_int8
                 and self.bias is None
@@ -1321,6 +1356,8 @@ def apply_native_weight_quant(
 
     device = _HOST_QUANT_DEVICE.get()
     mover = _HostLinearMover(device) if device is not None else None
+    if mover is not None and _DROP_READ_PAGES.get():
+        mover.drop_read_pages(transformer, names)
     try:
         for at, name in enumerate(names):
             raise_if_load_stopped()
@@ -1367,6 +1404,15 @@ def quantise_host_linears_on(device: Any):
 
 
 @contextlib.contextmanager
+def drop_dense_file_pages(wanted: bool):
+    token = _DROP_READ_PAGES.set(bool(wanted))
+    try:
+        yield
+    finally:
+        _DROP_READ_PAGES.reset(token)
+
+
+@contextlib.contextmanager
 def keep_built_layers_on_card(resident: bool):
     """If ``resident``, a shared-memory Radeon keeps built layers on the card; moving them back costs much RAM."""
     token = _KEEP_BUILT.set(bool(resident))
@@ -1402,6 +1448,20 @@ class _HostLinearMover:
         self.keep = _keeps_built_layers(self.device)
         self._ahead: dict = {}
         self._ahead_to = 0
+        self._dropper: Any = None
+
+    def drop_read_pages(self, transformer: Any, names: list) -> None:
+        """Dense-file pages left in RAM after the read make Linux swap out the new int8 weights."""
+        try:
+            from .diffusion_memory import _pin_budget_mib
+            from .diffusion_offload_prefetch import pin_drop_pages_wanted, source_page_dropper
+
+            weights = (getattr(transformer.get_submodule(n), "weight", None) for n in names)
+            need = sum(w.numel() * w.element_size() for w in weights if w is not None)
+            if pin_drop_pages_wanted(need, _pin_budget_mib()):
+                self._dropper = source_page_dropper()
+        except Exception:  # noqa: BLE001
+            self._dropper = None
 
     def read_ahead(self, transformer: Any, names: list, at: int) -> None:
         if not self.keep or self.failed is not None or at < self._ahead_to:
@@ -1520,11 +1580,16 @@ class _HostLinearMover:
                 linear.weight = weight
         self.layers += 1
         self.up_bytes += weight.numel() * weight.element_size()
+        if self._dropper is not None:
+            self._dropper([weight])
         return built
 
     def close(self, logger: Any = None) -> None:
         self._pinned.clear()
         self._ahead.clear()
+        dropped = self._dropper.advised if self._dropper is not None else 0
+        if self._dropper is not None:
+            self._dropper.close()
         shared = self._sources.views if self._sources else 0
         shared_bytes = self._sources.bytes if self._sources else 0
         if self._sources:
@@ -1532,7 +1597,7 @@ class _HostLinearMover:
         if logger is None or not (self.layers or self.failed):
             return
         logger.info(
-            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s%s",
+            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s%s%s",
             self.layers,
             self.device,
             self.up_bytes / 1e9,
@@ -1541,6 +1606,7 @@ class _HostLinearMover:
             f"; {shared} uploads ({shared_bytes / 1e9:.1f} GB) read a shared read-only mapping of the checkpoint"
             if shared
             else "",
+            f"; {dropped / 1e9:.1f} GB of the read file left the RAM" if dropped else "",
             f"; the rest on the host ({self.failed})" if self.failed else "",
         )
 

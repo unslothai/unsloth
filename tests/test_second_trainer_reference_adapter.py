@@ -3,6 +3,7 @@
 
 """TRL DPO (0.29+) and KTO (1.2+) add a "ref" adapter; a second trainer re-adds it."""
 
+import copy
 import inspect
 import os
 import subprocess
@@ -39,8 +40,14 @@ def _train(model):
                 param.copy_(param.float() + 0.1 * torch.randn(param.shape))
 
 
-def _trl_reference(model):
-    model.add_adapter("ref", model.peft_config["default"])
+def _trl_1_21_copy(model):
+    config = copy.copy(model.peft_config["default"])
+    config.init_lora_weights = True
+    return config
+
+
+def _trl_reference(model, copied = False):
+    model.add_adapter("ref", _trl_1_21_copy(model) if copied else model.peft_config["default"])
     for name, param in model.named_parameters():
         if ".default." in name:
             model.get_parameter(name.replace(".default.", ".ref.")).data.copy_(param.data)
@@ -56,15 +63,16 @@ def _outputs(model):
     return now, ref
 
 
+@pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("init", [True, "pissa"])
 @pytest.mark.parametrize("kwargs", [{}, {"use_dora": True}, {"modules_to_save": ["2"]}])
-def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs):
+def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs, copied):
     model = _model(init, **kwargs)
     trainable = [n for n, p in model.named_parameters() if p.requires_grad]
     base = {n: p.clone() for n, p in model.named_parameters() if "base_layer" in n}
     for _ in range(3):
         _train(model)
-        _trl_reference(model)
+        _trl_reference(model, copied)
         now, ref = _outputs(model)
         assert torch.equal(now, ref)
         assert list(model.peft_config) == ["default", "ref"]
@@ -211,3 +219,31 @@ print("GUARD", hasattr(PeftModel.add_adapter, "_unsloth_copied_init"))
         env = {**os.environ, "PYTHONPATH": path},
     )
     assert "GUARD True" in out.stdout, (out.stdout[-2000:], out.stderr[-2000:])
+
+
+def _own_config(model, **kwargs):
+    default = model.peft_config["default"]
+    names = ("target_modules", "rank_pattern", "alpha_pattern")
+    own = LoraConfig(r = 2, **{name: getattr(default, name) for name in names}, **kwargs)
+    assert all(getattr(own, name) is getattr(default, name) for name in names)
+    return own
+
+
+@pytest.mark.parametrize("init", ["pissa", "olora"])
+def test_an_own_config_that_shares_containers_keeps_its_init(init):
+    model = _model(rank_pattern = {"0": 4}, alpha_pattern = {"0": 8})
+    model.add_adapter("second", _own_config(model, init_lora_weights = init))
+    assert model.peft_config["second"].init_lora_weights == init
+    assert model.base_model.model[0].lora_B["second"].weight.any()
+
+
+@pytest.mark.parametrize("own_first", [False, True])
+def test_an_own_reference_that_shares_containers_is_not_replaced(own_first, monkeypatch):
+    model = _model()
+    if own_first:
+        model.add_adapter("ref", _own_config(model))
+        again = _trl_1_21_copy(model)
+    else:
+        _trl_reference(model, copied = True)
+        again = _own_config(model)
+    _add_ref_again(model, again, monkeypatch)

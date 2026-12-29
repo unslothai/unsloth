@@ -320,6 +320,7 @@ def distro_python(ips, monkeypatch, tmp_path):
 def test_installer_adds_the_headers_and_triton_gets_them(ips, distro_python, monkeypatch):
     monkeypatch.setenv("UV_HTTP_RETRIES", "5")  # install.sh exports this
     monkeypatch.delenv("TRITON_CUDART_PATH", raising = False)
+    monkeypatch.delenv("TRITON_CUDACRT_PATH", raising = False)
     ips._ensure_python_headers()
     assert (distro_python.folder / "cpython" / "object.h").is_file()
     assert os.listdir(distro_python.folder.parent) == [distro_python.folder.name]
@@ -332,7 +333,12 @@ def test_installer_adds_the_headers_and_triton_gets_them(ips, distro_python, mon
     monkeypatch.setattr(_linux_cc, "system_c_compiler", lambda: "/usr/bin/gcc")
     _linux_cc.ensure_linux_c_compiler(_log)
     assert os.environ.pop("TRITON_CUDART_PATH") == str(distro_python.folder)
+    assert "TRITON_CUDACRT_PATH" not in os.environ
     assert _linux_cc.python_headers_present()
+    monkeypatch.setenv("TRITON_CUDART_PATH", "/usr/local/cuda/include")
+    _linux_cc.ensure_linux_c_compiler(_log)
+    assert os.environ["TRITON_CUDART_PATH"] == "/usr/local/cuda/include"
+    assert os.environ.pop("TRITON_CUDACRT_PATH") == str(distro_python.folder)
 
 
 @pytest.mark.parametrize(
@@ -401,12 +407,10 @@ def test_installer_respects_kill_switch_and_existing_install(ips, monkeypatch):
 
 def test_installer_step_runs_after_triton_kernels_on_linux_only():
     src = _INSTALL_SCRIPT.read_text(encoding = "utf-8")
-    block = src[
-        src.index("    if not IS_WINDOWS and not IS_MACOS:\n        _triton_kernels_step()") :
-    ]
-    assert block.splitlines()[2:4] == [
-        "        if not NO_TORCH:",
-        "            _ensure_user_c_compiler()",
+    block = src[src.index("    if not IS_WINDOWS and not IS_MACOS and not NO_TORCH:\n") :]
+    assert block.splitlines()[1:3] == [
+        "        _triton_kernels_step()",
+        "        _ensure_user_c_compiler()",
     ]
 
 

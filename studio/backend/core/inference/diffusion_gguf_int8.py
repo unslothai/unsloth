@@ -41,6 +41,7 @@ FIRST_START_REASON = (
     "the first load with this card, driver and PyTorch runs the GGUF file as stored. Studio checks its INT8 kernels "
     "after the first picture and then uses them"
 )
+REFUSED_REASON = "this card has no INT8 kernels for it, so the GGUF file runs as stored"
 ALLOWED_ATTR = "_unsloth_gguf_int8_allowed"
 
 
@@ -239,6 +240,7 @@ def check_on_idle(
     *,
     renders: Callable[[], int],
     engaged: Callable[[], None],
+    refused: Callable[[], None] = lambda: None,
     logger: Any = None,
 ) -> Any:
     """Once idle, on a thread: builds run without the render lock, checks hold it."""
@@ -249,13 +251,15 @@ def check_on_idle(
     held = weakref.ref(pipe)
     del pipe
     # a chat run goes on after its request ended
-    stopped = lambda: held() is None or inference_holders() > 0 or studio_busy()  # noqa: E731
+    stopped = lambda: (  # noqa: E731
+        held() is None or inference_holders() > 0 or studio_busy() or _training()
+    )
 
     def idle() -> bool:
         quiet = time.monotonic()
         while held() is not None:
             time.sleep(0.25)
-            if stopped() or renders() < 1 or _training():
+            if stopped() or renders() < 1:
                 quiet = time.monotonic()
             elif time.monotonic() - max(quiet, _last_request()) >= IDLE_CHECK_S:
                 return True
@@ -267,7 +271,7 @@ def check_on_idle(
         try:
             while idle():
                 start = time.perf_counter()
-                done = _check(held, target, lock, stopped, engaged, spent, logger)
+                done = _check(held, target, lock, stopped, engaged, refused, spent, logger)
                 spent[0] += time.perf_counter() - start
                 if done:
                     return
@@ -286,6 +290,7 @@ def _check(
     lock: Any,
     stopped: Callable[[], bool],
     engaged: Callable[[], None],
+    refused: Callable[[], None],
     spent: list,
     logger: Any,
 ) -> bool:
@@ -339,6 +344,8 @@ def _check(
                 for module, mark in waiting:
                     setattr(module, w8a8._MARK, mark)
                 engaged()
+            else:
+                refused()
         return why
 
     try:

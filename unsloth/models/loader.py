@@ -68,6 +68,7 @@ from .lora_init import (
     guard_copied_adapter_init,
     record_fast_pissa,
 )
+from ..nccl_env import default_group_made_here
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .bnb_auto_offload import offload_4bit_that_does_not_fit
@@ -118,6 +119,7 @@ from .loader_utils import (
     _resolve_checkpoint_tokenizer_name,
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
+    fsdp2_requested,
 )
 import os, contextlib, contextvars, functools, re, sys, weakref
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
@@ -435,6 +437,18 @@ def _modelscope_snapshot_or_none(repo_id):
         return None
 
 
+def _modelscope_base_config(base):
+    """ModelScope folder with the config of an adapter's base: its weights come from there too. `base` if not mirrored."""
+    if not USE_MODELSCOPE or not isinstance(base, str) or os.path.exists(base):
+        return base
+    from modelscope import snapshot_download
+
+    try:
+        return snapshot_download(base, allow_file_pattern = ["*.json", "*.py"])
+    except Exception:
+        return base
+
+
 def _revision_for_tokenizer_repo(
     tokenizer_name,
     model_name,
@@ -467,6 +481,55 @@ def _loaded_skip_modules(model_config):
         getattr(model_config, "quantization_config", None) or {},
         "llm_int8_skip_modules",
     )
+
+
+_BNB_PACKING = (
+    "bnb_4bit_quant_storage",
+    "bnb_4bit_quant_type",
+    "bnb_4bit_use_double_quant",
+    "llm_int8_skip_modules",
+)
+
+
+def _bnb_config_for_saves(model_config):
+    loaded = getattr(model_config, "quantization_config", None)
+    loaded = loaded.to_dict() if hasattr(loaded, "to_dict") else loaded
+    if not isinstance(loaded, dict) or _loaded_quant_method(model_config) != "bitsandbytes":
+        # Older unsloth_zoo reads the storage key when vLLM loads the save; keep it set.
+        loaded = dict(
+            bnb_4bit_quant_type = "nf4",
+            bnb_4bit_use_double_quant = True,
+            bnb_4bit_quant_storage = "uint8",
+        )
+    elif loaded.get("load_in_8bit"):
+        return {**loaded, "quant_method": "bitsandbytes"}
+    storage = str(loaded.get("bnb_4bit_quant_storage") or "uint8").split(".")[-1]
+    if fsdp2_requested():
+        storage = "uint8"  # the FSDP2 export writes the float-held bytes as uint8
+    return {
+        "bnb_4bit_compute_dtype": dtype_from_config(model_config),
+        "bnb_4bit_quant_storage": storage,
+        # Missing fields mean the BitsAndBytesConfig defaults.
+        "bnb_4bit_quant_type": loaded.get("bnb_4bit_quant_type", "fp4"),
+        "bnb_4bit_use_double_quant": loaded.get("bnb_4bit_use_double_quant", False),
+        "llm_int8_enable_fp32_cpu_offload": False,
+        "llm_int8_has_fp16_weight": False,
+        # None would describe a layout that never existed and make the saved adapter unreloadable.
+        "llm_int8_skip_modules": _loaded_skip_modules(model_config),
+        "llm_int8_threshold": 6.0,
+        "load_in_4bit": True,
+        "load_in_8bit": False,
+        "quant_method": "bitsandbytes",
+    }
+
+
+def _asked_config_for_saves(model_config, asked):
+    if _loaded_quant_method(model_config) != "bitsandbytes":
+        return asked
+    packed = _bnb_config_for_saves(model_config)
+    if packed["load_in_8bit"]:
+        return packed
+    return {**asked, **{name: packed.get(name) for name in _BNB_PACKING}}
 
 
 def _config_uses_remote_code(config):
@@ -1920,6 +1983,7 @@ _VLLM_ENGINE_KWARGS = (
     "return_args",
     "training",
     "speculative_config",
+    "tokenizer_path",
 )
 
 
@@ -2158,10 +2222,28 @@ def _probe_checkpoint_configs(
             cache_dir = cache_dir,
         )
     model_type_config = peft_config if peft_config is not None else model_config
-    if peft_config is not None and isinstance(token, str) and token:
-        model_type_config = _adapter_base_config(
-            peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
-        )
+    pin = None
+    named = getattr(peft_config, "base_model_name_or_path", None)
+    base = _modelscope_base_config(named)
+    if peft_config is not None and adapter_fp8_source is None:
+        # PEFT's own field for the base; `revision` here names the adapter.
+        pin = getattr(peft_config, "revision", None)
+        if pin in (None, "", "main") or os.path.isdir(peft_config.base_model_name_or_path or ""):
+            pin = None
+        else:
+            adapter_fp8_source = {"revision": pin}
+            try:
+                model_type_config = _adapter_base_config(
+                    base, token, trust_remote_code, kwargs, pin
+                )
+            except Exception:  # Our copy may load instead of this base.
+                pin = None
+    if (
+        pin is None
+        and peft_config is not None
+        and (base != named or (isinstance(token, str) and token))
+    ):
+        model_type_config = _adapter_base_config(base, token, trust_remote_code, kwargs)
     model_types = get_transformers_model_type(
         model_type_config, trust_remote_code = trust_remote_code
     )
@@ -2620,9 +2702,10 @@ class FastLanguageModel(FastLlamaModel):
                         fast_inference = False
                         _drop_vllm_engine_kwargs(kwargs)
                         break
-        fast_inference = _agree_fast_inference_across_ranks(
-            fast_inference_requested, fast_inference, kwargs
-        )
+        with default_group_made_here():
+            fast_inference = _agree_fast_inference_across_ranks(
+                fast_inference_requested, fast_inference, kwargs
+            )
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
         # bitsandbytes unusable (absent, or unstable on some AMD stacks). A capability check, so not gated on use_exact_model_name, which only suppresses repo-name remapping.
@@ -2845,6 +2928,9 @@ class FastLanguageModel(FastLlamaModel):
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
+        elif is_peft and modelscope_dir is not None:
+            # Weights and tokenizer of a ModelScope adapter are in its folder; the Hub may not have the repo.
+            old_model_name = modelscope_dir
         _raise_if_modeling_ignores_config(model_config, model_types)
         if len(model_types) == 1:
             model_type = model_types[0]
@@ -3034,7 +3120,13 @@ class FastLanguageModel(FastLlamaModel):
             fast_inference, model_name = fast_inference_setup(model_name, model_config)
 
         tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name, kwargs, False, hub_adapter, fast_inference
+            old_model_name,
+            kwargs,
+            False,
+            hub_adapter,
+            _vllm_will_load_weights(fast_inference, kwargs.get("num_labels")),
+            is_peft,
+            model_config,
         )
 
         # For PEFT, model_name is the base model here, while `revision` names the adapter.
@@ -3149,26 +3241,14 @@ class FastLanguageModel(FastLlamaModel):
                 except Exception:
                     _stamp_bnb = True
                 if _stamp_bnb:
-                    compute_dtype = dtype_from_config(model.config)
-                    quantization_config = {
-                        "bnb_4bit_compute_dtype": compute_dtype,
-                        "bnb_4bit_quant_type": "nf4",
-                        "bnb_4bit_use_double_quant": True,
-                        "llm_int8_enable_fp32_cpu_offload": False,
-                        "llm_int8_has_fp16_weight": False,
-                        # None would describe a layout that never existed and make the saved adapter unreloadable.
-                        "llm_int8_skip_modules": _loaded_skip_modules(model.config),
-                        "llm_int8_threshold": 6.0,
-                        "load_in_4bit": True,
-                        "load_in_8bit": False,
-                        "quant_method": "bitsandbytes",
-                    }
+                    quantization_config = _bnb_config_for_saves(model.config)
                     model.config.update({"quantization_config": quantization_config})
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
                 if hasattr(quantization_config, "to_dict"):
-                    model.config.update({"quantization_config": quantization_config.to_dict()})
-                elif isinstance(quantization_config, dict):
+                    quantization_config = quantization_config.to_dict()
+                if isinstance(quantization_config, dict):
+                    quantization_config = _asked_config_for_saves(model.config, quantization_config)
                     model.config.update({"quantization_config": quantization_config})
 
         if load_in_fp8 != False:
@@ -3873,6 +3953,9 @@ class FastModel(FastBaseModel):
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
+        elif is_peft and modelscope_dir is not None:
+            # Weights and tokenizer of a ModelScope adapter are in its folder; the Hub may not have the repo.
+            old_model_name = modelscope_dir
         model_types_all = ",".join(model_types) + ","
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
             peft_config is not None and "glm5_next" in model_types
@@ -3903,16 +3986,21 @@ class FastModel(FastBaseModel):
             fast_inference = False
             _drop_vllm_engine_kwargs(kwargs)
         # After the last per-card gate: under torchrun every rank takes the same vLLM-or-HF path.
-        fast_inference = _agree_fast_inference_across_ranks(
-            fast_inference_requested, fast_inference, kwargs
-        )
+        with default_group_made_here():
+            fast_inference = _agree_fast_inference_across_ranks(
+                fast_inference_requested, fast_inference, kwargs
+            )
 
         # Remote-code checkpoints can report their backbone's type, so the raw config is matched too.
         diffusion_config = model_config
         if diffusion_config is None and peft_config is not None:
             try:
                 diffusion_config = _adapter_base_config(
-                    peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
+                    _modelscope_base_config(peft_config.base_model_name_or_path),
+                    token,
+                    trust_remote_code,
+                    kwargs,
+                    (adapter_fp8_source or {}).get("revision"),
                 )
             except Exception:
                 diffusion_config = None
@@ -4557,7 +4645,9 @@ class FastModel(FastBaseModel):
             kwargs,
             _checkpoint_needs_processor(model_config, auto_model, is_vlm),
             hub_adapter,
-            fast_inference,
+            fast_inference and is_vLLM_available(),
+            is_peft,
+            model_config,
         )
 
         load_in_4bit_kwargs = load_in_4bit
@@ -4688,26 +4778,14 @@ class FastModel(FastBaseModel):
                 except Exception:
                     _stamp_bnb = True
                 if _stamp_bnb:
-                    compute_dtype = dtype_from_config(model.config)
-                    quantization_config = {
-                        "bnb_4bit_compute_dtype": compute_dtype,
-                        "bnb_4bit_quant_type": "nf4",
-                        "bnb_4bit_use_double_quant": True,
-                        "llm_int8_enable_fp32_cpu_offload": False,
-                        "llm_int8_has_fp16_weight": False,
-                        # Must be what the load really used: None would make the saved adapter unreloadable.
-                        "llm_int8_skip_modules": _loaded_skip_modules(model.config),
-                        "llm_int8_threshold": 6.0,
-                        "load_in_4bit": True,
-                        "load_in_8bit": False,
-                        "quant_method": "bitsandbytes",
-                    }
+                    quantization_config = _bnb_config_for_saves(model.config)
                     model.config.update({"quantization_config": quantization_config})
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
                 if hasattr(quantization_config, "to_dict"):
-                    model.config.update({"quantization_config": quantization_config.to_dict()})
-                elif isinstance(quantization_config, dict):
+                    quantization_config = quantization_config.to_dict()
+                if isinstance(quantization_config, dict):
+                    quantization_config = _asked_config_for_saves(model.config, quantization_config)
                     model.config.update({"quantization_config": quantization_config})
 
         if load_in_fp8 != False:

@@ -64,6 +64,7 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
+from .diffusion_rocm_discrete import rocm_discrete_streams_int8
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
 from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
@@ -481,6 +482,7 @@ from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from . import diffusion_failed_load_cleanup as failed_load_cleanup
+from . import load_tail
 from . import diffusion_gc_settle
 from . import diffusion_q21_host_prefix as q21_host_prefix
 from . import diffusion_te_release as te_release
@@ -580,7 +582,12 @@ from .diffusion_te_vision import (
 from . import diffusion_lora_changes as lora_changes
 from . import diffusion_lora_files as lora_files
 from . import diffusion_lora_placement as lora_placement
-from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
+from .diffusion_lora import (
+    LORA_RELOAD_REMEDY,
+    LoraReloadRequiredError,
+    LoraSelectionError,
+    refuse_rewritten,
+)
 from .diffusion_lora_memory import price_attached_loras, resign_priced_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
@@ -800,6 +807,7 @@ from .diffusion_transformer_quant import (
 from .diffusion_native_quant import (
     keep_built_layers_on_card,
     native_quant_reason,
+    drop_dense_file_pages,
     quantise_host_linears_on,
 )
 from utils.paths.path_utils import (
@@ -821,19 +829,28 @@ def _negative_prompt_guidance_threshold(family: DiffusionFamily) -> Optional[flo
     return None
 
 
-# ``{path: (size, mtime_ns)}`` of the adapter files the generation-time path last loaded onto a pipe.
 _LORA_FILE_SIGS_ATTR = "_unsloth_lora_file_sigs"
 
 
 def _lora_file_sigs(loras: Any) -> Optional[dict]:
-    sigs: dict = {}
-    for _name, path, _weight in loras:
-        try:
-            st = os.stat(path)
-        except OSError:
-            return None
-        sigs[path] = (st.st_size, st.st_mtime_ns)
-    return sigs
+    from .diffusion_lora import file_stamp
+    sigs = {path: file_stamp(path) for _name, path, _weight in loras}
+    return None if None in sigs.values() else sigs
+
+
+def _record_lora_files(pipe: Any, loras: Any) -> None:
+    """Before the files are read: one rewritten during the load then counts as replaced."""
+    setattr(pipe, _LORA_FILE_SIGS_ATTR, _lora_file_sigs(loras))
+
+
+def _replaced_lora_files(pipe: Any, loras: Any) -> set:
+    from .diffusion_lora import replaced_files
+    read = getattr(pipe, _LORA_FILE_SIGS_ATTR, None)
+    return replaced_files(read, [path for _name, path, _weight in loras])
+
+
+def _replaced_lora_names(paths: Any) -> str:
+    return ", ".join(sorted(Path(p).stem for p in paths))
 
 
 def _lora_weights_only_change(state: Any, pipe: Any, current: Any, desired: Any) -> bool:
@@ -10141,6 +10158,7 @@ class DiffusionBackend:
     def _publish_state_locked(self, state: Any) -> None:
         """Caller holds ``_load_cancel_lock``."""
         self._state = state
+        load_tail.published(self)
         _audit_digest_gates()
         if self._loading is not None:
             self._loading.committed = True
@@ -12957,6 +12975,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @te_preload_scoped_load
     @stops_between_layers(lambda self, token: self._raise_if_load_cancelled(token))
+    @load_tail.ends_with_the_load
     def load_pipeline(
         self,
         repo_id: str,
@@ -15818,6 +15837,7 @@ class DiffusionBackend:
                         else:
                             # Re-plan against the quantised steady size; the build peak remains bf16.
                             bf16_plan = plan
+                            streams_int8 = False
                             if plan.offload_policy != OFFLOAD_NONE:
                                 preview_scheme = native_scheme or select_transformer_quant_scheme(
                                     target,
@@ -15850,10 +15870,16 @@ class DiffusionBackend:
                                         ),
                                         text_encoder_quant = text_encoder_quant,
                                     )
+                                    streams_int8 = (
+                                        rdna_explicit_int8 is not None
+                                        and not plan_keeps_transformer_resident(replanned)
+                                        and rocm_discrete_streams_int8(fam, target, replanned)
+                                    )
                                     placed = (
                                         (
                                             replanned
-                                            if plan_keeps_transformer_resident(replanned)
+                                            if streams_int8
+                                            or plan_keeps_transformer_resident(replanned)
                                             else None
                                         )
                                         if native_scheme is not None
@@ -15888,7 +15914,11 @@ class DiffusionBackend:
                                     plan.offload_policy,
                                 )
                             inplace_decline = None
-                            if rdna_explicit_int8 is not None and not keeps_resident:
+                            if (
+                                rdna_explicit_int8 is not None
+                                and not keeps_resident
+                                and not streams_int8
+                            ):
                                 # The RDNA explicit int8 path is measured resident only; offloaded int8 keeps eager weight-only.
                                 rdna_explicit_int8 = None
                             if native_resident_hit and not keeps_resident:
@@ -15904,7 +15934,11 @@ class DiffusionBackend:
                                     f"auto int8 W8A8 on RDNA is resident-only; the '{plan.offload_policy}' "
                                     "offload keeps the bf16 transformer"
                                 )
-                            elif rocm_discrete_auto_int8 is not None and not keeps_resident:
+                            elif (
+                                rocm_discrete_auto_int8 is not None
+                                and not keeps_resident
+                                and not streams_int8
+                            ):
                                 # AUTO keeps bf16 here; its pick stays set so the pinned-precision refusal below still treats it as AUTO's.
                                 native_scheme = None
                                 plan = bf16_plan
@@ -15940,6 +15974,7 @@ class DiffusionBackend:
                                         family = getattr(fam, "name", None),
                                         hf_token = hf_token,
                                     )
+                                    _record_lora_files(pipe, baked)
                                     for name, path, _weight in baked:
                                         lora_files.load_adapter(
                                             pipe, path, name, getattr(fam, "name", None)
@@ -16025,6 +16060,7 @@ class DiffusionBackend:
                                     with (
                                         int8_text_stream_scope(not keeps_resident),
                                         keep_built_layers_on_card(keeps_resident),
+                                        drop_dense_file_pages(streams_int8),
                                         quantise_host_linears_on(quant_device),
                                     ):
                                         scheme = quantize_transformer(
@@ -16050,6 +16086,8 @@ class DiffusionBackend:
                                     transformer_quant_engaged = cached_scheme
                                 elif engaged and len(engaged) == len(denoisers):
                                     transformer_quant_engaged = engaged[0]
+                                    if streams_int8:
+                                        diffusion_memory.mark_host_int8(pipe)
                                     with int8_text_stream_scope(not keeps_resident):
                                         pending_cache_write = self._save_pipeline_quant_to_cache(
                                             pipe,
@@ -16156,6 +16194,7 @@ class DiffusionBackend:
                             family = getattr(fam, "name", None),
                             hf_token = hf_token,
                         )
+                        _record_lora_files(pipe, baked)
                         for name, path, _weight in baked:
                             lora_files.load_adapter(pipe, path, name, getattr(fam, "name", None))
                         lora_files.set_adapter_weights(
@@ -17594,6 +17633,7 @@ class DiffusionBackend:
                     hf_token = hf_token,
                     cancel = cancel_event,
                 )
+            lora_sigs = _lora_file_sigs(baked)
             pipe = load_minimax_h3_image_pipeline(
                 fetch_base,
                 loras = [(path, weight) for _name, path, weight in baked],
@@ -17615,6 +17655,7 @@ class DiffusionBackend:
             )
             if baked:
                 pipe._unsloth_loras = baked
+                setattr(pipe, _LORA_FILE_SIGS_ATTR, lora_sigs)
                 pipe._unsloth_loras_baked = True
                 # /v1/images/generations reads these back; an empty set is refused (merge cannot be undone).
                 _record_baked_lora_specs(pipe, loras)
@@ -18069,6 +18110,7 @@ class DiffusionBackend:
                 family = getattr(fam, "name", None),
                 hf_token = hf_token,
             )
+            _record_lora_files(pipe, baked)
             for name, path, _weight in baked:
                 check_cancelled()
                 lora_files.load_adapter(pipe, path, name, getattr(fam, "name", None))
@@ -18738,7 +18780,20 @@ class DiffusionBackend:
                 ),
                 text_encoder_quant = text_encoder_quant,
             )
-            return rocm_discrete_auto_int8_reason(target, fam, bf16_plan = plan, int8_plan = int8_plan)
+            reason = rocm_discrete_auto_int8_reason(
+                target, fam, bf16_plan = plan, int8_plan = int8_plan
+            )
+            if reason is not None and not plan_keeps_transformer_resident(int8_plan):
+                lockable = diffusion_memory._pin_budget_mib() or 0
+                if estimate.steady_transformer_mib > lockable:
+                    logger.info(
+                        "diffusion.transformer_quant: auto keeps bf16 on this discrete ROCm GPU (streamed int8 "
+                        "takes %d MiB of RAM, %d MiB can be page-locked)",
+                        estimate.steady_transformer_mib,
+                        lockable,
+                    )
+                    return None
+            return reason
         except Exception as exc:  # noqa: BLE001 - sizing aid only: bf16 as before
             logger.info("diffusion.transformer_quant: discrete ROCm int8 check skipped (%s)", exc)
             return None
@@ -20492,12 +20547,13 @@ class DiffusionBackend:
             hf_token = state.hf_token,
             cancel = cancel,
         )
+        replaced = _replaced_lora_files(pipe, desired)
         # adapters read, fold into and hook stock bf16 layers
         if dense_short_sums.armed(pipe):
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             dense_short_sums.give_back(pipe)
         _adaln_before_loras(state, pipe, desired, logger)
-        if desired == current:
+        if desired == current and not replaced:
             self._fuse_constant_loras(state, pipe)
             return
         # restore the original weights first: the paths below expect the unfused model
@@ -20545,6 +20601,7 @@ class DiffusionBackend:
                 # inside: the room is priced from the active adapters
                 lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
+            refuse_rewritten(file_sigs)
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
             try:
                 lora_files.unload_adapters(pipe)
@@ -20584,7 +20641,13 @@ class DiffusionBackend:
             else ()
         )
         if tuple(desired) == tuple(current):
-            return
+            replaced = _replaced_lora_files(getattr(state, "pipe", None), desired)
+            if not replaced:
+                return
+            raise LoraReloadRequiredError(
+                f"The file of the LoRA {_replaced_lora_names(replaced)} changed since MiniMax-H3-Image merged it into "
+                "its weights, which happens when the model loads. " + LORA_RELOAD_REMEDY
+            )
         raise LoraReloadRequiredError(
             "MiniMax-H3-Image merges LoRA adapters into its weights when the model loads, so the LoRA selection "
             "and weights are fixed for this load. " + LORA_RELOAD_REMEDY
@@ -20665,6 +20728,7 @@ class DiffusionBackend:
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
 
         started = time.perf_counter()
+        sigs = _lora_file_sigs((None, path, None) for path in files)
         try:
             planned = lora_slot.plan(
                 pipe,
@@ -20674,6 +20738,7 @@ class DiffusionBackend:
                 getattr(state.family, "name", None),
                 check,
             )
+            refuse_rewritten(sigs)
         except Exception as exc:  # noqa: BLE001 - nothing was written, a reload takes the new set
             if cancel.is_set() or isinstance(exc, LoraSelectionError):
                 raise
@@ -20722,6 +20787,8 @@ class DiffusionBackend:
                 },
             )
             pipe._unsloth_loras = now
+            held = getattr(pipe, _LORA_FILE_SIGS_ATTR, None) or {}
+            setattr(pipe, _LORA_FILE_SIGS_ATTR, {**held, **(sigs or {})})
             _record_baked_lora_specs(pipe, specs)
             resign_priced_loras(pipe)
             logger.info(
@@ -20780,6 +20847,9 @@ class DiffusionBackend:
             hf_token = state.hf_token,
             cancel = cancel,
         )
+        replaced = _replaced_lora_files(pipe, desired)
+        # Its old weights leave like those of another LoRA, which frees their place for the new ones.
+        current = tuple((n, "" if p in replaced else p, w) for (n, p, w) in current)
         # Match by file: names are deduplicated per resolved set, so a subset can rename an adapter.
         wanted: dict[str, list[float]] = {}
         for _n, path, weight in desired:
@@ -20793,6 +20863,12 @@ class DiffusionBackend:
         if any(wanted.values()):
             if self._replace_merged_loras(state, pipe, specs, desired, cancel):
                 return
+            if all(path in replaced for path, left in wanted.items() if left):
+                raise LoraReloadRequiredError(
+                    f"The file of the LoRA {_replaced_lora_names(replaced)} changed since this "
+                    f"{_quant_build_label(state)} build read it, and the new one cannot take its place on the loaded "
+                    "model. " + LORA_RELOAD_REMEDY
+                )
             raise LoraReloadRequiredError(
                 f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
                 "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
@@ -20843,6 +20919,7 @@ class DiffusionBackend:
             return False
         _refuse_weight_change_on_streamed_graph(state)
         family = getattr(state.family, "name", None)
+        sigs = _lora_file_sigs(desired)
 
         def attach() -> None:
             for name, path, _weight in desired:
@@ -20853,6 +20930,7 @@ class DiffusionBackend:
                 except Exception as exc:
                     _raise_lora_of_another_model(exc, name, family)
                     raise
+            refuse_rewritten(sigs)
 
         started = time.perf_counter()
         weights = {n: w for (n, _p, w) in desired}
@@ -20871,6 +20949,7 @@ class DiffusionBackend:
         else:
             _record_lora_accounts(pipe, specs, desired)
             pipe._unsloth_loras = desired
+            setattr(pipe, _LORA_FILE_SIGS_ATTR, sigs)
             _record_baked_lora_specs(pipe, specs)
             logger.info(
                 "diffusion.lora_merge: %d adapter(s) replaced the merged set in %.1f s, without a reload",
@@ -21327,9 +21406,12 @@ class DiffusionBackend:
             # the recorded CUDA graphs replay the bf16 multiply
             cuda_graph.reset_all(getattr(now, "cuda_graphs", ()))
             object.__setattr__(now, "speed_optims", (*now.speed_optims, gguf_int8.speed_optim()))
-            entry = (now.resolved or {}).get("transformer_quant")
+            say(gguf_int8.reason(now.gguf_filename))
+
+        def say(reason: str) -> None:
+            entry = (getattr(current(), "resolved", None) or {}).get("transformer_quant")
             if isinstance(entry, dict):
-                entry["reason"] = gguf_int8.reason(now.gguf_filename)
+                entry["reason"] = reason
 
         gguf_int8.check_on_idle(
             state.pipe,
@@ -21337,6 +21419,7 @@ class DiffusionBackend:
             self._generate_lock,
             renders = lambda: getattr(current(), "generation_count", 0),
             engaged = engaged,
+            refused = lambda: say(gguf_int8.REFUSED_REASON),
             logger = logger,
         )
 
@@ -23363,8 +23446,15 @@ class DiffusionBackend:
                                 )
                                 if callable(empty_cache):
                                     empty_cache()
-                                pending[:0] = [chunk]
+                                # The system memory was priced for one picture per call.
+                                again = (
+                                    [[job] for job in chunk]
+                                    if less_kept and not oom_split_blocked()
+                                    else [chunk]
+                                )
+                                pending[:0] = again
                                 peak_probe = None
+                                gen.total_steps += steps * (len(again) - 1)
                                 gen.total_steps += max(0, gen.step - steps_done[0])
                                 steps_done[0] = max(steps_done[0], gen.step)
                                 note_rows = 0
@@ -24759,6 +24849,7 @@ class DiffusionBackend:
         batch_idle_race.disarm()
         self._state = None
         del state
+        load_tail.wait_until_over(self, logger)
         from .gpu_residency import wait_for_sizing
 
         wait_for_sizing()

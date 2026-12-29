@@ -310,10 +310,16 @@ else:
                 "model_config": {
                     "logprobs_mode": "processed_logprobs",
                     "return_sampling_mask": False,
-                }
+                },
+                # TRL >= 1.21 asks whether the server takes adapters: this one takes merged weights.
+                "lora_config": None,
+                "parallel_config": {"data_parallel_size": 1},
             }
 
         def reset_prefix_cache(self):
+            pass
+
+        def reset_encoder_cache(self):
             pass
 
     if server:
@@ -328,7 +334,8 @@ else:
         except ImportError:
             pass
         for owner in owners:
-            owner.VLLMClient, owner.is_vllm_available = Client, lambda *a, **k: True
+            owner.VLLMClient = Client
+            owner.is_vllm_available = lambda min_version = None: min_version is None
         torch.cuda.current_device = lambda: 0
 
     def reward(prompts, completions, completion_ids, **kwargs):

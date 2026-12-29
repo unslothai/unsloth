@@ -651,6 +651,34 @@ def test_files_changed_during_backup_are_not_published(root, action):
     assert changed and not list((root / "backups").iterdir())
 
 
+def test_a_search_index_saved_during_a_backup_does_not_stop_it(root):
+    account = _account("ada")
+    for user in (OWNER, account):
+        _write(run_as(user, rag_db.rag_db_path).parent / "rag_ann" / "old.usearch", b"index")
+    skill = _write(skills.owner_skills_root() / "mine" / "rag" / "rag_ann" / "notes.md", b"mine")
+    _write(skill.parents[2] / "SKILL.md", b"---\nname: mine\n---\n")
+
+    made = _back_up(
+        root, progress = lambda _done: _write(root / "rag" / "rag_ann" / "new.usearch", b"index")
+    )
+
+    with zipfile.ZipFile(made) as backup:
+        found = [name for name in backup.namelist() if "rag_ann" in name]
+    assert found == ["skills/mine/rag/rag_ann/notes.md"]
+
+
+def test_a_backup_that_holds_a_search_index_can_still_be_restored(root, monkeypatch):
+    index = _write(root / "rag" / "rag_ann" / "old.usearch", b"index")
+    _setting("before")
+    with monkeypatch.context() as older:
+        older.setattr(contents, "_SKIPPED_FOLDERS", {"file_history/objects/tmp"}, raising = False)
+        made = _back_up(root)
+    index.unlink()
+    _setting("after")
+    _restore(made)
+    assert _setting() == "before" and index.read_bytes() == b"index"
+
+
 def test_file_history_changed_before_snapshot(root):
     from core.inference.file_history import FileHistory
 
@@ -1750,6 +1778,34 @@ def test_a_damaged_current_database_can_be_replaced(root):
     result = _restart()
     assert result["ok"] and _setting() == "before"
     assert (Path(result["previous_data"]) / "studio.db").read_bytes().startswith(b"garbage")
+
+
+def test_damage_is_known_without_the_names_python_3_11_added(root, monkeypatch):
+    for name in ("SQLITE_CORRUPT", "SQLITE_NOTADB"):
+        monkeypatch.delattr(sqlite3, name, raising = False)
+    _staged(root)
+    _let_go()
+    for suffix in contents.SQLITE_SIDECARS:
+        (root / f"studio.db{suffix}").unlink(missing_ok = True)
+    (root / "studio.db").write_bytes(b"garbage" * 1000)
+    assert _restart()["ok"] and _setting() == "before"
+
+
+@pytest.mark.parametrize("code, damage", [(11, True), (11 | 3 << 8, True), (26, True), (10, False)])
+def test_only_damage_lets_a_restore_go_on_without_the_current_settings(root, code, damage):
+    class Damaged:
+        def execute(self, query, *_args):
+            if query.startswith("ATTACH"):
+                error = (sqlite3.DatabaseError if damage else sqlite3.OperationalError)("no")
+                error.sqlite_errorcode = code
+                raise error
+
+    _setting("before")
+    if damage:
+        assert restore._copy_local_data(Damaged(), root / "studio.db") == {}
+    else:
+        with pytest.raises(sqlite3.OperationalError):
+            restore._copy_local_data(Damaged(), root / "studio.db")
 
 
 def test_a_restore_can_be_prepared_with_a_damaged_current_database(root, tmp_path, documents):
