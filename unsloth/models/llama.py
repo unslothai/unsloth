@@ -3569,7 +3569,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
     )
 
     # Decided once per call so the prefill and every decode step agree.
-    # A prompt over max_seq_length is read whole: cutting it loses the question and breaks the cache lengths.
+    # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
     with _decode_graphs.generate_scope(), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
