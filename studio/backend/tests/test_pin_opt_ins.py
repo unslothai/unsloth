@@ -43,7 +43,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 37,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 34,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -2321,7 +2321,7 @@ def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
 GROW = "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
 
 
-def test_gemma_prompt_groups_grow_little_on_12gb_radeon_cards(tmp_path, monkeypatch):
+def test_gemma_prompt_groups_grow_little_on_radeon_cards(tmp_path, monkeypatch):
     import platform
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -2330,13 +2330,11 @@ def test_gemma_prompt_groups_grow_little_on_12gb_radeon_cards(tmp_path, monkeypa
     launch = ["--fit", "on", "--fit-target", "768", *MTP, *CACHE]
     rocm = {"backend": "rocm", "hip_arch": "gfx1201", "gpu_free_mib": [11891]}
     on, off = ([GROW], {GROW: "32"}), ([], {})
-    assert _run(binary, launch, **rocm) == on
+    for free in ([8000], [11891], [14300], [15900], None):
+        assert _run(binary, launch, **{**rocm, "gpu_free_mib": free}) == on, free
     for args in (["--fit", "on", *MTP], ["--fit", "on", *CACHE], [*launch, "--fit", "off"]):
         assert _run(binary, args, **rocm) == off
     for change in (
-        {"gpu_free_mib": [15900]},
-        {"gpu_free_mib": [8000]},
-        {"gpu_free_mib": None},
         {"arch": "qwen4exp"},
         {"backend": "cuda"},
         {"backend": "vulkan"},
