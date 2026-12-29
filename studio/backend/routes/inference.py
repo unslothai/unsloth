@@ -40574,7 +40574,7 @@ async def produce_openai_chat_completions(
             and not _tool_loop_unusable
             and llama_backend.supports_tools
             and (
-                _checkpoint_recall_may_enable_tools(payload)
+                await asyncio.to_thread(_checkpoint_recall_may_enable_tools, payload)
                 or (_cut_recovery is not None and _cut_recovery[1])
             )
         ):
@@ -42622,7 +42622,7 @@ async def produce_openai_chat_completions(
         and not (_sf_tools_on or _sf_mcp_allowed)
         and _sf_recall_loop_usable
         and (
-            _checkpoint_recall_may_enable_tools(payload)
+            await asyncio.to_thread(_checkpoint_recall_may_enable_tools, payload)
             or (_cut_recovery is not None and _cut_recovery[1])
         )
     )

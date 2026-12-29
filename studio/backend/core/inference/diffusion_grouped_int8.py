@@ -552,6 +552,7 @@ def grouped_linear_class():
     from torch.nn import functional as F
 
     from .diffusion_convrot import build_convrot_hadamard
+    from .diffusion_native_quant import short_token_half
 
     class GroupedInt8Linear(nn.Module):
         """Codes are integer buffers so ``.to(dtype)`` never casts them; the rotation follows the compute dtype."""
@@ -912,6 +913,9 @@ def grouped_linear_class():
 
         def forward(self, x: Any) -> Any:
             mode = self._mode
+            short = short_token_half(x) if mode != "dense" else 0
+            if short:
+                return self.forward(F.pad(x, (0, 0, 0, short)))[:, :short]
             if mode != "dense" and self._int8_ok(x):
                 if mode == "int8":
                     route = "int8"
