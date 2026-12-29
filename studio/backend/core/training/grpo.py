@@ -735,6 +735,7 @@ _AND = _re.compile(r"(?:,\s*)?(?:\\text\s*\{\s*and\s*\}|\band\b)")
 
 
 def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
+    """The numbers of an ordered answer such as (2, 3), else None."""
     if "," not in text and "=" not in text:
         return None
     text = _MATH_LAYOUT.sub(" ", _plain_math(text))
