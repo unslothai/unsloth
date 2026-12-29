@@ -14,7 +14,11 @@ import utils.hardware.hardware as _hw_module
 from core.inference import gpu_arbiter as arb
 from core.inference import gpu_residency as gr
 from core.inference.diffusion import DiffusionBackend
-from core.inference.diffusion_memory import estimate_image_runtime_mib, estimate_video_runtime_mib
+from core.inference.diffusion_memory import (
+    calibrated_image_activation,
+    estimate_image_runtime_mib,
+    estimate_video_runtime_mib,
+)
 from utils.hardware import DeviceType
 
 try:
@@ -108,6 +112,52 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertEqual(need[3], weights + need.headroom_mib)
         self.assertGreaterEqual(need.headroom_mib, 1024)
         self.assertLessEqual(need.headroom_mib, estimate_image_runtime_mib(width = None, height = None))
+
+    def test_a_measured_family_is_priced_by_its_largest_canvas_not_the_flat_reserve(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("z-image")
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            headroom = self._image(1).headroom_mib
+        self.assertEqual(headroom, activation.max_canvas_mib + 1024)
+        self.assertGreaterEqual(headroom, activation.headroom(tiled = False) + 1024)
+        self.assertLess(headroom, flat)
+
+    def test_an_unmeasured_image_load_keeps_the_flat_reserve(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        for answer in ({"return_value": None}, {"side_effect": RuntimeError("probe")}):
+            with patch("core.inference.diffusion._calibrated_activation", **answer):
+                self.assertEqual(self._image(1).headroom_mib, flat)
+
+    def test_an_image_load_with_loras_keeps_the_flat_reserve(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("z-image")
+        request = _image_request(self.root, loras = [SimpleNamespace(id = "org/lora", weight = 1.0)])
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            self.assertEqual(self._image(1, request = request).headroom_mib, flat)
+
+    def test_a_measured_peak_above_the_flat_reserve_does_not_raise_the_price(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("qwen-image-2.1")
+        self.assertGreater(activation.max_canvas_mib, flat)
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            self.assertEqual(self._image(1).headroom_mib, flat)
+
+    def test_a_load_that_fits_with_its_text_encoder_streamed_stays_beside_chat(self):
+        activation = calibrated_image_activation("z-image")
+        with (
+            patch("core.inference.diffusion._calibrated_activation", return_value = activation),
+            patch.object(
+                DiffusionBackend,
+                "_text_encoder_cache_bytes",
+                staticmethod(lambda base, *a, **k: 5000 * MIB),
+            ),
+        ):
+            need = self._image(1)
+        self.assertEqual((need.companion_mib, need.text_encoder_mib), (6000, 5000))
+        free = need[3] + gr.FIT_MARGIN_MIB
+        self.assertTrue(gr._keeps_transformer_resident(need, 3, free, 24564))
+        need.companion_mib = need.text_encoder_mib = None
+        self.assertFalse(gr._keeps_transformer_resident(need, 3, free, 24564))
 
     def test_uncached_checkpoint_is_unknown(self):
         self.assertIsNone(
