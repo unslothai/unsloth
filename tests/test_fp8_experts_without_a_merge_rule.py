@@ -15,7 +15,7 @@ if not hasattr(torch, "float8_e4m3fn"):
     pytest.skip("needs FP8 tensors", allow_module_level = True)
 
 import transformers
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 
 from unsloth.models import packed_expert_loader as loader
 
@@ -56,6 +56,38 @@ def _gemma4():
 def _qwen3():
     config = transformers.Qwen3MoeConfig(**SIZES, num_experts = E, num_experts_per_tok = 2)
     return transformers.Qwen3MoeForCausalLM(config)
+
+
+def _mixtral():
+    sizes = {k: v for k, v in SIZES.items() if k != "moe_intermediate_size"}
+    config = transformers.MixtralConfig(
+        **{**sizes, "intermediate_size": I}, num_local_experts = E, num_experts_per_tok = 2
+    )
+    return transformers.MixtralForCausalLM(config)
+
+
+def _minimax_m2():
+    if not hasattr(transformers, "MiniMaxM2Config"):
+        pytest.skip("this transformers has no MiniMax M2")
+    sizes = {k: v for k, v in SIZES.items() if k != "moe_intermediate_size"}
+    config = transformers.MiniMaxM2Config(
+        **{**sizes, "intermediate_size": I}, num_local_experts = E, num_experts_per_tok = 2
+    )
+    return transformers.MiniMaxM2ForCausalLM(config)
+
+
+def _names_of_mixtral(path):
+    """The names in Mixtral and MiniMax M2 checkpoints, which transformers renames when it loads them."""
+    file = os.path.join(path, "model.safetensors")
+    leaves = {".gate_proj.": ".w1.", ".down_proj.": ".w2.", ".up_proj.": ".w3."}
+    state = {}
+    for name, value in load_file(file).items():
+        name = name.replace(".mlp.", ".block_sparse_moe.")
+        for ours, theirs in leaves.items() if ".experts." in name else ():
+            name = name.replace(ours, theirs)
+        state[name] = value
+    assert any(".block_sparse_moe.experts.0.w1.weight_scale" in name for name in state)
+    save_file(state, file, metadata = {"format": "pt"})
 
 
 def _write(model, path):
@@ -141,6 +173,44 @@ def test_experts_transformers_can_join_have_their_scales(tmp_path, monkeypatch):
         assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
     logits = model(input_ids = torch.tensor([[1, 2, 3, 4]])).logits
     assert torch.isfinite(logits).all()
+
+
+@pytest.mark.parametrize("packed", ["1", "0"])
+@pytest.mark.parametrize("build", [_mixtral, _minimax_m2])
+def test_experts_in_a_layer_that_transformers_renames_have_their_scales(
+    tmp_path, monkeypatch, build, packed
+):
+    monkeypatch.setenv(loader.PACKED_EXPERTS_ENV, packed)
+    source = build()
+    want = _write(source, str(tmp_path))
+    _names_of_mixtral(str(tmp_path))
+    model, info = _load(type(source), str(tmp_path))
+    assert not info["missing_keys"], info["missing_keys"]
+    stacks = dict(model.named_parameters())
+    for name, values in want.items():
+        got = stacks[name]
+        if got.dtype == torch.uint8:
+            got = got.dequantize(torch.bfloat16)
+        assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+
+
+def test_a_renamed_layer_is_matched_by_its_number_only():
+    files = ["model.layers.1.block_sparse_moe", "model.layers.11.block_sparse_moe"]
+    assert loader._match_prefix("model.layers.1.mlp.experts", files) == files[0]
+    assert loader._match_prefix("model.layers.2.mlp.experts", files) is None
+    two = ["model.layers.1.block_sparse_moe", "model.layers.1.other_moe"]
+    assert loader._match_prefix("model.layers.1.mlp.experts", two) is None
+
+
+@pytest.mark.skipif(loader._transformers_release() >= (5, 13), reason = "transformers scales them")
+def test_renamed_experts_that_are_not_read_here_are_refused(tmp_path, monkeypatch):
+    source = _mixtral()
+    _write(source, str(tmp_path))
+    _names_of_mixtral(str(tmp_path))
+    monkeypatch.setattr(loader, "_plan", lambda *args: None)
+    monkeypatch.setattr(loader, "_match_prefix", lambda *args: None)
+    with pytest.raises(RuntimeError, match = "drops the scales"):
+        _load(type(source), str(tmp_path))
 
 
 def test_offloaded_experts_are_refused_instead_of_random(tmp_path):
