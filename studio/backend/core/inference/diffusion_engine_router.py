@@ -425,7 +425,7 @@ def image_install_accelerator(backend: str) -> str:
 
 
 def native_engine_on_gpu_beside_cpu_torch(*, settled: bool = False) -> bool:
-    """Torch is missing or names the CPU: does sd.cpp still draw on a graphics chip? ``settled``: its build is installed."""
+    """``settled``: the sd.cpp build is installed, so read its binaries."""
     from core.inference import sd_cpp_backend
     from core.inference.sd_cpp_args import metal_without_torch
 

@@ -59388,8 +59388,6 @@ async def load_diffusion_model_gated(
         # MLX drives the Apple GPU even where torch resolved "cpu": take the arbiter.
         if pending_name == ENGINE_MLX:
             needs_gpu = True
-        # So does a GPU sd.cpp build beside a CPU torch or none (Vulkan on AMD / Arc, CUDA on NVIDIA,
-        # Metal on a Mac), chosen or retained, unless the ladder has moved it to the CPU build.
         gpu_build_on_cpu_torch = (
             device == "cpu"
             and off_torch is None
