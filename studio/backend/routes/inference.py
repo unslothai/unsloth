@@ -20708,7 +20708,6 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
 
 
 def _engine_only_format_refusal(config) -> Optional[str]:
-    """Refusal for a format only a managed engine loads (EXL3) when Default would take it; None otherwise."""
     try:
         if getattr(config, "is_gguf", False):
             return None
@@ -25084,7 +25083,7 @@ async def validate_model(
                 request.hf_token,
             )
             if managed_engine_offer is None:
-                # No engine to offer: say so now, before the picker unloads the resident model.
+                # Refuse before the picker unloads the resident model.
                 _engine_only_refusal = await asyncio.to_thread(_engine_only_format_refusal, config)
                 if _engine_only_refusal is not None:
                     raise HTTPException(status_code = 400, detail = _engine_only_refusal)

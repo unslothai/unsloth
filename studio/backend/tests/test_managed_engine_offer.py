@@ -359,7 +359,6 @@ _NVIDIA_ONLY = "ExLlamaV3 requires a supported NVIDIA GPU."
 
 
 def test_exl3_is_refused_where_no_engine_can_load_it(tmp_path):
-    # Linux RX 9060 XT: /validate passed it and Default generated noise from the EXL3 weights.
     with patch("core.inference.engine_install.support_reason", return_value = _NVIDIA_ONLY):
         assert route._managed_engine_offer_for(_config(tmp_path, EXL3), None) is None
         assert route._engine_only_format_refusal(_config(tmp_path, EXL3)) == (
