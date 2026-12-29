@@ -327,3 +327,25 @@ def test_the_mxfp4_base_is_found_in_cache_dir(caches, monkeypatch):
     monkeypatch.setattr(save, "PeftModel", SimpleNamespace)
     assert save._gpt_oss_mxfp4_method(_offline_model(monkeypatch, other), "mxfp4") == "mxfp4"
     assert constants.HF_HUB_CACHE == str(default)
+
+
+def test_a_merge_waits_until_another_merge_gives_the_default_cache_back(caches, monkeypatch):
+    default, other = caches
+    _fill(default, 32, "someone/else")
+    _fill(other, 64)
+    first = _offline_model(monkeypatch, other)
+    second = SimpleNamespace(config = SimpleNamespace(_name_or_path = "someone/else"))
+    seen = []
+
+    def merge():
+        with _no_network.cache_with_the_base_of(second):
+            seen.append(constants.HF_HUB_CACHE)
+
+    thread = threading.Thread(target = merge, daemon = True)
+    with _no_network.cache_with_the_base_of(first):
+        assert constants.HF_HUB_CACHE == str(other)
+        thread.start()
+        thread.join(0.5)
+        assert thread.is_alive() and not seen
+    thread.join(60)
+    assert seen == [str(default)] and not _no_network._LOADING

@@ -236,7 +236,7 @@ def _another_thread_loads():
 
 @contextlib.contextmanager
 def _a_load():
-    """The default cache is process-global: a load that starts while another thread has changed it waits."""
+    """The default cache is process-global: a load or merge that starts while another thread has changed it waits."""
     me = threading.get_ident()
     with _cache_is_back:
         _cache_is_back.wait_for(lambda: _default_cache is None or _default_cache[0] == me)
@@ -290,7 +290,13 @@ def is_another_cache(folder):
     return any(name.startswith("models--") for name in os.listdir(folder))
 
 
+@contextlib.contextmanager
 def cache_with_the_base_of(model):
+    with _a_load(), _the_base_from_cache_dir(model):
+        yield
+
+
+def _the_base_from_cache_dir(model):
     from huggingface_hub import constants
 
     folder = getattr(model, "_unsloth_hub_cache_dir", None)
