@@ -3,6 +3,7 @@
 
 import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { getAuthSessionEpoch, hasSettledAuthSession } from "@/features/auth";
+// eslint-disable-next-line no-restricted-imports -- the index would load the Create pages with the app shell.
 import { useRouterState } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect } from "react";
 import { loadOnboarding, saveOnboarding } from "./api";
@@ -21,7 +22,7 @@ export function OnboardingMount() {
   const epoch = getAuthSessionEpoch();
   const pages = useOnboardingStore((s) => s.pages);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: epoch is the trigger, so a switched account decides afresh.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: epoch: account switched
   useEffect(() => {
     if (!settled || isAutomated(globalThis.navigator)) return;
     let cancelled = false;

@@ -38,6 +38,27 @@
       "reason": "Rebuilds the installed diffusers HunyuanImage forward from its own inspect.getsource with one fixed block swapped; the source is the imported library's code, not user or network input."
     },
     {
+      "file": "studio/backend/core/inference/sandbox_site/_unsloth_last_value.py",
+      "sink": "compile",
+      "digest": "31625666ab054509",
+      "count": 1,
+      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
+    },
+    {
+      "file": "studio/backend/core/inference/sandbox_site/_unsloth_last_value.py",
+      "sink": "compile",
+      "digest": "79b60b880c94095f",
+      "count": 1,
+      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
+    },
+    {
+      "file": "studio/backend/core/inference/sandbox_site/_unsloth_last_value.py",
+      "sink": "exec",
+      "digest": "4a75831d59bd0eaf",
+      "count": 1,
+      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
+    },
+    {
       "file": "studio/backend/core/inference/sandbox_site/sitecustomize.py",
       "sink": "compile",
       "digest": "b120629e5fedabc3",
@@ -50,6 +71,20 @@
       "digest": "dee6f4b86121ac91",
       "count": 1,
       "reason": "Builds setuptools' editable-install finder inside the chat sandbox from the _FINDER_TEMPLATE of the setuptools in Studio's own site-packages; the chat file's MAPPING / NAMESPACES are read with ast.literal_eval, checked to be str to str, and only reach the code through the template's own repr formatting."
+    },
+    {
+      "file": "unsloth/_kto_row_order.py",
+      "sink": "compile",
+      "digest": "ec1d400f00f5173e",
+      "count": 1,
+      "reason": "The text is a method of KTOTrainer read with inspect.getsource from the installed TRL, plus one fixed line that shuffles the training rows; nothing from a user, a dataset or a model reaches it."
+    },
+    {
+      "file": "unsloth/_kto_row_order.py",
+      "sink": "exec",
+      "digest": "d2d2d20e80364d7e",
+      "count": 1,
+      "reason": "The text is a method of KTOTrainer read with inspect.getsource from the installed TRL, plus one fixed line that shuffles the training rows; nothing from a user, a dataset or a model reaches it."
     },
     {
       "file": "unsloth/models/_ga_window_sync.py",
@@ -522,10 +557,17 @@
     },
     {
       "file": "unsloth/models/vision.py",
-      "sink": "exec",
-      "digest": "8859505e5f6b735d",
+      "sink": "compile",
+      "digest": "fe7cc9dd3720bd2b",
       "count": 1,
-      "reason": "The two code fields of UNSLOTH_FORCE_CUSTOM_DTYPE. Since #9777 they run only when this process is the one that set the variable; an inherited value is neutralised."
+      "reason": "The first code field of UNSLOTH_FORCE_CUSTOM_DTYPE. Since #9777 it runs only when this process is the one that set the variable; an inherited value is neutralised."
+    },
+    {
+      "file": "unsloth/models/vision.py",
+      "sink": "exec",
+      "digest": "99fea59312e48819",
+      "count": 1,
+      "reason": "The first code field of UNSLOTH_FORCE_CUSTOM_DTYPE. Since #9777 it runs only when this process is the one that set the variable; an inherited value is neutralised."
     },
     {
       "file": "unsloth/models/vision.py",

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /v1/images/generations output_format / output_compression, on the real gallery (tmp dir); the
-diffusion backend is faked and returns real PIL images, so no GPU."""
-
 from __future__ import annotations
 
 import base64
@@ -29,7 +26,6 @@ def _image(
     height = 256,
     seed = 0,
 ):
-    # A gradient plus noise-ish pattern, so lossy formats actually differ by quality.
     img = Image.new("RGB", (width, height))
     img.putdata(
         [
@@ -93,7 +89,7 @@ def gallery(monkeypatch, tmp_path):
 def client(monkeypatch, gallery):
     backend = _Backend()
     monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: backend)
-    # Fixed clock and ids, so two runs of one request can be compared byte for byte.
+    # Fixed ids, so two runs of one request can be compared byte for byte.
     ids = iter(f"{i:032x}" for i in range(1000))
     monkeypatch.setattr(gallery_module.uuid, "uuid4", lambda: type("U", (), {"hex": next(ids)})())
     app = FastAPI()
@@ -134,7 +130,7 @@ def test_default_b64_is_the_gallery_png_without_reading_it_back(client, gallery,
     resp = _post(client, response_format = "b64_json")
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert set(body) == {"created", "data"}  # no output_format echo on a default request
+    assert set(body) == {"created", "data"}
     (png,) = _gallery_pngs(gallery, 1)
     assert base64.b64decode(body["data"][0]["b64_json"]) == png.read_bytes()
 
@@ -146,7 +142,7 @@ def test_explicit_png_matches_the_default_bytes(client, gallery):
     ).json()
     assert explicit["output_format"] == "png"
     assert set(explicit) == {"created", "data", "output_format"}
-    # Same pixels and recipe except the clock: compare decoded pixels and that both are the gallery files.
+    # The clock differs between runs, so compare decoded pixels.
     a, b = (base64.b64decode(r["data"][0]["b64_json"]) for r in (default, explicit))
     files = _gallery_pngs(gallery, 2)
     assert {a, b} == {f.read_bytes() for f in files}
@@ -177,7 +173,6 @@ def test_lossy_formats_round_trip_and_the_gallery_keeps_a_png(client, gallery, f
     for path in files:
         with Image.open(path) as stored:
             assert stored.format == "PNG"
-            # Lossless and carrying the recipe, exactly like a png request's file.
             assert stored.text["unsloth"]
     pixels = {Image.open(p).convert("RGB").tobytes() for p in files}
     assert pixels == {_image(256, 256, seed = i).tobytes() for i in range(2)}
@@ -277,23 +272,19 @@ def test_a_failed_background_gallery_write_keeps_the_response_and_releases_liven
 
 
 def test_the_liveness_hold_is_taken_before_a_lossy_response_returns(client, gallery):
-    # The background write takes the persist marker before the handler returns, so between the
-    # response and the gallery record liveness never reads idle: either the hold or the file is there.
-    # Each request writes exactly one PNG, so the count to reach is known up front: deriving it from a
-    # hold read before the count raced the write finishing in between (hold seen, file then counted too).
+    # The persist hold is taken before return, so either the hold or the new file must be visible.
     before = len(list(gallery.glob("*.png")))
     for i in range(1, 6):
         resp = _post(client, response_format = "b64_json", output_format = "jpeg")
         assert resp.status_code == 200, resp.text
         held = inference_routes._diffusion_persist_active
-        # Read after the hold: a hold of 0 means the write already finished, so its file must be there.
+        # Read files after the hold: a zero hold means the write already finished.
         written = len(list(gallery.glob("*.png")))
         assert held > 0 or written >= before + i, (held, written, before + i)
         _gallery_pngs(gallery, before + i)
 
 
 def test_null_response_format_with_a_lossy_format_answers_inline(client, gallery):
-    """An SDK that sends response_format: null gets the omitted-field default, not a 400."""
     resp = _post(client, response_format = None, output_format = "jpeg")
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
@@ -301,7 +292,6 @@ def test_null_response_format_with_a_lossy_format_answers_inline(client, gallery
 
 
 def test_the_liveness_hold_covers_lossy_encoding(client, gallery, monkeypatch):
-    """Liveness must not read idle while a finished image is still being encoded as jpeg/webp."""
     seen = []
     real = gallery_module.encode_lossy
 

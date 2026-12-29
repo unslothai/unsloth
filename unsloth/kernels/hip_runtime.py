@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Kernels in HIP C++ for AMD Radeon, built at the first use by the runtime compiler that comes with torch's ROCm wheels:
-nothing is installed, no file Windows could refuse. The result is kept on disk (UNSLOTH_HIP_CACHE_DIR)."""
+"""Kernels in HIP C++ for AMD Radeon, built at first use and cached on disk (UNSLOTH_HIP_CACHE_DIR)."""
 
 import contextlib
 import ctypes
@@ -213,8 +212,6 @@ def _build(source, options):
 
 
 def function(kernels, key, index, name, source, defines):
-    """The kernel `name` of `source` on card `index`, from the dict `kernels` once built. defines: macro -> value; GFX (11
-    or 12) is added."""
     found = kernels.get(key)
     if found is not None:
         return found

@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Params4bit / Linear4bit for Unsloth's bitsandbytes stand-in, with the bitsandbytes attribute
-layout and state_dict format (transformers, PEFT and accelerate rebuild these from `__dict__`).
-LLM.int8 (Int8Params, Linear8bitLt) needs the real library and refuses with a clear error."""
+"""Keep bitsandbytes' attribute layout: transformers and PEFT rebuild from `__dict__`."""
 
 import copy
+import os
+import sys
 from typing import Optional
 
 import torch
 from torch import nn
 
 from .. import functional as F
-from ..autograd._functions import LAYERS, matmul_4bit
+from ..autograd._functions import LAYERS, MatmulLtState, matmul, matmul_4bit
+from ..cextension import USE_PACKAGE
 from ..functional import QuantState
 
 __all__ = [
@@ -28,7 +29,7 @@ __all__ = [
 _INT8_MESSAGE = (
     "Unsloth: 8-bit LLM.int8 (load_in_8bit=True) needs the bitsandbytes package, which is not "
     "installed or could not load its native library. Use load_in_4bit=True (Unsloth runs NF4 "
-    "without bitsandbytes) or 16-bit, or install bitsandbytes."
+    f"without bitsandbytes) or 16-bit. {USE_PACKAGE}"
 )
 
 
@@ -338,8 +339,16 @@ class LinearNF4(Linear4bit):
         )
 
 
+def int8_layers_enabled():
+    """UNSLOTH_BNB_SHIM_INT8: unset / "auto" = Windows, 1 / 0 anywhere. The same rule as unsloth.bnb_shim."""
+    value = os.environ.get("UNSLOTH_BNB_SHIM_INT8", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    return value in ("1", "true", "yes", "on") or sys.platform == "win32"
+
+
 class Int8Params(torch.nn.Parameter):
-    """isinstance target only: LLM.int8 weights need the real bitsandbytes."""
+    """An LLM.int8 weight: int8 codes per row in `.data` / `.CB`, row absmax in `.SCB`; quantizes on `.to(device)`."""
 
     def __new__(
         cls,
@@ -350,11 +359,170 @@ class Int8Params(torch.nn.Parameter):
         SCB = None,
         **kwargs,
     ):
-        raise RuntimeError(_INT8_MESSAGE)
+        if not int8_layers_enabled():
+            raise RuntimeError(_INT8_MESSAGE)
+        if data is None:
+            data = torch.empty(0)
+        obj = torch.Tensor._make_subclass(cls, data, requires_grad)
+        obj.CB = CB
+        obj.SCB = SCB
+        obj.has_fp16_weights = has_fp16_weights
+        return obj
+
+    def _quantize(self, device):
+        if self.has_fp16_weights:
+            return super().to(device)
+        # float16 first, as bitsandbytes: the codes and SCB match its own byte for byte.
+        weight = self.data.contiguous().to(device = device, dtype = torch.float16)
+        CB, SCB, _ = F.int8_vectorwise_quant(weight)
+        self.data = CB
+        self.CB = CB
+        self.SCB = SCB
+        return self
+
+    def cpu(self):
+        return self.to(device = "cpu")
+
+    def cuda(
+        self,
+        device = None,
+        non_blocking: bool = False,
+    ):
+        return self.to(device = "cuda" if device is None else device, non_blocking = non_blocking)
+
+    def xpu(
+        self,
+        device = None,
+        non_blocking: bool = False,
+    ):
+        return self.to(device = "xpu" if device is None else device, non_blocking = non_blocking)
+
+    def __deepcopy__(self, memo):
+        return type(self).__new__(
+            type(self),
+            data = copy.deepcopy(self.data, memo),
+            requires_grad = self.requires_grad,
+            has_fp16_weights = self.has_fp16_weights,
+            CB = copy.deepcopy(self.CB, memo),
+            SCB = copy.deepcopy(self.SCB, memo),
+        )
+
+    def to(self, *args, **kwargs):
+        device, dtype, non_blocking, _ = torch._C._nn._parse_to(*args, **kwargs)
+        quantized = self.data.dtype == torch.int8
+        if (
+            not quantized
+            and device is not None
+            and device.type != "meta"
+            and self.data.device.type == "cpu"
+        ):
+            return self._quantize(device)
+        moved = Int8Params(
+            super().to(
+                device = device, dtype = None if quantized else dtype, non_blocking = non_blocking
+            ),
+            requires_grad = self.requires_grad,
+            has_fp16_weights = self.has_fp16_weights,
+        )
+        if quantized:
+            moved.CB = moved.data
+            if self.SCB is not None and self.SCB.device.type != "meta":
+                moved.SCB = self.SCB if device is None else self.SCB.to(device)
+        return moved
+
+
+def _check_weight_format(state_dict, prefix, *args):
+    if state_dict.get(f"{prefix}weight") is None:
+        return
+    weight_format = state_dict.pop(f"{prefix}weight_format", 0)
+    if isinstance(weight_format, torch.Tensor):
+        weight_format = weight_format.item()
+    if weight_format not in (0, "row"):
+        raise ValueError(f"Only 'row' weight format is supported, got {weight_format}")
 
 
 class Linear8bitLt(nn.Linear):
-    """isinstance target only: LLM.int8 layers need the real bitsandbytes."""
+    """LLM.int8 linear layer: bitsandbytes' attributes and state_dict keys (weight, SCB, weight_format). The product
+    runs in 16 bit on the dequantized weight, so `threshold` only fills the config."""
 
-    def __init__(self, *args, **kwargs):
-        raise RuntimeError(_INT8_MESSAGE)
+    def __init__(
+        self,
+        input_features,
+        output_features,
+        bias = True,
+        has_fp16_weights = True,
+        threshold = 0.0,
+        index = None,
+        device = None,
+        **kwargs,
+    ):
+        if not int8_layers_enabled():
+            raise RuntimeError(_INT8_MESSAGE)
+        super().__init__(input_features, output_features, bias, device)
+        self.state = MatmulLtState()
+        self.index = index
+        self.state.threshold = threshold
+        self.state.has_fp16_weights = has_fp16_weights
+        self.state.use_pool = threshold > 0.0 and not has_fp16_weights
+        self.weight = Int8Params(
+            self.weight.data, has_fp16_weights = has_fp16_weights, requires_grad = has_fp16_weights
+        )
+        self._register_load_state_dict_pre_hook(_check_weight_format)
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        SCB = getattr(self.weight, "SCB", None)
+        if SCB is None:
+            SCB = self.state.SCB
+        if not self.state.has_fp16_weights and SCB is not None:
+            destination[prefix + "SCB"] = SCB if keep_vars else SCB.detach()
+            destination[prefix + "weight_format"] = torch.tensor(0, dtype = torch.uint8)
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ):
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        key = prefix + "SCB"
+        if key not in state_dict:
+            return
+        SCB = getattr(self.weight, "SCB", None)
+        if SCB is None:
+            SCB = self.state.SCB
+        if SCB is None:
+            raise RuntimeError(
+                "Loading a quantized checkpoint into non-quantized Linear8bitLt is not supported. "
+                "Please call module.cuda() before module.load_state_dict()"
+            )
+        SCB.copy_(state_dict[key])
+        if key in unexpected_keys:
+            unexpected_keys.remove(key)
+
+    def init_8bit_state(self):
+        self.state.CB = self.weight.CB
+        self.state.SCB = self.weight.SCB
+        self.weight.CB = None
+        self.weight.SCB = None
+
+    def to(self, *args, **kwargs):
+        result = super().to(*args, **kwargs)
+        device, _, _, _ = torch._C._nn._parse_to(*args, **kwargs)
+        if device is not None:
+            for name in ("CB", "SCB"):
+                value = getattr(result.state, name)
+                if value is not None:
+                    setattr(result.state, name, value.to(device))
+        return result
+
+    def forward(self, x: torch.Tensor):
+        state = self.state
+        state.is_training = self.training
+        if self.weight.CB is not None:
+            self.init_8bit_state()
+        if self.bias is not None and self.bias.dtype != x.dtype:
+            self.bias.data = self.bias.data.to(x.dtype)
+        out = matmul(x, self.weight, bias = self.bias, state = state)
+        if not state.has_fp16_weights and state.CB is not None and self.weight.data is not state.CB:
+            self.weight.data = state.CB
+        return out

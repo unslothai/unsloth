@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An RTX 30 card (sm_86) serves its settled CUTLASS tile at every INT8 weight shape without racing: no Triton tile
-race, no cuBLAS latency check, no CUTLASS race, and no verdict an older build stored (CPU, fakes only)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -16,6 +13,7 @@ from core.inference import diffusion_int8_gemm as g8
 
 torch = pytest.importorskip("torch")
 
+from . import _int8_race_code as race_code
 from .test_diffusion_int8_cutlass_defer_lost import _call, _clean, _env, _held, _key, _rec  # noqa: E402, F401
 
 (_SMALL, *_), (_LARGE, _NEXT, *_) = cut._SETTLED[(8, 6)]
@@ -107,7 +105,26 @@ def test_the_shipped_tables_of_other_cards_still_match():
         g8._RACE_SOURCES["diffusion_int8_cutlass"]
     )
     assert not names & {"_settle", "settles", "settled_tiles", "settled_entry", "_SETTLED"}
+    moved = race_code.moved(g8._code, g8._RACE_SOURCES, race_code.RACE)
+    assert not moved, f"{', '.join(moved)}: {race_code.ADVICE}"
     assert {doc["race_code"] for _p, doc in pre.tables().values()} == {g8._sources_digest(None)}
+
+
+def test_the_stored_step_checks_still_match():
+    moved = race_code.moved(g8._code, g8._STEP_SOURCES, race_code.STEP)
+    assert not moved, f"{', '.join(moved)}: {race_code.ADVICE}"
+
+
+def test_an_edit_there_is_named(tmp_path):
+    edited = tmp_path / "edited.py"
+
+    def code(path, names):
+        source = open(path, encoding = "utf-8").read()
+        edited.write_text(source.replace("free, _total = ", "free, _all = "), encoding = "utf-8")
+        return g8._code(str(edited), names)
+
+    moved = race_code.moved(code, g8._RACE_SOURCES, race_code.RACE)
+    assert [m.partition("=")[0] for m in moved] == ["diffusion_int8_gemm._huge_race_fits"]
 
 
 @pytest.mark.parametrize("off", [False, True])
@@ -133,7 +150,7 @@ def test_the_triton_tile_race_and_the_cublas_check_are_skipped(card, monkeypatch
 
 @pytest.fixture
 def unplanned(card, monkeypatch):
-    """The settled card of a MiniMax-H3 VAE: its Linears reach the op on shapes no load planned."""
+    """MiniMax-H3 VAE Linears reach the op on shapes no load planned."""
     monkeypatch.setattr(g8, "_stored_probe", lambda index, slot, fn: True)
     assert g8.unlisted_config(0) == g8._FALLBACK_CONFIG
     # a CPU tensor's device index is None
@@ -180,7 +197,7 @@ def test_a_plan_asked_under_a_compile_keeps_the_card_settled(card, monkeypatch):
 
 
 def test_the_tiles_are_probed_once_per_load(card, monkeypatch):
-    # an out-of-memory probe keeps no verdict, so each ask runs all of it again
+    # An OOM probe keeps no verdict, so each ask reruns all of it.
     asked = []
     monkeypatch.setattr(cut, "probed_tiles", lambda index: asked.append(index) or (0, 1, 2))
     monkeypatch.setattr(g8, "_cutlass_plan", lambda *a: {})

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image's float32 blocks on T4 / RTX 20: everything between the int8 multiplies in five kernels.
-
-The residual stream overflows float16, so it is float32, and eager passes over it dominate a block. Here each int8 layer
-input is built where its codes are made, and the multiplies' float16 outputs are read with their row's factor.
-
-Each card is checked once against float64; a block that is not plain int8 (a LoRA, another card, a trace) keeps its own
-forward. ``UNSLOTH_MOSS_T4_FUSED=0`` disables."""
+"""MOSS-Image on T4 / RTX 20: the residual stream overflows float16, so it is float32 between int8 multiplies."""
 
 from __future__ import annotations
 
@@ -228,8 +222,7 @@ def codes(
     added: Optional[tuple] = None,
     tile: Optional[tuple] = None,
 ) -> tuple:
-    """(int8 codes, row scales, new x) of the rotated ``x / rms(x) * a + b`` (``b`` None: ``x * a``). ``added``:
-    (float16 rows, their factors, column gate), summed onto x first; the new x is None without it."""
+    """Returns (int8 codes, row scales, new x); added = (float16 rows, their factors, column gate), summed onto x first."""
     import torch
 
     kern = _kernels()

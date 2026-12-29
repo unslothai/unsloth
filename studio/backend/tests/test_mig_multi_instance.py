@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""R570+ MIG: CUDA enumerates one device per GPU instance, so Studio offers, sizes and pins each
-one instead of collapsing a card's instances to a single slice. Older drivers keep the old rule.
-CPU fixtures only: every NVIDIA boundary (nvidia-smi, the NVML / CUDA driver probe, torch) is faked."""
+"""R570+ MIG: one device per GPU instance; all NVIDIA calls are faked."""
 
 from __future__ import annotations
 

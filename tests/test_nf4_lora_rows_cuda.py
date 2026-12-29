@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""4-bit base + LoRA in one launch on NVIDIA (unsloth/kernels/nf4_lora_rows_cuda.py): the kernel builds for every card
-generation (needs only NVRTC), what it computes against float32 (needs a card), which PEFT layers take it."""
 
 import contextlib
 import copy
@@ -123,8 +121,7 @@ def _share_of_a_small_lora(
     dtype,
     values = 2**19,
 ):
-    """What is left of a LoRA of 0.02% of the base output, over that many output values: one rounding keeps 1 +- 0.012
-    of it in bf16, rounding the base first keeps about 0.1 (0.7 in fp16)."""
+    """One rounding keeps about all of a tiny LoRA; rounding the base first loses most of it."""
     N, K = w.shape
     g = torch.Generator(w.device).manual_seed(rows)
     kept = whole = 0.0
@@ -156,7 +153,7 @@ def test_the_share_tells_one_rounding_from_two(dtype):
 
 @needs_gpu
 @pytest.mark.parametrize("dtype", _dtypes())
-@pytest.mark.parametrize("rows", [1, 8, 32])
+@pytest.mark.parametrize("rows", [1, 4, 8, 32])
 def test_a_small_lora_is_not_lost(everywhere, dtype, rows):
     w = _weight(2048, 1536, True, dtype)
 
@@ -189,6 +186,25 @@ def test_the_base_alone_and_many_rows(everywhere, dtype, N, K, rows):
         assert torch.equal(L.nf4_lora_linear(X, w, w.quant_state, *adapters, bias), out)
     copy.deepcopy(w.quant_state)
     assert everywhere() == {"calls": 4, "refused": 0}
+
+
+@needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("N, K", [(1024, 2048), (3072, 3072), (3072, 8192), (250, 1536)])
+@pytest.mark.parametrize("rows", [1, 2, 3, 8, 9, 32])
+def test_the_base_for_vllm(dtype, nested, N, K, rows):
+    w = _weight(N, K, nested, dtype)
+    X = torch.randn(rows, K, generator = torch.Generator("cuda").manual_seed(0), device = "cuda")
+    X = X.to(dtype)
+    wide = torch.full((rows, N + 64), 7.0, dtype = dtype, device = "cuda")
+    launches = L.STATS["calls"]
+    assert L.nf4_base_linear(X, w, w.quant_state, wide[:, 32 : 32 + N]) is not None
+    assert L.STATS["calls"] == launches + 1 and not L._FAILED
+    exact = X.float() @ _float32(w).t()
+    once = (exact.to(dtype).float() - exact).norm()
+    assert (wide[:, 32 : 32 + N].float() - exact).norm() < 1.25 * once
+    assert (wide[:, :32] == 7).all() and (wide[:, 32 + N :] == 7).all()
 
 
 def test_blocks_of_rows_cover_every_row():
@@ -235,7 +251,7 @@ def test_the_kept_launch_is_not_copied():
 
 @needs_gpu
 def test_a_part_of_a_fused_weight_with_plain_scales(everywhere):
-    """vLLM: q, k and v are parts of one buffer, their scales are unpacked, the weight comes transposed."""
+    """vLLM passes q, k, v as parts of one buffer, with unpacked scales and a transposed weight."""
     dtype = _dtypes()[-1]
     a, b = _weight(64, 128, False, dtype), _weight(192, 128, False, dtype)
     fused = torch.cat([a.data.reshape(-1), b.data.reshape(-1)])
@@ -332,7 +348,7 @@ def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
         got = layer(x)
         assert everywhere() == {"calls": 1, "refused": 0}
         assert torch.allclose(got.float(), want.float(), rtol = 0.02, atol = 0.02)
-        layer(x.expand(4, 3, 128))  # a prompt
+        layer(x.expand(4, 3, 128))
         with model.disable_adapter():
             layer(x)
     layer(x)  # needs gradients for LoRA
@@ -340,7 +356,7 @@ def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
 
 
 def test_which_rows_take_it_on_which_card(monkeypatch):
-    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89, 86)[index])
+    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89, 86, 90)[index])
     monkeypatch.setattr(L.torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
 
@@ -357,9 +373,10 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
     try:
         assert rows(3) == list(range(1, 33)) and rows(3, lora = False) == rows(3, env = "0") == []
         assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == []
-        assert rows(1) == rows(2, lora = False) == rows(4, lora = False) == []
+        assert rows(1) == list(range(2, 33)) and rows(1, lora = False) == rows(1, env = "0") == []
+        assert rows(5) == rows(2, lora = False) == rows(4, lora = False) == []
         assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
-        assert rows(1, env = "16") == rows(1, False, "16") == list(range(1, 17))
+        assert rows(1, env = "16") == rows(1, False, "16") == list(range(2, 17))
         # One row on an RTX 50: base and LoRA one by one are 1% faster. On a T4 it is no faster.
         assert rows(2, env = "16") == list(range(2, 17))
         assert rows(2, env = "all") == list(range(1, L.MAX_ROWS + 1))
@@ -373,26 +390,23 @@ def test_an_x_on_the_cpu_is_left_alone():
 
 
 def test_one_and_two_rows_on_a_t4():
-    """Timed on a T4 (GPU time in a CUDA graph over today's path): the one launch kernel where it wins, two steps else."""
     for M, N, K, one in (
-        (1, 2048, 1536, True),  # 0.69
-        (1, 10240, 2560, True),  # 0.56
-        (1, 1536, 6144, False),  # 1.23
-        (1, 4096, 4096, False),  # 1.34
-        (2, 1536, 6144, True),  # 0.95
-        (2, 2560, 10240, True),  # 0.81
-        (2, 4096, 4096, False),  # 1.00
-        (2, 3072, 8192, False),  # 1.04
-        (2, 4096, 14336, False),  # 1.10
-        (4, 4096, 14336, True),  # 0.76
-        (8, 14336, 4096, True),  # 0.48
+        (1, 2048, 1536, True),
+        (1, 10240, 2560, True),
+        (1, 1536, 6144, False),
+        (1, 4096, 4096, False),
+        (2, 1536, 6144, True),
+        (2, 2560, 10240, True),
+        (2, 4096, 4096, False),
+        (2, 3072, 8192, False),
+        (2, 4096, 14336, False),
+        (4, 4096, 14336, True),
+        (8, 14336, 4096, True),
     ):
         assert L._pays(M, N, K, 75) is one, (M, N, K)
 
 
 class _OnCard(torch.Tensor):
-    """Host memory that says it is on card 0."""
-
     device = property(lambda self: torch.device("cuda", 0))
     is_cuda = property(lambda self: True)
 
@@ -406,7 +420,6 @@ def _on_card(*shape, dtype = torch.float16):
 
 @pytest.fixture
 def card(monkeypatch):
-    """An RTX 4060 Ti whose driver only notes what it is told to launch: (kernel, values)."""
     launched = []
 
     class Launch:
@@ -464,7 +477,6 @@ def _adapters(
 
 @pytest.fixture(params = [0, 1])
 def before(request, monkeypatch):
-    """X @ A inside the one launch, or in one before."""
     monkeypatch.setattr(L, "_balanced", lambda *shape: (2, 8, 0, request.param, 1))
     L._layout.cache_clear()
     yield request.param
@@ -485,6 +497,22 @@ def test_every_layer_of_a_chain_takes_the_kernel(card, before):
             x = y
     assert L.STATS["calls"] - calls == 36 and L.STATS["refused"] == refused and not L._FAILED
     assert len(card) == 36 * (1 + before)
+
+
+@pytest.mark.parametrize("capability", [75, 120])
+@pytest.mark.parametrize("rows", [1, 2, 32])
+def test_every_base_of_a_chain_takes_the_kernel_for_vllm(card, monkeypatch, capability, rows):
+    monkeypatch.setattr(L.C, "arch", lambda index: capability)
+    shapes = [(1024, 2048), (3072, 3072), (3072, 8192), (8192, 3072)] * 3
+    calls, refused = L.STATS["calls"], L.STATS["refused"]
+    assert L.nf4_base_linear(_on_card(0, 2048), *_layer(1024, 2048)) is None
+    for N, K in shapes:
+        x, out = _on_card(rows, K), _on_card(rows, N + 64)[:, 32 : 32 + N]
+        assert L.nf4_base_linear(x, *_layer(N, K), out) is out
+        main = card[-1][1]
+        assert (main[0], main[8], main[9], main[13]) == (x.data_ptr(), out.data_ptr(), None, rows)
+    assert L.STATS["calls"] - calls == len(card) == len(shapes)
+    assert L.STATS["refused"] == refused and not L._FAILED
 
 
 def test_other_adapters_write_to_the_same_scratch(card, before):
@@ -559,6 +587,24 @@ def test_two_threads_do_not_mix_their_launches(card, before):
         assert all(low[1][0] == main[1][0] for low, main in zip(card[::2], card[1::2]))
 
 
+def test_a_thread_without_a_cuda_context_makes_one_and_launches_again(monkeypatch):
+    from unsloth.kernels import cuda_runtime as C
+
+    made, calls = [], []
+    stream = SimpleNamespace(query = lambda: made.append(1))
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a: stream)
+
+    def launch(*arguments):
+        calls.append(arguments)
+        return 0 if made else 201
+
+    C.launch_failed(launch(1, 2), launch, (1, 2))
+    assert calls == [(1, 2), (1, 2)] and made == [1]
+    with pytest.raises(RuntimeError, match = "CUDA error 700"):
+        C.launch_failed(700, launch, (1, 2))
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize("trainable", [None, "base bias", "lora_B"])
 def test_a_trainable_bias_or_lora_leaves_the_peft_layer_to_autograd(card, monkeypatch, trainable):
     monkeypatch.setattr(
@@ -607,9 +653,134 @@ def test_a_trainable_bias_keeps_fast_linear_forward_off_the_kernel(monkeypatch, 
             U.fast_linear_forward(torch.nn.Linear(1, 1), _on_card(8, 1, 128))
         except Taken:
             return True
-        except Exception:  # the other routes need a card
+        except Exception:
             return False
 
     assert bool(call()) == (not trainable)
     with torch.no_grad():
         assert call()
+
+
+@pytest.fixture
+def stand_in(card, monkeypatch):
+    monkeypatch.setattr(U, "_SHIM_ROWS", True)
+    monkeypatch.setattr(U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(U, "_SHIM_MOST_ROWS", {})
+    monkeypatch.setattr(U, "_SHIM_T4", set())
+    monkeypatch.setattr(U, "torch_Tensor", _OnCard)
+    monkeypatch.setattr(U, "SHIM_ROWS_STATS", {"mma": 0, "gemv": 0, "one": 0})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    with torch.no_grad():
+        yield card
+
+
+def _nested_layer(N, K):
+    w, state = _layer(N, K)
+    state.nested, state.offset = True, _on_card(1, dtype = torch.float32)
+    state.absmax = _on_card(N * K // 64, dtype = torch.uint8)
+    state.state2 = SimpleNamespace(
+        blocksize = 256,
+        absmax = _on_card(-(N * K // 64 // -256), dtype = torch.float32),
+        code = _on_card(256, dtype = torch.float32),
+    )
+    return w, state
+
+
+def _addresses(x, w, state, bias, y):
+    scales = (state.absmax, state.state2.code, state.state2.absmax, state.offset, state.code)
+    return [None if t is None else t.data_ptr() for t in (x, w, *scales, bias, None, None, None)][
+        :8
+    ] + [y.data_ptr()]
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_every_layer_of_a_chain_takes_the_short_way(stand_in, biased):
+    layers = [(*_nested_layer(128, 128), _on_card(128) if biased else None) for _ in range(12)]
+    for token in range(4):
+        for rows in (8, 40):
+            x = _on_card(rows, 1, 128)
+            for w, state, bias in layers:
+                y = U.shim_one_launch_again(x, w, state, bias)
+                assert (y is None) == (token == 0)
+                if y is None:
+                    y = U._shim_one_launch(x.view(rows, 128), w, state, bias)
+                slots = stand_in[-1][1]
+                assert slots[:9] == _addresses(x, w, state, bias, y)
+                assert (
+                    slots[13] == rows and slots[14:16] == [128, 128] and y.shape == (rows, 1, 128)
+                )
+                x = y
+    assert U.SHIM_ROWS_STATS == {"mma": 0, "gemv": 0, "one": 96} and len(stand_in) == 96
+
+
+def test_the_short_way_stops_when_anything_it_kept_has_changed(stand_in, monkeypatch):
+    x, bias = _on_card(8, 1, 128), _on_card(128)
+
+    def kept():
+        w, state = _nested_layer(128, 128)
+        U._shim_one_launch(x.view(8, 128), w, state, bias)
+        assert U.shim_one_launch_again(x, w, state, bias) is not None
+        return w, state
+
+    again = U.shim_one_launch_again
+    for holder, name in (
+        (None, "absmax"),
+        (None, "code"),
+        (None, "offset"),
+        ("state2", "absmax"),
+        ("state2", "code"),
+    ):  # as after a move to the CPU and back
+        w, state = kept()
+        holder = getattr(state, holder) if holder else state
+        setattr(holder, name, getattr(holder, name).clone())
+        assert again(x, w, state, bias) is None, name
+    w, state = kept()
+    moved = _on_card(128 * 64, dtype = torch.uint8)  # a merged or an offloaded weight
+    assert again(x, moved, state, bias) is None and again(x, w, state, None) is None
+    assert again(x, w, state, _on_card(128)) is None
+    assert again(x, w, state, bias.view(torch.int16)) is None  # another dtype at the same address
+    assert again(_on_card(4, 1, 128), w, state, bias) is None
+    assert again(_on_card(16, 1, 64), w, state, bias) is None
+    assert again(x.view(torch.bfloat16), w, state, bias) is None
+    assert (
+        again(x, w, SimpleNamespace(**{**vars(state), U._AGAIN: L._Kept()}), bias) is None
+    )  # a copy
+    with torch.enable_grad():
+        assert again(x, w, state, bias) is None
+    with monkeypatch.context() as autocast:
+        autocast.setattr(torch, "is_autocast_enabled", lambda device_type: True)
+        autocast.setattr(torch, "get_autocast_dtype", lambda device_type: torch.bfloat16)
+        assert again(x, w, state, bias) is None
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    assert again(x, w, state, bias) is None
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    assert again(x, w, state, bias) is not None
+    L._FAILED.append(RuntimeError("off"))
+    assert again(x, w, state, bias) is None
+
+
+def test_the_short_way_never_keeps_the_launch_of_another_thread(stand_in):
+    """One thread's prompt leaves the bias out while another's answer adds it: same weight, same rows."""
+    x, bias = _on_card(8, 1, 128), _on_card(128)
+    w, state = _nested_layer(128, 128)
+    with torch.enable_grad():  # nothing is kept
+        U._shim_one_launch(x.view(8, 128), w, state, bias)
+    U._shim_remember(x.view(8, 128), w, state, None)
+    assert U.shim_one_launch_again(x, w, state, None) is None
+    U._shim_remember(x.view(8, 128), w, state, bias)
+    assert U.shim_one_launch_again(x, w, state, bias) is not None
+
+
+def test_other_cards_the_package_and_the_switch_keep_their_way(stand_in, monkeypatch):
+    x = _on_card(8, 128)
+    w, state = _nested_layer(128, 128)
+    for card, rows in (((8, 9), 256), ((9, 0), 16), ((10, 0), 16), ((8, 0), 16), ((7, 0), 16)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+        U._SHIM_MOST_ROWS.clear()
+        assert U.shim_most_rows(x) == rows
+        assert (U._shim_one_launch(x, w, state) is None) == (rows == 16)
+    U._SHIM_MOST_ROWS.clear()
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)  # with bitsandbytes, or UNSLOTH_SHIM_ROWS=0
+    assert U.shim_most_rows(x) == 16 and U._shim_one_launch(x, w, state) is None
+    assert U.SHIM_ROWS_STATS["one"] == len(stand_in) == 1

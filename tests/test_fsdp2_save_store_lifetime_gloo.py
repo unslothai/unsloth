@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FSDP2 writer handshakes (fsdp2_save._wait_for_writer, _share_from_writer) on a gloo CPU world
-of 2 with a TCPStore, which rank 0 hosts. Rank 0 writes, returns, destroys the process group and
-exits at once, as the end of a training script does; rank 1 is slowed down before or inside its store
-reads. Rank 1 must still read rank 0's outcome: rank 0's store has to outlive it.
-fsdp2_save.py is loaded on its own (no unsloth import), so a rank starts in about a second."""
-
 import datetime
 import importlib.util
 import os
@@ -40,8 +34,6 @@ def _load_fsdp2_save():
 
 
 class _SlowGetStore:
-    """Rank 1's view of the store: each `get` (after its `wait` returned) first sleeps."""
-
     def __init__(self, store):
         self._store = store
 
@@ -71,16 +63,15 @@ def _worker(rank, world, port, case, out):
             store = _SlowGetStore(dist.distributed_c10d._get_default_store())
             dist.distributed_c10d._get_default_store = lambda: store
         if case == "reader_never_comes":
-            # A rank that skips a handshake (a caller bug) costs rank 0 only a bounded exit wait.
+            # A rank skipping a handshake costs rank 0 only a bounded exit wait.
             os.environ["UNSLOTH_FSDP2_SAVE_EXIT_WAIT"] = "1"
             if not writer:
                 out.put((rank, {"result": "skipped"}))
                 return
         if case == "late_reader" and not writer:
-            time.sleep(DELAY_S)  # still finishing its part of the gather
+            time.sleep(DELAY_S)
         if case == "export_result":
-            # fsdp2_export_on_writer's order: the writer publishes its result inside the gather, the
-            # others read it after the gather's own handshake.
+            # The writer publishes inside the gather; others read after the gather's handshake.
             if writer:
                 save._share_from_writer(dist, True, 0, "result", ("ok", 42))
                 save._wait_for_writer(dist, True, 0)
@@ -101,7 +92,7 @@ def _worker(rank, world, port, case, out):
     except Exception as exc:
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}"}))
     finally:
-        # No barrier: rank 0 tears down its store the moment it is done, as a script's end does.
+        # No barrier: rank 0 tears down its store as soon as it is done.
         try:
             dist.destroy_process_group()
         except Exception:
@@ -153,8 +144,6 @@ def test_rank0_store_outlives_the_readers(case):
 
 
 class _CountingStore:
-    """`add` only, as the guard uses it; the readers have counted once `released` is set."""
-
     def __init__(self, world):
         self.world = world
         self.released = False
@@ -164,7 +153,6 @@ class _CountingStore:
 
 
 def test_a_new_process_group_gets_its_own_guard(monkeypatch):
-    """A guard still running for a destroyed group's store must not stand in for the new group's."""
     save = _load_fsdp2_save()
     monkeypatch.setenv("UNSLOTH_FSDP2_SAVE_EXIT_WAIT", "30")
     dist = types.SimpleNamespace(get_rank = lambda: 0, get_world_size = lambda: 2)

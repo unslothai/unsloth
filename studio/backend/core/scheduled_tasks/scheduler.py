@@ -21,6 +21,8 @@ from starlette.requests import Request
 
 from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
+from core.inference.sse_control_frames import delta_reasoning_text
+from core.inference.usage_cap import TokenLimitReached
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -214,12 +216,15 @@ def _run_instructions(
     character_system: Optional[str] = None,
 ) -> str:
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
-    instructions = project["instructions"].strip() if project and not project["archived"] else ""
+    instructions = project_instructions_text(project)
+    if "{{" in instructions:
+        instructions = _resolve_prompt_variables(instructions, None, task, now_ms).strip()
     chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
@@ -955,8 +960,6 @@ async def _plan_swap(task: dict, model: str, unattended: bool, carried: Optional
 
 
 def _require_still_away(swap: _Swap) -> None:
-    """Raise model_busy once someone came back since the swap was planned: an inference request ended,
-    a model load landed, or a request is running beside this run."""
     from core.inference.llama_keepwarm import attended_stamp, other_inference_request_count
     if attended_stamp() != swap.attended or other_inference_request_count(
         current_request_counted = True
@@ -989,8 +992,7 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         with unattended_activity():
             current = loaded_identity()
             if not _primary_serves(swap.model) and _model_is_loaded(swap.model):
-                # Primary is never replaced; unload runs in its own task so its context variable
-                # cannot stick.
+                # Unload runs in its own task so its context variable cannot stick.
                 await asyncio.ensure_future(
                     _unload_model_impl(UnloadRequest(model_path = swap.model), swap.subject)
                 )
@@ -1074,8 +1076,7 @@ def _tool_fields(task: dict, run: dict) -> dict:
     if "computer" in tools:
         enabled.append(COMPUTER_TOOL_NAME)
     if not enabled and not mcp_enabled:
-        # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
-        # means every built-in, python and terminal included.
+        # Both opt-outs: --enable-tools overrides enable_tools, and omitted enabled_tools means every built-in tool.
         return {"tool_choice": "none", "enabled_tools": []}
     fields: dict = {
         "enable_tools": True,
@@ -1233,8 +1234,9 @@ class _ToolSteps:
 
     def _delta(self, delta: dict) -> None:
         self.text += delta.get("content") or ""
-        if delta.get("reasoning_content"):
-            self.reasoning += delta["reasoning_content"]
+        thought = delta_reasoning_text(delta)
+        if thought:
+            self.reasoning += thought
             self._thought = [*self._thought[:1], time.monotonic()]
         for call in delta.get("tool_calls") or []:
             if not isinstance(call, dict):
@@ -1686,6 +1688,8 @@ async def generate_answer(
                     raise RunFailed(budget()[1])
             try:
                 response = producer.result()
+            except TokenLimitReached as exc:
+                raise RunFailed(None, str(exc)) from None
             except HTTPException as exc:
                 if refused:
                     raise RunFailed("model_busy") from None
@@ -1715,10 +1719,12 @@ async def generate_answer(
             def release(*_: Any) -> None:
                 activity.finish(request.scope)
                 if mcp_thread is not None:
+                    from core.inference.llama_cpp import forget_chats
                     from core.inference.tools import close_mcp_thread_sessions
 
                     # Off the loop: past the cleanup queue's cap a close runs inline.
                     loop.run_in_executor(None, close_mcp_thread_sessions, mcp_thread)
+                    forget_chats(current_account_id(), [mcp_thread])
                 if producer is None:
                     end_in_process_request(request.scope, answered = False)
 

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep an int8 denoiser's text projection in floating point (``FamilyProfile.int8_float_input``).
-
-FLUX.2 klein reads Qwen3 hidden states whose few massive channels set the int8 scale of the whole token, so the other
-channels share a handful of the 255 steps. Holds for the torchao builds and for the native W8A8 ones (fp16-only cards,
-streamed denoisers, ROCm); a weight-only build never rounds its inputs and keeps the layer int8."""
+"""FLUX.2 klein: massive Qwen3 channels set the int8 scale, so int8 builds that round inputs keep text proj float."""
 
 from __future__ import annotations
 
@@ -16,7 +12,6 @@ FLOAT_TEXT_INPUT_ENV = "UNSLOTH_DIFFUSION_INT8_FLOAT_TEXT_INPUT"
 
 
 def _float_inputs(scheme: Optional[str], family: Optional[str]) -> dict[str, int]:
-    """Linear name to input width; empty for other schemes or with the switch off."""
     return {} if _switched_off() else _family_rows(scheme, family)
 
 
@@ -33,12 +28,11 @@ def _family_rows(scheme: Optional[str], family: Optional[str]) -> dict[str, int]
 
 
 def cache_key_parts(scheme: Optional[str], family: Optional[str]) -> dict:
-    """Only the switched-off build gets its own key: builds cached before this layer was kept still load."""
+    """Only the switched-off build gets its own key, so builds cached earlier still load."""
     return {"int8_float_input": False} if _switched_off() and _family_rows(scheme, family) else {}
 
 
 def without_float_inputs(filter_fn: Any, scheme: str, family: Optional[str]) -> Any:
-    """``filter_fn`` of a load-time int8 build, minus those Linears (also as the ``base_layer`` of a LoRA wrapper)."""
     keep = _float_inputs(scheme, family)
     if not keep:
         return filter_fn
@@ -56,7 +50,7 @@ def _rounds_its_input(module: Any) -> bool:
     from .diffusion_int8_fused import _plain_int8_weight
     from .diffusion_native_quant import is_native_linear
 
-    # a native Linear's ``weight`` is a dequantised copy: ask the class first
+    # a native Linear's ``weight`` is a dequantised copy
     if is_native_linear(module):
         return module.scheme == "int8" and bool(module.act_int8)
     return _plain_int8_weight(module.weight)
@@ -82,7 +76,7 @@ def _unpacked_weight(module: Any) -> Any:
         group = int(module.convrot_groupsize) if is_rotated_linear(module) else 0
     weight = codes.float().mul_(scale.float())
     if group:
-        # the Hadamard is symmetric and orthogonal: rotating a second time undoes it
+        # the Hadamard is its own inverse: rotating again undoes it
         h = build_convrot_hadamard(group, device = weight.device, dtype = weight.dtype)
         weight = rotate_convrot_activation(weight, h, group)
     return weight.to(dtype)
@@ -94,8 +88,7 @@ def unpack_float_inputs(
     family: Optional[str],
     logger: Any = None,
 ) -> int:
-    """Turn those Linears of a loaded int8 file into plain 16-bit ones and return their count. Hosted and cached files
-    quantise them and stay valid. Call before padding, pinning and kernels."""
+    """Call before padding, pinning and kernels."""
     import torch
 
     done = 0

@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * The message action menu must stay non-modal: Radix sets inherited `pointer-events: none` on
- * <body> for modal menus, which restyled the whole document (42s vs 0.5s on a 500-message thread).
- * `modal={false}` looks like a stray prop, so it is pinned here.
- */
+/** The menu stays non-modal: modal Radix menus restyle the whole document. */
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -65,8 +61,6 @@ test("every message action menu is non-modal", () => {
 });
 
 test("the prop reaches Radix rather than being swallowed by the wrapper", () => {
-  // ActionBarMorePrimitive.Root only honors modal because it spreads ...rest onto DropdownMenu.Root;
-  // if that stops, modal={false} silently becomes a no-op.
   const wrapper = new URL(
     "../node_modules/@assistant-ui/react/dist/primitives/actionBarMore/ActionBarMoreRoot.js",
     import.meta.url,

@@ -269,8 +269,7 @@ function SystemPromptEditorBody({
             )}
           </div>
         ) : null}
-        {/* Squircle on the wrapper: Chrome leaves a scroll area's own
-            corners square. */}
+        {/* Squircle on the wrapper: Chrome leaves a scroll area's own corners square. */}
         <div className="corner-squircle overflow-hidden rounded-xl border border-border transition-colors focus-within:border-ring dark:border-transparent dark:focus-within:border-transparent">
           <Textarea
             value={promptDraft}

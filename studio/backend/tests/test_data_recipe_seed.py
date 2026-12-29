@@ -7,11 +7,14 @@ import importlib.util
 import io
 import json
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+
+from ._loop_probe import LoopProbe
 
 
 def _seed_route_source() -> str:
@@ -525,6 +528,23 @@ def test_missing_plugin_is_probed_once(monkeypatch, tmp_path):
     assert seed_route._chunking() is None
     assert seed_route._chunking() is None
     assert blocker.attempts == 1
+
+
+def test_an_upload_before_the_first_use_does_not_hide_the_plugin_installed_after_it(
+    monkeypatch, tmp_path
+):
+    seed_route = _load_seed_route(monkeypatch, tmp_path)
+    _without_plugin(monkeypatch, seed_route)
+    monkeypatch.setattr(seed_route.packages, "installed", lambda: False)
+    source = tmp_path / "notes.txt"
+    source.write_text("a", encoding = "utf-8")
+    assert seed_route._extract_text_from_file(source, ".txt") == "a"
+
+    plugin = types.ModuleType("data_designer_unstructured_seed")
+    plugin.chunking = types.SimpleNamespace(normalize_unstructured_text = str.upper)
+    monkeypatch.setitem(sys.modules, plugin.__name__, plugin)
+    monkeypatch.setattr(seed_route.packages, "installed", lambda: True)
+    assert seed_route._extract_text_from_file(source, ".txt") == "A"
 
 
 def test_text_extraction_falls_back_to_raw_without_the_plugin(monkeypatch, tmp_path):
@@ -1542,8 +1562,6 @@ def _seed_folders(tmp_path):
     return owner_rows, own, linked
 
 
-# A managed account previews Hub ids only (what the UI's Hugging Face mode sends); every local
-# folder is refused before load_dataset, whatever its card, links or later swaps say.
 @pytest.mark.parametrize(
     "name", ["owner", "own", "linked", "org/\x00repo", "../repo", "~nobody/repo", "a/b/c"]
 )
@@ -2058,37 +2076,26 @@ def test_an_anyio_cancel_scope_leaves_no_file(monkeypatch, tmp_path, slow):
 
 
 def test_a_slow_raw_write_does_not_block_the_event_loop(monkeypatch, tmp_path):
-    import time
-
     seed_route = _load_seed_route(monkeypatch, tmp_path)
     real_write = Path.write_bytes
+    probe = LoopProbe()
 
     def slow_write(self, data):
-        time.sleep(0.3)
+        probe.block()
         return real_write(self, data)
 
     monkeypatch.setattr(Path, "write_bytes", slow_write)
 
     async def upload_while_ticking():
-        ticks = 0
-        done = False
-
-        async def ticker():
-            nonlocal ticks
-            while not done:
-                ticks += 1
-                await asyncio.sleep(0.01)
-
-        tick_task = asyncio.ensure_future(ticker())
+        tick_task = asyncio.create_task(probe.tick())
         await asyncio.sleep(0)
         result = await seed_route.upload_unstructured_file(
             _FakeUpload("notes.txt", b"text to keep"), "block"
         )
-        done = True
-        await tick_task
-        return result, ticks
+        tick_task.cancel()
+        return result
 
-    result, ticks = asyncio.run(upload_while_ticking())
+    result = asyncio.run(upload_while_ticking())
     assert result.status == "ok"
-    assert ticks >= 10
+    assert probe.loop_stayed_free
     assert seed_route._BLOCK_UPLOAD_LOCKS == {}

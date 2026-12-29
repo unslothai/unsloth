@@ -45,7 +45,6 @@ import {
 
 type Opened = { blob: Blob; plainText?: boolean; original?: () => Promise<File | null> };
 
-// Documents, text and videos open as tabs; images and audio keep the lightbox.
 const OPENS_IN_BROWSER: ReadonlySet<AttachmentSource["kind"]> = new Set(["document", "text", "video"]);
 
 function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
@@ -54,11 +53,10 @@ function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
   if (file) return () => file.arrayBuffer().then((data) => ({ blob: new Blob([data], { type: file.type }) }));
   switch (source.kind) {
     case "video": {
-      // A sent clip is only its base64 part until someone opens it.
       const { video, src } = source;
       const url = video ? (video.data.startsWith("data:") ? video.data : `data:${video.mimeType};base64,${video.data}`) : src;
       if (!url) return null;
-      // Not fetch(): connect-src allows no data:, so a packaged or served build refuses it.
+      // Not fetch(): connect-src allows no data: in packaged or served builds.
       return () => urlToBlob(url).then((blob) => ({ blob }));
     }
     default:
@@ -83,7 +81,7 @@ function opener(source: AttachmentSource, id: string, load: () => Promise<Opened
           openFileInBrowser({ blob, name, contentType: "text/plain", plainText: true, key: `${id}:${name}`, pasteTitle: pasted });
           return;
         }
-        // Extracted text, not the original bytes, so name and type it as text.
+        // Extracted text is named and typed as text.
         openFileInBrowser({
           blob,
           name: plainText ? textName(name) : name,

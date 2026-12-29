@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { steady } from "@/lib/steady";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import {
   type ComposerModelPickerSource,
@@ -77,7 +78,7 @@ export function useTaskModelMissing(value: string | null): boolean {
   }, [value, localModels, cachedGguf, cachedModels, unslothModels, loras]);
 }
 
-export function TaskModelPicker({
+export const TaskModelPicker = steady(function TaskModelPicker({
   value,
   onChange,
   disabled,
@@ -97,9 +98,6 @@ export function TaskModelPicker({
   const modelsFromStore = useChatRuntimeStore((s) => s.models);
   const lorasFromStore = useChatRuntimeStore((s) => s.loras);
   const providers = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const inventory = useDeviceInventorySources(["localModels"]);
   const refreshLocal = inventory.refresh;
 
@@ -125,7 +123,7 @@ export function TaskModelPicker({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the names version is the trigger.
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
-      (connectionsEnabled ? providers : [])
+      providers
         .filter((provider) => !isDecisionConnection(provider))
         .flatMap((provider) =>
           provider.models.map((model) => ({
@@ -136,19 +134,17 @@ export function TaskModelPicker({
             providerType: provider.providerType,
           })),
         ),
-    [connectionsEnabled, providers, modelNamesVersion, claudeAgentNames],
+    [providers, modelNamesVersion, claudeAgentNames],
   );
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>
-      connectionsEnabled
-        ? providers.map(({ id, name, providerType, availableModels }) => ({
-            id,
-            name,
-            providerType,
-            availableModels,
-          }))
-        : [],
-    [connectionsEnabled, providers],
+      providers.map(({ id, name, providerType, availableModels }) => ({
+        id,
+        name,
+        providerType,
+        availableModels,
+      })),
+    [providers],
   );
 
   const source = useMemo<ComposerModelPickerSource>(
@@ -206,4 +202,4 @@ export function TaskModelPicker({
       <ComposerModelPicker side="bottom" align={align} />
     </ComposerModelPickerContext.Provider>
   );
-}
+}, ["onChange"]);

@@ -6,7 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { InfoHint } from "@/components/ui/info-hint";
+import { PanelGroup } from "@/features/create";
 import { Input } from "@/components/ui/input";
 import { ParamSlider } from "@/features/chat";
 import type { DiffusionLoraInfo, LoraSpecInput } from "@/features/images/api";
@@ -15,8 +15,7 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 
 import { MAX_VIDEO_LORAS } from "./video-lora";
 
-/** The Video page's load-time LoRA picker. Adapters are merged into the denoiser when the model loads, so
- * the rows are a pending selection: `reloadNeeded` flags one that differs from what the resident build baked. */
+/** LoRAs merge at model load, so rows are a pending selection. */
 export function VideoLoraField({
   catalog,
   selection,
@@ -24,6 +23,8 @@ export function VideoLoraField({
   baked,
   reloadNeeded,
   strengthOnly = false,
+  suggested,
+  mayStay = false,
   reloadDisabled,
   onReload,
 }: {
@@ -33,6 +34,8 @@ export function VideoLoraField({
   baked: readonly string[];
   reloadNeeded: boolean;
   strengthOnly?: boolean;
+  suggested?: string | null;
+  mayStay?: boolean;
   reloadDisabled: boolean;
   onReload: () => void;
 }) {
@@ -46,15 +49,8 @@ export function VideoLoraField({
     onSelectionChange(selection.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="video-loras">
-      <div className="flex items-center gap-1">
-        <span className="text-xs font-medium text-muted-foreground">LoRAs</span>
-        <InfoHint>
-          Adapters trained for this model. Most models merge them into their weights when they load,
-          so a change loads the model again. 1.0 is the full effect, 0 leaves it out.
-        </InfoHint>
-      </div>
-      <div className="space-y-2">
+    <PanelGroup title="LoRAs" hint="Adapters trained for this model. Most models merge them into their weights when they load, so a change loads the model again; MiniMax-H3 can often keep the model. 1.0 is the full effect, 0 leaves it out.">
+      <div className="space-y-2" data-testid="video-loras">
         {sorted.length > 0 && (
           <datalist id="video-lora-suggestions">
             {sorted.map((a) => (
@@ -66,7 +62,7 @@ export function VideoLoraField({
         )}
         {selection.map((sel, i) => (
           <div
-            // Index key: sel.id is the editable value, so keying on it drops focus.
+            // Index key: sel.id is editable, so keying on it drops focus.
             // biome-ignore lint/suspicious/noArrayIndexKey: the row position is its identity while editing
             key={i}
             className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2"
@@ -107,6 +103,27 @@ export function VideoLoraField({
             />
           </div>
         ))}
+        {suggested && selection.length === 0 && (
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+            data-testid="video-suggested-lora"
+          >
+            <span>
+              With Lightricks' distilled LoRA, this full model draws a clip 2 to 4 times as fast (16
+              instead of 65 minutes at 1280x704 on a Ryzen AI Max). It is an 8.9 GB download, takes up
+              to as much memory, and you accept its terms on Hugging Face first.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="shrink-0 text-xs"
+              onClick={() => onSelectionChange([{ id: suggested, weight: 1 }])}
+            >
+              Add it
+            </Button>
+          </div>
+        )}
         {selection.length < MAX_VIDEO_LORAS && (
           <div className="flex gap-2">
             <LoraAddMenu
@@ -120,7 +137,7 @@ export function VideoLoraField({
           </div>
         )}
         {baked.length > 0 && (
-          <p className="text-ui-11 leading-snug text-muted-foreground" data-testid="video-baked-loras">
+          <p className="text-ui-11 leading-snug text-muted-foreground [overflow-wrap:anywhere]" data-testid="video-baked-loras">
             Baked into the loaded model: {baked.join(", ")}
           </p>
         )}
@@ -129,7 +146,9 @@ export function VideoLoraField({
             <span>
               {strengthOnly
                 ? "This change is not applied yet. The model stays loaded."
-                : "LoRAs are merged at load. Reload to apply this selection."}
+                : mayStay
+                  ? "This change is not applied yet. The model stays loaded if these LoRAs fit, and loads again if not."
+                  : "LoRAs are merged at load. Reload to apply this selection."}
             </span>
             <Button
               type="button"
@@ -140,11 +159,11 @@ export function VideoLoraField({
               onClick={onReload}
             >
               <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
-              {strengthOnly ? "Apply" : "Reload to apply"}
+              {strengthOnly || mayStay ? "Apply" : "Reload to apply"}
             </Button>
           </div>
         )}
       </div>
-    </div>
+    </PanelGroup>
   );
 }

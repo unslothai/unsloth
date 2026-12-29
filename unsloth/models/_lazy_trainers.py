@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Build a TRL trainer when its class or config is first read. At import instead for SFT (unsloth.trainer subclasses
-it), multi-rank runs (ranks must generate the same files) and UNSLOTH_LAZY_TRAINERS=0."""
+"""Builds a TRL trainer when its class or config is first read; never set up after `import unsloth` finished."""
 
 import contextlib
 import importlib
@@ -22,6 +21,8 @@ _CLASSES = {}
 def lazy_trainers_enabled():
     value = os.environ.get("UNSLOTH_LAZY_TRAINERS", "1").strip().lower()
     if value in ("0", "off", "false", "no"):
+        return False
+    if not getattr(sys.modules.get("unsloth"), "_import_runs", False):
         return False
     try:
         return int(os.environ.get("WORLD_SIZE", "1") or 1) <= 1

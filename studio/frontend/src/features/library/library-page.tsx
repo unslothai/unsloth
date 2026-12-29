@@ -43,6 +43,7 @@ import {
   chatAboutItems,
   chatWithModel,
   editLibraryImage,
+  makeVideoFromLibraryImage,
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
@@ -63,21 +64,24 @@ import { ChatsLibrary } from "./chats/chats-library";
 import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
-import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
+import { removeExamples } from "@/features/create/example-marks";
+import { downloadExample } from "@/features/create/example-viewer";
+import { LibraryExamples, exampleSelectKey, useLibraryExamples } from "@/features/create/library-examples";
+import { FolderGrid, ItemCard, Masonry, cardRatio } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
-import { LibraryPreview } from "./components/library-preview";
+import { LibraryItemViewer } from "./components/library-item-viewer";
 import { LibraryHeader } from "./components/library-header";
 import {
   type LibrarySortChoice,
   LibraryToolbar,
   type NewAction,
 } from "./components/library-toolbar";
-import { audioWorkflowOptions, runSiblings } from "./audio-items";
-import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "./audio-playback";
+import { audioWorkflowOptions } from "./audio-items";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
+import { searchNames, shownName } from "./shown-name";
 import { useLibraryStore } from "./store";
 import {
   SORT_STATES,
@@ -149,7 +153,7 @@ type NameDialogState =
   | { mode: "create"; parentId: string | null; thenMove?: LibraryTarget }
   | { mode: "rename"; target: LibraryTarget };
 
-const nameHaystack = createHaystackCache((entry: { name: string }) => [entry.name]);
+const nameHaystack = createHaystackCache(searchNames);
 
 function nameMatches(entry: { name: string }, terms: readonly string[]): boolean {
   return terms.length === 0 || haystackHasTerms(nameHaystack(entry), terms);
@@ -253,15 +257,12 @@ function LibraryView({
   const view = useLibraryViewStore((s) => s.view);
   const setView = useLibraryViewStore((s) => s.setView);
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
-  useEffect(() => stopLibraryAudio, []);
 
   const [query, setQuery] = useState("");
   const [chosenFilters, setFilters] = useState<LibraryFilters>(() =>
     search.filter === "files" ? { ...EMPTY_FILTERS, types: new Set(FILE_TYPES) } : EMPTY_FILTERS,
   );
   const [selection, setSelectionState] = useState<Set<string>>(new Set());
-  // The entry last clicked, which a shift click ranges from. A key rather than an index: the
-  // listing can re-sort between clicks.
   const selectionAnchor = useRef<string | null>(null);
   // Select all and clearing drop the anchor, so a shift click never reaches back past them.
   const setSelection = useCallback((next: Set<string>) => {
@@ -385,14 +386,8 @@ function LibraryView({
       pool = searching || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
       if (sort.key === "modified") return sort.desc ? pool : pool.reverse();
     }
-    return [...pool].sort(compareBySort(sort));
+    return [...pool].sort(compareBySort(sort, shownName));
   }, [items, folderId, tab, terms, searching, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
-
-  // Only grid cards can pause a clip: stop it once its card is gone or the list view replaces them.
-  useEffect(() => {
-    if (view !== "grid") stopLibraryAudio();
-    else stopLibraryAudioUnlessShown(new Set(visibleItems.map((item) => item.id)));
-  }, [view, visibleItems]);
 
   const visibleFolders = useMemo(() => {
     const showsFolders = folderId || tab === "folders" || tab === "all";
@@ -403,23 +398,26 @@ function LibraryView({
       .sort(compareBySort(sort.key === "size" ? { key: "name", desc: false } : sort));
   }, [folders, folderId, tab, terms, filters, sort]);
 
-  // Folders then items, the order both views show them in: grid's masonry deals cards across
-  // columns row by row, so this is also left to right, top to bottom there.
+  const examples = useLibraryExamples(
+    tab,
+    status === "ready" && !folderId && !filtersActive(filters),
+    (example) => nameMatches(example, terms),
+  );
+  const exampleKeys = examples.map(({ id }) => exampleSelectKey(id)).join();
   const orderedKeys = useMemo(
     () => [
       ...visibleFolders.map((folder) => `folder:${folder.id}`),
       ...visibleItems.map((item) => `item:${item.id}`),
+      ...exampleKeys.split(",").filter(Boolean),
     ],
-    [visibleFolders, visibleItems],
+    [visibleFolders, visibleItems, exampleKeys],
   );
-  // A search, filter or Content setting that hides a selected entry deselects it, so bulk actions
-  // only ever act on what is on screen and clearing the filter never brings a selection back.
+  // Hidden entries are deselected so bulk actions only act on what is on screen.
   const visibleKeys = useMemo(() => new Set(orderedKeys), [orderedKeys]);
   if ([...selection].some((key) => !visibleKeys.has(key))) {
     setSelectionState(new Set([...selection].filter((key) => visibleKeys.has(key))));
   }
-  // A hidden anchor goes too: else clearing the search brings it back, and the next shift click
-  // reaches from an entry the selection already lost.
+  // A hidden anchor is dropped, else a later shift click reaches from a deselected entry.
   useEffect(() => {
     if (selectionAnchor.current && !visibleKeys.has(selectionAnchor.current)) {
       selectionAnchor.current = null;
@@ -451,9 +449,9 @@ function LibraryView({
     if (pushedPreview.current === search.item) pushedPreview.current = id;
     go({ ...search, item: id }, true);
   };
-  const previewRun = useMemo(
-    () => (previewItem ? runSiblings(items, previewItem) : []),
-    [items, previewItem],
+  const pictures = useMemo(
+    () => visibleItems.filter((item) => ["image", "video"].includes(fileKind(item))),
+    [visibleItems],
   );
   const closePreview = () => {
     if (!search.item) return;
@@ -537,6 +535,7 @@ function LibraryView({
         ? chatAbout(target.item)
         : void chatAboutItems(navigate, filesInFolder(target.folder.id)),
     editImage: (item) => void editLibraryImage(navigate, item),
+    makeVideo: (item) => void makeVideoFromLibraryImage(navigate, item),
     toggleFavorite: (item) =>
       void patchItem(item.id, { favorite: !item.favorite }).catch(fail(t("library.toast.favoritesFailed"))),
     download: (item) => void downloadLibraryItem(item),
@@ -629,7 +628,7 @@ function LibraryView({
   }
 
   async function submitName(name: string) {
-    if (!nameDialog) return;
+    if (!nameDialog || name === nameDialogProps.initialValue) return;
     try {
       if (nameDialog.mode === "rename") {
         const { target } = nameDialog;
@@ -646,13 +645,19 @@ function LibraryView({
     }
   }
 
-  const requestDelete = (targets: LibraryTarget[]) =>
-    settings.confirmDelete ? setPendingDelete(targets) : void confirmDelete(targets);
+  const examplesToDelete = useRef<readonly string[]>([]);
+  const requestDelete = (targets: LibraryTarget[], withExamples: readonly string[] = []) => {
+    examplesToDelete.current = withExamples;
+    if (targets.length > 0 && settings.confirmDelete) setPendingDelete(targets);
+    else void confirmDelete(targets);
+  };
 
   async function confirmDelete(targets: LibraryTarget[]) {
     setPendingDelete(null);
     setSelection(new Set());
     if (targets.some((t) => t.kind === "item" && t.item.id === search.item)) closePreview();
+    void removeExamples(examplesToDelete.current);
+    examplesToDelete.current = [];
     const results = await Promise.allSettled(
       targets.map((target) =>
         target.kind === "item"
@@ -668,9 +673,10 @@ function LibraryView({
   }
 
   const deleteCopy = (targets: LibraryTarget[]) => {
-    if (targets.length > 1) {
+    const count = targets.length + examplesToDelete.current.length;
+    if (count > 1) {
       return {
-        title: t("library.dialog.deleteManyTitle", { count: targets.length }),
+        title: t("library.dialog.deleteManyTitle", { count }),
         description: t("library.dialog.deleteManyDescription"),
       };
     }
@@ -687,7 +693,7 @@ function LibraryView({
     const source = target.item.id.split(":", 1)[0]!;
     const fromChat = target.item.threadId || target.item.projectId;
     return {
-      title: t("library.dialog.deleteTitle", { name: target.item.name }),
+      title: t("library.dialog.deleteTitle", { name: shownName(target.item) }),
       description: t(
         (fromChat && CHAT_MEDIA_DELETE_NOTES[source]) || DELETE_NOTES[source] || "library.dialog.deleteUpload",
       ),
@@ -715,9 +721,7 @@ function LibraryView({
   // Chats return their own view below, which has its own select all and Escape.
   const showsChats = tab === "chats" && !folderId;
   const selecting = selection.size > 0;
-  // Cmd/Ctrl+A selects everything shown and Escape clears it, outside text fields. Both stand down
-  // while a menu or dialog (the preview among them) is open, since the selection is behind it.
-  // Passive on Escape, as Chats is: a menu closing on it has already prevented the default.
+  // Passive on Escape: a menu closing on it has already prevented the default.
   useEffect(() => {
     if (showsChats || (!selecting && orderedKeys.length === 0)) return;
     const onKey = (event: KeyboardEvent) => {
@@ -812,6 +816,8 @@ function LibraryView({
         items={visibleItems}
         getKey={(item) => item.id}
         render={(item, index) => <ItemCard item={item} order={index} />}
+        ratio={cardRatio}
+        pictures={tab === "images" && !folderId}
       />
     );
     if (folderId || tab === "all") {
@@ -913,10 +919,12 @@ function LibraryView({
                       ...visibleItems.map((item, index) => ({
                         key: item.id,
                         node: <ItemCard item={item} order={index} />,
+                        ratio: cardRatio(item),
                       })),
                     ]}
                     getKey={(entry) => entry.key}
                     render={(entry) => entry.node}
+                    ratio={(entry) => ("ratio" in entry ? entry.ratio : 1)}
                   />
                 </CardSelectionProvider>
               </div>
@@ -925,6 +933,12 @@ function LibraryView({
       />
     );
   }
+
+  const onlyExamples =
+    examples.length > 0 &&
+    visibleItems.length === 0 &&
+    visibleFolders.length === 0 &&
+    favoriteChats === 0;
 
   function renderBody() {
     if (status === "loading" || status === "idle") return <LoadingGrid />;
@@ -1007,7 +1021,7 @@ function LibraryView({
           ),
           submitLabel: t("common.rename"),
           initialValue:
-            nameDialog.target.kind === "item" ? nameDialog.target.item.name : nameDialog.target.folder.name,
+            nameDialog.target.kind === "item" ? shownName(nameDialog.target.item) : nameDialog.target.folder.name,
         }
       : {
           title: t("library.menu.newFolder"),
@@ -1038,10 +1052,12 @@ function LibraryView({
     else void chatAboutItems(navigate, selectedFiles());
     setSelection(new Set());
   };
+  const selectedExamples = examples.filter(({ id }) => selection.has(exampleSelectKey(id)));
   const bulkDownload = () => {
     const files = selectedFiles();
     setSelection(new Set());
-    void downloadLibraryItems(files);
+    if (files.length > 0) void downloadLibraryItems(files);
+    selectedExamples.forEach(downloadExample);
   };
   const bulkMove = (destination: string | null) => {
     void moveAll(selectedTargets(), destination);
@@ -1098,7 +1114,14 @@ function LibraryView({
           }
           tabs={folderId ? null : headerTabs}
         />
-        <div className="pl-3 max-md:pl-0">{renderBody()}</div>
+        <div className="pl-3 max-md:pl-0">
+          {!onlyExamples && renderBody()}
+          {examples.length > 0 && (
+            <CardSelectionProvider value={cardSelection}>
+              <LibraryExamples examples={examples} pictures={tab === "images"} />
+            </CardSelectionProvider>
+          )}
+        </div>
 
         {dragging && (
           <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-sm">
@@ -1117,6 +1140,7 @@ function LibraryView({
           // Sized to its pills, and scrolls sideways rather than squashing them in a narrow window.
           <div
             ref={selectionBar}
+            data-bottom-bar=""
             role="toolbar"
             aria-label={t("library.selection.countOfTotal", { count: selectedCount, total: orderedKeys.length })}
             tabIndex={-1}
@@ -1156,7 +1180,7 @@ function LibraryView({
             </button>
             <button
               type="button"
-              disabled={selectedFiles().length === 0}
+              disabled={selectedFiles().length === 0 && selectedExamples.length === 0}
               onClick={bulkDownload}
               className={cn(
                 BAR_PILL,
@@ -1168,8 +1192,13 @@ function LibraryView({
             </button>
             <button
               type="button"
-              disabled={deletableSelection().length === 0}
-              onClick={() => requestDelete(deletableSelection())}
+              disabled={deletableSelection().length === 0 && selectedExamples.length === 0}
+              onClick={() =>
+                requestDelete(
+                  deletableSelection(),
+                  selectedExamples.map(({ id }) => id),
+                )
+              }
               className={cn(
                 BAR_PILL,
                 "bg-destructive/10 text-destructive transition-colors hover:bg-destructive/15",
@@ -1190,7 +1219,7 @@ function LibraryView({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="center" side="top" className="library-menu w-48">
                 <DropdownMenuSub>
-                  <DropdownMenuSubTrigger className="gap-2.5">
+                  <DropdownMenuSubTrigger className="gap-2.5" disabled={selectedTargets().length === 0}>
                     <HugeiconsIcon icon={FolderExportIcon} strokeWidth={1.75} className="size-icon" />
                     {t("library.selection.move")}
                   </DropdownMenuSubTrigger>
@@ -1235,17 +1264,12 @@ function LibraryView({
         onConfirm={() => pendingDelete && void confirmDelete(pendingDelete)}
         onOpenChange={(open) => !open && setPendingDelete(null)}
       />
-      <LibraryPreview
+      <LibraryItemViewer
         item={previewItem}
-        onOpenChange={(open) => !open && closePreview()}
-        onChat={chatAbout}
-        onDownload={(item) => void downloadLibraryItem(item)}
-        onToggleFavorite={actions.toggleFavorite}
-        onDelete={(item) => actions.remove({ kind: "item", item })}
-        onSaved={() => void refresh()}
-        run={previewRun}
+        pictures={pictures}
+        onClose={closePreview}
         onOpenItem={switchPreview}
-        onDownloadRun={(run) => void downloadLibraryItems(run)}
+        onDelete={(item) => actions.remove({ kind: "item", item })}
       />
     </LibraryActionsProvider>
   );

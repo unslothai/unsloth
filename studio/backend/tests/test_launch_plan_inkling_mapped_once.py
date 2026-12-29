@@ -32,5 +32,4 @@ def test_inkling_8gb_21gib_turns_the_reader_off(tmp_path):
         1
     ]
     assert DIO not in res[CELL + "ink_once_18g"][0]["env_added"], res[CELL + "ink_once_18g"][1]
-    # Only the env changes: argv is identical with the switch off.
     assert argv == res[CELL + "ink_once_off"][2]

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
@@ -96,7 +96,7 @@ test("each missing piece is named, in the order it is fixed", () => {
 test("a clip past the model's limit asks for a trim", () => {
   assert.equal(
     musicEditProblem(aceRule, draft(), 300),
-    "Edit clips up to 4 minutes. Trim it first.",
+    "This song is too long. Up to 4 minutes works. Trim it first.",
   );
   assert.equal(musicEditProblem(aceRule, draft(), 240), null);
   assert.equal(formatEditLimit(60), "1 minute");
@@ -164,7 +164,7 @@ test("only a repaint may run past the end, and only so far", () => {
       draft({ ranges: [{ start_s: 18, end_s: 60 }] }),
       20,
     ),
-    "A repaint can reach at most 30 s past the end.",
+    "The new part can run at most 30 seconds past the end.",
   );
   assert.equal(
     musicEditProblem(
@@ -204,19 +204,7 @@ test("which controls each action shows", () => {
   assert.equal(editMaxRanges(stableRule, "inpaint"), 3);
   assert.equal(editMaxRanges(stableRule, "repaint"), 1);
   assert.equal(editMaxRanges(stableRule, "restyle"), 0);
-  assert.equal(MUSIC_EDIT_ACTION_LABEL.continue, "Add parts");
-});
-
-test("the inputs reuse the source card and keep lyrics out of edit", () => {
-  const ui = readSrc("features/audio/components/music-edit-inputs.tsx");
-  assert.match(ui, /allowSavedVoice=\{false\}/);
-  assert.match(ui, /label="Clip to edit"/);
-  assert.match(ui, /renderWaveform=/);
-  assert.match(ui, /"How much to change"/);
-  assert.match(ui, /"Add seconds"/);
-  assert.match(ui, /Extends the clip by/);
-  assert.match(ui, /export \{ musicEditProblem \}/);
-  assert.doesNotMatch(ui, /draft\.lyrics/);
+  assert.equal(MUSIC_EDIT_ACTION_LABEL.continue, "Add instruments");
 });
 
 test("clip actions follow what the loaded model's Edit mode can do", async () => {

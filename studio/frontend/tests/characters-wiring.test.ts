@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { mergeCharacters, pickPersona } from "../src/features/characters/meta.ts";
 import type { Character, ChatScene, Persona } from "../src/features/characters/types.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 
@@ -155,6 +156,27 @@ test("Use as persona swaps the card's {{char}} and {{user}}, so the persona desc
     actions,
     /description: applyNameMacros\(\s*character\.description\.replace\(\/<\(\?:BOT\|CHAR\)>\/gi, "\{\{char\}\}"\)\.replace\(\/<USER>\/gi, "\{\{user\}\}"\),\s*"\{\{user\}\}",\s*"\{\{char\}\}",\s*\)/,
   );
+});
+
+test("Use as persona names its card and becomes the default, so the server updates it instead of adding another", async () => {
+  const sent: object[] = [];
+  const kept: object[] = [];
+  const persona = { id: "p", name: "Ann" };
+  const { makePersonaFromCharacter } = loadWithStubs<{
+    makePersonaFromCharacter: (character: Character, t: (key: string) => string) => Promise<void>;
+  }>(new URL("../src/features/characters/actions.ts", import.meta.url), {
+    ...Object.fromEntries(
+      [...read("features/characters/actions.ts").matchAll(/from "([^"]+)"/g)].map(([, path]) => [path, {}]),
+    ),
+    "@/features/auth": { getAuthSessionEpoch: () => 1 },
+    "@/lib/toast": { toast: { success: () => undefined } },
+    "./api": { createPersona: async (input: object) => (sent.push(input), persona) },
+    "./prompt/macros": { applyNameMacros: (text: string) => text },
+    "./store": { useCharactersStore: { getState: () => ({ upsertPersona: (p: object) => kept.push(p) }) } },
+  });
+  await makePersonaFromCharacter({ ...character("ann"), name: "Ann", description: "1.85m" }, (key) => key);
+  assert.deepEqual(sent, [{ name: "Ann", description: "1.85m", isDefault: true, characterId: "ann" }]);
+  assert.deepEqual(kept, [persona]);
 });
 
 test("a card import batch stops when the signed-in account changes", () => {

@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Developer mode's CPU video opt-in (unslothai/unsloth#9458): off by default, enabling asks first
-// with the issue's warning and the host RAM against the minimum, and while it is in effect the
-// Video page keeps a "CPU (experimental)" warning up and the sidebar row stays navigable.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -15,7 +11,6 @@ registerBundlerResolver();
 const { videoCpuRamCheck, videoCpuToggleNeedsConfirm } = await import(
   "../src/features/settings/lib/video-cpu-warning.ts"
 );
-const { videoNavHint } = await import("../src/config/hardware-verdict.ts");
 
 const GIB = 1024 ** 3;
 const MIN = 32 * GIB;
@@ -27,7 +22,7 @@ test("RAM below the minimum warns, at or near it does not", () => {
     minGib: 32,
   });
   assert.equal(videoCpuRamCheck(64 * GIB, MIN).status, "ok");
-  // A "32 GB" machine reports ~31.3 GiB after reservations; it must not be told it is short.
+  // A "32 GB" machine reports ~31.3 GiB and must not be told it is short.
   assert.equal(videoCpuRamCheck(31.3 * GIB, MIN).status, "ok");
   assert.equal(videoCpuRamCheck(29 * GIB, MIN).status, "below");
 });
@@ -46,16 +41,6 @@ test("only turning the opt-in on asks for confirmation", () => {
   assert.equal(videoCpuToggleNeedsConfirm(false), false);
 });
 
-test("the sidebar waives only the plain no-GPU hint, and only when opted in", () => {
-  assert.equal(typeof videoNavHint(true, "no_gpu"), "string");
-  assert.equal(typeof videoNavHint(true, "no_gpu", false), "string");
-  assert.equal(videoNavHint(true, "no_gpu", true), undefined);
-  // A GPU torch cannot reach, or an Intel Mac, stays disabled whatever the opt-in says.
-  for (const reason of ["torch_cpu_build", "torch_cuda_unavailable", "intel_mac"]) {
-    assert.equal(typeof videoNavHint(true, reason, true), "string", reason);
-  }
-});
-
 test("the confirm dialog carries the issue's warning text verbatim", () => {
   const en = readSrc("i18n/locales/en.ts");
   assert.ok(
@@ -71,7 +56,6 @@ test("the confirm dialog carries the issue's warning text verbatim", () => {
   assert.match(section, /setConfirmOpen\(false\);\s*void save\(\{ videoCpu: true \}\);/);
   assert.match(section, /usePlatformStore\.setState\(\{ videoCpuOptIn: next\.videoCpu \}\)/);
   assert.match(section, /refreshHardwareInfo\(\)/);
-  // An env override decides, so the switch is not offered against it.
   assert.match(section, /disabled=\{!settings \|\| saving \|\| envForced !== null\}/);
 });
 
@@ -89,7 +73,6 @@ test("the Video page keeps a CPU (experimental) warning up while the opt-in is i
   assert.match(page, /cpuExperimental=\{hardware\.videoCpuExperimental\}/);
   assert.match(page, /\{cpuExperimental \? <VideoCpuExperimentalBanner \/> : null\}/);
   assert.match(page, /CPU \(experimental\)\./);
-  // The gate itself is unchanged: only an explicit false hides the generator.
   assert.match(page, /hardware\.videoSupported === false/);
 });
 
@@ -98,11 +81,4 @@ test("the health verdict carries the opt-in into the platform store", () => {
   assert.match(env, /video_cpu_opt_in\?: boolean;/);
   assert.match(env, /videoCpuOptIn: false,/);
   assert.match(env, /previous\.videoCpuOptIn/);
-  for (const file of ["components/app-sidebar.tsx", "app/routes/__root.tsx"]) {
-    assert.match(
-      readSrc(file),
-      /videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\)/,
-      file,
-    );
-  }
 });

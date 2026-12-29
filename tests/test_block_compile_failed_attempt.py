@@ -8,7 +8,7 @@ import torch
 
 
 class _Experts(torch.nn.Module):
-    """Transformers 5 picks an experts backend by environment, some of which build the layer as one graph."""
+    """Some transformers 5 experts backends build the layer as one graph."""
 
     def __init__(self, size):
         super().__init__()
@@ -44,14 +44,13 @@ def _model(dropout):
     with torch.no_grad():
         for name, param in model.named_parameters():
             if name.endswith("gate.weight"):
-                # Uneven routing: one entry too many changes the auxiliary loss.
                 param.normal_(0.0, 0.5)
     return model
 
 
 @pytest.fixture
 def compile_enabled():
-    """CI sets UNSLOTH_COMPILE_DISABLE=1. Not through `monkeypatch`, which the test undoes halfway."""
+    """Not `monkeypatch`, which the test undoes halfway."""
     with pytest.MonkeyPatch.context() as env:
         env.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
         env.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)

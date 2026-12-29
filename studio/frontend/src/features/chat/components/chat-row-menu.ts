@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Shared by sidebar and Projects rows: two copies of the folder probe drifted.
-
 import { sandboxHasFiles } from "@/components/assistant-ui/sandbox-reveal";
 import { toast } from "@/lib/toast";
 
@@ -40,7 +38,8 @@ import { orderByParentChain } from "../utils/message-order";
 import {
   buildTitleRefreshRequest,
   heuristicChatTitle,
-  refreshTitleSource,
+  isClaudeAgentCheckpoint,
+  refreshTitleSources,
   requestTitle,
   titleRefreshExcerpt,
 } from "../utils/chat-title";
@@ -54,7 +53,7 @@ export type ConversationExportFormat =
   | typeof CONVERSATION_HTML_FORMAT
   | typeof CONVERSATION_PDF_FORMAT;
 
-/** Built on call: reading the barrel's label at module load throws on the import cycle. */
+/** Built on call: an import cycle makes module-load label reads throw. */
 export function chatExportOptions(): Array<{
   label: string;
   format: ConversationExportFormat;
@@ -114,12 +113,11 @@ export function canForkChatRow(item: SidebarItem): boolean {
   return item.type === "single";
 }
 
-/** Settles settings first: the fork copies settings_json, so a debounced edit would be lost. */
+/** Settle settings first, or the fork's settings_json copy loses a debounced edit. */
 export async function forkChatRow(item: SidebarItem) {
   const messageId = liveThreadBranch(item.id)?.at(-1);
   await settleThreadScopedSettingsForCopy(item.id);
   try {
-    // closed chats use the transaction-selected tip; open chats keep the branch visible at invocation.
     return await forkChatThread(item.id, {
       messageId,
       newThreadId: crypto.randomUUID(),
@@ -154,7 +152,6 @@ const TITLE_REGENERATE_DEADLINE_MS = 30_000;
 async function titleFromModel(checkpoint: string, excerpt: string): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TITLE_MODEL_WAIT_MS);
-  // Covers building the request too: a stored provider key is encrypted through the backend.
   const timedOut = new Promise<never>((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(new Error("title request timed out")), { once: true });
   });
@@ -173,13 +170,12 @@ async function titleFromModel(checkpoint: string, excerpt: string): Promise<stri
   }
 }
 
-/** Only while serving: naming an idle-unloaded local model makes the backend reload it. */
+/** Naming an idle-unloaded local model would make the backend reload it. */
 async function titleModelServing(checkpoint: string): Promise<boolean> {
-  if (parseExternalModelId(checkpoint) !== null) return true;
-  // The helper, not AbortSignal.timeout: WebKitGTK before 2.38 has none.
+  if (parseExternalModelId(checkpoint) !== null) return !isClaudeAgentCheckpoint(checkpoint);
   const wait = disposableTimeoutSignal(TITLE_STATUS_WAIT_MS);
   try {
-    // Raced, not only signalled: a 401 first awaits a token refresh that takes no signal.
+    // Raced too: the 401 token refresh ignores the signal.
     const timedOut = new Promise<never>((_, reject) => {
       wait.signal.addEventListener("abort", () => reject(new Error("status check timed out")), { once: true });
     });
@@ -197,15 +193,12 @@ async function titleModelServing(checkpoint: string): Promise<boolean> {
   }
 }
 
-/** Asks the connection that answered (a local model only while serving), so messages never reach a
- *  provider they were not sent to; else picks from the messages. */
 export async function regenerateChatTitle(
   item: SidebarItem,
 ): Promise<RegenerateTitleOutcome> {
   if (regeneratingTitles.has(item.id)) return "busy";
   regeneratingTitles.add(item.id);
-  // One deadline over every step, so a stall anywhere releases the busy mark and the toast.
-  // Past the deadline the run may still finish, so it must not write: a retry may already own the chat.
+  // An expired run must not write: a retry may own the chat.
   const run = { expired: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<RegenerateTitleOutcome>((resolve) => {
@@ -222,14 +215,11 @@ export async function regenerateChatTitle(
   }
 }
 
-/** The Library's and the chat Rename dialog's Regenerate title, with the same toasts. */
 export async function regenerateChatTitleWithToast(chat: SidebarItem): Promise<void> {
-  // A fast refresh would only flash the toast.
   const toastId = `regenerate-title-${chat.id}`;
   const slow = setTimeout(() => toast.loading("Regenerating title...", { id: toastId }), 400);
   const outcome = await regenerateChatTitle(chat);
   clearTimeout(slow);
-  // Another request for this chat is running and owns the toast.
   if (outcome === "busy") return;
   if (outcome === "empty") {
     toast.error("This chat has no messages to title yet.", { id: toastId });
@@ -249,7 +239,6 @@ async function regenerateChatTitleNow(
     const liveBranch = liveThreadBranch(threadId);
     const { params, modelLoading } = useChatRuntimeStore.getState();
     const selected = !modelLoading ? params.checkpoint : "";
-    // Panes can differ (a restored backup keeps each title), so each is guarded with its own.
     const [thread, raw, panes] = await Promise.all([
       getStoredChatThread(threadId),
       listStoredChatMessages(threadId),
@@ -257,7 +246,6 @@ async function regenerateChatTitleNow(
         ? Promise.resolve(null)
         : listStoredChatThreads({ pairId: item.id, includeArchived: true }),
     ]);
-    // The branch on screen, else the one reopening the chat shows, as the exports read it.
     const storedIds = new Set(raw.map((m) => m.id));
     const headId = liveBranch?.length
       ? ([...liveBranch].reverse().find((id) => storedIds.has(id)) ?? null)
@@ -267,11 +255,16 @@ async function regenerateChatTitleNow(
       : raw;
     if (!titleRefreshExcerpt(branch)) return "empty";
     const startTitle = thread?.title;
-    const { checkpoint, turns } = refreshTitleSource(branch, selected);
-    const excerpt = titleRefreshExcerpt(turns);
-    const serving = checkpoint && excerpt ? await titleModelServing(checkpoint) : false;
-    // A model that was asked and gave no title keeps the old one instead of a phrase from the chat.
-    const title = serving ? await titleFromModel(checkpoint, excerpt) : heuristicChatTitle(branch);
+    let serving: { checkpoint: string; excerpt: string } | undefined;
+    for (const { checkpoint, turns } of refreshTitleSources(branch, selected)) {
+      const excerpt = titleRefreshExcerpt(turns);
+      if (!excerpt || !(await titleModelServing(checkpoint))) continue;
+      serving = { checkpoint, excerpt };
+      break;
+    }
+    const title = serving
+      ? await titleFromModel(serving.checkpoint, serving.excerpt)
+      : heuristicChatTitle(branch);
     if (!title) return serving ? "failed" : "empty";
     if (panes ? panes.every((pane) => pane.title === title) : title === startTitle) return "unchanged";
     if (run.expired) return "failed";
@@ -279,7 +272,6 @@ async function regenerateChatTitleNow(
       ? [...new Map(panes.map((pane) => [pane.id, pane.title])).entries()]
       : [[threadId, startTitle] as const];
     try {
-      // Guarded: a rename that lands while the title is generated wins (409).
       await Promise.all(
         targets.map(([id, before]) =>
           updateChatThread(id, { title }, { expectedTitle: before, preserveTitleModifiedAt: true }),
@@ -294,13 +286,12 @@ async function regenerateChatTitleNow(
   }
 }
 
-/** The sandbox sessions this chat's stored tool results name, if any. */
+/** The sandbox sessions this chat's stored tool results name. */
 export async function recordedSandboxSessionIds(
   ids: string[],
 ): Promise<string[]> {
   const recorded: string[] = [];
-  // Every id, not the latest: a chat moved between projects wrote to two folders. Sequential, not
-  // Promise.all: app-sidebar's export contract forbids a concurrent await here.
+  // app-sidebar's export contract forbids a concurrent await here.
   for (const threadId of ids) {
     recorded.push(
       ...allRecordedSandboxSessionIds(await listStoredChatMessages(threadId)),
@@ -309,16 +300,11 @@ export async function recordedSandboxSessionIds(
   return [...new Set(recorded)];
 }
 
-/**
- * The folders this chat's files are in: its tool results' sessions, plus the thread sandbox
- * probed on disk for chats too old to record one. A union, not a fallback; the project workspace
- * is never probed since every chat shares it.
- */
 export async function sandboxSessionIdsHolding(
   ids: string[],
 ): Promise<string[]> {
   const recorded = await recordedSandboxSessionIds(ids);
-  // Thread folders only: a shared project sandbox is no evidence this chat wrote there.
+  // A shared project sandbox is no evidence this chat wrote there.
   const held: string[] = [];
   for (const candidate of ids) {
     if (recorded.includes(candidate)) continue;

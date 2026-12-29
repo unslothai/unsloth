@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CUDA-graph decode over transformers' own ring buffer sliding window (position p in slot p % window, device
-counter): one graph serves the filling, full and wrapping window."""
-
 import os
 import sys
 import types

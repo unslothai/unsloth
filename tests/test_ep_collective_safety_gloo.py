@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel collectives (gloo CPU, 2 and 4 ranks): no rank skips a collective its peers enter."""
 
 import multiprocessing
 import os
@@ -44,8 +43,6 @@ def _tb():
 
 
 class _Experts(torch.nn.Module):
-    """A fused experts module (per-slot routing weights)."""
-
     def __init__(self, experts, hidden):
         super().__init__()
         self.weight = torch.nn.Parameter(torch.randn(experts, hidden, hidden))
@@ -172,7 +169,7 @@ def _ep_shard(epn, world, rank, E, H):
 
 
 def _case_zero_token(rank, world, tmp):
-    """Odd ranks route zero tokens; every rank's output and the expert grads match one process."""
+    """Odd ranks route zero tokens."""
     epn = _epn()
     E, H, K = 2 * world, 4, 2
     torch.manual_seed(0)
@@ -268,7 +265,6 @@ class _Trainer:
 
 
 def _case_budget_replicas(rank, world, tmp, ep):
-    """ep < world replicas: a step split by UNSLOTH_TOKEN_BUDGET gives the unsplit step's gradients."""
     from test_ep_moe_families_gloo import FAMILIES, _build, _modules, _rows
     from torch.distributed.device_mesh import init_device_mesh
     from torch.nn.parallel import DistributedDataParallel
@@ -316,7 +312,6 @@ def _case_budget_replicas(rank, world, tmp, ep):
 
 
 def _case_nonfinite_scaler(rank, world, tmp, ep):
-    """Rank 1 holds an inf expert gradient: poisoned everywhere only under an enabled GradScaler."""
     from test_ep_moe_families_gloo import FAMILIES, _build, _modules
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -341,8 +336,7 @@ def _case_nonfinite_scaler(rank, world, tmp, ep):
 
 
 def _case_nonfinite_no_expert_grads(rank, world, tmp):
-    """fp16 GradScaler: rank 0 has an inf expert gradient, rank 1 no expert gradient at all (none of its experts
-    was routed to) and a finite shared one. Every rank must skip the step, or the shared weights diverge."""
+    """Every rank must skip the step, even one without expert grads, or shared weights diverge."""
     epn = _epn()
     holder = torch.nn.Module()
     holder.expert = _tagged(epn, torch.zeros(3, 4))
@@ -422,7 +416,7 @@ def _spawn(
 
 def _ok(results):
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
 
 
@@ -495,7 +489,7 @@ def test_nonfinite_sync_skips_the_step_on_a_rank_without_expert_grads():
     results = _spawn("_case_nonfinite_no_expert_grads", world = 2, timeout = 20)
     _ok(results)
     assert [r["stepped"] for r in results] == [False, False], results
-    assert results[0]["scale"] == results[1]["scale"] == 0.5, results  # both scalers backed off
+    assert results[0]["scale"] == results[1]["scale"] == 0.5, results
 
 
 @pytest.mark.parametrize("tokens", [0, 1, 7, 64])

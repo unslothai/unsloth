@@ -17,7 +17,7 @@ def _runtime_dir() -> str:
 
 
 def test_landlock_rules_exclude_the_per_user_runtime_dir(tmp_path):
-    """Exclude XDG_RUNTIME_DIR (0700) from /run, or managed accounts read the owner's secrets."""
+    """XDG_RUNTIME_DIR is 0700 and holds the owner's secrets."""
     if sys.platform != "linux":
         pytest.skip("Linux rule builder")
     runtime = _runtime_dir()
@@ -28,7 +28,6 @@ def test_landlock_rules_exclude_the_per_user_runtime_dir(tmp_path):
     assert all(not tool_confinement._contains(p, runtime) for p, _ in rules), [
         p for p, _ in rules if tool_confinement._contains(p, runtime)
     ]
-    # The rest of /run stays readable: /etc/resolv.conf usually points into it.
     resolv = os.path.realpath("/etc/resolv.conf")
     if resolv.startswith("/run/") and os.path.exists(resolv):
         assert any(tool_confinement._contains(p, resolv) for p, _ in rules)

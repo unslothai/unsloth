@@ -11,7 +11,6 @@ import { type FC, type PropsWithChildren, memo, useMemo } from "react";
 
 type RoundProps = PropsWithChildren<{ startIndex: number; endIndex: number }>;
 
-/** One per message row, shared by its rounds. */
 const gates = new WeakMap<AssistantClient, SettledRoundGate>();
 
 function gateFor(aui: AssistantClient): SettledRoundGate {
@@ -20,7 +19,6 @@ function gateFor(aui: AssistantClient): SettledRoundGate {
   return gate;
 }
 
-/** A thinking or tool round that stays out of the work of a reply growing below it. */
 export function settledRound(Round: FC<RoundProps>): FC<RoundProps> {
   const Settled = memo<RoundProps>((props) => {
     const aui = useAui();

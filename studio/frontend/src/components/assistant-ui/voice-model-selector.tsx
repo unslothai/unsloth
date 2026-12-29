@@ -3,7 +3,7 @@
 
 import { usePlatformStore } from "@/config/env";
 import { audioModelsForTask } from "@/features/audio/catalog";
-import { VoicePicker } from "@/features/audio/components/voice-picker";
+import { VoiceList } from "@/features/audio/components/voice-list";
 import { pageModels } from "@/features/audio/page-models";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
@@ -32,6 +32,7 @@ import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import { VoiceSoundControls } from "./voice-sound-controls";
 import { type FC, useEffect, useMemo, useRef } from "react";
 
@@ -192,10 +193,11 @@ export function useVoicePreset(modelId: string, loaded: boolean): VoicePreset {
 
 export const VoicePresetPanel: FC<{
   preset: VoicePreset;
-  labels: { modelsOwn: string; builtin: string; saved: string };
+  labels: { builtin: string; saved: string };
   onClose: () => void;
 }> = ({ preset, labels, onClose }) => {
   const t = useT();
+  const navigate = useNavigate();
   const savedVoiceId = useChatRuntimeStore((s) => s.selectedVoiceId);
   const setSavedVoiceId = useChatRuntimeStore((s) => s.setSelectedVoiceId);
   const speaker = useChatRuntimeStore((s) => s.selectedVoiceSpeaker);
@@ -256,25 +258,21 @@ export const VoicePresetPanel: FC<{
       {preset.canClone && (
         <>
           <div className={heading}>{labels.saved}</div>
-          <button
-            type="button"
-            aria-pressed={!savedVoiceId && !builtinPicked}
-            onClick={() => {
-              setSavedVoiceId("");
-              setSpeaker("");
+          {/* VoiceList's own first row is the model's own voice. */}
+          <VoiceList
+            speaker={{ model: preset.modelId || null, voiceOption: null, clones: true }}
+            ready={[]}
+            picked={savedVoiceId || (builtinPicked ? "" : null)}
+            disabled={false}
+            onPick={(voice) => {
+              setSavedVoiceId(voice?.saved?.id ?? "");
+              if (!voice) setSpeaker("");
               onClose();
             }}
-            className={cn(row, !savedVoiceId && !builtinPicked && "bg-muted")}
-          >
-            {labels.modelsOwn}
-          </button>
-          <VoicePicker
-            selectedId={savedVoiceId || null}
-            onSelect={(voice) => {
-              setSavedVoiceId(voice.id);
+            onVoicesPage={() => {
               onClose();
+              void navigate({ to: "/audio", search: { workflow: "speak" } });
             }}
-            onDeselect={() => setSavedVoiceId("")}
           />
         </>
       )}

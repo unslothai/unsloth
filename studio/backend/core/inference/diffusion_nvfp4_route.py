@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Explicit NVFP4 pick on pre-sm_100 routes to INT8 (or Auto off NVIDIA); weight-only NVFP4 is
-slower and less accurate than INT8 ConvRot; UNSLOTH_NVFP4_PRE_BLACKWELL_INT8=0 turns it off"""
-
 from __future__ import annotations
 
 import contextvars
@@ -240,7 +237,7 @@ def checkpoint_is_nvfp4(model_path: Optional[str], filename: Optional[str] = Non
             return _name_says_nvfp4(filename)
         from .diffusion_prequant import declares_nvfp4_checkpoint
 
-        return bool(declares_nvfp4_checkpoint(raw))
+        return raw.rstrip("/").lower().endswith("-nvfp4") or declares_nvfp4_checkpoint(raw)
     except Exception:  # noqa: BLE001 -- unreadable is "not known to be NVFP4"
         return False
 
@@ -265,15 +262,16 @@ def _normalized_pick(model_path: Optional[str], filename: Optional[str]) -> tupl
 
 def _dir_declares_nvfp4(path: str) -> bool:
     from .diffusion_prequant import declares_nvfp4_checkpoint
-    return bool(declares_nvfp4_checkpoint(path))
+    return path.rstrip("/\\").lower().endswith("-nvfp4") or declares_nvfp4_checkpoint(path)
 
 
-def _switch_refuses_checkpoint(model_path: Optional[str], base_repo: Optional[str]) -> bool:
+def _switch_refuses_checkpoint(*pick: Optional[str]) -> bool:
+    from .diffusion_nvfp4_flag import refuse_disabled_nvfp4_checkpoint
     try:
-        from .diffusion_prequant import declares_nvfp4_checkpoint
-        return any(declares_nvfp4_checkpoint(p) for p in (model_path, base_repo) if p)
-    except Exception:  # noqa: BLE001
-        return False
+        refuse_disabled_nvfp4_checkpoint(*pick)
+    except ValueError:
+        return True
+    return False
 
 
 def _families(media: str) -> tuple:
@@ -365,8 +363,7 @@ def _stem(repo: str) -> str:
     return _fold(re.sub(r"-diffusers$", "", repo.rsplit("/", 1)[-1], flags = re.IGNORECASE))
 
 
-# Vendor NVFP4 checkpoints (media, repo, file, base whose INT8 build replaces it). Only these and the
-# hosted files are replaced: a name spelling a base does not make a fine-tune the base's weights.
+# Only these and the hosted files are replaced: a fine-tune may share a base's name.
 _VENDOR_NVFP4_FILES = (
     (
         "image",
@@ -590,7 +587,11 @@ def plan_nvfp4_route(
         and checkpoint_is_nvfp4(transformer_prequant_path)
     )
     ckpt_pick = bool(model_path) and checkpoint_is_nvfp4(model_path, gguf_filename)
-    if ckpt_pick and not enabled and _switch_refuses_checkpoint(model_path, base_repo):
+    if (
+        ckpt_pick
+        and not enabled
+        and _switch_refuses_checkpoint(model_path, base_repo, gguf_filename)
+    ):
         ckpt_pick = False
     if not (dit_pick or te_pick or prequant_pick or ckpt_pick):
         return None

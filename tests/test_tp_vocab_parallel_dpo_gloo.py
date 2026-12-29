@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DPO's hidden-state routes under tensor parallel with a vocab-parallel lm_head (2-rank CPU gloo): TRL 0.29 - 1.14's
-rewritten ``_compute_loss`` and TRL < 0.29's rewritten ``concatenated_forward`` score each rank's vocab slice (no
-full-logit gather) and match TRL's own body on an unsharded float64 copy: loss, every logged metric and the LoRA
-gradients (``lm_head`` LoRA included)."""
 
 import multiprocessing
 import os
@@ -15,7 +11,7 @@ if _CHILD:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["UNSLOTH_ZOO_DISABLE_GPU_INIT"] = "1"
     os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
-    # The child imports the real package (the generated code finds tp_native through sys.modules) on the CPU.
+    # Generated code finds tp_native via sys.modules, so import the real package.
     os.environ.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
 
 import ast  # noqa: E402
@@ -37,7 +33,6 @@ from test_tp_native_oracle import QWEN3, build, tpn  # noqa: E402
 
 
 def _trl_compute_loss_source():
-    """TRL's own ``DPOTrainer._compute_loss``, read from its file; None outside TRL 0.29 - 1.14."""
     spec = importlib.util.find_spec("trl.trainer.dpo_trainer")
     if spec is None:
         return None
@@ -47,11 +42,11 @@ def _trl_compute_loss_source():
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.FunctionDef) and node.name == "_compute_loss":
             return textwrap.dedent(ast.get_source_segment(text, node, padded = True))
-    return None  # TRL < 0.29 scores DPO in concatenated_forward
+    return None
 
 
 class _HiddenLM(torch.nn.Module):
-    """Honours ``UNSLOTH_RETURN_HIDDEN_STATES`` as Unsloth's forwards do: ``.logits`` holds the final hidden states."""
+    """With UNSLOTH_RETURN_HIDDEN_STATES, .logits holds hidden states."""
 
     def __init__(self, peft_model):
         super().__init__()
@@ -203,12 +198,11 @@ def _case_compute_loss(rank, world, tmp, loss_types, use_weighting):
 
 
 def _case_concatenated(rank, world, tmp):
-    """TRL < 0.29: ``_unsloth_dpo_hidden_logps`` (the rewritten concatenated_forward's scorer), any TRL."""
     out = {}
     tp_model, _ = _models(world, True)
     ref_model, _ = _models(world, False)
     trainer = _trainer(tp_model, None, ["sigmoid"], True)
-    # Only callers that score through the vocab-parallel aware helpers admit the head.
+    # Only callers using vocab-parallel aware helpers admit the head.
     trainer.use_weighting = False
     out["kto_refused"] = rl._unsloth_dpo_chunked_head(trainer, tp_model, None, "forward") is None
     out["kto_fallbacks"] = dict(trainer._unsloth_dpo_chunked_fallbacks)
@@ -217,7 +211,7 @@ def _case_concatenated(rank, world, tmp):
         trainer, tp_model, None, "concatenated_forward", True, True
     )
     out["admitted"] = chunked is not None and tpn.vocab_parallel_active(chunked[1])
-    # The policy's own reference pass projects after TRL restores the adapter: a LoRA head must not be admitted.
+    # The policy's reference pass projects after TRL restores the adapter: refuse LoRA.
     out["shared_ref_refused"] = (
         rl._unsloth_dpo_chunked_head(trainer, tp_model, None, "_compute_loss", True, True, True)
         is None
@@ -345,7 +339,7 @@ def test_dpo_compute_loss_scores_vocab_slices(loss_types, use_weighting):
     for rank, res in enumerate(results):
         tp, ref = res["tp"], res["ref"]
         assert not tp["fallbacks"], tp["fallbacks"]
-        assert tp["chunked_calls"] == 2  # policy and reference passes
+        assert tp["chunked_calls"] == 2
         assert tp["calls"]["gather"] == 0 and tp["calls"]["weight_gather"] == 0, tp["calls"]
         assert tp["calls"]["log_probs"] == 2, tp["calls"]
         _close(tp["loss"], ref["loss"], f"rank {rank} loss")

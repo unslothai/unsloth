@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() with the tokenizer's output left in host RAM: the inputs go to the model's card, as in transformers."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -82,7 +80,7 @@ def test_native_models_move_inputs_in_host_ram(monkeypatch, name, device, count)
     (
         ("trl-internal-testing/tiny-LlamaForCausalLM-3.2", False),
         ("trl-internal-testing/tiny-Qwen3ForCausalLM", False),
-        # Only an embedding of its own can wait in RAM; the tiny Llama's is also its output head.
+        # Only a separate embedding can wait in RAM; the tiny Llama's is also its output head.
         ("trl-internal-testing/tiny-Qwen3ForCausalLM", True),
     ),
 )

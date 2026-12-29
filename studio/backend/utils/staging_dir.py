@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A staging folder renamed into the Studio home; prebuilt_core.make_staging_dir's twin."""
+"""Twin of prebuilt_core.make_staging_dir."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import tempfile
 
 
 def make_staging_dir(parent: Path, prefix: str) -> Path:
-    """mkdtemp, except Windows folders inherit ``parent``'s permissions, since 0o700 locks out the unelevated user."""
+    """0o700 locks out unelevated Windows users."""
     if sys.platform != "win32":
         return Path(tempfile.mkdtemp(prefix = prefix, dir = str(parent)))
     for _ in range(100):

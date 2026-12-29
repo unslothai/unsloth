@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CPU checks for the opt-in memory-efficient packed block route (UNSLOTH_PACKED_BLOCK_EFFICIENT)."""
-
 import types
 
 import pytest
@@ -22,10 +20,8 @@ def efficient_env(monkeypatch):
 
 
 def test_efficient_opt_in_is_read_on_every_call(efficient_env):
-    # Off first: nothing is cached, so opting in later in the same process still probes.
     assert AD._packed_efficient_ok_eager(*KEY) is False
     assert KEY not in AD._PACKED_EFFICIENT_OK
-    # A cached True verdict does not outlive the kill switch.
     AD._PACKED_EFFICIENT_OK[KEY] = True
     efficient_env.setenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", "1")
     assert AD._packed_efficient_ok_eager(*KEY) is True
@@ -70,8 +66,7 @@ def _layer():
 
 @pytest.mark.parametrize("total, compiled", [(1, False), (2, True)])
 def test_one_token_rows_keep_the_stock_forward(efficient_env, total, compiled):
-    """A 1-token row would get a max_seqlen 2 carrier, which the mem-efficient backward rejects
-    (Invalid max_seqlen_k:2): it must keep the stock forward."""
+    """The mem-efficient backward rejects the max_seqlen 2 carrier a 1-token row would get."""
     efficient_env.setattr(AD, "_packed_block_kernel", lambda layer, hidden: True)
     hidden = torch.zeros(1, total, 64, dtype = torch.float16).as_subclass(_CudaLooking)
     lengths = torch.tensor([total])
@@ -95,7 +90,6 @@ def test_prepare_cache_rechecks_the_efficient_policy(efficient_env):
     lengths = torch.tensor([3, 5])
     layer = _layer()
     assert AD.prepare_packed_block(layer, hidden, {"packed_seq_lengths": lengths}) is not None
-    # Same lengths tensor: a cache hit must not skip a changed policy.
     with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.MATH]):
         assert AD.prepare_packed_block(layer, hidden, {"packed_seq_lengths": lengths}) is None
     efficient_env.setenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", "0")

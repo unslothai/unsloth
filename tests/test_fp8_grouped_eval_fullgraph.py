@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The grouped fp8 eval forward traces as one graph: whether transformers' grouped kernel is usable (it reads
-the module source) is settled at import, not inside the compiled forward."""
 
 import pytest
 
@@ -19,7 +17,7 @@ def test_grouped_fp8_eval_forward_compiles_fullgraph(monkeypatch):
         fp8._fp8_grouped_eval_kernel_ok.cache_clear()
     reached = []
 
-    def _upstream(layer, x):  # traceable stand-in for transformers' eval kernel
+    def _upstream(layer, x):
         reached.append(1)
         return x * 2
 

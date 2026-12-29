@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CPU shard opens read with safetensors pread, not mmap: on Windows with transformers 5.0-5.16 (commit limit) and on
-CUDA unified-memory GPUs (DGX Spark / GB10, Jetson: copying mmap views to the GPU is many times slower than pread).
-UNSLOTH_SAFETENSORS_PREAD=0 off, =1 everywhere."""
+"""Reads CPU shards with pread, not mmap, on Windows with transformers 5.0-5.16 and CUDA unified-memory GPUs."""
 
 import functools
 import os
@@ -15,12 +13,10 @@ __all__ = ["patch_windows_safetensors_pread", "pread_backend_kwargs"]
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported: tests load this file standalone. The +rocm version tag backs up a build that leaves
-    # torch.version.hip unset (the AMD SDK gfx1151 wheels checked so far set it).
+    # Inlined, not imported: tests load this file standalone.
     if getattr(torch.version, "hip", None):
         return True
-    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph. A plain str
-    # there (set by a caller or test) wins, else the plain-str torch.version.__version__.
+    # Never str() a TorchVersion: Dynamo cannot trace it under fullgraph.
     version = getattr(torch, "__version__", None)
     if type(version) is not str:
         version = getattr(getattr(torch, "version", None), "__version__", None)
@@ -30,7 +26,7 @@ def _is_rocm_torch(torch):
 
 
 PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
-# private keyword: keep this shard on mmap (Studio's small-host route keeps an encoder paged from disk)
+# Private keyword: keeps this shard on mmap.
 KEEP_MMAP_KWARG = "_unsloth_keep_mmap"
 
 
@@ -51,7 +47,7 @@ def _wanted() -> bool:
 
 
 def _may_be_unified_memory() -> bool:
-    # CUDA integrated GPUs (GB10, Thor, Orin, Xavier) are all ARM parts (Linux / Windows, never macOS); no CUDA call.
+    # CUDA integrated GPUs are all ARM parts, never macOS.
     return sys.platform != "darwin" and platform.machine().strip().lower() in ("aarch64", "arm64")
 
 
@@ -59,8 +55,7 @@ _UMA = None
 
 
 def _unified_memory_now() -> bool:
-    """Every visible CUDA device is integrated (shares host RAM). Never initialises CUDA: a process that has not
-    created a context yet is not loading to the GPU, so it keeps mmap. ``UNSLOTH_FORCE_UMA=1|0`` overrides."""
+    """Never initialises CUDA: a process without a context keeps mmap."""
     global _UMA
     forced = os.environ.get("UNSLOTH_FORCE_UMA")
     if forced in ("0", "1"):
@@ -91,8 +86,7 @@ def _transformers_needs_it(version: str) -> bool:
 
 @functools.lru_cache(maxsize = None)
 def _supports_backend() -> bool:
-    # safetensors 0.8.0 added backend=; older releases raise TypeError on it. Read the extension's own class:
-    # safetensors.safe_open may be wrapped by another library as (*args, **kwargs).
+    # Another library may wrap safetensors.safe_open, so read the extension's own class.
     try:
         from safetensors._safetensors_rust import safe_open
         text = getattr(safe_open, "__text_signature__", None) or ""
@@ -119,10 +113,7 @@ def _installed(fn) -> bool:
 
 
 def pread_backend_kwargs(device = "cpu") -> dict:
-    """``{"backend": "pread"}`` for a CPU open whose tensors are each read once and copied to the GPU, on a CUDA
-    unified-memory GPU where pread beats mmap, when safetensors has the keyword; else ``{}`` (stock mmap). Discrete
-    GPUs keep mmap (faster there, Windows included). Not for tensors that stay on the host: pread turns each into a
-    private copy instead of a page-cache view."""
+    """Not for tensors that stay on the host: pread makes private copies, not page-cache views."""
     value = _env()
     if value is False or str(device) != "cpu":
         return {}
@@ -136,7 +127,7 @@ def _wrap(real_safe_open, always):
     def _pread_safe_open(*args, **kwargs):
         keep = kwargs.pop(KEEP_MMAP_KWARG, False)
         device = kwargs.get("device", args[2] if len(args) > 2 else "cpu")
-        # transformers 5.13 - 5.16 pass backend="mmap" explicitly; 5.17 replaces it the same way
+        # transformers 5.13 - 5.16 pass backend="mmap" explicitly.
         if (
             not keep
             and str(device) == "cpu"
@@ -152,10 +143,6 @@ def _wrap(real_safe_open, always):
 
 
 def patch_windows_safetensors_pread() -> bool:
-    """Default CPU shard opens to ``backend="pread"`` in ``modeling_utils`` and, where it has its own reference (the MTP
-    loader, 5.16), ``modeling_layers``: always on Windows with transformers 5.0-5.16, and on an ARM host only while
-    every CUDA device is integrated (checked per open, after CUDA is up). Idempotent, returns whether the main loader
-    is wrapped."""
     if not _wanted():
         return False
     try:
@@ -168,7 +155,7 @@ def patch_windows_safetensors_pread() -> bool:
     if _installed(_mu.safe_open):
         return True
     forced = _env() is True
-    # Windows' commit limit needs every open on pread; unified memory is decided per open (CUDA must be up first)
+    # Windows needs every open on pread; unified memory is decided per open, once CUDA is up.
     always = forced or (
         sys.platform == "win32" and _transformers_needs_it(transformers.__version__)
     )

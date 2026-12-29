@@ -20,7 +20,6 @@ import {
   bundledLanguagesInfo,
 } from "shiki/langs";
 
-// Keep named themes limited to Studio and Streamdown defaults; other callers pass objects.
 type NamedTheme = "github-light" | "github-dark";
 const NAMED_THEMES = {
   "github-light": () => import("@shikijs/themes/github-light"),
@@ -77,7 +76,6 @@ const SUPPORTED_LANGUAGE_LIST = Array.from(
 ) as BundledLanguage[];
 const PLAIN_TEXT = "text" as BundledLanguage;
 
-// Shiki names shells by grammar ("Shell" for bash and zsh); readers name them by the tag they typed.
 const DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   bash: "Bash",
   zsh: "Zsh",
@@ -107,7 +105,7 @@ export const MIN_INCREMENTAL_CHARS = 2000;
 export const LIVE_TAIL_CHARS = 1024;
 const REFRESH_MS = 250;
 const REFRESH_SLICE_MS = 8;
-// A wall-clock limit can cache a half-plain theme; bound line length for deterministic dual-theme output.
+// A wall-clock limit can cache a half-plain theme, so bound line length, not time.
 export const TOKENIZE_LIMITS = {
   tokenizeTimeLimit: 0,
   tokenizeMaxLineLength: 20_000,
@@ -115,7 +113,6 @@ export const TOKENIZE_LIMITS = {
 export const MAX_FENCES = 512;
 export const MAX_CACHED_CHARACTERS = 512_000;
 
-// Date.now() can step backwards (NTP, sleep resume), so use a monotonic clock.
 const monotonicNow = (): number =>
   typeof performance !== "undefined" && typeof performance.now === "function"
     ? performance.now()
@@ -149,7 +146,7 @@ const plainLine = (content: string): TokenLine =>
 const themeName = (theme: ThemeInput): string =>
   typeof theme === "string" ? theme : (theme.name ?? "custom");
 
-// Custom themes can share or lack names, so key on a short id per distinct definition.
+// Custom themes can share or lack names, so key by definition.
 const themeIds = new Map<string, string>();
 const themeIdByInput = new WeakMap<object, string>();
 
@@ -180,8 +177,6 @@ const shiftLine = (line: TokenLine, offset: number): TokenLine =>
     ? line
     : line.map((token) => ({ ...token, offset: token.offset + offset }));
 
-// Markdown reports a closing fence as body until it recognizes it, so that line (possibly
-// a partial run) is all a fence can lose.
 // Shiki already coalesces (537013 -> merged 537013); reproduce with scripts/coal-span-census.mjs.
 const CLOSING_FENCE = /^ {0,3}(?:`+|~+)[ \t]*$/;
 
@@ -247,7 +242,7 @@ export function createCodePlugin(
   const fencesByCode = new Map<string, Fence>();
   let cachedCharacters = 0;
 
-  // Avoid hashing the whole source on each update; verify compact-key hits.
+  // Compact key avoids hashing the whole source; hits must be verified.
   const codeKey = (key: string, code: string): string =>
     `${key}\n${code.length}\n${code.slice(0, 32)}\n${code.slice(-32)}`;
 
@@ -479,7 +474,7 @@ export function createCodePlugin(
     } catch (error) {
       console.error("[Unsloth Code] Failed to highlight code:", error);
       resetFence(fence);
-      // A fence that never produced tokens has no anchor, so a failing block would strand one per render.
+      // A fence without tokens has no anchor and would be stranded, so drop it.
       if (fence.result === null) dropFence(fence);
       return null;
     }
@@ -487,8 +482,7 @@ export function createCodePlugin(
     dropCodeIndex(fence);
     fence.code = code;
     fence.result = result;
-    // A fence that already tokenized all of this body keeps the index: a throttled refresh of another
-    // fence reaching the same body later (mid-body, or done) must not replace the exact result callers hold.
+    // A throttled refresh of another fence must not replace the exact result callers hold.
     const indexed = fencesByCode.get(codeKey(fence.key, code));
     const keepIndexed =
       indexed !== undefined &&

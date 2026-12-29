@@ -96,7 +96,6 @@ export function speakableReply(text: string): string {
     .join("\n");
 }
 
-// A trailing period on these ends an abbreviation, not a sentence ("Dr.").
 const SPEECH_ABBREVIATIONS = new Set([
   "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "eg",
   "ie", "approx", "dept", "est", "fig", "no", "vol", "inc", "ltd", "co",
@@ -139,7 +138,6 @@ function sentenceSpans(text: string): SpokenSentence[] {
       lead = null;
     }
     const prev = out[out.length - 1];
-    // Punctuation alone ("...", "--") is no request of its own.
     if (!speakable(part.text)) {
       if (prev === undefined) lead = part;
       else join(prev, part);
@@ -148,16 +146,14 @@ function sentenceSpans(text: string): SpokenSentence[] {
     if (prev !== undefined) {
       const tail = prev.text.replace(/["'”’»)\]]+$/, "");
       const word = /([A-Za-z]+)\.$/.exec(tail)?.[1]?.toLowerCase();
-      // "J. Smith", "John F. Kennedy" are names; "pick option A. Then" is a boundary.
       const nameInitial =
         /(?:^|(?:^|\s)(?:[A-Z][a-z]+|[A-Z]\.)\s)[A-Z]\.$/.test(tail) && /^[A-Z][a-z]/.test(part.text);
       const initial = /(^|\s)[A-Za-z]\.$/.test(tail) && /^[A-Za-z]\./.test(part.text);
-      // "etc. Then I left": these also end sentences, so only a lowercase word or digit continues one.
+      // "etc."-like words join only before lowercase or a digit.
       const abbrev =
         word !== undefined &&
         SPEECH_ABBREVIATIONS.has(word) &&
         (!SENTENCE_FINAL_ABBREVIATIONS.has(word) || /^[a-z\d]/.test(part.text));
-      // "The U.S. is large", "e.g. the docs": a lowercase word after an initialism continues it.
       const initialism = /(?:^|\s)(?:[A-Za-z]\.){2,}$/.test(tail) && /^[a-z]/.test(part.text);
       if (nameInitial || initial || abbrev || initialism) {
         join(prev, part);

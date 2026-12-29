@@ -3,6 +3,7 @@
 
 export const settingsHttp = {
   settings: {} as Record<string, unknown>,
+  savedSampling: null as Record<string, number> | "unavailable" | null,
   getResponses: [] as Array<
     Record<string, unknown> | Promise<Record<string, unknown>>
   >,
@@ -105,6 +106,14 @@ export async function authFetch(
   url: string,
   init?: { method?: string; body?: string },
 ): Promise<Response> {
+  if (url.startsWith("/api/settings/model-sampling-defaults")) {
+    const saved = settingsHttp.savedSampling;
+    return {
+      ok: saved !== "unavailable",
+      status: saved === "unavailable" ? 500 : 200,
+      json: async () => ({ defaults: {}, resolved: saved }),
+    } as Response;
+  }
   if (init?.method === "PATCH" && settingsHttp.patchStatus !== 200) {
     return { ok: false, status: settingsHttp.patchStatus } as Response;
   }

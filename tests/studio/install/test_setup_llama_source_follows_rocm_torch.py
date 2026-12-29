@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""setup.sh's llama.cpp source build follows ROCm torch on a mixed NVIDIA+AMD host, by the same
-rule (install_llama_prebuilt.py --follows-rocm-torch) the prebuilt path applies."""
-
 import shutil
 import subprocess
 import sys
@@ -46,8 +43,6 @@ def _build_backend(
     hipcc = True,
     env = None,
 ):
-    """Run the GPU probe gate and the source-build backend choice for real, with the probes
-    pinned and a fake torch on PYTHONPATH; prints the backend the build would use."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     probe = _between(
         src,
@@ -91,8 +86,9 @@ def _build_backend(
 FORCE = {"UNSLOTH_FORCE_ROCM_TORCH": "1"}
 
 
-def test_mixed_host_with_force_builds_hip(tmp_path):
-    assert _build_backend(tmp_path, nvidia = True, amd = True, env = FORCE) == "rocm"
+@pytest.mark.parametrize("torch, expected", [("rocm", "rocm"), ("cuda", "cuda")])
+def test_mixed_host_with_force_builds_for_the_installed_torch(tmp_path, torch, expected):
+    assert _build_backend(tmp_path, nvidia = True, amd = True, torch = torch, env = FORCE) == expected
 
 
 def test_mixed_host_with_rocm_torch_installed_builds_hip(tmp_path):
@@ -114,26 +110,30 @@ def test_mixed_host_without_force_builds_cuda(tmp_path, value):
     ],
 )
 def test_an_explicit_backend_keeps_the_rocm_torch_rule_out(tmp_path, extra):
-    assert _build_backend(tmp_path, nvidia = True, amd = True, env = {**FORCE, **extra}) == "cuda"
+    env = {**FORCE, **extra}
+    assert _build_backend(tmp_path, nvidia = True, amd = True, torch = "rocm", env = env) == "cuda"
 
 
 def test_auto_backend_still_follows_rocm_torch(tmp_path):
     env = {**FORCE, "UNSLOTH_LLAMA_CPP_BACKEND": "auto"}
-    assert _build_backend(tmp_path, nvidia = True, amd = True, env = env) == "rocm"
+    assert _build_backend(tmp_path, nvidia = True, amd = True, torch = "rocm", env = env) == "rocm"
 
 
 def test_mixed_host_without_hipcc_falls_back_to_cuda_not_cpu(tmp_path):
-    assert _build_backend(tmp_path, nvidia = True, amd = True, hipcc = False, env = FORCE) == "cuda"
+    assert (
+        _build_backend(tmp_path, nvidia = True, amd = True, torch = "rocm", hipcc = False, env = FORCE)
+        == "cuda"
+    )
 
 
 @pytest.mark.parametrize(
     "nvidia, amd, expected",
     [
-        (True, False, "cuda"),  # stale ROCm torch on an NVIDIA-only host keeps CUDA
+        (True, False, "cuda"),
         (False, True, "rocm"),
         (False, False, "cpu"),
     ],
 )
 @pytest.mark.parametrize("env", [{}, FORCE])
 def test_single_vendor_hosts_are_unchanged(tmp_path, nvidia, amd, expected, env):
-    assert _build_backend(tmp_path, nvidia = nvidia, amd = amd, env = env) == expected
+    assert _build_backend(tmp_path, nvidia = nvidia, amd = amd, torch = "rocm", env = env) == expected

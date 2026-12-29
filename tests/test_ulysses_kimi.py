@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for Kimi-Linear / Kimi K3 (KDA + MLA), on CPU gloo ranks.
-
-Kimi ships remote modeling code, so the layers here are stand-ins with the remote class names and
-attribute layout, and a plain full-sequence torch reference forward.
-"""
+"""Stand-ins for Kimi's remote modeling code, with the same class names and layout."""
 
 import os
 import tempfile
@@ -29,8 +25,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS  # noqa: E402
 HIDDEN, HEADS, HEAD_DIM, VOCAB = 32, 4, 8, 64
 
 
-# moonshotai/Kimi-Linear-48B-A3B-Instruct modeling_kimi.py, verbatim: the MoE MLPs, the gate that adds its score
-# bias in place to the sigmoid output, and the inference-only sparse block (Unsloth's remote MoE shim trains it).
+# From moonshotai/Kimi-Linear-48B-A3B-Instruct modeling_kimi.py, verbatim.
 _HUB_KIMI_MOE_SRC = r'''
 from __future__ import annotations
 import math
@@ -294,7 +289,7 @@ def _hub_kimi_moe_module(name = "transformers_modules.tiny_kimi_cp.modeling_kimi
 
 
 class _Config(types.SimpleNamespace):
-    # Stands in for a PretrainedConfig: PEFT 0.18 reads model.config.to_dict().
+    # PEFT 0.18 reads model.config.to_dict().
     def to_dict(self):
         return dict(vars(self))
 
@@ -398,8 +393,7 @@ class KimiDeltaAttention(nn.Module):
         o = self.o_norm(o, gate.view(shape))
         o = self.o_proj(o.reshape(bsz, seq, -1))
         if attention_mask is not None:
-            # The hub layer unpads on the 2D mask and pad_input leaves zero rows at the padding; with
-            # right padding the causal conv and scan never carry it into the real tokens.
+            # The hub layer leaves zero rows at padding; right padding never reaches real tokens.
             o = o * attention_mask[:, -seq:, None].to(o.dtype)
         return o
 
@@ -414,7 +408,7 @@ def eager_attention_forward(
     dropout = 0.0,
     **kwargs,
 ):
-    # The hub modeling file's own eager attention (Ulysses swaps this module global).
+    # Ulysses swaps this module global.
     weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
         weights = weights + attention_mask[:, :, :, : key.shape[-2]]
@@ -429,14 +423,12 @@ def _causal_mask(
 ):
     mask = torch.full((length, length), torch.finfo(dtype).min, dtype = dtype).triu(1)[None, None]
     if padding is not None:
-        # As transformers' create_causal_mask (sdpa / eager): padded keys are masked for every query,
-        # so a padding query attends its row's real keys.
         mask = mask.masked_fill(padding[:, None, None, :] == 0, torch.finfo(dtype).min)
     return mask
 
 
 class KimiMLAAttention(nn.Module):
-    # No RoPE (mla_use_nope); query / key heads 12 wide, value heads 8.
+    # No RoPE; query and key heads are 12 wide, value heads 8.
     def __init__(self, config, k3):
         super().__init__()
         self.config = config
@@ -491,7 +483,7 @@ class _Layer(nn.Module):
         super().__init__()
         self.self_attn = KimiDeltaAttention(k3) if linear else KimiMLAAttention(config, k3)
         if moe is not None:
-            self.block_sparse_moe = moe  # the hub KimiSparseMoeBlock
+            self.block_sparse_moe = moe
         else:
             self.mlp = nn.Sequential(
                 nn.Linear(HIDDEN, 2 * HIDDEN), nn.SiLU(), nn.Linear(2 * HIDDEN, HIDDEN)
@@ -541,7 +533,7 @@ class _KimiForCausalLM(nn.Module):
             blocks = [hub.KimiSparseMoeBlock(moe_config) for _ in blocks]
             for block in blocks:
                 with torch.no_grad():
-                    block.gate.e_score_correction_bias.normal_(0, 0.3)  # nonzero, as trained
+                    block.gate.e_score_correction_bias.normal_(0, 0.3)
                     block.gate.e_score_correction_bias[-2:] = -5.0  # two experts no token picks
         self.model = nn.Module()
         self.model.layers = nn.ModuleList(
@@ -562,7 +554,6 @@ class _KimiForCausalLM(nn.Module):
         h = self.embed(input_ids)
         for layer in self.model.layers:
             if self.gc:
-                # As HF gradient checkpointing runs under DDP: non-reentrant, recomputed in backward.
                 from torch.utils.checkpoint import checkpoint
                 h = checkpoint(layer, h, attention_mask, use_reentrant = False)
             else:
@@ -665,18 +656,15 @@ def test_ulysses_kimi_gradients_match_one_rank(k3):
 
 
 def test_shard_local_kimi_delta_is_wrong():
-    # Negative control: the stock forward on a sequence shard restarts the scan at the shard seam.
     with pytest.raises(Exception, match = "AssertionError"):
         _spawn(_parity_worker, 2, False, True)
 
 
 def _shard_local(fn, size, *xs):
-    # Negative-control helper: run fn on each sequence shard separately, as a shard-local layer would.
     n = xs[0].shape[1] // size
     return torch.cat([fn(*(x[:, i * n : (i + 1) * n] for x in xs)) for i in range(size)], dim = 1)
 
 
-# Deliberately broken copies of ulysses_kimi_delta_forward: each must fail the parity check.
 _BROKEN = {
     "shard_local_scan": (
         (
@@ -725,9 +713,7 @@ def _audit_batch(
     seed,
     seq = 13,
 ):
-    """Right padded rows of unequal length. "full": every valid token is a label. "seam": labels
-    stop one token after the CP=2 seam (position 7), so the label at 6 crosses it and every shard
-    from the second on has none."""
+    """ "seam": labels stop one token past the CP=2 seam, so later shards have none."""
     ids = torch.randint(0, VOCAB, (2, seq), generator = torch.Generator().manual_seed(seed))
     mask = torch.ones_like(ids)
     mask[0, 11:] = 0
@@ -741,7 +727,6 @@ def _audit_batch(
 def _inject_lora(model, experts = False):
     from peft import LoraConfig, inject_adapter_in_model
 
-    # The hub MoE: routed experts w1 / w2 / w3, the shared expert gate / up / down.
     expert_targets = ["w1", "w2", "w3", "gate_proj", "up_proj", "down_proj"] if experts else []
     targets = expert_targets + [
         "q_proj",
@@ -760,7 +745,7 @@ def _inject_lora(model, experts = False):
         param.requires_grad_("lora_" in name)
         if "lora_B" in name:
             with torch.no_grad():
-                param.normal_(0, 0.2)  # nonzero B: the adapters change the forward
+                param.normal_(0, 0.2)
     return model
 
 
@@ -788,8 +773,7 @@ def _audit_worker(
     shifts = [F.pad(labels, (0, 1), value = -100)[:, 1:] for _, _, labels in batches]
     count = sum(shift.ne(-100).sum() for shift in shifts)
 
-    # Independent single-process fp64 reference over every DP replica's batch. masked: the delta
-    # layers see the 2D padding mask as the hub model passes it (CP's decoder hook drops it).
+    # CP's decoder hook drops the 2D padding mask that delta layers see in the hub model.
     for (ids, mask, _), shift in zip(batches, shifts):
         _loss(
             model(input_ids = ids, attention_mask = mask if masked else None).logits, shift, count
@@ -814,9 +798,9 @@ def _audit_worker(
         local_labels = inputs["shift_labels"].ne(-100).sum()
         _loss(out.logits, inputs["shift_labels"], count).backward()
     if kind == "seam" and cp_rank * inputs["input_ids"].shape[1] >= 7:
-        assert local_labels == 0  # this shard trains on nothing of its own
+        assert local_labels == 0
     for (name, param), ref in zip(model.named_parameters(), reference.parameters()):
-        # None vs zero vs value, per rank: DDP needs every rank to agree with the reference.
+        # DDP needs every rank to agree with the reference on None vs zero vs value.
         assert (param.grad is None) == (ref.grad is None), name
         if param.grad is None:
             continue
@@ -865,8 +849,6 @@ def _audit_worker(
     ],
 )
 def test_ulysses_kimi_matches_fp64_reference(k3, world, cp_size, kind, lora):
-    """Padded rows of unequal length, a shard without labels, a label across the seam, LoRA with
-    nonzero B, one AdamW step: CP=2, CP=4 and DP2 x CP2 against one fp64 process."""
     _spawn(_audit_worker, world, k3, cp_size, kind, lora, None)
 
 
@@ -881,8 +863,6 @@ def test_ulysses_kimi_matches_fp64_reference(k3, world, cp_size, kind, lora):
     ],
 )
 def test_broken_kimi_delta_shards_fail_the_reference(broken, k3):
-    # Negative controls: a scan or conv restarted at the seam, another rank's per-head decay
-    # parameters, or K3's lower-bounded gate read as the standard one.
     with pytest.raises(Exception, match = "not close"):
         _spawn(_audit_worker, 2, k3, 2, "full", False, broken)
 
@@ -893,14 +873,11 @@ def test_broken_kimi_delta_shards_fail_the_reference(broken, k3):
     ids = ["linear-cp2", "k3-cp4"],
 )
 def test_right_padded_kimi_under_cp_matches_a_masked_one_process(k3, world, cp_size):
-    """Under CP (issue 16862) Kimi delta layers get no padding mask; right padding is still exact
-    since the scan is causal"""
+    """Under CP (issue 16862) Kimi delta layers get no padding mask; right padding stays exact."""
     _spawn(_audit_worker, world, k3, cp_size, "full", True, None, True)
 
 
 def test_the_padding_mask_changes_only_padded_positions_of_kimi_delta():
-    # The control for the test above: the reference's mask is engaged (padded positions change)
-    # and real tokens do not depend on the right padding after them.
     model = _model(False).double()
     ids, mask, _ = _audit_batch("full", seed = 0)
     with torch.no_grad():
@@ -921,8 +898,6 @@ def test_left_padded_rows_are_refused_under_cp():
 
 
 def _moe_worker(rank, world, cp_size, precision, attn, gc):
-    """Kimi-Linear with the hub MoE block (shimmed by Unsloth) under Ulysses: fp64 against one
-    process over every DP replica's batch, the idle-expert hook, one AdamW step."""
     import copy
 
     ad.HAS_FLASH_ATTENTION = False
@@ -970,12 +945,9 @@ def _moe_worker(rank, world, cp_size, precision, attn, gc):
             attention_mask = inputs["attention_mask"],
         )
         _loss(out.logits, inputs["shift_labels"], count).backward()
-    # Engaged: KDA and MLA ran their Ulysses routes, the MoE ran every expert (forward and, with
-    # checkpointing, the recompute).
     assert calls["kda"] >= 2 and calls["mla"] >= 1 and calls["experts"] >= 3, calls
     trainable = [p for p in model.parameters() if p.requires_grad]
     for param in trainable:
-        # Every expert ran under CP, so DDP reduces a gradient for every trainable parameter.
         assert param.grad is not None
         dist.all_reduce(param.grad)
     optimizer = torch.optim.AdamW(trainable, lr = 1e-2, eps = 1e-4, weight_decay = 0.1)
@@ -1021,8 +993,6 @@ def _moe_worker(rank, world, cp_size, precision, attn, gc):
     ],
 )
 def test_kimi_moe_under_ulysses_matches_one_process(precision, attn, gc, world, cp_size):
-    """The parallel_capabilities evidence for Kimi-Linear MoE x context parallel (aux loss off):
-    hub MoE block + gate (in-place score bias), KDA and MLA layers, right padded rows."""
     _spawn(_moe_worker, world, cp_size, precision, attn, gc)
 
 
@@ -1033,7 +1003,6 @@ def _pad_route_worker(rank, world, precision, attn, control):
     ad.HAS_FLASH_ATTENTION = False
     ad.HAS_XFORMERS = False
     if control:
-        # Negative control: the Ulysses mixers leave padding as the unmasked shards compute it.
         cp.ContextParallelManager.caller_pad_lengths = lambda self, bsz, total: None
     model = _model(False, moe = 128, attn = attn).double()
     if precision != "full":
@@ -1056,7 +1025,7 @@ def _pad_route_worker(rank, world, precision, attn, control):
         optimizer.zero_grad(set_to_none = True)
         ref_optimizer.zero_grad(set_to_none = True)
         _loss(reference(input_ids = ids, attention_mask = mask).logits, shift, count).backward()
-        # An expert only padding routes to: a gradient of zeros (not None) in one process.
+        # An expert only padding routes to gets zero gradients, not None, in one process.
         pad_only += sum(
             p.grad is not None and not p.grad.any()
             for n, p in reference.named_parameters()
@@ -1082,7 +1051,6 @@ def _pad_route_worker(rank, world, precision, attn, control):
         for (name, param), ref in zip(model.named_parameters(), reference.parameters()):
             if (param.grad is None) != (ref.grad is None):
                 bad.append((step, name, "grad None vs zero"))
-            # The CP scan runs in fp32 (as fla does), the reference in fp64.
             elif param.grad is not None and not torch.allclose(param.grad, ref.grad, 1e-4, 1e-6):
                 bad.append((step, name, "grad"))
             if not torch.allclose(param, ref, rtol = 1e-5, atol = 1e-5):
@@ -1116,14 +1084,12 @@ def test_kimi_caller_padding_routes_experts_as_one_process(precision, attn, worl
 
 @pytest.mark.parametrize("world", [2, 4], ids = ["cp2", "cp4"])
 def test_unmasked_caller_padding_misroutes_experts(world):
-    # The control for the test above: without the single-process padding activations it diverges.
     with pytest.raises(Exception, match = "CP diverges from one process"):
         _spawn(_pad_route_worker, world, "full", "sdpa", True)
 
 
 def test_flash_caller_padding_rows_are_zero_as_unpadded_flash():
-    # transformers' flash path unpads on the 2D mask and pads the output back with zeros; a sliding
-    # window under sdpa / eager is left as is (documented), real rows never change.
+    # Flash zeroes padding rows; sliding window masks under sdpa / eager are left as is.
     out = torch.randn(2, 6, 3, 4)
     q = k = v = torch.randn(2, 3, 6, 4)
 
@@ -1217,7 +1183,6 @@ def test_kimi_gates():
     # MLA runs main's generic Ulysses route: its forward calls ALL_ATTENTION_FUNCTIONS.
     assert uh.is_hf_registry_attention(model.model.layers[1].self_attn)
 
-    # An attention class next to the delta layers that bypasses the registry still blocks CP.
     def own_kernel(
         self,
         hidden_states,

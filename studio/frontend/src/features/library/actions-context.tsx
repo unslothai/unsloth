@@ -15,6 +15,7 @@ export interface LibraryActions {
   openFolder: (folderId: string) => void;
   chatAbout: (target: LibraryTarget) => void;
   editImage: (item: LibraryItem) => void;
+  makeVideo: (item: LibraryItem) => void;
   toggleFavorite: (item: LibraryItem) => void;
   download: (item: LibraryItem) => void;
   rename: (target: LibraryTarget) => void;
@@ -25,7 +26,6 @@ export interface LibraryActions {
 
 const LibraryActionsContext = createContext<LibraryActions | null>(null);
 
-/** One object until the folders change, so a render of the page does not redraw every card; it runs the newest actions. */
 export function LibraryActionsProvider({ value, children }: { value: LibraryActions; children?: ReactNode }) {
   const actions = useSteadyActions(value);
   const { folders } = value;

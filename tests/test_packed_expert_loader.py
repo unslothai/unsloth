@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Per-expert compressed-tensors NVFP4 / MXFP8 checkpoints load into packed fused expert stacks (transformers 5):
-the exact checkpoint bytes, no missing / unexpected keys, a 16-bit kill switch, and a plain-transformers baseline
-that shows the defect (NVFP4 experts scaled by their global scale, MXFP8 experts failing to convert)."""
 
 import json
 import os
@@ -349,9 +346,17 @@ def test_offloaded_device_maps_keep_transformers_path(tmp_path):
     class _Q:
         quantization_config = None
 
-    pel._before_loading(
-        _Q(), model, [os.path.join(tmp_path, "model.safetensors")], {"model": "cpu", "lm_head": 0}
-    )
+    before = [
+        _Q(),
+        model,
+        [os.path.join(tmp_path, "model.safetensors")],
+        {"model": "cpu", "lm_head": 0},
+    ]
+    if pel._transformers_scales_experts():
+        pel._before_loading(*before)
+    else:
+        with pytest.raises(pel._ExpertsWouldBeRandom, match = "wrong before transformers 5.15"):
+            pel._before_loading(*before)
     assert pel._PLAN_ATTR not in model.__dict__
     assert "gate_up_proj" in model.model.layers[0].mlp.experts._parameters
 
@@ -403,8 +408,7 @@ def test_malformed_scales_are_refused(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("pread", ["1", "0"])
 def test_packed_experts_read_with_pread_where_wanted(checkpoint, monkeypatch, pread):
-    """UNSLOTH_SAFETENSORS_PREAD=1 (what a unified-memory GPU gets by default) opens every expert shard with pread,
-    0 keeps mmap; the installed bytes are the checkpoint's either way."""
+    """UNSLOTH_SAFETENSORS_PREAD=1 is what a unified-memory GPU gets by default."""
     import sys
 
     import safetensors

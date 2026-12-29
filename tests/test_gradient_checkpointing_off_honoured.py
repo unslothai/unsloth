@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""use_gradient_checkpointing = False must survive TRL's SFTConfig(gradient_checkpointing = True) default.
-
-The end to end test trains a tiny Qwen3 LoRA on CPU through the real Unsloth-patched SFTTrainer and counts
-torch checkpoint calls and decoder-layer forwards during train(), so it proves what ran, not only a flag.
-"""
-
 from __future__ import annotations
 
 import importlib.util

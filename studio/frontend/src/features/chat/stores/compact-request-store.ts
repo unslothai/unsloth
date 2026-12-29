@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 
-// Session only: the server's compaction record is what persists.
+// Session only: the server's compaction record persists.
 export interface CompactRequestState {
   requested: Record<string, true>;
   request: (threadId: string) => void;

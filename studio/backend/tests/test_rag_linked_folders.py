@@ -1225,8 +1225,7 @@ def test_identities_round_trip_across_the_sqlite_integer_boundary(value):
 def test_reauthorizing_encodes_a_root_identity_above_the_sqlite_maximum(
     rag_home, stub_embeddings, monkeypatch
 ):
-    """A Windows volume serial fills all 64 bits, so half the values overflow SQLite INTEGER;
-    reauthorize writes root_device with its own UPDATE too."""
+    """Windows volume serials use all 64 bits, which can overflow SQLite INTEGER."""
     source, folder = _folder(rag_home)
     (source / "notes.txt").write_text("kept across the remount", encoding = "utf-8")
     assert _run(folder["id"])["status"] == "completed"
@@ -1957,7 +1956,6 @@ def test_project_delete_runs_before_best_effort_rag_cleanup(monkeypatch):
     calls = []
     monkeypatch.setattr(chat_history, "get_chat_project", lambda project_id: project)
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda **kwargs: [])
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
 
     def delete(*args, **kwargs):
         calls.append(("delete", threading.get_ident()))
@@ -2002,7 +2000,6 @@ def test_project_post_commit_file_failure_still_retires_rag(monkeypatch):
 
     monkeypatch.setattr(chat_history, "get_chat_project", get_project)
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda **kwargs: [])
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
     monkeypatch.setattr(chat_history, "delete_chat_project", delete)
     monkeypatch.setattr(chat_history, "_delete_project_rag_sources", cleanup)
 
@@ -2673,8 +2670,6 @@ def test_a_project_recreated_during_delete_keeps_its_rag_scope(rag_home, monkeyp
 def test_the_purge_is_skipped_for_a_project_recreated_after_the_ownership_check(
     rag_home, monkeypatch
 ):
-    """Delete must recheck ownership before purging; only the tombstone may be written before that
-    recheck, since an abort must undo everything the pass did."""
     from routes import chat_history
 
     scope = store.project_scope("p1")
@@ -2971,8 +2966,7 @@ def test_retirement_leaves_a_folder_linked_after_the_ownership_check(rag_home):
 
 @requires_sqlite_vec
 def test_the_ownership_bound_survives_a_clock_that_cannot_separate_the_two(rag_home, monkeypatch):
-    """Windows clocks tick about 15.6 ms, so two links can share a timestamp; a clock bound must
-    guess, and a wrong guess retires the folders of a recreated project for good."""
+    """Windows clocks tick about 15.6 ms, so two links can share a timestamp."""
     scope = store.project_scope("p1")
     monkeypatch.setattr(folder_sync, "_now", lambda: "2026-01-01T00:00:00+00:00")
     for name in ("before-check", "after-check"):
@@ -3525,6 +3519,38 @@ def test_periodic_sync_waits_for_ocr_before_retrying_unchanged_scan(
     assert attempts == ([1, 1] if provider == "tesseract" else [1])
     with _connection() as conn:
         assert store.search_lexical(conn, folder["scope"], "zebra", 5)
+
+
+@requires_sqlite_vec
+def test_a_partly_read_scan_is_read_again_once_ocr_can_read_it(
+    rag_home, stub_embeddings, monkeypatch
+):
+    from core.rag import captioner, config, pdf_ocr
+    from .test_pdf_local_ocr import scanned_pdf
+
+    monkeypatch.setattr(config, "OCR_SCANNED", True)
+    monkeypatch.setattr(config, "CAPTION_IMAGES", False)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    monkeypatch.setattr(pdf_ocr, "local_ocr_configured", lambda: False)
+    monkeypatch.setattr(pdf_ocr, "ocr_pages", lambda *a, **kw: {})
+    source, folder = _folder(rag_home)
+    scanned_pdf(source / "mixed.pdf", mixed = True)
+    reads = []
+    parse = ingestion.parsers.parse
+    monkeypatch.setattr(ingestion.parsers, "parse", lambda path: reads.append(path) or parse(path))
+
+    def sync():
+        assert _run(folder["id"])["status"] == "completed"
+        return len(reads)
+
+    assert sync() == 1
+    assert sync() == 1
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+    monkeypatch.setattr(captioner, "_ocr_one", lambda *a: None)
+    assert sync() == 2
+    assert sync() == 2
+    with _connection() as conn:
+        assert store.search_lexical(conn, folder["scope"], "quokka", 5)
 
 
 def test_recent_scan_failure_keeps_its_retry_window_when_ocr_comes_and_goes():

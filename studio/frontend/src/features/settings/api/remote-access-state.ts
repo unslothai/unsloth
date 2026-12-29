@@ -18,7 +18,6 @@ export type RemoteAccessStatus = {
   error: string | null;
   autoStart: boolean;
   defaultAutoStart: boolean;
-  // Tool calls and local-command MCP servers on the public URL; off until the owner allows them.
   allowTools: boolean;
   allowMcp: boolean;
   toolCallsPaused: boolean;
@@ -35,28 +34,17 @@ export type ApiRemoteAccessStatus = {
   state: RemoteAccessState;
   url?: string | null;
   error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_tools?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_mcp?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   tool_calls_paused?: boolean;
   available: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: RemoteAccessOwner;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_stop: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   block_reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   password_pending?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   streaming_supported: boolean;
 };
 
@@ -143,8 +131,6 @@ export function remoteAccessStopDisconnectsOrigin(
   );
 }
 
-// After a self-stop, polls reporting "stopping" must not overwrite the terminal off; one that can
-// still stop the connector means teardown was abandoned, so polls lead again.
 export function remoteAccessSelfStopPoll(
   next: RemoteAccessStatus,
   expectingDisconnect: boolean,

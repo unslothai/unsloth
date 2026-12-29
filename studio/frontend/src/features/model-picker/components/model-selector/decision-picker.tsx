@@ -149,7 +149,6 @@ export function DecisionPicker({
           loaded={selected && state === "loaded"}
           onClick={() => m.available && onPick(m.name)}
           capabilities={NO_CAPABILITIES}
-          hideOwner={true}
           tags={tags}
           quantChip={m.gguf ? `GGUF ${m.gguf}` : null}
           alignMeta={m.kind === "catalog" ? undefined : "device"}

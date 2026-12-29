@@ -5,7 +5,7 @@ import { UNPAINTED_REOPEN_MS } from "./stream-pacing";
 
 export type ToolOutputBuffer = {
   append(key: string, text: string): void;
-  /** Writes everything held now; call before reading or clearing the store. */
+  /** Flush before read or clear. */
   flush(): void;
 };
 
@@ -25,14 +25,12 @@ export function createToolOutputBuffer(store: {
     const pending = [...held];
     held.clear();
     for (const [key, text] of pending) {
-      // Cleared since: the clear covered this text too.
       if (store.has(key)) store.append(key, text);
     }
   };
 
   return {
     append(key, text) {
-      // The first text opens the pane and its group, so it never waits.
       if (!store.has(key)) {
         held.delete(key);
         store.append(key, text);
@@ -41,7 +39,7 @@ export function createToolOutputBuffer(store: {
       held.set(key, (held.get(key) ?? "") + text);
       if (frame !== undefined) return;
       frame = requestAnimationFrame(flush);
-      // A hidden tab paints no frames.
+      // Hidden tabs skip rAF.
       timer = setTimeout(flush, UNPAINTED_REOPEN_MS);
     },
     flush,

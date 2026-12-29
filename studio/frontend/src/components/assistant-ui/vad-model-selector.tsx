@@ -55,7 +55,6 @@ export const VadModelSelector: FC<VadModelSelectorProps> = ({
               loaded={loaded && value === d.id}
               onClick={() => onValueChange(d.id)}
               capabilities={NO_CAPABILITIES}
-              hideOwner={true}
               tags={["CPU"]}
             />
           ))}

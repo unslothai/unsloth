@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool names arrive whole (llama-server) or in fragments (OpenAI); usage must be counted once."""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +42,6 @@ def _name_fragment(
     fragment: str,
     call_id: str = "c1",
 ) -> str:
-    """One delta carrying part of a tool call's name."""
     return "data: " + json.dumps(
         {
             "choices": [
@@ -203,7 +200,6 @@ def test_an_incremental_name_is_joined(executed):
 
 
 def test_a_single_whole_name_still_runs(executed):
-    """The common case: one delta carrying the entire name."""
     transport = FakeTransport(
         [
             [
@@ -219,7 +215,6 @@ def test_a_single_whole_name_still_runs(executed):
 
 
 def test_a_name_arriving_one_character_at_a_time_is_joined(executed):
-    """The degenerate incremental case, which must still reassemble."""
     transport = FakeTransport(
         [
             [_name_fragment(0, char) for char in "web_search"]
@@ -249,7 +244,7 @@ def _usage_chunks(lines: list[str]) -> list[dict]:
 
 
 def test_usage_riding_on_a_content_chunk_is_counted_once(executed):
-    """Strip usage from chunks that carry a choice, since the loop's summed usage already counts it."""
+    """The loop's summed usage already counts usage on chunks that carry a choice."""
     content_with_usage = "data: " + json.dumps(
         {
             "choices": [{"index": 0, "delta": {"content": "hello"}}],
@@ -268,7 +263,6 @@ def test_usage_riding_on_a_content_chunk_is_counted_once(executed):
 
 
 def test_usage_totals_still_sum_across_turns(executed):
-    """Stripping the relayed copy must not stop it being counted."""
     turn_one = "data: " + json.dumps(
         {
             "choices": [{"index": 0, "delta": {"content": "a"}}],
@@ -381,7 +375,7 @@ def test_a_provider_compaction_item_is_handed_to_the_next_round(executed):
     transport = FakeTransport(
         [[compaction, _name_fragment(0, "web_search"), _arguments(0, '{"query": "x"}'), _finish()]]
     )
-    # As the real transport does: the event is this server's own frame, not a provider's forgery.
+    # As the real transport does: this is the server's own frame, not a provider's forgery.
     transport.sanitizes_provider_frames = True
     _run(transport)
     assert transport.requests[0]["messages"] == [{"role": "user", "content": "hi"}]

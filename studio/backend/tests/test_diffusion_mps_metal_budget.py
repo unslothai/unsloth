@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple Silicon: the unified-memory refusal sizes against Metal's working set, not RAM minus a 20% reserve.
-
-The machine is a 24 GiB MacBook Air with every app closed: 16.8 GiB available and a 16 GiB Metal working set (two
-thirds of RAM). Weights are the Hub sizes of the unsloth GGUFs and of the bf16 Qwen3-4B text encoder and VAE every
-Z-Image and FLUX.2 Klein 4B load adds. Under the RAM reading Z-Image Q4_K_M was refused with "needs about 15 GB, only
-about 12 GB usable", the numbers in the report.
-"""
-
 from __future__ import annotations
 
 import types
@@ -66,7 +58,6 @@ def test_the_working_set_bounds_the_mps_reading(mac):
     memory = snapshot_device_memory(MPS)
     assert (memory.free_mib, memory.total_mib) == (WORKING_SET_MIB, WORKING_SET_MIB)
     assert memory.metal_working_set_mib == WORKING_SET_MIB
-    # 15% of the working set held back: 13.6 GiB, not 12.
     assert dm._safe_device_budget_mib(memory) == WORKING_SET_MIB - int(WORKING_SET_MIB * 0.15)
 
 
@@ -79,14 +70,14 @@ def test_available_ram_and_this_process_metal_still_bound_it(mac):
 
 
 def test_the_working_set_never_budgets_below_the_ram_reading(mac):
-    # 2 GiB already in Metal: 14,336 - 2,457 = 11,879 would undercut RAM minus 20% (12,288), so RAM stands.
+    # 2 GiB already in Metal would put the working-set budget below the RAM one, so RAM stands.
     mac["working_set"] = (WORKING_SET_MIB, 2_048)
     memory = snapshot_device_memory(MPS)
     assert (memory.free_mib, memory.metal_working_set_mib) == (AVAILABLE_MIB, None)
     assert dm._safe_device_budget_mib(memory) == AVAILABLE_MIB - int(RAM_MIB * 0.20)
 
 
-# Idle Macs with more RAM available than the working set (2/3 of RAM up to 32 GB, 3/4 above).
+# Idle Macs: (RAM GiB, available MiB, Metal working set MiB).
 IDLE_MACS = [
     (24, 19_456, 16_384),
     (32, 27_648, 21_845),
@@ -105,7 +96,6 @@ def test_an_idle_mac_keeps_every_load_the_ram_reading_admitted(
     mac["working_set"] = (working_set, 0)
     ram_budget = available - int(ram * 0.20)
     assert dm._safe_device_budget_mib(snapshot_device_memory(MPS)) == ram_budget
-    # A model needing exactly the RAM budget: admitted before the working set reading existed, so still admitted.
     plan = plan_diffusion_memory(
         target = MPS,
         device_memory = snapshot_device_memory(MPS),
@@ -146,7 +136,6 @@ def test_weights_past_the_working_set_budget_are_still_refused(mac, name):
     plan, message = _verdict(name)
     assert message is not None
     assert "the GPU can use right now" in message
-    # A lower quant does fit here (z-image Q2_K above), so the quant advice is the right one.
     assert "lower GGUF quant" in message
 
 
@@ -159,7 +148,6 @@ def test_close_figures_get_a_decimal_instead_of_reading_as_equal(mac):
 
 
 def test_the_encoder_floor_replaces_the_quant_advice_when_no_quant_can_fit(mac):
-    # A busy Mac: 9,000 - 2,457 leaves less than the 7.8 GiB of companions + overhead.
     mac["available"] = 9_000
     _, message = _verdict("z-image Q2_K")
     assert "text encoders and VAE alone need about 10 GB" in message

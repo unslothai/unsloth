@@ -14,7 +14,6 @@ export interface ChatRowActions {
   remove: () => void;
 }
 
-/** Set by the sidebar, which owns the rename and delete dialogs. */
 export const useChatRowActionsStore = create<{
   actionsFor: ((item: SidebarItem) => ChatRowActions) | null;
 }>(() => ({ actionsFor: null }));

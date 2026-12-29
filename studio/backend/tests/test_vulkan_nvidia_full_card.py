@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA's Vulkan driver takes about 3 GB more for cooperative matrix 2 after a few prompts. On an RTX 5090 planned to the
-last GB that memory moved to system RAM and the seventh request hung, so a nearly full card launches without it."""
+"""Cooperative matrix 2 uses ~3 GB more on NVIDIA Vulkan and can hang full cards."""
 
 from __future__ import annotations
 

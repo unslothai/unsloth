@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A skipif / xfail condition must not end in a bare ``torch.version.hip`` / ``torch.version.cuda``.
-
-Those are strings when set, and pytest evaluates a string condition as Python source: on a ROCm host
-``"7.13.99004"`` is a SyntaxError, so the test errors at setup instead of skipping (seen on a two-device ROCm run).
-Wrap them in ``bool()`` or compare with ``is not None``."""
+"""pytest evaluates a string condition as Python, so a bare version string can be a SyntaxError."""
 
 from __future__ import annotations
 
@@ -20,9 +16,7 @@ import pytest
 
 _TESTS = Path(__file__).resolve().parent
 _VERSION_ATTRS = ("hip", "cuda")
-# Only the spellings the scanner resolves: <torch>.version.hip / .cuda, ``from torch import version`` (parenthesised or
-# aliased too), ``import torch.version as v`` and ``from torch.version import ...``. Checked before parsing so ~1,800
-# modules stay cheap.
+# The prefilter must match every spelling the scanner resolves; it keeps parsing cheap.
 _CANDIDATE = re.compile(
     r"version\.(?:hip|cuda)\b|from\s+torch\s+import\s*\(?[\w\s,]*\bversion\b"
     r"|from\s+torch\.version\s+import|import\s+torch\.version\s+as\b"
@@ -30,13 +24,12 @@ _CANDIDATE = re.compile(
 
 
 class _Bindings(NamedTuple):
-    torch: frozenset[str] = frozenset({"torch"})  # names bound to the torch module
+    torch: frozenset[str] = frozenset({"torch"})
     version: frozenset[str] = frozenset()  # names bound to torch.version
     values: frozenset[str] = frozenset()  # names bound to the version strings themselves
 
 
 def _imported_names(tree: ast.AST, module: str, name: str) -> set[str]:
-    """Local names bound by ``from <module> import <name> [as x]``."""
     return {
         alias.asname or alias.name
         for node in ast.walk(tree)
@@ -47,7 +40,6 @@ def _imported_names(tree: ast.AST, module: str, name: str) -> set[str]:
 
 
 def _module_aliases(tree: ast.AST, module: str) -> set[str]:
-    """Names bound to ``module`` itself by ``import <module> as x`` (and ``import torch`` for torch)."""
     names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -64,7 +56,6 @@ def _bindings(tree: ast.AST) -> _Bindings:
         | (_module_aliases(tree, "torch.version") - {"torch"})
     )
     values = {n for attr in _VERSION_ATTRS for n in _imported_names(tree, "torch.version", attr)}
-    # ``hip = torch.version.hip`` (chains too): the name now holds the string.
     assigns = [
         (target.id, node.value)
         for node in ast.walk(tree)
@@ -88,7 +79,7 @@ def _is_version_string(node: ast.expr, bound: _Bindings) -> bool:
     if not (isinstance(node, ast.Attribute) and node.attr in _VERSION_ATTRS):
         return False
     owner = node.value
-    # <torch alias>.version.hip / .cuda, or <bound torch.version>.hip / .cuda; driver.version.hip is not torch's
+    # driver.version.hip is not torch's.
     return (
         isinstance(owner, ast.Attribute)
         and owner.attr == "version"
@@ -98,8 +89,7 @@ def _is_version_string(node: ast.expr, bound: _Bindings) -> bool:
 
 
 def _string_operands(condition: ast.expr, bound: _Bindings = _Bindings()) -> list[str]:
-    """Operands a condition can evaluate to as a version string: ``or`` can return any operand, ``and`` only its last
-    one, a conditional expression either branch; ``str(...)`` and f-strings around a version string are strings too."""
+    """`or` can return any operand, `and` only its last; str() and f-strings stay strings."""
     if isinstance(condition, ast.BoolOp):
         values = condition.values if isinstance(condition.op, ast.Or) else condition.values[-1:]
         return [found for value in values for found in _string_operands(value, bound)]
@@ -126,7 +116,6 @@ def _string_operands(condition: ast.expr, bound: _Bindings = _Bindings()) -> lis
 
 
 def _marker_conditions(node: ast.AST, mark_names: set[str] = frozenset()) -> list[ast.expr]:
-    """Conditions of a ``*.mark.skipif`` / ``*.mark.xfail`` marker; ``condition=`` overrides positionals."""
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -200,10 +189,10 @@ def test_ternaries_from_imports_and_marker_semantics(tmp_path, monkeypatch):
         test_no_skip_condition_can_evaluate_to_a_version_string()
     offenders = info.value.args[0] if info.value.args else str(info.value)
     assert "test_more.py:3: v.hip" in str(offenders)
-    assert "test_more.py:5" not in str(offenders)  # condition= wins over positionals
-    assert "test_more.py:8" not in str(offenders)  # imperative pytest.xfail takes a reason
-    assert "test_more.py:10: v.cuda" in str(offenders)  # from pytest import mark, walrus
-    assert "test_more.py:13: hv" in str(offenders)  # from torch.version import hip
+    assert "test_more.py:5" not in str(offenders)
+    assert "test_more.py:8" not in str(offenders)
+    assert "test_more.py:10: v.cuda" in str(offenders)
+    assert "test_more.py:13: hv" in str(offenders)
 
 
 def test_local_aliases_wrappers_and_foreign_version_attrs(tmp_path, monkeypatch):
@@ -230,11 +219,11 @@ def test_local_aliases_wrappers_and_foreign_version_attrs(tmp_path, monkeypatch)
     with pytest.raises(AssertionError) as info:
         test_no_skip_condition_can_evaluate_to_a_version_string()
     offenders = str(info.value)
-    assert "test_alias.py:6: rocm" in offenders  # assignment chain
-    assert "test_alias.py:8:" in offenders  # f-string
-    assert "test_alias.py:10: str(tv.cuda)" in offenders  # import torch.version as tv, str()
-    assert "test_alias.py:12" not in offenders  # not a torch binding
-    assert "test_alias.py:14" not in offenders  # bool() is fine
+    assert "test_alias.py:6: rocm" in offenders
+    assert "test_alias.py:8:" in offenders
+    assert "test_alias.py:10: str(tv.cuda)" in offenders
+    assert "test_alias.py:12" not in offenders
+    assert "test_alias.py:14" not in offenders
 
 
 def test_prefilter_keeps_every_resolved_spelling():
@@ -258,7 +247,7 @@ def test_no_skip_condition_can_evaluate_to_a_version_string():
             continue
         try:
             with warnings.catch_warnings():
-                warnings.simplefilter("ignore", SyntaxWarning)  # other files' escape sequences
+                warnings.simplefilter("ignore", SyntaxWarning)
                 tree = ast.parse(source)
         except SyntaxError:
             continue

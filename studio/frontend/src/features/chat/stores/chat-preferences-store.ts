@@ -40,6 +40,8 @@ export interface ChatPreferencesState {
   setFollowUpBehavior: (value: ComposerFollowUpBehavior) => void;
   confirmDeleteChats: boolean;
   setConfirmDeleteChats: (value: boolean) => void;
+  confirmDeleteMessages: boolean;
+  setConfirmDeleteMessages: (value: boolean) => void;
   alwaysDeleteChatFiles: boolean;
   setAlwaysDeleteChatFiles: (value: boolean) => void;
   showResponseModel: boolean;
@@ -70,7 +72,7 @@ export interface ChatPreferencesState {
   setNotifyWhenReplyFinishes: (value: boolean) => void;
   filesPanelCollapsed: boolean;
   setFilesPanelCollapsed: (value: boolean) => void;
-  /** New chat composer height, 0 (top) to 100 (docked at the bottom). */
+  /** New chat composer height, 0 (top) to 100 (bottom). */
   newChatComposerPosition: number;
   setNewChatComposerPosition: (value: number) => void;
   showTurnNavigation: boolean;
@@ -81,9 +83,9 @@ export interface ChatPreferencesState {
   setTemporaryChatByDefault: (value: boolean) => void;
 }
 
-// Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
+// Above the middle so a downward picker fits; higher on web for browser chrome.
 export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
-/** Either platform's default: settings sync between them, and web records from before 40 hold 45. */
+/** Both platform defaults: settings sync, and old web records hold 45. */
 export function isDefaultComposerPosition(value: number): boolean {
   return value === 45 || value === 40;
 }
@@ -118,6 +120,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       confirmDeleteChats: true,
       setConfirmDeleteChats: (confirmDeleteChats) =>
         set({ confirmDeleteChats }),
+      confirmDeleteMessages: true,
+      setConfirmDeleteMessages: (confirmDeleteMessages) =>
+        set({ confirmDeleteMessages }),
       alwaysDeleteChatFiles: false,
       setAlwaysDeleteChatFiles: (alwaysDeleteChatFiles) =>
         set({ alwaysDeleteChatFiles }),
@@ -179,7 +184,6 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           : persisted,
       merge: (persisted, current) => {
         const saved = persisted as Partial<ChatPreferencesState> | undefined;
-        // Records written before the three-state settings carry two booleans instead.
         const legacy = persisted as
           | {
               collapseThinkingByDefault?: unknown;
@@ -191,6 +195,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ...normalizeComposerPreferences(saved),
           shareComposerDraft: saved?.shareComposerDraft === true,
           confirmDeleteChats: saved?.confirmDeleteChats ?? true,
+          confirmDeleteMessages: saved?.confirmDeleteMessages ?? true,
           alwaysDeleteChatFiles: saved?.alwaysDeleteChatFiles ?? false,
           showResponseModel: saved?.showResponseModel ?? false,
           showLinkPreviews: saved?.showLinkPreviews !== false,
@@ -234,7 +239,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
 );
 
 syncAcrossWindows(useChatPreferencesStore);
-// Here, not in the setter: another window's switch arrives as a rehydrate, which skips setters.
+// Not in the setter: another window's switch rehydrates, which skips setters.
 useChatPreferencesStore.subscribe((state, prev) => {
   if (state.shareComposerDraft && !prev.shareComposerDraft) adoptCurrentDraft();
 });

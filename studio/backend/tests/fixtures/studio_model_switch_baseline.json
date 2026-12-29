@@ -40,6 +40,10 @@
   "bnb-4bit",
   "deepseek41"
  ],
+ "core/training/text_only_load.py": [
+  "_text",
+  "llama4_text"
+ ],
  "core/training/trainer.py": [
   "/LLM",
   "DeepseekOCR2ForCausalLM",
@@ -79,6 +83,10 @@
   "inkling2",
   "inkling2_loop",
   "latest",
+  "lfm3",
+  "lfm3_audio",
+  "lfm3_omni",
+  "lfm3_vl",
   "nemotron_h"
  ]
 }

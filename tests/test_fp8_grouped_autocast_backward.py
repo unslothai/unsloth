@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""FP8GroupedLinear dequant fallback: backward multiplies by exactly the weight values the forward bmm used."""
-
 import pytest
 import torch
 
@@ -44,7 +42,7 @@ def test_grouped_fp8_backward_uses_the_forward_weight_values(autocast, x_dtype, 
     weight, scale_inv, block_size = (
         t.to(device) if isinstance(t, torch.Tensor) else t for t in _weight(block)
     )
-    # Forward weights: one-hot rows of x read W[g, :, h] out of y exactly (products with 1, sums of zeros).
+    # One-hot rows of x read the forward weights out of y exactly.
     eye = (
         torch.eye(HIDDEN, dtype = x_dtype, device = device)
         .unsqueeze(1)
@@ -53,8 +51,7 @@ def test_grouped_fp8_backward_uses_the_forward_weight_values(autocast, x_dtype, 
     )
     with _autocast(device, autocast):
         y = fp8._FP8GroupedMM.apply(eye, weight, scale_inv, N_GROUPS, block_size, None)
-    w_forward = y.permute(1, 2, 0).float()  # (groups, out_per, hidden)
-    # Backward weights: a one-hot grad reads W[g, o, :] out of grad_x exactly.
+    w_forward = y.permute(1, 2, 0).float()
     x = torch.randn(OUT_PER, N_GROUPS, HIDDEN, device = device).to(x_dtype).requires_grad_()
     with _autocast(device, autocast):
         out = fp8._FP8GroupedMM.apply(x, weight, scale_inv, N_GROUPS, block_size, None)
@@ -67,5 +64,5 @@ def test_grouped_fp8_backward_uses_the_forward_weight_values(autocast, x_dtype, 
     )
     out.backward(grad)
     assert x.grad.dtype == x_dtype and x.grad.shape == x.shape
-    w_backward = x.grad.to(y.dtype).transpose(0, 1).float()  # (groups, out_per, hidden)
+    w_backward = x.grad.to(y.dtype).transpose(0, 1).float()
     assert torch.equal(w_backward, w_forward)

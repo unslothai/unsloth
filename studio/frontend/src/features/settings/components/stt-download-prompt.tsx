@@ -30,7 +30,6 @@ import {
 } from "../stores/stt-download-prompt-store";
 import { sttModelName, sttModelSize } from "../stores/voice-settings-store";
 
-/** emphasise the model name in translated copy; use plain text if absent */
 function highlightModel(text: string, model: string): ReactNode {
   const at = model ? text.indexOf(model) : -1;
   if (at === -1) return text;
@@ -43,7 +42,6 @@ function highlightModel(text: string, model: string): ReactNode {
   );
 }
 
-/** app-level confirmation mounted once so the mic can raise it before Voice settings opens */
 export function SttDownloadPrompt() {
   const t = useT();
   const pending = useSttDownloadPromptStore((s) => s.pending);
@@ -55,7 +53,7 @@ export function SttDownloadPrompt() {
   const shown = pending ?? lastShown;
   const pendingModel = shown?.model ?? null;
   const variant = shown?.ggufVariant ?? null;
-  // a package folder has no curated size, so read its quant's from the cached listing
+  // Package folders have no curated size, so read the cached listing.
   const [listedSize, setListedSize] = useState<{
     model: string;
     variant: string | null;
@@ -101,7 +99,6 @@ export function SttDownloadPrompt() {
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          {/* the glyph fills its viewBox, unlike the padded hugeicons, so size both together */}
           <AlertDialogMedia className="size-12">
             <MicIcon className="text-muted-foreground size-5" />
           </AlertDialogMedia>
@@ -111,22 +108,26 @@ export function SttDownloadPrompt() {
             })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {highlightModel(
-              pendingModel && size
-                ? t(
-                    voiceCopy
-                      ? "settings.voice.dictation.sttDownloadConfirmBodyVoice"
-                      : "settings.voice.dictation.sttDownloadConfirmBody",
-                    { model: sttModelName(pendingModel), size },
-                  )
-                : t(
-                    voiceCopy
-                      ? "settings.voice.dictation.sttDownloadConfirmBodyVoiceUnsized"
-                      : "settings.voice.dictation.sttDownloadConfirmBodyUnsized",
-                    { model: sttModelName(pendingModel ?? "") },
-                  ),
-              sttModelName(pendingModel ?? ""),
-            )}
+            {shown?.note
+              ? [shown.note, size && `About ${size}.`]
+                  .filter(Boolean)
+                  .join(" ")
+              : highlightModel(
+                  pendingModel && size
+                    ? t(
+                        voiceCopy
+                          ? "settings.voice.dictation.sttDownloadConfirmBodyVoice"
+                          : "settings.voice.dictation.sttDownloadConfirmBody",
+                        { model: sttModelName(pendingModel), size },
+                      )
+                    : t(
+                        voiceCopy
+                          ? "settings.voice.dictation.sttDownloadConfirmBodyVoiceUnsized"
+                          : "settings.voice.dictation.sttDownloadConfirmBodyUnsized",
+                        { model: sttModelName(pendingModel ?? "") },
+                      ),
+                  sttModelName(pendingModel ?? ""),
+                )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
