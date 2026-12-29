@@ -143,7 +143,7 @@ import {
   normalizeChatImage,
   readChatImageDataURL,
 } from "./image-normalize";
-import { isEditedPhoto, photoEditOf } from "./photo-edit";
+import { type PhotoEdit, isEditedPhoto, photoEditOf } from "./photo-edit";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import type { SideChatMessage } from "./lib/side-chat";
 import {
@@ -520,15 +520,8 @@ class VisionImageAdapter implements AttachmentAdapter {
   }): AsyncGenerator<PendingAttachment, void> {
     const edit = photoEditOf(picked);
     if (edit) {
-      // Before the server is asked about MCP, or Send would be open meanwhile.
-      yield {
-        id: edit.id,
-        type: "image",
-        name: picked.name,
-        contentType: picked.type,
-        file: picked,
-        status: { type: "running", reason: "uploading", progress: 0 },
-      };
+      yield* this.replace(picked, edit);
+      return;
     }
     const state = useChatRuntimeStore.getState();
     const checkpoint = state.params.checkpoint;
@@ -569,18 +562,17 @@ class VisionImageAdapter implements AttachmentAdapter {
         });
     const mcpToolOnlyState = await mcpToolOnlyEnabled();
     // Fail closed: this read may have missed a configured mapping.
-    if (mcpToolOnlyState === null && !edit) {
+    if (mcpToolOnlyState === null) {
       toast.error(MCP_LOOKUP_FAILED, { id: MCP_LOOKUP_FAILED });
       throw new Error(MCP_LOOKUP_FAILED);
     }
-    const mcpToolOnly = mcpToolOnlyState ?? edit?.toolOnly ?? false;
-    if (unavailableReason && !mcpToolOnly && !edit) {
+    const mcpToolOnly = mcpToolOnlyState;
+    if (unavailableReason && !mcpToolOnly) {
       toast.error(unavailableReason, { id: unavailableReason });
       throw new ImageInputUnavailableError(unavailableReason);
     }
     if (
       mcpToolOnly &&
-      !edit &&
       (picked.size > 10 * 1024 * 1024 ||
         (!MCP_TOOL_IMAGE_MIMES.includes(picked.type) &&
           convertedImageType(picked) === null))
@@ -591,7 +583,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       throw new Error(reason);
     }
 
-    if (mcpToolOnly && this.toolOnlyIds.size > 0 && !edit) {
+    if (mcpToolOnly && this.toolOnlyIds.size > 0) {
       const reason = "Only one image per message can go to MCP tools.";
       toast.error(reason, { id: reason });
       throw new Error(reason);
@@ -602,9 +594,8 @@ class VisionImageAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
-    if (edit && !edit.waits()) return;
     const attachment = {
-      id: edit?.id ?? crypto.randomUUID(),
+      id: crypto.randomUUID(),
       type: "image",
       name: picked.name,
       contentType: picked.type,
@@ -614,43 +605,70 @@ class VisionImageAdapter implements AttachmentAdapter {
     } satisfies PendingAttachment & { mcpToolOnly?: boolean };
     if (mcpToolOnly) this.toolOnlyIds.add(attachment.id);
     // Composer clears the draft before awaiting send(): read the photo now.
-    const prepared = (edit?.file ?? normalizeChatImage(picked)).then(async (file) => {
+    const prepared = normalizeChatImage(picked).then(async (file) => {
       if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
         throw new Error("The converted image is over the 10 MB limit for MCP tools.");
       }
       return { file, image: await readChatImageDataURL(file) };
     });
     // A draft switch can close the generator at the first yield, before await.
-    const held = prepared.catch(() => null);
-    this.prepared.set(attachment.id, held);
+    this.prepared.set(attachment.id, prepared.catch(() => null));
     yield {
       ...attachment,
       status: { type: "running", reason: "uploading", progress: 0 },
     };
     try {
       const { file } = await prepared;
-      // Removed, sent or edited while reading: yielding would restore the chip.
-      if (this.prepared.get(attachment.id) !== held) return;
-      if (edit) {
-        void replaceDraftFile(picked, file).then((stored) => {
-          if (!stored) toast.error(translate("chatComposer.toast.editedPhotoNotKept"));
-        });
-      }
+      // Removed or sent while reading: yielding would restore the chip.
+      if (!this.prepared.has(attachment.id)) return;
       yield { ...attachment, name: file.name, contentType: file.type, file };
     } catch (error) {
-      if (this.prepared.get(attachment.id) !== held) return;
-      if (edit) {
-        // The photo stays as it was, but nothing that waited for the edit may send it.
-        this.prepared.set(attachment.id, readChatImageDataURL(picked).then((image) => ({ file: picked, image }), () => null));
-        const unchanged: PendingAttachment & { editFailed: true } = { ...attachment, editFailed: true };
-        yield unchanged;
-        return;
-      }
-      this.prepared.delete(attachment.id);
+      if (!this.prepared.delete(attachment.id)) return;
       this.toolOnlyIds.delete(attachment.id);
       toast.error(error instanceof Error ? error.message : String(error));
       throw error;
     }
+  }
+
+  /** The newest edit owns the photo from here on, before anything is awaited: no older one can put its picture back. */
+  private async *replace(picked: File, edit: PhotoEdit): AsyncGenerator<PendingAttachment, void> {
+    const { id } = edit;
+    const flagged = mcpToolOnlyEnabled().then((now) => now ?? edit.toolOnly);
+    const prepared = Promise.all([flagged, edit.file]).then(async ([toolOnly, file]) => {
+      if (toolOnly && file.size > 10 * 1024 * 1024) {
+        throw new Error("The converted image is over the 10 MB limit for MCP tools.");
+      }
+      return { file, image: await readChatImageDataURL(file) };
+    });
+    edit.ready = prepared;
+    const held = prepared.catch(() => null);
+    this.prepared.set(id, held);
+    const owns = () => this.prepared.get(id) === held && edit.waits();
+    const chip = (file: File, toolOnly: boolean, status: PendingAttachment["status"]) => ({
+      id,
+      type: "image" as const,
+      name: file.name,
+      contentType: file.type,
+      file,
+      ...(toolOnly ? { mcpToolOnly: true } : {}),
+      status,
+    });
+    const running = { type: "running", reason: "uploading", progress: 0 } as const;
+    yield chip(picked, edit.toolOnly, running);
+    const toolOnly = await flagged;
+    if (!owns()) return;
+    if (toolOnly) this.toolOnlyIds.add(id);
+    yield chip(picked, toolOnly, running);
+    const made = await held;
+    const file = made?.file ?? (await edit.otherwise);
+    if (!owns()) return;
+    // What stays after a failure can be sent, but not by a Send that waited for the edit.
+    if (!made) this.prepared.set(id, readChatImageDataURL(file).then((image) => ({ file, image }), () => null));
+    void replaceDraftFile(picked, file).then((stored) => {
+      if (!stored) toast.error(translate("chatComposer.toast.editedPhotoNotKept"));
+    });
+    const status = { type: "requires-action", reason: "composer-send" } as const;
+    yield { ...chip(file, toolOnly, status), ...(made ? {} : { editFailed: true }) };
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {

@@ -5,9 +5,19 @@ import type { PictureEdit } from "@/components/image-viewer";
 import { MAX_CHAT_IMAGE_BYTES, normalizeChatImage } from "./image-normalize.ts";
 import { draftFileNow, replaceDraftFile } from "./utils/draft-files.ts";
 
-type PhotoEdit = { id: string; toolOnly: boolean; waits: () => boolean; file: Promise<File> };
+export type PhotoEdit = {
+  id: string;
+  toolOnly: boolean;
+  waits: () => boolean;
+  file: Promise<File>;
+  /** What the message keeps if this edit fails. */
+  otherwise: Promise<File>;
+  /** Set once a composer takes the edit: `file`, checked and read for the message. */
+  ready?: Promise<{ file: File }>;
+};
 const photoEdits = new WeakMap<File, PhotoEdit>();
 export const photoEditOf = (file: File): PhotoEdit | undefined => photoEdits.get(file);
+const resultOf = async ({ ready, file }: PhotoEdit): Promise<File> => (ready ? (await ready).file : file);
 const editedPhotos = new WeakSet<File>();
 export const isEditedPhoto = (file: File): boolean => editedPhotos.has(file);
 
@@ -37,24 +47,37 @@ export async function replacePhoto(
   // As PNG a photo is several times its size.
   const asJpeg = photo.type === "image/jpeg" && !cutout;
   const limit = mcpToolOnly ? 10 * 1024 * 1024 : MAX_CHAT_IMAGE_BYTES;
+  const earlier = photoEdits.get(photo);
   const file = picture(asJpeg ? "image/jpeg" : "image/png").then(async (made) => {
-    if (!made || made instanceof File) return made ?? photo;
+    if (!made) return earlier ? resultOf(earlier) : photo;
+    if (made instanceof File) return made;
     const { type } = made;
     let edited = new File([made], name.replace(/\.[^.]*$/, "") + (type === "image/jpeg" ? ".jpg" : type.replace("image/", ".")), { type });
     if (type !== "image/jpeg" && (asJpeg || made.size > limit)) edited = await normalizeChatImage(edited, "image/jpeg");
     if (!original) editedPhotos.add(edited);
     return edited;
   });
-  if (!attachment) {
-    await replaceDraftFile(photo, await file);
-    return true;
-  }
-  photoEdits.set(photo, { id, toolOnly: Boolean(mcpToolOnly), waits: () => waiting() !== undefined, file });
-  try {
-    await composer().addAttachment(photo);
-    await file;
-  } finally {
-    photoEdits.delete(photo);
-  }
-  return waiting() !== undefined;
+  const edit: PhotoEdit = {
+    id,
+    toolOnly: Boolean(mcpToolOnly),
+    waits: () => waiting() !== undefined,
+    file,
+    otherwise: earlier ? resultOf(earlier).catch(() => earlier.otherwise) : Promise.resolve(photo),
+  };
+  // Also for a chat that is opened again before the edit ends: its photo then waits for it.
+  photoEdits.set(photo, edit);
+  const newest = () => photoEdits.get(photo) === edit;
+  const place = async () => {
+    if (attachment) await composer().addAttachment(photo);
+    const edited = await resultOf(edit);
+    if (waiting()) return true;
+    // Its chat was left meanwhile.
+    const there = draftFileNow(photo);
+    if (there === photo && newest()) await replaceDraftFile(photo, edited);
+    return there !== undefined;
+  };
+  const placed = place().finally(() => newest() && photoEdits.delete(photo));
+  placed.catch(() => undefined);
+  await resultOf(edit);
+  return placed;
 }

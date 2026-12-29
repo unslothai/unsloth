@@ -371,6 +371,158 @@ test("of two crops at once the later one stays, whichever is done first", async 
   assert.deepEqual(sent(), ["image/png:second crop"]);
 });
 
+test("an older hold that ends after the crop never puts the uncropped photo back, whichever lookup is slow", async (t) => {
+  const answers: (() => void)[] = [];
+  let slow = false;
+  const { box, open, canvas, hold, edit, holds, send, sent } = page(t, {
+    mcpToolOnlyEnabled: async () => (slow && (await new Promise<void>((resolve) => answers.push(resolve))), false),
+  });
+  const finish: (() => void)[] = [];
+  canvas.encode = (image, type) => new Promise((resolve) => finish.push(() => resolve(new Blob([image], { type }))));
+  await box.addAttachment(png("address"));
+  open();
+  slow = true;
+  const release = hold(0);
+  const crop = edit(0, "cropped");
+  await settled();
+  finish[0]!();
+  answers[1]?.();
+  await settled();
+  answers[0]?.();
+  slow = false;
+  await settled();
+  release(true);
+  await crop;
+  await settled();
+  assert.deepEqual(await holds(), ["cropped"]);
+  await send();
+  assert.deepEqual(sent(), ["image/png:cropped"]);
+});
+
+test("a click or a failed crop after a crop that is still being saved keeps that crop", async (t) => {
+  const { box, open, canvas, hold, edit, holds, send, sent } = page(t);
+  for (const later of ["nothing to do", "fails"]) {
+    let finish = () => {};
+    canvas.encode = (image, type) => new Promise((resolve) => (finish = () => resolve(new Blob([image], { type }))));
+    await box.addAttachment(png("address"));
+    open();
+    const crop = edit(0, "cropped");
+    await settled();
+    open();
+    hold(0)(later === "nothing to do");
+    await settled();
+    assert.equal(box.getState().attachments[0]!.status.type, "running");
+    finish();
+    await crop;
+    assert.deepEqual(await holds(), ["cropped"], later);
+    assert.equal("editFailed" in box.getState().attachments[0]!, later === "fails");
+    await send();
+    assert.deepEqual(sent(later === "fails" ? 1 : 0), ["image/png:cropped"]);
+  }
+});
+
+test("a click after a crop that then fails does not let the uncropped photo go", async (t) => {
+  const { box, open, canvas, hold, edit, holds } = page(t);
+  let fail = () => {};
+  canvas.encode = () => new Promise((_, reject) => (fail = () => reject(new Error("out of memory"))));
+  await box.addAttachment(png("address"));
+  open();
+  const crop = assert.rejects(edit(0, "cropped"), /out of memory/);
+  await settled();
+  hold(0)(true);
+  await settled();
+  fail();
+  await crop;
+  await settled();
+  assert.deepEqual([await holds(), "editFailed" in box.getState().attachments[0]!], [["address"], true]);
+});
+
+test("a crop that fails under the hold of its own click ends, and the photo stays unsent", async (t) => {
+  const { box, open, canvas, hold, edit, holds } = page(t);
+  canvas.encode = async () => Promise.reject(new Error("out of memory"));
+  await box.addAttachment(png("address"));
+  open();
+  const release = hold(0);
+  const crop = edit(0, "cropped").then(() => "applied", () => "failed");
+  assert.equal(await Promise.race([crop, new Promise((resolve) => setTimeout(resolve, 200, "stuck"))]), "failed");
+  assert.equal(box.getState().attachments[0]!.status.type, "running");
+  release(false);
+  await settled();
+  const [photo] = box.getState().attachments;
+  assert.deepEqual([await holds(), photo!.status.type, "editFailed" in photo!], [["address"], "requires-action", true]);
+});
+
+test("a send while the server is still asked about MCP takes the crop", async (t) => {
+  let answer = () => {};
+  let asked = Promise.resolve();
+  const { box, open, edit, send, sent } = page(t, { mcpToolOnlyEnabled: async () => (await asked, false) });
+  await box.addAttachment(png("address"));
+  open();
+  asked = new Promise((resolve) => (answer = resolve));
+  const crop = edit(0, "cropped");
+  await send();
+  answer();
+  await crop;
+  await settled();
+  assert.deepEqual(sent(), ["image/png:cropped"]);
+});
+
+test("an edit that can't be made ready for the message is a failed edit, not a finished one", async (t) => {
+  const { box, open, state, canvas, edit, holds } = page(t, { mcpToolOnlyEnabled: async () => true });
+  await box.addAttachment(new File(["photo"], "photo.jpg", { type: "image/jpeg" }));
+  open();
+  canvas.encode = async (_, type) => new Blob([new Uint8Array(10 * 1024 * 1024 + 1)], { type });
+  await assert.rejects(edit(0, "too large"), /10 MB/);
+  canvas.encode = async (_, type) => new Blob([], { type });
+  await assert.rejects(edit(0, "unreadable"), /Could not read/);
+  await settled();
+  assert.deepEqual([await holds(), "editFailed" in box.getState().attachments[0]!, state().images.length], [["photo"], true, 1]);
+});
+
+test("a crop that ends after its chat was left and opened again is in the message", async (t) => {
+  const { box, holds, send, sent } = page(t);
+  const photo = png("address");
+  await box.addAttachment(photo);
+  const { id } = box.getState().attachments[0]!;
+  await drafts.keepDraftFiles("chat-draft:back", [photo]);
+  await box.getAttachmentByIndex(0).remove();
+  let finish = () => {};
+  const crop = photos.replacePhoto(() => box, id, async () => photo, {
+    picture: (type) => new Promise((resolve) => (finish = () => resolve(new Blob(["cropped"], { type })))),
+  });
+  await settled();
+  const back = box.addAttachment((await drafts.draftFiles("chat-draft:back"))[0]!);
+  await settled();
+  assert.equal(box.getState().attachments[0]!.status.type, "running");
+  finish();
+  assert.equal(await crop, true);
+  await back;
+  assert.deepEqual([await holds(), await Promise.all((await drafts.draftFiles("chat-draft:back")).map((file) => file.text()))], [["cropped"], ["cropped"]]);
+  await send();
+  assert.deepEqual(sent(), ["image/png:cropped"]);
+});
+
+test("a crop that ends after its chat was left waits in the draft of that chat, unless the photo was removed", async (t) => {
+  const { box, open, canvas, edit } = page(t);
+  const kept = async () => Promise.all((await drafts.draftFiles("chat-draft:away")).map((file) => file.text()));
+  let finish = () => {};
+  canvas.encode = (image, type) => new Promise((resolve) => (finish = () => resolve(new Blob([image], { type }))));
+  for (const removed of [false, true]) {
+    const photo = png("address");
+    await box.addAttachment(photo);
+    await drafts.keepDraftFiles("chat-draft:away", [photo]);
+    open();
+    const crop = edit(0, "cropped");
+    await settled();
+    await box.getAttachmentByIndex(0).remove();
+    await settled();
+    if (removed) await drafts.keepDraftFiles("chat-draft:away", []);
+    finish();
+    await crop;
+    assert.deepEqual([await kept(), box.getState().attachments.length], [removed ? [] : ["cropped"], 0]);
+  }
+});
+
 test("a message is held from the click on, before there is anything to save", async (t) => {
   let answer = () => {};
   let asked = Promise.resolve();
