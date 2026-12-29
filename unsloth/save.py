@@ -955,6 +955,7 @@ def _gguf_dense_load_saveable(model):
 
 
 def base_changed_since_load(model):
+    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was full-finetuned."""
     base = model.get_base_model() if isinstance(model, PeftModel) else model
     return getattr(base, "_unsloth_peft_merged", False) or getattr(
         base, "_unsloth_full_finetuning", False
