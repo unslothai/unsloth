@@ -369,6 +369,15 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "re.search('^sqlite-vec==[^\\\\s;]+', text, re.MULTILINE)",
+      "reason": "The pin of studio.txt, for an x64 Python on Windows ARM64, where its marker skips it.",
+      "versions_from": "studio/backend/requirements/studio.txt",
+      "packages": [
+        "sqlite-vec==0.1.9"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "'@' + ref",
       "reason": "The git branch of unsloth-zoo."
     },
