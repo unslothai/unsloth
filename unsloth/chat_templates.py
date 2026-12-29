@@ -245,7 +245,6 @@ def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
         add_special_tokens = is_plain_text and not (
             bos is not None and (bos_in_template or text.startswith(bos))
         )
-        # String completions already include EOS (added in _render_dataset_row).
         if is_plain_text and eos and not text.endswith(eos):
             if text_ends is None:
                 text_ends, auto_eos = _text_eos_settings(text_tokenizer, eos, not bos_in_template)
