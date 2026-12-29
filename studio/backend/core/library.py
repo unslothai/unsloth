@@ -1232,8 +1232,7 @@ def _session_folder(session_id: str) -> Optional[str]:
 
 
 def _sandbox_roots_version() -> object:
-    """Changes when a chat's folder is made, moved or removed. Equal to nothing while a root is so
-    new that another change in the same clock tick would not show."""
+    """Changes when a chat folder is made, moved or removed; never equal while a root is too new to trust."""
     from core.inference import tools
 
     versions = []
@@ -1253,9 +1252,7 @@ def _sandbox_roots_version() -> object:
 
 @in_scan_memo
 def _session_folders() -> dict[str, list[str]]:
-    """Each chat folder with its sessions. Finding a chat's folder takes a while and a bulk move or
-    delete asks once per item, so the answers are shared until a chat or a folder changes. Which
-    files a folder holds is never remembered, and a project's folder is looked up every time."""
+    """Chat folders are cached until a chat or folder changes; project folders are never cached."""
     from core.inference import tools
 
     sessions = [session.session_id for session in _sandbox_sessions()]

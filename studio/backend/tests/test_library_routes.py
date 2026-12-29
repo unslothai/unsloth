@@ -1243,7 +1243,6 @@ def test_a_chat_copy_made_between_two_changes_is_never_missed(
     for thread in ("t-with", "t-without", "t-outside", "t-taken"):
         chat(thread)
     first = tools.get_sandbox_workdir("t-with")
-    # Not this chat's: another owner's marker sits in the folder with its name.
     taken = Path(tools.sandbox_root(), "t-taken")
     taken.mkdir()
     (taken / tools._SANDBOX_MARKER).write_text("another")
