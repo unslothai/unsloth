@@ -46,7 +46,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
-from core.inference.model_ids import public_model_id
+from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
@@ -1200,6 +1200,7 @@ async def generate_video(
     hf_token: Optional[str] = Depends(get_hf_token),
     *,
     http_request: Request = None,
+    expect_model: Annotated[Optional[str], Query(max_length = 1024)] = None,
 ):
     """Start a generation job and return at once (the begin_load pattern): a clip
     takes minutes, and secure mode's tunnel caps the origin response window near
@@ -1215,7 +1216,9 @@ async def generate_video(
     when it is not the resident one.
 
     ``generator`` names a saved connection's model instead: its provider makes the clip beside any
-    local render, and the same routes follow and stop it by its ``video_id``."""
+    local render, and the same routes follow and stop it by its ``video_id``.
+
+    ``expect_model`` (``model_ref`` of GET /video/status) refuses the clip when another model is loaded."""
     from core.inference import hosted_video_jobs
 
     if request.generator:
@@ -1242,11 +1245,21 @@ async def generate_video(
                 else uuid.uuid4().hex
             )
             return await _generate_with_connection(request, video_id)
+        if expect_model is not None:
+            status = await asyncio.to_thread(_video_backend().status)
+            if status.get("loaded") and _model_ref(status) != expect_model:
+                raise HTTPException(status_code = 409, detail = model_changed_msg("video"))
         return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex)
 
     if request.request_id:
         return await _answered_once(request.request_id, start, hosted = bool(request.generator))
     return await start()
+
+
+def _model_ref(status: dict) -> str:
+    """One MiniMax-H3 repo holds a model for start and end pictures and one for references."""
+    from core.inference.remote_unsloth_images import model_id
+    return ":".join(filter(None, (model_id(status), status.get("h3_task"))))
 
 
 async def _generate_here(
@@ -1717,7 +1730,12 @@ async def video_status(
     if status_dict.get("loaded") and status_dict.get("resident_mib") is None:
         from core.inference.gpu_residency import media_owner_held_mib
         status_dict = {**status_dict, "resident_mib": media_owner_held_mib("video")}
-    status_dict = {**status_dict, "load_id": load_id, "resident_load_id": resident_load_id}
+    status_dict = {
+        **status_dict,
+        "load_id": load_id,
+        "resident_load_id": resident_load_id,
+        "model_ref": _model_ref(status_dict) if status_dict.get("loaded") else None,
+    }
     # This route answers after the resolving request ended, so there is no handle to restore.
     return redact_host_paths(VideoStatusResponse(**status_dict), via_api_key = via_api_key)
 

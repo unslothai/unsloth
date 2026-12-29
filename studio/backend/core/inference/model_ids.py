@@ -151,3 +151,10 @@ def trains_as_deepseek_ocr(model, model_name: Optional[str] = None) -> bool:
         return not _DEEPSEEK_OCR_ARCHITECTURES.isdisjoint(architectures)
     name = str(model_name or "").lower()
     return "deepseek" in name and "ocr" in name
+
+
+def model_changed_msg(kind: str) -> str:
+    return (
+        f"Another {kind} model was loaded in a different window or on a different device. "
+        "Check the settings for the model shown now, then try again."
+    )

@@ -65,6 +65,7 @@ import {
   useNativeDropTarget,
 } from "@/features/native-intents";
 import { useImageCrop } from "@/hooks/use-image-crop";
+import { useOnReturn } from "@/hooks/use-on-return";
 import { usePendingReload } from "@/hooks/use-pending-reload";
 import { useRestoredPrecision } from "@/hooks/use-restored-precision";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
@@ -3591,6 +3592,8 @@ export function ImagesPage({
     }
   }, [setStatusIfNewest]);
 
+  useOnReturn(active && pageMode !== "train" && busy === null, refreshStatus);
+
   const leftForTrain = useRef(false);
   useEffect(() => {
     if (pageMode === "train") {
@@ -5893,6 +5896,7 @@ export function ImagesPage({
       ? "Checking the connected model…"
       : null;
   const runsHere = externalModelId === null;
+  const modelShown = status?.loaded ? status.model_ref : null;
   const handleGenerate = useCallback(async (toQueue = false) => {
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
@@ -6147,9 +6151,10 @@ export function ImagesPage({
     usedPrompts.current = { ...usedPrompts.current, [workflow]: prompt };
     if (toQueue && !compare && !external) {
       try {
-        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
+        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i), modelShown)).id);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not queue the generation");
+        void refreshStatus();
       }
       return;
     }
@@ -6232,7 +6237,7 @@ export function ImagesPage({
         const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
         pendingGallery.current = pending;
         try {
-          const sent = generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
+          const sent = generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 }, external ? null : modelShown);
           const order = external
             ? followOrder(sent, (reason) =>
                 // Same id: it replaces the notice that promised the image.
@@ -6364,7 +6369,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
+  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {

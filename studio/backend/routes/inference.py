@@ -4177,7 +4177,12 @@ from state.tool_approvals import (
     tool_decision_is_pending,
 )
 
-from core.inference.model_ids import display_model_name, model_id_matches, public_model_id
+from core.inference.model_ids import (
+    display_model_name,
+    model_changed_msg,
+    model_id_matches,
+    public_model_id,
+)
 from core.inference.api_monitor import api_monitor
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
@@ -60668,15 +60673,23 @@ async def generate_diffusion_image(
     request: DiffusionGenerateRequest,
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 1024)] = None,
 ):
+    """``expect_model`` (``model_ref`` of GET /images/status) refuses the request when another model is loaded."""
     from core.inference import temporary_media
     with temporary_media.made_in(request.temporary_chat):
         return await _padded_for_page(
-            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+            http_request,
+            _generate_direct_image(request, http_request, expect_model),
+            label = "Image generation",
         )
 
 
-async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
+async def _generate_direct_image(
+    request: DiffusionGenerateRequest,
+    http_request: Request,
+    expect_model: Optional[str] = None,
+):
     if request.provider_id:
         return await _external_image_generation(request, http_request)
     headers = http_request.headers if http_request is not None else {}
@@ -60699,6 +60712,17 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
                 detail = IMAGE_LOAD_IN_FLIGHT_MSG,
                 headers = problem_headers("loading", kind = "image"),
             )
+    expected = None
+    if expect_model is not None:
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+
+        status = await asyncio.to_thread(get_active_diffusion_engine().status)
+        try:
+            _require_expected_image_model(status, expect_model)
+        except HTTPException:
+            _direct_sequences.pop(sequence, None)
+            raise
+        expected = _resident_load(status)
     global _direct_image_runs, _direct_image_last_end, _direct_image_last_account
     _direct_image_runs += 1
     if _image_queue is not None:
@@ -60710,8 +60734,14 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     try:
         if request.xy is not None:
             response = await _generate_xy_grid(request)
-        else:
+        elif expected is None:
             response = await _generate_diffusion_image_core(request, coalesce = True)
+        else:
+            from core.inference.diffusion_families import pin_checkpoint
+
+            # A model swapped in while the prompt is enhanced is refused as well.
+            with pin_checkpoint(expected[1]):
+                response = await _generate_diffusion_image_core(request, expected[0], coalesce = True)
         finished = True
         return response
     finally:
@@ -62907,6 +62937,9 @@ async def diffusion_status(
         **status_dict,
         "load_id": load_id,
         "resident_load_id": resident_load_id,
+        "model_ref": (
+            remote_unsloth_images.model_id(status_dict) if status_dict.get("loaded") else None
+        ),
         "chat_swap_available": can_swap,
         "chat_swap_model": swap_model,
     }
@@ -63217,6 +63250,14 @@ def _resident_load(status: dict):
     )
 
 
+def _require_expected_image_model(status: dict, expect_model: str) -> None:
+    from core.inference.diffusion_engine_router import annotate_status
+    if status.get("loaded") and (
+        remote_unsloth_images.model_id(annotate_status(status)) != expect_model
+    ):
+        raise HTTPException(status_code = 409, detail = model_changed_msg("image"))
+
+
 def _engine_rendering() -> bool:
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_keepwarm import engine_if_imported
@@ -63514,7 +63555,8 @@ async def enqueue_diffusion_image(
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
     each of two cards a whole picture); accounts take turns. A job runs only on the model loaded when it was
     queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading.
-    ``expect_model`` (an id from this Unsloth's capabilities) refuses the job when another model is loaded."""
+    ``expect_model`` (an id from this Unsloth's capabilities, or ``model_ref`` of GET /images/status) refuses the job
+    when another model is loaded."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull
@@ -63536,12 +63578,7 @@ async def enqueue_diffusion_image(
     if load is None:
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
     if expect_model is not None:
-        from core.inference.diffusion_engine_router import annotate_status
-        if remote_unsloth_images.model_id(annotate_status(status)) != expect_model:
-            raise HTTPException(
-                status_code = 409,
-                detail = "The image model changed before this image was queued. Pick the model again, then try again.",
-            )
+        _require_expected_image_model(status, expect_model)
     _note_image_account()
     queue = _get_image_queue()
     try:

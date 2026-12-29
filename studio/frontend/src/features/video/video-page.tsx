@@ -120,6 +120,7 @@ import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { ViewerPill } from "@/components/media-viewer";
 import { useExampleElsewhere } from "@/features/create/library-examples";
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
+import { useOnReturn } from "@/hooks/use-on-return";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { ImageDropzone } from "@/components/image-dropzone";
 import {
@@ -2380,6 +2381,8 @@ function VideoGenerator({
     setQuant(null);
   }, [refreshStatus, dropResidentState]);
 
+  useOnReturn(active && pageMode === "create" && busy === null, refreshStatus);
+
   // Status only: dropResidentState would cancel a running load's poll.
   const leftCreate = useRef(false);
   useEffect(() => {
@@ -3997,7 +4000,7 @@ function VideoGenerator({
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;
       try {
-        return await sendClip(sent, generateVideo);
+        return await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
       } catch (err) {
         if (isUnanswered(err)) unanswered.current = sent;
         throw err;
@@ -4116,6 +4119,7 @@ function VideoGenerator({
     fps,
     steps,
     status?.supports_cfg,
+    status?.model_ref,
     supportsFirstFrame,
     supportsLastFrame,
     firstFrame,
