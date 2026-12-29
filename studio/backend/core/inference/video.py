@@ -1993,10 +1993,9 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
 class _H3VulkanCard(NamedTuple):
     amd: bool
     shares_ram: bool
-    renders: (
-        bool  # False: processor graphics no clip was measured on; the load goes to the processor
-    )
-    maps: bool  # reads the weights from their files
+    # False: processor graphics no clip was measured on; the load goes to the processor.
+    renders: bool
+    maps: bool
     total_bytes: int
 
 
