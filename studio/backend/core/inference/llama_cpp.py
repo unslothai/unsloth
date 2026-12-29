@@ -19045,9 +19045,9 @@ _QWEN4_SMALL_CARD_RESERVE_MIB = 192
 _QWEN4_SMALL_CARD_MIB = (8192, 12288)
 # llama.cpp keeps a floor of its own from 15 GiB on; it counts 14.6 on a T4, which has none.
 _QWEN4_T4_TOTAL_MIB = 15360
-# 16 GB cards in a PC with 24 to 28 GB of RAM: two chats get 167,680 tokens, and 223 MiB stayed free. A floor of 344
-# split the groups of two pieces here: 0.92x on a long prompt. (floor, more reserve)
-_QWEN4_16GB_LONG_CHATS_ROOM = (256, 256)
+# 16 GB cards in a PC with 24 to 28 GB of RAM: two chats get 167,680 tokens, and 223 MiB stayed free. A group of
+# two pieces needs 699 MiB here: with 192 more reserve the floor split it, 0.92x on a long prompt.
+_QWEN4_16GB_LONG_CHATS_RESERVE_MIB = 320
 _QWEN4_16GB_LONG_CHATS_MIB = (16000, 16896)
 _QWEN4_16GB_LONG_CHATS_QUANTS = ("qwen4-35b-a3b-ud-q4_k_m-", "qwen4-35b-a3b-ud-q4_k_xl-")
 
@@ -19089,7 +19089,7 @@ def _qwen4_small_card_room(
 ) -> Optional[tuple[int, int]]:
     """(floor for the prompt groups, MiB more reserve), or None to leave the launch as it is."""
     if _qwen4_16gb_long_chats(cmd, env, arch, total_mib):
-        return _QWEN4_16GB_LONG_CHATS_ROOM
+        return _QWEN4_SMALL_CARD_FLOOR_MIB, _QWEN4_16GB_LONG_CHATS_RESERVE_MIB
     low, high = _QWEN4_SMALL_CARD_MIB
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     t4 = bool(total_mib) and total_mib[0] == _QWEN4_T4_TOTAL_MIB
