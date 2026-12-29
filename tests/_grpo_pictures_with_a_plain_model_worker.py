@@ -3,12 +3,14 @@
 
 """GRPO with pictures, two steps and an evaluation, on models loaded with and without Unsloth."""
 
+import functools
 import sys
 from pathlib import Path
 
 import pytest
 
 import torch
+from torch._dynamo.eval_frame import OptimizedModule
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
 from test_trl_fake_train_cpu import (  # noqa: E402, F401
@@ -25,8 +27,8 @@ TINY = "trl-internal-testing/tiny-Qwen2_5_VLForConditionalGeneration"
 TARGETS = ["q_proj", "v_proj"]
 
 
-def _load(with_unsloth):
-    if with_unsloth:
+def _load(how):
+    if how == "unsloth":
         from unsloth import FastVisionModel
 
         model, processor = FastVisionModel.from_pretrained(
@@ -45,24 +47,50 @@ def _load(with_unsloth):
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
     model = AutoModelForImageTextToText.from_pretrained(TINY, dtype = torch.float32)
+    if how == "compiled":
+        # The harness turns Dynamo off, and torch.compile then returns the model without its wrapper.
+        def plain_function(call):
+            return functools.wraps(call)(lambda *args, **kwargs: call(*args, **kwargs))
+
+        return OptimizedModule(model, plain_function), AutoProcessor.from_pretrained(TINY)
     model = peft.get_peft_model(
         model, peft.LoraConfig(r = 4, target_modules = TARGETS, task_type = "CAUSAL_LM")
     )
     return model, AutoProcessor.from_pretrained(TINY)
 
 
-@pytest.mark.parametrize("with_unsloth", [False, True])
-def test_grpo_with_pictures_trains_and_evaluates(tmp_path, with_unsloth):
+@pytest.mark.parametrize("how", ["plain", "unsloth", "compiled"])
+def test_grpo_with_pictures_trains_and_evaluates(tmp_path, monkeypatch, how):
     from datasets import Dataset
     from PIL import Image
     from trl import GRPOConfig, GRPOTrainer
 
     _skip_if_unsloth_refuses_grpo()
     assert GRPOTrainer.__name__ == "UnslothGRPOTrainer"
-    model, processor = _load(with_unsloth)
+    model, processor = _load(how)
+    call = type(processor).__call__
+
+    @functools.wraps(call)
+    def like_transformers_5_2(self, *args, **kwargs):
+        out = call(self, *args, **kwargs)
+        out.pop("mm_token_type_ids", None)  # its Qwen processors leave this to the caller
+        return out
+
+    monkeypatch.setattr(type(processor), "__call__", like_transformers_5_2)
     seen = []
     tower = next(m for n, m in model.named_modules() if n.endswith("visual"))
     tower.register_forward_hook(lambda *args: seen.append(torch.is_grad_enabled()))
+    positions = {"rollout": [], "scoring": []}
+    text = next(m for n, m in model.named_modules() if n.endswith("language_model"))
+
+    def record(module, args, kwargs):
+        ids = kwargs["position_ids"]
+        # Two axes only: Unsloth's own check of packed text.
+        if ids is not None and ids.ndim == 3 and ids.shape[-1] > 1:
+            name = "rollout" if kwargs.get("use_cache") else "scoring"
+            positions[name].append(ids[-3:].detach().clone())
+
+    text.register_forward_pre_hook(record, with_kwargs = True)
     question = [{"type": "image"}, {"type": "text", "text": "What is in the picture?"}]
     data = Dataset.from_list(
         [
@@ -100,7 +128,14 @@ def test_grpo_with_pictures_trains_and_evaluates(tmp_path, with_unsloth):
         ),
     )
     trainer.train()
+    assert isinstance(trainer.model, OptimizedModule) == (how == "compiled")
     history = trainer.state.log_history
     assert sum("loss" in row for row in history) == 2
     assert sum("eval_loss" in row for row in history) == 2
     assert any(seen)  # the trained forward reads the pictures too
+    # Without mm_token_type_ids Transformers 5 silently numbers a picture like text: all three axes equal.
+    rollout = positions["rollout"][0][:, :1]
+    assert not torch.equal(rollout[0], rollout[1])
+    for ids in positions["rollout"] + positions["scoring"]:
+        assert torch.equal(ids[..., : rollout.shape[-1]], rollout.expand(-1, ids.shape[1], -1))
+    assert positions["scoring"]
