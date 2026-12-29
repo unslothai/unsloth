@@ -201,7 +201,6 @@ def _fast_backbones(models):
 
 @contextlib.contextmanager
 def allow_overlength(*models):
-    """Like ``mark_allow_overlength``, but only inside this block; blocks may nest or overlap across threads."""
     with _OVERLENGTH_LOCK:
         states = [
             state

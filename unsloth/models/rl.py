@@ -5149,7 +5149,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     from ._rl_scoring_length import wrap_rl_scoring_overlength
 
     if trainer_file == "grpo_trainer":
-        # Before context parallelism, which keeps the scoring methods it finds here.
+        # Before context parallelism, which wraps the scoring methods it finds on the class.
         wrap_rl_scoring_overlength(
             getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file
         )

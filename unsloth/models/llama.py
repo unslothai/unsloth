@@ -1873,7 +1873,6 @@ def LlamaModel_fast_forward(
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
     if IS_GEMMA2:
-        # The static masks are max_seq_length square: a longer row builds its own.
         static_mask_length = getattr(self, "max_seq_length", None)
         fits_static_mask = (
             static_mask_length is None or inputs_embeds.shape[1] <= static_mask_length

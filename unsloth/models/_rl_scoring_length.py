@@ -33,8 +33,6 @@ _RL_SCORING_METHODS = {
 
 
 def wrap_rl_scoring_overlength(trainer_cls, trainer_file):
-    """These trainers score prompt + completion rows that can be longer than max_seq_length. The fast forward cut
-    them, so completion tokens were scored at the wrong positions. Forwards outside these methods still cut."""
     from ..utils.packing import allow_overlength
     for name in _RL_SCORING_METHODS.get(trainer_file, ()):
         original = method_to_wrap(trainer_cls, name)

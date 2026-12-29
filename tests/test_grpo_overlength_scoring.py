@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainers that score prompt + completion must keep rows longer than max_seq_length.
-
-LlamaModel_fast_forward cut them, so completion tokens were scored at the wrong positions (a wrong gradient or a
-crash). Forwards outside the scoring methods must still cut: SFT is unchanged.
-"""
-
 import importlib
 import threading
 from types import SimpleNamespace
@@ -27,7 +21,7 @@ class _Captured(Exception):
 
 
 class _Scored(BaseException):
-    """Raised from inside a scoring method; BaseException so no broad handler in it can swallow it."""
+    """BaseException so a broad except in a scoring method cannot swallow it."""
 
 
 class _CaptureHidden(torch.nn.Module):
@@ -53,7 +47,6 @@ def _model():
         head_dim = 8,
     )
     model = LlamaModel(config).train()
-    # The label-free branch GRPO / RLOO scoring takes (LoRA keeps the embedding table frozen).
     model.embed_tokens.weight.requires_grad_(False)
     model.max_seq_length = MAX_SEQ_LENGTH
     model._has_no_labels = True
@@ -61,7 +54,6 @@ def _model():
 
 
 def _scored_length(model):
-    """Number of positions the fast forward keeps for a row longer than max_seq_length."""
     store = {}
     model.rotary_emb = _CaptureHidden(store)
     with pytest.raises(_Captured):
@@ -75,7 +67,6 @@ def _scored_length(model):
 
 
 def _trainer_class(name, module):
-    """Unsloth's class where it builds one, else TRL's own; skips a trainer this TRL does not have."""
     for path in ("trl", f"trl.experimental.{module}", f"trl.trainer.{module}_trainer"):
         try:
             found = getattr(importlib.import_module(path), name, None)
@@ -114,7 +105,6 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
     seen = []
 
     def score_and_stop(*args):
-        # The first input or trainer attribute the scoring method reads: score a row there.
         seen.append(_scored_length(model))
         raise _Scored
 
@@ -202,7 +192,6 @@ class _CaptureLayer(torch.nn.Module):
         super().__init__()
         self.seen = seen
         self.n_layers = n_layers
-        # Skips the shared rotary build: these layers never read position embeddings.
         self.self_attn = SimpleNamespace(rotary_emb = None)
 
     def forward(
@@ -218,7 +207,6 @@ class _CaptureLayer(torch.nn.Module):
 
 
 def _applied_mask(mask, length):
-    # What kernels/flex_attention.py _compiled_slow_attention_softcapping adds to the scores.
     if mask.dim() == 2:
         return mask[:length, :length]
     return mask[..., :length, :length]
@@ -246,7 +234,6 @@ def test_gemma2_masks_cover_rows_longer_than_max_seq_length():
     seen = []
     model.layers = torch.nn.ModuleList([_CaptureLayer(seen, 2), _CaptureLayer(seen, 2)])
     model.max_seq_length = MAX_SEQ_LENGTH
-    # Equal-length rows: no padding, the case that shares the static masks.
     attention_mask = torch.ones(2, ROW_LENGTH, dtype = torch.long)
     with allow_overlength(model), pytest.raises(_Captured):
         llama_module.LlamaModel_fast_forward(
