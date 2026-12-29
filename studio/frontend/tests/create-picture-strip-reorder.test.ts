@@ -46,6 +46,8 @@ test("the picture strip can be reordered by drag and by Alt+Up or Alt+Down", () 
   assert.match(strip, /useStripReorder\(/);
   assert.match(strip, /\{ axis: "y", dragData: fileIdOf \}/);
   assert.match(strip, /moveOnWall\(tileMoves\(stack, afterId, items\)\)/);
+  assert.match(strip, /if \(moving\.current\) return;[\s\S]*?onReorder\?\.\(\);/);
+  assert.match(strip, /moving\.current = true;\s*void moveOnWall\([^\n]+\s*\.then\(refresh\)\s*\.finally\(\(\) => \{\s*moving\.current = false;/);
   assert.match(strip, /aria-label="Pictures"\s*\{\.\.\.reorder\.stripProps\}/);
   // Both a plain tile and the open stack of versions carry the reorder props.
   assert.match(strip, /<fieldset\s+key=\{item\.id\}\s+\{\.\.\.tile\}/);
@@ -66,7 +68,7 @@ test("a move in the strip keeps the picture on the stage, not the new first one"
   const strip = readSrc("features/create/picture-thumbs.tsx");
   assert.match(strip, /onReorder\?\.\(\);\s*const \{ items \}/);
   const page = readSrc("features/images/images-page.tsx");
-  assert.ok(page.includes("setOlderVersion(selected)"));
+  assert.ok(!page.includes("setOlderVersion(selected)"));
   assert.match(
     page,
     /onReorder=\{\(\) => \{[\s\S]{0,200}if \(selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,

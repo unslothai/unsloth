@@ -199,14 +199,21 @@ export function PictureStrip({
     versions.some(({ id }) => id === current),
   );
   const refresh = useLibraryStore((s) => s.refresh);
+  const moving = useRef(false);
   // Same order as the wall in its own order: a drop or Alt+arrow moves the whole stack.
   const reorder = useStripReorder(
     (id, afterId) => {
+      if (moving.current) return;
       const stack = stacks.find(({ item }) => item.id === id);
       if (!stack) return;
       onReorder?.();
       const { items } = useLibraryStore.getState();
-      void moveOnWall(tileMoves(stack, afterId, items)).then(() => refresh());
+      moving.current = true;
+      void moveOnWall(tileMoves(stack, afterId, items))
+        .then(refresh)
+        .finally(() => {
+          moving.current = false;
+        });
     },
     { axis: "y", dragData: fileIdOf },
   );
