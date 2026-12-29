@@ -294,6 +294,8 @@ _RUNS_A_COMMAND = frozenset(
         "sudo", "doas", "env", "command", "exec", "nohup", "time", "builtin", "nice", "ionice",
         "eval", "xargs", "timeout", "setsid", "stdbuf", "taskset", "chroot", "flock", "watch",
         "find", "parallel", "busybox", "sh", "bash", "zsh", "dash", "ksh", "fish",
+        "coproc", "unbuffer", "caffeinate", "systemd-run", "runuser", "su", "pkexec", "strace",
+        "ltrace", "valgrind", "xvfb-run", "firejail", "nsenter", "unshare", "chrt", "numactl",
         "if", "then", "else", "elif", "while", "until", "do", "!",
     }
 )  # fmt: skip
