@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rows each layer sees on one card and on each of two cards, at the smallest request Studio takes (256 x 256).
-
-The INT8 GEMM needs 17 rows and a layer below that takes the float weight, so a token split must not push a layer
-under 17 rows that is above it on one card."""
+"""At the smallest request (256 x 256), a token split must not push a 17+ row layer under 17 rows per card."""
 
 import pytest
 
@@ -58,17 +55,17 @@ def _joint(
     return model, step
 
 
-def _flux2():  # 16 px per token; the prompt is padded to 512
+def _flux2():
     return _joint(
         "Flux2Transformer2DModel", 256, 512, timestep_guidance_channels = 16, guidance_embeds = False
     )
 
 
-def _flux3():  # 16 px per token; the prompt is padded to a multiple of 80
+def _flux3():
     return _joint("Flux3Transformer2DModel", 256, 80, cond_in_channels = 8, timestep_channels = 16)
 
 
-def _flux3_edit():  # an odd reference run
+def _flux3_edit():
     return _joint("Flux3Transformer2DModel", 256, 80, 255, cond_in_channels = 8, timestep_channels = 16)
 
 
@@ -103,7 +100,7 @@ def _wan(px):
     return make
 
 
-def _zimage():  # 16 px per token; prompt and image are each padded to a multiple of 32
+def _zimage():
     model = diffusers.ZImageTransformer2DModel(
         all_patch_size = (2,),
         all_f_patch_size = (1,),
@@ -125,7 +122,6 @@ def _zimage():  # 16 px per token; prompt and image are each padded to a multipl
     return model, step
 
 
-# class -> (request, fewest rows a card gets in a layer that has 17 or more on one card)
 CASES = {
     "flux2_klein": ("Flux2Transformer2DModel", _flux2, 128),
     "flux3_klein": ("Flux3Transformer2DModel", _flux3, 40),

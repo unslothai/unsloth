@@ -34,7 +34,6 @@ _INT8PACK_PROBE_ROWS = 1024
 _INT8PACK_PROBED: dict = {}
 # torch._int_mm needs M > 16 and K, N multiples of 8.
 _INT_MM_MIN_ROWS = 17
-# ``on`` while this thread runs one card's half of every token run (diffusion_sequence_parallel).
 _TOKEN_HALVES = threading.local()
 
 
@@ -49,8 +48,7 @@ def token_halves():
 
 
 def short_token_half(x: Any) -> int:
-    """Tokens of a half run that is too short for the int8 GEMM while the whole run, on one card, is not:
-    the half would skip the activation quantisation and give another picture. Else 0."""
+    """Tokens to pad a half run too short for the int8 GEMM but not its whole run; unpadded, the picture changes."""
     if (
         getattr(_TOKEN_HALVES, "on", False)
         and not _thread_compiling()

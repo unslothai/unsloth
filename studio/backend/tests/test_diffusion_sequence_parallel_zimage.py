@@ -130,7 +130,6 @@ def test_single_call_steps_split_by_tokens_and_match_one_card_bit_for_bit(hw, ca
 
 
 def _int8_model(monkeypatch):
-    """INT8 layers as on a card: the integer GEMM from 17 rows on, the float weight below."""
     from core.inference import diffusion_native_quant as nq
 
     cls = nq.native_linear_class()
@@ -162,7 +161,7 @@ def _int8_model(monkeypatch):
 @pytest.mark.parametrize("cap", [10, 31, 33], ids = ["short", "31_tokens", "long"])
 def test_an_int8_split_matches_one_card_for_a_short_prompt(monkeypatch, cap):
     """A prompt of up to 32 tokens leaves 16 text rows per card, one under the integer GEMM's 17."""
-    hw = (16, 16)  # 32 image tokens per card: only the text can be short
+    hw = (16, 16)
     ref = _loop(_int8_model(monkeypatch)[0], hw = hw, cap = cap)
     model, seen = _int8_model(monkeypatch)
     router, _built = _router(model)
@@ -178,11 +177,11 @@ def test_only_token_runs_of_a_split_are_padded(monkeypatch):
     model, _seen = _int8_model(monkeypatch)
     layer = next(m for m in model.context_refiner.modules() if nq.is_native_linear(m))
     run, vector = torch.zeros(1, 16, layer.in_features), torch.zeros(1, layer.in_features)
-    assert layer._short_half(run) == 0  # one card, or a run that is short by itself
+    assert layer._short_half(run) == 0
     with nq.token_halves():
         assert layer._short_half(run) == 16
-        assert layer._short_half(vector) == 0  # a modulation vector
-        assert layer._short_half(run[:, :8]) == 0  # 16 rows on one card use the float weight too
+        assert layer._short_half(vector) == 0
+        assert layer._short_half(run[:, :8]) == 0
         assert layer._short_half(torch.zeros(1, 17, layer.in_features)) == 0
     assert layer._short_half(run) == 0
 

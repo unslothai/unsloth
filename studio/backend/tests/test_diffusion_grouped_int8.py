@@ -716,7 +716,6 @@ def test_a_short_half_of_a_split_gives_the_same_tokens_as_one_card(monkeypatch, 
 
     layer = _cpu_layer(bits)
     layer._mode, layer._tuned = "int8", False
-    # as on a card: the integer route from 17 rows on
     monkeypatch.setattr(layer, "_int8_ok", lambda x: x.numel() // layer.in_features >= 17)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     x = torch.randn(1, 32, 512)
