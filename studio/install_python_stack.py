@@ -3882,19 +3882,25 @@ def _ensure_venv_pip() -> bool:
 
 
 def _ensure_xpu_triton() -> None:
-    """Generic and torch XPU triton share package `triton`, so the wrong one can win."""
+    """PyPI's triton and the one torch's XPU / ROCm wheels bring share package `triton`, so the wrong one can win."""
     if NO_TORCH or IS_MACOS:
         return
     if IS_WINDOWS and _handover_torch_flavor_tag():
         return
+    family, gpu = "xpu", "Intel XPU"
     pin = _explicit_xpu_torch_index_url()
     if pin is None:
+        label = _installed_torch_version_label().lower()
+        rocm = re.search(r"\+(rocm\d+\.\d+)$", label)
         # A lapsed xpu pin's leftover +xpu wheel then counts as the pin.
-        if "+xpu" not in _installed_torch_version_label().lower():
-            return
-        pin = _pytorch_whl_leaf_url("xpu")
+        if "+xpu" in label:
+            pin = _pytorch_whl_leaf_url("xpu")
+        elif rocm:
+            family, gpu = "rocm", "AMD ROCm"
+            pin = _pytorch_whl_leaf_url(rocm[1])
         if pin is None:
             return
+    harm = f"it shadows torch {family.upper()} triton, so torch.compile may not work on this GPU"
 
     try:
         probe = subprocess.run(
@@ -3924,21 +3930,22 @@ def _ensure_xpu_triton() -> None:
     out = probe.stdout.decode(errors = "replace")
     spec = next((ln[5:].strip() for ln in out.splitlines() if ln.startswith("SPEC=")), "")
     generic = next((ln[8:].strip() for ln in out.splitlines() if ln.startswith("GENERIC=")), "")
-    if not generic or "xpu" not in spec.lower():
+    # AMD's own index names its build plain `triton`: nothing to replace there.
+    if not generic or family not in re.split(r"[=<>!~]", spec.lower())[0]:
         return
 
-    _safe_print(f"   replacing triton {generic} with {spec} (Intel XPU)")
+    _safe_print(f"   replacing triton {generic} with {spec} ({gpu})")
     if not _ensure_venv_pip():
         _safe_print(
             _red(
                 f"   no pip in the venv to fetch {spec}; generic triton {generic} left in "
-                "place -- it shadows torch XPU triton, so torch.compile will not use the XPU"
+                f"place -- {harm}"
             )
         )
         return
 
-    # Order: pip download (uv lacks it), uninstall, install; a later uninstall deletes XPU files.
-    tmp = tempfile.mkdtemp(prefix = "unsloth_triton_xpu_")
+    # Order: pip download (uv lacks it), uninstall, install; a later uninstall deletes the new files.
+    tmp = tempfile.mkdtemp(prefix = "unsloth_triton_")
     try:
         _dl_cmd = [
             sys.executable,
@@ -3968,7 +3975,7 @@ def _ensure_xpu_triton() -> None:
             _safe_print(
                 _red(
                     f"   could not fetch {spec}; generic triton {generic} left in place -- "
-                    "it shadows torch XPU triton, so torch.compile will not use the XPU"
+                    f"{harm}"
                 )
             )
             return
@@ -3979,17 +3986,17 @@ def _ensure_xpu_triton() -> None:
             stderr = subprocess.DEVNULL,
         )
         if removed.returncode != 0:
-            # Installing over registered generic triton gets XPU files deleted later.
+            # Installing over registered generic triton gets the new files deleted later.
             _safe_print(
                 _red(
-                    f"   could not remove generic triton {generic}; leaving it in place -- it "
-                    "shadows torch XPU triton, so torch.compile will not use the XPU"
+                    f"   could not remove generic triton {generic}; leaving it in place -- "
+                    f"{harm}"
                 )
             )
             return
         # pip_install exits on failure: no completion manifest without triton.
         pip_install(
-            "triton (Intel XPU)",
+            f"triton ({gpu})",
             "--force-reinstall",
             "--no-deps",
             wheels[0],

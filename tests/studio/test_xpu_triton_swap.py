@@ -287,6 +287,37 @@ class TestXpuTritonSwap:
         assert "UNINSTALL" not in log and "INSTALL" not in log
 
 
+class TestRocmTritonSwap:
+    """torch 2.11.0+rocm7.2 brings triton-rocm 3.6.0; PyPI's triton 3.9.0 over it knows no RDNA2 card."""
+
+    def _run(self, monkeypatch, tmp_path, **kw):
+        kw = {"torch_label": "2.11.0+rocm7.2", "pinned": False, "generic": "3.9.0", **kw}
+        mod, log = _load(monkeypatch, tmp_path, **kw)
+        mod.__dict__["_ensure_xpu_triton"]()
+        return log, mod.__dict__["_test_index_urls"]
+
+    def test_puts_back_the_build_torch_requires(self, monkeypatch, tmp_path):
+        log, urls = self._run(monkeypatch, tmp_path, spec = "triton-rocm==3.6.0")
+        assert log == ["DOWNLOAD", "UNINSTALL", "INSTALL"]
+        assert urls == ["https://download.pytorch.org/whl/rocm7.2"]
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"spec": "triton-rocm==3.6.0", "generic": ""},
+            # AMD's own index: its ROCm build is called `triton`.
+            {
+                "spec": "triton==3.8.0+rocm7.14.0",
+                "generic": "3.8.0+rocm7.14.0",
+                "torch_label": "2.11.0+rocm7.14.0",
+            },
+            {"spec": "triton==3.6.0", "generic": "3.6.0", "torch_label": "2.11.0+cu130"},
+        ],
+    )
+    def test_leaves_every_other_install_alone(self, monkeypatch, tmp_path, kw):
+        assert self._run(monkeypatch, tmp_path, **kw) == ([], [])
+
+
 class TestFailedSwapIsNotSurvivable:
     def test_a_failed_uninstall_changes_nothing(self, monkeypatch, tmp_path):
         # Installing over a locked generic triton makes a later upgrade repeat the swap.
