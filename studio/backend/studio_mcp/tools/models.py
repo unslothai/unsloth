@@ -404,13 +404,52 @@ async def _chat_may_load(
             )
 
 
+def _h3_gguf_on_card(repo: str, filename: Optional[str]) -> bool:
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+    from core.inference.sd_cpp_args import forces_cpu_backend
+    from core.inference.video import h3_gguf_engine
+    from core.inference.video_sd_cpp import h3_target
+
+    device = h3_target(resolve_diffusion_device_target()).device
+    if device == "cpu":
+        device, _engine = h3_gguf_engine(repo, filename, new_load = True)
+    return device != "cpu" and not forces_cpu_backend(device)
+
+
+def _is_h3_gguf(owner: str, repo: str) -> bool:
+    from core.inference.gpu_arbiter import VIDEO
+    from core.inference.video_families import detect_video_family
+    from core.inference.video_minimax_h3 import is_h3_native
+
+    return (
+        owner == VIDEO
+        and placement.is_gguf(repo, None)
+        and is_h3_native(detect_video_family(repo), "gguf")
+    )
+
+
+def _h3_gguf_unloads_chat(owner: str, repo: str, filename: Optional[str]) -> Optional[bool]:
+    """A MiniMax-H3 GGUF has no size to compare, so no setting keeps a chat model on its card. None: not certain."""
+    from core.inference import gpu_arbiter
+    from utils.hardware import get_visible_gpu_count
+    from utils.multi_model_settings import get_multi_model_mode
+
+    if not _h3_gguf_on_card(repo, filename) or not gpu_arbiter.would_evict(owner):
+        return False
+    if get_visible_gpu_count() > 1:
+        return None
+    # Always unloads only a chat claim that holds nothing.
+    return get_multi_model_mode() != "always" or not gpu_arbiter.would_evict(owner, policy = "always")
+
+
 async def _refuse_certain_chat_unload(
+    caller: Caller,
     kind: str,
     model: str,
+    variant: Optional[str],
     *,
     download: bool = False,
 ) -> None:
-    """Before a download, refuse a load the route would refuse with keep-multiple Off."""
     if kind not in loading.MEDIA_ROUTES:
         return
     from core.inference.ensure_model import (
@@ -419,16 +458,33 @@ async def _refuse_certain_chat_unload(
         media_load_keeps_chat,
     )
     from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+    from core.inference.torch_free import torch_absent
     from utils.multi_model_settings import get_multi_model_mode
 
+    if torch_absent() and not placement.is_gguf(model, None):
+        return  # The download plan reports the missing PyTorch; no setting helps.
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
+        unsized = None
+        repo, quant = model_downloads._split(model, variant)
+        if await asyncio.to_thread(_is_h3_gguf, owner, repo):
+            # The route's device pick depends on the file.
+            entry = await loading._gguf_filename(caller, repo, quant)
+            filename = entry["filename"] if entry else None
+            unsized = await asyncio.to_thread(_h3_gguf_unloads_chat, owner, repo, filename)
         mode = await asyncio.to_thread(get_multi_model_mode)
-        keeps = mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        keeps = (
+            not unsized
+            if unsized is not None
+            else mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        )
     except Exception:  # noqa: BLE001 - unread: the route decides
         return
     if keeps:
         return
+    if unsized:
+        # No setting helps: say what does, also with Off.
+        raise ToolError(chat_kept_refusal(kind, model, None, priced = False).detail)
     if download:
         raise ToolError(
             f"This chat does not download '{model}': {MULTI_MODEL_SETTING} is Off, so it could not load it "
@@ -719,7 +775,7 @@ async def load_model(
         if model:
             model, variant = model_downloads._split(model, variant)
         if caller.profile.catalog_only:
-            await _refuse_certain_chat_unload(kind, model)
+            await _refuse_certain_chat_unload(caller, kind, model, variant)
             await model_downloads.start(
                 caller, ctx, model = model, kind = kind, variant = variant, hf_token = None, knobs = knobs
             )
@@ -868,7 +924,7 @@ async def download_model(
         caller, resolved, model, catalog, refused = {"hf_token": hf_token}, kinds = False
     )
     if caller.profile.catalog_only:
-        await _refuse_certain_chat_unload(resolved, model, download = True)
+        await _refuse_certain_chat_unload(caller, resolved, model, variant, download = True)
     knobs = placement.media_knobs(
         resolved,
         memory_mode = memory_mode,
