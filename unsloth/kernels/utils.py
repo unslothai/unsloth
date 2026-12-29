@@ -381,6 +381,24 @@ def float8_block_linear(
     return out if bias is None else out + bias.to(out.dtype)
 
 
+@functools.lru_cache(maxsize = None)
+def _mslk_multiplies_rows(device):
+    return (
+        device.type == "cuda"
+        and torch.cuda.get_device_capability(device) >= (9, 0)
+        and hasattr(torch.ops.mslk, "f8f8bf16_rowwise")
+    )
+
+
+def _torchao_has_own_row_kernel(W, device):
+    """mslk quantizes with another smallest scale than torch, so its layers stay with torchao."""
+    choice = getattr(W, "kernel_preference", None)
+    choice = getattr(choice, "value", choice)
+    if choice in (None, "auto"):
+        return _mslk_multiplies_rows(device)
+    return choice != "torch"
+
+
 def float8_row_linear(
     X,
     W,
@@ -395,7 +413,11 @@ def float8_row_linear(
     from .fp8 import fp8_rowwise_eager_linear
 
     act = W.act_quant_kwargs
-    if getattr(act, "hp_value_ub", None) is not None:
+    if (
+        getattr(act, "hp_value_ub", None) is not None
+        or getattr(act, "float8_dtype", torch.float8_e4m3fn) != torch.float8_e4m3fn
+        or _torchao_has_own_row_kernel(W, X.device)
+    ):
         return None
     fast = getattr(W.mm_config, "use_fast_accum", False)
     return fp8_rowwise_eager_linear(X, *operands, bias, fast, getattr(act, "hp_value_lb", None))

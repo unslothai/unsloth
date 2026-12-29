@@ -158,6 +158,85 @@ def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, ru
     assert routes == ([backend] if runs else [])
 
 
+@pytest.fixture
+def row_kernel_calls(monkeypatch):
+    calls = []
+
+    def multiply(X, codes, scale, bias, route, settings):
+        calls.append(codes.shape)
+        out = X.float() @ (codes.float() * scale).t()
+        return (out if bias is None else out + bias).to(X.dtype)
+
+    monkeypatch.setattr(F8, "_fp8_rowwise_direct_route", lambda *a, **k: "dequant")
+    monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: "scaled_mm")
+    monkeypatch.setattr(F8, "_fp8_rowwise_direct", multiply)
+    return calls
+
+
+@pytest.mark.parametrize("lora", [False, True])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_every_row_layer_of_a_chain_takes_the_row_kernel(
+    monkeypatch, row_kernel_calls, lora, tokens
+):
+    from peft import LoraConfig, get_peft_model
+
+    model = torch.nn.Sequential(*[_weight(monkeypatch, "row", *s) for s in SHAPES[:2] * 3])
+    for layer in model:
+        layer.weight.requires_grad_(not lora)
+    loader_utils._enable_float8_tensor_backward(model)
+    run = [lambda X, layer = layer: layer(X) for layer in model]
+    if lora:
+        config = LoraConfig(r = 4, target_modules = [str(i) for i in range(len(model))])
+        wrapped = get_peft_model(model, config).base_model.model
+        run = [lambda X, layer = layer: U.fast_linear_forward(layer, X) for layer in wrapped]
+    X = torch.randn(2, tokens, 512, dtype = torch.bfloat16)
+    with torch.no_grad():
+        for step in run:
+            X = torch.tanh(step(X))
+    assert row_kernel_calls == [torch.Size(s) for s in SHAPES[:2] * 3]
+
+
+@pytest.mark.parametrize("own", ["mslk on this card", "asked for", "e5m2 activations"])
+def test_layers_torchao_computes_another_way_stay_with_it(monkeypatch, row_kernel_calls, own):
+    W = _weight(monkeypatch, "row", 256, 512).weight
+    X = torch.randn(3, 512, dtype = torch.bfloat16)
+    assert U.float8_row_linear(X, W) is not None
+    if own == "mslk on this card":
+        monkeypatch.setattr(U, "_mslk_multiplies_rows", lambda device: True)
+    elif own == "asked for":
+        monkeypatch.setattr(W, "kernel_preference", "mslk")
+    else:
+        monkeypatch.setattr(W.act_quant_kwargs, "float8_dtype", torch.float8_e5m2)
+    assert U.float8_row_linear(X, W) is None
+    if own == "mslk on this card":
+        monkeypatch.setattr(W, "kernel_preference", "torch")
+        assert U.float8_row_linear(X, W) is not None
+
+
+@pytest.mark.parametrize("capability, uses", [((8, 9), False), ((9, 0), True), ((12, 0), True)])
+def test_mslk_counts_only_where_torchao_runs_it(monkeypatch, capability, uses):
+    from types import SimpleNamespace
+
+    probe = U._mslk_multiplies_rows.__wrapped__
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    # An mslk without kernels, as a plain install of xformers brings, does not count.
+    monkeypatch.setattr(torch.ops, "mslk", SimpleNamespace(), raising = False)
+    assert not probe(torch.device("cuda", 0))
+    monkeypatch.setattr(torch.ops, "mslk", SimpleNamespace(f8f8bf16_rowwise = 1))
+    assert probe(torch.device("cuda", 0)) is uses
+
+
+def test_a_trainable_block_weight_stays_with_torchao_without_gradients(monkeypatch):
+    layer = _weight(monkeypatch, "block", 256, 512)
+    layer.weight.requires_grad_(True)
+    ran = []
+    monkeypatch.setattr(U, "fp8_linear", lambda *a: ran.append("unsloth"))
+    monkeypatch.setattr(torch.nn.functional, "linear", lambda *a: ran.append("torchao"))
+    with torch.no_grad():
+        loader_utils._float8_tensor_linear_forward(layer, torch.zeros(2, 512, dtype = torch.bfloat16))
+    assert ran == ["torchao"]
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("bias", [False, True])
 @pytest.mark.parametrize("tokens", [1, 40, 5000])
