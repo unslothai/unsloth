@@ -60,9 +60,10 @@ def _torch_refuses_wide_heads(device: Any) -> Any:
             params = cuda.SDPAParams(q, q, q, None, 0.0, False, False)
         except TypeError:
             params = cuda.SDPAParams(q, q, q, None, 0.0, False)
-        if cuda.can_use_flash_attention(params, False) or cuda.can_use_efficient_attention(
-            params, False
-        ):
+        with torch.cuda.device(device):  # these two judge the current card, not the tensor's
+            takes = cuda.can_use_flash_attention(params, False)
+            takes = takes or cuda.can_use_efficient_attention(params, False)
+        if takes:
             return False
         return True if settled() else None
 
@@ -95,6 +96,16 @@ def _card_untrusted(device: Any) -> bool:
         return _VERDICT[index]
     except Exception:  # noqa: BLE001
         return True
+
+
+def linux_host_may_have_gfx11() -> bool:
+    try:
+        import torch
+
+        from core.inference.rocm_bf16 import is_rocm_torch
+        return sys.platform.startswith("linux") and is_rocm_torch(torch) and _linux_may_have_gfx11()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def linux_wide_heads_untrusted(device: Any = None) -> bool:
