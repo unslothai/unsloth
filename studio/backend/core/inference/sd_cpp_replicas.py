@@ -340,6 +340,9 @@ class _Split:
         self.part_steps = 0
         self.top = 0
         self.first_step_at = 0.0
+        self.preview: Optional[str] = None
+        self.preview_seq = 0
+        self.previewed: dict[int, int] = {}
 
     def take(self) -> Optional[int]:
         with self.lock:
@@ -391,6 +394,17 @@ class _Split:
         out["seeds"] = [s for r in parts for s in (r["seeds"] if r else gap)]
         out["seed"] = self.seed
         return out
+
+    def live_preview(self) -> dict[str, Any]:
+        """The newest preview any of this request's running parts drew, and how many there were."""
+        with self.lock:
+            for part, backend in self.running.items():
+                gen = getattr(backend, "_gen", None)
+                drawn = getattr(gen, "preview_seq", 0)
+                if drawn and self.previewed.get(part) != drawn:
+                    self.previewed[part] = drawn
+                    self.preview, self.preview_seq = gen.preview, self.preview_seq + 1
+            return {"preview": self.preview, "preview_seq": self.preview_seq}
 
     def progress(self) -> tuple[int, int, float]:
         """(steps done, steps in all, when the first one ran) over every part; it never goes back."""
@@ -572,13 +586,14 @@ class ReplicaPool:
             raise split.error or RuntimeError(DIFFUSION_CANCELLED_MSG)
         return split.merged(split.results)
 
-    def split_progress(self) -> Optional[tuple[int, int, float]]:
+    def split_progress(self) -> Optional[tuple[int, int, float, dict]]:
         """Covers the caller's oldest split request, never another account's."""
         from utils.account_context import current_account_id
 
         splits = list(self._splits)  # no lock: a progress poll never waits for the line
         account = current_account_id() if splits else None
-        return next((s.progress() for s in splits if s.account == account), None)
+        split = next((s for s in splits if s.account == account), None)
+        return None if split is None else (*split.progress(), split.live_preview())
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)
