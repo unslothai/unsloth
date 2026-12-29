@@ -470,6 +470,34 @@ def test_stop_wins_over_a_run_that_finishes_in_the_same_poll(monkeypatch):
     assert backend.get_last_op_status() == "cancelled"
 
 
+def test_a_worker_that_quits_on_stop_is_cancelled_not_failed(monkeypatch):
+    release = threading.Event()
+
+    def task(params):
+        release.wait(5)
+        raise RuntimeError("The benchmark was stopped.")
+
+    backend = _orchestrator(monkeypatch, task)
+    result = {}
+
+    def run():
+        try:
+            result["r"] = backend.run({})
+        except RuntimeError as e:
+            result["error"] = str(e)
+
+    worker = threading.Thread(target = run)
+    worker.start()
+    while not backend.is_active():
+        pass
+    time.sleep(0.1)  # the run loop is now blocked waiting on the result
+    assert backend.cancel()
+    release.set()  # the worker raises before the run loop polls again
+    worker.join(5)
+    assert result == {"r": {}}
+    assert backend.get_last_op_status() == "cancelled" and backend.get_last_error() is None
+
+
 def test_saved_results_and_api_key_views_drop_secrets_and_paths(monkeypatch):
     saved = benchmark_routes._without_api_keys(
         {

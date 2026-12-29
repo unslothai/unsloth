@@ -367,6 +367,8 @@ class BenchmarkOrchestrator:
                     break
                 continue
             except Exception as e:
+                if cancel_event.is_set():
+                    continue  # the worker quit because of Stop
                 error = str(e) or type(e).__name__
                 refused = e if isinstance(e, EvalRefused) else None
                 break
