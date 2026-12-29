@@ -130,7 +130,7 @@ def _real_trainer(reward_funcs):
 
 @pytest.fixture
 def think_format_reward():
-    import trl
+    trl = pytest.importorskip("trl")
     from packaging.version import Version
     from trl.rewards import think_format_reward
 
