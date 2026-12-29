@@ -102,7 +102,7 @@ def _build_driver() -> None:
 
 
 def _load_triton_compiler() -> None:
-    """Imports Triton's circular compiler modules before threads can deadlock: _DeadlockError is not ImportError."""
+    """Loads Triton's circular imports before a load's threads can meet there (_DeadlockError or ImportError)."""
     for _ in range(3):
         try:
             import triton.compiler.code_generator  # noqa: F401, PLC0415
