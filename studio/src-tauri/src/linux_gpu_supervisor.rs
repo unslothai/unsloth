@@ -348,7 +348,10 @@ fn relaunch_args(args: impl Iterator<Item = OsString>, shown: bool) -> Vec<OsStr
 }
 
 /// Returns only if the first spawn fails: then run in-process. Persist the GPU-unsafe flag in `on_fallback`.
-pub fn run_parent(on_fallback: impl FnOnce(), log: impl Fn(&str)) -> Result<Infallible, io::Error> {
+pub fn run_parent(
+    on_fallback: impl FnOnce(u32),
+    log: impl Fn(&str),
+) -> Result<Infallible, io::Error> {
     let shared = Shared::new();
     // Watch signals before the first spawn, so a request in that window is not lost.
     let watcher = install_parent_signals(&shared);
@@ -395,6 +398,7 @@ fn install_parent_signals(shared: &Arc<Shared>) -> Option<signal_hook::iterator:
 }
 
 struct Attempt {
+    pid: u32,
     status: ExitStatus,
     saw_shown: bool,
     saw_ready: bool,
@@ -408,7 +412,7 @@ fn terminated_status() -> ExitStatus {
 fn supervise(
     mut make_command: impl FnMut(bool, bool) -> Command,
     shared: &Shared,
-    on_fallback: impl FnOnce(),
+    on_fallback: impl FnOnce(u32),
     log: &dyn Fn(&str),
 ) -> io::Result<ExitStatus> {
     let Some(first) = run_attempt(make_command(false, false), shared)? else {
@@ -424,7 +428,7 @@ fn supervise(
         return Ok(first.status);
     }
 
-    on_fallback();
+    on_fallback(first.pid);
     log("GPU supervisor: the app exited with Wayland Error 71 before its window was ready");
     log("GPU supervisor: GPU rendering marked unsafe on this host; relaunching with CPU rendering");
     match run_attempt(make_command(true, first.saw_shown), shared) {
@@ -510,6 +514,7 @@ fn run_attempt(mut command: Command, shared: &Shared) -> io::Result<Option<Attem
         }
     }
     Ok(Some(Attempt {
+        pid: child.id(),
         status,
         saw_shown,
         saw_ready,
@@ -669,7 +674,7 @@ mod tests {
                 command
             },
             &shared,
-            || fallbacks.set(fallbacks.get() + 1),
+            |_| fallbacks.set(fallbacks.get() + 1),
             &|line| logs.borrow_mut().push(line.to_string()),
         )
         .expect("bash spawns");
@@ -780,7 +785,7 @@ mod tests {
                 command
             },
             &Shared::new(),
-            || fallbacks.set(fallbacks.get() + 1),
+            |_| fallbacks.set(fallbacks.get() + 1),
             &|_| {},
         )
         .unwrap();
@@ -814,7 +819,7 @@ mod tests {
                 command
             },
             &shared,
-            || panic!("no fallback"),
+            |_| panic!("no fallback"),
             &|line| logs.borrow_mut().push(line.to_string()),
         )
         .unwrap();
@@ -841,7 +846,7 @@ mod tests {
                 command
             },
             &shared,
-            || panic!("no fallback"),
+            |_| panic!("no fallback"),
             &|_| {},
         )
         .unwrap();
@@ -923,7 +928,7 @@ mod tests {
                 command
             },
             &Shared::new(),
-            || {},
+            |_| {},
             &|_| {},
         )
         .unwrap();
@@ -942,7 +947,7 @@ mod tests {
                 Command::new("true")
             },
             &shared,
-            || panic!("no fallback"),
+            |_| panic!("no fallback"),
             &|_| {},
         )
         .unwrap();
@@ -968,7 +973,7 @@ mod tests {
                 command
             },
             &shared,
-            || shared.on_sigterm(),
+            |_| shared.on_sigterm(),
             &|line| logs.borrow_mut().push(line.to_string()),
         )
         .unwrap();
@@ -1003,7 +1008,7 @@ mod tests {
         if std::env::var_os(ROLE).is_some() {
             let channel = take_child_channel();
             if !channel.supervised {
-                run_parent(|| panic!("no fallback"), |_| {}).unwrap();
+                run_parent(|_| panic!("no fallback"), |_| {}).unwrap();
             }
             let state = std::path::PathBuf::from(std::env::var_os(STATE).unwrap());
             let received = Arc::new(AtomicUsize::new(0));

@@ -1239,6 +1239,8 @@ pub struct BackendProcess {
     pub start_timed_out: bool,
     /// Latest `model_loads_in_flight` count; kept apart from `logs`, which evicts old lines.
     pub model_loads_in_flight: u64,
+    /// Started at launch, and the window has not asked for it yet.
+    pub awaiting_window: bool,
 }
 
 impl BackendProcess {
@@ -1261,6 +1263,7 @@ pub(crate) struct OwnedBackendSnapshot {
     pub(crate) port: Option<u16>,
     pub(crate) generation: u64,
     pub(crate) is_adopted: bool,
+    pub(crate) awaiting_window: bool,
 }
 
 pub(crate) struct AdoptedBackendState {
@@ -1318,16 +1321,28 @@ pub(crate) fn owned_backend_snapshot(
             port: *reported_port,
             generation: proc.generation,
             is_adopted: false,
+            awaiting_window: proc.awaiting_window,
         }),
         Some(OwnedBackendHandle::Adopted { owner, port, .. }) => Some(OwnedBackendSnapshot {
             owner: owner.clone(),
             port: Some(*port),
             generation: proc.generation,
             is_adopted: true,
+            awaiting_window: false,
         }),
         None => None,
     };
     Ok(snapshot)
+}
+
+/// Once: the log lines and port the window missed.
+pub(crate) fn take_launch_backend(state: &BackendState) -> Option<(Vec<String>, Option<u16>)> {
+    let mut proc = match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let waiting = std::mem::take(&mut proc.awaiting_window) && proc.has_owned_backend();
+    waiting.then(|| (proc.logs.iter().cloned().collect(), proc.port))
 }
 
 /// Whether the handle naming *port* refers to a process that still exists; unreadable state trusts it.
@@ -1519,6 +1534,7 @@ impl Default for BackendProcess {
             adopted_watchdog_generation: None,
             start_timed_out: false,
             model_loads_in_flight: 0,
+            awaiting_window: false,
         }
     }
 }
@@ -3303,6 +3319,7 @@ pub fn start_backend(
     port: u16,
     shutdown: &ShutdownFlag,
     diagnostics_state: &DiagnosticsState,
+    awaiting_window: bool,
 ) -> Result<u64, String> {
     let port = crate::desktop_port::resolve_port(
         port,
@@ -3455,6 +3472,7 @@ pub fn start_backend(
         proc.adopted_watchdog_generation = None;
         proc.start_timed_out = false;
         proc.model_loads_in_flight = 0;
+        proc.awaiting_window = awaiting_window;
         proc.owned = None;
         let generation = proc.generation;
 
@@ -3868,11 +3886,13 @@ fn read_output_stream<R: std::io::Read>(
 
                 // Old reader threads can outlive a restart; only the current generation may record port or logs.
                 let mut candidate_port = None;
+                let mut window_reads_later = false;
                 let current_generation = if let Ok(mut proc) = state.lock() {
                     if proc.generation != generation {
                         false
                     } else {
                         candidate_port = detected_port;
+                        window_reads_later = proc.awaiting_window;
                         if proc.logs.len() >= MAX_LOG_LINES {
                             proc.logs.pop_front();
                         }
@@ -3921,7 +3941,9 @@ fn read_output_stream<R: std::io::Read>(
                     info!("[backend] {}", log_line);
                 }
 
-                let _ = app.emit("server-log", &log_line);
+                if !window_reads_later {
+                    let _ = app.emit("server-log", &log_line);
+                }
             }
             Err(e) => {
                 warn!(
@@ -3996,7 +4018,7 @@ fn read_output_stream<R: std::io::Read>(
                 proc.port = None;
                 proc.diagnostics_session = None;
                 // Also on a clean exit: server-crashed is the window's only notice the backend is gone.
-                emit_crash = !intentional;
+                emit_crash = !intentional && !proc.awaiting_window;
             }
         }
         if let Some((status, intentional)) = exit_record {
@@ -6336,6 +6358,29 @@ mod owned_backend_liveness_tests {
                 let _ = child.start_kill();
             }
         }
+    }
+
+    #[test]
+    fn the_window_takes_over_the_launch_backend_once_with_what_it_missed() {
+        let state = state_owning(spawn_owned(&DEAD_CHILD), 8765);
+        assert_eq!(take_launch_backend(&state), None);
+
+        {
+            let mut proc = state.lock().unwrap();
+            proc.awaiting_window = true;
+            proc.logs.push_back("- Starting server...".to_string());
+        }
+        assert_eq!(
+            take_launch_backend(&state),
+            Some((vec!["- Starting server...".to_string()], Some(8765)))
+        );
+        assert_eq!(take_launch_backend(&state), None);
+
+        let mut proc = state.lock().unwrap();
+        proc.awaiting_window = true;
+        proc.owned = None;
+        drop(proc);
+        assert_eq!(take_launch_backend(&state), None);
     }
 
     #[test]

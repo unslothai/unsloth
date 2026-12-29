@@ -252,12 +252,31 @@ pub async fn attached_backend_port() -> Option<u16> {
     }
 }
 
+pub async fn launch_starts_managed_backend() -> bool {
+    let (backend, owned) = tokio::join!(
+        probe_existing_backends(&[]),
+        crate::desktop_backend_owner::probe_verified_owned_backend()
+    );
+    matches!(backend, BackendProbe::Missing | BackendProbe::Old { .. })
+        && !matches!(
+            owned,
+            Ok(OwnedBackendProbe::Verified(_) | OwnedBackendProbe::Unmanageable { .. })
+        )
+}
+
 pub async fn desktop_preflight_result_with_state(
     state: &crate::process::BackendState,
 ) -> Result<(DesktopPreflightResult, Option<(u64, bool)>), String> {
+    desktop_preflight_result_for(state, probe_managed_install()).await
+}
+
+async fn desktop_preflight_result_for(
+    state: &crate::process::BackendState,
+    managed: impl std::future::Future<Output = ManagedProbe>,
+) -> Result<(DesktopPreflightResult, Option<(u64, bool)>), String> {
     let state_owns_backend = matches!(crate::process::owned_backend_snapshot(state), Ok(Some(_)));
     let (managed, backend, owned) = tokio::join!(
-        probe_managed_install(),
+        managed,
         probe_existing_backends(&[]),
         async {
             if state_owns_backend {
@@ -271,6 +290,23 @@ pub async fn desktop_preflight_result_with_state(
     );
 
     if let Some(snapshot) = crate::process::owned_backend_snapshot(state)? {
+        if snapshot.awaiting_window {
+            let exited = crate::process::clear_spawned_backend_if_exited(
+                state,
+                snapshot.generation,
+                "the window asked for the launch backend",
+            );
+            let managed = match managed {
+                // A starting backend holds the gate itself.
+                ManagedProbe::Stale { bin, reason }
+                    if !exited && reason == managed::MANAGED_ENVIRONMENT_BUSY =>
+                {
+                    ManagedProbe::Ready { bin }
+                }
+                managed => managed,
+            };
+            return Ok((choose_preflight(managed, BackendProbe::Missing), None));
+        }
         match crate::desktop_backend_owner::probe_owned_backend_state(
             snapshot.owner,
             snapshot.port,
@@ -1148,7 +1184,7 @@ exit 1
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Ready { .. }));
 
         fs::write(&calls, "").unwrap();
-        install_launch_cli_probe(bin.clone());
+        install_launch_cli_probe(bin.clone(), async {});
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Ready { .. }));
         assert_eq!(fs::read_to_string(&calls).unwrap(), "-h\n");
 
@@ -1158,19 +1194,114 @@ exit 1
 
         fs::write(&modeh, "broken").unwrap();
         fs::write(&calls, "").unwrap();
-        install_launch_cli_probe(bin.clone());
+        install_launch_cli_probe(bin.clone(), async {});
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Stale { .. }));
         assert_eq!(fs::read_to_string(&calls).unwrap(), "-h\n-h\n");
 
         fs::remove_file(&modeh).unwrap();
         let other = fake_cli("launch-help-other", "#!/bin/sh\nexit 0\n");
-        install_launch_cli_probe(other.bin.clone());
+        install_launch_cli_probe(other.bin.clone(), async {});
         fs::write(&calls, "").unwrap();
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Ready { .. }));
         assert_eq!(fs::read_to_string(&calls).unwrap(), "-h\n");
         assert!(matches!(probe_managed_bin(other.bin.clone()).await, ManagedProbe::Stale { .. }));
 
         remove_managed_capability_cache();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_starts_the_backend_only_for_an_install_the_cache_answers_for() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        let _cache_guard = MANAGED_CAPABILITY_CACHE_TEST_LOCK.lock().await;
+        let _cache_home = ManagedCapabilityCacheHome::new("launch-start");
+        remove_managed_capability_cache();
+        let fake = fake_cli(
+            "launch-start",
+            r#"#!/bin/sh
+if [ "$1" = "-h" ]; then exit 0; fi
+if [ "$1" = "studio" ] && [ "$2" = "desktop-capabilities" ] && [ "$3" = "--json" ]; then
+  printf '{"desktop_protocol_version":1,"desktop_manageability_version":2,"supports_api_only":true,"supports_provision_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_install_ok":true,"version":"2026.8.4"}'
+  exit 0
+fi
+exit 1
+"#,
+        );
+        let starts = Arc::new(AtomicU32::new(0));
+        let launch = |bin: PathBuf| {
+            let starts = starts.clone();
+            install_launch_cli_probe(bin.clone(), async move {
+                starts.fetch_add(1, Ordering::SeqCst);
+            });
+            probe_managed_bin(bin)
+        };
+
+        assert!(matches!(launch(fake.bin.clone()).await, ManagedProbe::Ready { .. }));
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        assert!(matches!(launch(fake.bin.clone()).await, ManagedProbe::Ready { .. }));
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        std::fs::write(fake.dir.join("uv.lock"), "changed").unwrap();
+        assert!(matches!(launch(fake.bin.clone()).await, ManagedProbe::Ready { .. }));
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+        remove_managed_capability_cache();
+    }
+
+    #[tokio::test]
+    async fn the_window_is_asked_to_start_a_backend_setup_already_started() {
+        let command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd.exe");
+            command.args(["/C", "ping -n 30 127.0.0.1"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", "exec sleep 30"]);
+            command
+        };
+        let state = crate::process::new_backend_state();
+        let child = process_wrap::std::CommandWrap::from(command).spawn().unwrap();
+        let owner = crate::desktop_backend_owner::test_owner_state("root", "token", 8765);
+        state.lock().unwrap().owned = Some(crate::process::OwnedBackendHandle::spawned(
+            child, owner, 0, 1,
+        ));
+        let bin = PathBuf::from("/managed/unsloth");
+        let disposition = |managed: ManagedProbe| async {
+            let result = desktop_preflight_result_for(&state, async { managed }).await;
+            result.unwrap().0.disposition
+        };
+        let ready = ManagedProbe::Ready { bin: bin.clone() };
+        let stale = |reason: &str| ManagedProbe::Stale {
+            bin: bin.clone(),
+            reason: reason.to_string(),
+        };
+
+        assert_eq!(
+            disposition(ready.clone()).await,
+            DesktopPreflightDisposition::ExternalConflict
+        );
+        state.lock().unwrap().awaiting_window = true;
+        for managed in [ready, stale(managed::MANAGED_ENVIRONMENT_BUSY)] {
+            assert_eq!(
+                disposition(managed).await,
+                DesktopPreflightDisposition::ManagedReady
+            );
+        }
+        assert_eq!(
+            disposition(stale("cli_unusable")).await,
+            DesktopPreflightDisposition::ManagedStale
+        );
+
+        if let Some(crate::process::OwnedBackendHandle::Spawned { child, .. }) =
+            state.lock().unwrap().owned.as_mut()
+        {
+            child.kill().unwrap();
+        };
+        assert_eq!(
+            disposition(stale(managed::MANAGED_ENVIRONMENT_BUSY)).await,
+            DesktopPreflightDisposition::ManagedStale
+        );
     }
 
     #[cfg(unix)]
