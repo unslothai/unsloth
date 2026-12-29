@@ -3801,6 +3801,18 @@ def _guard_vllm_sync_reload_for_shared_weights(function):
     return function
 
 
+def _unsloth_generate_takes_mm_types(trainer):
+    """Transformers 4 has no mm_token_type_ids, and generate() of a model Unsloth did not load refuses it."""
+    from unsloth.models.vision import _unsloth_generate_accepts_kwarg
+
+    model = trainer.accelerator.unwrap_model(trainer.model)
+    get_base_model = getattr(model, "get_base_model", None)
+    model = get_base_model() if callable(get_base_model) else model
+    # torch.compile's wrapper hides the names of forward's inputs, but generate() runs on the model inside.
+    model = getattr(model, "_orig_mod", model)
+    return _unsloth_generate_accepts_kwarg(model, "mm_token_type_ids")
+
+
 def grpo_trainer__generate_single_turn(function_name, function):
     if function_name != "_generate_single_turn":
         return function
@@ -3825,7 +3837,9 @@ def grpo_trainer__generate_single_turn(function_name, function):
     replacement_string = (
         string_to_find
         + """
-            if "mm_token_type_ids" in generate_inputs or "image_grid_thw" in generate_inputs:
+            if (
+                "mm_token_type_ids" in generate_inputs or "image_grid_thw" in generate_inputs
+            ) and _unsloth_generate_takes_mm_types(self):
                 mm_token_type_ids = _unsloth_fix_mm_token_type_ids(
                     self.processing_class,
                     generate_inputs["input_ids"],
@@ -3849,6 +3863,7 @@ def grpo_trainer__generate_single_turn(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_generate_takes_mm_types))
 
 
 def _unsloth_prompt_no_padding_kwargs(
@@ -4702,7 +4717,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             "            completions_text = _unsloth_reward_locals.get('completions_text')\n"
             "            if completions_text is None:\n"
             "                completions_text = self.processing_class.batch_decode(completion_ids, skip_special_tokens=True)\n"
-            "            self._unsloth_reward_messages = completions\n"
+            "            self._unsloth_reward_messages = (prompts, completions)\n"
             "            try:\n"
             "                rewards_per_func = self._calculate_rewards(inputs, prompts_text, completions_text, completion_ids_list)\n"
             "            finally:\n"
@@ -5012,12 +5027,32 @@ def _unsloth_reward_completions(trainer, reward_func, completions):
     """With pictures the rewards get text, as user functions expect, but TRL's own ones index the messages."""
     messages = getattr(trainer, "_unsloth_reward_messages", None)
     module = f"{getattr(reward_func, '__module__', '')}."
-    return completions if messages is None or not module.startswith("trl.rewards.") else messages
+    return completions if messages is None or not module.startswith("trl.rewards.") else messages[1]
+
+
+_JUDGE_BRANCH = re.compile(
+    r"^([ \t]+)if is_conversational\((?:inputs\[0\]|\{\"prompt\": prompts\[0\]\})\):"
+    r"(\n[ \t]+messages = \[.*?\bzip\()prompts, completions(.*?\bzip\()prompts, completions",
+    re.MULTILINE | re.DOTALL,
+)
 
 
 def grpo_trainer_trl_rewards_read_messages(function_name, function):
     if function_name != "_calculate_rewards" or trl_version < Version("0.24.0"):
         return function
+    # A reward model renders the messages with its own chat template, so it must not get the policy's text.
+    function, found = _JUDGE_BRANCH.subn(
+        r"\1_judge_prompts, _judge_answers = getattr(self, '_unsloth_reward_messages', None) or (prompts, completions)\n"
+        r"\1if is_conversational({'prompt': _judge_prompts[0]}):"
+        r"\2_judge_prompts, _judge_answers\3_judge_prompts, _judge_answers",
+        function,
+    )
+    if found != 1:
+        _warn_once(
+            "grpo_judge_messages",
+            "Unsloth: the GRPO reward model code changed shape, so with pictures a reward model scores the "
+            "policy's prompt text instead of the messages.",
+        )
     return re.sub(
         r"(\w+)(\(\s*prompts\s*=\s*prompts,\s*completions\s*=\s*)completions,",
         r"\1\2_unsloth_reward_completions(self, \1, completions),",
