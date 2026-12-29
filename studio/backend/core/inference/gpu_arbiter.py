@@ -325,6 +325,11 @@ def _media_loading(owner: str) -> bool:
     return bool(_media_backend(owner).loading_repo_ids())
 
 
+def media_loading_on_gpu() -> bool:
+    """A resident image or video model still loading; lock-safe under ``_lock`` (an ``admit`` check)."""
+    return any(owner in _residents and _media_loading(owner) for owner in (DIFFUSION, VIDEO))
+
+
 def _chat_occupied() -> bool:
     """An unreadable primary counts as occupied, so Always never evicts it."""
     try:
@@ -650,9 +655,11 @@ def acquire_for(
     need_mib: Optional[dict] = None,
     evict_first: bool = False,
     admit: Optional[Callable[[], None]] = None,
+    beside: bool = False,
     spare_chat: bool = False,
 ) -> Any:
-    """``register`` runs under the lock; spare_chat: an image or video load never unloads a chat model."""
+    """``register`` runs under the lock; spare_chat: an image or video load never unloads a chat model.
+    ``beside`` joins the residents without evicting any: the caller has checked that it fits."""
     global _owner, _owner_epoch, _owner_account, _prior_account
     if owner not in _EVICTORS:
         raise ValueError(f"unknown GPU owner: {owner!r}")
@@ -679,7 +686,7 @@ def acquire_for(
         prev_owner, prev_pair = _owner, (_owner_account, _prior_account)
         # Read first: evicting pops a promoted resident's accounts.
         parked = owner in _accounts
-        others = [name for name in _residents if name != owner]
+        others = [] if beside else [name for name in _residents if name != owner]
         if others and coreside:
             from core.inference.gpu_residency import coreside_locked
             coreside_locked(
@@ -720,7 +727,7 @@ def acquire_for(
                 note_evictions(unloading, sink)
                 _drop_resident(name)
         _release_idle_restyle_server()
-        if owner != VIDEO and not (coreside and VIDEO in _residents):
+        if owner != VIDEO and not beside and not (coreside and VIDEO in _residents):
             _release_idle_video_servers(f"GPU acquired for {owner}")
         if owner != DECISIONS and (register is not None or replacing) and policy == "off":
             _release_idle_decision_worker()

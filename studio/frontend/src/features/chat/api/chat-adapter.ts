@@ -20,6 +20,12 @@ import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
 import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
 import { readGenerationProgress } from "../lib/generation-progress";
+import {
+  consumePendingFiller,
+  consumePendingReplace,
+  replaceSystemNote,
+  fillerSystemNote,
+} from "@/features/chat/voice/thinking-filler";
 import { connectionModelLabel } from "../claude-agent";
 import { externalModelLabel } from "../lib/external-model-label";
 import { minPSamplingPayload } from "../lib/min-p-policy";
@@ -536,6 +542,7 @@ import {
   createReasoningDurationTracker,
   lastReasoningGroupTextLength,
 } from "../utils/reasoning-duration";
+import { noteContinuedText } from "../voice/voice-loop-bridge";
 import { canSpeakReplyDirectly, readReplyAloud } from "../voice/spoken-reply";
 import { resolveLoadMaxSeqLength } from "../presets/preset-policy";
 import type { CachedGgufRepo, CachedModelRepo } from "./chat-api";
@@ -5196,6 +5203,10 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
+      noteContinuedText(
+        unstable_threadId ?? useChatRuntimeStore.getState().activeThreadId,
+        readContinuationRequest(runConfig)?.partial ?? "",
+      );
       const draftEpoch = useChatRuntimeStore.getState().draftEpoch;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
@@ -6436,6 +6447,16 @@ export function createOpenAIStreamAdapter(
       const videoBase64 = findLatestUserVideoBase64(survivingMessages);
 
       addSystemInstruction(outboundMessages, disabledToolGuard);
+      const onActiveThread = resolvedThreadId === useChatRuntimeStore.getState().activeThreadId;
+      const spokenFiller = consumePendingFiller(resolvedThreadId, onActiveThread);
+      addSystemInstruction(
+        outboundMessages,
+        spokenFiller ? fillerSystemNote(spokenFiller.phrase) : null,
+      );
+      addSystemInstruction(
+        outboundMessages,
+        consumePendingReplace(resolvedThreadId, onActiveThread) ? replaceSystemNote() : null,
+      );
 
       const blockAttachmentRun = (reason: string): never => {
         toast.error(reason);

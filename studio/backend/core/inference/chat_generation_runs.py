@@ -31,6 +31,8 @@ from storage import chat_generation_runs_db as db
 logger = get_logger(__name__)
 # Followers only see appended chunks, so this commit interval is the chat's text frame rate.
 _EVENT_FLUSH_SECONDS = 1 / 60
+# How long a cancelled producer waits for its stream to close: one cancelled pre-token never closes, and held the thread.
+_CANCEL_DRAIN_SECONDS = 3.0
 # Reading pauses past this many pending events, so a wedged database cannot buffer a generation.
 _MAX_PENDING_EVENTS = 4096
 _SHUTDOWN_GRACE_SECONDS = 10.0
@@ -818,9 +820,15 @@ class ChatGenerationSupervisor:
                 raise RuntimeError("Local generation did not return an event stream")
             decoder = SSEDecoder()
             last_keepalive = time.monotonic()
+            cancelled_at: float | None = None
             renew_interval = _renew_interval_seconds()
             next_raw_task = asyncio.create_task(iterator.__anext__())
             while True:
+                if cancel_event.is_set():
+                    cancelled_at = cancelled_at or time.monotonic()
+                    if time.monotonic() - cancelled_at >= _CANCEL_DRAIN_SECONDS:
+                        stopped = True
+                        break
                 timeout = None
                 if pending and write_task is None:
                     since_flush = time.monotonic() - last_flush
@@ -830,6 +838,8 @@ class ChatGenerationSupervisor:
                         timeout = _EVENT_FLUSH_SECONDS - since_flush
                 # Wake to renew the lease during a long first-token wait.
                 timeout = renew_interval if timeout is None else min(timeout, renew_interval)
+                # The cancel is a threading.Event, so the wait polls it; this tick bounds the drain.
+                timeout = min(timeout, 0.5)
                 waiting = {next_raw_task} if len(pending) < _MAX_PENDING_EVENTS else set()
                 if write_task is not None:
                     waiting.add(write_task)

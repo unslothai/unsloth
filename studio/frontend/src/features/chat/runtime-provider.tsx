@@ -3318,7 +3318,11 @@ function useStudioRuntimeAdapters(
     ],
   );
 
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  // Always registered: the engine is resolved at listen() time.
+  const dictation = useMemo(
+    () => new StudioDictationAdapter({ voiceLoop: !detached }),
+    [detached],
+  );
   const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>

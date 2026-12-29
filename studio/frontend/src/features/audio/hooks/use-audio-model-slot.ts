@@ -83,7 +83,7 @@ import {
 } from "../audio-workspace-utils";
 import {
   audioModelRequiresRemoteCode,
-  audioTaskFor,
+  audioPageTaskFor,
   ggufSiblingFor,
   isMusicGenerationModel,
   musicGenerationRequiresCuda,
@@ -1103,7 +1103,7 @@ export function useAudioModelSlot({
       tool: SimpleTool = toolRef.current,
     ) => {
       // Without pipelineTag, community ASR repos load as TTS.
-      const task = resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
+      const task = resolveAudioPickTask(audioPageTaskFor(id), meta.pipelineTag);
       if (
         busyRef.current !== null &&
         !(busyRef.current === "generating" && task !== "stt")
