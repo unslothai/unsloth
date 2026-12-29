@@ -267,6 +267,18 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-(?:\\?\$|[\u20ac\u00a3\u00a5])\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
+_UNICODE_GROUP_SPACE = r"[\u2009\u202f\u00a0]"
+_GROUP_SPACE = rf"(?:\\,|{_UNICODE_GROUP_SPACE})"
+_GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
+_TEX_ARGUMENT_SPACE = _re.compile(
+    r"((?:[_^]|\\sqrt(?:\s*\[[^\[\]]+\])?|\\[dt]?frac\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}|[^\s{}]))"
+    rf"\s*[+-]?\d+){_GROUP_SPACE}(?=\d)"
+)
+# Match the entire run so a malformed group cannot leave a valid-looking suffix.
+_SPACED_INTEGER = _re.compile(
+    rf"(?<![\d.])(?<!\d\\,)(?<!\d{_UNICODE_GROUP_SPACE})"
+    rf"\d{{1,3}}(?:{_GROUP_SPACE}(\d{{3}}))+(?!\d|{_GROUP_SPACE}\d)"
+)
 _BASE_DIGITS = r"(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
 _BASE_INNER = rf"\s*[+−-]?{_BASE_DIGITS}\s*"
 _BASE_ATOM = (
@@ -465,9 +477,32 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
         return start, None
 
 
+def _join_digit_groups(text: str) -> str:
+    text = _LATEX_GROUP_COMMA.sub(",", text)
+    if not _GROUP_SEPARATOR.search(text):
+        return text
+    if "^" in text or "_" in text or r"\sqrt" in text or "frac" in text:
+        text = _TEX_ARGUMENT_SPACE.sub(r"\1 ", text)
+    mixed = set()
+    if "/" in text:
+        for fraction in _FRACTION.finditer(text):
+            if not fraction["whole"] or not fraction[2]:
+                continue
+            if fraction[3][0] in "+-" or _SPACED_INTEGER.match(text, fraction.start(3)):
+                continue
+            try:
+                if 0 < int(fraction[2].replace(",", "")) < int(fraction[3].replace(",", "")):
+                    mixed.add(fraction.start(2))
+            except ValueError:
+                mixed.add(fraction.start(2))
+    return _SPACED_INTEGER.sub(
+        lambda m: m[0] if m.start(1) in mixed else _GROUP_SEPARATOR.sub(",", m[0]), text
+    )
+
+
 def _plain_math(text: str) -> str:
     text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
-    text = _LATEX_GROUP_COMMA.sub(",", text)
+    text = _join_digit_groups(text)
     if "_" in text:
         text = _BASE_SUBSCRIPT.sub(r"\1", text)
     return _FRAC_SHORTHAND.sub(
@@ -582,8 +617,10 @@ def _root_or_pi_number(text: str):
 
 def _numeric_answer(value: Any, mode: str) -> str:
     text = _completion_text(value)
-    if "_" in text and r"\boxed{" in text:
-        text = _BOXED_BASE.sub(r"\1\2}", text)
+    if "_" in text:
+        text = _join_digit_groups(text.replace("\N{MINUS SIGN}", "-"))
+        if r"\boxed{" in text:
+            text = _BOXED_BASE.sub(r"\1\2}", text)
     return extract_answer(text, mode)
 
 
@@ -686,6 +723,50 @@ def _uses_scientific_notation(text: str) -> bool:
     return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
 
 
+_COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
+_COORDINATES = _re.compile(rf"\s*{_COORDINATE}(?:\s*,\s*{_COORDINATE}){{1,7}}\s*")
+_ORDERED_ANSWER = _re.compile(rf"\(({_COORDINATES.pattern})\)")
+_THOUSANDS = _re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?!\d|,\d)")
+_MATH_LAYOUT = _re.compile(
+    r"\$|\\(?:[()\[\],;:! ]|q?quad\b|(?:left|right|[bB]igg?[lr]?)(?=\s*[()]))"
+)
+_ASSIGNED = _re.compile(r"\b[A-Za-z]\s*=")
+_AND = _re.compile(r"(?:,\s*)?(?:\\text\s*\{\s*and\s*\}|\band\b)")
+
+
+def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
+    """The numbers of an ordered answer such as (2, 3), else None."""
+    if "," not in text and "=" not in text:
+        return None
+    text = _MATH_LAYOUT.sub(" ", _plain_math(text))
+    if is_reference:
+        found = _ORDERED_ANSWER.fullmatch(text.strip(" ."))
+        inner = found[1] if found else ""
+    else:
+        plain, found = _ASSIGNED.sub("", text), None
+        for found in _ORDERED_ANSWER.finditer(plain):
+            pass
+        if found and not any(map(str.isdecimal, plain[found.end() :])):
+            inner = found[1]
+        else:
+            lines = reversed(text.splitlines())
+            line = next((line for line in lines if any(map(str.isdecimal, line))), "")
+            inner = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1]
+            first = _ASSIGNED.search(inner)
+            inner = _ASSIGNED.sub("", inner[first.start() :] if first else inner)
+            inner = _AND.sub(",", inner).strip(" .*")
+    if not _COORDINATES.fullmatch(inner):
+        return None
+    # A reference "(1,234)" is one number; a reply "(100,200)" may answer "(100, 200)".
+    grouped = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), inner)
+    if is_reference and "," not in grouped:
+        return None
+    if _re.search(r",\s", inner):
+        inner = grouped
+    values = [parse_number("".join(part.split())) for part in inner.split(",")]
+    return None if None in values else values
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -701,6 +782,14 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            pair = _coordinates(reference, True) if mode != "last_number" else None
+            if pair is not None:
+                found = _coordinates(text, False) or []
+                same = len(found) == len(pair) and all(
+                    abs(got - want) <= tolerance for got, want in zip(found, pair)
+                )
+                scores.append(1.0 if same else 0.0)
+                continue
             want, got = _numeric_values(reference, text)
             if want is None or got is None:
                 scores.append(0.0)

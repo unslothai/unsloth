@@ -68,6 +68,7 @@ from .lora_init import (
     guard_copied_adapter_init,
     record_fast_pissa,
 )
+from ..nccl_env import default_group_made_here
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .bnb_auto_offload import offload_4bit_that_does_not_fit
@@ -2208,7 +2209,21 @@ def _probe_checkpoint_configs(
             cache_dir = cache_dir,
         )
     model_type_config = peft_config if peft_config is not None else model_config
-    if peft_config is not None and isinstance(token, str) and token:
+    pin = None
+    if peft_config is not None and adapter_fp8_source is None:
+        # PEFT's own field for the base; `revision` here names the adapter.
+        pin = getattr(peft_config, "revision", None)
+        if pin in (None, "", "main") or os.path.isdir(peft_config.base_model_name_or_path or ""):
+            pin = None
+        else:
+            adapter_fp8_source = {"revision": pin}
+            try:
+                model_type_config = _adapter_base_config(
+                    peft_config.base_model_name_or_path, token, trust_remote_code, kwargs, pin
+                )
+            except Exception:  # Our copy may load instead of this base.
+                pin = None
+    if pin is None and peft_config is not None and isinstance(token, str) and token:
         model_type_config = _adapter_base_config(
             peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
         )
@@ -2670,9 +2685,10 @@ class FastLanguageModel(FastLlamaModel):
                         fast_inference = False
                         _drop_vllm_engine_kwargs(kwargs)
                         break
-        fast_inference = _agree_fast_inference_across_ranks(
-            fast_inference_requested, fast_inference, kwargs
-        )
+        with default_group_made_here():
+            fast_inference = _agree_fast_inference_across_ranks(
+                fast_inference_requested, fast_inference, kwargs
+            )
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
         # bitsandbytes unusable (absent, or unstable on some AMD stacks). A capability check, so not gated on use_exact_model_name, which only suppresses repo-name remapping.
@@ -3941,16 +3957,21 @@ class FastModel(FastBaseModel):
             fast_inference = False
             _drop_vllm_engine_kwargs(kwargs)
         # After the last per-card gate: under torchrun every rank takes the same vLLM-or-HF path.
-        fast_inference = _agree_fast_inference_across_ranks(
-            fast_inference_requested, fast_inference, kwargs
-        )
+        with default_group_made_here():
+            fast_inference = _agree_fast_inference_across_ranks(
+                fast_inference_requested, fast_inference, kwargs
+            )
 
         # Remote-code checkpoints can report their backbone's type, so the raw config is matched too.
         diffusion_config = model_config
         if diffusion_config is None and peft_config is not None:
             try:
                 diffusion_config = _adapter_base_config(
-                    peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
+                    peft_config.base_model_name_or_path,
+                    token,
+                    trust_remote_code,
+                    kwargs,
+                    (adapter_fp8_source or {}).get("revision"),
                 )
             except Exception:
                 diffusion_config = None

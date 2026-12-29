@@ -19,6 +19,7 @@ import {
   type AudioVoiceCreateRequest,
   buildAudioRunBody,
   buildVoiceCreateBody,
+  sourceFileUrl,
   transcribeUrl,
 } from "./audio-run-request";
 
@@ -443,18 +444,25 @@ export async function uploadAudioInput(
 }
 
 /** GET, not HEAD: FastAPI answers HEAD with 405. */
-export async function audioInputAlive(inputId: string): Promise<boolean> {
+export async function audioFileAlive(
+  url: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
   try {
-    const response = await authFetch(
-      `/api/inference/audio/inputs/${encodeURIComponent(inputId)}/file`,
-      { headers: { Range: "bytes=0-0" } },
-    );
+    const response = await authFetch(url, {
+      headers: { Range: "bytes=0-0" },
+      cache: "no-store",
+      signal,
+    });
     void response.body?.cancel().catch(() => undefined);
     return response.status !== 404;
   } catch {
     return true;
   }
 }
+
+export const audioInputAlive = (inputId: string): Promise<boolean> =>
+  audioFileAlive(sourceFileUrl({ kind: "input", id: inputId }));
 
 async function audioFileResponse(
   url: string,

@@ -3622,13 +3622,23 @@ def test_a_lost_vulkan_device_moves_the_prompt_and_the_decode_off_the_card(monke
     assert b._cpu_backend_forced is False and not persisted
 
 
-@pytest.mark.parametrize("step, moves", [(0, True), (2, False), (4, True)])
-def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, step, moves):
+@pytest.mark.parametrize(
+    "gen, moves",
+    [
+        (dict(total_steps = 4, step = 0), True),
+        (dict(total_steps = 4, step = 2), False),
+        (dict(total_steps = 4, step = 4), True),
+        (dict(total_steps = 8, step = 4, passes = (4, 4)), True),
+        (dict(total_steps = 8, step = 6, passes = (4, 4), pass_index = 1, pass_offset = 4), False),
+        (dict(total_steps = 8, step = 8, passes = (4, 4), pass_index = 1, pass_offset = 4), True),
+    ],
+)
+def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, gen, moves):
     b, events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
     monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
     flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
     object.__setattr__(b._state, "offload_flags", flags)
-    b._gen = bk._SdGen(total_steps = 4, step = step)
+    b._gen = bk._SdGen(**gen)
     forgotten = []
     monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
