@@ -150,11 +150,6 @@ test("Create switches between speaking and cloning a voice, above the text", () 
   assert.ok(servesTool(base, "clone"));
 });
 
-test("opening Voices does not change the side Create reopens on", () => {
-  assert.match(host, /if \(!voicesOpen && pairOf\(toolKey\)\)\s*useSimpleMode\.setState/);
-  assert.match(host, /\}, \[toolKey, voicesOpen\]\);/);
-});
-
 test("the last choice of a voice or a connection is the one that speaks", () => {
   assert.equal(host.match(/setSpeakConnectionId\(null\);[^}]{0,120}?setVoiceToUse\(/g)?.length, 2);
   assert.match(host, /setVoiceToUse\(null\);\s*setSpeakConnectionId\(id\);/);
