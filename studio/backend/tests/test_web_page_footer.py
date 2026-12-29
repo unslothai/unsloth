@@ -113,6 +113,9 @@ def test_a_contact_link_in_capitals_keeps_its_target(target):
         "[Call us (9am to 5pm)](tel:+441134960000)",
         "[Write to us (9am to 5pm)](mailto:hello@coffee.example)",
         "[No answer on 0113 496 0000? Write](mailto:hello@coffee.example)",
+        "[212-555-0123](tel:+12125550123;ext=456)",
+        "[Call us](tel:%2B12125550123)",
+        "[Email us](mailto:info%40coffee.example)",
     ],
 )
 def test_a_contact_link_keeps_its_target_unless_it_is_printed(link):

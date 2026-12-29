@@ -10,7 +10,7 @@ import secrets
 import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
@@ -3365,6 +3365,8 @@ _BARE_HEADING = re.compile(r"#{1,6}\s\D*")
 
 
 def _ascii_digits(text: str) -> str:
+    if text.isascii():
+        return text
     return re.sub(r"\d", lambda digit: str(int(digit[0])), unicodedata.normalize("NFKC", text))
 
 
@@ -3377,29 +3379,27 @@ def _footer_link_words(link: re.Match[str]) -> str:
     scheme = scheme.lower()
     if scheme not in ("tel", "mailto"):
         return link[1]
-    # "Call us" needs its number, a printed number doesn't.
-    label = _ascii_digits(link[1][:200])
+    label = _ascii_digits(link[1][:_MAX_FOOTER_LINE_CHARS])
+    contact = unquote(contact.partition("?")[0])
     if scheme == "tel":
-        number = re.sub(r"\D", "", re.split("[,;]", unquote(contact))[0])
-        # +44 113 is printed as 0113
-        printed = number[-6:] in re.sub(r"\D", "", label)
+        # A printed local number can omit the country code, but not an extension.
+        number = re.sub(r"\D", "", contact)
+        printed = not re.search("[,;]", contact) and number[-6:] in re.sub(r"\D", "", label)
     else:
-        contact = contact.partition("?")[0]
-        printed = unquote(contact).strip().lower() in label.replace("\\", "").lower()
+        printed = contact.strip().lower() in label.replace("\\", "").lower()
     if printed and _has_contact(label):
         return link[1]
     return f"[{link[1]}]({link[2].partition('?')[0]})"
 
 
-def _footer_lines(segment: str, site_links: SiteLinks) -> list[str]:
-    lines, bare = [], []
+def _footer_lines(segment: str, site_links: SiteLinks) -> Iterator[tuple[str, bool]]:
+    heading = ""
     for marked in _strip_boilerplate_lines(_cleanup(segment), site_links).split("\n"):
         line = site_links.clean(marked)
         text = _FOOTER_LINK.sub(_footer_link_words, line).strip()
-        # Cookie notices and legal text are paragraphs.
         if len(text) > _MAX_FOOTER_LINE_CHARS or not re.search(r"\w", text):
             continue
-        contact = _has_contact(text)
+        contact = _has_contact(unquote(text) if "](" in text else text)
         if not contact:
             # Menus are links; an address may be one too, but to a map on another site.
             menu = not re.search(r"\w", _FOOTER_LINK.sub("", line)) and (
@@ -3407,10 +3407,13 @@ def _footer_lines(segment: str, site_links: SiteLinks) -> list[str]:
             )
             if menu or _COPYRIGHT.search(text):
                 continue
-        lines.append(text)
-        bare.append(not contact and _BARE_HEADING.fullmatch(text) is not None)
-    bare.append(True)
-    return [line for i, line in enumerate(lines) if not (bare[i] and bare[i + 1])]
+            if _BARE_HEADING.fullmatch(text):
+                heading = text
+                continue
+        if heading:
+            yield heading, False
+            heading = ""
+        yield text, contact
 
 
 def footer_contact(source_html: str, page_url: str) -> str:
@@ -3423,16 +3426,22 @@ def footer_contact(source_html: str, page_url: str) -> str:
     room = _MAX_FOOTER_CHARS - len(rule)
     # From the last one, as the page's own footer comes after those of its parts.
     for segment in reversed(renderer.scope_segments):
-        lines = _footer_lines(segment, site_links)
-        sizes = itertools.accumulate((len(line) + 1 for line in lines), initial = 2)
-        kept = [line for line, size in zip(lines, itertools.islice(sizes, 1, None)) if size <= room]
-        part = "\n\n" + "\n".join(kept)
-        if not any(map(_has_contact, kept)):
+        kept = []
+        remaining = room - 1
+        has_contact = False
+        for line, contact in _footer_lines(segment, site_links):
+            remaining -= len(line) + 1
+            if remaining < 0:
+                break
+            kept.append(line)
+            has_contact |= contact
+        if not has_contact:
             continue
+        part = "\n\n" + "\n".join(kept)
         if part not in parts:
             parts.insert(0, part)
             room -= len(part)
-        if len(kept) < len(lines):
+        if remaining < 0:
             break
     return rule + "".join(parts) if parts else ""
 
