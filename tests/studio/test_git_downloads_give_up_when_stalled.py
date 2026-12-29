@@ -18,8 +18,7 @@ LIMIT = "GIT_HTTP_LOW_SPEED_LIMIT"
 TIME = "GIT_HTTP_LOW_SPEED_TIME"
 LONGEST_STALL_SECONDS = 120
 
-# A package or repository fetched over git, not a fetch inside the checkout. A --local install
-# or update fetches unsloth-zoo.
+# A --local install or update also fetches unsloth-zoo over git.
 _DOWNLOAD = re.compile(
     r"git\+https://|\bgit clone\b|\bremote add origin\b|\bgit fetch\b.*https://"
     r"|\binstall\.(?:sh|ps1)\b.*--local\b|\bstudio update\b.*--local\b"
@@ -33,7 +32,6 @@ EXEMPT = {
 
 
 def _commands(script: str) -> str:
-    """The script without comment lines and with continued lines joined."""
     lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
     return re.sub(r"\\\n\s*", " ", "\n".join(lines))
 
@@ -46,7 +44,6 @@ def _downloads(run: str) -> bool:
 
 
 def _download_steps() -> list[tuple[str, dict]]:
-    """Each step that downloads with git, with the environment it runs in."""
     found = []
     files = [*GITHUB.glob("workflows/*.yml"), *GITHUB.glob("actions/*/action.yml")]
     for path in sorted(files):

@@ -206,7 +206,6 @@ jobs:
           UNSLOTH_REF: ${{ inputs.unsloth_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GATE_SHA: ${{ needs.gate.outputs.head_sha }}
-          # A stalled fetch fails after a minute, so the next attempt runs.
           GIT_HTTP_LOW_SPEED_LIMIT: '1000'
           GIT_HTTP_LOW_SPEED_TIME: '60'
         run: |

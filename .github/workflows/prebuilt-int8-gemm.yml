@@ -25,7 +25,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # A stalled git download fails after a minute instead of hanging the job.
   GIT_HTTP_LOW_SPEED_LIMIT: '1000'
   GIT_HTTP_LOW_SPEED_TIME: '60'
   # CUTLASS is header-only here; pinned by commit so a rebuild is the same source.
