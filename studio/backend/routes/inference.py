@@ -21398,11 +21398,21 @@ _restart_notices: contextvars.ContextVar[Optional[list[str]]] = contextvars.Cont
 
 
 def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> LoadRequest:
-    from core.inference import pc_restart_guard
+    from core.inference import audio_cpp_models, pc_restart_guard
 
-    entry = pc_restart_guard.interrupted_load(
-        (*names, request._override_alias_id), request.gguf_variant
+    names = (*names, request._override_alias_id)
+    variant = request.gguf_variant
+    names_file = bool(
+        variant
+        and variant.lower().endswith(".gguf")
+        and audio_cpp_models.looks_like_audio_cpp(request.model_path)
     )
+    entry = pc_restart_guard.interrupted_load(names, None if names_file else variant)
+    if entry is not None and names_file:
+        # The guard saved the file's key from the Hub listing; offline, any file of the folder counts.
+        model = audio_cpp_models.resolve(request.model_path, variant, request.hf_token)
+        if model is not None and model.from_hub:
+            entry = pc_restart_guard.interrupted_load(names, model.variant.key)
     if entry is None:
         return request
     if not _load_warnings_reach_user.get():
