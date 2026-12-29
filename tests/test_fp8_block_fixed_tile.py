@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""RTX 50 and the RTX / DGX Spark: block FP8 runs our kernel with a tile known in advance, so nothing times 48 variants per weight shape."""
 
 import contextlib
 import sys
@@ -153,7 +152,7 @@ def test_every_tile_fits_in_99_kb_of_shared_memory(card, monkeypatch, block, sms
     tiles = [F8._fp8_block_tile(CUDA, rows, n, 4096, block, block) for rows, n in shapes]
     for tile_rows, columns, options in tiles:
         assert (options["num_stages"] - 1) * (tile_rows + columns) * block <= 96 * 1024
-    if block <= 128:  # these keep the pipeline depth they were timed with
+    if block <= 128:
         monkeypatch.setattr(F8, "_fp8_stages_that_fit", lambda stages, *_: stages)
         assert tiles == [
             F8._fp8_block_tile(CUDA, rows, n, 4096, block, block) for rows, n in shapes
