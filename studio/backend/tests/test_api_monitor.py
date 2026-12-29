@@ -834,18 +834,15 @@ def test_queue_state_counts_direct_overflow_as_queued(monkeypatch):
 
     import routes.inference as inf
 
-    monkeypatch.setattr(
-        inf,
-        "get_llama_cpp_backend",
-        lambda: SimpleNamespace(
-            is_loaded = True,
-            is_diffusion = False,
-            base_url = "http://llama.test",
-            effective_parallel_slots = 1,
-        ),
+    backend = SimpleNamespace(
+        is_loaded = True,
+        is_diffusion = False,
+        base_url = "http://llama.test",
+        effective_parallel_slots = 1,
     )
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: backend)
     monkeypatch.setattr(inf, "peek_llama_admission_snapshot", lambda _base: None)
-    monkeypatch.setattr(inf, "_direct_llama_inflight", 2)
+    monkeypatch.setattr(inf, "_direct_llama_by_backend", {id(backend): 2})
 
     state = inf._monitor_queue_state()
     assert state == {"capacity": 1, "active": 1, "queued": 1, "free": 0}
@@ -1338,13 +1335,11 @@ def kept_models(monkeypatch):
     return inf, kept, lambda: TestClient(app).get("/monitor").json()
 
 
-def test_monitor_lists_every_loaded_model_with_its_own_slots(kept_models, monkeypatch):
-    inf, _kept, read = kept_models
-    # A direct call is charged once, not to every server.
-    monkeypatch.setattr(inf, "_direct_llama_inflight", 1)
+def test_monitor_lists_every_loaded_model_with_its_own_slots(kept_models):
+    _inf, _kept, read = kept_models
     body = read()
     assert (body["active_model"], body["context_length"]) == ("org/A-GGUF:Q4_K_M", 4096)
-    assert (body["queue"]["active"], body["queue"]["capacity"]) == (1, 4)
+    assert (body["queue"]["active"], body["queue"]["capacity"]) == (0, 4)
     assert body["additional_models"] == [
         {
             "model": "org/B-GGUF:F16",
@@ -1352,6 +1347,26 @@ def test_monitor_lists_every_loaded_model_with_its_own_slots(kept_models, monkey
             "queue": {"capacity": 2, "active": 0, "queued": 0, "free": 2},
         }
     ]
+
+
+@pytest.mark.parametrize("on_kept", [False, True])
+def test_a_direct_call_takes_a_slot_only_on_the_model_serving_it(kept_models, on_kept):
+    inf, _kept, read = kept_models
+    slot = inf.model_slots.slots[0] if on_kept else None
+
+    def active():
+        body = read()
+        return body["queue"]["active"], body["additional_models"][0]["queue"]["active"]
+
+    call = inf._direct_llama_request()
+    inf.model_slots.in_slot(slot, call.__enter__)
+    try:
+        assert active() == ((0, 1) if on_kept else (1, 0))
+    finally:
+        # Cleanup can run outside the request's own context.
+        call.__exit__(None, None, None)
+    assert active() == (0, 0)
+    assert not inf._direct_llama_by_backend
 
 
 def test_monitor_keeps_the_other_models_when_the_primary_is_unloaded(kept_models, monkeypatch):

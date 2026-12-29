@@ -6578,7 +6578,7 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
     tracker = _TrackedCancel(upstream.cancel_event, model = model, kind = kind)
     tracker.__enter__()
     # Must stay the last statement before the try that decrements it.
-    _direct_llama_request_started()
+    _direct_llama_request_started(llama_backend)
     try:
         async with upstream:
             yield upstream
@@ -6594,7 +6594,7 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
     finally:
         # Nested so a close-time failure still unregisters; a phantom entry 409s swaps.
         try:
-            _direct_llama_request_finished()
+            _direct_llama_request_finished(llama_backend)
         finally:
             tracker.__exit__(None, None, None)
 
@@ -9847,19 +9847,26 @@ def _close_load_event(
 
 # Direct calls skip admission but still occupy a llama-server slot.
 _direct_llama_inflight = 0
+# The same calls per id(backend), so each loaded model reports only its own.
+_direct_llama_by_backend: "collections.Counter[int]" = collections.Counter()
 _direct_llama_inflight_lock = threading.Lock()
 
 
-def _direct_llama_request_started() -> None:
+def _direct_llama_request_started(llama_backend) -> None:
     global _direct_llama_inflight
     with _direct_llama_inflight_lock:
         _direct_llama_inflight += 1
+        _direct_llama_by_backend[id(llama_backend)] += 1
 
 
-def _direct_llama_request_finished() -> None:
+def _direct_llama_request_finished(llama_backend) -> None:
     global _direct_llama_inflight
+    key = id(llama_backend)
     with _direct_llama_inflight_lock:
         _direct_llama_inflight = max(0, _direct_llama_inflight - 1)
+        _direct_llama_by_backend[key] -= 1
+        if _direct_llama_by_backend[key] <= 0:
+            del _direct_llama_by_backend[key]
 
 
 @contextmanager
@@ -9869,17 +9876,18 @@ def _direct_llama_request(counted: bool = True):
         return
     from core.rag.conversation_archive import _pause_prewarm, hold_inference
 
+    llama_backend = get_llama_cpp_backend()
     # Keeps archive embedding paused; only off the event loop, also wait out the batch in flight.
     release = hold_inference()
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         _pause_prewarm()
-    _direct_llama_request_started()
+    _direct_llama_request_started(llama_backend)
     try:
         yield
     finally:
-        _direct_llama_request_finished()
+        _direct_llama_request_finished(llama_backend)
         release()
 
 
@@ -9897,8 +9905,8 @@ def _monitor_queue_state() -> Optional[dict]:
         llama_backend, "is_diffusion", False
     ):
         return None
-    # The direct count is install-wide: charge it to the primary, not to every loaded model.
-    direct = _direct_llama_inflight if routed_slot.get() is None else 0
+    with _direct_llama_inflight_lock:
+        direct = _direct_llama_by_backend.get(id(llama_backend), 0)
     snapshot = peek_llama_admission_snapshot(
         str(getattr(llama_backend, "base_url", "llama-server"))
     )
@@ -46916,7 +46924,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             _tracker = _TrackedCancel(disconnect_event, model = monitor_model, kind = "completions")
             _tracker.__enter__()
             # Must stay the last statement before try: a raise in between leaks a permanent +1.
-            _direct_llama_request_started()
+            _direct_llama_request_started(llama_backend)
             try:
                 # Pass the relay loop's event so a forced swap ends the request during prefill.
                 upstream = _LlamaUpstream(llama_backend, "/v1/completions")
@@ -47038,7 +47046,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                         client = client,
                     )
                 finally:
-                    _direct_llama_request_finished()
+                    _direct_llama_request_finished(llama_backend)
                     _tracker.__exit__(None, None, None)
 
         return _sse_streaming_response(_stream(), monitor_id = monitor_id)
