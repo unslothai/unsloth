@@ -533,6 +533,17 @@ def test_undoing_a_discard_only_changes_files_that_have_not_moved_on(repo):
     assert repo.read("a.txt", "t.txt") == ["edited", "edited"]
 
 
+def test_a_staged_rename_rewritten_since_still_lists_and_commits_its_old_file(repo):
+    body = "".join(f"line {n}\n" for n in range(30))
+    repo.save("Old", old_txt = body, notes_md = "mine")
+    repo.git("mv old.txt new.txt")
+    repo.write(new_txt = "rewritten\n" * 30, notes_md = "changed")
+    listed = project_git.project_files.git_changes(repo.path, counts = True)["changes"]
+    repo.record(*(c["path"] for c in listed if c["path"] != "notes.md"))
+    assert repo.git("ls-tree --name-only HEAD").split() == ["a.txt", "b.txt", "new.txt", "notes.md"]
+    assert repo.dirty == "M notes.md"
+
+
 def test_a_rename_in_capitals_only_is_committed_discarded_and_undone(repo):
     repo.git("mv a.txt A.txt")
     repo.write(A_txt = "edited")

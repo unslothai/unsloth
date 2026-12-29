@@ -76,8 +76,9 @@ async function send(
     lastGit.set(projectId, { ...state, branch: draft.branch, mainBranch: false });
     onBranch(draft.branch);
   }
-  if (draft.commit && state.changed > state.leftOut)
-    await gitCommit(projectId, { message: draft.title, paths: draft.pathsIn(state), head: state.head });
+  const paths = draft.pathsIn(state);
+  if (draft.commit && state.changed > state.leftOut && paths?.length !== 0)
+    await gitCommit(projectId, { message: draft.title, paths, head: state.head });
   state = await latest(projectId);
   const { branch, head } = state;
   if (!branch || !head) throw new Error();
