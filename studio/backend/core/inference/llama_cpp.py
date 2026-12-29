@@ -18771,15 +18771,24 @@ def _inkling2_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _threads_set_by_user(cmd: Sequence[str]) -> bool:
+    """False too for the P-core count that Studio itself passes (_hybrid_cpu_default_threads)."""
+    if not _extra_args_set_any_flag(cmd, _THREAD_OVERRIDE_FLAGS):
+        return False
+    return _cpu_restricted() or _last_flag_value(cmd, _THREAD_OVERRIDE_FLAGS) != str(
+        _halved_p_cores()
+    )
+
+
 def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # An explicit =on is handled by _cuda_pin_env and _hip_pin_env, not here.
     return (
         _moe_switch(_MOE_CPU_MISS_SWITCH_ENV) != "on"
         and _moe_switch(_MOE_CACHE_CPU_SHARE_ENV) != "off"
         and not _extra_args_set_any_flag(
-            cmd,
-            _THREAD_OVERRIDE_FLAGS | _GENERATION_CPU_AFFINITY_FLAGS | {"--moe-cache-cpu-share"},
+            cmd, _GENERATION_CPU_AFFINITY_FLAGS | {"--moe-cache-cpu-share"}
         )
+        and not _threads_set_by_user(cmd)
         and not any(
             k in env
             for k in (
@@ -63994,9 +64003,8 @@ class LlamaCppBackend:
                     )
 
                 _mem_policy_for_cmd = _snapshot_policy_for_cmd()
-                # Drop inherited LLAMA_ARG_THREADS, which would force hardware_concurrency().
-                if "--threads" not in cmd:
-                    env.pop("LLAMA_ARG_THREADS", None)
+                # Drop inherited LLAMA_ARG_THREADS: it would force hardware_concurrency(), and --threads wins anyway.
+                env.pop("LLAMA_ARG_THREADS", None)
                 if (
                     not any(token in cmd for token in ("-c", "--ctx-size"))
                     and _env_asks_for_the_native_context(env)

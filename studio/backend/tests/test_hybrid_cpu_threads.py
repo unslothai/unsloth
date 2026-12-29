@@ -13,7 +13,9 @@ import pytest
 
 import core.inference.llama_cpp as llama_cpp
 from core.inference.llama_cpp import _hybrid_cpu_default_threads, _linux_math_core_count
+from core.inference.llama_server_args import args_repeat
 
+from . import _launch_plan_harness as H
 from . import test_gguf_cgroup_v1_quota_threads as _quota
 
 RECORDED = Path(__file__).parent / "fixtures" / "cpu_topology"
@@ -185,3 +187,77 @@ def test_the_launch_gets_the_count(monkeypatch, tmp_path):
     )
     monkeypatch.setenv(llama_cpp._HYBRID_CPU_THREADS_ENV, "0")
     assert _quota._launched_threads(tmp_path) is None
+
+
+CARDS = {
+    "rtx5060ti": ("v16|g4", "NVIDIA GeForce RTX 5060 Ti", "12.0", 8, 16376, 15900),
+    "rtx3060": ("v12|g3", "NVIDIA GeForce RTX 3060", "8.6", 16, 12288, 11900),
+}
+
+
+@pytest.mark.xdist_group("hybrid_cpu_threads")
+def test_studios_own_count_switches_nothing_off(tmp_path):
+    """The launch equals that of 8 P-cores with hyper-threading, where Studio passes no count."""
+    H.needs_fork()
+    cells, profiles = [], {}
+    for card, (vram_link, name, compute, width, total, free) in CARDS.items():
+        host = {
+            **H.PROFILES["auto"],
+            "cuda_card": (name, compute),
+            "width": width,
+            "total_mib": total,
+            "free_mib": free,
+            "avail_mib": 58368,
+            "cpus": 20,
+            "phys": 8,
+        }
+        for kind, more in {
+            "ht": {},
+            "hybrid": {"halves": 4},
+            "inherited": {"halves": 4, "env": {"LLAMA_ARG_THREADS": "20"}},
+            "tb8": {"halves": 4, "extra_args": ["-tb", "8"]},
+            "t5": {"halves": 4, "extra_args": ["--threads", "5"]},
+        }.items():
+            profiles[card + kind] = {**host, **more}
+            cells.append(f"cuda-linux|qwen4_35b_a3b_q4kxl|{vram_link}|r64|{card}{kind}")
+    rows = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    for i in range(0, len(cells), 5):
+        ht, hybrid, inherited, tb8, t5 = (_plan(rows[c]) for c in cells[i : i + 5])
+        assert ht[1]["LLAMA_MOE_CPU_MISS"] == "1"
+        assert (ht[2], hybrid[2], t5[2]) == (None, "8", "5")
+        assert hybrid[:2] == ht[:2]
+        assert inherited[:2] == ht[:2]
+        assert tb8[:2] == ht[:2]
+        assert "LLAMA_MOE_CPU_MISS" not in t5[1]
+
+
+def _plan(row):
+    result, _state, argv = row
+    out, skip = [], False
+    for arg in argv[1:]:
+        if skip:
+            skip = False
+        elif arg in ("-m", "--port", "--api-key", "--chat-template-file", "--threads", "-tb"):
+            skip = True
+        else:
+            out.append(arg)
+    return out, result["env_added"], H.flag(argv, "--threads")
+
+
+def test_only_studios_own_count_is_not_the_users(monkeypatch, tmp_path):
+    _host(monkeypatch, tmp_path, 8, 4)
+    by_user = llama_cpp._threads_set_by_user
+    assert not by_user(["llama-server"]) and not by_user(["llama-server", "--threads", "8"])
+    assert by_user(["llama-server", "--threads", "4"]) and by_user(["llama-server", "-t=6"])
+    monkeypatch.setattr(llama_cpp, "_cpu_restricted", lambda: True)
+    assert by_user(["llama-server", "--threads", "8"])
+    monkeypatch.setattr(llama_cpp, "_cpu_restricted", lambda: False)
+    monkeypatch.setenv(llama_cpp._HYBRID_CPU_THREADS_ENV, "0")
+    assert by_user(["llama-server", "--threads", "8"])
+
+
+def test_the_prompt_count_follows_the_count_in_the_command():
+    server = ["llama-server", "--threads", "8"]
+    assert args_repeat(["-tb", "8"], server) and args_repeat(["-tb", "8"], server, 8)
+    assert not args_repeat(["-tb", "4"], server, 8)
+    assert not args_repeat(["-tb", "8"], [*server, "-tb", "4"], 8)
