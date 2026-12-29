@@ -253,6 +253,12 @@ def test_an_adapter_in_ram_does_not_follow_its_file(files):
     lf.load_adapter(net, str(path), "one", "flux.1")
     raw = lf.read_lora_file(str(path))
     held = {n: p for n, p in net.transformer.named_parameters() if "lora_" in n}
+    alphas = {
+        n: m.lora_alpha["one"]
+        for n, m in net.transformer.named_modules()
+        if hasattr(m, "lora_alpha")
+    }
+    strengths = {n: float(alpha) for n, alpha in alphas.items()}
     before = (
         {n: p.detach().clone() for n, p in held.items()},
         {k: v.clone() for k, v in raw.items()},
@@ -260,4 +266,5 @@ def test_an_adapter_in_ram_does_not_follow_its_file(files):
     assert len(held) == 2 * len(LAYERS)
     _replace(files, "one", "two", "written over")
     assert all(torch.equal(held[n], before[0][n]) for n in held)
+    assert {n: float(alpha) for n, alpha in alphas.items()} == strengths
     assert all(torch.equal(raw[k], before[1][k]) for k in raw)

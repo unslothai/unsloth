@@ -312,16 +312,21 @@ def _without_half_layers(source: Any, name: str) -> Optional[dict]:
 @contextlib.contextmanager
 def _file_read_into_memory(pipe: Any) -> Iterator[None]:
     """diffusers maps a LoRA it gets by path; only a path keeps the file's metadata."""
+    import torch
+
     read = getattr(pipe, "lora_state_dict", None)
     if read is None:
         yield
         return
 
+    def own(value: Any) -> Any:
+        if isinstance(value, dict):  # the weights, and the alphas some pipelines return beside them
+            return {k: own(v) for k, v in value.items()}
+        return value.clone() if isinstance(value, torch.Tensor) else value
+
     def in_memory(*args: Any, **kwargs: Any) -> Any:
         found = read(*args, **kwargs)
-        state, *rest = found if isinstance(found, tuple) else (found,)
-        state = {k: v.clone() for k, v in state.items()}
-        return (state, *rest) if rest else state
+        return tuple(map(own, found)) if isinstance(found, tuple) else own(found)
 
     pipe.lora_state_dict = in_memory
     try:
