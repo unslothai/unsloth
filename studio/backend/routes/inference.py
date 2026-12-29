@@ -23053,6 +23053,7 @@ async def _load_npu_model(
 
 
 @_records_replaced_unloads
+@hub_replay.replays_chat_load
 async def _load_model_impl(
     request: LoadRequest,
     fastapi_request: Request,
@@ -24675,6 +24676,7 @@ def _mlx_base_for_config(config) -> Optional[str]:
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
+@hub_replay.replays_chat_load
 async def validate_model(
     request: ValidateModelRequest,
     fastapi_request: Request = None,
@@ -24885,11 +24887,12 @@ async def validate_model(
             getattr(config, "audio_type", None),
             request.hf_token,
         )
+        is_gguf = getattr(config, "is_gguf", False)
         try:
             from utils.models.model_config import get_base_model_from_lora_identifier
 
             # Review the adapter's base code and weights too, local or remote.
-            _base = await asyncio.to_thread(
+            _base = not is_gguf and await asyncio.to_thread(
                 _offline_guarded,
                 model_identifier,
                 get_base_model_from_lora_identifier,
@@ -24902,7 +24905,6 @@ async def validate_model(
             pass
         security_targets = list(dict.fromkeys(security_targets))
 
-        is_gguf = getattr(config, "is_gguf", False)
         # Never fails validation; runs before the training guard so an upgrade sizes as 16-bit.
         transformers_upgrade: Optional[TransformersUpgradeInfo] = None
         if not is_gguf:

@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+from core.inference import hub_replay
 from core.inference import llama_server_preempt as _preempt
 from core.inference import pc_restart_guard
 from core.inference import usage_cap
@@ -4497,15 +4498,15 @@ def _hf_offline_if_unreachable():
         return
     # The hub ignores TRANSFORMERS_OFFLINE, so honour it here without probing.
     user_offline = hf_user_offline()
-    if user_offline or _hf_unreachable():
+    if user_offline or (not hub_replay.needs_no_probe() and _hf_unreachable()):
         if not user_offline and not forced:
             logger.warning("Hugging Face endpoint unreachable; using local HF cache for this load.")
         # Forced for the whole process too: threads that do not copy this context must not retry.
         with force_hf_offline(), hub_scope(True):
             yield True
         return
-    with hub_scope(False):
-        yield False
+    with hub_scope(hub_replay.gave_up):
+        yield hub_replay.gave_up()
 
 
 def _hf_offline_if_unreachable_for(model_name):
@@ -5730,6 +5731,34 @@ def cached_gguf_for_load(
     return None
 
 
+def cached_gguf_files_known(
+    hf_repo: str,
+    hf_variant: Optional[str],
+    engram_precision: Optional[str] = None,
+) -> Optional[bool]:
+    """None unless the whole quant is cached; False if its vision file could be missing unnoticed."""
+    from hub.utils.download_manifest import read_manifest
+    from utils.models.model_config import _detect_gguf_from_hf_cache, _gguf_variant_key
+
+    if not hf_variant:
+        best = _detect_gguf_from_hf_cache(hf_repo)
+        hf_variant = _gguf_variant_key(best) if best else None
+    path = cached_gguf_for_load(hf_repo, hf_variant, strict = True)
+    snapshot = _snapshot_dir_of(path) if path else None
+    if snapshot is None:
+        return None
+    if engram_precision and not find_engram_table(
+        engram_tables(cached_sizes(hf_repo, []).items()), engram_precision
+    ):
+        return None
+    if _pick_mmproj(_gguf_snapshot_files(snapshot)):
+        return True
+    manifest = read_manifest(
+        "model", hf_repo, hf_variant, hub_cache = _hub_cache_dir_for_snapshot_path(path)
+    )
+    return manifest is not None and manifest.commit_hash == snapshot.name
+
+
 def _snapshot_dir_of(path: str) -> Optional[Path]:
     try:
         p = Path(os.path.abspath(path))
@@ -6061,7 +6090,11 @@ def _with_gguf_load_marker(load: Callable):
                 raise RuntimeError(
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
-            return load(self, intent, load_cancel_event = load_cancel_event)
+            with hub_replay.chat_load(intent) as session:
+                loaded = load(self, intent, load_cancel_event = load_cancel_event)
+                if session is not None:
+                    session.complete = loaded
+                return loaded
 
     return wrapped
 
