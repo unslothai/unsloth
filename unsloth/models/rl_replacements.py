@@ -3124,17 +3124,6 @@ def _unsloth_grpo_vision_inputs(source):
     }
 
 
-def _grpo_process_listed_images(function, input_ids):
-    if trl_version < Version("1.21.0"):
-        return function
-    return re.sub(
-        r"^( *)((\w+) = _unsloth_grpo_vision_inputs\((\w+)\))$",
-        rf"\1\2\n\1\3 = _unsloth_grpo_vision_inputs(_unsloth_grpo_process_images(self, \4, {input_ids}))",
-        function,
-        flags = re.MULTILINE,
-    )
-
-
 def _unsloth_grpo_process_images(trainer, source, input_ids):
     images = source.get("images", None)
     if images is None or source.get("pixel_values", None) is not None:
@@ -8195,7 +8184,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
     function = _unsloth_wrap_hidden_states_section(
         inspect.getsource(_get_per_token_logps_and_entropies)
     )
-    function = _grpo_process_listed_images(function, "input_ids")
     if trl_version < Version("1.7.0"):
         # TRL < 1.7.0 unpacks (logps, entropies), so drop aux_loss; fail loudly if the return line changed.
         new_function, n = re.subn(
@@ -10633,10 +10621,29 @@ def grpo_trainer_compute_loss(function_name, function):
         return loss
 
     function = inspect.getsource(compute_loss)
-    return _grpo_process_listed_images(function, "torch.cat([prompt_ids, completion_ids], dim = 1)")
+    return function
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_compute_loss)
+
+
+def grpo_trainer_listed_images(function_name, function):
+    input_ids = {
+        "compute_loss": "torch.cat([prompt_ids, completion_ids], dim = 1)",
+        "_get_per_token_logps_and_entropies": "input_ids",
+    }.get(function_name)
+    if input_ids is None or trl_version < Version("1.21.0"):
+        return function
+    return re.sub(
+        r"^( *)((\w+) = _unsloth_grpo_vision_inputs\((\w+)\))$",
+        rf"\1\2\n\1\3 = _unsloth_grpo_vision_inputs(_unsloth_grpo_process_images(self, \4, {input_ids}))",
+        function,
+        flags = re.MULTILINE,
+    )
+
+
+# After the two functions it edits.
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_listed_images)
 
 
 # Unsloth's forward may truncate input_ids but not labels, so logits can be shorter than labels.

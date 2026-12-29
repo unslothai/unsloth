@@ -98,11 +98,10 @@ def test_pictures_nobody_can_process_stop_the_run():
 @pytest.mark.parametrize("version", ["1.20.0", "1.21.0"])
 def test_only_trl_that_lists_the_pictures_gets_new_text(monkeypatch, version):
     monkeypatch.setattr(R, "trl_version", R.Version(version))
-    for name, build in {
-        "compute_loss": R.grpo_trainer_compute_loss,
-        "_get_per_token_logps_and_entropies": R.grpo_trainer__get_per_token_logps_and_entropies,
-    }.items():
-        made = build(name, "")
+    for name in ("compute_loss", "_get_per_token_logps_and_entropies"):
+        made = ""
+        for change in R.RL_FUNCTIONS["grpo_trainer"]:
+            made = change(name, made)
         assert made.count("_unsloth_grpo_process_images(") == (version == "1.21.0")
         # The loss writes the old logprobs back into the batch of the trainer.
         assert not re.search(r"^ *(inputs|kwargs) = ", made, re.MULTILINE)
