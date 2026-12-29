@@ -229,16 +229,16 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
     }),
 }));
 
-onPinsRestored("pinned", () =>
-  usePinnedModelsStore.setState({ pinned: readPinned() }),
-);
+function reloadPinned(): void {
+  const next = readPinned();
+  if (dragSnapshot !== null) dragExternalOrder = next;
+  usePinnedModelsStore.setState({ pinned: next });
+}
+
+onPinsRestored("pinned", reloadPinned);
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key === KEY || event.key === null) {
-      const next = readPinned();
-      if (dragSnapshot !== null) dragExternalOrder = next;
-      usePinnedModelsStore.setState({ pinned: next });
-    }
+    if (event.key === KEY || event.key === null) reloadPinned();
   });
 }

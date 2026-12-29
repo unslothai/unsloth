@@ -7683,6 +7683,35 @@ def upsert_app_settings(settings: dict[str, Any], *, read_back: bool = True) -> 
                 raise
 
 
+def edit_app_settings(edits: dict[str, Callable[[Any], Any]]) -> None:
+    """Replaces each key with its function of the stored value (None when unset), inside one BEGIN IMMEDIATE so concurrent edits build on each other."""
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        now = datetime.now(timezone.utc).isoformat()
+        for key, edit in edits.items():
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()
+            value = edit(_json_loads(row["value_json"], None) if row is not None else None)
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (key, json.dumps(value), now),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def upsert_app_setting_map_entry(
     key: str,
     entry_key: str,

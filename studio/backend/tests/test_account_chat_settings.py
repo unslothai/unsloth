@@ -584,6 +584,74 @@ def test_pinned_models_rejects_bad_payloads(client, body):
     assert client.put("/settings/pinned-models", json = body).status_code == 422
 
 
+def _edit_pins(
+    client,
+    ids,
+    changed,
+    name = "pinned",
+):
+    response = client.patch(
+        "/settings/pinned-models", json = {name: {"ids": ids, "changed": changed}}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()[name]
+
+
+@pytest.mark.parametrize(
+    ("ids", "changed", "expected"),
+    [
+        # An out-of-date browser pins, unpins and moves without touching "remote".
+        (["new", "a", "b"], ["new"], ["new", "remote", "a", "b"]),
+        (["b"], ["a"], ["remote", "b"]),
+        (["b", "a"], ["b"], ["b", "remote", "a"]),
+        (["a", "b", "new"], ["new"], ["remote", "a", "b", "new"]),
+        # A pin another browser removed stays removed.
+        (["gone", "a", "b"], [], ["remote", "a", "b"]),
+        # An unpin of a pin that is already gone.
+        (["a", "b"], ["gone"], ["remote", "a", "b"]),
+    ],
+)
+def test_pinned_models_edit_keeps_other_browsers_pins(client, ids, changed, expected):
+    client.put("/settings/pinned-models", json = {"pinned": ["remote", "a", "b"]})
+    assert _edit_pins(client, ids, changed) == expected
+    # A resend after a lost reply changes nothing.
+    assert _edit_pins(client, ids, changed) == expected
+
+
+def test_pinned_models_edit_seeds_lists_and_accounts_separately(client):
+    assert _edit_pins(client, ["x", "y"], ["y", "x"], "embedding") == ["x", "y"]
+    stored = client.get("/settings/pinned-models").json()
+    assert stored == {"pinned": None, "connected": None, "embedding": ["x", "y"]}
+    bob = client.get("/settings/pinned-models", headers = {"x-test-account": "bob"}).json()
+    assert bob["embedding"] is None
+
+
+def test_pinned_models_edit_refuses_a_list_that_would_not_fit(client):
+    full = [f"org/{n}" for n in range(settings.MAX_PINNED_MODELS)]
+    client.put("/settings/pinned-models", json = {"pinned": full})
+    edit = {"pinned": {"ids": ["org/new"], "changed": ["org/new"]}}
+    assert client.patch("/settings/pinned-models", json = edit).status_code == 422
+    assert client.get("/settings/pinned-models").json()["pinned"] == full
+
+
+def test_concurrent_pinned_models_edits_all_survive(account_databases):
+    names = [f"org/{n}" for n in range(8)]
+    barrier = threading.Barrier(len(names))
+
+    def pin(name):
+        edit = settings.PinnedModelsPatch(pinned = {"ids": [name], "changed": [name]})
+        barrier.wait()
+        run_as(ALICE, settings.edit_pinned_models, edit, "alice")
+
+    threads = [threading.Thread(target = pin, args = (name,)) for name in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    stored = run_as(ALICE, studio_db.get_app_setting, settings.PINNED_MODELS_SETTING_KEY)
+    assert sorted(stored) == names
+
+
 def test_managed_last_model_key_survives_username_rename(client):
     payload = {"id": "alice-model", "kind": "gguf"}
     assert client.put("/settings/last-local-model", json = payload).status_code == 200
