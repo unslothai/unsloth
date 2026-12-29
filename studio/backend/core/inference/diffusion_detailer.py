@@ -485,6 +485,7 @@ def infotext_fields(record: Optional[dict], model: Optional[str] = None) -> str:
 
 def check_available(status: dict) -> None:
     from core.inference import diffusion_segment
+    from core.inference.torch_free import torch_absent, torch_required_for
 
     if not status.get("loaded"):
         return  # the render itself answers "no model loaded"
@@ -492,7 +493,9 @@ def check_available(status: dict) -> None:
         raise ValueError(DETAILER_UNAVAILABLE_INPAINT)
     if not diffusion_segment.transformers_supports_sam3():
         raise ValueError(
-            "The Detailer finds faces with SAM 3, which needs transformers 5 (Python 3.10 or newer)."
+            torch_required_for("The Detailer")
+            if torch_absent()
+            else "The Detailer finds faces with SAM 3, which needs transformers 5 (Python 3.10 or newer)."
         )
     if diffusion_segment.model_dir() is None:
         variant = diffusion_segment.active_variant()

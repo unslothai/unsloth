@@ -72,6 +72,7 @@ const { useStoryNews } = loadWithStubs<typeof import("../src/features/audio/stor
 );
 let went: string[] = [];
 
+let readStories: string[] = [];
 const looks = new Proxy({}, { get: (_all, name) => String(name) });
 const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
   new URL("../src/features/audio/story/story-stage.tsx", import.meta.url),
@@ -117,7 +118,13 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "../simple/use-edge-fade": { useEdgeFade: () => undefined },
     "./story-run": run,
     "./story-sheet": { SpeakerMenu: "SpeakerMenu", StorySheet: "StorySheet" },
-    "./story-text": storyText,
+    "./story-text": {
+      ...storyText,
+      readStory: (...args: Parameters<typeof storyText.readStory>) => {
+        readStories.push(args[0]);
+        return storyText.readStory(...args);
+      },
+    },
     "./story-voices": storyVoices,
     "./story-words": storyWords,
     "../simple/row-buttons": { AddButton: "AddButton" },
@@ -131,6 +138,7 @@ const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${nam
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 
 async function page(text: string) {
+  readStories = [];
   Object.assign(globalThis, {
     document: { activeElement: null },
     ResizeObserver: class {
@@ -254,4 +262,69 @@ test("a story that stops while its page is closed says so, and opens from there"
   await until("trouble");
   assert.equal(toasts.length, 1);
   news.close();
+});
+
+const LONG = `${SHOW}\n`.repeat(400);
+const field = (view: ReturnType<typeof open>) => view.find("textarea")[0];
+const write = async (view: ReturnType<typeof open>, value: string, how = "insertText") => {
+  field(view).props.onChange({ target: { value }, nativeEvent: { inputType: how } });
+  await view.settle();
+};
+const pen = async (view: ReturnType<typeof open>, label: "Edit text" | "Done editing") => {
+  view.find("button", { "aria-label": label })[0].props.onClick();
+  await view.settle();
+};
+
+test("a long story is read again at a pause in the typing, not at every letter", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { shown, view } = await page(LONG);
+  await pen(view, "Edit text");
+  const letters = async (typed: string) => {
+    for (const letter of typed) await write(view, shown.text + letter);
+  };
+  readStories = [];
+  await letters("Zoe: Hi.");
+  assert.deepEqual(readStories, []);
+  assert.equal(field(view).props.value, `${LONG}Zoe: Hi.`);
+  assert.equal(shown.text, `${LONG}Zoe: Hi.`);
+  t.mock.timers.tick(299);
+  await view.settle();
+  assert.deepEqual(readStories, []);
+  t.mock.timers.tick(1);
+  await view.settle();
+  assert.deepEqual(new Set(readStories), new Set([`${LONG}Zoe: Hi.`]));
+  assert.ok(view.find("CastMember").some(({ props }) => props.one.name === "Zoe"));
+
+  readStories = [];
+  await letters("\nKim: Me too.");
+  assert.deepEqual(readStories, []);
+  await pen(view, "Done editing");
+  assert.deepEqual(new Set(readStories), new Set([shown.text]));
+  view.close();
+});
+
+test("a pasted long story and a short one are read at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { shown, view } = await page("");
+  await write(view, LONG, "insertFromPaste");
+  assert.equal(readStories.at(-1), LONG);
+  await pen(view, "Edit text");
+  await write(view, SHOW);
+  await write(view, `${SHOW}!`);
+  assert.equal(shown.text, `${SHOW}!`);
+  assert.equal(readStories.at(-1), `${SHOW}!`);
+  view.close();
+});
+
+test("Read takes the last letters of a long story along", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { shown, view } = await page(LONG);
+  await pen(view, "Edit text");
+  await write(view, `${LONG}Zoe: The very last line.`);
+  view.find("RunArrow")[0].props.onClick();
+  await view.settle();
+  await view.settle();
+  assert.equal(run.useStoryRun.getState().job?.text, shown.text);
+  assert.match(shown.text, /The very last line/);
+  view.close();
 });

@@ -550,6 +550,7 @@ from .import_fixes import (
     patch_peft_token_rows_head_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
+    fix_peft_seq2seq_generation_hook,
     fix_transformers_torchao_buffer_init,
     fix_transformers_torchao_checkpoint_message,
     patch_accelerate_recursively_apply,
@@ -665,6 +666,7 @@ patch_peft_slow_adapter_filter()
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
 fix_peft_torchao_missing_tensor_subclass()
+fix_peft_seq2seq_generation_hook()
 fix_transformers_torchao_buffer_init()
 fix_transformers_torchao_checkpoint_message()
 # After the PEFT import shims above: on an import failure the guard would silently not install.
@@ -743,6 +745,7 @@ del patch_peft_token_rows_head_bias
 del patch_peft_slow_adapter_filter
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
+del fix_peft_seq2seq_generation_hook
 del fix_transformers_torchao_buffer_init
 del fix_transformers_torchao_checkpoint_message
 del patch_accelerate_recursively_apply

@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { holdMessage, placeEdit } from "@/components/image-viewer";
@@ -376,12 +376,14 @@ export default function ImageEditBar({
   editor,
   onOpenEditor,
   className,
+  style,
 }: {
   itemKey: string;
   title: string;
   editor: ViewerEditor;
   onOpenEditor?: () => void;
   className?: string;
+  style?: CSSProperties;
 }) {
   const t = useT();
   const session = useEditSession();
@@ -791,6 +793,7 @@ export default function ImageEditBar({
   return (
     <div
       data-edit-bar=""
+      style={style}
       className={cn("pointer-events-none absolute inset-x-0 z-20 mx-auto flex max-w-172 flex-col items-center gap-2.5 px-3", className)}
     >
       <ClearCornerCards of="[data-edit-bar]" />

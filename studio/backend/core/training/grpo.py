@@ -723,6 +723,163 @@ def _uses_scientific_notation(text: str) -> bool:
     return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
 
 
+_COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
+_COORDINATES = _re.compile(rf"\s*{_COORDINATE}(?:\s*,\s*{_COORDINATE}){{1,7}}\s*")
+_ORDERED_ANSWER = _re.compile(rf"\(({_COORDINATES.pattern})\)")
+_THOUSANDS = _re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?!\d|,\d)")
+_MATH_LAYOUT = _re.compile(
+    r"\$|\\(?:[()\[\],;:! ]|q?quad\b|(?:left|right|[bB]igg?[lr]?)(?=\s*[()]))"
+)
+_ASSIGNED = _re.compile(r"\b[A-Za-z]\s*=")
+_AND = _re.compile(r"(?:,\s*)?(?:\\text\s*\{\s*and\s*\}|\band\b)")
+
+
+def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
+    """The numbers of an ordered answer such as (2, 3), else None."""
+    if "," not in text and "=" not in text:
+        return None
+    text = _MATH_LAYOUT.sub(" ", _plain_math(text))
+    if is_reference:
+        found = _ORDERED_ANSWER.fullmatch(text.strip(" ."))
+        inner = found[1] if found else ""
+    else:
+        plain, found = _ASSIGNED.sub("", text), None
+        for found in _ORDERED_ANSWER.finditer(plain):
+            pass
+        if found and not any(map(str.isdecimal, plain[found.end() :])):
+            inner = found[1]
+        else:
+            lines = reversed(text.splitlines())
+            line = next((line for line in lines if any(map(str.isdecimal, line))), "")
+            inner = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1]
+            first = _ASSIGNED.search(inner)
+            inner = _ASSIGNED.sub("", inner[first.start() :] if first else inner)
+            inner = _AND.sub(",", inner).strip(" .*")
+    if not _COORDINATES.fullmatch(inner):
+        return None
+    # A reference "(1,234)" is one number; a reply "(100,200)" may answer "(100, 200)".
+    grouped = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), inner)
+    if is_reference and "," not in grouped:
+        return None
+    if _re.search(r",\s", inner):
+        inner = grouped
+    values = [parse_number("".join(part.split())) for part in inner.split(",")]
+    return None if None in values else values
+
+
+_NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\w+|\{\w+\}))?"
+# The value must end there: "x = 2y" and "x = 2 + y" do not say that x is 2.
+_CONTINUED = (
+    r"\s*(?:[-+*/=^!%\d×·⋅÷√π²³¼½¾±<>≤≥≠]|\\(?!(?:text|end)\b)"
+    r"|(?:sqrt|pi|i|or|\(?mod|thousand|million|billion)\b)"
+)
+# Group 1 is an operator or factor: "p + q = 9", "2 q = 9" and "\sin q = 1" give no value to q.
+_NAMED = _re.compile(
+    r"([-+*/^×·⋅÷√±]\s*|[\d²³¼½¾](?:\s*\\?[!%])?\s*|\\[dt]?frac\s*(?:\{[^{}]*\}\s*){2}"
+    r"|\\(?:cdot|times|div|pm|sqrt|sin|cos|tan|log|ln)\s*)?"
+    rf"(?:(?<![\w)}}])(?<!\b[A-Za-z]\s)\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)(?!{_CONTINUED})"
+    rf"|(?<![\w\\^{{])({_NAME})\s*="
+    rf"(?:\s*({_COORDINATE})(?!\.?\w|[({{]|,\d|{_CONTINUED}))?)"
+)
+_ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
+_BULLET = _re.compile(r"^[ \t]*[-•][ \t]+", _re.M)
+_GROUPED_VALUE = _re.compile(rf"=\s*-?{_THOUSANDS.pattern}")
+
+
+def _name(text: str) -> str:
+    return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}\s]", "", text)
+
+
+def _names_in(line: str) -> list[tuple[str, Optional[float]]]:
+    """The names a line assigns; None is a value that is not read, such as \\sqrt{4}."""
+    pairs = []
+    for operator, names, numbers, name, number in _NAMED.findall(line):
+        if _re.search(r",\s", numbers):
+            numbers = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), numbers)
+        names, numbers = (names or name).split(","), (numbers or number).split(",")
+        if not operator and len(names) == len(numbers):
+            values = [parse_number("".join(number.split())) for number in numbers]
+            pairs += zip(map(_name, names), values)
+    return pairs
+
+
+def _named_values(text: str, is_reference: bool) -> dict[str, float]:
+    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else {}."""
+    if "=" not in text or (is_reference and len(text) > 500):
+        return {}
+    text = _plain_math(text).replace(r"\\", "\n").replace("&", "").replace(r"\boxed{", " ")
+    text = _BULLET.sub("", _MATH_LAYOUT.sub(" ", text))
+    text = _GROUPED_VALUE.sub(lambda m: m[0].replace(",", ""), text)
+    if is_reference:
+        pairs = _names_in(text)
+        # Prose, "or" and a name with two values are not one named answer.
+        rest = _AND.sub("", _NAMED.sub(lambda m: m[1] or "", text)).strip(" \n,;.()")
+        named = dict(pairs)
+        return (
+            named
+            if not rest and 1 < len(named) == len(pairs) and None not in named.values()
+            else {}
+        )
+    values = {}
+    # Only the last lines give the answer, and not if another number follows the names.
+    for line in reversed(text.splitlines()):
+        pairs = _names_in(line)
+        after = _NAMED.sub(lambda m: m[0] if m[1] else "\n", line).rpartition("\n")[2]
+        if pairs and (values or not any(map(str.isdecimal, after))):
+            for name, value in reversed(pairs):
+                values.setdefault(name, value)
+        elif any(map(str.isdecimal, line)) or (values and line.strip(" .*{}")):
+            break
+    return {name: value for name, value in values.items() if value is not None}
+
+
+def _all_close(found: list[float], values: list[float], tolerance: float) -> bool:
+    return len(found) == len(values) and all(
+        abs(got - want) <= tolerance for got, want in zip(found, values)
+    )
+
+
+def _named_match(
+    want: dict[str, float], text: str, completion: Any, mode: str, tolerance: float
+) -> Optional[bool]:
+    """Whether the reply gives each name its value; None if that cannot be told."""
+    text = text.rpartition("</think>")[2]
+    got = _named_values(text, False)
+    whole = _completion_text(completion).rpartition("</think>")[2]
+    if mode == "auto" and "<think>" in whole:  # A reply cut inside its reasoning has no answer.
+        return False
+    boxes = whole.count("\\boxed{") if mode in ("auto", "boxed") else 0
+    if boxes and want.keys() - got.keys() and (mode == "boxed" or "</answer>" not in whole):
+        # The names may stand outside the box: "x = \boxed{2} and y = \boxed{3}".
+        end = whole.find("\n", whole.rfind("\\boxed{"))
+        got = _named_values(whole[: end if end >= 0 else None], False) or got
+    if want.keys() - got.keys():
+        folded = [{name.casefold(): v for name, v in side.items()} for side in (want, got)]
+        if [len(side) for side in folded] == [len(want), len(got)]:
+            want, got = folded
+    if want.keys() & got.keys():
+        missing = {name.casefold() for name in want.keys() - got.keys()}
+        if missing:
+            # The value may be there in a form that is not read, such as "x = \sqrt{4} = 2".
+            lines = whole.splitlines() if mode == "last_line" else [text]
+            lines += [line for line in whole.splitlines() if "\\boxed{" in line or "####" in line]
+            seen = {_name(name).casefold() for name in _ANY_NAME.findall(" ".join(lines))}
+            return None if missing & seen else False
+        return all(abs(got[name] - value) <= tolerance for name, value in want.items())
+    found = _coordinates(text, False)
+    if found is None:
+        several = len(_NUMBER.findall(text)) >= len(want) or boxes > 1 or mode == "last_line"
+        return None if several else False
+    # A list without names has the order of the reference or of the alphabet.
+    values = list(want.values())
+    if any(
+        _all_close(found, v, tolerance) for v in (values, [want[name] for name in sorted(want)])
+    ):
+        return True
+    # The same values in another order may be a second solution: "(2, 3, 2) and (3, 2, 2)".
+    return None if _all_close(sorted(found), sorted(values), tolerance) else False
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -738,6 +895,16 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            named = _named_values(reference, True) if mode != "last_number" else None
+            same = _named_match(named, text, completion, mode, tolerance) if named else None
+            if same is not None:
+                scores.append(1.0 if same else 0.0)
+                continue
+            pair = _coordinates(reference, True) if mode != "last_number" else None
+            if pair is not None:
+                found = _coordinates(text, False) or []
+                scores.append(1.0 if _all_close(found, pair, tolerance) else 0.0)
+                continue
             want, got = _numeric_values(reference, text)
             if want is None or got is None:
                 scores.append(0.0)

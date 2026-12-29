@@ -126,6 +126,11 @@ Unsloth's for every model type, and what it cannot tell is still asked of Unslot
 | true (HF) | 2.0 | 1.0 |
 | unsloth | 1.5 | 1.0 |
 
+Whisper is priced from its own shapes. A decoder layer has two attentions, and the MLP
+has no gate. The weights always count as 16-bit, because the trainer never loads it in 4-bit.
+The encoder always runs 1500 rows and the decoder at most 448, so `max_seq_length` is not
+used: activations are 2 encoder layers with gradient checkpointing, all layers without it.
+
 ## 6. Floors
 
 Activations use the computed formula directly:
