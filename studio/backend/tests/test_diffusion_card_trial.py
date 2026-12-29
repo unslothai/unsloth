@@ -152,6 +152,140 @@ def test_a_changed_lora_is_timed_again_without_a_replica(clocked, monkeypatch):
     assert ran.count("two") == 2
 
 
+class _Kept(dict):
+    """The store of a pair of cards, across two loads."""
+
+    def put(self, key, found):
+        self[key] = found
+
+
+@pytest.fixture
+def pictures(clocked, monkeypatch):
+    """Image loads: ``load`` is a fresh start of Studio, ``picture`` one request, ``idle`` the time after it."""
+    times, ran, make = clocked
+    kept = _Kept()
+    monkeypatch.setattr(card_trial, "KeptTimes", lambda cards, model: kept)
+
+    def load():
+        model = wan._model()
+        pipe = type("Pipe", (), {})()
+        router = make(model)
+        monkeypatch.setitem(mg._CFG_ROUTERS, pipe, router)
+
+        def picture(guided = False, steps = 4):
+            ran.clear()
+            mg.begin_image_render(pipe, guided, lambda: "model")
+            out = wan._loop(model, steps = steps, guided = guided)
+            mg.end_cfg_render(pipe)
+            return out, list(ran)
+
+        def idle(stopped = lambda: False):
+            ran.clear()
+            return router.time_one_step(stopped), list(ran)
+
+        return router, picture, idle
+
+    return times, kept, load
+
+
+def test_pictures_of_one_seed_are_equal_and_every_step_is_shared(pictures):
+    times, _kept, load = pictures
+    times["shared"] = 0.6
+    router, picture, idle = load()
+    first, ran = picture()
+    assert ran == ["two"] * 4  # the first one after the load too
+    assert router.step_trial.wins(next(iter(router._split_warm))) is None
+    # one card warms up, then both ways are timed
+    assert idle() == (True, ["one", "one", "two"])
+    assert router.timing_owed is None
+    for _ in range(2):
+        again, ran = picture()
+        assert ran == ["two"] * 4 and torch.equal(again, first)
+        assert router.timing_owed is None
+
+
+def test_a_losing_pair_pays_once_and_not_after_the_next_start(pictures):
+    _times, kept, load = pictures
+    router, picture, idle = load()
+    assert picture()[1] == ["two"] * 4
+    assert idle()[0]
+    assert picture()[1] == ["one"] * 4
+    assert len(kept) == 1
+    router, picture, _idle = load()
+    assert picture()[1] == ["one"] * 4
+    assert (
+        router.timing_owed is None and "one card is faster" in router.stats["sequence_split_skip"]
+    )
+
+
+def test_a_request_stops_the_timing_after_the_step_under_way(pictures):
+    _times, kept, load = pictures
+    router, picture, idle = load()
+    picture()
+    asked = iter((False, True))
+    assert idle(lambda: next(asked)) == (False, ["one"])
+    assert router.timing_owed is not None and not kept  # goes on at the next idle time
+    assert idle()[0] and kept
+
+
+def test_a_guided_request_before_it_changes_nothing(pictures):
+    times, _kept, load = pictures
+    times["shared"] = 0.6
+    _router, picture, _idle = load()
+    want, _ran = picture()
+    first, ran = picture(guided = True)
+    assert "two" not in ran
+    assert torch.equal(picture(guided = True)[0], first)
+    again, ran = picture()
+    assert ran == ["two"] * 4 and torch.equal(again, want)
+
+
+def test_new_weights_drop_the_step_that_waits(pictures):
+    _times, _kept, load = pictures
+    router, picture, idle = load()
+    picture()
+    router.drop_replica()
+    assert router.timing_owed is None and idle() == (True, [])
+
+
+def test_the_timing_waits_for_an_idle_studio(pictures, monkeypatch):
+    import time
+
+    from core.inference import diffusion, diffusion_gc_settle, diffusion_gguf_int8, page_read_ahead
+    from core.rag import conversation_archive
+
+    _times, _kept, load = pictures
+    router, picture, _idle = load()
+    pipe = next(p for p, r in mg._CFG_ROUTERS.items() if r is router)
+    chats, battery = [1], [True]
+    monkeypatch.setattr(card_trial, "IDLE_S", 0.0)
+    monkeypatch.setattr(conversation_archive, "inference_holders", lambda: chats[0])
+    monkeypatch.setattr(diffusion_gguf_int8, "_training", lambda: False)
+    monkeypatch.setattr(page_read_ahead, "_on_battery", lambda: battery[0])
+    # another test's backend does not count
+    monkeypatch.setattr(diffusion_gc_settle, "_BUSY", type(diffusion_gc_settle._BUSY)())
+    backend = (
+        diffusion.DiffusionBackend()
+    )  # its render lock reads as a busy Studio to everyone else
+    lock = backend._generate_lock
+    mg.time_steps_when_idle(pipe, lock)
+    assert not router.timing  # nothing waits before the first picture
+    picture()
+    card_trial.time_when_idle(pipe, router, lock).join(5)
+    assert router.timing_owed is not None and not router.timing  # on battery
+    battery[0] = False
+    thread = card_trial.time_when_idle(pipe, router, lock)
+    assert card_trial.time_when_idle(pipe, router, lock) is None  # one at a time
+    time.sleep(0.6)
+    assert router.timing_owed is not None  # a chat answers
+    with lock:
+        chats[0] = 0
+        time.sleep(0.6)
+        assert router.timing_owed is not None  # a picture is being made
+    thread.join(10)
+    assert router.timing_owed is None and not router.timing
+
+
 def test_the_copies_to_the_other_card_count(clocked, monkeypatch):
     times, ran, make = clocked
     times["shared"] = 0.6
