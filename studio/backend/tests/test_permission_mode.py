@@ -4708,6 +4708,11 @@ _LIBRARY_READS_WITH_OPTIONS = (
     "import fitz\noptions = {{'filetype': 'pdf'}}\nprint(fitz.open('{p}', **options).page_count)",
     "import pdfplumber\nwith pdfplumber.open('{p}', [1, 2]) as d:\n    print(d.pages)",
     "from pdfplumber import open\nprint(open('{p}', [1]).pages)",
+    "from pdfplumber import open\nprint(open('{p}').pages)",
+    "from pdfplumber import open\nprint(open('{p}', password = secret).pages)",
+    "from fitz import open\nprint(open('{p}', None, 'pdf').page_count)",
+    "from pdfplumber import open as pdf_open\nprint(pdf_open('{p}', wanted).pages)",
+    "import pdfplumber\nprint(pdfplumber.open('{p}', wanted).pages)",
     "import pikepdf\noptions = {{'password': 'x'}}\nprint(pikepdf.open('{p}', **options).pages)",
     "import pikepdf\noptions = {{'password': 'x'}}\nprint(pikepdf.Pdf.open('{p}', **options).pages)",
     "from pikepdf import Pdf\noptions = {{'password': 'x'}}\nprint(Pdf.open('{p}', **options).pages)",
@@ -4769,7 +4774,10 @@ def test_a_library_read_with_options_is_not_a_write(code):
 
 
 @pytest.mark.parametrize("library", ["fitz", "pymupdf", "pdfplumber", "pikepdf"])
-@pytest.mark.parametrize("mode", ["'w'", "'ab'", "'x'", "'r+'", "mode = 'w'"])
+@pytest.mark.parametrize(
+    "mode",
+    ["'w'", "'ab'", "'x'", "'r+'", "mode = 'w'", "m", "mode = m", "m + 'b'", "*rest", "**options"],
+)
 def test_a_reader_named_open_in_a_helper_keeps_other_writes(library, mode):
     from core.inference import tools
 
@@ -4779,6 +4787,8 @@ def test_a_reader_named_open_in_a_helper_keeps_other_writes(library, mode):
         f"with open('{outside}', {mode}) as f:\n    f.write('x')"
     )
     assert tools._host_path_operands("python", code) == [(outside, True)]
+    system_file = code.replace(outside, "/usr/share/doc/out.txt")
+    assert is_high_risk_tool_call("python", {"code": system_file}) is True
 
 
 @pytest.mark.parametrize("code", _ARCHIVE_SOURCES)
