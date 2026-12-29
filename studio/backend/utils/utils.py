@@ -113,6 +113,7 @@ def hf_proxy_for_endpoint(endpoint: Optional[str] = None) -> Optional[str]:
     from urllib.request import getproxies
 
     url = endpoint or hf_endpoint_url()
+    # Without a proxy requests has the same answer, and loads four native files for it.
     if not getproxies():
         return None
     try:

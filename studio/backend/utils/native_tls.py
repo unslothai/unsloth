@@ -101,6 +101,7 @@ def activate_native_tls() -> bool:
         if "urllib3" in sys.modules or "requests" in sys.modules:
             truststore.inject_into_ssl()
         else:
+            # Imported later, both copy the class from ssl.
             ssl.SSLContext = truststore.SSLContext
     except Exception as exc:  # noqa: BLE001
         _logger.warning("native TLS unavailable (%s); TLS keeps certifi defaults", exc)

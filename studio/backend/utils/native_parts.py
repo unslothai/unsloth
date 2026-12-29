@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Windows Smart App Control can refuse a native file when it is loaded, and shows a notification for each."""
+
 import functools
 import importlib.util
 import os
 import sys
 
+# Each has a Python version or a fallback in the package that imports it.
 _OPTIONAL = (
     "watchfiles",
     "brotli",
