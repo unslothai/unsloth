@@ -133,12 +133,18 @@ function chat(search: Search, detached = false) {
   }>(new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url), {
     ...Object.fromEntries(
       `@/components/ui/button @/i18n/en/surfaces @/lib/folder-icons @hugeicons/react
-      ../api/chat-api ../lib/folder-path`.split(/\s+/).map((name) => [name, {}]),
+      ../api/chat-api`.split(/\s+/).map((name) => [name, {}]),
     ),
     "@/i18n": { useT: () => String, translate: String },
     "@/lib/toast": { toast: { error() {} } },
     "@/lib/navigation-nonce": { createNavigationNonce: () => "minted" },
     "react/jsx-runtime": stubJsxRuntime(),
+    "../utils/project-for-folder": {
+      projectForFolder: async () => {
+        await folder();
+        return { id: "folder" };
+      },
+    },
     "../hooks/use-chat-projects": {
       moveChatItemToProject: async ({ id }: { id: string }, to: string) => {
         await request(to);
@@ -148,12 +154,6 @@ function chat(search: Search, detached = false) {
     "../runtime-provider": { useInDetachedChat: () => detached },
     "../stores/active-chat-menu-store": {
       useActiveChatMenuStore: Object.assign(() => false, { getState: () => ({ menu: null }) }),
-    },
-    "../utils/open-folder-as-project": {
-      projectForFolder: async () => {
-        await folder();
-        return { id: "folder" };
-      },
     },
     "./working-folder-picker": {
       useCanChooseFolder: () => true,

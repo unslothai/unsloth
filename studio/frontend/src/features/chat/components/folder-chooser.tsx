@@ -21,14 +21,17 @@ import type { ProjectRecord } from "../types";
 import { chatUploadsSettled } from "../utils/chat-uploads";
 import { isQueryDraftId } from "../utils/composer-draft";
 import { carryDraftToProject } from "../utils/draft-project-pick";
-import { projectForFolder } from "../utils/open-folder-as-project";
+import { projectForFolder } from "../utils/project-for-folder";
 import {
   chatHasMessages,
   savedUnsentChatId,
   shownChatId,
   useChatHasMessages,
 } from "./chat-summary";
-import { useCanChooseFolder, useFolderChoice } from "./working-folder-picker";
+import {
+  useCanChooseFolder,
+  useFolderChoice,
+} from "./working-folder-picker";
 
 export function MissingProjectFolder({ project }: { project: ProjectRecord }) {
   const t = useT();

@@ -16,7 +16,7 @@ pytest.importorskip("peft")
 pytest.importorskip("diffusers")
 from safetensors.torch import save_file  # noqa: E402
 
-from core.inference import diffusion_memory, video_lora  # noqa: E402
+from core.inference import diffusion_memory, rocm_card_room, video_lora  # noqa: E402
 from core.inference import video as vid  # noqa: E402
 from test_video_lora_side_branch import D, H3, _net  # noqa: E402
 from test_video_lora_strength_in_place import (  # noqa: E402
@@ -105,8 +105,10 @@ def _same(net, files):
 def test_another_lora_is_what_a_load_with_it_gives(lora, loaded, rank):
     _backend_, pipe, ask = loaded([(lora("one", 4), 1.0)])
     params = _b(pipe.transformer)
+    vars(pipe)[rocm_card_room._DONE_ATTR] = {"renders": 9, "loras": (), "whole": False}
     new = [(lora("two", rank), 0.7)]
     assert ask(new)
+    assert vars(pipe)[rocm_card_room._DONE_ATTR]["loras"] is None
     assert _same(pipe.transformer, new)
     assert all(a is b for a, b in zip(_b(pipe.transformer), params))
     assert video_lora.baked_lora_names(pipe) == ["two"]

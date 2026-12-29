@@ -11,15 +11,13 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const UNUSED = `@/components/ui/button @/i18n @/i18n/en/surfaces @/lib/folder-icons @/lib/navigation-nonce @/lib/toast @hugeicons/react
   @tanstack/react-router ../utils/chat-uploads
   ../stores/active-chat-menu-store ../stores/chat-runtime-store ./chat-summary ./working-folder-picker
-  ../utils/draft-project-pick ../utils/open-folder-as-project ../runtime-provider react/jsx-runtime`.split(/\s+/);
+  ../utils/draft-project-pick ../utils/project-for-folder ../runtime-provider react/jsx-runtime`.split(/\s+/);
 
 test("picking a folder creates or reuses its project in one request, by grant or by path", async () => {
   const calls: unknown[][] = [];
   const { projectForFolder } = loadWithStubs<{ projectForFolder: (selection: object) => Promise<unknown> }>(
-    new URL("../src/features/chat/utils/open-folder-as-project.ts", import.meta.url),
+    new URL("../src/features/chat/utils/project-for-folder.ts", import.meta.url),
     {
-      react: {},
-      "@/lib/toast": {},
       "../hooks/use-chat-projects": { createChatProject: async (...args: unknown[]) => calls.push(args) },
     },
   );
@@ -39,7 +37,6 @@ test("picking a project keeps a link's unsent prompt, and only that", async () =
     new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url),
     {
       ...Object.fromEntries(UNUSED.map((name) => [name, {}])),
-      "../lib/folder-path": {},
       "../api/chat-api": {},
       "../hooks/use-chat-projects": {},
       "../runtime-provider": { useInDetachedChat: () => false },

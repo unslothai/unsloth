@@ -38,7 +38,7 @@ import { useStudioDevice } from "../hooks/use-studio-device";
 import { useInDetachedChat } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
-import { projectForFolder } from "../utils/open-folder-as-project";
+import { projectForFolder } from "../utils/project-for-folder";
 import { BranchMenu } from "./branch-menu";
 import { openProjectFolderFiles } from "./chat-files-menu";
 import { NewProjectDialog } from "./lazy-project-dialogs";

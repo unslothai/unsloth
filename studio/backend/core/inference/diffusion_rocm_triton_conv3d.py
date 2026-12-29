@@ -996,6 +996,10 @@ def _kick(logger: Any = None) -> bool:
         )
         if not ok:
             _child_exit(None)
+        elif _PB.get(
+            "held"
+        ):  # a tight clip began while this child started and could not see it yet
+            diffusion_vae_prebuild.cancel_all("video")
         return ok
     except Exception as exc:  # noqa: BLE001 - a prebuild, never a failed decode
         with _PB_LOCK:

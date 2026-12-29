@@ -178,6 +178,7 @@ export const ja = {
     modelReady: "{model} で編集できます",
     failedModel: "{model} を準備できませんでした",
     moreModels: "すべてのモデルと設定で編集",
+    getAnother: "別のモデルをダウンロード",
     thisComputer: "このコンピューター",
     connected: "接続済み",
     addReference: "参照画像を追加",

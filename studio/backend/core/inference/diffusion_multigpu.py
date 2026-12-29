@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Seque
 from . import diffusion_card_trial as card_trial
 from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
 CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL"
@@ -3985,7 +3986,9 @@ def _set_up_kernels(replica: Any, device: Any) -> None:
         with _device_context(device):
             after_layer_split(replica, logger, copy_card = device.index)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("diffusion.multigpu: no kernels for the copy on %s (%s)", device, exc)
+        logger.warning(
+            "diffusion.multigpu: no kernels for the copy on %s (%s)", device, _error_text(exc)
+        )
 
 
 def _compiled_below_hook(module: Any) -> bool:
@@ -4004,6 +4007,7 @@ def _copy_module(module: Any, device: Any) -> Any:
     for _name, param in module.named_parameters(remove_duplicate = True):
         if id(param) in memo:
             continue
+        raise_if_load_stopped()
         copied = param.detach().to(device)
         new = copied
         if isinstance(param, torch.nn.Parameter):
@@ -4604,12 +4608,15 @@ _SMALL_TENSOR_NUMEL = 4096
 
 
 def _as_bytes(t: Any) -> Any:
-    """A one-element ``t.expand(n)`` keeps stride 0 through ``contiguous()``, so copy it."""
+    """A one-element ``t.expand(n)`` keeps stride 0 through ``contiguous()``, so copy it.
+
+    The bytes are a plain tensor: a list of GGUF and plain bytes in one ``torch.cat`` raises ``KeyError(None)``."""
     torch = _torch()
     flat = t.reshape(-1).contiguous()
     if flat.numel() and flat.stride(0) != 1:
         flat = flat.clone(memory_format = torch.contiguous_format)
-    return flat.view(torch.uint8)
+    with torch._C.DisableTorchFunctionSubclass():
+        return flat.view(torch.uint8)
 
 
 def _bitwise_equal(a: Any, b: Any) -> bool:
@@ -4836,6 +4843,22 @@ def _eager_forced_render() -> bool:
     except Exception:  # noqa: BLE001
         return False
     return bool(eager_forced() and not capture_suppressed())
+
+
+def _error_text(exc: BaseException) -> str:
+    """The message; with the type and the place for an error that does not explain itself (``KeyError(None)``)."""
+    text = str(exc).strip()
+    if text and isinstance(exc, RuntimeError):
+        return text
+    name = type(exc).__name__
+    text = f"{name}: {text}" if text else name
+    trace = exc.__traceback__
+    if trace is None:
+        return text
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    code = trace.tb_frame.f_code
+    return f"{text} ({os.path.basename(code.co_filename)}:{trace.tb_lineno} in {code.co_name})"
 
 
 class _NoRoomForCopy(RuntimeError):
@@ -5362,7 +5385,7 @@ class CfgParallelRouter:
         edit = why is None and sp.tail_call(module, kwargs)
         if edit and self.edit_split_off is not None:
             why = self.edit_split_off
-        if edit and self.replica is None:
+        if edit and self.replica is None and not self.lent:
             why = "an edit split needs the replica built"
         if why is None:
             why = sp.pair_refusal(self.primary, self.secondary, type(module).__name__)
@@ -5798,7 +5821,7 @@ class CfgParallelRouter:
         try:
             current = weights_fingerprint(module)
         except Exception as exc:  # noqa: BLE001 - unverifiable weights: never risk a stale replica
-            self.disable(f"cannot fingerprint the denoiser: {exc}")
+            self.disable(f"cannot fingerprint the denoiser: {_error_text(exc)}")
             return
         if current == self.fingerprint and not self.probed_this_render:
             from .diffusion_cuda_graph import OutsideWorkRefused, outside_capture
@@ -5808,7 +5831,7 @@ class CfgParallelRouter:
             except OutsideWorkRefused:
                 probe = self.probe  # another pipeline is recording: re-read on the next step
             except Exception as exc:  # noqa: BLE001 - unverifiable weights: never risk a stale replica
-                self.disable(f"cannot probe the denoiser weights: {exc}")
+                self.disable(f"cannot probe the denoiser weights: {_error_text(exc)}")
                 return
             else:
                 self.probed_this_render = True
@@ -5960,9 +5983,9 @@ class CfgParallelRouter:
                 if self.logger is not None:
                     self.logger.info(
                         "diffusion.multigpu: replica not built at load (%s); the first split step builds it",
-                        exc,
+                        _error_text(exc),
                     )
-                return f"replica not built at load: {exc}"
+                return f"replica not built at load: {_error_text(exc)}"
             if self.lent and isinstance(exc, _NoRoomForCopy):
                 self.short_this_render = f"replica unavailable: {exc}"
                 if self.logger is not None:
@@ -5980,8 +6003,9 @@ class CfgParallelRouter:
                     int(getattr(self, "own_mib", 0) or 0),
                     bool(getattr(self, "automatic_idle_only", False)),
                 )
-            self.disable(f"replica unavailable: {exc}")
-            return f"replica unavailable: {exc}"
+            why = f"replica unavailable: {_error_text(exc)}"
+            self.disable(why)
+            return why
         return None
 
     def _prefetch(self, args: tuple, kwargs: dict) -> None:

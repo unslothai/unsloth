@@ -176,6 +176,7 @@ export const zhTW = {
     modelReady: "{model} 已可用於編輯",
     failedModel: "無法準備 {model}",
     moreModels: "使用所有模型和設定編輯",
+    getAnother: "下載其他模型",
     thisComputer: "這部電腦",
     connected: "已連線",
     addReference: "新增參考圖片",

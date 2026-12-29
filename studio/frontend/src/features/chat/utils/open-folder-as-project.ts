@@ -3,12 +3,9 @@
 
 import { toast } from "@/lib/toast";
 import { useSyncExternalStore } from "react";
-import { createChatProject } from "../hooks/use-chat-projects";
-import type {
-  DesktopFolderPick,
-  WorkingFolderSelection,
-} from "../hooks/use-desktop-folder-pick";
+import type { DesktopFolderPick } from "../hooks/use-desktop-folder-pick";
 import type { ProjectRecord } from "../types";
+import { projectForFolder } from "./project-for-folder";
 
 let opening = false;
 const openingListeners = new Set<() => void>();
@@ -25,22 +22,6 @@ export function useOpeningFolder(): boolean {
       return () => openingListeners.delete(listener);
     },
     () => opening,
-  );
-}
-
-/** The project that already uses the folder, or a new one. */
-export function projectForFolder(
-  selection: WorkingFolderSelection,
-): Promise<ProjectRecord> {
-  const byPath = "serverPath" in selection;
-  return createChatProject(
-    selection.displayName,
-    byPath ? undefined : selection.token,
-    undefined,
-    {
-      reuseExisting: true,
-      serverPath: byPath ? selection.serverPath : undefined,
-    },
   );
 }
 
