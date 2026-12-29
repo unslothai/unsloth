@@ -1307,6 +1307,7 @@ export const de = {
     cancel: "Abbrechen",
     close: "Schließen",
     delete: "Löschen",
+    discard: "Verwerfen",
     done: "Fertig",
     error: "Fehler",
     export: "Exportieren",

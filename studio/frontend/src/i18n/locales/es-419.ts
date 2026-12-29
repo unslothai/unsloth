@@ -1409,6 +1409,7 @@ export const es419 = {
     cancel: "Cancelar",
     close: "Cerrar",
     delete: "Eliminar",
+    discard: "Descartar",
     done: "Listo",
     error: "Error",
     export: "Exportar",

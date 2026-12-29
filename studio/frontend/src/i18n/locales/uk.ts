@@ -1409,6 +1409,7 @@ export const uk = {
     cancel: "Скасувати",
     close: "Закрити",
     delete: "Видалити",
+    discard: "Відхилити",
     done: "Готово",
     error: "Помилка",
     export: "Експортувати",

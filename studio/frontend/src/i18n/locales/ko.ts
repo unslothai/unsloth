@@ -1300,6 +1300,7 @@ export const ko = {
     cancel: "취소",
     close: "닫기",
     delete: "삭제",
+    discard: "버리기",
     done: "완료",
     error: "오류",
     export: "내보내기",

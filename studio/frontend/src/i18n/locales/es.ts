@@ -1306,6 +1306,7 @@ export const es = {
     cancel: "Cancelar",
     close: "Cerrar",
     delete: "Eliminar",
+    discard: "Descartar",
     done: "Listo",
     error: "Error",
     export: "Exportar",

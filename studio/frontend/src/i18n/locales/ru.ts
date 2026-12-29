@@ -1305,6 +1305,7 @@ export const ru = {
     cancel: "Отмена",
     close: "Закрыть",
     delete: "Удалить",
+    discard: "Отменить",
     done: "Готово",
     error: "Ошибка",
     export: "Экспорт",

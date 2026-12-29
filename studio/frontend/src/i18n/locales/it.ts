@@ -1059,6 +1059,7 @@ export const it = {
     cancel: "Annulla",
     close: "Chiudi",
     delete: "Elimina",
+    discard: "Scarta",
     done: "Fatto",
     error: "Errore",
     export: "Esporta",

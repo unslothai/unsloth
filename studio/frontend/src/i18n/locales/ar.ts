@@ -1301,6 +1301,7 @@ export const ar = {
     cancel: "إلغاء",
     close: "إغلاق",
     delete: "حذف",
+    discard: "تجاهل",
     done: "تم",
     error: "خطأ",
     export: "تصدير",

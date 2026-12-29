@@ -1305,6 +1305,7 @@ export const hi = {
     cancel: "रद्द करें",
     close: "बंद करें",
     delete: "हटाएँ",
+    discard: "छोड़ें",
     done: "पूर्ण",
     error: "त्रुटि",
     export: "एक्सपोर्ट करें",

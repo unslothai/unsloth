@@ -1403,6 +1403,7 @@ export const id = {
     cancel: "Batal",
     close: "Tutup",
     delete: "Hapus",
+    discard: "Buang",
     done: "Selesai",
     error: "Kesalahan",
     export: "Ekspor",

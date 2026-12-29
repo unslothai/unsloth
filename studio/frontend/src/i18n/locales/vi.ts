@@ -1402,6 +1402,7 @@ export const vi = {
     cancel: "Hủy",
     close: "Đóng",
     delete: "Xóa",
+    discard: "Hủy bỏ",
     done: "Xong",
     error: "Lỗi",
     export: "Xuất",
