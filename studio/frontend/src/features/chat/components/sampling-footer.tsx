@@ -108,8 +108,8 @@ export default function SamplingFooter({
   const stillOn = () => modelOf(store.getState()) === modelId;
 
   const whenLoaded = async () => {
-    while (store.getState().modelLoading) await new Promise((resolve) => setTimeout(resolve, 300));
-    return store.getState().params.checkpoint === modelId;
+    await store.whenIdle();
+    return stillOn() && store.getState().params.checkpoint === modelId;
   };
 
   const save = () =>
@@ -201,11 +201,11 @@ export default function SamplingFooter({
 
   const reset = () =>
     run(async () => {
+      const clicked = placeOf();
+      const before = samplingPayload(store.getState().params);
       const read = await readRecommended();
-      if (!read) {
-        return;
-      }
       const state = store.getState();
+      if (!read || !samePlace(clicked) || !sameSampling(before, samplingPayload(state.params))) return;
       const recommended = read.recommendFor(state.reasoningEnabled);
       state.setParams({ ...state.params, ...recommended });
       // Release keys, or the next model treats this as the user's pick.
@@ -221,7 +221,7 @@ export default function SamplingFooter({
     const waiting = (waitingSave = {});
     const clicked = placeOf();
     setSaveAfterLoad(true);
-    await whenLoaded();
+    await store.whenIdle();
     await pendingReset;
     const arrived = await whenLoaded();
     if (waitingSave !== waiting) return;
@@ -239,7 +239,7 @@ export default function SamplingFooter({
   const resetLoadingModel = async () => {
     const clicked = placeOf();
     const set = await run(async () => {
-      const { loadingModelPick, reasoningEnabled } = store.getState();
+      const { loadingModelPick, reasoningEnabled, params: before } = store.getState();
       const recommended = await readUnloadedRecommendedSampling(modelId, defaults, qwenThinking, {
         reasoningEnabled,
         supportsReasoning: await readsThinking(modelId).catch(() => null),
@@ -247,6 +247,8 @@ export default function SamplingFooter({
       });
       if (!(stillOn() && samePlace(clicked))) return null;
       const state = store.getState();
+      if (state.params.checkpoint === before.checkpoint &&
+          !sameSampling(samplingPayload(before), samplingPayload(state.params))) return null;
       state.setParams({ ...state.params, ...recommended });
       // A slider that already stood there is no edit, but the model may remember another value.
       if (!chatHoldsSampling()) state.setRememberedParamsForModel(modelId, recommended);

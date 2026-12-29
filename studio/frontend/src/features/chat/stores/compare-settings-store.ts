@@ -728,6 +728,14 @@ export function useRunSettingsStore<T>(selector: (state: ChatRuntime) => T): T {
   return useChatRuntimeStore((state) => selector(shownState(state)));
 }
 useRunSettingsStore.getState = () => shownState(useChatRuntimeStore.getState());
+useRunSettingsStore.whenIdle = () => new Promise<void>((resolve) => {
+  if (!useChatRuntimeStore.getState().modelLoading) return resolve();
+  const unsubscribe = useChatRuntimeStore.subscribe((state) => {
+    if (state.modelLoading) return;
+    unsubscribe();
+    resolve();
+  });
+});
 
 export function inheritedSystemPrompt(): string | undefined {
   const prompt = newChatInheritedSystemPrompt();
