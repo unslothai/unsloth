@@ -74902,7 +74902,7 @@ class LlamaCppBackend:
             search_images_kwargs,
             stream_tool_execution,
         )
-        from core.rag.document_query import picked_kb_ids
+        from core.rag.document_query import picked_kb_ids, searched_threads
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
@@ -75281,7 +75281,7 @@ class LlamaCppBackend:
             and context_overflow == "truncate_oldest"
             and bool(self._effective_context_length)
             and rag_scope
-            and rag_scope.get("thread_id")
+            and searched_threads(rag_scope)
             and not picked_kb_ids(rag_scope)
             and rag_scope.get("whole_doc") is not False
             and (not (_auto and _auto.get("whole_document")) or _mcp_auto)

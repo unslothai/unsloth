@@ -713,6 +713,7 @@ export interface OpenAIChatCompletionsRequest {
     kb_ids?: string[];
     project_id?: string;
     thread_id?: string;
+    main_thread_id?: string;
     default_top_k: number;
     mode: "hybrid" | "lexical" | "dense";
     autoinject?: boolean;

@@ -540,7 +540,7 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
-import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
+import { SideChatOriginContext, sendToMainChat, threadOfChat, useThreadOfChat } from "@/features/chat/side-chat-return";
 import { useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
@@ -733,6 +733,7 @@ function followUpShortcutBehavior(event: {
 // module scope and runningByThreadId let queues survive Composer remounts and advance off-screen.
 type PromptQueueTarget = {
   getDocumentThreadId: () => string | null;
+  getBesideThreadId?: () => string | null;
   getQueueProjectId: () => string | null;
   getRunningThreadIds: () => string[];
   awaitingAnswer: () => boolean;
@@ -975,13 +976,16 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
   }
   const threadId = item.target.getDocumentThreadId();
   try {
-    if (threadId && item.target.usesThreadDocuments) {
-      if (knowledgeBaseUploadCount(threadId) > 0) {
-        return true;
-      }
-      const documents = await listThreadDocuments(threadId);
-      if (documents.some(indexingDocument)) {
-        return true;
+    if (item.target.usesThreadDocuments) {
+      for (const id of [threadId, item.target.getBesideThreadId?.()]) {
+        if (!id) continue;
+        if (knowledgeBaseUploadCount(id) > 0) {
+          return true;
+        }
+        const documents = await listThreadDocuments(id);
+        if (documents.some(indexingDocument)) {
+          return true;
+        }
       }
     }
     for (const kbId of item.target.knowledgeBaseIds) {
@@ -4107,6 +4111,8 @@ const Composer: FC<{
   }, [canOpenRecording, openRecording]);
   // Read at Send time so a send materializing after a project switch is filed where made.
   const projectScope = useChatProjectScope();
+  const sideOrigin = useContext(SideChatOriginContext);
+  const besideThreadId = useThreadOfChat(sideOrigin());
   const promptQueueThreadIds = useMemo(
     () => compactIds([threadListItemId, threadListItemRemoteId, threadId]),
     [threadListItemId, threadListItemRemoteId, threadId],
@@ -4785,6 +4791,7 @@ const Composer: FC<{
         const state = getThreadListItemState();
         return state?.remoteId ?? referenceThreadId ?? initialDocumentThreadId;
       },
+      getBesideThreadId: () => threadOfChat(sideOrigin()),
       getRunningThreadIds: () => {
         return getQueueThreadIds();
       },
@@ -4997,7 +5004,7 @@ const Composer: FC<{
       },
     };
     return target;
-  }, [aui, detached, referenceThreadId]);
+  }, [aui, detached, referenceThreadId, sideOrigin]);
   useEffect(() => {
     promptQueueCaptures.set(composerIdentity, createPromptQueueTarget);
     return () => {
@@ -6616,10 +6623,11 @@ const Composer: FC<{
       <ThreadDocumentsBar
         threadId={referenceThreadId}
         besideProjectId={detached ? projectScope : undefined}
+        besideThreadId={besideThreadId}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, detached, projectScope, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, besideThreadId, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
