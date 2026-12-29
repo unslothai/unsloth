@@ -258,7 +258,6 @@ def catalog_row(
             return model_row(model_id, model, spec)
         if not family:
             return _card(model_id, family, spec, unsupported_reason = _NO_FAMILY)
-        # An unread listing (offline, late) says nothing about what the repo publishes.
         policy = acm.family_policy(family, spec or None, (ref.folder, model_id), ref.display_name)
         return _card(
             model_id,
@@ -431,7 +430,6 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
 
 
 def remote_header(repo: str, file: RepoFile) -> Optional[AudioCppHeader]:
-    # Anonymous (False), as every read here: the answer is shared by all accounts.
     return acm.read_remote_header(
         repo, file.path, False, size = file.size or None, sha256 = file.sha256
     )
