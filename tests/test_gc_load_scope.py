@@ -386,6 +386,7 @@ def test_both_attempts_of_a_load_without_network_run_frozen(scope, monkeypatch):
     monkeypatch.delenv("UNSLOTH_NO_NETWORK_CHECK", raising = False)
     monkeypatch.setattr(network, "_user_asked", lambda _kwargs: False)
     monkeypatch.setattr(network, "_no_network_but_on_disk", lambda *_args: True)
+    monkeypatch.setattr(network, "_set_offline", lambda: None)
     frozen = []
 
     @network.loads_without_network
