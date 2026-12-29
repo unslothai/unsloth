@@ -618,7 +618,15 @@ def _by_token_id(top_logprobs):
                     for top in top_logprobs
                 ]
 
-    return parse(top_logprobs)
+    parsed = parse(top_logprobs)
+    if isinstance(parsed, tuple):
+        # TRL >= 1.21: (ids, log-probs) arrays, padded with -1 and -inf.
+        ids, logprobs = (x.tolist() for x in parsed)
+        parsed = [
+            {token: value for token, value in zip(row, values) if token >= 0}
+            for row, values in zip(ids, logprobs)
+        ]
+    return parsed
 
 
 def test_top_logprobs_are_keyed_by_token_id_as_trl_reads_them(served):
