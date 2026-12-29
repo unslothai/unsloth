@@ -2691,7 +2691,9 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         writing_default = name in _PY_PATH_WRITE_CALLS
         if name in _PY_MODULE_OPEN_CTORS and receiver_name in _PY_MODULE_OPEN_RECEIVERS:
             add(first, _open_call_writes(node, mode_index = 1))
-        elif name in ("open", "fdopen") and name not in _PY_QUALIFIED_READ_CALLS.get(library, ()):
+        elif name in ("open", "fdopen") and (
+            name not in _PY_QUALIFIED_READ_CALLS.get(library, ()) or _ctor_opens_for_write(node)
+        ):
             # Method calls: mode first. Module functions (io.open, gzip.open): path first.
             receiver = receiver_name
             tail = func.value.attr if is_method and isinstance(func.value, ast.Attribute) else ""

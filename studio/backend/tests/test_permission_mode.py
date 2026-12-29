@@ -4753,6 +4753,19 @@ def test_a_library_read_with_options_is_not_a_write(code):
     assert is_high_risk_tool_call("python", {"code": system_file}) is False
 
 
+@pytest.mark.parametrize("library", ["fitz", "pymupdf", "pdfplumber", "pikepdf"])
+@pytest.mark.parametrize("mode", ["'w'", "'ab'", "'x'", "'r+'", "mode = 'w'"])
+def test_a_reader_named_open_in_a_helper_keeps_other_writes(library, mode):
+    from core.inference import tools
+
+    outside = "/media/kuser/MEDIA_SSD/out.txt"
+    code = (
+        f"def pages(p):\n    from {library} import open\n    return open(p)\n"
+        f"with open('{outside}', {mode}) as f:\n    f.write('x')"
+    )
+    assert tools._host_path_operands("python", code) == [(outside, True)]
+
+
 @pytest.mark.parametrize("code", _LIBRARY_NAMES_WITHOUT_A_FILE)
 def test_library_names_stay_silent_without_an_outside_file(code):
     assert is_high_risk_tool_call("python", {"code": code}) is False
