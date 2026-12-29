@@ -497,6 +497,90 @@ def test_an_inherited_env_budget_does_not_force_a_reload():
     )
 
 
+_SAME_LOAD = dict(
+    model_identifier = "owner/repo",
+    hf_variant = "Q4_K_M",
+    n_ctx = 8192,
+    cache_type_kv = None,
+    speculative_type = None,
+    chat_template_override = None,
+    extra_args = None,
+    is_vision = False,
+)
+
+
+def _limited_backend(**overrides):
+    return _loaded_backend(
+        _reasoning_budget = 64,
+        _reasoning_budget_message = "limit",
+        _requested_reasoning_budget = 64,
+        _requested_reasoning_budget_message = "limit",
+        _launched_reasoning_budget = (64, "limit"),
+        _last_load_intent = GgufLoadIntent(
+            **_SAME_LOAD, reasoning_budget = 64, reasoning_budget_message = "limit"
+        ),
+        **overrides,
+    )
+
+
+@pytest.mark.parametrize("budget,message", [(32, "limit"), (0, ""), (-1, ""), (64, "Answer now.")])
+def test_a_changed_reasoning_budget_keeps_the_running_model(budget, message):
+    backend = _limited_backend()
+    process = backend._process
+    changed = {"reasoning_budget": budget, "reasoning_budget_message": message}
+
+    assert _matches(backend, **_SAME_LOAD, **changed) is True
+
+    assert backend._process is process
+    assert (backend.reasoning_budget, backend.reasoning_budget_message) == (budget, message)
+    assert backend._requested_reasoning_budget == budget
+    respawn = backend.last_load_intent
+    assert (respawn.reasoning_budget, respawn.reasoning_budget_message) == (budget, message)
+    assert _matches(backend, **_SAME_LOAD, **changed) is True
+
+
+def test_a_reasoning_budget_changed_with_another_setting_reloads():
+    backend = _limited_backend()
+    assert _matches(backend, **{**_SAME_LOAD, "n_ctx": 4096}, reasoning_budget = 32) is False
+    assert _matches(backend, **_SAME_LOAD, reasoning_budget = 32, force_reload = True) is False
+    assert backend.reasoning_budget == 64
+    assert backend.last_load_intent.reasoning_budget == 64
+
+
+def test_a_reasoning_budget_waits_for_another_accounts_reply(monkeypatch):
+    from core.inference import gpu_arbiter
+
+    backend = _limited_backend()
+    monkeypatch.setattr(gpu_arbiter, "other_accounts_active", lambda _account: 1)
+    assert _matches(backend, **_SAME_LOAD, reasoning_budget = 32) is False
+    assert backend.reasoning_budget == 64
+
+
+def test_clearing_a_reasoning_budget_returns_to_the_environments(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_THINK_BUDGET", "512")
+    backend = _limited_backend()
+    assert _matches(backend, **_SAME_LOAD) is True
+    assert (backend.reasoning_budget, backend._requested_reasoning_budget) == (512, -1)
+
+
+@pytest.mark.parametrize("build,live", [(None, False), (9981, False), (9982, True), (13729, True)])
+def test_only_engines_that_read_the_budget_per_request_keep_the_model(monkeypatch, build, live):
+    monkeypatch.setattr(
+        LlamaCppBackend, "probe_build_number", classmethod(lambda _cls, _binary = None: build)
+    )
+    assert LlamaCppBackend._requests_set_reasoning_budget("llama-server") is live
+
+
+def test_status_says_whether_a_changed_budget_keeps_the_model():
+    from routes.inference import _unsloth_serving_fields
+
+    field = "reasoning_budget_without_reload"
+    assert _limited_backend().reasoning_budget_without_reload is True
+    assert _loaded_backend().reasoning_budget_without_reload is False
+    assert _unsloth_serving_fields({"is_mlx": True})[field] is True
+    assert _unsloth_serving_fields({"is_mlx": False})[field] is False
+
+
 def test_canonical_model_identity_resolves_snapshot_to_repo():
     from routes.inference import _canonical_model_identity
     snapshot = "/models--unsloth--Qwen3.8-27B-GGUF/snapshots/abc123"

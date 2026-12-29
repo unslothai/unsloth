@@ -6404,8 +6404,20 @@ class _LlamaUpstream:
         self.headers = _openai_passthrough_upstream_headers(llama_backend = self._backend)
         return True
 
+    def _with_current_budget(
+        self,
+        body,
+        path: Optional[str] = None,
+    ):
+        from core.inference.llama_cpp import with_current_reasoning_budget
+        if (path or self._path) != "/v1/chat/completions":
+            return body
+        return with_current_reasoning_budget(self._backend, body)
+
     def build_request(self, client: httpx.AsyncClient, body) -> httpx.Request:
-        return client.build_request("POST", self.url, json = body, headers = self.headers)
+        return client.build_request(
+            "POST", self.url, json = self._with_current_budget(body), headers = self.headers
+        )
 
     def dispatch_stream(self, client: httpx.AsyncClient, body, cancel_event, request, **kwargs):
         return asyncio.create_task(self.send_stream(client, body, cancel_event, request, **kwargs))
@@ -6563,13 +6575,14 @@ class _LlamaUpstream:
         while True:
             _raise_if_nonstreaming_request_cancelled(self.cancel_event)
             url = self.url if path is None else f"{self._base_url}{path}"
+            sent = self._with_current_budget(body, path)
             try:
                 if answer_stops is None:
                     resp = await self.client.post(
-                        url, json = body, headers = self.headers, timeout = timeout
+                        url, json = sent, headers = self.headers, timeout = timeout
                     )
                 else:
-                    resp = await self._post_to_answer_stop(url, body, timeout, answer_stops)
+                    resp = await self._post_to_answer_stop(url, sent, timeout, answer_stops)
             # RuntimeError: a POST sent after the watcher already closed the client.
             except (httpx.RequestError, RuntimeError) as exc:
                 _raise_if_nonstreaming_request_cancelled(self.cancel_event)
@@ -10489,6 +10502,7 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
             for name, default in (("reasoning_budget", -1), ("reasoning_budget_message", ""))
             for prefix in ("", "requested_")
         },
+        "reasoning_budget_without_reload": bool(model_info.get("is_mlx")),
         "requested_n_ubatch": model_info.get("n_ubatch"),
         "requested_n_batch": model_info.get("n_batch"),
         "requested_cache_ram": model_info.get("cache_ram"),
@@ -23487,6 +23501,11 @@ async def _load_model_impl(
         def _reuse_loaded_gguf(
             intent: GgufLoadIntent, *, display_name: Optional[str] = None
         ) -> Optional[LoadResponse]:
+            asked_budget = lambda: (
+                getattr(llama_backend, "_requested_reasoning_budget", -1),
+                getattr(llama_backend, "_requested_reasoning_budget_message", ""),
+            )
+            prior_budget = asked_budget()
             if not (
                 # Paths differing only in case must not dedup; check this before adopting placement.
                 _same_loaded_identifier(llama_backend.model_identifier, public_model_identifier)
@@ -23510,6 +23529,8 @@ async def _load_model_impl(
                 return None
             api_monitor.discard(_load_event)
             logger.info("Model already loaded (GGUF): %s, skipping reload", model_log_label)
+            if asked_budget() != prior_budget:
+                _note_replay_launch(llama_backend, request)
             _set_preview_resident(None)
             if ollama_advertised_id:
                 llama_backend._openai_advertised_id = ollama_advertised_id
