@@ -14,15 +14,18 @@ type World = {
   git?: object;
   fresh?: object;
   into?: string;
+  base?: string;
   list?: () => Promise<object>;
 };
 
 const names = new Proxy({}, { get: (_, name) => name });
 const files = (...paths: string[]) => paths.map((path) => ({ path }));
 
-async function openWindow({ changed, unticked = [], git, fresh, into, list }: World) {
+async function openWindow({ changed, unticked = [], git, fresh, into, base = "main", list }: World) {
   const commits: (string[] | null)[] = [];
   const pushes: unknown[] = [];
+  const branches: unknown[] = [];
+  const refusals: unknown[] = [];
   const state = {
     branch: "topic", head: "a", mainBranch: false, published: true, ahead: 1, remoteUrl: "github.com/a/b",
     changed: changed.length, leftOut: 0, large: [], secret: [], hidden: 0, identity: true,
@@ -53,8 +56,9 @@ async function openWindow({ changed, unticked = [], git, fresh, into, list }: Wo
       },
       "../api/project-git-api": {
         getGitState: async () => ({ state: { ...state, ...fresh } }),
-        getPullTarget: async () => ({ defaultBranch: "main", repository: into ?? null }),
+        getPullTarget: async () => ({ defaultBranch: base, repository: into ?? null }),
         gitCommit: async (_: string, { paths }: { paths: string[] | null }) => commits.push(paths),
+        gitSwitch: async (_: string, body: unknown) => branches.push(body),
         gitPush: async (_: string, body: unknown) => pushes.push(body),
         createPullRequest: async () => ({ url: "https://github.com/a/b/pull/1" }),
       },
@@ -70,7 +74,7 @@ async function openWindow({ changed, unticked = [], git, fresh, into, list }: Wo
       "./chat-files-menu": { useFilesProjectTurns: () => 0 },
       "./git-common": {
         LoadFailed: "LoadFailed",
-        useGitAction: () => ({ busy: false, act: (run: () => Promise<unknown>) => run() }),
+        useGitAction: () => ({ busy: false, act: (run: () => Promise<unknown>) => run().catch(({ code }) => refusals.push(code)) }),
         useGitState: () => ({ state }),
         useUnticked: (pick: (all: object) => unknown) => pick({ [untickedPlace("p", "/garden")]: { paths: unticked } }),
       },
@@ -83,6 +87,8 @@ async function openWindow({ changed, unticked = [], git, fresh, into, list }: Wo
   return {
     commits,
     pushes,
+    branches,
+    refusals,
     ready: () => view.enabled("createPr"),
     failed: () => view.find("LoadFailed").length > 0,
     row: () => view.find("label").flatMap(({ props }) => props.children).find((text) => /^pullCommit/.test(text)),
@@ -119,13 +125,22 @@ test("Create PR sends only the commits when every file was unticked", async () =
 
 test("Create PR makes no empty branch from main when every file was unticked", async () => {
   const main = { branch: "main", mainBranch: true, ahead: 0 };
-  const ready = async (unticked: string[], git: object, into?: string) =>
-    (await openWindow({ changed: files("notes.md"), unticked, git, into })).ready();
+  const ready = async (unticked: string[], git: object, into?: string, base?: string) =>
+    (await openWindow({ changed: files("notes.md"), unticked, git, into, base })).ready();
   assert.equal(await ready(["notes.md"], main), false);
   assert.equal(await ready(["notes.md"], { ...main, ahead: 1 }), true);
   assert.equal(await ready([], main), true);
   assert.equal(await ready(["notes.md"], main, "A/b"), false);
   assert.equal(await ready(["notes.md"], main, "parent/b"), true, "commits already in the fork can still be sent");
+  assert.equal(await ready(["notes.md"], main, undefined, "develop"), true, "main can be sent to another default branch");
+});
+
+test("Create PR makes no branch when the last ticked file turns out to be private", async () => {
+  const git = { branch: "main", mainBranch: true, ahead: 0 };
+  const fresh = { secret: [".env"], leftOut: 1 };
+  const window = await openWindow({ changed: files(".env", "notes.md"), unticked: ["notes.md"], git, fresh });
+  await window.submit();
+  assert.deepEqual([window.branches, window.commits, window.pushes, window.refusals], [[], [], [], ["changed"]]);
 });
 
 test("Create PR says so when it cannot tell which files are ticked", async () => {
