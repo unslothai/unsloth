@@ -27,6 +27,7 @@ from .utils import (
 from . import rms_layernorm as _rms_layernorm
 from . import dequant_cache as _dq
 from .fp8_lora import has_fp8_dgrad
+from .input_rounding import apply_rounding, mlp_input_rounding, shared_input_rounding
 from ..rocm_build import is_rocm_torch, rocm_version
 
 _is_compiling = torch.compiler.is_compiling
@@ -356,11 +357,14 @@ def _dropout_replay(
 
 def _matmul_lora_ext(X, X_lora, W, W_quant, A, B, S, bias):
     # matmul_lora: LoRA branch reads X_lora and lora_B's bias; no global dequant scratch.
-    if A is None or (X_lora is X and bias is None):
-        # fused = False keeps the whole module on one order when dropout or bias is used elsewhere in it.
-        return matmul_lora(X, W, W_quant, A, B, S, use_global_buffer = False, fused = False)
-    out = matmul_lora(X, W, W_quant, None, None, None, use_global_buffer = False)
     dtype = X.dtype
+    fused = bias is None and _lora_traced_ok(A, B, X = X) and _lora_fused_ok(W, W_quant, dtype)
+    if A is None or fused or (X_lora is X and bias is None):
+        XA = None
+        if A is not None and X_lora is not X:
+            XA = torch.matmul(X_lora.reshape(-1, X_lora.shape[-1]), A.to(dtype).t())
+        return matmul_lora(X, W, W_quant, A, B, S, use_global_buffer = False, XA = XA, fused = fused)
+    out = matmul_lora(X, W, W_quant, None, None, None, use_global_buffer = False)
     XA = torch.matmul(X_lora.reshape(-1, X_lora.shape[-1]), A.to(dtype).t())
     out2d = out.view(-1, out.shape[-1])
     if bias is None:
@@ -1030,6 +1034,20 @@ def _dora_apply(Z, scale):
     return _apply(LoRA_DoRA_Scale, Z, scale[0], scale[1], scale[2])
 
 
+def _lora_XA(X, A, dtype):
+    # The LoRA reads the exact X, so its product cannot come from the rounded one the base weight reads.
+    return None if A is None else torch.matmul(X.reshape(-1, X.shape[-1]), A.to(dtype).t())
+
+
+def _rounded_lora(rounded, X, W, W_quant, A, B, S, XA, fused, checked):
+    out = matmul_lora(rounded, W, W_quant, A, B, S, XA = XA, fused = fused, fused_checked = checked)
+    return out.view(*X.shape[:-1], out.shape[-1])
+
+
+def _rounding_args(rounding, *defaults):
+    return () if rounding is None else (*defaults, rounding)
+
+
 class LoRA_MLP(torch.autograd.Function):
     """f = act(X @ G), g = X @ U, Y = (f * g) @ W; D = dY @ W.T, dU = X.T @ (D * f), dG = X.T @ (D * f' * g)"""
 
@@ -1067,6 +1085,7 @@ class LoRA_MLP(torch.autograd.Function):
         upN = None,
         dora_glu = False,
         dora_fp16 = False,
+        rounding = None,
     ):
         dtype = X.dtype
 
@@ -1080,20 +1099,30 @@ class LoRA_MLP(torch.autograd.Function):
             if fused and not _is_compiling() and gateA is not None and upA is not None:
                 gateXA, upXA = _shared_XA(X.reshape(-1, X.shape[-1]), (gateA, upA), dtype)
             checked = dtype if fused else None
-            e = matmul_lora(
-                X,
-                gateW,
-                gateW_quant,
-                gateA,
-                gateB,
-                gateS,
-                XA = gateXA,
-                fused = fused,
-                fused_checked = checked,
-            )
-            g = matmul_lora(
-                X, upW, upW_quant, upA, upB, upS, XA = upXA, fused = fused, fused_checked = checked
-            )
+            if rounding is None:
+                e = matmul_lora(
+                    X,
+                    gateW,
+                    gateW_quant,
+                    gateA,
+                    gateB,
+                    gateS,
+                    XA = gateXA,
+                    fused = fused,
+                    fused_checked = checked,
+                )
+                g = matmul_lora(
+                    X, upW, upW_quant, upA, upB, upS, XA = upXA, fused = fused, fused_checked = checked
+                )
+            else:
+                if gateXA is None:
+                    gateXA, upXA = _lora_XA(X, gateA, dtype), _lora_XA(X, upA, dtype)
+                rounded = apply_rounding(rounding[0], X)
+                e = _rounded_lora(
+                    rounded, X, gateW, gateW_quant, gateA, gateB, gateS, gateXA, fused, checked
+                )
+                g = _rounded_lora(rounded, X, upW, upW_quant, upA, upB, upS, upXA, fused, checked)
+                del rounded
             del gateXA, upXA
             # DoRA: e and g are saved before the per-feature scale; backward rebuilds the scaled ones.
             e_saved, g_saved = e, g
@@ -1123,22 +1152,40 @@ class LoRA_MLP(torch.autograd.Function):
                     h = dora_glu_forward(e, g, _dora_factor(gateM, gateN), _dora_factor(upM, upN))
                 else:
                     h = _forward_function(e, g)
-                i = matmul_lora(
-                    h, downW, downW_quant, downA, downB, downS, fused = fused, fused_checked = checked
-                )
+                if rounding is None:
+                    i = matmul_lora(
+                        h,
+                        downW,
+                        downW_quant,
+                        downA,
+                        downB,
+                        downS,
+                        fused = fused,
+                        fused_checked = checked,
+                    )
+                else:
+                    downXA = _lora_XA(h, downA, dtype)
+                    rounded = apply_rounding(rounding[1], h)
+                    i = _rounded_lora(
+                        rounded, h, downW, downW_quant, downA, downB, downS, downXA, fused, checked
+                    )
+                    del rounded, downXA
             masks = (None, None, None)
             e, g = e_saved, g_saved
         else:
             fused = False
             # Masks are drawn gate, up, down: the order PEFT's down(act(gate(X)) * up(X)) draws them in.
             gate_p, up_p, down_p = dropout_p or (0.0, 0.0, 0.0)
+            base_X = X if rounding is None else apply_rounding(rounding[0], X)
             Xd, gate_mask = _dropout_forward(X, gate_p)
-            e = _matmul_lora_ext(X, Xd, gateW, gateW_quant, gateA, gateB, gateS, gateBias)
+            e = _matmul_lora_ext(base_X, Xd, gateW, gateW_quant, gateA, gateB, gateS, gateBias)
             Xd, up_mask = _dropout_forward(X, up_p)
-            g = _matmul_lora_ext(X, Xd, upW, upW_quant, upA, upB, upS, upBias)
-            del Xd
+            g = _matmul_lora_ext(base_X, Xd, upW, upW_quant, upA, upB, upS, upBias)
+            del base_X, Xd
             h = _forward_function(e, g)
             hd, down_mask = _dropout_forward(h, down_p)
+            if rounding is not None:
+                h = apply_rounding(rounding[1], h)
             i = _matmul_lora_ext(h, hd, downW, downW_quant, downA, downB, downS, downBias)
             del hd
             masks = (gate_mask, up_mask, down_mask)
@@ -1378,6 +1425,7 @@ class LoRA_MLP(torch.autograd.Function):
                 None,
                 None,
                 None,
+                None,
             )
 
         up_dB = df @ upB.t()
@@ -1448,6 +1496,7 @@ class LoRA_MLP(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
 
@@ -1462,7 +1511,7 @@ def _dora_route(
 ):
     if not fused_dora_enabled() or not any(_has_active_dora_adapter(proj) for proj in projs):
         return None
-    if any(
+    if shared_input_rounding(projs) is not None or any(
         _has_multiple_active_adapters(proj) or _has_activation_fake_quantizer(proj)
         for proj in projs
     ):
@@ -1559,7 +1608,8 @@ def apply_lora_mlp_swiglu(
             return out
     extras = None
     cast = None
-    if not any(
+    rounding = mlp_input_rounding(*projs)
+    if rounding is not False and not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
@@ -1606,6 +1656,7 @@ def apply_lora_mlp_swiglu(
             dropout_p,
             *biases,
             _unsloth_skip_down,
+            *_rounding_args(rounding, None, None, None, None, False, False),
         )
     finally:
         if skip:
@@ -1639,7 +1690,8 @@ def apply_lora_mlp_geglu_exact(
             return out
     extras = None
     cast = None
-    if not any(
+    rounding = mlp_input_rounding(*projs)
+    if rounding is not False and not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
@@ -1686,6 +1738,7 @@ def apply_lora_mlp_geglu_exact(
             dropout_p,
             *biases,
             _unsloth_skip_down,
+            *_rounding_args(rounding, None, None, None, None, False, False),
         )
     finally:
         if skip:
@@ -1718,7 +1771,8 @@ def apply_lora_mlp_geglu_approx(
             return out
     extras = None
     cast = None
-    if not any(
+    rounding = mlp_input_rounding(*projs)
+    if rounding is not False and not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
@@ -1765,6 +1819,7 @@ def apply_lora_mlp_geglu_approx(
             dropout_p,
             *biases,
             _unsloth_skip_down,
+            *_rounding_args(rounding, None, None, None, None, False, False),
         )
     finally:
         if skip:
@@ -1808,6 +1863,7 @@ class LoRA_QKV(torch.autograd.Function):
         KBias = None,
         VBias = None,
         dora_fp16 = False,
+        rounding = None,
     ):
         dtype = X.dtype
 
@@ -1831,27 +1887,64 @@ class LoRA_QKV(torch.autograd.Function):
             ):
                 QXA, KXA, VXA = _shared_XA(X_for_matmul, (QA, KA, VA), dtype)
             checked = dtype if fused else None
-            Q = matmul_lora(
-                X_for_matmul, QW, QW_quant, QA, QB, QS, XA = QXA, fused = fused, fused_checked = checked
-            )
-            K = matmul_lora(
-                X_for_matmul, KW, KW_quant, KA, KB, KS, XA = KXA, fused = fused, fused_checked = checked
-            )
-            V = matmul_lora(
-                X_for_matmul, VW, VW_quant, VA, VB, VS, XA = VXA, fused = fused, fused_checked = checked
-            )
+            if rounding is None:
+                Q = matmul_lora(
+                    X_for_matmul,
+                    QW,
+                    QW_quant,
+                    QA,
+                    QB,
+                    QS,
+                    XA = QXA,
+                    fused = fused,
+                    fused_checked = checked,
+                )
+                K = matmul_lora(
+                    X_for_matmul,
+                    KW,
+                    KW_quant,
+                    KA,
+                    KB,
+                    KS,
+                    XA = KXA,
+                    fused = fused,
+                    fused_checked = checked,
+                )
+                V = matmul_lora(
+                    X_for_matmul,
+                    VW,
+                    VW_quant,
+                    VA,
+                    VB,
+                    VS,
+                    XA = VXA,
+                    fused = fused,
+                    fused_checked = checked,
+                )
+            else:
+                X2 = X_for_matmul
+                if QXA is None:
+                    QXA, KXA, VXA = (_lora_XA(X2, A, dtype) for A in (QA, KA, VA))
+                rounded = apply_rounding(rounding, X2)
+                Q = _rounded_lora(rounded, X2, QW, QW_quant, QA, QB, QS, QXA, fused, checked)
+                K = _rounded_lora(rounded, X2, KW, KW_quant, KA, KB, KS, KXA, fused, checked)
+                V = _rounded_lora(rounded, X2, VW, VW_quant, VA, VB, VS, VXA, fused, checked)
+                del rounded, X2
             del QXA, KXA, VXA
             masks = (None, None, None)
         else:
             fused = False
             Q_p, K_p, V_p = dropout_p or (0.0, 0.0, 0.0)
+            base_X = X_for_matmul
+            if rounding is not None:
+                base_X = apply_rounding(rounding, X_for_matmul)
             Xd, Q_mask = _dropout_forward(X_for_matmul, Q_p)
-            Q = _matmul_lora_ext(X_for_matmul, Xd, QW, QW_quant, QA, QB, QS, QBias)
+            Q = _matmul_lora_ext(base_X, Xd, QW, QW_quant, QA, QB, QS, QBias)
             Xd, K_mask = _dropout_forward(X_for_matmul, K_p)
-            K = _matmul_lora_ext(X_for_matmul, Xd, KW, KW_quant, KA, KB, KS, KBias)
+            K = _matmul_lora_ext(base_X, Xd, KW, KW_quant, KA, KB, KS, KBias)
             Xd, V_mask = _dropout_forward(X_for_matmul, V_p)
-            V = _matmul_lora_ext(X_for_matmul, Xd, VW, VW_quant, VA, VB, VS, VBias)
-            del Xd
+            V = _matmul_lora_ext(base_X, Xd, VW, VW_quant, VA, VB, VS, VBias)
+            del base_X, Xd
             masks = (Q_mask, K_mask, V_mask)
 
         if len(orig_shape) == 3:
@@ -1986,6 +2079,7 @@ class LoRA_QKV(torch.autograd.Function):
                 None,
                 None,
                 None,
+                None,
             )
 
         q_dB = dQ @ QB.t()
@@ -2050,6 +2144,7 @@ class LoRA_QKV(torch.autograd.Function):
             d_KBias,
             d_VBias,
             None,
+            None,
         )
 
 
@@ -2095,7 +2190,8 @@ def apply_lora_qkv(
         return tuple(_dora_apply(Z, scale) for Z, scale in zip((Q, K, V), scales))
     extras = None
     cast = None
-    if not any(
+    rounding = shared_input_rounding(projs)
+    if rounding is not False and not any(
         _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
@@ -2135,6 +2231,7 @@ def apply_lora_qkv(
         inplace,
         dropout_p,
         *biases,
+        *_rounding_args(rounding, False),
     )
     return Q, K, V
 
@@ -2155,19 +2252,25 @@ class LoRA_W(torch.autograd.Function):
         dropout_p = None,
         bias = None,
         dora_fp16 = False,
+        rounding = None,
     ):
         dtype = X.dtype
         fused = fused_w = False
         if dropout_p is None and bias is None:
             fused = _lora_traced_ok(A, B, X = X)
             fused_w = fused and _lora_fused_ok(W, W_quant, dtype, dora_fp16, fp8 = True)
-            XW = matmul_lora(
-                X, W, W_quant, A, B, S, fused = fused_w, fused_checked = dtype if fused_w else None
-            )
+            checked = dtype if fused_w else None
+            if rounding is None:
+                XW = matmul_lora(X, W, W_quant, A, B, S, fused = fused_w, fused_checked = checked)
+            else:
+                rounded, XA = apply_rounding(rounding, X), _lora_XA(X, A, dtype)
+                XW = _rounded_lora(rounded, X, W, W_quant, A, B, S, XA, fused_w, checked)
+                del rounded, XA
             mask = None
         else:
             Xd, mask = _dropout_forward(X, dropout_p or 0.0)
-            XW = _matmul_lora_ext(X, Xd, W, W_quant, A, B, S, bias)
+            base_X = X if rounding is None else apply_rounding(rounding, X)
+            XW = _matmul_lora_ext(base_X, Xd, W, W_quant, A, B, S, bias)
             del Xd
         ctx.custom_saved_tensors = (
             W,
@@ -2232,7 +2335,7 @@ class LoRA_W(torch.autograd.Function):
             del W
             _add_lora_dX(dX, y_dB, A, S, mask, ctx.dropout_p)
 
-        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
+        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None, None
 
 
 def apply_lora_o(self, X):
@@ -2246,7 +2349,8 @@ def apply_lora_o(self, X):
         )
     extras = None
     cast = None
-    if not (
+    rounding = shared_input_rounding((self.o_proj,))
+    if rounding is not False and not (
         _has_multiple_active_adapters(self.o_proj)
         or _has_active_dora_adapter(self.o_proj)
         or _has_activation_fake_quantizer(self.o_proj)
@@ -2263,8 +2367,13 @@ def apply_lora_o(self, X):
         X = X_cast
         OW = OW.to(cast)
     if dropout_p is None and bias is None:
-        return _apply(LoRA_W, X, OW, OW_quant, OA, OB, OS)
-    return _apply(LoRA_W, X, OW, OW_quant, OA, OB, OS, dropout_p and dropout_p[0], bias)
+        return _apply(
+            LoRA_W, X, OW, OW_quant, OA, OB, OS, *_rounding_args(rounding, None, None, False)
+        )
+    dropout_p = dropout_p and dropout_p[0]
+    return _apply(
+        LoRA_W, X, OW, OW_quant, OA, OB, OS, dropout_p, bias, *_rounding_args(rounding, False)
+    )
 
 
 FROZEN_BASE_FUSED_STATS = {"fused": 0}
@@ -2284,8 +2393,10 @@ def frozen_base_lora_forward(proj, x, args, kwargs):
         return None
     if getattr(proj.base_layer, "_unsloth_fp8_lora", None) is None:
         return None
+    rounding = shared_input_rounding((proj,))
     if (
-        _has_multiple_active_adapters(proj)
+        rounding is False
+        or _has_multiple_active_adapters(proj)
         or _has_active_dora_adapter(proj)
         or _has_activation_fake_quantizer(proj)
     ):
@@ -2304,9 +2415,10 @@ def frozen_base_lora_forward(proj, x, args, kwargs):
     if not _is_compiling():
         FROZEN_BASE_FUSED_STATS["fused"] += 1
     if dropout_p is None and bias is None:
-        out = _apply(LoRA_W, X, W, W_quant, A, B, S)
+        args = (None, None) if rounding is not None else ()
     else:
-        out = _apply(LoRA_W, X, W, W_quant, A, B, S, dropout_p and dropout_p[0], bias)
+        args = (dropout_p and dropout_p[0], bias)
+    out = _apply(LoRA_W, X, W, W_quant, A, B, S, *args, *_rounding_args(rounding, False))
     base_bias = proj.base_layer.bias
     if base_bias is not None:
         out = out + base_bias.to(out.dtype)

@@ -37,7 +37,7 @@ ALL = (
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
-    "GGML_CUDA_GRAPH_RESERVE_MIB",
+    *("GGML_CUDA_GRAPH_RESERVE_MIB",) * 2,
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
@@ -242,6 +242,7 @@ ALL = (
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
+    "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
 )
@@ -1080,17 +1081,45 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     assert value("", env = {"LLAMA_ARG_N_PARALLEL": "4"}) == "64"
     assert value(env = {name: "0"}) == "0"
     assert value(arch = "gemma4") is None
-    assert (
-        value(fit = "on")
-        is value(more = CACHE)
-        is value(more = CPU_EXPERTS)
-        is value(more = ["--cpu-moe"])
-        is None
-    )
+    # Part of the model in RAM without the expert cache, as in a PC with 16 GB of RAM, on any card.
+    assert value(more = CPU_EXPERTS) == value(more = ["--cpu-moe"]) == "64"
+    for free in (15827, 20992, 23084, 31800):
+        assert value(fit = "on", gpu_free_mib = [free]) == "64"
+    assert value("1", fit = "on") is value(more = CACHE) is None
     for backend in ("rocm", "vulkan", "cpu"):
         assert value(backend = backend) is None
+    for off in ("0", "off"):
+        monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", off)
+        assert value() == value("1") == value(fit = "on") == value(more = CACHE) == "0"
+        assert value(env = {name: "32"}) == "32"
+        assert value(arch = "gemma4") is value(backend = "rocm") is value(backend = "cpu") is None
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libllama.so.1.1.1": ()})
+    assert name not in _run(old, ["--parallel", "2", "--fit", "off"], arch = "qwen4exp")[1]
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
+    cmd = [binary, "-m", "m.gguf", "--parallel", "2", "--fit", "off"]
+    assert backend._pin_opt_in_spawn_env(cmd, {}, (0,)) == {name: "0"}
+
+
+@pytest.mark.parametrize("free, want", [(24080, "64"), (23084, "64"), (20992, None), (15900, None)])
+def test_two_chats_beside_the_moe_cache_take_no_mask_over_the_whole_memory(
+    tmp_path, monkeypatch, free, want
+):
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,)})
+
+    def value(slots = "2", **kw):
+        args = ["--parallel", slots, "--fit", "on", *CACHE]
+        return _run(binary, args, **{"arch": "qwen4exp", "gpu_free_mib": [free], **kw})[1].get(name)
+
+    assert value() == value("4") == want
+    assert value("1") is value(arch = "gemma4") is value(backend = "rocm") is None
+    assert value(gpu_free_mib = [free, free], n_gpus = 2) is None
+    assert value(env = {name: "0"}) == "0"
     monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
-    assert value() is None
+    assert value() == "0"
 
 
 def _whole(
@@ -1113,7 +1142,8 @@ def _whole(
         (_whole(), 31800, 89, None),
         (_whole("Q4_K_S"), 24109, 89, "320"),
         (_whole("Q4_K_S", slots = "1"), 24109, 89, "320"),
-        (_whole("Q4_K_S"), 24109, 86, None),
+        (_whole("Q4_K_S"), 24109, 86, "320"),
+        (_whole("Q4_K_S"), 24109, 120, None),
         (_whole("IQ4_XS"), 24109, 89, None),
         (_whole("Q4_K_XL"), 24109, 89, None),
         (_whole(more = []), 24109, 89, None),

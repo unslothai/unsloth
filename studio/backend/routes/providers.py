@@ -55,6 +55,7 @@ from core.inference.providers import (
     get_connectable_provider_info,
     get_provider_info,
     list_available_providers,
+    provider_base_url_for_key,
     provider_default_models,
     provider_probes_with_chat,
     validate_provider_base_url,
@@ -1376,7 +1377,9 @@ async def test_provider(
             allow_saved_key = not via_api_key,
         )
 
-    base_url = payload.base_url or info["base_url"]
+    base_url = provider_base_url_for_key(
+        payload.provider_type, payload.base_url or info["base_url"], api_key
+    )
     if payload.provider_type == "custom":
         if not base_url:
             return ProviderTestResult(
@@ -1953,7 +1956,9 @@ async def list_provider_models(
             if shared_models is None or m in shared_models
         ]
 
-    base_url = payload.base_url or info["base_url"]
+    base_url = provider_base_url_for_key(
+        payload.provider_type, payload.base_url or info["base_url"], api_key
+    )
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
     except ValueError as exc:

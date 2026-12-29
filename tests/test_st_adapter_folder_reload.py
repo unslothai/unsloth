@@ -438,3 +438,42 @@ def test_a_missing_hub_normalize_folder_keeps_the_module(base_dir, monkeypatch):
     )
     modules, _ = FastSentenceTransformer._load_modules("me/repo", None, None, None, 32, "mean")
     assert type(modules["2"]).__name__ == "Normalize"
+
+
+@pytest.mark.parametrize("name", ["cache_dir", "cache_folder"])
+def test_a_decoder_loads_offline_from_its_own_cache(tmp_path, monkeypatch, name):
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3Model
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from unsloth.models import sentence_transformer as module
+
+    words = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1, "red": 2, "square": 3}, "[UNK]"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = words, unk_token = "[UNK]", pad_token = "[UNK]"
+    )
+    config = Qwen3Config(
+        vocab_size = 4,
+        hidden_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        intermediate_size = 32,
+        architectures = ["Qwen3Model"],
+    )
+    repo = tmp_path / "filled" / "models--someone--tiny-decoder"
+    (repo / "refs").mkdir(parents = True)
+    (repo / "refs" / "main").write_text("0" * 40)
+    config.save_pretrained(repo / "snapshots" / ("0" * 40))
+    tokenizer.save_pretrained(repo / "snapshots" / ("0" * 40))
+    given = {}
+
+    def load(**kwargs):
+        given.update(kwargs)
+        return Qwen3Model(config), tokenizer
+
+    monkeypatch.setattr(module.FastModel, "from_pretrained", staticmethod(load))
+    model = _load("someone/tiny-decoder", local_files_only = True, **{name: str(tmp_path / "filled")})
+    assert "cache_folder" not in given
+    assert given["cache_dir"] == str(tmp_path / "filled")
+    assert _encode(model).shape == (3, 16)

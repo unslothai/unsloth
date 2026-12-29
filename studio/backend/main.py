@@ -85,7 +85,6 @@ try:
 except Exception:
     pass
 
-# Windows: Unsloth's 4-bit kernels replace bitsandbytes here too (image pipelines, checks below).
 try:
     from utils.bnb_stand_in import install_bnb_stand_in as _install_bnb_stand_in
     _install_bnb_stand_in()

@@ -121,12 +121,17 @@ def check(code, what):
         raise RuntimeError(f"CUDA error {code} in {what}")
 
 
-def launch_failed(code, launch, arguments):
-    """A new thread has no CUDA context before its first CUDA runtime call: make one, launch again. Else raise."""
+def launch_failed(
+    code,
+    launch,
+    arguments,
+    what = "cuLaunchKernel",
+):
+    """A new thread has no CUDA context before its first CUDA runtime call: make one, call again. Else raise."""
     if code == 201:  # CUDA_ERROR_INVALID_CONTEXT
         torch.cuda.current_stream().query()
         code = launch(*arguments)
-    check(code, "cuLaunchKernel")
+    check(code, what)
 
 
 @functools.lru_cache(maxsize = None)
@@ -230,10 +235,8 @@ def function(kernels, key, index, name, source, defines):
             cuda = library("cuda")
             data = _build(source, options_for(arch(index), defines))
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
-            check(
-                cuda.cuModuleLoadData(ctypes.byref(module), ctypes.c_char_p(data)),
-                "cuModuleLoadData",
-            )
+            load, arguments = cuda.cuModuleLoadData, (ctypes.byref(module), ctypes.c_char_p(data))
+            launch_failed(load(*arguments), load, arguments, "cuModuleLoadData")
             check(
                 cuda.cuModuleGetFunction(ctypes.byref(found), module, name.encode()),
                 "cuModuleGetFunction",

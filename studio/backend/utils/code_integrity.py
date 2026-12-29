@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import functools
+import importlib.machinery
 import re
 import sys
 
@@ -43,6 +44,12 @@ _BAD_IMAGE_RE = re.compile(
 _SAC_TEXT_RE = re.compile(r"blocked by smart app control", re.IGNORECASE)
 _ADMIN_POLICY_TEXT_RE = re.compile(r"blocked by group policy", re.IGNORECASE)
 _POLICY_VIOLATION_TEXT_RE = re.compile(r"application control policy has blocked", re.IGNORECASE)
+# Must match the text unsloth/_windows_refused_libraries.py writes; no other error text names a torch DLL.
+_IMPORT_HOOK_TEXT_RE = re.compile(
+    r"Smart App Control blocked (?P<file>.+?) \(or a library it loads\)"
+    r".*?(?P<advice>If it stays blocked, .+? )?Windows said:",
+    re.DOTALL,
+)
 
 
 def is_bad_image_text(error: object) -> bool:
@@ -174,7 +181,9 @@ def refused_library_message(
         )
         # An invalid hash can be a damaged file, so "try again" is no answer to it.
         if reason is not None and reason not in _INVALID_HASH_REASONS:
+            hook = _IMPORT_HOOK_TEXT_RE.search(str(current))
             path = getattr(current, "path", None) or getattr(current, "filename", None)
+            path = path or (hook["file"] if hook else None)
             name = getattr(current, "name", None) or path
             name = re.split(r"[\\/]", str(name))[-1] if name else ""
             library = f"a library ({name})" if name else "a library"
@@ -182,7 +191,35 @@ def refused_library_message(
                 f"{feature} is not available: Windows blocked {library} that it needs. This comes from Smart App "
                 "Control or another Application Control policy, not from a broken install. Windows can allow a file "
                 "after it has checked it, so try again in a few minutes."
+                + (f" {hook['advice'].strip()}" if hook and hook["advice"] else "")
                 + (" The rest of Unsloth still works." if rest_works else "")
             )
         current = current.__cause__ or current.__context__
     return None
+
+
+def _refused_in_this_process() -> list[str]:
+    """Files the import hook (unsloth/_windows_refused_libraries.py) could not load, in the order first refused."""
+    hook = importlib.machinery.ExtensionFileLoader.create_module
+    refused = getattr(hook, "__globals__", {}).get("_still_refused", ())
+    return list(dict.fromkeys(re.split(r"[\\/]", str(file))[-1] for _, file, _ in refused))
+
+
+def failed_import_message(
+    error: BaseException,
+    feature: str,
+    otherwise: str | None = None,
+) -> str:
+    """A refused library can end in an ImportError further on that no longer names it."""
+    message = refused_library_message(error, feature)
+    if message is not None:
+        return message
+    message = f"Failed to import ML libraries: {error}" if otherwise is None else otherwise
+    refused = _refused_in_this_process()
+    if refused:
+        message = (
+            f"{message.rstrip('. ')}. Windows Smart App Control blocked {', '.join(refused[-3:])}, which can be the "
+            "cause. If so, this is not a broken install: Windows can allow a file after it has checked it, so try "
+            "again in a few minutes."
+        )
+    return message

@@ -193,3 +193,39 @@ def test_legacy_cli_prepares_cpu_device_map_without_triton():
         """
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_triton_extra_brings_the_setuptools_old_tritons_import():
+    """Triton 3.0 to 3.2 import setuptools without declaring it, which broke `import unsloth` with uv."""
+    if sys.version_info < (3, 11):
+        pytest.skip("tomllib needs Python 3.11+")
+    import tomllib
+
+    from packaging.requirements import Requirement
+
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))["project"]
+    extras = project["optional-dependencies"]
+    assert "unsloth[triton]" in extras["huggingface"]
+
+    def brings_setuptools(platform, machine, python):
+        env = {"sys_platform": platform, "platform_machine": machine, "python_version": python}
+        found = [
+            r
+            for r in map(Requirement, extras["triton"])
+            if r.name == "setuptools" and (r.marker is None or r.marker.evaluate(env))
+        ]
+        # torch 2.11 and 2.12 want setuptools<82, torch 2.13 and newer >=77.0.3. If 82 were allowed, uv could
+        # take it and go back to torch 2.10.
+        assert all("81.0.0" in r.specifier and "82.0.0" not in r.specifier for r in found), found
+        return bool(found)
+
+    for python in ("3.9", "3.10", "3.11"):
+        assert brings_setuptools("linux", "x86_64", python), python
+    # These get no Triton older than 3.3, or torch asks for setuptools itself.
+    for elsewhere in (
+        ("linux", "x86_64", "3.12"),
+        ("linux", "aarch64", "3.11"),
+        ("win32", "AMD64", "3.11"),
+        ("darwin", "arm64", "3.11"),
+    ):
+        assert not brings_setuptools(*elsewhere), elsewhere
