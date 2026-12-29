@@ -255,6 +255,16 @@ def _usage_role(role: str) -> str:
     return role if role in ("user", "assistant", "system", "tool") else "other"
 
 
+_FORK_ANCESTRY = """
+    WITH RECURSIVE ancestry(tid, mid) AS (
+        SELECT id, fork_boundary_message_id FROM chat_threads WHERE fork_boundary_message_id IS NOT NULL
+        UNION
+        SELECT m.thread_id, m.parent_id FROM chat_messages m
+        JOIN ancestry a ON m.id = a.mid AND m.thread_id = a.tid WHERE m.parent_id IS NOT NULL
+    )
+"""
+
+
 def _fork_origin(mid, clones):
     seen = set()
     while mid in clones and mid not in seen:
@@ -274,7 +284,8 @@ def _fork_clones(
     children = {}
     removed_copies = set()
     for mid, thread, source, stamp, role, prior, original, archived in conn.execute(
-        """
+        _FORK_ANCESTRY
+        + """
         SELECT m.id, m.thread_id, t.forked_from_thread_id, m.created_at, m.role, c.usage_id,
                CASE WHEN c.usage_id IS NOT NULL THEN
                    (SELECT id FROM chat_messages WHERE id = c.usage_id)
@@ -290,7 +301,9 @@ def _fork_clones(
                END
         FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
         LEFT JOIN chat_usage_links c ON c.message_id = m.id
-        WHERE c.usage_id IS NOT NULL OR (t.forked_from_thread_id IS NOT NULL AND m.created_at < t.created_at)
+        WHERE c.usage_id IS NOT NULL OR (t.forked_from_thread_id IS NOT NULL AND (
+            (t.fork_boundary_message_id IS NULL AND m.created_at < t.created_at)
+            OR (t.id, m.id) IN ancestry))
         ORDER BY m.thread_id
         """
     ):
@@ -510,8 +523,9 @@ def _restored_usage(conn, clones, kept):
         return thread, group
 
     for mid, tid, pair, role, raw, stamp, inherited in conn.execute(
-        """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json, m.created_at,
-                  t.fork_boundary_message_id IS NOT NULL AND m.created_at < t.created_at AS inherited
+        _FORK_ANCESTRY
+        + """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json, m.created_at,
+                  (t.id, m.id) IN ancestry AS inherited
            FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
            WHERE instr(m.metadata_json, '"usageSourceId"') > 0
            ORDER BY inherited, COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""

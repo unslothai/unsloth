@@ -2299,8 +2299,9 @@ def test_archiving_overlapping_restores_keeps_timelines(stats_db, mode):
             if tid == "fork":
                 conn.execute(
                     "UPDATE chat_threads SET fork_boundary_message_id = 'fork-a0', created_at = ? WHERE id = 'fork'",
-                    (_ms(start) + 15000,),
+                    (_ms(start) + 5000,),
                 )
+                conn.execute("UPDATE chat_messages SET parent_id = 'fork-u0' WHERE id = 'fork-a0'")
             conn.commit()
         for message in studio_db.list_chat_messages(tid):
             index = int(message["id"][-1])
@@ -2377,8 +2378,11 @@ def test_reparented_fork_passes_on_archived_ownership(stats_db, legacy):
     studio_db.fork_chat_thread("root", None, "mid", _ms(start) + 20000, iter("ab").__next__)
     if legacy:
         with closing(studio_db.get_connection()) as conn:
-            conn.execute("DELETE FROM chat_usage_links")
-            conn.commit()
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'chat_usage_links'"
+            ).fetchone():
+                conn.execute("DELETE FROM chat_usage_links")
+                conn.commit()
     studio_db.fork_chat_thread("mid", None, "leaf", _ms(start) + 30000, iter("cd").__next__)
     studio_db.sync_chat_messages("mid", [], prune_missing = True, deleted_message_ids = ["a", "b"])
     assert _usage_view()["totals"]["totalTokens"] == 150
