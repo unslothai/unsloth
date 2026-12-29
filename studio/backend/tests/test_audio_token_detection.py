@@ -246,6 +246,18 @@ def test_whisper_without_a_token_table_is_detected(tmp_path, extra):
     assert detect_audio_type_checked(str(tmp_path)) == ("whisper", True)
 
 
+@pytest.mark.parametrize(
+    "model_type, expected",
+    [("whisper", "whisper"), ("ser-whisper-ecapa", None), ("qwen2_audio_encoder", None)],
+)
+def test_a_whisper_processor_on_another_model_is_not_whisper(tmp_path, model_type, expected):
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"processor_class": "WhisperProcessor"}), encoding = "utf-8"
+    )
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": model_type}), encoding = "utf-8")
+    assert detect_audio_type_checked(str(tmp_path)) == (expected, True)
+
+
 def test_a_whisper_tokenizer_alone_is_not_a_speech_model(tmp_path):
     config = {"tokenizer_class": "WhisperTokenizer", "processor_class": "OtherProcessor"}
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(config), encoding = "utf-8")

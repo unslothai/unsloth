@@ -51,6 +51,7 @@ from utils.audio_tokens import (
     declares_audio_token as _declares_audio_token,
     is_audio_input_type,
     may_hold_audio_tokens as _may_hold_audio_tokens,
+    names_whisper_without_tokens as _names_whisper_without_tokens,
 )
 from utils.models.gguf_metadata import (
     _model_size_tokens,
@@ -1925,13 +1926,17 @@ def _read_local_model_config(root: Path, missing_is_absent: bool) -> Optional[di
 
 
 def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Optional[str], bool]:
-    """Declared audio_token needs an encoder; Gemma 4 26B/31B lack one, so config.json decides."""
+    """config.json decides when a declared audio_token may lack an encoder (Gemma 4 26B/31B) or WhisperProcessor serves another model."""
     result = _check_token_patterns(tok_config)
-    if result or not _declares_audio_token(tok_config):
+    names_whisper = _names_whisper_without_tokens(tok_config)
+    if result or not (names_whisper or _declares_audio_token(tok_config)):
         return result, True
     model_config = read_model_config()
     if model_config is None:
         return None, False
+    if names_whisper:
+        # A LoRA folder has no config.json.
+        return ("whisper" if model_config.get("model_type", "whisper") == "whisper" else None), True
     from core.inference.local_model_resolver import _host_serves_mlx
 
     thinker = model_config.get("thinker_config")

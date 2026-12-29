@@ -96,6 +96,14 @@ def declares_audio_token(tok_config: dict) -> bool:
     return isinstance(token, str) and bool(token)
 
 
+def names_whisper_without_tokens(tok_config: dict) -> bool:
+    """OpenAI .en checkpoints and Transformers 5 saves omit added_tokens_decoder."""
+    return (
+        not tok_config.get("added_tokens_decoder")
+        and tok_config.get("processor_class") == "WhisperProcessor"
+    )
+
+
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     added = tok_config.get("added_tokens_decoder") or {}
     token_contents = [value.get("content", "") for value in added.values()]
@@ -105,8 +113,7 @@ def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     ):
         token_contents.append(tok_config["audio_token"])
     if not token_contents:
-        # OpenAI .en checkpoints and Transformers 5 saves omit added_tokens_decoder.
-        return "whisper" if tok_config.get("processor_class") == "WhisperProcessor" else None
+        return None
     for audio_type, check_fn in AUDIO_TOKEN_PATTERNS.items():
         if check_fn(token_contents):
             return audio_type
