@@ -798,8 +798,7 @@ export const useRecipeStudioStore = create<RecipeStudioState>((set, get) => ({
       let { nameDrafts, nameEdit } = state;
       const shownName = patch.name ?? nameDrafts[id] ?? current.name;
       if (shownName !== (nameDrafts[id] ?? current.name)) {
-        // While only names change, start over from the first key: a half typed name that a seed
-        // column or a Jinja variable has must not take over their references.
+        // Start from the run's base: a half-typed name must not take seed-column or Jinja-variable references.
         const sameEdit =
           nameEdit?.result === state.configs && Object.keys(patch).length === 1;
         const base = sameEdit && nameEdit ? nameEdit.base : configs;

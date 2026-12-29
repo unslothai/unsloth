@@ -7,13 +7,9 @@ import { applyRenameToConfigs } from "./reference-sync";
 
 type Configs = Record<string, NodeConfig>;
 
-/** One run of name edits: `result` came from `base`, so the next key can start from `base` again. */
 export type NameEdit = { base: Configs; result: Configs };
 
-/**
- * Gives blocks the names the user typed, together with every reference to them.
- * An empty name, or one another block has, stays a draft: references could not find their way back.
- */
+/** Renames blocks and their references; an empty or taken name stays a draft that references cannot follow. */
 export function applyBlockNames(
   base: Configs,
   names: Record<string, string>,
@@ -33,7 +29,6 @@ export function applyBlockNames(
   let ready = renamed.filter(
     (id) => names[id].trim() && uses.get(names[id].trim()) === 1,
   );
-  // A block that cannot take its new name yet still holds its old one.
   for (let count = -1; count !== ready.length; ) {
     count = ready.length;
     const held = new Set(

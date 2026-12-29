@@ -8,7 +8,7 @@ import type { NodeConfig } from "../src/features/recipe-studio/types/index.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-// The store only needs the block definitions, not the dialogs their registry also exports.
+// Stub the dialog module: the store needs only block definitions.
 register(
   `data:text/javascript,${encodeURIComponent(`export const resolve = (specifier, context, next) =>
     specifier === "./render-dialog"
@@ -30,7 +30,6 @@ const store = () => useRecipeStudioStore.getState();
 
 type Fields = Record<string, unknown>;
 
-/** Opens a recipe with these blocks; returns readers and a keyboard. */
 function open(blocks: Record<string, Fields>) {
   store().resetRecipe();
   const configs = Object.fromEntries(
@@ -52,7 +51,6 @@ const title = (id: string) =>
 const setName = (id: string, name: string) =>
   store().updateConfig(id, { name });
 
-/** Types like the name field: one update per key. */
 function retype(id: string, to: string, keep = 0) {
   let text = String(title(id));
   while (text.length > keep) {
@@ -204,7 +202,6 @@ test("an empty name stays on screen, blocks a run and is not saved", () => {
     ["city", "story"],
   );
 
-  // Other edits in between, a layout change and a new block keep it.
   store().updateConfig("city", { drop: true } as Partial<NodeConfig>);
   store().updateConfig("llm", {
     prompt: "New {{ city }}",

@@ -3,7 +3,6 @@
 
 import type { NodeConfig } from "../types";
 
-/** The configs as the user sees them, with names that cannot be used yet. */
 export function withDraftNames(
   configs: Record<string, NodeConfig>,
   nameDrafts: Record<string, string>,
