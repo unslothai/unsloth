@@ -76,7 +76,6 @@ def test_new_trainer_reduces_a_reactivated_adapter(monkeypatch):
     config = peft.LoraConfig(r = 2, target_modules = ["1"])
     model = peft.get_peft_model(worker.build(0, False), config)
     model.add_adapter("other", config)
-    # A pre-existing exclusion is not ours, even if its parameter becomes trainable.
     keep = "base_model.model.0.weight"
     model._ddp_params_and_buffers_to_ignore = [keep]
     accelerator = SimpleNamespace(ddp_handler = None)
@@ -104,7 +103,6 @@ def test_every_trainer_averages_its_adapter_text_and_tower():
 
 
 def _switched(monkeypatch, edit = lambda model: None):
-    """Trainer 1 on `default`, `edit`, then trainer 2 on `other`."""
     from types import SimpleNamespace
 
     import torch

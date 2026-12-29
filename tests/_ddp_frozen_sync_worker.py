@@ -99,7 +99,6 @@ def build_towers(seed):
 
 
 def adapter_rank_gap(model, adapter):
-    """Largest gradient difference between the ranks, and the largest gradient."""
     import torch
     import torch.distributed as dist
 

@@ -448,13 +448,12 @@ def _exclude_towers_from_ddp(model):
 
 
 def _restore_trainable_ddp_params(model):
-    """A later Trainer can train a weight we left out for an earlier one. Exclusions that are not ours stay."""
     vars(model).pop("_unsloth_ddp_tower_params", None)
     ours = vars(model).get("_unsloth_ddp_excluded_names")
     if not ours:
         return
     ignored = getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ()
-    if not ours.issubset(ignored):  # the user replaced the list
+    if not ours.issubset(ignored):
         ours.clear()
         return
     active = {n: p for n, p in model.named_parameters() if p.requires_grad and n in ours}
