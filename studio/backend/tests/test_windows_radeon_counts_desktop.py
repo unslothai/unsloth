@@ -185,19 +185,32 @@ def test_less_freed_memory_is_kept_only_over_studios_own_limit(monkeypatch, own)
     assert not rocm_pal_env.keep_less_freed_vram({})
 
 
-def test_only_a_lending_launch_under_windows_gets_the_extra_reserve(monkeypatch):
-    lends, arch = L._windows_radeon_lends_kv, sorted(L._QWEN4_ARCHS)[0]
+def test_only_the_measured_launch_gets_the_extra_reserve(monkeypatch):
+    arch, name = sorted(L._QWEN4_ARCHS)[0], "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    lending = {"LLAMA_KV_LEND": "32768"}
+
+    def lends(
+        env = lending,
+        arch = arch,
+        name = name,
+        free = (16239,),
+    ):
+        return L._windows_radeon_lends_kv(["llama-server", "-m", f"/m/{name}"], env, arch, free)
+
     monkeypatch.delenv(L._WINDOWS_AMD_COUNTS_OTHERS_ENV, raising = False)
     monkeypatch.setattr(L.sys, "platform", "win32")
-    lending = {"LLAMA_KV_LEND": "32768"}
-    assert lends(lending, arch)
-    assert not lends(lending, "gemma4")
-    assert not any(lends(env, arch) for env in ({}, {"LLAMA_KV_LEND": "0"}, {"LLAMA_KV_LEND": "x"}))
+    assert lends()
+    assert not lends(arch = "gemma4")
+    assert not any(lends(env) for env in ({}, {"LLAMA_KV_LEND": "0"}, {"LLAMA_KV_LEND": "x"}))
+    for other in (name.replace("Q4_K_XL", "Q4_K_M"), "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"):
+        assert not lends(name = other)
+    for free in (None, (), (12 * 1024,), (20 * 1024,), (24 * 1024,), (16239, 16239)):
+        assert not lends(free = free)
     with monkeypatch.context() as off:
         off.setenv(L._WINDOWS_AMD_COUNTS_OTHERS_ENV, "0")
-        assert not lends(lending, arch)
+        assert not lends()
     monkeypatch.setattr(L.sys, "platform", "linux")
-    assert not lends(lending, arch)
+    assert not lends()
 
 
 @pytest.mark.parametrize("held", HELD)

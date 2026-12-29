@@ -18940,14 +18940,23 @@ def _shared_ram_kv_grows_env(
     return dict(zip(names, (cells, cells, "1")))
 
 
-def _windows_radeon_lends_kv(env: Mapping[str, str], arch: Optional[str]) -> bool:
+def _windows_radeon_lends_kv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    card_free_mib: Optional[Sequence[int]],
+) -> bool:
     """Such a launch makes its prompt buffer anew for each batch, as the last thing on a full card."""
-    lent = str(env.get("LLAMA_KV_LEND") or "").strip()
+    low, high = _KV_LEND_FREE_MIB_16
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
         sys.platform == "win32"
         and arch in _QWEN4_ARCHS
-        and lent.isdigit()
-        and int(lent) > 0
+        # Not Flash Next or UD-Q4_K_M: they can lend too, but were not measured.
+        and model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and len(card_free_mib or ()) == 1
+        and low < card_free_mib[0] <= high
+        and _lends_kv(env)
         and not _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
     )
 
@@ -47273,7 +47282,7 @@ class LlamaCppBackend:
             return _env
         others = getattr(self, "_amd_others_fit_mib", 0)
         lends = (
-            _windows_radeon_lends_kv(_env, _arch)
+            _windows_radeon_lends_kv(cmd, _env, _arch, self._card_class_free_mib())
             and _pin_backend() == "rocm"
             and not self._rocm_plans_as_apu(cmd[0])
         )
@@ -47442,7 +47451,9 @@ class LlamaCppBackend:
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0)
-            unseen = _windows_radeon_lends_kv(env, arch) and not self._rocm_plans_as_apu(cmd[0])
+            unseen = _windows_radeon_lends_kv(
+                cmd, env, arch, self._card_class_free_mib()
+            ) and not self._rocm_plans_as_apu(cmd[0])
             lend_hidden = hidden + (_WINDOWS_RADEON_UNSEEN_MIB if unseen else 0)
             free_mib = getattr(self, "_detected_gpu_free_mib", None)
             raised = (
