@@ -452,6 +452,95 @@ def test_other_refusals_stay_for_the_next_run(monkeypatch):
         assert "GPU-bound" in bc._CUDAGRAPH_STATE["auto"]["why"]
 
 
+def _run(
+    layers,
+    calls,
+    lengths,
+    steps = 400,
+):
+    trainer = _Trainer(steps)
+    bc.install_bucket_collator(trainer)
+    out = []
+    for length in lengths:
+        out.append(_step(layers, calls, length))
+        trainer.state.global_step += 1
+    return out
+
+
+def _fake_pool(monkeypatch):
+    """A graph tree that holds only our graphs; returns the number of resets."""
+    from torch._inductor import cudagraph_trees as trees
+
+    manager = types.SimpleNamespace(
+        id_to_compile_id = {},
+        running_forwards_with_pending_backwards = False,
+        live_cudagraph_pool_storages_in_curr_execution = list,
+    )
+    containers, resets = {0: types.SimpleNamespace(tree_manager = manager)}, []
+    monkeypatch.setattr(trees, "get_obj", lambda local, name: containers)
+    monkeypatch.setattr(trees, "reset_cudagraph_trees", lambda: resets.append(1))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    return resets
+
+
+def test_lengths_that_change_bind_one_run(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    assert _run(layers, calls, [100, 90, 80, 70, 60, 50, 101, 91])[-1] == {"plain"}
+    assert bc._CUDAGRAPH_STATE["auto"]["phase"] == "off"
+    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+
+
+def test_a_launch_verdict_is_measured_again(monkeypatch):
+    layers, calls = _blocks(monkeypatch, host = 1e-3, gpu = 2e-3)
+    assert _run(layers, calls, [128] * 8)[-1] == {"plain"}
+    monkeypatch.setattr(bc, "_auto_time", lambda call, device: (call(), 2e-3, 1e-3))
+    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+
+
+@pytest.mark.parametrize("why", ["memory", "packed", "mixed keep", "shapes", "recorded again"])
+def test_graphs_turned_off_for_good_come_back_in_the_next_run(monkeypatch, why):
+    layers, calls = _blocks(monkeypatch)
+    resets = _fake_pool(monkeypatch)
+    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+    bc._graphs_off(why, "off")
+    assert _step(layers, calls) == {"plain"}
+    assert resets == [1]
+    built = []
+    compile = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda *a, **k: built.append(1) or compile(*a, **k))
+    seen = _run(layers, calls, [128] * 40)
+    first = seen.index({"graphs"})
+    # A run that paid for recordings in vain is followed by a longer look.
+    assert first >= bc._SHORT_RUN_PASSES if why in ("shapes", "recorded again") else first < 8
+    assert seen[-1] == {"graphs"}
+    assert built, "the region of the released pool was called again"
+
+
+@pytest.mark.parametrize("why", ["graph error", "graph compile"])
+def test_a_failed_graph_stays_off(monkeypatch, why):
+    layers, calls = _blocks(monkeypatch)
+    _fake_pool(monkeypatch)
+    _run(layers, calls, [128] * 8)
+    bc._graphs_off(why, "off")
+    assert _run(layers, calls, [128] * 8)[-1] == {"plain"}
+
+
+def test_the_same_shape_twice_starts_with_graphs(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    _run(layers, calls, [128] * 8)
+    built = []
+    monkeypatch.setattr(torch, "compile", lambda *a, **k: built.append(1))
+    assert _run(layers, calls, [128] * 2) == [{"graphs"}] * 2
+    assert not built
+
+
+def test_each_run_may_have_its_own_length(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    for length in (100, 101, 102, 103):
+        assert _run(layers, calls, [length] * 8)[-1] == {"graphs"}, length
+    assert bc._CUDAGRAPH_STATE["off"] is None
+
+
 def test_a_new_model_starts_with_its_own_plan(monkeypatch):
     layers, calls = _blocks(monkeypatch)
     _train(layers, calls, 15)
