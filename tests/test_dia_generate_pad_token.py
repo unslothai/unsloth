@@ -155,7 +155,7 @@ def test_only_rollouts_replace_the_tokenizer_pad(config, expected):
 )
 def test_the_models_own_pad_is_used_unless_the_mask_cannot_come_from_it(pad, eos, expected):
     own = GenerationConfig(eos_token_id = eos)
-    own.pad_token_id = pad  # -1 as some checkpoints have it
+    own.pad_token_id = pad
     config = LlamaConfig(eos_token_id = eos, vocab_size = 32000)
     options = dict(model_generation_config = own)
     assert _captured_generate_kwargs(config, **options)["pad_token_id"] == expected
@@ -177,11 +177,11 @@ def _tokenizer(
     "tokenizer, expected",
     [
         (_tokenizer(9), 9),
-        (SimpleNamespace(tokenizer = _tokenizer(9)), 9),  # a processor
+        (SimpleNamespace(tokenizer = _tokenizer(9)), 9),
         (_tokenizer(None), 7),
-        (_tokenizer(2), 2),  # tokenizer.pad_token = tokenizer.eos_token
-        (_tokenizer(5), 2),  # in the model's list of EOS
-        (_tokenizer(1), 2),  # BOS starts every prompt
+        (_tokenizer(2), 2),
+        (_tokenizer(5), 2),
+        (_tokenizer(1), 2),
         (_tokenizer(32000), 2),
     ],
 )

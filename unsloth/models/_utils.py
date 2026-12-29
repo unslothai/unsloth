@@ -314,8 +314,7 @@ def _set_generate_param(
 
 
 def _own_pad_token_id(model, eos_token_id):
-    """The id the batch is padded with: without a mask, transformers finds the padding by it. The tokenizer's
-    comes first (generation_config may name an ordinary token); EOS if the id could also be text."""
+    """Mask-less pad id: the tokenizer's first, as generation_config may name an ordinary token."""
     config = model.config
     if getattr(config, "is_encoder_decoder", False):
         return eos_token_id

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate(input_ids) of a left-padded batch gives the answers that input_ids with a mask gives."""
-
 import importlib.util
 import os
 import re

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loads tiny models with Unsloth and generates a left-padded batch with and without its mask."""
-
 import sys
 from pathlib import Path
 
@@ -13,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
 from test_trl_fake_train_cpu import _cpu_only_torch, _require_stack  # noqa: E402, F401
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
-# conftest undoes the harness's spoof after the first file that loads it.
+# Runs in its own process, which does not inherit a spoof: apply it here.
 _spoof.apply()
 
 
@@ -45,7 +43,6 @@ def test_ids_alone_give_the_answers_of_ids_with_a_mask(name):
     assert torch.equal(alone.sequences, masked.sequences)
     assert all(torch.equal(a, b) for a, b in zip(alone.logits, masked.logits))
 
-    # Some models name an ordinary token as their pad, while the tokenizer pads with another one.
     model.generation_config.pad_token_id = 1000
     again = model.generate(input_ids = batch["input_ids"], **options)
     assert torch.equal(again.sequences, masked.sequences)
