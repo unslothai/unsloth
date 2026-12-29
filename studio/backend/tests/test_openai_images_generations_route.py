@@ -824,7 +824,7 @@ def test_headless_requests_never_build_the_live_previewer(monkeypatch):
 
 
 class _EditCapableBackend(_FakeBackend):
-    def __init__(self, workflows=("edit",)):
+    def __init__(self, workflows = ("edit",)):
         super().__init__()
         self._workflows = list(workflows)
 

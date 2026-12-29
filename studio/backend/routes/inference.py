@@ -63547,8 +63547,7 @@ async def get_gallery_image_signed_url(
 
 
 def _validate_openai_image_request(
-    body: ImageGenerationRequest,
-    request: Request,
+    body: ImageGenerationRequest, request: Request
 ) -> tuple[int, int]:
     """Validate OpenAI image request fields and return resolved ``(width, height)``."""
     if body.stream:
@@ -63605,11 +63604,7 @@ def _validate_openai_image_request(
         )
 
 
-async def _encode_openai_edit_upload(
-    upload: UploadFile,
-    *,
-    param: str,
-) -> str:
+async def _encode_openai_edit_upload(upload: UploadFile, *, param: str) -> str:
     raw = await upload.read(_MAX_AUDIO_RAW_BYTES + 1)
     if not raw:
         raise HTTPException(
@@ -63694,13 +63689,9 @@ async def openai_image_edits(
             status_code = 400,
             detail = openai_error_body("An input image is required.", status = 400, param = "image"),
         )
-    encoded_images = [
-        await _encode_openai_edit_upload(u, param = "image") for u in uploads
-    ]
+    encoded_images = [await _encode_openai_edit_upload(u, param = "image") for u in uploads]
     encoded_mask = (
-        await _encode_openai_edit_upload(mask, param = "mask")
-        if mask is not None
-        else None
+        await _encode_openai_edit_upload(mask, param = "mask") if mask is not None else None
     )
     try:
         body = ImageGenerationRequest(
