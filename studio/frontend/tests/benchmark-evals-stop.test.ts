@@ -59,3 +59,30 @@ test("Stop is asked for again when it reached the server before the run", { time
   assert.equal(stops, 2);
   assert.equal(store.getState().phase, "canceled");
 });
+
+test("signing out stops this tab's run first, then clears its log", async () => {
+  let end: ((response: object) => void) | null = null;
+  const store = await setup({
+    getBenchmarkStatus: async () => ({ last_op_seq: 0 }),
+    runBenchmark: () => new Promise((r) => (end = r)),
+    cancelBenchmark: async () => {
+      end?.({ success: false, details: { cancelled: true } });
+      return { success: true, details: { cancelled: true } };
+    },
+  });
+  const run = store.getState().run("m.gguf");
+  await until(() => end !== null);
+  store.setState({ logLines: [{ stream: "stdout", line: "private" }] as never });
+  assert.equal(store.getState().endSession(), true);
+  await run;
+  assert.equal(store.getState().phase, "canceled");
+  assert.equal(store.getState().endSession(), false);
+  assert.deepEqual(
+    [store.getState().phase, store.getState().logLines],
+    ["idle", []],
+  );
+  // A run this tab doesn't own never holds up signing out.
+  store.setState({ isRunning: true, ownsRun: false, phase: "running" });
+  assert.equal(store.getState().endSession(), false);
+  assert.equal(store.getState().phase, "idle");
+});

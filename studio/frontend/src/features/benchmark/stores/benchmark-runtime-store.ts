@@ -118,6 +118,8 @@ interface BenchmarkRuntimeActions {
     extraParams?: { batch_size?: string; num_fewshot?: number | null; max_tokens?: number | null },
   ) => Promise<void>;
   requestCancel: () => Promise<void>;
+  /** Signing out: true when this tab's run has to stop first, else the panel and log are cleared. */
+  endSession: () => boolean;
   appendLog: (entry: BenchmarkLogEntry, seq?: number) => void;
   setConnected: (value: boolean) => void;
   applyBackendStatus: (status: BenchmarkStatus) => void;
@@ -197,6 +199,15 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       runId: state.runId,
       runsVersion: state.runsVersion,
     })),
+
+  endSession: () => {
+    if (get().isRunning && get().ownsRun) {
+      void get().requestCancel();
+      return true;
+    }
+    get().reset();
+    return false;
+  },
 
   requestCancel: async () => {
     if (!get().isRunning) return;

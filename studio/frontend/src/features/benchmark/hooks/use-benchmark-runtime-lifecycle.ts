@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { hasAuthToken } from "@/features/auth";
+import { AUTH_SESSION_ENDING_EVENT, hasAuthToken } from "@/features/auth";
+import { toast } from "@/lib/toast";
 import { useEffect } from "react";
 import {
   getBenchmarkStatus,
@@ -116,6 +117,14 @@ export function useBenchmarkRuntimeLifecycle(): void {
       }
     });
 
+    // Signed out, nothing could stop the run, and the next account would see its log.
+    const onSignOut = (event: Event) => {
+      if (!store.getState().endSession()) return;
+      event.preventDefault();
+      toast.info("Stopping the eval. Log out again once it finishes.");
+    };
+    window.addEventListener(AUTH_SESSION_ENDING_EVENT, onSignOut);
+
     void pollStatus();
     if (isPanelActive()) {
       void ensureStream();
@@ -128,6 +137,7 @@ export function useBenchmarkRuntimeLifecycle(): void {
     return () => {
       disposed = true;
       clearInterval(statusTimer);
+      window.removeEventListener(AUTH_SESSION_ENDING_EVENT, onSignOut);
       unsubscribe();
       stopStream();
     };
