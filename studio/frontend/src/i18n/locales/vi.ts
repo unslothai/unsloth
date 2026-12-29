@@ -3599,6 +3599,7 @@ export const vi = {
           "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF/MLX. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
         confirmDescriptionCpu:
           "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF. Không tìm thấy GPU được hỗ trợ trên máy này, nên bản cài đặt đầy đủ bổ sung PyTorch cho CPU, cho phép huấn luyện trên CPU. Huấn luyện trên CPU chậm hơn nhiều so với trên GPU. Quá trình này cần ít nhất 5 GB dung lượng ổ đĩa và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+        runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
         confirmAction: "Nâng cấp",
         keywords:
           "cài đặt đầy đủ nâng cấp loại cài đặt chỉ trò chuyện huấn luyện tinh chỉnh xuất tạo ảnh full install upgrade install type chat only gguf add training train fine-tune pytorch torch export video image generation safetensors",
@@ -8282,7 +8283,7 @@ export const vi = {
     checking: "Đang kiểm tra...",
     installPrompt: "Để cài đặt Unsloth, hãy nhấp vào Bắt đầu.",
     getStarted: "Bắt đầu",
-    chatOnly: "Chỉ trò chuyện: bản cài đặt nhỏ hơn, không có huấn luyện",
+    includeTraining: "Cài đặt cả huấn luyện (khoảng 5 GB). Bạn có thể thêm sau.",
     installLocation: "Vị trí cài đặt:",
     changeLocation: "Thay đổi",
     useDefaultLocation: "Dùng mặc định",

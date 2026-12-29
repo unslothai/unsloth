@@ -1219,7 +1219,7 @@ export function VideoPage({
             </Button>
           </div>
         ) : (
-          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />
+          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={isTauri ? fullInstall : null} />
         )
       }
       onInitialReady={onInitialReady}

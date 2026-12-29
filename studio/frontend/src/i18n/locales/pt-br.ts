@@ -3406,6 +3406,7 @@ export const ptBR = {
           "Esta instalação somente chat executa modelos GGUF/MLX. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
         confirmDescriptionCpu:
           "Esta instalação somente chat executa modelos GGUF. Nenhuma GPU compatível foi encontrada nesta máquina, então a instalação completa adiciona o PyTorch para a CPU, o que habilita o treinamento na CPU. Treinar na CPU é muito mais lento do que na GPU. Ela precisa de pelo menos 5 GB de espaço em disco e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+        runCommand: "Feche o Unsloth e execute isto no computador em que ele está instalado:",
         confirmAction: "Atualizar",
         keywords:
           "full install upgrade tipo de instalação instalação completa atualizar somente chat chat only gguf add training treinamento treinar train fine-tune pytorch torch exportação vídeo geração de imagens safetensors",
@@ -7923,7 +7924,7 @@ export const ptBR = {
     checking: "Verificando...",
     installPrompt: "Para instalar o Unsloth, clique em Começar.",
     getStarted: "Começar",
-    chatOnly: "Somente chat: instalação menor, sem treinamento",
+    includeTraining: "Instalar também o treinamento (cerca de 5 GB). Você pode adicioná-lo depois.",
     installLocation: "Local de instalação:",
     changeLocation: "Alterar",
     useDefaultLocation: "Usar padrão",

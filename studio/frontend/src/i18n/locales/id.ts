@@ -3595,6 +3595,7 @@ export const id = {
           "Instalasi Hanya chat ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmDescriptionCpu:
           "Instalasi Hanya chat ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+        runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
         confirmAction: "Tingkatkan",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
@@ -8285,7 +8286,7 @@ export const id = {
     checking: "Memeriksa...",
     installPrompt: "Untuk menginstal Unsloth, klik Mulai.",
     getStarted: "Mulai",
-    chatOnly: "Hanya chat: instalasi lebih kecil, tanpa pelatihan",
+    includeTraining: "Instal juga pelatihan (sekitar 5 GB). Anda dapat menambahkannya nanti.",
     installLocation: "Lokasi instalasi:",
     changeLocation: "Ubah",
     useDefaultLocation: "Gunakan default",

@@ -3589,6 +3589,7 @@ export const tr = {
           "Bu Yalnızca sohbet kurulumu GGUF/MLX modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
         confirmDescriptionCpu:
           "Bu Yalnızca sohbet kurulumu GGUF modellerini çalıştırır. Bu makinede desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU için PyTorch ekler; bu da CPU üzerinde eğitimi etkinleştirir. CPU üzerinde eğitim, GPU'ya göre çok daha yavaştır. En az 5 GB disk alanı gerektirir ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+        runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
         confirmAction: "Yükselt",
         keywords:
           "tam kurulum yükselt kurulum türü yalnızca sohbet gguf eğitim eğit ince ayar pytorch torch dışa aktar video görüntü üretme safetensors full install upgrade chat only training fine-tune export image generation",
@@ -8279,7 +8280,7 @@ export const tr = {
     checking: "Denetleniyor...",
     installPrompt: "Unsloth'u kurmak için Başlayın'a tıklayın.",
     getStarted: "Başlayın",
-    chatOnly: "Yalnızca sohbet: daha küçük kurulum, eğitim yok",
+    includeTraining: "Eğitimi de yükle (yaklaşık 5 GB). Daha sonra ekleyebilirsiniz.",
     installLocation: "Kurulum konumu:",
     changeLocation: "Değiştir",
     useDefaultLocation: "Varsayılanı kullan",

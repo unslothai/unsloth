@@ -82,7 +82,7 @@ import {
   insetPastChatSettings,
 } from "@/lib/toast-offset";
 import { Z_LAYER } from "@/lib/z-layers";
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { setDesktopShellReady, setUpdatePopupOpen } from "./desktop-shell-ready";
 import {
   measureThinScrollbar,
@@ -822,9 +822,11 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const startRepairRef = useRef(startRepair);
   startRepairRef.current = startRepair;
   const [upgradingToFull, setUpgradingToFull] = useState(false);
+  const openAfterUpgradeRef = useRef<string | null>(null);
   const repairController = useMemo(
     () => ({
-      repairInstall: () => {
+      repairInstall: (openAfter?: string) => {
+        openAfterUpgradeRef.current = openAfter ?? null;
         setUpgradingToFull(usePlatformStore.getState().chatOnlyReason === "no_torch");
         return startRepairRef.current({ forceInstaller: true });
       },
@@ -840,6 +842,13 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
+  const navigate = useNavigate();
+  useEffect(() => {
+    const openAfter = openAfterUpgradeRef.current;
+    if (!canMountApp || !openAfter) return;
+    openAfterUpgradeRef.current = null;
+    void navigate({ to: openAfter });
+  }, [canMountApp, navigate]);
   useEffect(() => {
     if (!isTauri) return;
     setDesktopShellReady(canMountApp && appShellReady);

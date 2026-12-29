@@ -450,8 +450,6 @@ type NavRowDef = {
   pending?: boolean;
   pendingTooltip?: string;
   description?: string;
-  // Greyed out but still clickable.
-  dimmed?: boolean;
   tooltipAction?: { label: string; onClick: () => void };
   badge?: string;
   dot?: boolean;
@@ -882,7 +880,6 @@ function MoreMenuItem({
   label,
   active,
   disabled,
-  dimmed,
   tooltip,
   description,
   badge,
@@ -895,7 +892,6 @@ function MoreMenuItem({
   label: string;
   active: boolean;
   disabled?: boolean;
-  dimmed?: boolean;
   tooltip?: string;
   description?: string;
   badge?: string;
@@ -912,7 +908,7 @@ function MoreMenuItem({
       onSelect={onSelect}
       onPointerEnter={disabled ? undefined : onIntent}
       onFocus={disabled ? undefined : onIntent}
-      className={cn("group/more-item", active && "bg-accent/60", dimmed && "opacity-50")}
+      className={cn("group/more-item", active && "bg-accent/60")}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
       <span className={cn("min-w-0 truncate", !badge && "flex-1")}>{label}</span>
@@ -3313,7 +3309,6 @@ export function AppSidebar() {
       label: t("shell.navigation.train"),
       active: pathname === "/studio" || pathname.startsWith("/studio/"),
       disabled: trainBlocked && !fullInstall,
-      dimmed: trainBlocked && fullInstall !== null,
       tooltip: fullInstall
         ? "Training is not installed. It needs at least 5 GB of disk space."
         : trainDisabledHint,
@@ -6407,17 +6402,14 @@ export function AppSidebar() {
                     tooltipAction={rowState.pending ? undefined : row.tooltipAction}
                     alwaysTooltip={
                       rowState.pending ||
-                      Boolean(row.dimmed) ||
+                      Boolean(row.tooltipAction) ||
                       (sidebarRowsLabelled && Boolean(row.description))
                     }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
                     onClick={row.onClick}
                     onIntent={row.onIntent}
-                    className={cn(
-                      row.className,
-                      row.dimmed && "opacity-50",
-                    )}
+                    className={row.className}
                     flyout={
                       sidebarRowsLabelled ||
                       rowState.disabled ||
@@ -6595,7 +6587,6 @@ export function AppSidebar() {
                             badge={row.badge}
                             active={row.active}
                             disabled={rowState.disabled}
-                            dimmed={row.dimmed}
                             tooltip={
                               row.tooltipAction && !rowState.pending
                                 ? `${rowState.tooltip} Click to install it.`
@@ -7191,7 +7182,7 @@ export function AppSidebar() {
       <FullInstallDialog
         open={fullInstallOpen}
         onOpenChange={setFullInstallOpen}
-        onConfirm={() => void fullInstall.repairInstall()}
+        onConfirm={() => void fullInstall.repairInstall("/studio")}
       />
     )}
     {!isTauri && (

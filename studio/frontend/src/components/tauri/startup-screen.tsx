@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+import { usePlatformStore } from "@/config/env";
 import type { BackendStatus } from "@/hooks/use-tauri-backend";
 import { useT } from "@/i18n";
 import { useDocumentFlag } from "@/lib/document-flag";
@@ -91,7 +92,11 @@ function NotInstalledContent({
   const [phase, setPhase] = useState<
     "idle" | "checking" | "explain" | "elevating"
   >("idle");
-  const [chatOnly, setChatOnly] = useState(false);
+  // PyTorch is several gigabytes, so it waits until something needs it. A Mac trains with the small MLX stack.
+  const [training, setTraining] = useState(
+    () => usePlatformStore.getState().deviceType === "mac",
+  );
+  const chatOnly = !training;
   const t = useT();
 
   // Synchronous: a double click lands before the re-render that disables the buttons.
@@ -162,16 +167,16 @@ function NotInstalledContent({
         </Button>
         <div className="flex items-center gap-2">
           <Checkbox
-            id="install-chat-only"
-            checked={chatOnly}
+            id="install-training"
+            checked={training}
             disabled={phase !== "idle"}
-            onCheckedChange={(checked) => setChatOnly(checked === true)}
+            onCheckedChange={(checked) => setTraining(checked === true)}
           />
           <Label
-            htmlFor="install-chat-only"
+            htmlFor="install-training"
             className="text-ui-12 font-normal text-muted-foreground"
           >
-            {t("desktopStartup.chatOnly")}
+            {t("desktopStartup.includeTraining")}
           </Label>
         </div>
         <InstallLocation disabled={phase !== "idle"} />

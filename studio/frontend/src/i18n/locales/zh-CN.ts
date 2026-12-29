@@ -3341,6 +3341,7 @@ export const zhCN = {
           "此仅聊天安装运行 GGUF/MLX 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
         confirmDescriptionCpu:
           "此仅聊天安装运行 GGUF 模型。本机未找到受支持的 GPU，因此完整安装会添加 CPU 版 PyTorch，从而启用 CPU 训练。CPU 训练比 GPU 训练慢得多。它需要至少 5 GB 磁盘空间并会重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
+        runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
         confirmAction: "升级",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
@@ -7762,7 +7763,7 @@ export const zhCN = {
     checking: "正在检查...",
     installPrompt: "要安装 Unsloth，请点击“开始使用”。",
     getStarted: "开始使用",
-    chatOnly: "仅聊天：安装体积更小，不支持训练",
+    includeTraining: "同时安装训练功能（约 5 GB），也可以稍后添加。",
     installLocation: "安装位置：",
     changeLocation: "更改",
     useDefaultLocation: "使用默认位置",

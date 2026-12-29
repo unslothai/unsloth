@@ -3532,6 +3532,7 @@ export const sv = {
           "Den här installationen med endast chatt kör GGUF/MLX-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
         confirmDescriptionCpu:
           "Den här installationen med endast chatt kör GGUF-modeller. Ingen GPU som stöds hittades på den här datorn, så den fullständiga installationen lägger till PyTorch för CPU:n, vilket aktiverar träning på CPU:n. Träning på CPU är mycket långsammare än på GPU. Den kräver minst 5 GB diskutrymme och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+        runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
         confirmAction: "Uppgradera",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
@@ -8126,7 +8127,7 @@ export const sv = {
     checking: "Kontrollerar...",
     installPrompt: "Klicka på Kom igång för att installera Unsloth.",
     getStarted: "Kom igång",
-    chatOnly: "Endast chatt: mindre installation, ingen träning",
+    includeTraining: "Installera även träning (cirka 5 GB). Du kan lägga till det senare.",
     installLocation: "Installationsplats:",
     changeLocation: "Ändra",
     useDefaultLocation: "Använd standard",
