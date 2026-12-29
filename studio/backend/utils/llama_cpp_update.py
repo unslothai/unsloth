@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future
 from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Callable, Optional
@@ -1246,7 +1247,10 @@ def _reload_snapshot_model(snap) -> str:
     return getattr(snap, "model", None) or "your model"
 
 
-def _reload_after_update(snap) -> Optional[str]:
+def _reload_after_update(
+    snap, still_running: Optional[Callable[[Future], None]] = None
+) -> Optional[str]:
+    """``still_running`` gets the reload when waiting for it timed out: it goes on loading."""
     loop = _reload_loop
     if loop is None or loop.is_closed():
         return "the server loop is unavailable"
@@ -1259,10 +1263,11 @@ def _reload_after_update(snap) -> Optional[str]:
         await StudioChat(OWNER.username).reload(snap, None)
 
     try:
-        asyncio.run_coroutine_threadsafe(arun_as(OWNER, _go()), loop).result(
-            timeout = _RELOAD_TIMEOUT_SECONDS
-        )
+        reload = asyncio.run_coroutine_threadsafe(arun_as(OWNER, _go()), loop)
+        reload.result(timeout = _RELOAD_TIMEOUT_SECONDS)
     except Exception as exc:
+        if still_running is not None and not reload.done():
+            still_running(reload)
         return str(exc) or exc.__class__.__name__
     return None
 

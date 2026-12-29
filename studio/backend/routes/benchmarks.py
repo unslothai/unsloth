@@ -6,7 +6,6 @@ the run here as it goes, so a run survives a reload and shows up on every device
 
 import asyncio
 import contextvars
-import contextlib
 import threading
 import time
 from typing import Any, Callable, Literal, Optional
@@ -257,19 +256,15 @@ def _claim_lease(lease: BenchmarkLease, ttl: float) -> Optional[int]:
     return outside
 
 
-@contextlib.contextmanager
-def handing_back(holder: str):
+def hand_back(holder: str) -> Callable[[], None]:
     """Trade llama-bench's lease for a load in flight, so no other run starts before chat's model
-    is back."""
+    is back and the returned release runs."""
     global _lease
     with _lease_lock:
         if _lease and _lease["holder"] == holder:
             _lease = None
         _loads_in_flight[None] = _loads_in_flight.get(None, 0) + 1
-    try:
-        yield
-    finally:
-        _load_done(None)
+    return lambda: _load_done(None)
 
 
 @router.delete("/lease", status_code = 204)

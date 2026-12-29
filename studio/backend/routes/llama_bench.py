@@ -267,27 +267,35 @@ def _give_gpu_back(job: _Job, chat, had_model: bool) -> None:
     """Load chat's model again, exactly as it was launched, then let other work have the GPU."""
     from core.inference import gpu_arbiter
     from core.inference.llama_keepwarm import loaded_identity
-    from routes.benchmarks import handing_back
+    from routes.benchmarks import hand_back
     from utils.llama_cpp_update import _reload_after_update
 
     if chat is None:
         gpu_arbiter.end_benchmark()
-        with handing_back(job.id):
-            if had_model:
-                job.notice = (
-                    "Load your model in chat again. Unsloth Studio can't reopen it by itself."
-                )
+        hand_back(job.id)()
+        if had_model:
+            job.notice = "Load your model in chat again. Unsloth Studio can't reopen it by itself."
         return
     gpu_arbiter.restore_chat_after_benchmark()
-    with handing_back(job.id):
-        job.stage = "Loading chat's model back"
-        try:
-            error = _reload_after_update(chat)
-        finally:
-            gpu_arbiter.end_benchmark()
-        # Another model loaded first is the user's newer choice.
-        if error and loaded_identity() is None:
-            job.notice = f"Chat's model didn't load back: {error}"[:500]
+    release = hand_back(job.id)
+
+    def over(_reload = None) -> None:
+        gpu_arbiter.end_benchmark()
+        release()
+
+    job.stage = "Loading chat's model back"
+    unfinished: list = []
+    try:
+        error = _reload_after_update(chat, unfinished.append)
+    finally:
+        # One that outlasted the wait is still taking memory, so the GPU stays reserved until it ends.
+        if unfinished:
+            unfinished[0].add_done_callback(over)
+        else:
+            over()
+    # Another model loaded first is the user's newer choice.
+    if error and loaded_identity() is None:
+        job.notice = f"Chat's model didn't load back: {error}"[:500]
 
 
 def _wait_for_chats_memory() -> None:

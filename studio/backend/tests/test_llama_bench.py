@@ -4,6 +4,7 @@
 import os
 import sys
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -64,7 +65,9 @@ def bench(tmp_path, monkeypatch):
     reloads = []
     snapshot = SimpleNamespace(model = "unsloth/Qwen3-4B-GGUF")
     monkeypatch.setattr(llama_cpp_update, "_capture_reload_snapshot", lambda _backend: snapshot)
-    monkeypatch.setattr(llama_cpp_update, "_reload_after_update", reloads.append)
+    monkeypatch.setattr(
+        llama_cpp_update, "_reload_after_update", lambda snap, _: reloads.append(snap)
+    )
 
     monkeypatch.setattr(llama_bench, "find_llama_bench", lambda: tmp_path / "llama-bench")
     monkeypatch.setattr(
@@ -253,7 +256,7 @@ def test_the_server_puts_chats_model_back_before_the_run_reads_done(bench, monke
     client, _, unloads = bench
     seen = []
 
-    def reload(snapshot):
+    def reload(snapshot, _):
         sweep = {"holder": "sweep-test-1234", "kind": "sweep"}
         refused = client.post("/api/benchmarks/lease", json = sweep).json()["detail"]["error"]
         seen.append((snapshot.model, llama_bench._job.status, refused))
@@ -291,6 +294,75 @@ def test_chats_model_comes_back_after_a_stop_or_an_error(bench, monkeypatch, end
     assert len(client.reloads) == 1
 
 
+def test_a_reload_that_outlasts_the_wait_keeps_the_gpu_reserved(bench, monkeypatch):
+    client, _, _ = bench
+    reload = Future()
+
+    def timed_out(_snap, still_running):
+        still_running(reload)
+        return "TimeoutError"
+
+    monkeypatch.setattr(llama_cpp_update, "_reload_after_update", timed_out)
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    assert _wait(client)["status"] == "done"
+    with pytest.raises(gpu_arbiter.BenchmarkRunningError):
+        gpu_arbiter.refuse_during_benchmark()
+    assert benchmarks_routes._loads_pending("other")
+    reload.set_result(None)
+    gpu_arbiter.refuse_during_benchmark()
+    assert not benchmarks_routes._loads_pending("other")
+
+
+def test_the_reload_is_handed_over_only_while_it_still_runs(monkeypatch):
+    import asyncio
+    import threading
+
+    from core.inference import chat_media_swap
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target = loop.run_forever, daemon = True)
+    thread.start()
+    go = asyncio.Event()
+
+    async def reload(self, snap, _):
+        if snap == "slow":
+            await go.wait()
+        elif snap == "broken":
+            raise RuntimeError("no such file")
+
+    monkeypatch.setattr(chat_media_swap.StudioChat, "reload", reload)
+    monkeypatch.setattr(llama_cpp_update, "_reload_loop", loop)
+    monkeypatch.setattr(llama_cpp_update, "_RELOAD_TIMEOUT_SECONDS", 0.2)
+    left = []
+    try:
+        assert llama_cpp_update._reload_after_update("quick", left.append) is None
+        assert llama_cpp_update._reload_after_update("broken", left.append) == "no such file"
+        assert left == []
+        assert llama_cpp_update._reload_after_update("slow", left.append)
+        assert len(left) == 1 and not left[0].done()
+        loop.call_soon_threadsafe(go.set)
+        left[0].result(timeout = 5)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+
+
+def test_each_account_keeps_its_own_runs(monkeypatch, tmp_path):
+    from storage import benchmark_runs_db
+    from utils.account_context import AccountContext, run_as
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    alice = AccountContext("a" * 32, "alice")
+    # llama-bench is the owner's only, and its runs are saved in the owner's database.
+    job = llama_bench._Job("llama-bench-x", llama_bench.LlamaBenchRequest(), "/models/q.gguf", None)
+    llama_bench._save(job, "done")
+    assert [r["model"] for r in benchmark_runs_db.list_runs(kind = "llama-bench")] == [
+        "/models/q.gguf"
+    ]
+    assert run_as(alice, benchmark_runs_db.list_runs, 100, "llama-bench") == []
+
+
 def test_a_model_that_cannot_come_back_is_said_before_and_after(bench, monkeypatch):
     client, _, _ = bench
     status = "/api/benchmarks/llama-bench/status"
@@ -305,7 +377,7 @@ def test_a_model_that_cannot_come_back_is_said_before_and_after(bench, monkeypat
 @pytest.mark.parametrize("now, notice", [(None, True), (("other", None, "other"), False)])
 def test_a_failed_reload_is_told_unless_another_model_was_loaded(bench, monkeypatch, now, notice):
     client, _, _ = bench
-    monkeypatch.setattr(llama_cpp_update, "_reload_after_update", lambda _snap: "out of memory")
+    monkeypatch.setattr(llama_cpp_update, "_reload_after_update", lambda *_: "out of memory")
     monkeypatch.setattr("core.inference.llama_keepwarm.loaded_identity", lambda: now)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     job = _wait(client)
