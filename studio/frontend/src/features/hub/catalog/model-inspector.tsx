@@ -64,6 +64,7 @@ import { useTemplateReasoning } from "../hooks/use-template-reasoning";
 import {
   type HubModelRunSelection,
   hubModelRunsOnAudioPage,
+  hubSelectionRunsInChat,
   isEmbeddingOnly,
   isHubModelRunEligible,
 } from "../lib/model-run-selection";
@@ -73,6 +74,7 @@ import {
   isMlxId,
   namedOrTaggedMlx,
 } from "../lib/format-filters";
+import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
@@ -102,7 +104,9 @@ export function ViewRepositoryButton({
   const online = useOnlineStatus();
   const hfEndpoint = useHfEndpoint();
   const hubName = useHubName();
-  const url = useHubPageUrl(`${hfEndpoint}/${isDataset ? "datasets/" : ""}${repoId}`);
+  const url = useHubPageUrl(
+    `${hfEndpoint}/${isDataset ? "datasets/" : ""}${audioCppHubPath(repoId) ?? repoId}`,
+  );
   const baseClass =
     "inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors";
   const icon = (
@@ -210,8 +214,8 @@ export function StatRow({
   );
 }
 
-export function StatGrid({ children }: { children: React.ReactNode }) {
-  return <div className="flex flex-wrap items-center gap-1.5">{children}</div>;
+export function StatGrid({ hidden, children }: { hidden?: boolean; children: React.ReactNode }) {
+  return hidden ? null : <div className="flex flex-wrap items-center gap-1.5">{children}</div>;
 }
 
 export function InspectorDownloadSlot({ children }: { children: React.ReactNode }) {
@@ -570,8 +574,9 @@ export const ModelInspector = memo(function ModelInspector({
         ) !== null
       : false,
   );
-  const readmeRepoId =
-    model?.hubRepoId ?? (isDataset ? null : (model?.baseModelHubId ?? null));
+  const readmeRepoId = isAudioCppFolderId(model?.hubRepoId)
+    ? null
+    : (model?.hubRepoId ?? (isDataset ? null : (model?.baseModelHubId ?? null)));
   const readmeSubject = isDataset
     ? "dataset"
     : model?.hubRepoId
@@ -585,9 +590,13 @@ export const ModelInspector = memo(function ModelInspector({
   const supportTagsKey = model?.tags?.join("\0") ?? "";
   const supportLibraryName = model?.libraryName;
   const supportQuantMethod = model?.quantMethod;
+  const audioUnsupported = model?.audioUnsupported;
+  const runsAudio = Boolean(model?.audioTools?.length);
   const vllmAvailable = useVllmAvailable();
   const vllmPlatform = useVllmPlatform();
   const unslothSupport = useMemo<UnslothSupport>(() => {
+    if (audioUnsupported) return { status: "unsupported", reason: audioUnsupported };
+    if (runsAudio) return { status: "supported", reason: null };
     return classifyUnslothSupport({
       modelId: supportModelId,
       pipelineTag: supportPipelineTag,
@@ -599,6 +608,8 @@ export const ModelInspector = memo(function ModelInspector({
       vllmPlatform,
     });
   }, [
+    audioUnsupported,
+    runsAudio,
     vllmAvailable,
     vllmPlatform,
     deviceType,
@@ -610,7 +621,7 @@ export const ModelInspector = memo(function ModelInspector({
   ]);
 
   const reasoningProbeId =
-    !model || isDataset
+    !model || isDataset || runsAudio
       ? null
       : model.isLocal && model.localSource !== "hf_cache"
         ? model.path
@@ -683,7 +694,10 @@ export const ModelInspector = memo(function ModelInspector({
     : "N/A";
   // The llama.cpp memory estimate does not describe media-runtime loads.
   const mediaTask = taskForMediaPick(model.pipelineTag, model.task);
-  const mediaPage = studioPageForTask(mediaTask ?? undefined);
+  const mediaPage =
+    runsAudio || audioUnsupported
+      ? undefined
+      : studioPageForTask(mediaTask ?? undefined);
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;
@@ -713,7 +727,10 @@ export const ModelInspector = memo(function ModelInspector({
   const runAction =
     runEligible && onRun
       ? (selection: HubModelRunSelection) =>
-          onRun(selection, audioPage ? "audio" : mediaPage)
+          onRun(
+            selection,
+            audioPage && !hubSelectionRunsInChat(model, selection) ? "audio" : mediaPage,
+          )
       : undefined;
   const precisionRunAction =
     isMlx &&
@@ -874,7 +891,7 @@ export const ModelInspector = memo(function ModelInspector({
             <DownloadSection
               showMemoryBar={!runsOnMediaRuntime}
               mediaPage={mediaPage}
-              assetRuntime={mediaPage ?? (["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
+              assetRuntime={mediaPage ?? (runsAudio || ["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
               repoId={model.isLocal ? (model.hubRepoId ?? model.id) : model.id}
               isGguf={model.isGguf}
               {...downloadState}
@@ -884,6 +901,8 @@ export const ModelInspector = memo(function ModelInspector({
               activeQuant={isActive ? (activeGgufVariant ?? null) : null}
               preferredGgufFile={preferredGgufFile}
               preferredGgufFileIntent={preferredGgufFileIntent}
+              startQuant={model.audioStartQuant}
+              startTool={model.audioStartTool}
               isLoadingThisModel={isLoadingThisModel}
               gpuGb={gpuGb}
               gpuCount={gpuCount}
@@ -924,7 +943,7 @@ export const ModelInspector = memo(function ModelInspector({
             incomplete.
           </p>
         )}
-        <StatGrid>
+        <StatGrid hidden={isAudioCppFolderId(model.hubRepoId)}>
           <StatRow label="Updated" value={updatedLabel} icon={Calendar03Icon} />
           {createdLabel && (
             <StatRow
@@ -1017,6 +1036,9 @@ export const ModelInspector = memo(function ModelInspector({
       </div>
 
       <div className="max-w-[var(--hub-readme-measure)] space-y-4 pt-4">
+        {!readmeRepoId && model.audioAbout && (
+          <p className="text-ui-13 leading-6 text-foreground">{model.audioAbout}</p>
+        )}
         {readmeReady && readmeRepoId && (
           <ModelReadme
             repoId={readmeRepoId}

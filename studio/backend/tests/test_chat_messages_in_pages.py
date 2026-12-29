@@ -3,6 +3,7 @@
 
 import os
 import sys
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI
@@ -53,14 +54,25 @@ def _put(
 def _json(response):
     assert response.status_code == 200, response.text
     headers = (chat_history.CHAT_REVISION_HEADER, chat_history.CHAT_SOURCE_HEADER)
-    return {**response.json(), "at": [response.headers[name] for name in headers]}
+    body = response.json()
+    last = quote(body["messages"][-1]["id"], safe = "") if body.get("more") else None
+    if "ids" not in body:
+        assert response.headers.get(chat_history.CHAT_AFTER_HEADER) == last
+    return {**body, "at": [response.headers[name] for name in headers]}
+
+
+def _after(
+    client,
+    after,
+    page_bytes = 1,
+):
+    return _json(client.post(f"{URL}:after", json = {"after": after, "pageBytes": page_bytes}))
 
 
 def _read_in_pages(client, page_bytes):
-    pages, query = [], f"?pageBytes={page_bytes}"
-    while not pages or pages[-1]["more"]:
-        after = f"&after={pages[-1]['messages'][-1]['id']}" if pages else ""
-        pages.append(_json(client.get(URL + query + after)))
+    pages = [_json(client.get(f"{URL}?pageBytes={page_bytes}"))]
+    while pages[-1]["more"]:
+        pages.append(_after(client, pages[-1]["messages"][-1]["id"], page_bytes))
     return pages
 
 
@@ -84,7 +96,7 @@ def _changed(
 @pytest.mark.parametrize("page_bytes", [1, 200, 2_000, 1_000_000])
 def test_pages_hold_every_message_once_and_in_order(client, page_bytes):
     for i, text in enumerate(["a", "b" * 5_000, "é’\u2028", "d", "e" * 300, "f"]):
-        _put(client, f"m{9 - i}", 10 + i // 3, text)
+        _put(client, f"m{9 - i} é", 10 + i // 3, text)
     whole = _json(client.get(URL))
     assert list(whole) == ["messages", "at"]
     pages = _read_in_pages(client, page_bytes)
@@ -108,6 +120,8 @@ def test_an_empty_and_a_missing_chat(client):
     assert client.get("/api/chat/threads/nope/messages?pageBytes=1000").status_code == 404
     body = {"known": {}, "pageBytes": 1}
     assert client.post("/api/chat/threads/nope/messages:changed", json = body).status_code == 404
+    body = {"after": "m0", "pageBytes": 1}
+    assert client.post("/api/chat/threads/nope/messages:after", json = body).status_code == 404
 
 
 def test_a_write_between_two_pages_shows_in_the_revision(client):
@@ -115,13 +129,48 @@ def test_a_write_between_two_pages_shows_in_the_revision(client):
         _put(client, f"m{i}", i)
     first = _json(client.get(f"{URL}?pageBytes=1"))
     _put(client, "m0", 0, "edited")
-    second = _json(client.get(f"{URL}?pageBytes=1&after=m0"))
+    second = _after(client, "m0")
+    assert _json(client.get(f"{URL}?pageBytes=1&after=m0")) == second
     assert second["messages"][0]["id"] == "m1"
     assert second["at"] != first["at"]
     client.put(URL, json = {"messages": [], "pruneMissing": True, "deletedMessageIds": ["m1"]})
-    third = _json(client.get(f"{URL}?pageBytes=1&after=m1"))
+    third = _after(client, "m1")
     assert (third["messages"], third["more"]) == ([], False)
     assert third["at"] != second["at"]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        '[{"type": "text", "text": ",\\"content\\":null, \\u2028 \\ud83d\\ude00 é"}]',
+        '[{"type":"tool-call","args":{"content":null,"n":1.50,"big":12345678901234567890}}]',
+        '"plain"',
+        "null",
+        "",
+        "not json",
+        '[{"n":NaN},{"n":-Infinity}]',
+        "[1,]",
+    ],
+)
+def test_a_page_reads_like_the_whole_chat_whatever_is_stored(client, stored):
+    extra = {"content": None, "attachments": [1], "text": ',"content":null,'}
+    _put(client, ',"content":null,', 0, attachments = [extra], metadata = extra)
+    _put(client, "m1", 1)
+    conn = studio_db.get_connection()
+    conn.execute("UPDATE chat_messages SET content_json = ?", (stored,))
+    conn.commit()
+    conn.close()
+    whole = client.get(URL).json()["messages"]
+    assert len(whole) == 2
+    for page_bytes in (1, 1_000_000):
+        pages = _read_in_pages(client, page_bytes)
+        assert [m for page in pages for m in page["messages"]] == whole
+
+
+def test_a_page_is_not_larger_than_the_text_it_holds(client):
+    text = "敏捷的狐狸 😀" * 500
+    _put(client, "m0", 0, text)
+    assert len(client.get(f"{URL}?pageBytes=1").content) < len(text.encode()) + 1_000
 
 
 def test_only_what_changed_is_sent_again(client):

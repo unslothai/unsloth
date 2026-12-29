@@ -658,6 +658,8 @@ def _unsloth_rloo_mark_scored(trainer):
     from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
 
     on = os.environ.get("UNSLOTH_RLOO_ON_POLICY_RATIO", "1") != "0"
+    # Rollout scoring disables NEFTune, but the training forward sees noisy embeddings.
+    on = on and not getattr(trainer.args, "neftune_noise_alpha", None)
     on = on and not grpo_policy_is_stochastic(trainer.model)
     trainer.state._unsloth_rloo_scored_at = trainer.state.global_step if on else None
 
@@ -11401,6 +11403,9 @@ def _unsloth_gkd_jsd_supported(trainer_class):
     )
     known = set(required) | {
         "@staticmethod",
+        # TRL 1.21; our loss scores in float32 too.
+        "student_logits = student_logits.float()",
+        "teacher_logits = teacher_logits.float()",
         "def generalized_jsd_loss(student_logits, teacher_logits, labels=None, beta=0.5, temperature=1.0, reduction='batchmean'):",
         "def generalized_jsd_loss(student_logits, teacher_logits, labels=None, beta=0.5, temperature=1.0, reduction='batchmean', num_items_in_batch=None):",
         "else:",

@@ -561,7 +561,7 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
                 <StatusDot tone="success" label="On device" />
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center gap-2.5" hidden={row.result.statsUnknown}>
               <StatChip
                 icon={FavouriteIcon}
                 value={formatCompact(row.result.likes)}
