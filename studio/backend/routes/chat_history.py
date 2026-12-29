@@ -86,6 +86,7 @@ from storage.studio_db import (
     get_chat_attachment,
     get_chat_project,
     chat_revision_probe,
+    chat_revision_source,
     chat_revision_span,
     chat_settings_in_conn,
     chat_thread_has_messages,
@@ -999,6 +1000,7 @@ class ChatImportLedgerRecordResponse(BaseModel):
 CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind"
 # Format: thread before,after,history before,after; read inside the write's transaction.
 CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision"
+CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source"
 
 
 def _set_revision_header(response: Optional[Response], probe: dict) -> None:
@@ -1152,6 +1154,7 @@ class ChatHistoryRevisionResponse(BaseModel):
 
 @router.get("/revision", response_model = ChatHistoryRevisionResponse)
 def chat_history_revision(
+    response: Response,
     thread_id: list[str] = Query(default_factory = list, alias = "threadId"),
     current_subject: str = Depends(get_current_subject),
 ):
@@ -1162,6 +1165,10 @@ def chat_history_revision(
             detail = f"At most {_REVISION_THREADS_MAX} thread ids per request",
         )
     revision, threads = get_chat_history_revisions(thread_id)
+    if len(thread_id) == 1:
+        # A deleted thread and a thread predating the counters both read zero.
+        if threads[thread_id[0]] or get_chat_thread(thread_id[0]) is not None:
+            response.headers[CHAT_SOURCE_HEADER] = chat_revision_source()
     return ChatHistoryRevisionResponse(revision = revision, threads = threads)
 
 
@@ -2480,12 +2487,18 @@ def get_thread_messages(thread_id: str, current_subject: str = Depends(get_curre
     if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     session = _agent_session(thread)
+    # Read first so a concurrent write can only cause an extra read.
+    source = chat_revision_source()
+    revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
     _append_messages_json(
         parts, [ChatMessage(**_shown_message(m, session)) for m in list_chat_messages(thread_id)]
     )
     parts.append(b"}")
-    return _json_response(parts)
+    response = _json_response(parts)
+    response.headers[CHAT_REVISION_HEADER] = str(revision)
+    response.headers[CHAT_SOURCE_HEADER] = source
+    return response
 
 
 class ChatMessageDeltaRequest(BaseModel):
@@ -2509,6 +2522,8 @@ def delta_thread_messages(
     thread = get_chat_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    source = chat_revision_source()
+    revision = get_chat_history_revisions([thread_id])[1][thread_id]
     session = _agent_session(thread)
     display = payload.view == "display" and session is not None
     held: dict[str, bytes] = {}
@@ -2536,7 +2551,10 @@ def delta_thread_messages(
     parts = [b'{"ids":', json.dumps(ids).encode(), b',"messages":[']
     parts.append(b",".join(held[message_id] for message_id in ids if message_id in held))
     parts.extend([b'],"digests":', json.dumps(digests).encode(), b"}"])
-    return _json_response(parts)
+    response = _json_response(parts)
+    response.headers[CHAT_REVISION_HEADER] = str(revision)
+    response.headers[CHAT_SOURCE_HEADER] = source
+    return response
 
 
 # Must match extractText in use-chat-search-index.ts.

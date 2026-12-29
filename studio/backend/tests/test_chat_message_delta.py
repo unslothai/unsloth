@@ -79,6 +79,20 @@ def _write_sql(sql: str, *args) -> None:
         conn.commit()
 
 
+def test_both_reads_name_the_same_version_of_the_chat(client):
+    names = (chat_history.CHAT_REVISION_HEADER, chat_history.CHAT_SOURCE_HEADER)
+
+    def versions():
+        answers = client.get(CHAT), client.post(f"{CHAT}:delta", json = {"view": "display"})
+        return [[answer.headers[name] for name in names] for answer in answers]
+
+    full, delta = versions()
+    assert full == delta
+    studio_db.upsert_chat_message(_row("u3", "user", _text("more"), 5, parentId = "u2"))
+    after, delta = versions()
+    assert after == delta and int(after[0]) > int(full[0]) and after[1] == full[1]
+
+
 def test_a_merged_answer_is_the_full_read_and_only_changes_travel(client):
     first = _delta(client, {})
     assert first["ids"] == ["u1", "a1", "u2"] and first["messages"] == _full(client)

@@ -1677,6 +1677,7 @@ def skill_in_scope(name: str) -> bool:
 
 def enabled_skill_folders() -> tuple[str, ...]:
     """An API key or a managed account gets none, as with trusted folders."""
+    from core.inference.os_sandbox import overlaps_studio_state
     from utils.account_context import via_api_key_context
 
     if not is_owner_context() or via_api_key_context():
@@ -1689,6 +1690,7 @@ def enabled_skill_folders() -> tuple[str, ...]:
             and record["enabled"]
             and record["source"] != "bundled"
             and skill_in_scope(record["name"])
+            and not (record["linked"] and overlaps_studio_state(str(skill_dir)))
         )
 
 

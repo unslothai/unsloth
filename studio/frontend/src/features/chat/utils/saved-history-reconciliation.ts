@@ -328,7 +328,7 @@ export function reconcileOrdinarySavedMessagesInView(
     runningAtRead?: boolean;
     followNewest?: boolean;
   },
-): boolean {
+): boolean | undefined {
   if (options.runningAtRead || view.threadListItem().getState().remoteId !== threadId) {
     return false;
   }
@@ -378,7 +378,7 @@ export function reconcileOrdinarySavedMessagesInView(
     thread.import(regrown ?? topology ?? extended ?? patched);
     return true;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

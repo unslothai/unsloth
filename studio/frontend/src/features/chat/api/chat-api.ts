@@ -105,6 +105,7 @@ export type OwnChatHistoryWrite = {
 };
 
 const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
+const CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source";
 const ownChatHistoryWriteListeners = new Set<
   (write: OwnChatHistoryWrite) => void
 >();
@@ -1285,6 +1286,7 @@ export async function getChatThread(
 }
 
 export type ChatHistoryRevision = {
+  source?: string;
   revision: number;
   threads: Record<string, number>;
 };
@@ -1301,7 +1303,8 @@ export async function getChatHistoryRevision(
     { signal },
   );
   if (response.status === 404 || response.status === 405) return null;
-  return parseJsonOrThrow<ChatHistoryRevision>(response);
+  const data = await parseJsonOrThrow<ChatHistoryRevision>(response);
+  return { ...data, source: response.headers?.get(CHAT_SOURCE_HEADER) ?? undefined };
 }
 
 export class ChatThreadDeletedError extends Error {
@@ -1811,12 +1814,22 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
 
 export type ChatMessagesView = "display";
 
+type OnChatRevision = (revision: number, source: string) => void;
+
+function reportChatRevision(response: Response, onRevision?: OnChatRevision): void {
+  const revision = response.headers?.get(CHAT_REVISION_HEADER);
+  const source = response.headers?.get(CHAT_SOURCE_HEADER);
+  if (source && revision && Number.isSafeInteger(Number(revision))) {
+    onRevision?.(Number(revision), source);
+  }
+}
+
 export async function listChatMessages(
   threadId: string,
-  options: { view?: ChatMessagesView } = {},
+  options: { view?: ChatMessagesView; onRevision?: OnChatRevision } = {},
 ): Promise<MessageRecord[]> {
   if (options.view) {
-    const rows = await readChatMessagesDelta(threadId, options.view);
+    const rows = await readChatMessagesDelta(threadId, options.view, options.onRevision);
     if (rows) {
       confirmChatMessages(threadId, rows);
       return rows;
@@ -1828,12 +1841,14 @@ export async function listChatMessages(
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, data.messages);
+  reportChatRevision(response, options.onRevision);
   return data.messages;
 }
 
 async function readChatMessagesDelta(
   threadId: string,
   view: ChatMessagesView,
+  onRevision?: OnChatRevision,
 ): Promise<MessageRecord[] | null> {
   const epoch = getAuthSessionEpoch();
   for (const snapshot of [
@@ -1859,6 +1874,7 @@ async function readChatMessagesDelta(
     const answer = JSON.parse(text) as DeltaAnswer<MessageRecord>;
     const merged = mergeDelta(snapshot, answer, text.length);
     if (!merged) continue;
+    reportChatRevision(response, onRevision);
     if (getAuthSessionEpoch() !== epoch) return merged.rows;
     return rememberDelta(threadId, view, epoch, merged.kept, merged.chars)
       ? structuredClone(merged.rows)
