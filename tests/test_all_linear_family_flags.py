@@ -88,8 +88,20 @@ def test_seq2seq_lora_generates_and_reloads(vision, kind, tmp_path):
     out.eval()
     tokens = out.generate(**ask)
     out.save_pretrained(tmp_path)
-    again = PeftModel.from_pretrained(_seq2seq(kind)[0], tmp_path).eval()
+    again = PeftModel.from_pretrained(_seq2seq(kind)[0], tmp_path, torch_device = "cpu").eval()
     assert torch.equal(again.generate(**ask), tokens)
+
+
+@pytest.mark.parametrize("kind", ["t5", "bart"])
+def test_seq2seq_prefix_tuning_reaches_generate(vision, kind):
+    from peft import PrefixTuningConfig, get_peft_model
+
+    config = PrefixTuningConfig(task_type = "SEQ_2_SEQ_LM", num_virtual_tokens = 4)
+    model = get_peft_model(_seq2seq(kind)[0], config).eval()
+    ask = dict(input_ids = torch.randint(4, 128, (1, 6)), max_new_tokens = 2, do_sample = False)
+    ask.update(decoder_start_token_id = 2, output_logits = True, return_dict_in_generate = True)
+    plain = model.get_base_model().generate(**ask).logits[0]
+    assert not torch.allclose(model.generate(**ask).logits[0], plain)
 
 
 def _speech(kind):
