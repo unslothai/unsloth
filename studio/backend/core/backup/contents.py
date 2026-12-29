@@ -33,7 +33,7 @@ FOLDERS = (
     "assets/datasets",
 )
 MEDIA_FOLDERS = ("images", "videos", "audio")
-# Only what Library lists of it. A restore adds files here and never swaps the folder.
+# A restore adds files here and never swaps the folder.
 CHAT_FILES = "sandbox"
 DATABASES = ("studio.db", "rag/rag.db", "file_history/index.sqlite")
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
@@ -121,7 +121,6 @@ def is_chat_file(name: str) -> bool:
 
 
 def is_allowed(name: str, include_media: bool) -> bool:
-    # A chat's file with a name only another system takes is left out, not the whole backup.
     if not is_plain_name(name, elsewhere = is_chat_file(name)):
         return False
     account_id, inner = split_account(name)

@@ -441,7 +441,6 @@ def _add_file(source: Path, target: Path) -> None:
         raise OSError(f"{target.parent} is a link")
     target.parent.mkdir(parents = True, exist_ok = True)
     try:
-        # Keep the staged name for recovery until the Library transaction commits.
         os.link(source, target)
     except FileExistsError:
         raise
@@ -470,7 +469,6 @@ def _add_missing_files(
             if not os.path.lexists(place):
                 _add_file(path, place)
             elif item in annotated:
-                # A repeat restore keeps labels, but a different file at this path must not inherit them.
                 with _open_regular(str(place)) as here, path.open("rb") as saved:
                     if not _same_contents(here, saved):
                         continue

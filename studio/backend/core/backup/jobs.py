@@ -118,7 +118,6 @@ def _run_backup(automatic: bool) -> None:
 
         later_backups, notes = 1, []
         if settings["enabled"]:
-            # One more than it keeps, because the oldest goes only after a new one is made.
             made_before = len(_own_automatic(folder, install_id))
             later_backups = max(1, settings["keep"] + 1 - made_before)
         made = archive.create(
