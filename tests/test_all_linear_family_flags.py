@@ -96,7 +96,7 @@ def test_seq2seq_lora_generates_and_reloads(vision, kind, tmp_path):
 def test_seq2seq_prefix_tuning_reaches_generate(vision, kind):
     from peft import PrefixTuningConfig, get_peft_model
 
-    config = PrefixTuningConfig(task_type = "SEQ_2_SEQ_LM", num_virtual_tokens = 4)
+    config = PrefixTuningConfig(task_type = "SEQ_2_SEQ_LM", num_virtual_tokens = 4, num_layers = 2)
     model = get_peft_model(_seq2seq(kind)[0], config).eval()
     ask = dict(input_ids = torch.randint(4, 128, (1, 6)), max_new_tokens = 2, do_sample = False)
     ask.update(decoder_start_token_id = 2, output_logits = True, return_dict_in_generate = True)
