@@ -763,6 +763,19 @@ def _size_identity_matches(local_set: set[str], remote_size: int) -> bool:
     return cache_inventory.local_size_identity(size) in local_set
 
 
+def _table_stands_in(
+    local_by_posix: dict[str, set[str]], requirement: _GgufVariantRequirement, path: str
+) -> bool:
+    """A copy that swapped its table shard for a current standalone table is not missing it."""
+    shard = requirement.engram_shard
+    if shard is None or str(shard.path).replace("\\", "/") != path:
+        return False
+    return any(
+        table.sha256 and table.sha256 in local_by_posix.get(str(table.path).replace("\\", "/"), ())
+        for table in requirement.engram_tables
+    )
+
+
 def _variant_update_available_from_requirement(
     local_blobs: dict[str, set[str]],
     requirement: Optional[_GgufVariantRequirement],
@@ -787,7 +800,7 @@ def _variant_update_available_from_requirement(
             continue
         local_set = local_by_posix.get(path)
         if not local_set:
-            if missing_is_update:
+            if missing_is_update and not _table_stands_in(local_by_posix, requirement, path):
                 return True
             continue
         if remote_blob in local_set:
