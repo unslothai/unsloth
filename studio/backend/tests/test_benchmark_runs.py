@@ -772,6 +772,60 @@ def test_a_lease_waits_out_a_reply_that_was_already_running(monkeypatch):
     llama_keepwarm._note_unpending()
 
 
+def test_a_reply_that_starts_while_a_suspended_tabs_lease_is_out_is_counted(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    benchmarks_routes.note_inference_request(None)
+    benchmarks_routes.note_inference_request("tab-aaaaaaaa")
+    renewed = client.post("/api/benchmarks/lease", json = {**mine, "renew": True})
+    assert renewed.json()["outside"] == 1
+
+
+def test_a_request_whose_body_was_still_arriving_is_counted_once(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    lease = benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa")
+
+    async def main():
+        chunks = asyncio.Queue()
+
+        async def endpoint(scope, receive, send):
+            while (await receive()).get("more_body"):
+                pass
+
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+
+        def post():
+            path = "/v1/chat/completions"
+            scope = {"type": "http", "method": "POST", "path": path, "headers": []}
+            return asyncio.ensure_future(app(scope, chunks.get, None))
+
+        async def finish(request):
+            await chunks.put({"type": "http.request", "body": b"b", "more_body": False})
+            await request
+
+        early = post()
+        await chunks.put({"type": "http.request", "body": b"a", "more_body": True})
+        await asyncio.sleep(0)
+        # Nothing generates yet, so the run may start.
+        await benchmarks_routes.take_lease(lease, current_subject = "unsloth")
+        assert benchmarks_routes._lease["outside"] == 0
+        await finish(early)
+        assert benchmarks_routes._lease["outside"] == 1
+        late = post()
+        await asyncio.sleep(0)
+        await finish(late)
+        assert benchmarks_routes._lease["outside"] == 2
+
+    asyncio.run(main())
+
+
 def test_a_lease_waits_out_a_chat_turn_still_being_set_up(monkeypatch):
     """It hashes attachments and writes its row before it registers as a generation."""
     import asyncio
