@@ -10340,7 +10340,7 @@ def grpo_trainer_compute_loss(function_name, function):
 
         max_left_pad = inputs.get("max_left_pad", 0)
         # Of the rollout and its old scores. `args` can already hold that of the next trial.
-        temperature = self.temperature
+        temperature = getattr(self, "temperature", self.args.temperature)
         # importance_sampling_level is absent before TRL 0.20.0 (token level).
         importance_sampling_level = getattr(
             self,
