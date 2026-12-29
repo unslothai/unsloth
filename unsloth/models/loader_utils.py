@@ -7868,7 +7868,7 @@ def _restore_load_scoped_env(fn):
 
 
 def _load_from_disk(fn, args, kwargs):
-    """Some lookups do not pass `cache_dir` on: if the default cache lacks a file, every lookup searches `cache_dir`."""
+    """Some lookups ignore `cache_dir`, so the retry makes it the default cache."""
     cache_dir = kwargs.get("cache_dir")
     try:
         return fn(*args, **kwargs)
@@ -7881,7 +7881,6 @@ def _load_from_disk(fn, args, kwargs):
             raise
         first_error = error
         _release_traceback_locals(error)
-    # Outside the except, so that the failed attempt's model is freed first.
     gc.collect()
     clean_gpu_cache()
     try:
