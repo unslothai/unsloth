@@ -10,6 +10,7 @@ from .llama import (
 )
 from .._gc_passes import collect_garbage
 from . import _decode_graphs
+from ..kernels.fast_lora import has_gelu_activation
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, embedding_applies_scale
@@ -54,16 +55,19 @@ except:
     GemmaFlashAttention2 = GemmaAttention
 
 
-torch_nn_functional_gelu = torch.nn.functional.gelu
+torch_gelu_ = torch._C._nn.gelu_
 
 
 def fast_geglu_inference(self, X):
-    bsz, _, hd = X.shape
+    hd = X.shape[-1]
 
     gate = fast_linear_forward(self.gate_proj, X)
     up = fast_linear_forward(self.up_proj, X)
-    gate = torch_nn_functional_gelu(gate, approximate = "tanh")
-    gate *= up
+    if has_gelu_activation(self) or getattr(self, "act_fn", None) is None:
+        gate = torch_gelu_(gate, approximate = "tanh")
+        gate *= up
+    else:
+        gate = (self.act_fn(gate) * up).to(up.dtype)
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
     down = fast_linear_forward(

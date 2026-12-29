@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useMemo } from "react";
 
 import type { LibraryItem } from "@/features/library/api";
 import { runSiblings } from "@/features/library/audio-items";
-import { useCreateView } from "@/features/create/create-store";
+import { panelShown, useCreateView } from "@/features/create/create-store";
 import { useRests } from "@/features/create/use-wall-stacks";
 import { inOrder, sizeOf } from "@/features/create/wall-sort";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
@@ -137,7 +137,7 @@ export function SimplePage({
   const listed = tool !== "voices" && tool !== "transcribe";
   const every = useSimpleFilter((state) => state.every) || favorite;
   const sort = useCreateView((state) => state.sorts.audio);
-  const settingsOpen = useCreateView((state) => state.panelOpen);
+  const settingsOpen = useCreateView(panelShown);
   const gutter = cn(GUTTER, !settingsOpen && GUTTER_ROOMY);
   const starred = useCreateView((state) => state.starred) || favorite;
   const picking = useCreateView((state) => state.picked.on);
