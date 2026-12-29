@@ -31,6 +31,8 @@ type SentChat = { messages?: readonly unknown[] };
 
 /** Below this the refusal is about a setting, which can change. */
 const LONG_ARGUMENTS = 1_000_000;
+/** _ENVELOPE_MAX_JSON_CHARS in routes/chat_generation_runs.py: more is refused, after the whole upload. */
+const MAX_ARGUMENTS = 8_000_000;
 
 function argumentChars(request: SentChat): number {
   let chars = 0;
@@ -49,10 +51,12 @@ export function noteRequestNotStored(threadId: string, request: SentChat): void 
   if (chars >= LONG_ARGUMENTS) refusedChars.set(threadId, chars);
 }
 
-export function requestWasNotStored(threadId: string, request: SentChat): boolean {
+export function requestIsNotStored(threadId: string, request: SentChat): boolean {
+  const chars = argumentChars(request);
+  if (chars > MAX_ARGUMENTS) return true;
   const refused = refusedChars.get(threadId);
   if (refused === undefined) return false;
-  if (argumentChars(request) >= refused) return true;
+  if (chars >= refused) return true;
   refusedChars.delete(threadId);
   return false;
 }
