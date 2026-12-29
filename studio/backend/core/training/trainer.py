@@ -2789,6 +2789,9 @@ class UnslothTrainer:
                     **self._offload_peft_kwargs(),
                     **self._qat_peft_kwargs(),
                 )
+                if not finetune_language_layers and not use_gradient_checkpointing:
+                    # A batch without pictures reaches no trained layer; without this its backward raises.
+                    self.model.enable_input_require_grads()
             else:
                 logger.info(f"Text model LoRA configuration:")
                 logger.info(f"  - Target modules: {target_modules}\n")

@@ -494,6 +494,7 @@ function useVideoModels(
 }
 
 const FAILURE_WITH_REASON_TOAST_MS = 10_000;
+const STATUS_RETRY_MS = 1000;
 
 function showVideoFailureToast(error: string | null | undefined, tryAgain?: () => void): boolean {
   const failure = videoFailureToast(error);
@@ -2339,6 +2340,8 @@ function VideoGenerator({
     [importSettings],
   );
 
+  const pageActive = useRef(active);
+  pageActive.current = active;
   const statusTicket = useRef(0);
   const setStatusIfNewest = useCallback(
     (ticket: number, next: VideoStatus) => {
@@ -2348,7 +2351,7 @@ function VideoGenerator({
   );
 
   // null when the read failed or was superseded.
-  const refreshStatus = useCallback(async (): Promise<VideoStatus | null> => {
+  const refreshStatus = useCallback(async function read(): Promise<VideoStatus | null> {
     // A teardown-time read can still see the resident and supersede the unload response.
     if (pendingUnload.current) await pendingUnload.current;
     const ticket = ++statusTicket.current;
@@ -2357,6 +2360,10 @@ function VideoGenerator({
       setStatusIfNewest(ticket, next);
       return ticket === statusTicket.current ? next : null;
     } catch {
+      // Asked again until answered: Studio may be restarting, and then no model is loaded.
+      setTimeout(() => {
+        if (isMounted.current && pageActive.current && ticket === statusTicket.current) void read();
+      }, STATUS_RETRY_MS);
       return null;
     }
   }, [setStatusIfNewest]);
