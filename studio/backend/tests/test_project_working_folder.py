@@ -2,19 +2,21 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
-import os
 import base64
 import errno
 import hashlib
 import hmac
 import json
+import os
 import platform
+import shlex
 import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
 import threading
+import types
 import uuid
 import time
 from pathlib import Path
@@ -835,22 +837,25 @@ def _keep_sandbox(env, on = True):
     return chat_history.patch_project("p1", patch, current_subject = "u")
 
 
+def _needs_isolation(kind):
+    from core.inference import os_sandbox
+    capability = os_sandbox.capability_snapshot(
+        execution_kind = kind,
+        selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
+    )
+    if not capability.available:
+        pytest.skip(capability.reason)
+
+
 @pytest.mark.parametrize("kind", ["terminal", "python"])
 @pytest.mark.parametrize("isolated", [False, True], ids = ["default", "os-sandbox"])
 def test_tool_temps_stay_outside_the_chosen_git_repo(env, kind, isolated):
-    from core.inference import os_sandbox
-
     if kind == "terminal" and sys.platform == "win32":
         pytest.skip("the Terminal command uses a POSIX shell")
     if not shutil.which("git"):
         pytest.skip("requires git")
     if isolated:
-        capability = os_sandbox.capability_snapshot(
-            execution_kind = kind,
-            selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
-        )
-        if not capability.available:
-            pytest.skip(capability.reason)
+        _needs_isolation(kind)
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(env.repo), *args], text = True)
@@ -906,6 +911,119 @@ def test_bypass_scratch_is_reused_and_preserves_a_legacy_folder(env):
     assert paths[0] != paths[1] and paths[0].parent == paths[1].parent
     assert list(legacy.iterdir()) == [existing]
     assert existing.read_text() == "existing project file"
+
+
+@pytest.fixture
+def git_user(env, tmp_path, monkeypatch):
+    if not shutil.which("git"):
+        pytest.skip("requires git")
+    home = tmp_path / "users-home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        '[user]\n\tname = "Ada \\"A\\" Love\\nlace"\n\temail = ada@example.com\n[credential]\n\thelper = secret\n'
+    )
+    (home / "private").write_text("[credential]\n\thelper = secret\n")
+    if sys.platform != "win32":
+        system, wrapper = tmp_path / "system", tmp_path / "bin" / "git"
+        system.write_text("[include]\n\tpath = ~/private\n[core]\n\tabbrev = 11\n")
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f'#!/bin/sh\nexport GIT_CONFIG_SYSTEM="${{GIT_CONFIG_SYSTEM-{system}}}"\n'
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", str(wrapper.parent), prepend = os.pathsep)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(home / "private"))
+    _use_repo(env)
+    subprocess.run(["git", "init", "-q", str(env.repo)], check = True)
+
+
+def _model_runs(env, kind, full, *commands):
+    source = "; ".join(shlex.join(["git", *command]) for command in commands)
+    if kind == "python":
+        runs = [f"subprocess.run({['git', *command]!r})" for command in commands]
+        source = "\n".join(["import subprocess", *runs])
+    args = {"code" if kind == "python" else "command": source}
+    return env.tools.execute_tool(kind, args, session_id = "project-p1", disable_sandbox = full)
+
+
+@pytest.mark.parametrize("mode", ["default", "full-access", "isolated"])
+@pytest.mark.parametrize("kind", ["terminal", "python"])
+def test_the_models_commits_carry_the_users_name(env, git_user, tmp_path, kind, mode):
+    if kind == "terminal" and sys.platform == "win32":
+        pytest.skip("the Terminal command uses a POSIX shell")
+    full, isolated = mode == "full-access", mode == "isolated"
+    if isolated:
+        _needs_isolation(kind)
+        if sys.platform != "win32":
+            (tmp_path / "bin" / "git").unlink()
+        studio_db.update_chat_project("p1", {"sandboxWorkingFolder": True})
+    listing = ("config", "--system", "--includes", "--list")
+    host_env = {k: v for k, v in os.environ.items() if k != "GIT_CONFIG_SYSTEM"}
+    host = subprocess.run(["git", *listing], env = host_env, capture_output = True, text = True).stdout
+    core = [line for line in host.splitlines() if line.startswith("core.")]
+    assert isolated or sys.platform == "win32" or "core.abbrev=11" in core
+    commit = ("commit", "-q", "--allow-empty", "-m", "x"), ("log", "-1", "--format=by %an <%ae>")
+    out = _model_runs(env, kind, full, *commit, listing, ("config", "credential.helper"))
+    assert 'by Ada "A" Lovelace <ada@example.com>' in out and "secret" not in out
+    assert isolated or all(line in out for line in core)
+    assert not list(env.repo.glob("*gitconfig*"))
+    out = _model_runs(env, kind, full, ("config", "user.name", "Repo"), *commit)
+    assert "by Repo <ada@example.com>" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "creating a link needs a privilege there")
+def test_the_git_name_is_not_written_through_a_link_nor_for_another_account(
+    env, git_user, tmp_path, monkeypatch
+):
+    path = Path(env.tools._git_identity_env("git status", str(env.repo))["GIT_CONFIG_SYSTEM"])
+    path.unlink()
+    (tmp_path / "victim").write_text("mine")
+    path.symlink_to(tmp_path / "victim")
+    assert env.tools._git_identity_env("git status", str(env.repo))
+    assert (tmp_path / "victim").read_text() == "mine" and not path.is_symlink()
+    planted = env.repo / ".venv" / "bin" / "git"
+    planted.parent.mkdir(parents = True)
+    planted.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(tmp_path / 'ran'))}\n")
+    planted.chmod(0o755)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(planted.parent), prepend = os.pathsep)
+        assert env.tools._git_identity_env("git status", str(env.repo))
+    assert not (tmp_path / "ran").exists()
+    assert os.listdir(path.parent) == [path.name]
+    assert str(path.parent) != env.tools._project_tool_temp_dir(str(env.repo))
+    path.unlink()
+    path.mkdir()
+    assert env.tools._git_identity_env("git status", str(env.repo)) == {}
+    assert os.listdir(path.parent) == [path.name]
+    assert env.tools._git_identity_env("ls", str(env.repo)) == {}
+    monkeypatch.setattr(env.tools, "is_owner_context", lambda: False)
+    assert env.tools._git_identity_env("git status", str(env.repo)) == {}
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_an_isolated_git_gets_the_name_only_with_the_right_to_read_it(env, monkeypatch, refused):
+    sandbox = env.tools.os_sandbox
+    monkeypatch.setattr(sandbox, "overlaps_studio_state", lambda path: refused)
+    monkeypatch.setattr(
+        sandbox,
+        "prepare_tool_launch",
+        lambda plan: types.SimpleNamespace(plan = plan, preexec_fn = None, execution_record = None),
+    )
+    config = str(env.repo.parent / "config")
+    plan = sandbox.ToolLaunchPlan(
+        argv = ("git",),
+        workdir = str(env.repo),
+        env = {"A": "1", "GIT_CONFIG_SYSTEM": config},
+        requested_mode = "required",
+    )
+    plan = env.tools._prepare_tool_launch(plan).plan
+    assert plan.approved_read_paths == (() if refused else (config,))
+    assert plan.env == ({"A": "1"} if refused else {"A": "1", "GIT_CONFIG_SYSTEM": config})
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "AF_UNIX socket paths are POSIX only")

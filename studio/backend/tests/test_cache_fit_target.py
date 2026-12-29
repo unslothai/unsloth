@@ -388,6 +388,95 @@ def test_other_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
     assert L._measured_reserve(cmd, env, arch, card) is None
 
 
+Q16 = "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+KV8_MAIN = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+
+
+def _q16(
+    ft = "992",
+    kv = KV8_MAIN,
+    slots = "2",
+    **kw,
+):
+    launch = {"model": Q16, "ctx": "167680", "ubatch": "1024", "load": "mmap", **kw}
+    return [*_g16(ft = ft, **launch), *kv, "--parallel", slots]
+
+
+def test_two_long_qwen4_chats_on_16gb_keep_256_mib_free(monkeypatch, linux):
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+
+    def raised(
+        cmd = None,
+        arch = "qwen4exp",
+        free = (15827,),
+        sm = 120,
+    ):
+        return L._qwen4_long_chats_argv(cmd or _q16(), {}, arch, free, lambda: sm)
+
+    assert raised() == _q16("1088")
+    assert raised(_q16("1088")) is None
+    for cmd in (
+        _q16("512"),
+        _q16("1024"),
+        _q16(kv = ()),
+        _q16(slots = "1"),
+        _q16(slots = "4"),
+        _q16(ctx = "65536"),
+        _q16(ctx = "262144"),
+        _q16(ubatch = "2048"),
+        _q16(spec = ()),
+        _q16(spec = DFLASH),
+        _q16(cache = ()),
+        _q16(model = Q16.replace("Q4_K_M", "Q4_K_XL")),
+    ):
+        assert raised(cmd) is None, cmd
+    assert raised(arch = "gemma4") is None
+    for sm in (86, 89, None):
+        assert raised(sm = sm) is None, sm
+    for free in ((15360,), (17409,), (15827, 15827), None):
+        assert raised(free = free) is None, free
+    with monkeypatch.context() as m:
+        m.setattr(L, "_is_wsl", lambda: True)
+        assert raised() is None
+    with monkeypatch.context() as m:
+        m.setattr(L, "_x86_64_linux", lambda: False)
+        assert raised() is None
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised() is None
+
+
+def test_long_qwen4_chats_spawn_keeps_a_typed_fit_target_and_probes_no_other_launch(
+    monkeypatch, linux
+):
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    probes = []
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._single_cuda_gpu_sm = lambda gpu: probes.append(gpu) or 120
+    b._detected_gpu_free_mib = (15827,)
+    b._detected_gpu_total_mib = (16311,)
+
+    def target(
+        cmd,
+        user = (),
+        typed = None,
+    ):
+        b._as_auto_fit_target = typed
+        out = b._cache_fit_target_spawn_argv(cmd, {}, (0,), user)
+        assert b._cache_fit_target_spawn_argv(out, {}, (0,), user) == out
+        return out[out.index("--fit-target") + 1]
+
+    assert target(_q16()) == "1088"
+    assert probes == [0]
+    assert target(_q16(), typed = 992) == "992"
+    assert target(_q16(), user = ("--fit-target", "992")) == "992"
+    target(_q16(ctx = "65536"))
+    target(_q16(model = Q16.replace("Q4_K_M", "Q4_K_XL")))
+    assert probes == [0]
+
+
 # Qwen4 UD-Q4_K_XL without a drafter on an RTX 2080 Ti, or on a 12 GB card with as little free memory.
 Q11 = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 KV8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
