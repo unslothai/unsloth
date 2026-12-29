@@ -339,7 +339,8 @@ def test_a_question_for_a_model_that_did_not_load_says_why(monkeypatch, tmp_path
         judge = gone,
         release_generation = 0,
         fenced = lambda since, fn, *args: fn(*args),
-        note_voice_user = lambda account: None,
+        note_voice_user = lambda account, session = None: None,
+        session_released = lambda account, session: False,
     )
     monkeypatch.setattr(vm, "get_voice_models", lambda: fake)
     r = _voice_client([inference.router]).post("/api/inference/voice/judge", json = {"text": "hi"})
@@ -831,7 +832,7 @@ def test_a_call_on_the_old_pick_mid_switch_is_the_one_a_release_unloads(
     models = vm.VoiceModels(root = tmp_path)
     release = []
 
-    def decide(checkpoint, state, question):
+    def decide(checkpoint, state, question, **_kwargs):
         laya_runtime._agent, laya_runtime._loaded = object(), checkpoint
         if release:
             release.pop()()
@@ -906,7 +907,8 @@ def test_the_judge_logs_the_verdict_for_the_callers_threshold(monkeypatch, tmp_p
         judge = lambda text: 0.6,
         release_generation = 0,
         fenced = lambda since, fn, *args: fn(*args),
-        note_voice_user = lambda account: None,
+        note_voice_user = lambda account, session = None: None,
+        session_released = lambda account, session: False,
     )
     monkeypatch.setattr(vm, "get_voice_models", lambda: fake)
     client = _voice_client([inference.router])
