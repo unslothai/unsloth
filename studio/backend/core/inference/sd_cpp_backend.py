@@ -3462,6 +3462,8 @@ class _SdState:
     vram_budget: Optional[str] = None
     # Set at load, so status polls never spawn a --help.
     weights_prompt: bool = True
+    # The user's own sd.cpp arguments for this model; every start of its server gets them last.
+    user_args: tuple[str, ...] = ()
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -4821,8 +4823,10 @@ class SdCppDiffusionBackend:
         # Ignored: sd.cpp has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
+        sd_cpp_args: Optional[Sequence[str]] = None,
     ) -> dict[str, Any]:
         hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
+        user_args = sd_cpp_args_mod.validate_user_sd_cpp_args(sd_cpp_args)
         from core.inference.diffusion_engine_router import off_torch_sd_cpp_device
 
         off_torch = off_torch_sd_cpp_device()
@@ -4927,6 +4931,7 @@ class SdCppDiffusionBackend:
                 _cancel_event = cancel_event,
                 loras = normalize_load_lora_specs(loras),
                 on_load_ready = on_load_ready,
+                **({"user_args": user_args} if user_args else {}),
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
             daemon = True,
@@ -4958,6 +4963,7 @@ class SdCppDiffusionBackend:
         _cancel_event: Optional[threading.Event] = None,
         loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
+        user_args: tuple[str, ...] = (),
     ) -> None:
         cancel_event = _cancel_event if _cancel_event is not None else self._cancel_event
         # Outside so the backstop can unpublish it; a leaked one blocks every later install.
@@ -5169,6 +5175,9 @@ class SdCppDiffusionBackend:
             replica_memo: dict[tuple, Any] = {}
 
             def _replica_plan() -> Any:
+                if user_args:
+                    # Copies on other cards would each need their own placement, which the user now sets.
+                    return None
                 key = (mode, device, _ordinal(), tuple(offload), _running()[1])
                 if key not in replica_memo:
                     replica_memo[key] = sd_cpp_replicas.plan_for_load(
@@ -5364,6 +5373,7 @@ class SdCppDiffusionBackend:
                             threads = _default_threads(),
                             env = spawn_env,
                             extra_args = ["--max-vram", vram_cap] if vram_cap else None,
+                            **({"user_args": user_args} if user_args else {}),
                             **_family_start_kwargs(fam),
                         )
                         _server_previews(server)
@@ -5372,6 +5382,14 @@ class SdCppDiffusionBackend:
                         server.stop()
                         raise
                     except Exception as start_exc:  # noqa: BLE001
+                        if user_args:
+                            server.stop()
+                            # sd-cli would get the same arguments: say so, not fall back.
+                            raise RuntimeError(
+                                "sd-server did not start with this model's sd.cpp arguments ("
+                                + " ".join(user_args)
+                                + f"): {start_exc}"
+                            ) from start_exc
                         logger.warning(
                             "sd-server failed to start (%s); falling back to one-shot sd-cli.",
                             start_exc,
@@ -5515,6 +5533,7 @@ class SdCppDiffusionBackend:
                         fam,
                         server_binary if mode == "server" else getattr(engine, "binary", None),
                     ),
+                    user_args = user_args,
                 )
                 superseded = False
                 orphan: Optional[SdCppServer] = None
@@ -6907,7 +6926,12 @@ class SdCppDiffusionBackend:
         watcher.start()
         failed = False
         try:
-            server.start(state.files, **start_kwargs, **_family_start_kwargs(state.family))
+            server.start(
+                state.files,
+                **start_kwargs,
+                **({"user_args": state.user_args} if state.user_args else {}),
+                **_family_start_kwargs(state.family),
+            )
             _server_previews(server)
         except Exception:  # noqa: BLE001 -- the original server error is the more useful one
             failed = True
@@ -7303,6 +7327,7 @@ class SdCppDiffusionBackend:
                         native_speed = state.native_speed,
                         threads = state.threads,
                         extra_args = extra_args or None,
+                        **({"user_args": state.user_args} if state.user_args else {}),
                         env = state.spawn_env(),
                         on_log = self._on_log,
                         cancel_event = cancel,
@@ -7717,6 +7742,7 @@ class SdCppDiffusionBackend:
             **self._metal_vae_conv_status(state),
             "resolved": state.resolved,
             "engine": "sd_cpp",
+            "sd_cpp_args": list(state.user_args),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "load_lora_specs": format_load_lora_specs(state.load_lora_specs),

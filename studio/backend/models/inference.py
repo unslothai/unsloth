@@ -5582,6 +5582,24 @@ class DiffusionLoadRequest(BaseModel):
         "keep those on one card). Refused with a 400 when an index does not exist here; ignored "
         "on XPU / MPS / CPU, which have no applicator for a physical index.",
     )
+    sd_cpp_args: Optional[List[str]] = Field(
+        None,
+        max_length = 64,
+        description = "Native sd.cpp engine only: extra sd.cpp arguments for this load, one token per "
+        "entry, e.g. ['--backend', 'diffusion=vulkan0,te=cpu,vae=cpu', '--max-vram', 'vulkan0=4']. They "
+        "go after Studio's own on every start of sd-server (or each sd-cli run), and Studio drops its "
+        "own copy of each flag they name, so they win; the server then runs as one copy on the cards "
+        "they name. Flags Studio sets itself (model files, the server address, per-picture settings) "
+        "are refused. Ignored by the other engines.",
+    )
+
+    @field_validator("sd_cpp_args")
+    @classmethod
+    def _validate_sd_cpp_args(cls, value):
+        if not value:
+            return None
+        from core.inference.sd_cpp_args import validate_user_sd_cpp_args
+        return list(validate_user_sd_cpp_args(value))
 
     @field_validator("lora_fuse", mode = "before")
     @classmethod
@@ -7469,6 +7487,11 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Native sd.cpp execution mode: server (resident sd-server) | oneshot "
         "(per-image sd-cli) | null (diffusers engine)",
+    )
+    sd_cpp_args: Optional[List[str]] = Field(
+        None,
+        description = "Native sd.cpp engine only: the load's own sd.cpp arguments (sd_cpp_args on the "
+        "load request), passed after Studio's on every start. Null on the other engines.",
     )
     parses_prompt_attention: Optional[bool] = Field(
         None,
