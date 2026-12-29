@@ -4687,6 +4687,8 @@ _LIBRARY_WRITES = (
     "from soundfile import write\nwrite('{p}', [0.0], 16000)",
     "import soundfile as sf\nsf.write(file = '{p}', data = [0.0], samplerate = 16000)",
     "import soundfile as sf\nf = sf.SoundFile('{p}', 'w', 16000, 1)",
+    "import soundfile as sf\nmode = 'w'\nf = sf.SoundFile('{p}', mode = mode, samplerate = 16000, channels = 1)",
+    "import soundfile as sf\nmode = 'w'\nf = sf.SoundFile('{p}', mode, 16000, 1)",
     "from scipy.io import wavfile\nwavfile.write('{p}', 16000, x)",
     "from scipy.io.wavfile import write\nwrite('{p}', 16000, x)",
     "import scipy.io.wavfile\nscipy.io.wavfile.write('{p}', 16000, x)",

@@ -2779,7 +2779,11 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             # Without `dir` the file lands in the sandbox TMPDIR, which is silent.
             add(next((kw.value for kw in _call_keywords(node) if kw.arg == "dir"), None), True)
         elif name in _PY_PATH_OPENING_CTORS:
-            writing_default = _ctor_opens_for_write(node)
+            writing_default = (
+                _open_call_writes(node, mode_index = 1)
+                if name == "SoundFile"
+                else _ctor_opens_for_write(node)
+            )
             add(first, writing_default)
         elif name in _PY_PATH_READ_CALLS:
             start = len(operands)
