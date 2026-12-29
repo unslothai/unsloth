@@ -542,12 +542,98 @@ def _case_pissa_save(rank, world, tmp):
     return local, init.adapter_used_fast_pissa(tmp), init.adapter_used_fast_pissa(named)
 
 
+def _case_save_in_parts(rank, world, tmp):
+    import torch
+    import torch.distributed as dist
+    from peft import LoraConfig, get_peft_model
+    from safetensors.torch import load_file
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    ppn = _load("pp_native")
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 5,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+    )
+    lora = LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], init_lora_weights = "gaussian")
+    model = get_peft_model(LlamaForCausalLM(config), lora)
+    want = {k: v.clone() for k, v in model.state_dict().items() if "lora_" in k}
+    pp = ppn.apply_pipeline_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"], n_microbatches = 2
+    )
+    sent = []
+    gather = dist.gather_object
+
+    def counted(value, *args, **kwargs):
+        sent.append(sum(v.numel() * v.element_size() for *_, v in value))
+        return gather(value, *args, **kwargs)
+
+    dist.gather_object = counted
+    ppn._GATHER_BYTES = 1100  # one lora_A takes 512 bytes: two tensors per part
+    pp.save_adapter(tmp)
+    dist.gather_object = gather
+    dist.barrier()
+
+    def saved_whole(directory):
+        saved = load_file(os.path.join(directory, "adapter_model.safetensors"))
+        return len(saved) == len(want) == 20 and all(
+            torch.equal(saved[k.replace(".default", "")], v) for k, v in want.items()
+        )
+
+    same = saved_whole(tmp)
+
+    # A save that fails on one stage, or while rank 0 writes, stops every stage: the model can be saved again.
+    import peft
+
+    failures = []
+
+    def fails(directory):
+        try:
+            pp.save_adapter(directory)
+        except RuntimeError as error:
+            failures.append(str(error))
+
+    select = peft.get_peft_model_state_dict
+    if rank == 1:
+
+        def broken(*args, **kwargs):
+            raise torch.OutOfMemoryError("no room")
+
+        peft.get_peft_model_state_dict = broken
+    fails(os.path.join(tmp, "stage"))
+    peft.get_peft_model_state_dict = select
+    blocked = os.path.join(tmp, "blocked")
+    if rank == 0:
+        open(blocked, "w").close()
+    dist.barrier()
+    fails(blocked)
+    again = os.path.join(tmp, "again")
+    pp.save_adapter(again)
+    dist.barrier()
+    told = len(failures) == 2 and "stage 1: OutOfMemoryError: no room" in failures[0]
+    return same, len(sent), max(sent) <= 1100, told, saved_whole(again)
+
+
+def test_pp2_the_lora_of_a_stage_is_sent_in_small_parts():
+    first, second = _spawn("save_in_parts", 2)
+    assert first == second
+    same, turns, small, told, again = first
+    # Stages of 3 and 2 layers: both take part in every turn.
+    assert same and small and turns == 6 and told and again, first
+
+
 def test_pp2_fast_pissa_on_later_stage_records_its_algorithm():
     assert _spawn("pissa_save", 2) == [(False, False, True), (True, False, True)]
 
 
 CASES = {
     "pissa_save": _case_pissa_save,
+    "save_in_parts": _case_save_in_parts,
     "guards": _case_guards,
     "parity": _case_parity,
     "ga": _case_ga,

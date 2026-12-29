@@ -111,7 +111,7 @@ def _case(
         ]
     )
     real = dict(split.owned_layers or {i: layers[i] for i in own})
-    planner = _AutoCheckpointSkip(model, layers, None)
+    planner = _AutoCheckpointSkip(model, layers)
     state = {
         "profile": None,
         "marked": None,

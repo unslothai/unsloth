@@ -914,8 +914,9 @@ def gather_list_state(
     group,
     dst = None,
     adapter = False,
+    to_cpu = False,
 ):
-    """Collective: every ep rank must call it; only `dst` receives when given."""
+    """Collective: every ep rank must call it; only `dst` receives when given, in RAM (also with to_cpu)."""
     import torch.distributed as dist
 
     epn = _ep()
@@ -986,7 +987,7 @@ def gather_list_state(
                             .to(actual.get((e, suffix), dtype))
                         )
                         merged[f"{prefix}.{e}.{suffix}"] = (
-                            value.cpu() if dst is not None else value.clone()
+                            value.cpu() if dst is not None or to_cpu else value.clone()
                         )
                     offset += n
     return merged
