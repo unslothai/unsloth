@@ -211,7 +211,6 @@ def test_the_match_stays_inside_the_reference_block(config):
 """
     match = rl._DPO_REF_ADAPTER_BLOCK.search(block)
     assert match.group(0).count("\n") == 2 and match.group(0).endswith("copy_(param.data)")
-    # The block copies in another way; a later loop outside of it must not be taken in.
     outside = block.replace("ref_param.data.copy_(param.data)", "load(param)") + (
         "        for param in x:\n            ref_param.data.copy_(param.data)\n"
     )

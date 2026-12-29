@@ -211,7 +211,6 @@ print("GUARD", hasattr(PeftModel.add_adapter, "_unsloth_copied_init"))
 
 
 def _own_config(model, **kwargs):
-    """A config of the user that shares every container with the trained adapter."""
     default = model.peft_config["default"]
     names = ("target_modules", "rank_pattern", "alpha_pattern")
     own = LoraConfig(r = 2, **{name: getattr(default, name) for name in names}, **kwargs)

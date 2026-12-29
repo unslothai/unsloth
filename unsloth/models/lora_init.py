@@ -311,7 +311,6 @@ def _below_float32(model, adapter_name):
 
 
 def _is_copied_peft_config(peft_config, existing):
-    """The same config, or TRL 1.21's copy.copy of it with only init_lora_weights reset to True."""
     if peft_config is existing:
         return True
     if type(peft_config) is not type(existing):
