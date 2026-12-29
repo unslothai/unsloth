@@ -37,7 +37,7 @@ def published(backend: Any) -> None:
 
 
 def wait_until_over(backend: Any, logger: Any = None) -> None:
-    """Call it after the load's own threads were told to stop, before the device cache is emptied."""
+    """Call it before the device cache is emptied, and before dropping anything the tail may still start."""
     tail = getattr(backend, "_load_tail", None)
     if tail is None or tail is getattr(_THREAD, "tail", None):
         return

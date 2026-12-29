@@ -23755,6 +23755,8 @@ class VideoBackend:
             from .video_minimax_h3_te import close_h3_te_read_ahead
 
             close_h3_te_read_ahead(getattr(state, "pipe", None))
+            # First: the end of the load starts the pins and cache writes dropped below.
+            load_tail.wait_until_over(self, logger)
             # A pinner still copying would hold its chunks past release_pinned_host_memory().
             stop_background_pins(getattr(state, "pipe", None))
             # Cast writes still read the components the teardown frees.
@@ -23787,7 +23789,6 @@ class VideoBackend:
             release_pipe_references(getattr(state, "pipe", None))
             # A bound model would keep clear_gpu_cache() from freeing it.
             del state, model
-            load_tail.wait_until_over(self, logger)
             from .gpu_residency import wait_for_sizing
 
             wait_for_sizing()

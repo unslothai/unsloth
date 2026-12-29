@@ -65,8 +65,33 @@ def _video_file(tmp_path, monkeypatch):
     return module, backend, step, (str(folder),), options
 
 
+class _CacheWrite:
+    model = None
+
+    def start(self):
+        pass
+
+    def discard(self):
+        self.model = None
+
+
+def _video_cache_write(tmp_path, monkeypatch):
+    """The end of a load arms cache writes that hold the weights; the unload must see and drop them."""
+    module, backend, step, args, options = _video(tmp_path, monkeypatch)
+    write = _CacheWrite()
+
+    def published(*_args, **_kwargs):
+        write.model = backend._state.pipe.transformer
+
+    monkeypatch.setattr(video.page_read_ahead, "loaded", published)
+    monkeypatch.setattr(video, "_take_resident_quant_write", lambda *a: write)
+    return module, backend, step, args, options
+
+
 @pytest.mark.parametrize(
-    "make", [_image, _video, _video_file], ids = ["image", "video", "video-file"]
+    "make",
+    [_image, _video, _video_file, _video_cache_write],
+    ids = ["image", "video", "video-file", "video-cache-write"],
 )
 def test_the_cache_is_emptied_after_the_load_let_go(tmp_path, monkeypatch, make):
     module, backend, tail_step, args, options = make(tmp_path, monkeypatch)
