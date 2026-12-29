@@ -677,7 +677,7 @@ export async function describeAudioSlot(
   let dedicated: AudioSlot | null = primary.is_audio ? active : null;
   let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   const primaryId = primary.model_identifier || primary.active_model;
-  // Loads name folder:variant; status names the bare folder while only one file is loaded.
+  // Loads use folder:variant; status shows the bare folder while one file is loaded.
   const isSelected = (status: InferenceStatusResponse, id?: string | null) =>
     Boolean(selectedSpeaker) &&
     [
@@ -731,7 +731,7 @@ export async function describeAudioSlot(
   };
 }
 
-/** One audio.cpp file is F16 in a partly downloaded folder and sr-48k/F16 in the Hub's listing. */
+/** One file is F16 in a partly downloaded folder, sr-48k/F16 in the Hub listing: match by suffix. */
 function otherAudioFile(
   status: InferenceStatusResponse,
   variant?: string | null,

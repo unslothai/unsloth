@@ -13760,7 +13760,7 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
         return True
     if model is None or model.unsupported:
         return True
-    # Keys depend on the files listed, so a file downloaded since must not match the loaded key.
+    # Compare files, not keys: keys shift when a file is downloaded.
     if file := entry.get("gguf_file"):
         return file != model.variant.main_file
     resident = match_variant(model.variants, loaded, model.folder)
