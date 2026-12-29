@@ -161,6 +161,41 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
         need.companion_mib = need.text_encoder_mib = None
         self.assertFalse(gr._keeps_transformer_resident(need, 3, free, 24564))
 
+    def test_an_image_the_loader_would_stream_does_not_stay_beside_chat(self):
+        activation = calibrated_image_activation("flux.2-klein")
+        headroom = activation.max_canvas_mib + 1024
+        need = gr.MediaNeed(
+            {0: 8205 + headroom},
+            weights_mib = 8205,
+            headroom_mib = headroom,
+            kind = "image",
+            companion_mib = 4005,
+            text_encoder_mib = 3814,
+        )
+        free = need[0] + gr.FIT_MARGIN_MIB
+        self.assertTrue(gr._keeps_transformer_resident(need, 0, free, 24564))
+        need.planner = {
+            "runtime_headroom_mib": estimate_image_runtime_mib(
+                width = None, height = None, family = "flux.2-klein"
+            ),
+            "unpriced_reference_activation": activation,
+        }
+        self.assertFalse(gr._keeps_transformer_resident(need, 0, free, 24564))
+
+    def test_the_fit_check_plans_with_the_loaders_inputs(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("z-image")
+        for unpriced, key in (
+            (False, "calibrated_activation"),
+            (True, "unpriced_reference_activation"),
+        ):
+            with (
+                patch("core.inference.diffusion._calibrated_activation", return_value = activation),
+                patch("core.inference.diffusion._references_unpriced", return_value = unpriced),
+            ):
+                need = self._image(1)
+            self.assertEqual(need.planner, {"runtime_headroom_mib": flat, key: activation})
+
     def test_uncached_checkpoint_is_unknown(self):
         self.assertIsNone(
             self._image(0, request = _image_request(self.root, "z-image-turbo-Q8_0.gguf"))
