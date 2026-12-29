@@ -14,6 +14,7 @@ import {
   appendSample,
   isPollingGap,
   modelNow,
+  monitorModels,
   thinSamples,
   contextFill,
   formatRate,
@@ -24,6 +25,7 @@ import {
   requestStatus,
   requestTotals,
   throughputAt,
+  totalQueue,
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
 import { setTemperatureUnit } from "../src/lib/temperature-unit.ts";
@@ -533,10 +535,84 @@ test("the popup names the model at work and its last rate", () => {
     tok_per_sec: 42,
   });
   const idle = response([done], { active_model: "org/Qwen3-GGUF:Q4_K_M" });
-  assert.deepEqual(modelNow(idle), { name: "Qwen3-GGUF", phase: { kind: "ready" }, lastRate: 42 });
+  assert.deepEqual(modelNow(idle), {
+    name: "Qwen3-GGUF",
+    phase: { kind: "ready" },
+    lastRate: 42,
+    others: [],
+  });
   const other = entry({ id: "b", model: "/models/Kept.gguf", status: "running", running_phase: "token_generation", live_tok_per_sec: 9 });
   const busy = modelNow(response([done, other], { active_model: "org/Qwen3-GGUF:Q4_K_M" }));
   assert.equal(busy?.name, "Kept.gguf");
   assert.equal(busy?.phase.kind, "generating");
   assert.equal(modelNow(response([], { active_model: null })), null);
+});
+
+const slots = (active: number, capacity: number, queued = 0) => ({
+  capacity,
+  active,
+  queued,
+  free: capacity - active,
+});
+
+test("every loaded model is listed with its own slots, primary first", () => {
+  const api = response([], {
+    active_model: "org/A-GGUF:Q4_K_M",
+    context_length: 4096,
+    queue: slots(1, 4),
+    additional_models: [
+      { model: "org/B-GGUF:F16", context_length: 262_144, queue: slots(2, 2, 3) },
+      { model: "org/C", context_length: 8192, queue: null },
+    ],
+  });
+  const models = monitorModels(api);
+  assert.deepEqual(
+    models.map((entry) => [entry.model, entry.context_length, entry.queue?.capacity]),
+    [
+      ["org/A-GGUF:Q4_K_M", 4096, 4],
+      ["org/B-GGUF:F16", 262_144, 2],
+      ["org/C", 8192, undefined],
+    ],
+  );
+  assert.deepEqual(totalQueue(models), { capacity: 6, active: 3, queued: 3, free: 3 });
+  assert.equal(totalQueue([models[2]]), null);
+  const summary = monitorSummary({
+    api,
+    system: null,
+    counters: null,
+    gpus: [],
+    at: new Date("2026-12-28T10:00:00Z"),
+  });
+  assert.deepEqual(summary.split("\n").slice(1), [
+    "- Model: org/A-GGUF:Q4_K_M (4.1k context)",
+    "- Model: org/B-GGUF:F16 (262k context)",
+    "- Model: org/C (8.2k context)",
+  ]);
+});
+
+test("unloading the primary leaves the models beside it loaded", () => {
+  const api = response([], {
+    active_model: null,
+    context_length: null,
+    additional_models: [{ model: "org/B-GGUF:F16", queue: slots(0, 4) }],
+  });
+  assert.deepEqual(modelPhase(api), { kind: "ready" });
+  assert.deepEqual(
+    monitorModels(api).map((entry) => entry.model),
+    ["org/B-GGUF:F16"],
+  );
+  assert.equal(modelNow(api)?.name, "B-GGUF");
+});
+
+test("the popup counts the other loaded models, two quants of one repo included", () => {
+  const api = response(
+    [entry({ id: "a", model: "org/B-GGUF", status: "running" })],
+    {
+      active_model: "org/A-GGUF:Q4_K_M",
+      additional_models: [{ model: "org/B-GGUF:F16" }, { model: "org/B-GGUF:Q8_0" }],
+    },
+  );
+  const now = modelNow(api);
+  assert.equal(now?.name, "B-GGUF");
+  assert.deepEqual(now?.others, ["org/A-GGUF:Q4_K_M", "org/B-GGUF:Q8_0"]);
 });

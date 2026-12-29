@@ -1294,6 +1294,96 @@ def test_monitor_status_counts_slots_no_row_can_see(monkeypatch, queue, expected
     assert body["status"] == expected
 
 
+def _loaded_llama(name, variant, slots, context_length):
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        is_loaded = bool(name),
+        model_identifier = name,
+        hf_variant = variant,
+        effective_parallel_slots = slots,
+        context_length = context_length,
+        base_url = f"http://{name}",
+    )
+
+
+@pytest.fixture
+def kept_models(monkeypatch):
+    from types import SimpleNamespace
+
+    import routes.inference as inf
+
+    def kept(
+        name,
+        variant,
+        slots,
+        context_length,
+        account = "alice",
+    ):
+        return inf.model_slots.ExtraSlot(
+            _loaded_llama(name, variant, slots, context_length),
+            SimpleNamespace(active_model_name = None),
+            account,
+        )
+
+    monkeypatch.setattr(inf, "api_monitor", ApiMonitor(max_entries = 3))
+    monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)
+    monkeypatch.setattr(inf, "_direct_llama_inflight", 0)
+    monkeypatch.setattr(inf, "peek_llama_admission_snapshot", lambda url: None)
+    monkeypatch.setattr(inf, "_llama_cpp_backend", _loaded_llama("org/A-GGUF", "Q4_K_M", 4, 4096))
+    monkeypatch.setattr(inf.model_slots, "slots", [kept("org/B-GGUF", "F16", 2, 262144)])
+
+    app = FastAPI()
+    app.include_router(inf.studio_router)
+    app.dependency_overrides = {get_current_subject: lambda: "alice"}
+    return inf, kept, lambda: TestClient(app).get("/monitor").json()
+
+
+def test_monitor_lists_every_loaded_model_with_its_own_slots(kept_models, monkeypatch):
+    inf, _kept, read = kept_models
+    # A direct call is charged once, not to every server.
+    monkeypatch.setattr(inf, "_direct_llama_inflight", 1)
+    body = read()
+    assert (body["active_model"], body["context_length"]) == ("org/A-GGUF:Q4_K_M", 4096)
+    assert (body["queue"]["active"], body["queue"]["capacity"]) == (1, 4)
+    assert body["additional_models"] == [
+        {
+            "model": "org/B-GGUF:F16",
+            "context_length": 262144,
+            "queue": {"capacity": 2, "active": 0, "queued": 0, "free": 2},
+        }
+    ]
+
+
+def test_monitor_keeps_the_other_models_when_the_primary_is_unloaded(kept_models, monkeypatch):
+    from types import SimpleNamespace
+
+    inf, _kept, read = kept_models
+    monkeypatch.setattr(inf, "_llama_cpp_backend", _loaded_llama(None, None, 1, None))
+    body = read()
+    assert body["active_model"] is None
+    assert [row["model"] for row in body["additional_models"]] == ["org/B-GGUF:F16"]
+    assert body["status"] == "ready"
+
+    busy = SimpleNamespace(capacity = 2, active = 1, queued = 0, free = 1)
+    monkeypatch.setattr(
+        inf, "peek_llama_admission_snapshot", lambda url: busy if "B-GGUF" in url else None
+    )
+    assert read()["status"] == "generating"
+
+
+def test_monitor_hides_models_another_account_loaded(kept_models, monkeypatch):
+    inf, kept, read = kept_models
+    inf.model_slots.slots.append(kept("org/Private-GGUF", "Q8_0", 8, 2048, account = "bob"))
+    # A slot still loading has nothing to list yet.
+    inf.model_slots.slots.append(kept(None, None, 1, None))
+    monkeypatch.setattr(inf.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(inf.account_access, "resident_hidden", lambda *_: True)
+    monkeypatch.setattr(inf.model_slots, "current_account_id", lambda: "alice")
+    body = read()
+    assert body["active_model"] is None
+    assert [row["model"] for row in body["additional_models"]] == ["org/B-GGUF:F16"]
+
+
 def test_monitor_status_is_idle_without_a_model(monkeypatch):
     import routes.inference as inf
 

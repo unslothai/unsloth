@@ -8,6 +8,7 @@ import type { ApiMonitorResponse } from "../chat/types/api.ts";
 import {
   type LiveCounters,
   formatTokens,
+  monitorModels,
   recentRequests,
   requestTotals,
 } from "./live-history.ts";
@@ -48,9 +49,9 @@ export function monitorSummary({
   const lines = [
     `Unsloth Monitor, ${at.toISOString().replace("T", " ").slice(0, 19)} UTC`,
   ];
-  if (api?.active_model) {
+  for (const { model, context_length: context } of monitorModels(api)) {
     lines.push(
-      `- Model: ${api.active_model}${api.context_length ? ` (${formatTokens(api.context_length)} context)` : ""}`,
+      `- Model: ${model}${context ? ` (${formatTokens(context)} context)` : ""}`,
     );
   }
   const entries = recentRequests(api, Number.POSITIVE_INFINITY);

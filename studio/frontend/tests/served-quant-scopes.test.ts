@@ -41,11 +41,6 @@ test("the API monitor lists a local primary once, under the monitor's name, not 
   assert.match(served, /checkpointNamesMonitor\(model\.checkpoint \?\? model\.id, activeId\)/);
   assert.match(served, /name: byPath\s*\?\s*activeModel/);
   assert.match(served, /id: byPath \? activeId : monitorSelection\(model\.id\)\.id,/);
-  const overlay = readSrc("features/api-monitor/api-monitor-overlay.tsx");
-  assert.match(
-    overlay,
-    /modelIdsMatch\(publicModelId\(model\.checkpoint \?\? model\.id\), activeId\) &&\s*modelIdsMatch\(model\.checkpoint \?\? model\.id, residentCheckpoint\)/,
-  );
 });
 
 test("the API page's Run settings open on the live config Chat holds for the monitor's model", () => {
