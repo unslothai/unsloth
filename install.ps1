@@ -9622,6 +9622,26 @@ main()
         return (Get-PreviousTorchPin -TorchVersion $TorchVersion -Constraint $PreserveSpec -Keep)
     }
 
+    # Unsloth can name one torch range per platform. This route is x64 Python on Windows only.
+    function Get-TorchRequirementHere {
+        param([string[]]$RequiresDist)
+        $here = @{ sys_platform = "win32"; platform_machine = "AMD64" }
+        foreach ($line in @($RequiresDist | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' })) {
+            $body, $marker = $line -split ';', 2
+            $any = -not $marker
+            foreach ($group in @("$marker" -split '\s+or\s+' | Where-Object { $_.Trim() })) {
+                $all = $true
+                foreach ($term in @($group -split '\s+and\s+')) {
+                    # Anything else in a marker stays unknown: the line then counts, as it did before.
+                    if ($term -cnotmatch '^\s*(sys_platform|platform_machine)\s*(==|!=)\s*["'']([^"'']+)["'']\s*$') { continue }
+                    if (($here[$Matches[1]] -eq $Matches[3]) -ne ($Matches[2] -eq '==')) { $all = $false }
+                }
+                if ($all) { $any = $true }
+            }
+            if ($any) { $body.Trim() }
+        }
+    }
+
     function Test-RequiresDistAdmitsTorch {
         param([string[]]$RequiresDist, [Parameter(Mandatory = $true)][string]$Want)
         $toTuple = {
@@ -9638,9 +9658,9 @@ main()
             }
             return 0
         }
-        $specs = @($RequiresDist | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' })
+        $specs = @(Get-TorchRequirementHere -RequiresDist $RequiresDist)
         if ($specs.Count -ne 1) { return $false }
-        $body = ($specs[0] -split ';', 2)[0].Substring("torch".Length).Trim().Trim('(', ')')
+        $body = $specs[0].Substring("torch".Length).Trim().Trim('(', ')')
         $wantTuple = & $toTuple $Want
         foreach ($part in @($body -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
             if ($part -notmatch '^(<=|>=|==|!=|<|>)\s*([0-9][0-9.]*)$') { return $false }
@@ -9699,7 +9719,7 @@ main()
         }
         foreach ($url in $urls) {
             try { $requires = @((Get-UnslothReleaseJson -Url $url).info.requires_dist) } catch { continue }
-            if (@($requires | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' }).Count -ne 1) { continue }
+            if (@(Get-TorchRequirementHere -RequiresDist $requires).Count -ne 1) { continue }
             if (Test-RequiresDistAdmitsTorch -RequiresDist $requires -Want $Want) { return $true }
             $script:TorchRouteClosed = "the newest Unsloth release does not allow it yet"
             return $false
@@ -9979,8 +9999,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.16" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.13"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.17" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.14"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"

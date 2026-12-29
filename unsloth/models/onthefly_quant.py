@@ -408,11 +408,11 @@ def _bnb8_unavailable_reason():
     return None
 
 
-def _stand_in_runs_int8():
-    """The stand-in's own LLM.int8 layers (the Windows default) load any model on any GPU: no fp8 in their place."""
+def _stand_in_int8(question):
+    """The stand-in's own LLM.int8 layers load any model on any GPU. question: int8_layers_first or int8_layers_enabled."""
     try:
         from .. import bnb_shim
-        return bnb_shim.is_shim() and bnb_shim.int8_layers_enabled()
+        return bnb_shim.is_shim() and getattr(bnb_shim, question)()
     except Exception:
         return False
 
@@ -575,7 +575,7 @@ def resolve_int8_8bit(
             missing = _bnb8_unavailable_reason()
             if (
                 missing is None
-                or _stand_in_runs_int8()
+                or _stand_in_int8("int8_layers_first")
                 or _auto_8bit_common_reason(arguments, extra) is not None
             ):
                 return "bnb"
@@ -607,6 +607,8 @@ def _bnb8_missing_fallback(arguments, extra, missing, int8_why):
             "bitsandbytes for LLM.int8."
         )
         decision = "fp8"
+    elif _stand_in_int8("int8_layers_enabled"):
+        return "bnb"
     else:
         message = (
             f"Unsloth: bitsandbytes is unavailable ({missing}), and load_in_8bit = True has no 8-bit fallback "

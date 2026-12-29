@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 import torch
 
 _BACKEND = Path(__file__).resolve().parents[1]
@@ -97,7 +98,7 @@ def card(request, monkeypatch, tmp_path):
             (path / f"vram_{GPU_ID}").write_text(f"{(mib or 0) * MIB}\n")
             (path / "vram_777").write_text(f"{9_000 * MIB}\n")
         left, slept = list(frees), []
-        monkeypatch.setattr(time, "sleep", slept.append)
+        monkeypatch.setattr(time, "sleep", own_thread_sleep(slept.append))
         monkeypatch.setattr(
             dm,
             "snapshot_device_memory",

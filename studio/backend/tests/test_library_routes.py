@@ -771,6 +771,7 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "promptCut": False,
         "draft": False,
         "edited": False,
+        "workflow": None,
         "sourceId": None,
     }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)

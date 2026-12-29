@@ -94,6 +94,7 @@ from .loader_utils import (
     fsdp_will_wrap,
     fsdp2_keeps_fused_lora,
     fsdp2_requested,
+    fsdp_version_requested,
     planner_class_mismatch_reason,
     planner_model_class,
     planner_config_overrides,
@@ -143,6 +144,7 @@ from ..utils.attention_dispatch import (
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
+from unsloth_zoo import compiler as _zoo_compiler
 from unsloth_zoo.utils import Version, _get_dtype
 from unsloth_zoo.hf_utils import (
     dtype_from_config,
@@ -191,12 +193,14 @@ from unsloth.models._attn_mask_compat import (
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
 from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
+from ..kernels.fp8 import _FP8_ADD_MIN_WIDTH
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
     fast_add_rms_layernorm_inference_ok,
 )
 from ..kernels import fast_lora as _fast_lora
+from ..kernels.input_rounding import prepare_input_rounding
 from ..kernels.fast_lora import arm_mlp_output_unread, disarm_mlp_output_unread
 from . import _decode_graphs
 from ._lora_fold_generate import lora_fold_generate as _lora_fold_generate
@@ -1187,7 +1191,9 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
     if static.drop is None:
         # A padded batch: the kernel reads the length and the padding on the GPU, one graph for every length.
         from ..kernels.decode_attention import decode_attention
-        return decode_attention(Qn, self.paged_attention, static.keep, static.slot, self.scalar)
+        return decode_attention(
+            Qn, self.paged_attention, static.keep, static.slot, self.scalar, static.split
+        )
     span = static.span
     keep = static.keep[..., :span]
     drop = static.drop[..., :span]
@@ -4104,6 +4110,39 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
     return n
 
 
+def _patch_peft_lora_forwards(dtype):
+    """FastModel's PEFT forward for layers the fused kernels leave out: PEFT's own adds the LoRA to a rounded product."""
+    from peft.tuners.lora.layer import Linear
+
+    # Only bf16 adds the LoRA first; fp16 and float32 keep PEFT's result bit for bit.
+    if dtype in (torch.float16, torch.float32) or not hasattr(_zoo_compiler, "_patch_lora_first"):
+        return
+    # It reads lora_A and lora_B outside their own forward, where FSDP1 has not gathered them.
+    if fsdp_version_requested() == 1:
+        return
+    # Nothing left to patch: unsloth_zoo would print that it could not optimize PEFT.
+    flag = os.environ.get("UNSLOTH_FORCE_FLOAT32", "0")
+    if getattr(Linear.forward, "_unsloth_force_float32", None) == flag:
+        return
+    # The other layers never add the LoRA first, and bitsandbytes' 8-bit one would gain a graph break.
+    others = [
+        (cls, cls.__dict__["forward"])
+        for cls, _, name in _zoo_compiler.get_lora_layer_modules()
+        if name not in ("Linear", "Linear4bit") and "forward" in cls.__dict__
+    ]
+    _zoo_compiler.patch_lora_forwards({})
+    for cls, forward in others:
+        cls.forward = forward
+
+
+def _restore_peft_lora_forwards():
+    """PEFT's own forwards back, for FSDP that gathers lora_A and lora_B only inside their own forward."""
+    for cls, _, _ in _zoo_compiler.get_lora_layer_modules():
+        original = getattr(cls.__dict__.get("forward"), "_unsloth_original_forward", None)
+        if original is not None:
+            cls.forward = original
+
+
 def _fused_lora_layers(layers, mlp_function):
     return [
         layer
@@ -6289,10 +6328,19 @@ class FastLlamaModel:
             functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
+        base_dtype = _base_weight_dtype(model.model.model.layers[0].self_attn.q_proj)
+        _patch_peft_lora_forwards(base_dtype)
+        for module in model.modules():
+            # matmul_lora's rule: narrow FP8 layers train faster in the old order.
+            add = module.__dict__.get("_unsloth_lora_add")
+            if (
+                getattr(add, "__name__", None) == "_float8_tensor_lora_add"
+                and module.in_features < _FP8_ADD_MIN_WIDTH
+            ):
+                del module._unsloth_lora_add
+
         # float32 bases fuse only under bfloat16 autocast; float32 training keeps PEFT's own forward.
-        float32_base = (
-            _base_weight_dtype(model.model.model.layers[0].self_attn.q_proj) == torch.float32
-        )
+        float32_base = base_dtype == torch.float32
         # Fused kernels read `.weight` directly, bypassing FSDP1's unshard hook, so they would see shard views (#409).
         fused_lora_declined_for_fsdp = fsdp_will_wrap() and not fsdp2_keeps_fused_lora()
 
@@ -6409,6 +6457,7 @@ class FastLlamaModel:
             f"{n_qkv} QKV layers, {n_o} O layers and {n_mlp} MLP layers.{unfused_reason}",
         )
         if n_qkv + n_o + n_mlp > 0:
+            prepare_input_rounding(model)
             # Only layers whose fused kernels were installed (the qwen2 fallback counts unfused QKV).
             set_deepspeed_fused_lora_leaf_modules(
                 _fused_lora_layers(model.model.model.layers, _apply_lora_mlp)

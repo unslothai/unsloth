@@ -572,6 +572,7 @@ def _media_details(record: dict) -> dict:
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
         "edited": source is not None,
+        "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
     }
 

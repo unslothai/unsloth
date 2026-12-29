@@ -141,8 +141,11 @@ def test_an_edit_of_a_temporary_chats_picture_is_that_chats_too(isolated, monkey
 
 @pytest.mark.parametrize("chat", ["chat-1", ""])
 def test_an_edit_made_in_the_viewer_of_a_temporary_chat_is_held_with_it(
-    engine, server_loop, isolated, chat
+    engine, server_loop, isolated, chat, monkeypatch
 ):
+    # Jobs that other tests left behind would fail in this queue.
+    monkeypatch.setattr(inference, "_image_queue", None)
+
     def png(color):
         out = io.BytesIO()
         Image.new("RGB", (64, 64), color).save(out, format = "PNG")
@@ -159,9 +162,9 @@ def test_an_edit_made_in_the_viewer_of_a_temporary_chat_is_held_with_it(
         made = await inference.generate_diffusion_image(ask, request, current_subject = "unsloth")
         queue = inference._get_image_queue()
         job = await inference.enqueue_diffusion_image(ask, current_subject = "unsloth")
-        while queue.get("owner", job.id) is None or not queue.jobs("owner")[-1].finished_at:
+        while not queue.get("owner", job.id).finished_at:
             await asyncio.sleep(0.01)
-        return saved, made.images[0], queue.jobs("owner")[-1]
+        return saved, made.images[0], queue.get("owner", job.id)
 
     saved, _, job = asyncio.run_coroutine_threadsafe(edit(temporary_chat = chat), server_loop).result(
         30
