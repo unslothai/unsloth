@@ -16228,7 +16228,8 @@ def _qwen4_lend_step_ctx(
     host_peak_bytes: Optional[int],
 ) -> Optional[int]:
     """The longest context whose old and new KV cache fit side by side while it grows."""
-    drafts = "draft-mtp" in _accumulated_spec_types(cmd, env)
+    spec = _accumulated_spec_types(cmd, env)
+    drafts = "draft-mtp" in spec
     kv, kv_v = _effective_main_cache_types(cmd, env)
     fixed, per_1024 = _QWEN4_LEND_KV_MIB
     if (
@@ -16240,6 +16241,8 @@ def _qwen4_lend_step_ctx(
         or kv != kv_v
         or kv not in per_1024
         or _extra_args_n_parallel(cmd, env) != 1
+        # Only the MTP drafter's memory is counted below.
+        or any(kind.startswith("draft-") and kind != "draft-mtp" for kind in spec)
         # Without a drafter UD-IQ3_XXS has a 512 MiB reserve only, which is too small here.
         or (_is_qwen4_iq3_xxs(cmd) and not drafts)
     ):

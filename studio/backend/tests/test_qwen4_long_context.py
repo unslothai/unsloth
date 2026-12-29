@@ -148,6 +148,7 @@ def test_a_card_other_programs_fill_keeps_its_plan():
         ((), ("--spec-type", "none"), 9600, 48, 131072),
         ((), MTP, 11000, 47, 131072),
         ((), MTP, 11000, 31, None),
+        ((), ("--spec-type", "draft-dflash"), 9600, 48, None),
         (Q8, MTP, 10239, None, None),
     ],
 )
