@@ -75,13 +75,31 @@ def test_a_stalled_git_download_gives_up(env: dict) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("run", "expected"),
+    [
+        ('uv pip install "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"', True),
+        ("git clone --depth=1 https://github.com/unslothai/unsloth-zoo", True),
+        ('git fetch --depth=1 https://github.com/unslothai/unsloth "$REF"', True),
+        ("bash install.sh --local --no-torch", True),
+        ("bash .github/scripts/interrupt-install.sh \\\n  marker -- --tauri --local", True),
+        ("bash .github/scripts/parity-install-side.sh", True),
+        ("unsloth studio update --local", True),
+        ("# git clone https://github.com/unslothai/unsloth", False),
+        ("bash install.sh --no-torch", False),
+        ("git fetch origin main", False),
+    ],
+)
+def test_the_guard_knows_a_download(run: str, expected: bool) -> None:
+    assert _downloads(run) is expected
+
+
 def test_the_guard_sees_the_downloads() -> None:
+    # A staging branch keeps the actions but only its own workflows.
     names = [name for name, _ in _download_steps()]
-    assert len(names) >= 8, names
     assert any("actions/checkout@" in name for name in names), names
     assert any(name.startswith("core-cpu-setup/") for name in names), names
     assert any(name.startswith("install-unsloth-local/") for name in names), names
-    assert any(name.startswith("interrupted-install-ci.yml") for name in names), names
 
 
 @pytest.mark.parametrize("kernel", ["kaggle_t4_ci", "kaggle_studio_ci"])
