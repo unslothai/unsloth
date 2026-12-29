@@ -1385,6 +1385,7 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
       metadata: {
         custom: {
           ...(m.metadata?.createdAtEstimated === true ? { createdAtEstimated: true } : {}),
+          ...(typeof m.metadata?.usageSourceId === "string" ? { usageSourceId: m.metadata.usageSourceId } : {}),
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
