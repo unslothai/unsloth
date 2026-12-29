@@ -61,7 +61,7 @@ function layout(initial: AgentAnswer, tile?: number) {
 /** One document, one viewport size. Never describe a partial set of tiles as a full page. */
 export async function captureFullPage(
   view: View,
-  capture: (at: AgentAnswer) => Promise<string>,
+  capture: (at: AgentAnswer) => Promise<string | undefined>,
   tile?: number,
   signal?: AbortSignal,
 ): Promise<PageTiles> {
@@ -118,7 +118,11 @@ export async function captureFullPage(
       const after = await readPosition(y);
       // Never relabel an image if its viewport moved during capture.
       target = index === count ? after.documentHeight - height : after.scrollY;
-      if (at.scrollY === after.scrollY && at.scrollY === target) {
+      if (
+        image !== undefined &&
+        at.scrollY === after.scrollY &&
+        at.scrollY === target
+      ) {
         measuredHeight = after.documentHeight;
         return { y: at.scrollY, image };
       }

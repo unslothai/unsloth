@@ -306,9 +306,13 @@ test("the executor masks each tile, restores the view and invalidates screenshot
   };
   const p = page();
   const events: string[] = [];
+  const scrollsOnMask: number[] = [];
   const frameAgent = async (_id: string, op: Record<string, unknown>) => {
     if (op.op === "mask") {
       events.push(op.on ? "mask" : "unmask");
+      if (op.on && scrollsOnMask.length) {
+        await p.view(scrollsOnMask.shift(), "r1");
+      }
     }
     const view = await p.view(
       op.top as number | undefined,
@@ -388,6 +392,26 @@ test("the executor masks each tile, restores the view and invalidates screenshot
       tile.tiles?.map((item) => item.y),
       [70],
     );
+    // A scroll handler can run between the settled read and masking.
+    for (const keepsMoving of [false, true]) {
+      scrollsOnMask.push(69);
+      if (keepsMoving) scrollsOnMask.push(70);
+      events.length = 0;
+      const shifted = await act("screenshot", { ...fullPage, tile: 2 });
+      assert.equal(shifted.ok, !keepsMoving, shifted.error);
+      assert.deepEqual(
+        shifted.tiles?.map((item) => item.y),
+        keepsMoving ? undefined : [69],
+      );
+      assert.deepEqual(events, [
+        "mask",
+        "unmask",
+        "mask",
+        ...(keepsMoving ? [] : ["capture 69"]),
+        "unmask",
+      ]);
+      assert.equal(p.top(), 24);
+    }
     const viewport = await act("screenshot");
     assert.ok(viewport.image && !viewport.tiles);
 

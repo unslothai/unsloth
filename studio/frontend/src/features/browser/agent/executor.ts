@@ -1740,15 +1740,17 @@ async function screenshot(tab: BrowserTab, context: Run, action: BrowserAction):
       throw new Error("the page changed while the screenshot was taken; take a snapshot first.");
     }
   };
-  const capture = async (at?: AgentAnswer): Promise<string> => {
+  const capture = async (at?: AgentAnswer): Promise<string | undefined> => {
     checkTab();
     const doc = at?.doc;
     // Mask again on every tile: scrolling can reveal newly mounted fields.
     const masked: AgentAnswer | null = page ? await pageCall(tab, { op: "mask", on: true, doc }).catch(() => null) : { ok: true };
     try {
-      if (!masked?.ok || (at && (["width", "height", "scrollX", "scrollY", "doc"] as const).some((k) => at[k] !== masked[k]))) {
+      if (!masked?.ok || (at && (["width", "height", "scrollX", "doc"] as const).some((k) => at[k] !== masked[k]))) {
         throw new Error("the page could not be prepared for a screenshot; use browser_snapshot.");
       }
+      // A late scroll can land while masking. Let the tile loop remeasure before taking a PNG.
+      if (at && at.scrollY !== masked.scrollY) return undefined;
       await sleep(100);
       context.signal?.throwIfAborted();
       checkTab();
