@@ -5293,7 +5293,6 @@ def test_a_chat_keeps_writing_beside_inkling2_prompt_groups(tmp_path, linux, mon
         with monkeypatch.context() as m:
             m.setenv(name, "off")
             assert _write_share(tmp_path) is None, name
-    # =on brings the groups to other links, the share stays where it was timed.
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
     assert _write_share(tmp_path) == "5"
     for link in (7.88, 31.5, None):
