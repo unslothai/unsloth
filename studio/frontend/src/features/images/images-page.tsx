@@ -1813,7 +1813,7 @@ export function ImagesPage({
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
     ) as Record<WorkflowId, string>,
   );
-  const usedPrompts = useRef({ ...prompts });
+  const usedPrompts = useRef(prompts);
   const latestPrompts = useRef(prompts);
   latestPrompts.current = prompts;
   const setPromptFor = useCallback((id: WorkflowId, next: SetStateAction<string>) => {
@@ -3161,7 +3161,7 @@ export function ImagesPage({
     setWorkflow(reopened);
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
-    usedPrompts.current[reopened] = enhanceRestore.prompt;
+    usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
     handleInitChange(null);
     setReferenceImages(
@@ -6079,7 +6079,7 @@ export function ImagesPage({
     };
 
     saveLastPrompt(`images:${workflow}`, prompt);
-    usedPrompts.current[workflow] = prompt;
+    usedPrompts.current = { ...usedPrompts.current, [workflow]: prompt };
     if (toQueue && !compare && !external) {
       try {
         for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
@@ -7099,23 +7099,27 @@ export function ImagesPage({
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
   const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
   const takesMoreImages = usesExtras && !onExample && referenceImages.length < maxExtras;
-  // The picture picks the tool, so words typed for it come along. Tools opened by hand keep their own.
   const withTypedWords = (openTool: () => void) => {
     const { workflow: from } = useImageWorkflowStore.getState();
     openTool();
     const { workflow: next } = useImageWorkflowStore.getState();
+    if (from !== "create" || next === "create") return;
     const { written } = latestIdeas.current;
     const typed = written?.writing ? written.before : latestPrompts.current.create;
+    const unused = (tool: WorkflowId, words: string) => {
+      const text = words.trim();
+      return text !== "" && text !== usedPrompts.current[tool].trim();
+    };
+    if (!unused("create", typed)) return;
     const before = latestPrompts.current[next];
-    const unused = (tool: WorkflowId, words: string) =>
-      words.trim() !== "" && words.trim() !== usedPrompts.current[tool].trim();
-    if (from !== "create" || next === "create" || !unused("create", typed)) return;
     setPrompts((now) => ({ ...now, create: "", [next]: typed }));
     if (before === typed || !unused(next, before)) return;
     toast("Your text was replaced", {
       action: {
         label: "Undo",
-        onClick: () => setPrompts((now) => ({ ...now, create: typed, [next]: before })),
+        onClick: () => setPrompts((now) =>
+          now[next] === typed ? { ...now, create: now.create || typed, [next]: before } : now,
+        ),
       },
     });
   };

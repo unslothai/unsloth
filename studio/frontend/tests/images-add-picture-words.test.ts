@@ -113,3 +113,17 @@ test("an instruction that was not sent yet comes back with Undo", () => {
   now.undo[0]?.();
   assert.deepEqual([now.words.create, now.words.edit], [TYPED, "remove the lamp"]);
 });
+
+test("Undo keeps a newer Create draft", () => {
+  add({ edit: "remove the lamp" });
+  now.words.create = "a moonlit forest";
+  now.undo[0]();
+  assert.deepEqual([now.words.create, now.words.edit], ["a moonlit forest", "remove the lamp"]);
+});
+
+test("Undo keeps edits made after the picture arrived", () => {
+  add({ edit: "remove the lamp" });
+  now.words.edit = "make the sky purple and add stars";
+  now.undo[0]();
+  assert.equal(now.words.edit, "make the sky purple and add stars");
+});
