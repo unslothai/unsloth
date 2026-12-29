@@ -192,6 +192,13 @@ def test_experts_in_a_layer_that_transformers_renames_have_their_scales(
         if got.dtype == torch.uint8:
             got = got.dequantize(torch.bfloat16)
         assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+    ids = torch.tensor([[1, 2, 3, 4]])
+    with torch.no_grad():
+        logits = model(input_ids = ids).logits
+        for name, values in want.items():
+            head, _, stack = name.rpartition(".")
+            source.get_submodule(head)._parameters[stack] = torch.nn.Parameter(values)
+        assert torch.allclose(logits.float(), source(input_ids = ids).logits.float(), atol = 2e-2)
 
 
 def test_a_renamed_layer_is_matched_by_its_number_only():
