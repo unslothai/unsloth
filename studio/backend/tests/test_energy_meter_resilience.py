@@ -4,6 +4,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timezone
 import sqlite3
 import threading
 from unittest.mock import patch
@@ -158,6 +159,34 @@ def test_slow_reader_does_not_block_meter_or_mix_snapshots(tmp_path, slow, view)
         if slow == "report":
             assert row["kind"] == "retired" and row["label"] == ""
     assert read()["rows"][0]["tokens"] == 33
+
+
+def test_committed_delete_crossing_midnight_only_retries_the_read(tmp_path):
+    start = datetime(2026, 1, 1, 23, 59, 56, tzinfo = timezone.utc)
+    hw, _, service, reopen = setup(tmp_path, start = int(start.timestamp() * 1000))
+    hw.window("x", 1, 2, 43)
+    hw.step(3999)
+    service.tick()
+    report = energy_usage.report
+
+    def crossing(*args, **kwargs):
+        hw.step(2)
+        return report(*args, **kwargs)
+
+    with patch.object(energy_usage, "report", crossing):
+        result = service.delete(OWNER, "0000-01-01", "9999-12-31", 1)
+    assert result["today"] == "2026-01-02"
+    assert result["revision"] == reopen().view(OWNER)["revision"] == 2
+    assert result["host"] == {"rows": []}
+
+
+def test_repeated_report_conflicts_do_not_repeat_committed_deletion(tmp_path):
+    _, _, service, reopen = setup(tmp_path)
+    with patch.object(service, "_usage_result", side_effect = Conflict) as reports:
+        result = service.delete(OWNER, "0000-01-01", "9999-12-31", 1)
+    assert reports.call_count == 2
+    assert result["revision"] == reopen().view(OWNER)["revision"] == 2
+    assert result["host"] == {"rows": [], "incomplete": True}
 
 
 def test_concurrent_deletion_invalidates_usage_reply(tmp_path):

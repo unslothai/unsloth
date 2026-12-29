@@ -956,7 +956,7 @@ class EnergyService:
                 self.active.add(scope)
             else:
                 self.active.discard(scope)
-        return self.view(scope)
+        return self._after_write(scope)
 
     def configure(
         self,
@@ -1031,7 +1031,7 @@ class EnergyService:
                 raise RuntimeError("Electricity service stopped")
             self.store.delete_archive(scope[0], archive_id, first, last, expected)
             self._get(scope).archives = None
-        return self.view(scope)
+        return self._after_write(scope)
 
     def gaps(self, scope, day, expected):
         """One day in the current owner ledger. Never send the whole history on a poll."""
@@ -1130,7 +1130,23 @@ class EnergyService:
         result = self._usage_result(scope, args, period, first, last)
         return dict(result, today = today, revision = disk["revision"], timezone = disk["timezone"])
 
-    def view(self, scope):
+    def _after_write(self, scope):
+        # The write has committed. A rollover or a concurrent change during
+        # report generation must never prompt the caller to repeat the write.
+        try:
+            return self.view(scope)
+        except Conflict:
+            try:
+                return self.view(scope)
+            except Conflict:
+                return self.view(scope, skip_report = True)
+
+    def view(
+        self,
+        scope,
+        *,
+        skip_report = False,
+    ):
         scope = self._identity(scope)
         with self.lock:
             meter = self._get(scope)
@@ -1176,7 +1192,10 @@ class EnergyService:
                 )
                 if damaged:
                     host["health"]["damaged"] = damaged
-                usage = self._usage_input(meter, today)
+                if skip_report:
+                    host["host"] = dict(rows = [], incomplete = True)
+                else:
+                    usage = self._usage_input(meter, today)
             elif self._owner_only(scope):
                 host["ownerOnly"] = True
             sample = meter.point
