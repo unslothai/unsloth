@@ -64,7 +64,13 @@ def test_chats_with_an_empty_image_list_train_beside_picture_chats(monkeypatch, 
     rows = [
         {"images": [], "messages": _chat("What is 4 + 5?", "9")},
         {"images": picture, "messages": _chat("Which color?", "Red.")},
-        {"images": [], "messages": _chat("Name a river.", "The Seine.")},
+        {
+            "images": [],
+            "messages": [
+                {"role": "human", "content": "Name a river."},
+                {"role": "gpt", "content": "The Seine."},
+            ],
+        },
         # Left out as before: no picture for the marker, no list at all, no answer.
         {"images": [], "messages": _chat("<image>Which color?", "Blue.")},
         {"images": None, "messages": _chat("Which color?", "Green.")},
