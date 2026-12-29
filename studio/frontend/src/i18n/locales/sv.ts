@@ -175,6 +175,7 @@ export const sv = {
     modelReady: "{model} är redo att redigera",
     failedModel: "Det gick inte att göra {model} redo",
     moreModels: "Redigera med alla modeller och inställningar",
+    getAnother: "Ladda ner en annan modell",
     thisComputer: "Den här datorn",
     connected: "Ansluten",
     addReference: "Lägg till en referensbild",

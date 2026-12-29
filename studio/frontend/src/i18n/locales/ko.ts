@@ -177,6 +177,7 @@ export const ko = {
     modelReady: "{model} 편집 준비 완료",
     failedModel: "{model} 준비에 실패했습니다",
     moreModels: "모든 모델과 설정으로 편집",
+    getAnother: "다른 모델 다운로드",
     thisComputer: "이 컴퓨터",
     connected: "연결됨",
     addReference: "참조 이미지 추가",
