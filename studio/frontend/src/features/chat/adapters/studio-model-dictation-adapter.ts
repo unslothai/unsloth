@@ -320,7 +320,7 @@ function queueSttLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** The Transformers check imports PyTorch, so it is asked for only when that engine serves the model. */
+/** Skips the Transformers check (imports PyTorch) when another engine serves the model. */
 export async function fetchSttStatus(
   refreshKey?: number,
   model?: string,
