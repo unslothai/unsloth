@@ -52,6 +52,7 @@ from utils.audio_tokens import (
     is_audio_input_type,
     may_hold_audio_tokens as _may_hold_audio_tokens,
     names_whisper_without_tokens as _names_whisper_without_tokens,
+    whisper_processor_audio_type as _whisper_processor_audio_type,
 )
 from utils.models.gguf_metadata import (
     _model_size_tokens,
@@ -1935,8 +1936,7 @@ def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Opti
     if model_config is None:
         return None, False
     if names_whisper:
-        # A LoRA folder has no config.json.
-        return ("whisper" if model_config.get("model_type", "whisper") == "whisper" else None), True
+        return _whisper_processor_audio_type(model_config), True
     from core.inference.local_model_resolver import _host_serves_mlx
 
     thinker = model_config.get("thinker_config")

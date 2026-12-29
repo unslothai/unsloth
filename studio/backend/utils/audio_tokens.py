@@ -104,6 +104,11 @@ def names_whisper_without_tokens(tok_config: dict) -> bool:
     )
 
 
+def whisper_processor_audio_type(model_config: dict) -> Optional[str]:
+    """Other models borrow WhisperProcessor; a LoRA folder has no config.json, so no model_type."""
+    return "whisper" if model_config.get("model_type", "whisper") == "whisper" else None
+
+
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     added = tok_config.get("added_tokens_decoder") or {}
     token_contents = [value.get("content", "") for value in added.values()]
