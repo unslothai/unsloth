@@ -24,6 +24,7 @@ if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 
 from core.inference import diffusion as D  # noqa: E402
+from core.inference import diffusion_attention as attention  # noqa: E402
 from core.inference import diffusion_cuda_graph as cg  # noqa: E402
 from core.inference import diffusion_dynamic_text as dynamic_text  # noqa: E402
 from core.inference import diffusion_engine_router as engine_router  # noqa: E402
@@ -314,6 +315,32 @@ def test_a_compiled_load_pairs_too(monkeypatch):
     assert all(s in value for value in seen for s in dynamic_text.sources_for(pipe.transformer))
     assert dynamic_text._compiler_config().dynamic_sources == before
     assert router.disabled_reason is None
+
+
+def test_the_attention_gate_of_an_amd_card_runs_on_both_copies(monkeypatch):
+    want = _solo(monkeypatch, [("a red fox", s) for s in (7, 8)])
+    backend, pipe, router = _backend(monkeypatch, two_cards = True)
+    attention._hook_rocm_flash_dit(pipe.transformer)
+    _equal(_render(backend, seed = 7, batch_size = 2), want)
+    assert router.stats["pairs_parallel"] == STEPS
+    own = router.replica._unsloth_rocm_flash_hooks
+    assert own and own[0].id in router.replica._forward_pre_hooks
+    assert own[0].id not in pipe.transformer._forward_pre_hooks
+
+
+def test_an_unknown_hook_beside_the_known_ones_is_named_and_refuses(monkeypatch):
+    _backend_, pipe, router = _backend(monkeypatch, two_cards = True)
+    _as_compiled_on_rtx(pipe, [])
+    assert mg.zimage_rows_pair_refusal(pipe, SIDE, SIDE) is None
+
+    def someone_elses_hook(*_args):
+        return None
+
+    for register in ("register_forward_pre_hook", "register_forward_hook"):
+        handle = getattr(pipe.transformer, register)(someone_elses_hook)
+        assert "someone_elses_hook" in mg.zimage_rows_pair_refusal(pipe, SIDE, SIDE)
+        handle.remove()
+    assert mg.zimage_rows_pair_refusal(pipe, SIDE, SIDE) is None
 
 
 def test_a_guided_picture_of_a_compiled_load_uses_both_cards(monkeypatch):

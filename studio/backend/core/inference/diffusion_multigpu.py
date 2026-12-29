@@ -3875,20 +3875,38 @@ def _nothing_to_report(state: dict) -> bool:
     return True
 
 
-def _root_hook_ids(module: Any) -> set:
-    return {i for attr in _ROOT_HOOK_DICTS for i in getattr(module, attr, None) or ()}
+def _root_hooks(module: Any) -> dict:
+    return {
+        **(getattr(module, "_forward_pre_hooks", None) or {}),
+        **(getattr(module, "_forward_hooks", None) or {}),
+    }
 
 
-def _first_call_hook_ids(module: Any) -> set:
-    """Kernels that arm themselves in the first forward; each hook removes itself there."""
-    return {h.id for h in (module.__dict__.get("_unsloth_first_call_hooks") or {}).values()}
+def _first_forward_hook_ids(module: Any) -> set:
+    """Hooks that arm kernels or pad weights in the first forward and remove themselves there."""
+    slots = module.__dict__
+    handles = [
+        *(slots.get("_unsloth_first_call_hooks") or {}).values(),
+        slots.get("_unsloth_weight_pitch_hook"),
+    ]
+    return {h.id for h in handles if hasattr(h, "id")}
 
 
-def _root_hooks_keep_calls_here(module: Any) -> bool:
-    """A root hook that a call on the replica would miss. A compiled load's prompt-length hooks are held around both
-    calls of a pair instead."""
+def _root_hook_refusal(module: Any) -> Optional[str]:
+    """The root hook that keeps a pair started outside ``__call__`` on one card, else None: the second card's call
+    does not run the source's root hooks. Let through by name only, so an unknown hook refuses."""
     from .diffusion_dynamic_text import hook_ids
-    return bool(_root_hook_ids(module) - hook_ids(module) - _first_call_hook_ids(module))
+
+    fine = _first_forward_hook_ids(module)  # run_pair waits for them
+    fine |= hook_ids(module)  # run_pair holds them around both calls
+    # AMD's attention gate: the replica has its own (track_rocm_flash_replica)
+    fine |= {h.id for h in module.__dict__.get("_unsloth_rocm_flash_hooks") or ()}
+    for i, hook in _root_hooks(module).items():
+        if i not in fine:
+            fn = getattr(hook, "__func__", hook)
+            name = getattr(fn, "__qualname__", type(hook).__name__)
+            return f"denoiser carries a root hook ({_hook_origin(hook)}.{name})"
+    return None
 
 
 def _hooks_present(module: Any) -> Optional[str]:
@@ -5352,8 +5370,9 @@ class CfgParallelRouter:
             return f"{type(module).__name__} has no batch split"
         if _batch_split_disabled():
             return f"{BATCH_SPLIT_ENV}=0"
-        if own_split and _root_hooks_keep_calls_here(module):
-            return "denoiser carries root hooks"
+        hooked = _root_hook_refusal(module) if own_split else None
+        if hooked is not None:
+            return hooked
         if getattr(module, "_compiled_call_impl", None) is not None:
             return "denoiser is compiled whole"
         if self._split_scaled is None:
@@ -5650,11 +5669,13 @@ class CfgParallelRouter:
         module = self.module_ref()
         if module is None or _holds_opaque_tensors((args, kwargs)):
             return None
-        if not inside_call and _root_hook_ids(module):
+        if not inside_call and _root_hooks(module):
+            hooked = _root_hook_refusal(module)
             # the first forward on the source arms the kernels the replica copies
-            if _root_hooks_keep_calls_here(module) or _first_call_hook_ids(module):
-                return None
+            if hooked is not None or _first_forward_hook_ids(module) & set(_root_hooks(module)):
+                return self._skip_split(hooked or "the first step arms the kernels on one card")
             from .diffusion_dynamic_text import around_calls
+
             with around_calls(module):
                 return self.run_pair(
                     primary_call, args, kwargs, inside_call = True, signatures = signatures
