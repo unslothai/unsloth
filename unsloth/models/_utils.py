@@ -8143,6 +8143,11 @@ def patch_gradient_accumulation_fix(Trainer):
                 except Exception:
                     pass
             try:
+                from ._rl_scoring_length import wrap_unpatched_trl_scoring
+                wrap_unpatched_trl_scoring(type(self))
+            except Exception:
+                pass
+            try:
                 from .fsdp2 import install_fsdp2_policy_provenance
                 install_fsdp2_policy_provenance()
             except Exception:
