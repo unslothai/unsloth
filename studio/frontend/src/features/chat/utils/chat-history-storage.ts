@@ -1430,7 +1430,9 @@ export async function buildStoredChatExport(
   const [legacyThreads, legacyMessages] = await readLegacyStore<
     [ThreadRecord[], MessageRecord[]]
   >(() => Promise.all([db.threads.toArray(), db.messages.toArray()]), [[], []]);
+  const askedAt = Date.now();
   const backend = await buildBackendChatExport(archived);
+  noteThreadsListed(backend.threads.map(({ id }) => id), askedAt);
   const threadsById = new Map<string, unknown>();
   const backendThreadIds = new Set<string>();
   const messagesById = new Map<string, unknown>();

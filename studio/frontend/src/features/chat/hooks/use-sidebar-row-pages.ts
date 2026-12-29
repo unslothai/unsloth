@@ -124,7 +124,6 @@ export async function fetchSidebarRowPage(
     const askedAt = Date.now();
     const page = await fetchSidebarRows({ ...query, limit, cursor });
     if (page) {
-      noteThreadsListed(page.rows.flatMap((row) => (row.threadIds?.length ? row.threadIds : [row.id])), askedAt);
       serverPages = true;
       const shown = page.rows.flatMap((row) =>
         (row.threadIds?.length ? row.threadIds : [row.id]).map((id, index) => ({
@@ -132,6 +131,7 @@ export async function fetchSidebarRowPage(
           title: row.threadTitles?.[index] ?? row.title,
         })),
       );
+      noteThreadsListed(shown.map(({ id }) => id), askedAt);
       void repairLegacyChatTitles(shown as ThreadRecord[]).catch(() => undefined);
       return {
         rows: page.rows

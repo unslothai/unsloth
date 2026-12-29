@@ -57,6 +57,8 @@ function openPage() {
     "../api/chat-api": {
       ChatThreadDeletedError: class extends Error {},
       getChatThread: (id: string) => answer((ids) => (ids.includes(id) ? thread(id) : null)),
+      buildBackendChatExport: () =>
+        answer((ids) => ({ threads: ids.map(thread), messages: ids.map((id) => ({ id: `${id}-1`, threadId: id })) })),
       listChatThreads: () => answer((ids) => ids.map(thread)),
       listChatImportLedger: async () => new Set(),
     },
@@ -92,6 +94,11 @@ function openPage() {
     address: async () => {
       const found = await storage.getStoredChatThread("chat");
       return found ? [found.id] : [];
+    },
+    export: async () => {
+      const { threads, messages } = await storage.buildStoredChatExport();
+      assert.equal(messages.length, threads.length);
+      return (threads as { id: string }[]).map(({ id }) => id);
     },
   };
   return { ...tombstones, reads };
