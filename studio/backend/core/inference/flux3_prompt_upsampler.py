@@ -290,6 +290,7 @@ _MOST_GPU_LAYERS = 24
 # Unload after a call unless this much accelerator memory stays free, before the DiT denoises.
 _TIGHT_FREE_MIB = 6144
 _TIGHT_FREE_FRACTION = 0.20
+_ROOMY_SECONDS = 5.0
 _CACHE_ENTRIES = 128
 
 # By default a generate skips the upsampler when the whole GGUF does not fit, since CPU layers are too slow.
@@ -1360,6 +1361,8 @@ class PromptUpsamplerSidecar:
         # None = the 16k default.
         self._context_tokens: Optional[int] = None
         self._warming = False
+        # Without PyTorch: (server generation, pixels, time) of the last reading that left room for a picture.
+        self._roomy: Optional[tuple[int, int, float]] = None
 
     @property
     def loaded(self) -> bool:
@@ -1762,6 +1765,7 @@ class PromptUpsamplerSidecar:
             # The picture may be drawn on any of them, and an unreadable card counts as full.
             free_mib, total_mib = min(cards or [(None, None)], key = lambda card: card[0] or 0)
             if cards is not None and not any(vram_is_tight(*card, need_mib) for card in cards):
+                self._roomy = (self._generation, pixels or 0, time.monotonic())
                 return False
         else:
             free_mib, total_mib, _device = _accelerator_memory_mib(self._gpu_ordinal)
@@ -1774,6 +1778,27 @@ class PromptUpsamplerSidecar:
         )
         self.unload(wait = False)
         return True
+
+    def make_room_for_render(self, pixels: int, cancel: threading.Event) -> None:
+        """Called with the render slot held, so no new server can start; another run's caption ends first."""
+        roomy = self._roomy
+        if (
+            roomy is not None
+            and roomy[0] == self._generation
+            and roomy[1] >= pixels
+            and time.monotonic() - roomy[2] < _ROOMY_SECONDS
+        ):
+            return
+        # release_if_tight leaves a server alone while it writes a caption.
+        if not self.release_if_tight(pixels):
+            return
+        while self.holds_vram() and not cancel.is_set():
+            if self._request_lock.acquire(timeout = 0.2):
+                try:
+                    self.release_if_tight(pixels)
+                finally:
+                    self._request_lock.release()
+                return
 
     @property
     def stop_epoch(self) -> int:
@@ -1962,6 +1987,16 @@ def _cuda_device_count() -> int:
         return torch.cuda.device_count() if torch.cuda.is_available() else 0
     except Exception:  # noqa: BLE001
         return 0
+
+
+def make_room_for_render(pixels: int, cancel: threading.Event) -> None:
+    """Without PyTorch: no picture is drawn beside an enhancer that leaves too little of the card."""
+    if _sidecar is None or not torch_free.torch_absent():
+        return
+    try:
+        _sidecar.make_room_for_render(pixels, cancel)
+    except Exception as exc:  # noqa: BLE001 -- never fails the picture
+        logger.warning("flux3.prompt_upsampler: could not make room for the picture (%s)", exc)
 
 
 def cancel_warm_start() -> bool:

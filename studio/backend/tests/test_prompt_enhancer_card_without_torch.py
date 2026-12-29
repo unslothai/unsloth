@@ -269,3 +269,82 @@ def test_with_pytorch_nothing_is_asked(host, monkeypatch):
     monkeypatch.setattr(pup, "_accelerator_memory_mib", lambda _card = None: (7000, 16384, "cuda"))
     host.sidecar._process, host.sidecar._gpu_layers = _Process(), 99
     assert host.sidecar.release_if_tight() is False
+
+
+def _start_caption(host, monkeypatch):
+    """Another run's caption, written until the returned event is set."""
+    writing, done = threading.Event(), threading.Event()
+
+    def _post(*_a, **_k):
+        writing.set()
+        assert done.wait(10)
+        return "caption"
+
+    monkeypatch.setattr(pup, "_post_chat", _post)
+    monkeypatch.setattr(pup, "_sidecar", host.sidecar)
+    other = threading.Thread(
+        target = host.sidecar.generate,
+        args = ({},),
+        kwargs = {"binary": BINARY, "model": host.model, "mmproj": None},
+        daemon = True,
+    )
+    other.start()
+    assert writing.wait(10)
+    return other, done
+
+
+def test_a_picture_waits_for_the_caption_of_another_run(host, monkeypatch):
+    host.cards = [(8 * 1024, 7 * 1024)]
+    other, done = _start_caption(host, monkeypatch)
+    # The run's own release leaves the server to the other caption.
+    host.sidecar.release_if_tight(1024 * 1024)
+    assert host.sidecar.loaded
+    render = threading.Thread(
+        target = pup.make_room_for_render, args = (1024 * 1024, threading.Event()), daemon = True
+    )
+    render.start()
+    render.join(0.5)
+    assert render.is_alive() and host.sidecar.loaded
+    done.set()
+    render.join(10)
+    other.join(10)
+    assert not render.is_alive() and not host.sidecar.loaded
+
+
+def test_stop_ends_the_wait_for_another_caption(host, monkeypatch):
+    host.cards = [(8 * 1024, 7 * 1024)]
+    other, done = _start_caption(host, monkeypatch)
+    stop = threading.Event()
+    render = threading.Thread(
+        target = pup.make_room_for_render, args = (1024 * 1024, stop), daemon = True
+    )
+    render.start()
+    stop.set()
+    render.join(5)
+    assert not render.is_alive() and host.sidecar.loaded
+    done.set()
+    other.join(10)
+
+
+def test_with_room_a_picture_is_drawn_beside_another_caption(host, monkeypatch):
+    host.cards = [(24 * 1024, 23 * 1024)]
+    other, done = _start_caption(host, monkeypatch)
+    pup.make_room_for_render(1024 * 1024, threading.Event())
+    assert other.is_alive() and host.sidecar.loaded
+    # A reading a moment old serves a picture of the same size, not a larger one.
+    asked = []
+    monkeypatch.setattr(pup, "_cards_without_torch", lambda: asked.append(1) or [(20000, 24576)])
+    pup.make_room_for_render(1024 * 1024, threading.Event())
+    assert not asked
+    pup.make_room_for_render(2048 * 2048, threading.Event())
+    assert asked
+    done.set()
+    other.join(10)
+
+
+def test_with_pytorch_the_render_asks_nothing(host, monkeypatch):
+    from core.inference import torch_free
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
+    monkeypatch.setattr(pup, "_sidecar", SimpleNamespace())
+    pup.make_room_for_render(1024 * 1024, threading.Event())

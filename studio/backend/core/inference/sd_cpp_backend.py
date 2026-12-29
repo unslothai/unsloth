@@ -6269,6 +6269,9 @@ class SdCppDiffusionBackend:
                 self._gen = _batch_gen((int(steps),), batch_size)
             try:
                 redraw: Optional[_NativeRedraw] = None
+                from core.inference.flux3_prompt_upsampler import make_room_for_render
+
+                make_room_for_render((width or 1024) * (height or 1024), cancel)
                 if server_gone:
                     state = self._restart_after_stop(state, cancel)
                 ref_pngs: list[bytes] = []
