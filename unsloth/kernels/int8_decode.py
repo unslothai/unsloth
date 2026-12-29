@@ -481,6 +481,17 @@ def decode_linear_for_state(state, X, A, B, scale, out):
         or wq.shape[1] != K
         or K % GROUP
         or wq.stride(1) != 1
+        or (
+            ws is not None
+            and (
+                not isinstance(ws, torch.Tensor)
+                or ws.dim() != 1
+                or ws.shape[0] != wq.shape[0]
+                or not ws.is_contiguous()
+                or ws.device != device
+                or ws.dtype not in (torch.float32, torch.float16, torch.bfloat16)
+            )
+        )
     ):
         STATS["rejected"] += 1
         return None
