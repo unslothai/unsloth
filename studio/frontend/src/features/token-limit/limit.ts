@@ -133,11 +133,13 @@ export function formatUsed(meter: TokenLimitMeter, locale: Locale): string {
     : short;
 }
 
-export function formatPercent(meter: TokenLimitMeter, locale: Locale): string {
-  return (usedPercent(meter) / 100).toLocaleString(locale, {
-    style: "percent",
-  });
-}
+export const asPercent = (percent: number, locale: Locale): string =>
+  (percent / 100).toLocaleString(locale, { style: "percent" });
+
+export const formatPercent = (
+  meter: TokenLimitMeter,
+  locale: Locale,
+): string => asPercent(usedPercent(meter), locale);
 
 export const formatReset = (
   limit: TokenLimit,
@@ -145,13 +147,15 @@ export const formatReset = (
   now?: number,
 ): string => formatMoment(limit.resets_at, limit, locale, now);
 
+export const localTimeZone = (): string => getTimeZone() ?? browserTimeZone();
+
 export function formatMoment(
   at: number,
-  { time_zone }: TokenLimit,
+  { time_zone }: Pick<TokenLimit, "time_zone">,
   locale: Locale,
   now = Date.now(),
 ): string {
-  const abroad = time_zone !== (getTimeZone() ?? browserTimeZone());
+  const abroad = time_zone !== localTimeZone();
   return new Intl.DateTimeFormat(
     locale,
     withTimeFormat(
