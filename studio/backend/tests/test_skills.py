@@ -2062,7 +2062,6 @@ def test_only_the_owners_enabled_skills_are_readable_by_tools(isolated_skills, m
 
 @pytest.fixture
 def data_folder(linkable_tmp_path, monkeypatch):
-    # As in the Docker images: the owner's skills lie inside Studio's data folder.
     from core.inference import tool_path_approval
 
     data = Path(os.path.realpath(linkable_tmp_path)) / "data"
@@ -2134,17 +2133,22 @@ def test_only_skills_may_lie_in_the_data_folder(data_folder):
     assert os_sandbox._grantable_read_roots(folders) == ()
 
 
-def test_a_skill_cannot_stand_for_studios_own_folders(data_folder, monkeypatch):
+@pytest.mark.parametrize("parent", ["", "outputs"])
+def test_only_the_skills_directory_in_studio_data_is_for_skills(data_folder, monkeypatch, parent):
+    root = _script_skill(data_folder / parent / "report")
+    monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(root.parent))
+    assert "report" in [record["name"] for record in skills.enabled_skills()]
+    assert _readable_skills() == ()
+
+
+def test_a_linked_skill_cannot_stand_for_studios_own_folders(data_folder):
     outputs = _script_skill(data_folder / "outputs")
     (data_folder / "skills").mkdir()
     try:
         (data_folder / "skills" / "outputs").symlink_to(outputs, target_is_directory = True)
     except OSError:
-        pytest.skip("this volume does not allow symlinks here")
+        pytest.skip(reason = "this volume does not allow symlinks here")
     assert skills.list_skills()[0]["enabled"] is True
-    assert _readable_skills() == ()
-    monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(data_folder))
-    assert "outputs" in [record["name"] for record in skills.enabled_skills()]
     assert _readable_skills() == ()
 
 

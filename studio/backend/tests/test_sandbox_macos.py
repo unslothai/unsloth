@@ -1119,6 +1119,15 @@ def test_a_skill_under_the_studio_home_is_restored(monkeypatch, linkable_tmp_pat
 
     assert str(state) in _subpaths(_rule(profile, "(deny file-read-data"))
     assert _subpaths(_rule(profile, "(allow file-read* file-read-data")) == {str(skill)}
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            [backend.SANDBOX_EXEC, "-p", profile, "--", "/bin/cat", str(skill / "SKILL.md")],
+            capture_output = True,
+            text = True,
+            timeout = 10,
+            check = True,
+        )
+        assert "Works." in result.stdout
 
 
 def test_a_registered_model_folder_is_readable(monkeypatch, tmp_path):

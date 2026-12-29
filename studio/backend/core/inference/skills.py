@@ -1686,7 +1686,6 @@ def enabled_skill_folders() -> tuple[str, ...]:
             and record["enabled"]
             and record["source"] != "bundled"
             and skill_in_scope(record["name"])
-            # A link could name any of Studio's own folders.
             and not (record["linked"] and overlaps_studio_state(str(skill_dir)))
         )
 
