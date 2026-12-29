@@ -197,6 +197,16 @@ export function formatPower(drawW: number, limitW: number | null): string {
     : `${watts(drawW)} W`;
 }
 
+export function formatLoad(
+  load: number | null,
+  power: number | null | undefined,
+): string {
+  const percent = load == null ? "–" : `${Math.round(load)}%`;
+  return power != null && Number.isFinite(power) && power >= 0
+    ? `${percent} · ${formatPower(power, null)}`
+    : percent;
+}
+
 /** Both the monitor page and the chat panel use the overview card. */
 export function cpuSensorLabel(
   temperature: number | null | undefined,

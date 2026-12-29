@@ -247,7 +247,7 @@ export function CardChart({
   windowMs: number;
   series: ChartSeries[];
   max: number;
-  formatValue: (value: number | null) => string;
+  formatValue: (value: number | null, index: number) => string;
   label: string;
 }): ReactElement {
   return (

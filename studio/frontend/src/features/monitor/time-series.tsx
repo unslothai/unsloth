@@ -90,7 +90,7 @@ export function TimeSeriesChart({
   max: number;
   className?: string;
   gridLines?: number;
-  formatValue?: (value: number | null) => string;
+  formatValue?: (value: number | null, index: number) => string;
   formatTime?: (t: number) => string;
   ariaLabel: string;
 }): ReactElement {
@@ -225,31 +225,34 @@ export function TimeSeriesChart({
           })}
           <div
             className={cn(
-              "pointer-events-none absolute top-1 z-10 flex min-w-28 flex-col gap-0.5 rounded-md border border-border/60 bg-popover px-2.5 py-1.5 text-ui-11 shadow-md",
-              hoverX > 0.6 ? "-translate-x-[calc(100%+8px)]" : "translate-x-2",
+              "pointer-events-none absolute inset-x-1 bottom-1 z-10 flex min-h-[calc(100%-0.5rem)] items-start gap-1",
+              hoverX > 0.5 && "flex-row-reverse",
             )}
-            style={{ left: `${hoverX * 100}%` }}
           >
-            {formatTime && (
-              <span className="text-muted-foreground tabular-nums">
-                {formatTime(times[hover])}
-              </span>
-            )}
-            {series.map((entry) => (
-              <span
-                key={entry.label}
-                className="flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <span
-                  className="size-1.5 rounded-full"
-                  style={{ backgroundColor: entry.color }}
-                />
-                <span className="text-muted-foreground">{entry.label}</span>
-                <span className="ml-auto pl-2 font-medium tabular-nums text-foreground">
-                  {formatValue(entry.values[hover] ?? null)}
+            {/* The spacer shrinks first so a wider readout stays inside the card. */}
+            <div style={{ width: `${Math.min(hoverX, 1 - hoverX) * 100}%` }} />
+            <div className="flex min-w-28 shrink-0 flex-col gap-0.5 rounded-md border border-border/60 bg-popover px-2.5 py-1.5 text-ui-11 shadow-md">
+              {formatTime && (
+                <span className="text-muted-foreground tabular-nums">
+                  {formatTime(times[hover])}
                 </span>
-              </span>
-            ))}
+              )}
+              {series.map((entry) => (
+                <span
+                  key={entry.label}
+                  className="flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <span
+                    className="size-1.5 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  <span className="text-muted-foreground">{entry.label}</span>
+                  <span className="ml-auto pl-2 font-medium tabular-nums text-foreground">
+                    {formatValue(entry.values[hover] ?? null, hover)}
+                  </span>
+                </span>
+              ))}
+            </div>
           </div>
         </>
       )}

@@ -11,6 +11,7 @@ import {
   cpuSensorLabel,
   cpuTemperature,
   formatGiBUsage,
+  formatLoad,
   formatPower,
   formatTemperature,
   gpuTelemetryByDevice,
@@ -22,6 +23,21 @@ import {
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
+
+test("load tooltips show the sampled watts with the same precision as the power badge", () => {
+  assert.equal(formatLoad(36.8, 39.4), "37% · 39 W");
+  assert.equal(formatLoad(17, 74.6), "17% · 75 W");
+  assert.equal(formatLoad(0, 0), "0% · 0.0 W");
+  assert.equal(formatLoad(100, 0.45), "100% · 0.5 W");
+});
+
+test("load tooltips preserve missing readings without inventing watts", () => {
+  for (const watts of [null, undefined, -1, NaN, Infinity]) {
+    assert.equal(formatLoad(38, watts), "38%");
+  }
+  assert.equal(formatLoad(null, null), "–");
+  assert.equal(formatLoad(null, 62), "– · 62 W");
+});
 
 test("the overview CPU badge keeps available sensors in the panel and on the page", () => {
   assert.equal(cpuSensorLabel(51, 72.3, "C"), "51°C · 72 W");
