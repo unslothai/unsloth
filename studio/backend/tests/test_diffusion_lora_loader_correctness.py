@@ -913,6 +913,105 @@ def test_flux3_non_diffusers_files_reach_every_layer(tmp_path, layout):
     assert len(want) == len(_FLUX3_BFL)
 
 
+_FLUX3_BLOCKS = [stem[: -len("q_proj")] for stem in _FLUX3_BFL if stem.endswith("q_proj")]
+
+
+def _flux3_fused_file(
+    lead,
+    spelling,
+    alpha = None,
+):
+    """A file in FLUX.3's own names with one ``qkv`` layer per block, and the same adapter in separate layers."""
+    down, up = spelling
+    file, pairs = {}, {}
+
+    def put(stem, a, b):
+        name = "lora_unet_" + stem.replace(".", "_") if lead == "lora_unet_" else lead + stem
+        file[f"{name}.{down}.weight"], file[f"{name}.{up}.weight"] = a, b
+        if alpha is not None:
+            file[f"{name}.alpha"] = torch.tensor(alpha)
+
+    for i, block in enumerate(_FLUX3_BLOCKS):
+        a, b = _pair(16, 48, 200 + i)
+        put(block + "qkv", a, b)
+        for name, rows in zip("qkv", b.chunk(3)):
+            pairs[f"{block}{name}_proj"] = (a.clone(), rows.clone())
+        for j, (leaf, in_f, out_f) in enumerate((("attn_out", 16, 16), ("mlp_in", 16, 96))):
+            pairs[block + leaf] = _pair(in_f, out_f, 300 + 10 * i + j)
+            put(block + leaf, *pairs[block + leaf])
+    return file, pairs
+
+
+@pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
+@pytest.mark.parametrize("alpha", [None, 0.0, 2.0, 8.0])
+@pytest.mark.parametrize(
+    "lead, spelling",
+    [
+        ("diffusion_model.", ("lora_down", "lora_up")),
+        ("diffusion_model.", ("lora_A", "lora_B")),
+        ("model.diffusion_model.", ("lora_A", "lora_B")),
+        ("lora_unet_", ("lora_down", "lora_up")),
+    ],
+)
+def test_a_flux3_qkv_layer_is_the_same_adapter_as_separate_layers(
+    tmp_path, lead, spelling, alpha, family
+):
+    file, pairs = _flux3_fused_file(lead, spelling, alpha)
+    want = _load_expected(tmp_path, _flux3_expected(pairs, (alpha or RANK) / RANK))
+    pipe = flux3()
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", family)
+    got = _adapters(pipe)
+    _assert_same(got, want)
+    assert len(want) == 5 * len(_FLUX3_BLOCKS)
+    for i, block in enumerate(_FLUX3_BLOCKS):
+        a, b = _pair(16, 48, 200 + i)
+        layers = [got[lf.flux3_module_name(f"{block}{name}_proj")[0]] for name in "qkv"]
+        whole = torch.cat([up for _, up, _ in layers]) @ layers[0][0]
+        assert torch.equal(whole, ((alpha or RANK) / RANK * b) @ a)
+
+
+def test_a_flux3_file_with_qkv_and_separate_layers_loads_both(tmp_path):
+    file, pairs = _flux3_fused_file("diffusion_model.", ("lora_down", "lora_up"), 2.0)
+    block = "single_blocks.0."
+    for part in ("lora_down.weight", "lora_up.weight", "alpha"):
+        del file[f"diffusion_model.{block}qkv.{part}"]
+    for name, target in zip("qkv", ("to_q", "to_k", "to_v")):
+        a, b = pairs[f"{block}{name}_proj"]
+        stem = f"transformer.single_transformer_blocks.0.attn.{target}"
+        file[f"{stem}.lora_A.weight"], file[f"{stem}.lora_B.weight"] = a, b
+        file[f"{stem}.alpha"] = torch.tensor(2.0)
+    want = _load_expected(tmp_path, _flux3_expected(pairs, 2.0 / RANK))
+    pipe = flux3()
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", FLUX3)
+    _assert_same(_adapters(pipe), want)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "diffusion_model.single_blocks.0.k_proj.lora_A.weight",
+        "diffusion_model.single_blocks.0.k_proj.lora_down.weight",
+        "transformer.single_transformer_blocks.0.attn.to_k.lora_A.weight",
+    ],
+)
+def test_a_flux3_layer_adapted_twice_is_refused(tmp_path, other):
+    a, b = _pair(16, 48, 92)
+    stem = "diffusion_model.single_blocks.0.qkv"
+    up = other.replace("lora_A", "lora_B").replace("lora_down", "lora_up")
+    file = {f"{stem}.lora_A.weight": a, f"{stem}.lora_B.weight": b, other: a.clone()}
+    file[up] = b[:16].clone()
+    with pytest.raises(lf.LoraFileError, match = "already adapts"):
+        lf.load_adapter(flux3(), _save(tmp_path, file), "x", FLUX3)
+
+
+def test_a_flux3_qkv_layer_that_is_not_three_equal_parts_is_refused(tmp_path):
+    a, b = _pair(16, 46, 93)
+    stem = "diffusion_model.single_blocks.0.qkv"
+    path = _save(tmp_path, {f"{stem}.lora_A.weight": a, f"{stem}.lora_B.weight": b})
+    with pytest.raises(lf.LoraFileError, match = "46 rows cannot be split"):
+        lf.load_adapter(flux3(), path, "x", FLUX3)
+
+
 def test_flux3_bfl_file_diffusers_already_maps_loads_by_path(tmp_path, monkeypatch):
     pairs = {k: v for k, v in _flux3_adapter().items() if k.startswith("single_blocks.")}
     state = {}

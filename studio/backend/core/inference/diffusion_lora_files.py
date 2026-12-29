@@ -1445,10 +1445,39 @@ def _flux3_split(key: str) -> Optional[tuple[str, str, str]]:
     return None
 
 
+def _flux3_split_qkv(raw: dict) -> dict:
+    """FLUX.3's own names hold Q, K and V in one ``qkv`` layer: each takes A whole and its third of B's rows."""
+    if not any(".qkv." in key or "_qkv." in key for key in raw):
+        return raw
+    out: dict = {}
+    for key, value in raw.items():
+        found = _flux3_split(key)
+        if found is None or not found[1].endswith((".qkv", "_qkv")):
+            out[key] = value
+            continue
+        suffix = found[2]
+        parts = (value,) * 3
+        if suffix.startswith(("lora_B.", "lora_up.")):
+            rows = int(value.shape[0]) if value.dim() else 0
+            if rows == 0 or rows % 3:
+                raise LoraFileError(
+                    f"{key}: a fused qkv LoRA with {rows} rows cannot be split into q / k / v"
+                )
+            parts = value.chunk(3)
+        stem = key[: -len(f"qkv.{suffix}")]
+        for name, part in zip("qkv", parts):
+            split = f"{stem}{name}_proj.{suffix}"
+            if split in raw:
+                raise LoraFileError(f"LoRA key {key} names a layer {split} already adapts")
+            out[split] = part
+    return out
+
+
 def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
     """None when diffusers' own loader already reads the whole file."""
     import torch
 
+    whole, raw = raw, _flux3_split_qkv(raw)
     split = {key: _flux3_split(key) for key in raw}
     if any(v is None for v in split.values()):
         return None  # DoRA scales, full deltas and unknown prefixes are left to diffusers' loader.
@@ -1469,7 +1498,7 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
         )
         return converted == f"transformer.{target}.lora_A.weight"
 
-    if all(
+    if raw is whole and all(
         suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
         # diffusers converts only ``diffusion_model.`` keys, not ``model.diffusion_model.`` ones.
         and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
@@ -1491,6 +1520,7 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
         target, swap = resolved[(layout, module)]
         if swap:
             swapped.add(target)
+        suffix = suffix.replace("lora_down.", "lora_A.").replace("lora_up.", "lora_B.")
         out_key = f"transformer.{target}.{suffix}"
         if out_key in renamed:
             raise LoraFileError(
