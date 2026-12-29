@@ -75,6 +75,11 @@ def _tiny_klein():
         ("krea2_turbo_fp8_scaled.safetensors", RAW, True),
         ("krea2_raw_fp8_scaled.safetensors", RAW, False),
         ("krea2_my_style.safetensors", RAW, False),
+        ("model.safetensors", TURBO, True),
+        ("model.safetensors", RAW, False),
+        ("model.gguf", TURBO, True),
+        ("model.safetensors", KLEIN, True),
+        ("model.safetensors", KLEIN_BASE, False),
         ("flux-2-klein-base-4b.safetensors", KLEIN, False),
         ("flux-2-klein-4b.safetensors", KLEIN, True),
     ],
@@ -109,6 +114,33 @@ def test_a_loaded_file_has_its_own_models_flag(
     assert bool(pipe.config.get("is_distilled")) is distilled
 
 
+@pytest.mark.parametrize("folder", ["krea2_raw", "krea2_turbo", "model"])
+@pytest.mark.parametrize("distilled", [True, False])
+def test_a_model_folder_keeps_what_it_says_itself(
+    two_roots, tmp_path, monkeypatch, folder, distilled
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_file_recipe
+
+    asked = []
+    real = diffusion_file_recipe.apply_file_recipe
+    monkeypatch.setattr(d, "apply_file_recipe", lambda *a, **k: asked.append(a) or real(*a, **k))
+    source = _tiny_krea2()
+    source.register_to_config(is_distilled = distilled)
+    source.save_pretrained(tmp_path / folder)
+    progress, pipe = _load_offline(
+        str(tmp_path / folder),
+        family_override = "krea-2",
+        text_encoder_quant = "off",
+        speed_mode = "off",
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+    assert bool(pipe.config.is_distilled) is distilled
+    for key, value in source.scheduler.config.items():
+        assert key.startswith("_") or pipe.scheduler.config[key] == value, key
+    assert not asked
+
+
 def _scheduler(name):
     if name == "unipc":
         return diffusers.UniPCMultistepScheduler(
@@ -136,6 +168,9 @@ def _scheduler(name):
         ("sdxl", "sd_xl_base_1.0.safetensors", SDXL, "sdxl", None),
         ("sdxl", "dreamshaperXL_v21TurboDPMSDE.safetensors", SDXL, "sdxl", None),
         ("sdxl", "sd_xl_turbo_1.0_fp16.safetensors", "/my/own/folder", "sdxl", None),
+        ("sdxl", "model.safetensors", SDXL, "sdxl", None),
+        ("hidream-i1", "model.safetensors", HIDREAM + "Full", "unipc", None),
+        ("hidream-i1", "model.gguf", HIDREAM + "Dev", "lcm6", None),
     ],
 )
 def test_a_file_gets_the_published_schedule_of_its_model(family, filename, base, shipped, wanted):
@@ -163,6 +198,10 @@ def test_a_file_gets_the_published_schedule_of_its_model(family, filename, base,
         ("krea-2", "Krea-2-Raw-Q4_K_M.gguf", TURBO, True),
         ("krea-2", "Krea-2-Turbo-Q4_K_M.gguf", TURBO, False),
         ("krea-2", "krea2-my-style-Q4_K_M.gguf", TURBO, False),
+        ("krea-2", "model.gguf", TURBO, False),
+        ("krea-2", "model.gguf", RAW, False),
+        ("z-image", "model.gguf", "Tongyi-MAI/Z-Image-Turbo", False),
+        ("qwen-image", "model.gguf", "Qwen/Qwen-Image", False),
         ("krea-2", "krea2_raw_turbo_merge-Q4_K_M.gguf", TURBO, False),
         ("hidream-i1", "hidream-i1-dev-Q4_K_M.gguf", HIDREAM + "Full", True),
         ("z-image", "z-image-Q4_K_M.gguf", "Tongyi-MAI/Z-Image-Turbo", True),
