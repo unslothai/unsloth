@@ -564,6 +564,21 @@ def test_charts_keep_two_quants_of_one_model_apart():
     assert labels[a] != labels[b] and "Q4_K_M" in labels[a] and "Q8_0" in labels[b]
 
 
+def test_a_model_run_twice_on_a_task_keeps_both_runs_in_grouped_charts():
+    from core.benchmark import graph
+
+    def run(model, task, score):
+        return {"task": task, "model": model, "metrics": [{"name": "acc", "score": score}]}
+
+    runs = [run("m", "a", 0.5), run("m", "a", 0.75), run("m", "b", 0.25), run("n", "c", 1.0)]
+    _, ax = graph._grouped_bar_chart_inner(runs, "acc", 4, 3, "dark")
+    heights = sorted(b.get_height() for b in ax.patches if b.get_height() == b.get_height())
+    assert heights == [25.0, 50.0, 75.0, 100.0]
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["m", "m · run 2", "n"]
+    _, ax = graph._radar_chart_inner(runs, "acc", 4, 3, "dark")
+    assert len(ax.lines) == 3
+
+
 def test_pypi_gguf_backend_is_reported_as_missing(monkeypatch):
     import sys
     import types

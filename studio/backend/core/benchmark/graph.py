@@ -292,38 +292,53 @@ def _legend_labels(models: list[str]) -> dict[str, str]:
     return labels
 
 
+def _series(
+    runs: list[dict[str, Any]], metric_name: str
+) -> tuple[list[str], dict[str, list[float]], bool]:
+    """Tasks, each legend entry's score per task (NaN without one), and whether they are percent.
+    A model run again on the same task gets an entry of its own, so no run is dropped."""
+    drawn, percent = _axis_scores(runs, metric_name)
+    by_entry: dict[tuple[str, int], dict[str, Optional[float]]] = {}
+    tasks: dict[str, None] = {}
+    for r, score in zip(runs, drawn):
+        task, model = r.get("task", "???"), str(r.get("model", "???"))
+        tasks[task] = None
+        nth = 1
+        while task in by_entry.get((model, nth), {}):
+            nth += 1
+        by_entry.setdefault((model, nth), {})[task] = score
+    legend = _legend_labels(list(dict.fromkeys(model for model, _ in by_entry)))
+    series = {
+        legend[model] + (f" · run {nth}" if nth > 1 else ""): [
+            scores.get(task, np.nan) for task in tasks
+        ]
+        for (model, nth), scores in by_entry.items()
+    }
+    return list(tasks), series, percent
+
+
 def _grouped_bar_chart_inner(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> tuple[Any, Any]:
     """Grouped bar: tasks on x-axis, models as grouped bars within each task."""
     fig, ax = plt.subplots(figsize = (width, height))
 
-    task_model: dict[str, dict[str, float]] = {}
-    drawn, percent = _axis_scores(runs, metric_name)
-    for r, score in zip(runs, drawn):
-        task = r.get("task", "???")
-        model = str(r.get("model", "???"))
-        task_model.setdefault(task, {})[model] = score
-
-    tasks = list(task_model.keys())
-    models = list(dict.fromkeys(m for d in task_model.values() for m in d))
-    legend = _legend_labels(models)
-    colors = _resolve_palette(theme, len(models))
+    tasks, series, percent = _series(runs, metric_name)
+    colors = _resolve_palette(theme, len(series))
 
     n_tasks = len(tasks)
-    n_models = len(models)
-    bar_width = 0.8 / max(n_models, 1)
+    n_series = len(series)
+    bar_width = 0.8 / max(n_series, 1)
     x = np.arange(n_tasks)
 
-    for j, model in enumerate(models):
-        scores = [task_model[t].get(model, np.nan) for t in tasks]
-        offset = (j - n_models / 2 + 0.5) * bar_width
+    for j, (label, scores) in enumerate(series.items()):
+        offset = (j - n_series / 2 + 0.5) * bar_width
         ax.bar(
             x + offset,
             scores,
             width = bar_width,
             color = colors[j],
-            label = legend[model],
+            label = label,
             edgecolor = "none",
             zorder = 3,
         )
@@ -346,17 +361,8 @@ def generate_grouped_bar_chart(
 def _radar_chart_inner(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> tuple[Any, Any]:
-    """Radar: tasks as axes, each model as its own ring."""
-    task_model: dict[str, dict[str, float]] = {}
-    drawn, percent = _axis_scores(runs, metric_name)
-    for r, score in zip(runs, drawn):
-        task = r.get("task", "???")
-        model = str(r.get("model", "???"))
-        task_model.setdefault(task, {})[model] = score
-
-    tasks = list(task_model.keys())
-    models = list(dict.fromkeys(m for d in task_model.values() for m in d))
-    legend = _legend_labels(models)
+    """Radar: tasks as axes, each model's run as its own ring."""
+    tasks, series, percent = _series(runs, metric_name)
 
     if len(tasks) < 3:
         raise ValueError(
@@ -370,12 +376,11 @@ def _radar_chart_inner(
     angles = np.linspace(0, 2 * np.pi, n, endpoint = False).tolist()
     angles += angles[:1]
 
-    colors = _resolve_palette(theme, len(models))
-    for i, model in enumerate(models):
-        scores = [task_model[t].get(model, np.nan) for t in tasks]
-        scores += scores[:1]
+    colors = _resolve_palette(theme, len(series))
+    for i, (label, scores) in enumerate(series.items()):
+        scores = scores + scores[:1]
         color = colors[i % len(colors)]
-        ax.plot(angles, scores, marker = "o", linewidth = 2, label = legend[model], color = color)
+        ax.plot(angles, scores, marker = "o", linewidth = 2, label = label, color = color)
         ax.fill(angles, scores, alpha = 0.1, color = color)
 
     ax.set_xticks(angles[:-1])
