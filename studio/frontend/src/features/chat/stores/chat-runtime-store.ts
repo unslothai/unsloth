@@ -663,9 +663,15 @@ function acceptEdit(key: string, order: EditOrder | undefined): boolean {
   return true;
 }
 
+const pickedModelKeys = new Set<string>();
+
+function notePickedForModel(modelId: string | undefined, picked: PersistedInferenceParams): void {
+  for (const key of Object.keys(picked)) pickedModelKeys.add(`${modelId}:${key}`);
+}
+
 /** False for settings Chat filed by itself when it left the model. */
 export function pickedForModel(modelId: string, key: PersistedInferenceParamKey): boolean {
-  return lastEditByKey.has(`model:${modelId}:${key}`);
+  return pickedModelKeys.has(`${modelId}:${key}`);
 }
 
 function observeEditClock(): void {
@@ -4497,6 +4503,7 @@ function broadcastParamEdit(
   const shared = { ...values };
   delete shared.maxSeqLength;
   if (!hasKeys(shared) && !hasKeys(samplingHolds)) return;
+  if (useChatRuntimeStore.getState().rememberParamsPerModel) notePickedForModel(checkpoint, shared);
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
@@ -6996,6 +7003,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
+      notePickedForModel(modelId, patch);
       // A connected-model save is private: fence only published notifications.
       observeEditClock();
       for (const key of Object.keys(patch)) {
@@ -8453,6 +8461,7 @@ function adoptParamsFromAnotherWindow(
         .map((key) => [key, samplingHolds[key]]))
     : undefined;
   if (!hasKeys(received) && !hasKeys(holds ?? {})) return;
+  if (state.rememberParamsPerModel) notePickedForModel(checkpoint, received);
   if (live) noteReceivedParams(state, checkpoint, received);
   const windowSize = rememberedWindow(checkpoint);
   const displayCap = windowSize ?? externalDisplayCap(checkpoint);

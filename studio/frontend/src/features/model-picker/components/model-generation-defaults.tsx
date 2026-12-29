@@ -67,6 +67,9 @@ const RECOMMENDED: Sampling = {
 type SamplingEdits = SavedSampling & { minPMode?: "custom" | "server-default" };
 type OtherEdits = { prompt?: string; variables?: string; maxTokens?: number; seed?: string };
 
+// A page opened again mid-save waits for it.
+const writing = new Map<string, Promise<void>>();
+
 export function ModelGenerationDefaults({
   modelId,
   checkpointIds,
@@ -102,6 +105,7 @@ export function ModelGenerationDefaults({
   const loaded = saved !== undefined;
   const [recommended, setRecommended] = useState<Sampling>(RECOMMENDED);
   const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState(() => writing.has(modelId));
   const samplingEdits = useWindowForm<SamplingEdits>(
     loaded ? `model-sampling:${modelId}` : null,
     () => ({}),
@@ -112,10 +116,8 @@ export function ModelGenerationDefaults({
   const setMinPMode = samplingEdits.field("minPMode")[1];
   // What Chat files by itself is no newer than an edit here.
   const picked = (key: keyof PersistedInferenceParams) =>
-    rememberParamsPerModel && checkpointIds.some((id) => pickedForModel(id, key))
-      ? remembered?.[key]
-      : undefined;
-  const otherEdits = useWindowForm<OtherEdits>(`model-defaults:${modelId}`, () => ({}), [], () => ({
+    checkpointIds.some((id) => pickedForModel(id, key)) ? remembered?.[key] : undefined;
+  const otherEdits = useWindowForm<OtherEdits>(waiting ? null : `model-defaults:${modelId}`, () => ({}), [], () => ({
     prompt: picked("systemPrompt"),
     variables: picked("systemVariables"),
     maxTokens: picked("maxTokens"),
@@ -167,7 +169,11 @@ export function ModelGenerationDefaults({
         });
       })
       .catch(() => undefined);
-    readSavedSampling(modelId, controller.signal)
+    Promise.resolve(writing.get(modelId))
+      .then(() => {
+        if (!controller.signal.aborted) setWaiting(false);
+        return readSavedSampling(modelId, controller.signal);
+      })
       .then((value) => {
         if (!controller.signal.aborted) setSaved(value);
       })
@@ -207,6 +213,10 @@ export function ModelGenerationDefaults({
   const discard = () => {
     samplingEdits.clear();
     otherEdits.clear();
+  };
+
+  const track = (write: Promise<void>) => {
+    writing.set(modelId, write.finally(() => writing.delete(modelId)));
   };
 
   const save = async () => {
@@ -530,7 +540,7 @@ export function ModelGenerationDefaults({
           disabled={
             !(loaded && (dirty || editing)) || busy || typedSeed === "invalid"
           }
-          onClick={() => void save()}
+          onClick={() => track(save())}
         >
           {t("common.save")}
         </Button>
@@ -541,7 +551,7 @@ export function ModelGenerationDefaults({
           disabled={
             !(loaded && (saved || Object.keys(sampling).length > 0)) || busy
           }
-          onClick={() => void resetSampling()}
+          onClick={() => track(resetSampling())}
         >
           Reset sampling
         </Button>

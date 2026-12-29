@@ -45,6 +45,7 @@ function makeWorld() {
   }));
   const failures = { portrait: false, sampling: false };
   const sampling: Record<string, Props> = {};
+  const server: { writing?: Promise<void> } = {};
   const picked = new Set<string>();
   const personas: string[] = [];
   const names = new Proxy({}, { get: (_t, name) => name });
@@ -110,7 +111,11 @@ function makeWorld() {
         if (failures.sampling) throw new Error("no answer");
         return sampling[id] ?? null;
       },
-      writeSavedSampling: async (id: string, value: Props) => { sampling[id] = value; },
+      writeSavedSampling: async (id: string, value: Props) => {
+        await server.writing;
+        if (failures.sampling) throw new Error("no answer");
+        sampling[id] = value;
+      },
     },
     "@/features/chat/lib/saved-sampling-models": { noteSavedSampling: nothing },
     "@/features/chat/api/recommended-sampling": { readRecommendedSampling: async () => { throw new Error("offline"); } },
@@ -185,7 +190,7 @@ function makeWorld() {
     ];
   }
   return {
-    chat, failures, personas, picked, prompts, sampling, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
+    chat, failures, personas, picked, prompts, sampling, server, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
     TaskDialog: load("features/scheduled-tasks/task-dialog.tsx").TaskDialog,
     PersonaDialog: load("features/characters/components/persona-dialog.tsx").PersonaDialog,
     ModelGenerationDefaults: load("features/model-picker/components/model-generation-defaults.tsx").ModelGenerationDefaults,
@@ -548,10 +553,57 @@ test("settings Chat files by itself for a model leave a change on its default co
   const { prompt, variables, maxTokens, seed } = await shownDefaults(await defaultsPage());
   assert.deepEqual([prompt, variables, maxTokens, seed], [TYPED.prompt, TYPED.variables, TYPED.maxTokens, TYPED.seed]);
 
-  world.chat.setState({ rememberParamsPerModel: false });
-  world.picked.add("a:systemPrompt");
-  assert.equal((await defaultsPage()).text(), "typed", "Chat does not write to the model with per-model memory off");
 });
+
+test("turning per-model memory off or on leaves a change on a model's default config page alone", async () => {
+  pickInChat("a", { systemPrompt: "picked", systemVariables: "{}", maxTokens: 200, seed: 7 });
+  for (const rememberParamsPerModel of [false, true]) {
+    await changeAll(await defaultsPage());
+    world.chat.setState({ rememberParamsPerModel });
+    const { prompt, variables, maxTokens, seed } = await shownDefaults(await defaultsPage());
+    assert.deepEqual([prompt, variables, maxTokens, seed], [TYPED.prompt, TYPED.variables, TYPED.maxTokens, TYPED.seed]);
+  }
+});
+
+for (const [button, fails] of [["save", false], ["save", true], ["Reset sampling", false]] as const) {
+  test(`a default config page opened again while "${button}" is ${fails ? "failing" : "running"} loses nothing typed there`, async () => {
+    world.sampling.a = SAVED_SAMPLING;
+    world.chat.setState({
+      setRememberedParamsForModel: (id: string, patch: Props) => pickInChat(id, patch),
+      beginForgetRememberedSampling: () => {}, forgetRememberedSamplingForModel: () => {}, hydratePersistedSettings: async () => {},
+    });
+    let finish = () => {};
+    world.server.writing = new Promise((done) => { finish = done; });
+    const first = await defaultsPage();
+    await changeAll(first);
+    await first.click(button);
+    first.close();
+
+    const view = await defaultsPage();
+    const typeMore = async () => {
+      if (view.find("Textarea")[0].props.disabled) return;
+      await view.type("typed later");
+      slider(view, "topK").onChange(6);
+      await view.settle();
+    };
+    await typeMore();
+    world.failures.sampling = fails;
+    finish();
+    await view.settle();
+    world.failures.sampling = false;
+    if (fails && view.has("Retry")) await view.click("Retry");
+    if (button === "save") assert.equal(isUnsaved(view), fails);
+    await typeMore();
+
+    const again = await defaultsPage();
+    const { prompt, topK, temperature } = await shownDefaults(again);
+    assert.deepEqual([prompt, topK], ["typed later", 6]);
+    if (button === "save") assert.equal(temperature, TYPED.temperature);
+    await again.save();
+    assert.equal(world.sampling.a.topK, 6);
+    if (button === "save") assert.equal(world.sampling.a.temperature, TYPED.temperature);
+  });
+}
 
 test("a model's default config page that could not read the saved settings still has the changes after Retry", async () => {
   await changeAll(await defaultsPage());

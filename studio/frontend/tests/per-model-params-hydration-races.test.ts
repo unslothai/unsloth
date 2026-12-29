@@ -236,4 +236,10 @@ test("what Chat files for a model it leaves does not count as picked for that mo
   assert.equal(chat().paramsByModel[left].systemPrompt, "for this model");
   assert.equal(pickedForModel(left, "systemPrompt"), true);
   assert.equal(pickedForModel(left, "maxTokens"), false);
+
+  chat().setRememberParamsPerModel(false);
+  chat().setParams({ ...chat().params, maxTokens: 512 });
+  assert.equal(pickedForModel(left, "maxTokens"), false, "Chat does not write to the model with per-model memory off");
+  chat().setRememberedParamsForModel(left, { maxTokens: 512 });
+  assert.equal(pickedForModel(left, "maxTokens"), true);
 });
