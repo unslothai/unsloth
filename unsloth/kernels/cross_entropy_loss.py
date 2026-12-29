@@ -88,7 +88,6 @@ def _cross_entropy_forward(
         logits = tl.where(mask, logits, -float("inf"))
 
     c = tl.max(logits, 0)
-    # The sum skips the label, which is added back below.
     sum_others = tl.sum(tl.where(col_offsets == label_idx, 0.0, tl.exp(logits - c)), 0)
     logsumexp = c + tl.log(sum_others)
 
