@@ -1738,7 +1738,8 @@ def _ep_save_entrypoints(level):
                 # a gathered state dict keeps every expert
                 with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                     return prior_save(*args, **kwargs)
-            if kwargs.get("push_to_hub"):
+            push = kwargs.pop("push_to_hub", False)
+            if push and not _is_peft(level):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
             _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
@@ -1754,7 +1755,11 @@ def _ep_save_entrypoints(level):
                 finally:
                     _SAVING.pop()
 
-            return _tpn()._agree_write(write)
+            result = _tpn()._agree_write(write)
+            if push and dist.get_rank() == 0:
+                from ..save import say_lora_is_not_uploaded
+                say_lora_is_not_uploaded(kwargs.get("save_directory", args[0] if args else None))
+            return result
 
         save_pretrained._unsloth_ep_save = True
         level.save_pretrained = save_pretrained
