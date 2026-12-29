@@ -778,6 +778,9 @@ type PromptQueueItem = QueuedPrompt & {
   dispatchRetries: number;
   held?: boolean;
   editDraft?: string;
+  awaitedDocuments?: Set<string>;
+  /** A document this waited for failed, so it must not go out on its own. */
+  failedDocument?: string;
   /** Sent by the queue, not a click: must not scroll the reader. */
   automatic: boolean;
 };
@@ -980,36 +983,34 @@ function liveIndexingCoversKnowledgeBases(knowledgeBaseIds: string[]) {
 }
 
 async function targetHasIndexingDocuments(item: PromptQueueItem) {
-  if (item.target.isIndexing()) {
-    return true;
-  }
+  const awaited = (item.awaitedDocuments ??= new Set());
+  const waitsFor = (documents: { id: string; filename: string; status: string }[]) => {
+    for (const doc of documents) {
+      if (indexingDocument(doc)) awaited.add(doc.id);
+      else if (awaited.delete(doc.id) && doc.status === "failed") item.failedDocument ??= doc.filename;
+    }
+    return documents.some(indexingDocument);
+  };
+  let waiting = item.target.isIndexing();
   const threadId = item.target.getDocumentThreadId();
   try {
     if (item.target.usesThreadDocuments) {
       for (const id of [threadId, item.target.getBesideThreadId?.()]) {
         if (!id) continue;
-        if (knowledgeBaseUploadCount(id) > 0) {
-          return true;
-        }
+        if (knowledgeBaseUploadCount(id) > 0) waiting = true;
         const documents = await listThreadDocuments(id);
-        if (documents.some(indexingDocument)) {
-          return true;
-        }
+        if (waitsFor(documents)) waiting = true;
       }
     }
     for (const kbId of item.target.knowledgeBaseIds) {
-      if (knowledgeBaseUploadCount(kbId) > 0) {
-        return true;
-      }
+      if (knowledgeBaseUploadCount(kbId) > 0) waiting = true;
       const kbDocuments = await listKnowledgeBaseDocuments(kbId).catch(
         (error: unknown) => {
           if (isRagClientError(error)) return [];
           throw error;
         },
       );
-      if (kbDocuments.some(indexingDocument)) {
-        return true;
-      }
+      if (waitsFor(kbDocuments)) waiting = true;
     }
     // isIndexing() misses background queues; rethrow so an unreadable row is retried.
     const queueProjectId = item.target.getQueueProjectId();
@@ -1020,18 +1021,15 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
         })
       : queueProjectId;
     if (!projectId) {
-      return false;
+      return waiting;
     }
-    if (projectWorkCount(projectId) > 0) {
-      return true;
-    }
+    if (projectWorkCount(projectId) > 0) waiting = true;
     try {
-      const projectDocuments = await listProjectDocuments(projectId);
-      return projectDocuments.some(indexingDocument);
+      return waitsFor(await listProjectDocuments(projectId)) || waiting;
     } catch (error) {
       // A project the server will not list is not waited for, else the retry never ends.
       if (isRagClientError(error)) {
-        return false;
+        return waiting;
       }
       throw error;
     }
@@ -1039,6 +1037,32 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
     // A failed status probe retries, unless RAG is unavailable on this host.
     return !useRagAvailabilityStore.getState().isUnavailable();
   }
+}
+
+/** A document can fail before the queued prompt's turn comes. */
+function learnAwaitedDocuments(item: PromptQueueItem) {
+  void targetHasIndexingDocuments(item);
+}
+
+function noteFailedDocument(threadIds: string[], filename: string) {
+  if (threadIds.length === 0) return;
+  for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
+    for (const item of run.items) {
+      if (!item.dispatched) item.failedDocument ??= filename;
+    }
+  }
+}
+
+function holdForFailedDocument(run: PromptQueueRun, filename: string) {
+  for (const item of run.items) {
+    item.failedDocument = undefined;
+    item.awaitedDocuments = undefined;
+  }
+  holdPromptQueueRun(run);
+  toast.error(translate("shell.navigation.chatQueuePaused"), {
+    description: translate("chatComposer.toast.documentFailedDescription", { name: filename }),
+  });
+  requestPromptQueuePumpIfReady();
 }
 
 function getActivePromptQueueItem(run: PromptQueueRun) {
@@ -1188,6 +1212,10 @@ async function dispatchQueuedPrompt(
   }
   const hasIndexingDocuments = await targetHasIndexingDocuments(item);
   if (!isActivePromptQueueItem(run, item, generation)) {
+    return;
+  }
+  if (item.failedDocument !== undefined) {
+    holdForFailedDocument(run, item.failedDocument);
     return;
   }
   if (isPromptQueueTargetRunning(item.target, useChatRuntimeStore.getState().runningByThreadId)) {
@@ -1866,7 +1894,10 @@ function startPromptQueue(
   const newItems = filtered.map((prompt) =>
     createQueuedPrompt(prompt, target, steering),
   );
-  for (const item of newItems) void readQueuedPromptFiles(item);
+  for (const item of newItems) {
+    void readQueuedPromptFiles(item);
+    learnAwaitedDocuments(item);
+  }
   const openRun = findPromptQueueRunByTarget(target);
   if (openRun) dropTakenOverPrompts(openRun);
   const existingRun = findPromptQueueRunByTarget(target);
@@ -4645,6 +4676,7 @@ const Composer: FC<{
   }, [aui, referenceThreadId]);
   const [pendingSend, setPendingSend] = useState(false);
   const pendingSendRef = useRef(false);
+  const sendAfterDictationRef = useRef(false);
   const cancelReplyRef = useRef<(() => void) | null>(null);
   const pendingFollowUpBehaviorRef = useRef<ComposerFollowUpBehavior>("queue");
   const waitToastRef = useRef<string | number | null>(null);
@@ -4657,6 +4689,17 @@ const Composer: FC<{
     indexingActiveRef.current = active;
     setIndexingActive(active);
   }, []);
+  const handleDocumentFailed = useCallback(
+    (filename: string) => {
+      noteFailedDocument(promptQueueThreadIds, filename);
+      if (!pendingSendRef.current && !sendAfterDictationRef.current) return;
+      cancelQueuedSendRef.current?.();
+      toast.error(translate("chatComposer.toast.messageNotSent"), {
+        description: translate("chatComposer.toast.documentFailedDescription", { name: filename }),
+      });
+    },
+    [promptQueueThreadIds],
+  );
 
   const createPromptQueueTarget = useCallback(async (): Promise<PromptQueueTarget | null> => {
     const assistantRuntime = aui.threads().__internal_getAssistantRuntime?.();
@@ -5421,7 +5464,6 @@ const Composer: FC<{
     }
   }, []);
 
-  const sendAfterDictationRef = useRef(false);
   const heldTextRef = useRef<string | null>(null);
 
   const cancelQueuedSend = useCallback(() => {
@@ -6654,9 +6696,10 @@ const Composer: FC<{
         besideProjectId={detached ? projectScope : undefined}
         besideThreadId={besideThreadId}
         onIndexingChange={handleIndexingChange}
+        onDocumentFailed={handleDocumentFailed}
       />
     ),
-    [referenceThreadId, detached, projectScope, besideThreadId, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, besideThreadId, handleIndexingChange, handleDocumentFailed],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (

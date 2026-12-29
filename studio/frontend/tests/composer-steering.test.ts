@@ -59,6 +59,8 @@ const names = [
   "handlePromptQueueRunFailed",
   "retainPendingPromptQueueItemsAfterFailure",
   "holdPromptQueueRun",
+  "noteFailedDocument",
+  "holdForFailedDocument",
   "reclaimUnacceptedPrompt",
   "unpausePromptQueueRun",
   "restorePromptQueue",
@@ -171,6 +173,7 @@ function world() {
     translate: enText,
     discardQueuedChatRunSettingsForThread: noop,
     targetHasIndexingDocuments: () => indexing(),
+    learnAwaitedDocuments: noop,
     groupRoundPending: () => false,
     isPromptQueueTakenOver: () => takenOver,
     appendQueuedPrompt: (_run: Run, item: Item) => {
@@ -181,7 +184,7 @@ function world() {
   };
   const engine = new Function(
     ...Object.keys(deps),
-    `${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, editPromptQueueItem, handleQueuedPromptAppendFailure, clearPromptQueue};`,
+    `${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, editPromptQueueItem, handleQueuedPromptAppendFailure, clearPromptQueue, noteFailedDocument};`,
   )(...Object.values(deps)) as {
     handlePromptQueueRunFailed: (
       threadId?: string,
@@ -196,6 +199,7 @@ function world() {
     ) => void;
     promptQueueRunIsHeld: (run: Run) => boolean;
     clearPromptQueue: (runId: string) => void;
+    noteFailedDocument: (threadIds: string[], filename: string) => void;
     setPromptQueueItemEditDraft: (id: string, draft: string | null) => boolean;
     editPromptQueueItem: (id: string, prompt: string) => boolean;
     handleQueuedPromptAppendFailure: (
@@ -259,6 +263,24 @@ test("a pending question holds the next prompt without polling", async () => {
   assert.equal(w.isPromptQueueRunReadyToDispatch(run), true);
   await w.dispatchQueuedPrompt(run, run.items[0]);
   assert.deepEqual(w.appended, ["later"]);
+});
+
+test("queued prompts pause when their document fails, and Resume sends them", async () => {
+  const w = world();
+  const target = makeTarget("chat", false);
+  w.startPromptQueue(["answering", "about the file", "more"], target);
+  const run = w.run();
+  run.items[0].dispatched = true;
+  w.noteFailedDocument(["chat"], "report.pdf");
+  assert.equal(run.paused, false, "the reply under way is left alone");
+  assert.equal(target.cancels, 0);
+  run.index = 1;
+  await w.dispatchQueuedPrompt(run, run.items[1]);
+  assert.deepEqual([w.appended, run.paused], [[], true]);
+  assert.deepEqual(w.errors, [enText("shell.navigation.chatQueuePaused")]);
+  w.resumePromptQueueRun(["chat"]);
+  await w.dispatchQueuedPrompt(run, run.items[1]);
+  assert.deepEqual(w.appended, ["about the file"]);
 });
 
 test("prompts another tab took over are dropped, not sent twice", async () => {

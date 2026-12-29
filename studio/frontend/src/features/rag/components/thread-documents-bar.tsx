@@ -167,12 +167,14 @@ const NO_NAMES: string[] = [];
 function KnowledgeBaseIndexingWatch({
   kbId,
   onChange,
+  onFailed,
 }: {
   kbId: string;
   onChange: (kbId: string, active: boolean) => void;
+  onFailed?: (filename: string) => void;
 }) {
   const lister = useCallback(() => listKnowledgeBaseDocuments(kbId), [kbId]);
-  const { hasIndexing, loading } = useRagDocuments({ type: "kb", kbId }, lister);
+  const { hasIndexing, loading } = useRagDocuments({ type: "kb", kbId }, lister, { onFailed });
   const active = hasIndexing || loading;
   useEffect(() => {
     onChange(kbId, active);
@@ -1038,11 +1040,13 @@ export function ThreadDocumentsBar({
   besideProjectId,
   besideThreadId = null,
   onIndexingChange,
+  onDocumentFailed,
 }: {
   threadId: string | null;
   besideProjectId?: string | null;
   besideThreadId?: string | null;
   onIndexingChange?: (active: boolean) => void;
+  onDocumentFailed?: (filename: string) => void;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
   const ragSource = useChatRuntimeStore((s) => s.ragSource);
@@ -1130,6 +1134,7 @@ export function ThreadDocumentsBar({
         }
       : null,
     lister,
+    { onFailed: onDocumentFailed },
   );
 
   const besideLister = useCallback(
@@ -1145,6 +1150,7 @@ export function ThreadDocumentsBar({
       ? { type: "thread", threadId: besideThreadId }
       : null,
     besideLister,
+    { onFailed: onDocumentFailed },
   );
 
   const projectLister = useCallback(
@@ -1166,6 +1172,7 @@ export function ThreadDocumentsBar({
   } = useRagDocuments(
     watchedProjectId ? { type: "project", projectId: watchedProjectId } : null,
     projectLister,
+    { onFailed: onDocumentFailed },
   );
 
   const kbIds = useMemo(
@@ -1193,6 +1200,7 @@ export function ThreadDocumentsBar({
   const { hasIndexing: kbIndexing, loading: kbListLoading } = useRagDocuments(
     watchedKbId ? { type: "kb", kbId: watchedKbId } : null,
     kbLister,
+    { onFailed: onDocumentFailed },
   );
 
   // Hold queued sends while any scope is indexing or on its first list.
@@ -1458,7 +1466,12 @@ export function ThreadDocumentsBar({
 
   if (kbIds.length > 0) {
     const watchers = (ragUnavailable ? [] : kbIds.slice(1)).map((id) => (
-      <KnowledgeBaseIndexingWatch key={id} kbId={id} onChange={noteKbIndexing} />
+      <KnowledgeBaseIndexingWatch
+        key={id}
+        kbId={id}
+        onChange={noteKbIndexing}
+        onFailed={onDocumentFailed}
+      />
     ));
     if (ragPanelHidden) {
       return (

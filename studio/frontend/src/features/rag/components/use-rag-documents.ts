@@ -38,6 +38,7 @@ import {
   isLinkedFolderManaged,
   terminalJobStatus,
 } from "../types/rag";
+import { createDocumentFailures } from "../lib/document-failures";
 import { UNREAD_PAGES_HELP, unreadPagesNote } from "./source-folder-copy";
 import { resolveVisionOverrides } from "./vision-overrides";
 
@@ -140,7 +141,7 @@ function reportFailureAfterLeaving(
 export function useRagDocuments(
   scope: RagDocumentScope | null,
   lister: Lister,
-  { keepFailed = false }: { keepFailed?: boolean } = {},
+  { keepFailed = false, onFailed }: { keepFailed?: boolean; onFailed?: (filename: string) => void } = {},
 ) {
   const [documents, setDocuments] = useState<TrackedDocument[]>([]);
   const [loading, setLoading] = useState(false);
@@ -149,6 +150,15 @@ export function useRagDocuments(
   const documentsRef = useRef<TrackedDocument[]>([]);
   useEffect(() => {
     documentsRef.current = documents;
+  }, [documents]);
+  const onFailedRef = useRef(onFailed);
+  useEffect(() => {
+    onFailedRef.current = onFailed;
+  }, [onFailed]);
+  const failures = useRef(createDocumentFailures());
+  useEffect(() => {
+    const failed = failures.current.shown(documents);
+    if (failed) onFailedRef.current?.(failed.filename);
   }, [documents]);
   const sigByDocId = useRef<Map<string, string>>(new Map());
   // Files only: a native drop's path token is spent on first use.
@@ -346,6 +356,8 @@ export function useRagDocuments(
               (keepFailed && !isLinkedFolderManaged(row))),
         );
         if (refreshSeq.current !== requestId) return true;
+        const failed = failures.current.listed(listed);
+        if (failed) onFailedRef.current?.(failed.filename);
         setDocuments((prev) => {
           const prevById = new Map(prev.map((p) => [p.id, p]));
           const merged = rows.map((row) => {
@@ -441,6 +453,7 @@ export function useRagDocuments(
       uploadInFlightRef.current = false;
       retryItems.current.clear();
       replacing.current.clear();
+      failures.current = createDocumentFailures();
       setUploading(false);
       // Keep synchronous so StrictMode's effect replay cannot cancel the only refresh.
       setDocuments([]);

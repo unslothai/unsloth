@@ -7,6 +7,7 @@ import { readSrc } from "./helpers/kit.ts";
 import * as droppedFolders from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import * as documentFailures from "../src/features/rag/lib/document-failures.ts";
 import { isLinkedFolderManaged, terminalJobStatus } from "../src/features/rag/types/rag.ts";
 import type {
   IndexJob,
@@ -62,6 +63,7 @@ function harness(
   const effects: Array<() => void> = [];
   let cursor = 0;
   const errors: string[] = [];
+  const failed: string[] = [];
   const infos: string[] = [];
   const uploads: string[] = [];
   const uploaded = {
@@ -109,7 +111,7 @@ function harness(
     useRagDocuments: (
       scope: RagDocumentScope | null,
       lister: () => Promise<RagDocument[]>,
-      options?: { keepFailed?: boolean },
+      options?: { keepFailed?: boolean; onFailed?: (filename: string) => void },
     ) => Hook;
   }>(
     new URL(
@@ -134,6 +136,7 @@ function harness(
         },
       },
       "../types/rag": { isLinkedFolderManaged, terminalJobStatus },
+      "../lib/document-failures": documentFailures,
       "./source-folder-copy": sourceFolderCopy,
       "../api/rag-availability": {
         useRagAvailabilityStore: {
@@ -171,6 +174,7 @@ function harness(
   );
   return {
     errors,
+    failed,
     infos,
     uploads,
     setScope(next: RagDocumentScope | null) {
@@ -178,7 +182,10 @@ function harness(
     },
     render() {
       cursor = 0;
-      const result = runHook(scope, lister, { keepFailed: options.keepFailed });
+      const result = runHook(scope, lister, {
+        keepFailed: options.keepFailed,
+        onFailed: (filename) => failed.push(filename),
+      });
       for (const effect of effects.splice(0)) effect();
       return result;
     },
@@ -354,6 +361,7 @@ test("a refresh that lists the failure first keeps the row retryable", async () 
     await uploading;
     await flush();
     hook = app.render();
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.deepEqual(
       hook.documents.map(({ id, status }) => ({ id, status })),
       [{ id: "doc", status: "failed" }],
