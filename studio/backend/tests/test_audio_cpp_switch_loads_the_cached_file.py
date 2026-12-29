@@ -138,6 +138,7 @@ def test_a_package_that_shares_its_gguf_keeps_its_own_name(monkeypatch):
         id = "org/Voice",
         repo_id = "org/Voice",
         audio_type = "audiocpp_tts",
+        exact_file = None,
         variant = acm.AudioCppVariant("raw_reference", files, "gguf/backbone.gguf"),
     )
     monkeypatch.setattr(acm, "resolve", lambda *_a, **_kw: model)
@@ -150,3 +151,67 @@ def test_a_package_that_shares_its_gguf_keeps_its_own_name(monkeypatch):
         False,
         None,
     )
+
+
+@pytest.fixture
+def splitter_loaded_offline(hub, monkeypatch):  # noqa: F811
+    """The worker config of a load whose Hub lookup failed; the Hub answers from then on."""
+    import multiprocessing
+
+    from core.inference import pc_restart_guard
+    from utils.models.model_config import ModelConfig
+
+    name = "MossFormer2-GGUF/mossformer2-ss-16k-f16.gguf"
+    spec = {"tasks": ["sep", "s2s"]}
+    _put(_snapshot(hub), name, _gguf_bytes(family = "mossformer2", spec = spec))
+    monkeypatch.setattr(audio_cpp_server, "model_runtime_problem", lambda _model: None)
+    acm.forget()
+    _id, _key, _alias, _companion, file = inf._audio_cpp_switch_target(f"{FOLDER}:ss-16k/F16")
+    config = ModelConfig.from_identifier(FOLDER, gguf_variant = file)
+    sent, notes = [], []
+
+    class Stop(Exception):
+        pass
+
+    def spawn(self, config, *_a, **_kw):
+        sent.append(config)
+        self._note_restart_guard(config)
+        raise Stop
+
+    monkeypatch.setattr(orchestrator.InferenceOrchestrator, "_spawn_subprocess", spawn)
+    monkeypatch.setattr(pc_restart_guard, "note_load", lambda _owner, *note: notes.append(note))
+    with pytest.raises(Stop):
+        orchestrator.InferenceOrchestrator().load_model(config, audio_device = "cpu")
+    assert multiprocessing.reduction.ForkingPickler.dumps(sent[0])
+    monkeypatch.delenv("HF_HUB_OFFLINE")
+    monkeypatch.setattr(acm, "_listing_cache", {})
+    monkeypatch.setattr(acm, "_hub_listing", lambda *_a: LISTED)
+    acm.forget()
+    return name, sent[0], notes[0]
+
+
+def test_the_worker_loads_the_file_the_server_picked(splitter_loaded_offline):
+    from core.inference import worker
+
+    name, sent, _note = splitter_loaded_offline
+    assert worker._build_model_config(sent).audio_cpp.variant.primary == name
+
+
+@pytest.mark.parametrize("variant", ["file", "ss-16k/F16", "sr-48k/F16"])
+def test_a_load_noted_offline_is_held_back_online(splitter_loaded_offline, monkeypatch, variant):
+    from fastapi import HTTPException
+
+    from core.inference import pc_restart_guard as guard
+    from models.inference import LoadRequest
+
+    name, _sent, (model, noted, _context) = splitter_loaded_offline
+    entry = {"model": model, "variant": noted, "context": 0, "saved": 0, "at": 0}
+    monkeypatch.setattr(guard, "_left_over", [entry])
+    monkeypatch.setattr(guard, "_went_down_hard", lambda _at: True)
+    request = LoadRequest(model_path = FOLDER, gguf_variant = name if variant == "file" else variant)
+    if variant == "sr-48k/F16":
+        assert inf._careful_after_pc_restart(request, (FOLDER,), None) is request
+        return
+    with pytest.raises(HTTPException) as refused:
+        inf._careful_after_pc_restart(request, (FOLDER,), None)
+    assert refused.value.status_code == 409

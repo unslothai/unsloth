@@ -13711,9 +13711,7 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
         from core.inference.audio_cpp_failures import problem_http_exception
         raise problem_http_exception(problem, model)
     # A short cache-only key such as F16 can name another model in the Hub's full listing.
-    ggufs = [f.path for f in model.variant.files if f.path.lower().endswith(".gguf")]
-    file = ggufs[0] if model.repo_id and len(ggufs) == 1 else None
-    return (model.id, model.variant.key, model.id, False, file)
+    return (model.id, model.variant.key, model.id, False, model.exact_file)
 
 
 def _audio_cpp_other_variant(requested: str, backend) -> bool:
@@ -21405,17 +21403,19 @@ def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> L
 
     names = (*names, request._override_alias_id)
     variant = request.gguf_variant
-    names_file = bool(
-        variant
-        and variant.lower().endswith(".gguf")
-        and audio_cpp_models.looks_like_audio_cpp(request.model_path)
-    )
-    entry = pc_restart_guard.interrupted_load(names, None if names_file else variant)
-    if entry is not None and names_file:
-        # The guard saved the file's key from the Hub listing; offline, any file of the folder counts.
-        model = audio_cpp_models.resolve(request.model_path, variant, request.hf_token)
-        if model is not None and model.from_hub:
-            entry = pc_restart_guard.interrupted_load(names, model.variant.key)
+    entry = pc_restart_guard.interrupted_load(names, variant)
+    if entry is None and variant and audio_cpp_models.looks_like_audio_cpp(request.model_path):
+        # The guard notes the file; this request, or a note from an older version, may name its key.
+        noted = pc_restart_guard.interrupted_load(names)
+        if noted is not None:
+            files = {
+                model.exact_file if model is not None else None
+                for model in (
+                    audio_cpp_models.resolve(request.model_path, name, request.hf_token)
+                    for name in (variant, noted["variant"])
+                )
+            }
+            entry = noted if len(files) == 1 and None not in files else None
     if entry is None:
         return request
     if not _load_warnings_reach_user.get():
