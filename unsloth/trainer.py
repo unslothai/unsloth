@@ -302,7 +302,8 @@ def _own_collator(collator):
             setattr(own, name, getattr(collator, name))
     if hasattr(collator, "__dict__"):
         own.__dict__ = collator.__dict__
-    if isinstance(own, UnslothVisionDataCollator) and getattr(own, "_followed", None) is None:
+    # unsloth_zoo's own collator can follow too.
+    if hasattr(type(own), "_followed") and getattr(own, "_followed", None) is None:
         own._followed = (collator, _collator_settings(collator))
     return own
 

@@ -244,6 +244,43 @@ def test_assistant_only_loss_does_not_change_another_vision_trainer(tmp_path):
     assert collator.train_on_responses_only is None
 
 
+@pytest.mark.parametrize("from_zoo", [False, True])
+def test_responses_only_does_not_change_another_vision_trainer(tmp_path, from_zoo):
+    from trl import SFTTrainer
+    from unsloth import trainer as unsloth_trainer
+    from unsloth.chat_templates import train_on_responses_only
+    from unsloth_zoo import vision_utils
+
+    if not hasattr(vision_utils, "_own_collator"):
+        pytest.skip("this unsloth_zoo masks the shared collator")
+    model, processor = _load(VLMS[2])
+    collator = (vision_utils if from_zoo else unsloth_trainer).UnslothVisionDataCollator(
+        model, processor
+    )
+
+    def trainer(only = False):
+        return SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = _config(tmp_path, only),
+            data_collator = collator,
+            train_dataset = _vision_rows(),
+        )
+
+    full, replies = trainer(), trainer()
+    before = _first_batch(full)["labels"].tolist()
+    parts = ("<start_of_turn>user\n", "<start_of_turn>model\n")
+    train_on_responses_only(replies, *parts)
+    kept = _kept(processor, _first_batch(replies))
+    assert "It is red." in kept and "What color is it?" not in kept
+    assert _first_batch(full)["labels"].tolist() == before
+    # A setting changed later still reaches the trainers that have their own collator.
+    asked = trainer(True)
+    collator.pad_to_multiple_of = 512
+    for each in (full, replies, asked):
+        assert _first_batch(each)["input_ids"].shape[1] == 512
+
+
 @pytest.mark.parametrize("max_length", [None, 4096])
 def test_settings_changed_on_the_collator_later_reach_the_batches(tmp_path, max_length):
     from trl import SFTTrainer
