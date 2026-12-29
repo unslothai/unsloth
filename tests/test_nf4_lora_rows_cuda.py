@@ -373,10 +373,15 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
         return [n for n in range(1, 300) if L.takes(n, index, lora)]
 
     try:
-        assert rows(3) == list(range(1, 33)) and rows(3, lora = False) == rows(3, env = "0") == []
-        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == []
+        assert rows(3) == list(range(1, 33)) and rows(3, env = "0") == rows(3, False, "0") == []
+        # The base alone against bitsandbytes' own product: two rows are 4% slower on an RTX 40.
+        assert rows(3, lora = False) == list(range(3, 65))
+        assert rows(2, lora = False) == list(range(2, 65)) and rows(4, lora = False) == list(
+            range(1, 65)
+        )
+        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == list(range(2, 65))
         assert rows(1) == list(range(2, 33)) and rows(1, lora = False) == rows(1, env = "0") == []
-        assert rows(5) == rows(2, lora = False) == rows(4, lora = False) == []
+        assert rows(5) == rows(5, lora = False) == []
         assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
         assert rows(1, env = "16") == rows(1, False, "16") == list(range(2, 17))
         # One row on an RTX 50: base and LoRA one by one are 1% faster. On a T4 it is no faster.
@@ -744,6 +749,13 @@ def _nested_layer(N, K):
     return w, state
 
 
+def test_a_state2_that_is_a_list_is_left_alone(stand_in):
+    w, state = _nested_layer(128, 128)
+    state.state2 = [state.state2.absmax, state.state2.code, 256]
+    assert L.nf4_lora_linear(_on_card(8, 1, 128), w, state, None, None, 0.0, base_only = True) is None
+    assert not L._FAILED and not stand_in
+
+
 def _addresses(x, w, state, bias, y):
     scales = (state.absmax, state.state2.code, state.state2.absmax, state.offset, state.code)
     return [None if t is None else t.data_ptr() for t in (x, w, *scales, bias, None, None, None)][
@@ -888,3 +900,118 @@ def test_other_cards_the_package_and_the_switch_keep_their_way(stand_in, monkeyp
     monkeypatch.setattr(U, "_SHIM_ROWS", False)  # with bitsandbytes, or UNSLOTH_SHIM_ROWS=0
     assert U.shim_most_rows(x) == 16 and U._shim_one_launch(x, w, state) is None
     assert U.SHIM_ROWS_STATS["one"] == len(stand_in) == 1
+
+
+@pytest.mark.parametrize("path", ["fast_linear_forward", "generic"])
+def test_beside_bitsandbytes_the_next_token_takes_the_short_way(stand_in, monkeypatch, path):
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(L.C, "arch", lambda index: 86)
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(U, "_nf4_lora_takes", L.takes)
+    long_way = []
+    linear = L.nf4_lora_linear
+    monkeypatch.setattr(
+        U, "_nf4_lora_linear", lambda *args: long_way.append(args[0].shape[0]) or linear(*args)
+    )
+    w, state = _nested_layer(128, 128)
+    state.dtype, bias = torch.float16, _on_card(128)
+    if path == "generic":
+        zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
+        monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda *args: "bitsandbytes")
+        monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch: False)
+        monkeypatch.setattr(D.K, "_TRITON_GEMV_EAGER", True)
+        monkeypatch.setattr(zoo, "_plain_eager", lambda x: True)
+        monkeypatch.setattr(zoo, "_on_current_cuda", lambda x: True)
+        monkeypatch.setattr(D, "_own_from", lambda device: D._NEVER)
+        monkeypatch.setattr(D.K, "_gemv_rows_cap", lambda device: 1)
+        assert D.install_generic_nf4_decode()
+        layer = SimpleNamespace(weight = w, bias = bias, compute_dtype = torch.float16)
+
+        def step(x):
+            return zoo._bnb_4bit_direct(layer, x, state)
+
+    else:
+        monkeypatch.setattr(U._dequant_cache, "_is_bnb_nf4", lambda state: True)
+        monkeypatch.setattr(
+            U, "get_lora_parameters_bias", lambda proj: (w, state, None, None, None, bias)
+        )
+
+        def step(x):
+            return U.fast_linear_forward(torch.nn.Linear(1, 1), x)
+
+    L._least_rows.cache_clear()
+    try:
+        with torch.no_grad():
+            monkeypatch.setattr(U, "_LARGE_LAYER", 0)
+            for rows in (8, 48, 1, 8, 48):
+                assert step(_on_card(rows, 1, 128)).shape == (rows, 1, 128)
+            if path == "fast_linear_forward":
+                fast_gemv = []
+                monkeypatch.setattr(
+                    U, "fast_gemv", lambda X, *args, **kwargs: fast_gemv.append(1) or X.squeeze(1)
+                )
+                assert step(_on_card(1, 1, 128)).shape[-1] == 128
+                assert fast_gemv and len(stand_in) == 5
+                monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+            assert step(_on_card(1, 1, 128)).shape == (1, 1, 128)
+            if path == "generic":
+                assert step(_on_card(1, 8, 128)) == "bitsandbytes"
+        assert long_way == [8, 48, 1] and len(stand_in) == 6
+        with torch.enable_grad():
+            step(_on_card(8, 1, 128))
+        assert long_way == [8, 48, 1, 8]
+    finally:
+        L._least_rows.cache_clear()
+
+
+@pytest.fixture
+def beside_bitsandbytes(monkeypatch):
+    zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
+    monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda layer, x, state: x @ layer.dense)
+    monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: None)
+    assert D.install_generic_nf4_decode()
+    return zoo
+
+
+def _answered_before(rows, launches):
+    w, state = _nested_layer(128, 128)
+    plain = lambda t: t.as_subclass(torch.Tensor)
+    w, state.absmax, state.code, state.offset = map(
+        plain, (w, state.absmax, state.code, state.offset)
+    )
+    state.state2.code, state.state2.absmax = plain(state.state2.code), plain(state.state2.absmax)
+    of = (w.data_ptr(), None, torch.float32, torch.device("cpu"), state.absmax, state.state2.code,
+          state.state2.absmax, state.offset, state.code, 128, 128, [], torch.Tensor)  # fmt: skip
+    state.__dict__[U._AGAIN] = L._Kept(
+        {"of": of, rows * 128: (lambda *a: launches.append(a), rows, 1)}
+    )
+    layer = SimpleNamespace(weight = w, bias = None, compute_dtype = torch.float32, dense = torch.eye(128))
+    return layer, state
+
+
+def test_a_compiled_forward_never_meets_the_kept_launch(beside_bitsandbytes):
+    launches, x = [], torch.randn(8, 1, 128)
+    layer, state = _answered_before(8, launches)
+
+    def step(x):
+        return beside_bitsandbytes._bnb_4bit_direct(layer, x, state)
+
+    with torch.no_grad():
+        out = torch.compile(step, backend = "eager", fullgraph = True)(x)
+        assert torch.equal(out, x) and not launches
+        step(x)
+    assert len(launches) == 1
+
+
+def test_every_layer_of_a_generic_chain_takes_the_kept_launch(beside_bitsandbytes):
+    launches = []
+    layers = [_answered_before(8, launches) for _ in range(12)]
+    with torch.no_grad():
+        for _ in range(4):
+            x = torch.randn(8, 1, 128)
+            for layer, state in layers:
+                x = beside_bitsandbytes._bnb_4bit_direct(layer, x, state)
+    assert len(launches) == 48
