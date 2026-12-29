@@ -2347,7 +2347,15 @@ def test_restored_fork_keeps_one_copy_on_source_removal(stats_db, prune):
     assert _usage_view()["totals"]["totalTokens"] == expected
 
 
-def test_fork_preserves_distinct_replies_with_the_same_timestamp(stats_db):
+def _simulate_legacy_fork():
+    with closing(studio_db.get_connection()) as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'chat_usage_links'").fetchone():
+            conn.execute("DELETE FROM chat_usage_links")
+            conn.commit()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_fork_preserves_distinct_replies_with_the_same_timestamp(stats_db, legacy):
     start = datetime.now() - timedelta(hours = 1)
     with closing(studio_db.get_connection()) as conn:
         _seed_thread(conn, "root", "m", [(start, _metadata(100, 50)), (start, _metadata(200, 50))])
@@ -2357,6 +2365,8 @@ def test_fork_preserves_distinct_replies_with_the_same_timestamp(stats_db):
         )
         conn.commit()
     studio_db.fork_chat_thread("root", "root-a1", "fork", _ms(start) + 40000, iter("abcd").__next__)
+    if legacy:
+        _simulate_legacy_fork()
     assert len(studio_db.list_chat_messages("fork")) == 4
     studio_db.sync_chat_messages(
         "root",
@@ -2377,12 +2387,7 @@ def test_reparented_fork_passes_on_archived_ownership(stats_db, legacy):
         conn.commit()
     studio_db.fork_chat_thread("root", None, "mid", _ms(start) + 20000, iter("ab").__next__)
     if legacy:
-        with closing(studio_db.get_connection()) as conn:
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name = 'chat_usage_links'"
-            ).fetchone():
-                conn.execute("DELETE FROM chat_usage_links")
-                conn.commit()
+        _simulate_legacy_fork()
     studio_db.fork_chat_thread("mid", None, "leaf", _ms(start) + 30000, iter("cd").__next__)
     studio_db.sync_chat_messages("mid", [], prune_missing = True, deleted_message_ids = ["a", "b"])
     assert _usage_view()["totals"]["totalTokens"] == 150

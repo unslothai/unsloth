@@ -256,11 +256,14 @@ def _usage_role(role: str) -> str:
 
 
 _FORK_ANCESTRY = """
-    WITH RECURSIVE ancestry(tid, mid) AS (
-        SELECT id, fork_boundary_message_id FROM chat_threads WHERE fork_boundary_message_id IS NOT NULL
+    WITH RECURSIVE ancestry(tid, mid, source, original) AS (
+        SELECT id, fork_boundary_message_id, forked_from_thread_id, forked_from_message_id
+        FROM chat_threads WHERE fork_boundary_message_id IS NOT NULL
         UNION
-        SELECT m.thread_id, m.parent_id FROM chat_messages m
-        JOIN ancestry a ON m.id = a.mid AND m.thread_id = a.tid WHERE m.parent_id IS NOT NULL
+        SELECT a.tid, m.parent_id, a.source, p.parent_id FROM ancestry a
+        JOIN chat_messages m ON m.id = a.mid AND m.thread_id = a.tid
+        LEFT JOIN chat_messages p ON p.id = a.original AND p.thread_id = a.source
+        WHERE m.parent_id IS NOT NULL
     )
 """
 
@@ -289,9 +292,10 @@ def _fork_clones(
         SELECT m.id, m.thread_id, t.forked_from_thread_id, m.created_at, m.role, c.usage_id,
                CASE WHEN c.usage_id IS NOT NULL THEN
                    (SELECT id FROM chat_messages WHERE id = c.usage_id)
+               WHEN p.id IS NOT NULL THEN p.id
                ELSE
-                   (SELECT p.id FROM chat_messages p WHERE p.thread_id = t.forked_from_thread_id
-                    AND p.created_at = m.created_at AND p.role = m.role ORDER BY p.id LIMIT 1)
+                   (SELECT s.id FROM chat_messages s WHERE s.thread_id = t.forked_from_thread_id
+                    AND s.created_at = m.created_at AND s.role = m.role ORDER BY s.id LIMIT 1)
                END,
                CASE WHEN c.usage_id IS NOT NULL THEN
                    (SELECT usage_id FROM chat_usage_history WHERE usage_id = c.usage_id)
@@ -301,9 +305,12 @@ def _fork_clones(
                END
         FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
         LEFT JOIN chat_usage_links c ON c.message_id = m.id
+        LEFT JOIN ancestry f ON f.tid = m.thread_id AND f.mid = m.id
+        LEFT JOIN chat_messages p ON p.id = f.original AND p.thread_id = f.source
+            AND p.created_at = m.created_at AND p.role = m.role
         WHERE c.usage_id IS NOT NULL OR (t.forked_from_thread_id IS NOT NULL AND (
             (t.fork_boundary_message_id IS NULL AND m.created_at < t.created_at)
-            OR (t.id, m.id) IN ancestry))
+            OR f.mid IS NOT NULL))
         ORDER BY m.thread_id
         """
     ):
@@ -525,7 +532,7 @@ def _restored_usage(conn, clones, kept):
     for mid, tid, pair, role, raw, stamp, inherited in conn.execute(
         _FORK_ANCESTRY
         + """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json, m.created_at,
-                  (t.id, m.id) IN ancestry AS inherited
+                  (t.id, m.id) IN (SELECT tid, mid FROM ancestry) AS inherited
            FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
            WHERE instr(m.metadata_json, '"usageSourceId"') > 0
            ORDER BY inherited, COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""
