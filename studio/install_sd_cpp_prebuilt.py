@@ -1307,6 +1307,11 @@ def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
         "try:\n"
         "    ctypes.CDLL(sys.argv[1], **({'winmode': 8} if sys.platform == 'win32' else {}))\n"
         "except OSError as e:\n"
+        # 193: an ARM64 module under an x64 Python, which sd-cli itself can load, or a damaged file.
+        "    if getattr(e, 'winerror', 0) == 193:\n"
+        "        with open(sys.argv[1], 'rb') as f: head = f.read(4096)\n"
+        "        pe = int.from_bytes(head[60:64], 'little')\n"
+        "        if head[pe:pe + 6] == b'PE\\0\\0\\x64\\xaa': sys.exit(0)\n"
         "    print(e); sys.exit(3)\n"
     )
     try:

@@ -177,6 +177,7 @@ export const ko = {
     modelReady: "{model} 편집 준비 완료",
     failedModel: "{model} 준비에 실패했습니다",
     moreModels: "모든 모델과 설정으로 편집",
+    getAnother: "다른 모델 다운로드",
     thisComputer: "이 컴퓨터",
     connected: "연결됨",
     addReference: "참조 이미지 추가",
@@ -3346,19 +3347,20 @@ export const ko = {
       fullInstall: {
         label: "설치 유형",
         description:
-          "채팅 전용(GGUF). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
+          "가벼운 설치(GGUF). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
         descriptionMlx:
-          "채팅 전용(GGUF/MLX). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
+          "가벼운 설치(GGUF/MLX). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
         descriptionCpu:
-          "채팅 전용(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
+          "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
         confirmTitle: "전체 설치로 업그레이드할까요?",
         confirmDescription:
-          "이 채팅 전용 설치는 GGUF 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 가벼운 설치는 GGUF 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmDescriptionMlx:
-          "이 채팅 전용 설치는 GGUF/MLX 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 가벼운 설치는 GGUF/MLX 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmDescriptionCpu:
-          "이 채팅 전용 설치는 GGUF 모델을 실행합니다. 이 컴퓨터에서 지원되는 GPU를 찾지 못했으므로 전체 설치는 CPU용 PyTorch를 추가하여 CPU에서 학습할 수 있게 합니다. CPU 학습은 GPU 학습보다 훨씬 느립니다. 디스크 공간이 5GB 이상 필요하며 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 가벼운 설치는 GGUF 모델을 실행합니다. 이 컴퓨터에서 지원되는 GPU를 찾지 못했으므로 전체 설치는 CPU용 PyTorch를 추가하여 CPU에서 학습할 수 있게 합니다. CPU 학습은 GPU 학습보다 훨씬 느립니다. 디스크 공간이 5GB 이상 필요하며 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+        runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
         confirmAction: "업그레이드",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
@@ -3371,8 +3373,6 @@ export const ko = {
         confirmTitle: "이 설치를 복구할까요?",
         confirmDescription:
           "서버를 중지하고 설치 프로그램을 다시 실행하여 이 컴퓨터의 GPU에 맞는 PyTorch를 다시 설치합니다. 채팅과 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
-        confirmDescriptionChatOnly:
-          "서버를 중지하고 설치 프로그램을 다시 실행합니다. 이 설치는 채팅 전용이므로 설치 프로그램이 PyTorch를 포함한 전체 설치로도 업그레이드합니다(총 수 GB). 채팅과 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmAction: "지금 복구",
         recommendedTorch:
           "복구 권장: 이 설치의 PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었습니다.",
@@ -6572,6 +6572,11 @@ export const ko = {
       knowledgeBaseHint: "새 채팅이 답변하기 전에 검색하는 문서입니다.",
       noKnowledgeBase: "없음",
       missingKnowledgeBase: "더 이상 존재하지 않는 지식 베이스",
+      folder: "폴더",
+      folderHint: "새 채팅이 이 프로젝트의 파일, 소스, 작업 폴더를 함께 사용합니다.",
+      noFolder: "없음",
+      newFolder: "새 폴더",
+      missingFolder: "더 이상 존재하지 않는 폴더",
       replyLanguage: "답변 언어",
       replyLanguageHint: "비워 두면 각 메시지의 언어로 답변합니다.",
       replyLanguagePlaceholder: "예: 스페인어",
@@ -7860,7 +7865,7 @@ export const ko = {
     checking: "확인 중...",
     installPrompt: "Unsloth를 설치하려면 시작하기를 클릭하세요.",
     getStarted: "시작하기",
-    chatOnly: "채팅 전용: 더 작은 설치 용량, 학습 기능 없음",
+    includeTraining: "학습 기능도 설치(약 5 GB). 나중에 추가할 수 있습니다.",
     installLocation: "설치 위치:",
     changeLocation: "변경",
     useDefaultLocation: "기본값 사용",
@@ -7900,6 +7905,7 @@ export const ko = {
         "이 컴퓨터의 GPU에 맞는 PyTorch와 라이브러리를 다운로드하는 중입니다. 몇 분 정도 걸릴 수 있습니다.",
       wontTakeLong: "금방 끝납니다.",
       upgradeFailed: "전체 설치로 업그레이드할 수 없습니다",
+      keepCurrent: "추가하지 않고 Unsloth 계속 사용",
       updateFailed: "업데이트 실패",
     },
     closing: "Unsloth Desktop을 닫는 중...",
@@ -8156,6 +8162,7 @@ export const ko = {
       ram: "RAM {size}GB",
       chat: "채팅",
       train: "학습",
+      trainLater: "학습(나중에 추가)",
       image: "이미지 생성",
       video: "동영상 생성",
     },
@@ -9394,6 +9401,7 @@ export const ko = {
       noModels: "모델 없음",
       ggufMlxOnly: "이 기기에서는 GGUF 및 MLX 모델만 실행할 수 있습니다.",
       ggufOnly: "이 기기에서는 GGUF 모델만 실행할 수 있습니다.",
+      needsFullInstall: "이 설치는 GGUF 모델을 실행합니다. Safetensors 모델에는 전체 설치가 필요합니다.",
     },
     connections: {
       fallbackName: "제공업체",

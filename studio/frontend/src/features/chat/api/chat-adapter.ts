@@ -647,7 +647,7 @@ import {
 import {
   isDurableRunCandidate,
   noteRequestNotStored,
-  requestWasNotStored,
+  requestIsNotStored,
   turnRequiresLegacyStream,
 } from "./durable-gate";
 import {
@@ -8289,7 +8289,7 @@ export function createOpenAIStreamAdapter(
               // Keyed on `enabled_tools`, never `requestPayload.tools`: see durable-gate.ts.
               if (
                 turnRequiresLegacyStream(requestPayload) ||
-                requestWasNotStored(resolvedThreadId!, requestPayload)
+                requestIsNotStored(resolvedThreadId!, requestPayload)
               ) {
                 generationDecision = "legacy";
               } else {

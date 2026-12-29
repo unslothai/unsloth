@@ -3,12 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useImageCatalog } from "@/features/media-catalog/use-media-catalog";
-import { modelDisplayName } from "@/features/model-picker";
-import { curatedDisplayNameFor } from "@/features/model-picker/components/model-selector/model-catalog";
-import { withLoadedPrecision } from "@/features/model-picker/components/model-selector/loaded-precision-trigger";
-import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
-import { loadedTransformerPrecisionLabel } from "@/lib/resolved-precision";
+import { loadedMediaName, mediaModelName } from "@/lib/loaded-media-name";
 
 import {
   type ChatImageModel,
@@ -43,33 +38,26 @@ export function editWorkflow(workflows: readonly string[] | null | undefined): E
   return workflows?.includes("edit") ? "edit" : workflows?.includes("reference") ? "reference" : null;
 }
 
-type NameOf = (repo: string) => string;
-
-function loadedModel(status: DiffusionStatus | null, nameOf: NameOf): EditModel | null {
+function loadedModel(status: DiffusionStatus | null): EditModel | null {
   if (!status?.loaded || status.yours === false || !editWorkflow(status.workflows)) return null;
-  const name = nameOf(status.display_repo_id ?? status.repo_id ?? "");
-  const { name: label } = withLoadedPrecision({ name }, loadedTransformerPrecisionLabel(status));
-  return { kind: "loaded", id: `local:${status.repo_id}:${status.gguf_filename ?? ""}`, label, detail: status.gguf_variant ?? null, status };
+  const { name = "", quant = null } = loadedMediaName(status) ?? {};
+  return { kind: "loaded", id: `local:${status.repo_id}:${status.gguf_filename ?? ""}`, label: name, detail: quant, status };
 }
 
 export function editModels(
   status: DiffusionStatus | null,
   downloaded: readonly ChatImageModel[],
   connected: readonly ConnectedImageModel[],
-  nameOf: NameOf,
 ): EditModel[] {
-  const loaded = loadedModel(status, nameOf);
+  const loaded = loadedModel(status);
   return [
     ...(loaded ? [loaded] : []),
     ...downloaded
       .filter((model) => !(loaded && model.loaded))
-      .map((source): EditModel => ({
-        kind: "downloaded",
-        id: `local:${source.model_path}:${source.gguf_filename ?? ""}`,
-        label: nameOf(source.repo_id ?? source.name),
-        detail: source.quant,
-        source,
-      })),
+      .map((source): EditModel => {
+        const { name, quant } = mediaModelName(source.repo_id ?? source.model_path, source.gguf_filename, source.quant);
+        return { kind: "downloaded", id: `local:${source.model_path}:${source.gguf_filename ?? ""}`, label: name, detail: quant, source };
+      }),
     ...connected
       .filter((model) => !model.remote || editWorkflow(model.remote.workflows))
       .map((source): EditModel => ({
@@ -85,17 +73,37 @@ export function editModels(
 export const arrivingModel = ({ offer: { id, label, detail }, ready }: EditDownload): EditModel => ({ kind: "arriving", id, label, detail, ready });
 
 /** Never a connected model in place of a local pick: the picture would leave this computer, and may cost money. */
-export function chosenModel(models: readonly EditModel[], picked: string | null, listed: boolean): EditModel | null {
-  const own = models.find((option) => option.id === picked);
-  if (own) return own;
+export function chosenModel(models: readonly EditModel[], picked: EditPick | null, listed: boolean): EditModel | null {
+  const own = models.find((option) => option.id === picked?.id);
+  const loaded = loadedId(models);
+  if (own && (loaded === null || loaded === own.id || loaded === picked?.over)) return own;
   const first = models[0];
-  if (!first || (first.kind === "connected" && (!listed || picked?.startsWith("local:")))) return null;
+  if (!first || (first.kind === "connected" && (!listed || picked?.id.startsWith("local:")))) return null;
   return first;
 }
 
-function readPick(): string | null {
+/** A pick holds until another model that edits is loaded; `over` is the one that was loaded when it was made. */
+export interface EditPick {
+  id: string;
+  over: string | null;
+}
+
+export const loadedId = (models: readonly EditModel[]) => models.find(({ kind }) => kind === "loaded")?.id ?? null;
+
+export function storedPick(text: string | null): EditPick | null {
+  if (!text) return null;
+  if (!text.startsWith("{")) return { id: text, over: null };
   try {
-    return localStorage.getItem(PICK_KEY);
+    const { id, over } = JSON.parse(text) as Partial<EditPick>;
+    return typeof id === "string" ? { id, over: over ?? null } : null;
+  } catch {
+    return null;
+  }
+}
+
+function readPick(): EditPick | null {
+  try {
+    return storedPick(localStorage.getItem(PICK_KEY));
   } catch {
     return null;
   }
@@ -109,14 +117,6 @@ export function useEditModels(busy: boolean) {
   const [picked, setPicked] = useState(readPick);
   const { models: connected } = useImageConnections();
   const arriving = useEditDownload((state) => state.now);
-  const catalog = useImageCatalog();
-  const host = useHostClass();
-  const dense = useDenseQuantSchemes();
-  const slow = useSlowMediaRows();
-  const nameOf = useCallback(
-    (repo: string) => curatedDisplayNameFor(repo, catalog, host, dense, slow) ?? modelDisplayName(repo),
-    [catalog, host, dense, slow],
-  );
   const refresh = useCallback(async () => {
     const [now, onDisk] = await Promise.allSettled([getDiffusionStatus(), listChatImageModels(true)]);
     if (now.status === "fulfilled") setStatus(now.value);
@@ -128,17 +128,20 @@ export function useEditModels(busy: boolean) {
     if (!busy && !arriving) void refresh();
   }, [busy, arriving, refresh]);
   const models = useMemo(
-    () => [...(arriving ? [arrivingModel(arriving)] : []), ...editModels(status, downloaded, connected, nameOf)],
-    [arriving, status, downloaded, connected, nameOf],
+    () => [...(arriving ? [arrivingModel(arriving)] : []), ...editModels(status, downloaded, connected)],
+    [arriving, status, downloaded, connected],
   );
   const model = chosenModel(models, picked, listed);
-  const pick = (id: string) => {
-    setPicked(id);
+  const loaded = loadedId(models);
+  const keep = useCallback((next: EditPick) => {
+    setPicked(next);
     try {
-      localStorage.setItem(PICK_KEY, id);
+      localStorage.setItem(PICK_KEY, JSON.stringify(next));
     } catch {
     }
-  };
+  }, []);
+  if (picked && loaded === picked.id && picked.over !== loaded) setPicked({ id: loaded, over: loaded });
+  const pick = (id: string) => keep({ id, over: loaded });
   return { models, model, known, pick };
 }
 

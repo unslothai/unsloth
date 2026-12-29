@@ -139,6 +139,14 @@
       "reason": "Imports a name from the constant _TORCHAO_INTMM_MODULES tuple (torchao's safe_int_mm homes); never a model, request or download name."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_load_stop.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "Module name comes from _LIBRARY_STEPS, a fixed tuple in this file, not from a model, request or download."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_minimax_h3_image.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -649,6 +657,14 @@
       "digest": "01b003571a7b15a2",
       "count": 1,
       "reason": "Loads mapper.py from the installed unsloth package, located via find_spec."
+    },
+    {
+      "file": "studio/backend/utils/native_parts.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "f4a2664d0a7688a2",
+      "count": 1,
+      "reason": "Loads constants.py (plain tables) of the installed gguf package, located via find_spec, because importing the package loads NumPy."
     },
     {
       "file": "studio/backend/utils/native_path_leases.py",

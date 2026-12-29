@@ -4,35 +4,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { withLoadedPrecision } from "../src/features/model-picker/components/model-selector/loaded-precision-trigger.ts";
-import {
-  VIDEO_CATALOG,
-  catalogToModelOptions,
-} from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { clipPrecisionSelection } from "../src/lib/clip-precision.ts";
-import { loadedTransformerPrecisionLabel } from "../src/lib/resolved-precision.ts";
+import { loadedMediaName } from "../src/lib/loaded-media-name.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const WAN = "Wan-AI/Wan2.2-TI2V-5B-Diffusers";
 const VIDEO = readSrc("features/video/video-page.tsx");
 
 function header(extra: Record<string, unknown>) {
-  const option = catalogToModelOptions(VIDEO_CATALOG, "dense-quant", ["fp8", "int8"]).find((o) => o.id === WAN);
-  assert.ok(option, "Wan 2.2 TI2V 5B row");
   const status = { loaded: true, repo_id: WAN, dtype: "bfloat16", model_kind: "pipeline", ...extra };
-  return withLoadedPrecision(option, loadedTransformerPrecisionLabel(status as never));
+  return loadedMediaName(status as never);
 }
 
 test("an FP8 load of the BF16 Wan row reads FP8, a dense load BF16", () => {
-  assert.equal(header({ transformer_quant: "fp8" }).descriptionSuffix, "FP8");
-  assert.equal(header({ transformer_quant: null }).descriptionSuffix, "BF16");
+  assert.equal(header({ transformer_quant: "fp8" })?.quant, "FP8");
+  assert.equal(header({ transformer_quant: null })?.quant, "BF16");
 });
 
-test("the video ModelSelector passes the loaded precision, as the Images page does", () => {
+test("the video ModelSelector passes the loaded name and quant, as the Images page does", () => {
   const selector = VIDEO.slice(VIDEO.indexOf('triggerDataTour="video-model"'));
   assert.match(
     selector.slice(0, selector.indexOf("/>")),
-    /loadedPrecisionOverride=\{!hosted && busy !== "unloading" \? loadedTransformerPrecisionLabel\(status\) : null\}/,
+    /loadedName=\{!hosted && busy !== "unloading" \? loadedName : null\}\s+loadedGgufVariantOverride=\{loadedVariant\}/,
   );
 });
 

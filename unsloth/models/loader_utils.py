@@ -4075,10 +4075,25 @@ def _is_fp8_weight_quant_config(quant):
     return False
 
 
-def _float8_tensor_linear(X, weight, bias):
-    """One torchao FP8 layer: 128 x 128 scales run in Unsloth's kernel, other layouts in torchao's."""
-    from ..kernels.utils import Float8Tensor, float8_block_linear
+def _remember_torchao_kernel_package():
+    import torchao.utils
+    for name in ("_is_mslk_available", "_is_fbgemm_gpu_genai_available"):
+        search = getattr(torchao.utils, name, None)
+        if search is None or hasattr(search, "_unsloth_answer"):
+            continue
+        answer = search()
 
+        def remembered(answer = answer):
+            return answer
+
+        remembered._unsloth_answer = answer
+        for module_name, module in list(sys.modules.items()):
+            if module_name.startswith("torchao.") and getattr(module, name, None) is search:
+                setattr(module, name, remembered)
+
+
+def _float8_tensor_linear(X, weight, bias):
+    from ..kernels.utils import Float8Tensor, float8_block_linear
     out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
     return torch.nn.functional.linear(X, weight, bias) if out is None else out
 
@@ -4106,7 +4121,12 @@ def _float8_tensor_linear_forward(self, input):
         # Falcon adds to the result in place, which autograd refuses on a view.
         return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
-        return torch.nn.functional.linear(input, self.weight, self.bias)
+        from ..kernels.utils import Float8Tensor, float8_row_linear
+
+        out = None
+        if not torch.is_grad_enabled() and isinstance(self.weight, Float8Tensor):
+            out = float8_row_linear(input, self.weight, self.bias)
+        return torch.nn.functional.linear(input, self.weight, self.bias) if out is None else out
     return _float8_tensor_linear(input, self.weight, self.bias)
 
 
@@ -4194,6 +4214,10 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         runs_as_plain_linear,
     )
 
+    try:
+        _remember_torchao_kernel_package()
+    except Exception:
+        pass
     decode_raw_read_leaves(model)
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
@@ -7968,25 +7992,27 @@ def _offline_aware_load(fn):
     return _wrapper
 
 
-def _has_local_tokenizer_files(path):
+def _has_tokenizer_files(has):
     """BPE vocab.json needs merges.txt; special_tokens_map.json is not required."""
     return (
-        os.path.exists(os.path.join(path, "tokenizer.json"))
-        or os.path.exists(os.path.join(path, "tokenizer.model"))
-        or (
-            os.path.exists(os.path.join(path, "vocab.json"))
-            and os.path.exists(os.path.join(path, "merges.txt"))
-        )
-        or os.path.exists(os.path.join(path, "vocab.txt"))
-        or os.path.exists(os.path.join(path, "spiece.model"))
+        has("tokenizer.json")
+        or has("tokenizer.model")
+        or (has("vocab.json") and has("merges.txt"))
+        or has("vocab.txt")
+        or has("spiece.model")
     )
+
+
+def _has_local_tokenizer_files(path):
+    return _has_tokenizer_files(lambda name: os.path.exists(os.path.join(path, name)))
+
+
+_PROCESSOR_FILES = ("processor_config.json", "preprocessor_config.json")
 
 
 def _has_local_processor_files(path):
     """A VLM needs one of these configs to build AutoProcessor; tokenizer files alone are not enough."""
-    return os.path.exists(os.path.join(path, "processor_config.json")) or os.path.exists(
-        os.path.join(path, "preprocessor_config.json")
-    )
+    return any(os.path.exists(os.path.join(path, name)) for name in _PROCESSOR_FILES)
 
 
 def _resolve_hub_repo_local_dir(
@@ -8123,15 +8149,72 @@ def _load_pretrained_tokenizer_fast(
     )
 
 
+def _hub_adapter_tokenizer_name(
+    repo_id,
+    require_processor = False,
+    trust_remote_code = False,
+    **hub_kwargs,
+):
+    lfo = bool(hub_kwargs.pop("local_files_only", False)) or _env_says_offline()
+    files = None
+    if not lfo:
+        try:
+            revision, token = hub_kwargs.get("revision"), hub_kwargs.get("token")
+            siblings = _load_model_info(repo_id, revision, token).siblings
+            if siblings and len(siblings) < _LISTING_TRUST_LIMIT:
+                files = {sibling.rfilename for sibling in siblings}
+            else:
+                from huggingface_hub.hf_api import HfApi, RepoFile
+                tree = HfApi().list_repo_tree(repo_id, revision = revision, token = token)
+                files = {entry.path for entry in tree if isinstance(entry, RepoFile)}
+        except Exception:
+            pass
+    if files is None:
+        name = _resolve_hub_repo_local_dir(
+            repo_id, filenames = ("tokenizer_config.json",), **hub_kwargs
+        )
+        if not name or not _has_local_tokenizer_files(name):
+            return None
+        if require_processor and not _has_local_processor_files(name):
+            return None
+    else:
+        if "tokenizer_config.json" not in files or not _has_tokenizer_files(files.__contains__):
+            return None
+        if require_processor and files.isdisjoint(_PROCESSOR_FILES):
+            return None
+        name = repo_id
+    if transformers_version >= Version("5.0.0"):
+        return name
+    try:
+        from transformers import AutoTokenizer
+        AutoTokenizer.from_pretrained(
+            name, local_files_only = lfo, trust_remote_code = trust_remote_code is True, **hub_kwargs
+        )
+    except Exception:
+        print(
+            f"Unsloth: Transformers {transformers_version} could not read the tokenizer for "
+            f"{repo_id}. Using the base model's tokenizer."
+        )
+        return None
+    return name
+
+
 def _resolve_checkpoint_tokenizer_name(
     old_model_name,
     kwargs,
     require_processor = False,
+    hub_adapter = None,
+    fast_inference = False,
 ):
     """Always pops tokenizer_name from kwargs, since callers also pass it explicitly downstream."""
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
+    if hub_adapter is not None and not os.path.isdir(old_model_name):
+        # load_vllm uses the base tokenizer and accepts no separate tokenizer or revision.
+        if fast_inference:
+            return None
+        return _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
     has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
     if not (has_config and _has_local_tokenizer_files(old_model_name)):
         return None

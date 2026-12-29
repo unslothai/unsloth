@@ -878,28 +878,34 @@ pub fn run_install(
     run_install_with_event_mode(app, state, diagnostics, InstallEventMode::Full, None, env)
 }
 
-/// `upgrade_torch` (manual repair) allows a newer PyTorch; startup auto-repair keeps the current one.
+/// `manual` allows a newer PyTorch (startup auto-repair keeps the current one); only `full_install` adds it.
 pub(crate) fn run_install_for_repair(
     app: AppHandle,
     state: InstallState,
     diagnostics: DiagnosticsState,
     repair_group_id: String,
-    upgrade_torch: bool,
+    manual: bool,
+    full_install: bool,
 ) -> Result<(), String> {
+    let recorded_light =
+        crate::studio_home::studio_root().is_some_and(|root| recorded_no_torch(&root));
     run_install_with_event_mode(
         app,
         state,
         diagnostics,
         InstallEventMode::Repair,
         Some(repair_group_id),
-        InstallerEnv {
-            upgrade_torch,
-            skip_long_paths: false,
-            // The manual repair is the user asking for PyTorch back, so it never sets no_torch.
-            no_torch: !upgrade_torch
-                && crate::studio_home::studio_root().is_some_and(|root| recorded_no_torch(&root)),
-        },
+        repair_env(manual, full_install, recorded_light),
     )
+}
+
+fn repair_env(manual: bool, full_install: bool, recorded_light: bool) -> InstallerEnv {
+    let no_torch = recorded_light && !full_install;
+    InstallerEnv {
+        upgrade_torch: (manual || full_install) && !no_torch,
+        skip_long_paths: false,
+        no_torch,
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1609,6 +1615,19 @@ mod tests {
             installer_env(InstallerEnv::default()),
             vec![("UNSLOTH_NO_TORCH", "0")]
         );
+    }
+
+    #[test]
+    fn only_an_upgrade_adds_torch_to_a_light_install() {
+        let vars = |manual, full, light| installer_env(repair_env(manual, full, light));
+        let light = vec![("UNSLOTH_NO_TORCH", "1")];
+        let full = vec![("UNSLOTH_TORCH_UPGRADE", "1"), ("UNSLOTH_NO_TORCH", "0")];
+        assert_eq!(vars(false, false, true), light);
+        assert_eq!(vars(true, false, true), light);
+        assert_eq!(vars(true, true, true), full);
+        assert_eq!(vars(true, false, false), full);
+        assert_eq!(vars(true, true, false), full);
+        assert_eq!(vars(false, false, false), vec![("UNSLOTH_NO_TORCH", "0")]);
     }
 
     #[test]

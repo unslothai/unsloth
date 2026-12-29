@@ -60,12 +60,12 @@ export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
 export { useOverPictures } from "./over-pictures";
 export { promptKindOf } from "./saved-prompts";
 export { SortByMenu } from "./sort-by";
-export { TRAIN_TOOL, useTrainBlocked } from "./create-tools";
+export { TRAIN_TOOL, useTrainBlocked, useTrainNeedsPyTorch } from "./create-tools";
 export { DictateButton } from "./dictate-button";
 export { CreateNews } from "./create-news";
 export { usePromptHistory } from "./prompt-history";
-export { showComposer, useCreateView, useLeaveFavorites, useOnlyFavorites } from "./create-store";
-export { PictureGrid, PictureStrip } from "./picture-thumbs";
+export { panelShown, showComposer, useCreateView, useLeaveFavorites, useOnlyFavorites } from "./create-store";
+export { PictureGrid, PictureStrip, thumbClass } from "./picture-thumbs";
 export {
   type FormSettings,
   ModelSettingsBar,

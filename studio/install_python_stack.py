@@ -3882,19 +3882,25 @@ def _ensure_venv_pip() -> bool:
 
 
 def _ensure_xpu_triton() -> None:
-    """Generic and torch XPU triton share package `triton`, so the wrong one can win."""
+    """PyPI's triton and the one torch's XPU / ROCm wheels bring share package `triton`, so the wrong one can win."""
     if NO_TORCH or IS_MACOS:
         return
     if IS_WINDOWS and _handover_torch_flavor_tag():
         return
+    family, gpu = "xpu", "Intel XPU"
     pin = _explicit_xpu_torch_index_url()
     if pin is None:
+        label = _installed_torch_version_label().lower()
+        rocm = re.search(r"\+(rocm\d+\.\d+)$", label)
         # A lapsed xpu pin's leftover +xpu wheel then counts as the pin.
-        if "+xpu" not in _installed_torch_version_label().lower():
-            return
-        pin = _pytorch_whl_leaf_url("xpu")
+        if "+xpu" in label:
+            pin = _pytorch_whl_leaf_url("xpu")
+        elif rocm:
+            family, gpu = "rocm", "AMD ROCm"
+            pin = _explicit_rocm_torch_index_url() or _pytorch_whl_leaf_url(rocm[1])
         if pin is None:
             return
+    harm = f"it shadows torch {family.upper()} triton, so torch.compile may not work on this GPU"
 
     try:
         probe = subprocess.run(
@@ -3924,21 +3930,22 @@ def _ensure_xpu_triton() -> None:
     out = probe.stdout.decode(errors = "replace")
     spec = next((ln[5:].strip() for ln in out.splitlines() if ln.startswith("SPEC=")), "")
     generic = next((ln[8:].strip() for ln in out.splitlines() if ln.startswith("GENERIC=")), "")
-    if not generic or "xpu" not in spec.lower():
+    # AMD's own index names its build plain `triton`: nothing to replace there.
+    if not generic or family not in re.split(r"[=<>!~]", spec.lower())[0]:
         return
 
-    _safe_print(f"   replacing triton {generic} with {spec} (Intel XPU)")
+    _safe_print(f"   replacing triton {generic} with {spec} ({gpu})")
     if not _ensure_venv_pip():
         _safe_print(
             _red(
                 f"   no pip in the venv to fetch {spec}; generic triton {generic} left in "
-                "place -- it shadows torch XPU triton, so torch.compile will not use the XPU"
+                f"place -- {harm}"
             )
         )
         return
 
-    # Order: pip download (uv lacks it), uninstall, install; a later uninstall deletes XPU files.
-    tmp = tempfile.mkdtemp(prefix = "unsloth_triton_xpu_")
+    # Order: pip download (uv lacks it), uninstall, install; a later uninstall deletes the new files.
+    tmp = tempfile.mkdtemp(prefix = "unsloth_triton_")
     try:
         _dl_cmd = [
             sys.executable,
@@ -3968,7 +3975,7 @@ def _ensure_xpu_triton() -> None:
             _safe_print(
                 _red(
                     f"   could not fetch {spec}; generic triton {generic} left in place -- "
-                    "it shadows torch XPU triton, so torch.compile will not use the XPU"
+                    f"{harm}"
                 )
             )
             return
@@ -3979,17 +3986,16 @@ def _ensure_xpu_triton() -> None:
             stderr = subprocess.DEVNULL,
         )
         if removed.returncode != 0:
-            # Installing over registered generic triton gets XPU files deleted later.
             _safe_print(
                 _red(
-                    f"   could not remove generic triton {generic}; leaving it in place -- it "
-                    "shadows torch XPU triton, so torch.compile will not use the XPU"
+                    f"   could not remove generic triton {generic}; leaving it in place -- "
+                    f"{harm}"
                 )
             )
             return
         # pip_install exits on failure: no completion manifest without triton.
         pip_install(
-            "triton (Intel XPU)",
+            f"triton ({gpu})",
             "--force-reinstall",
             "--no-deps",
             wheels[0],
@@ -6156,9 +6162,20 @@ def _wheelhouse_torchcodec_version(torch_version: "str | None") -> "str | None":
     return _wheelhouse_best_version("torchcodec", spec.split("torchcodec", 1)[1])
 
 
+def _install_sqlite_vec_for_x64_python() -> None:
+    """An x64 Python on Windows ARM64 reports the machine, so the requirement skips a wheel that fits it."""
+    if not IS_WINDOWS or _installed_distribution_version("sqlite-vec") is not None:
+        return
+    text = (REQ_ROOT / "studio.txt").read_text(encoding = "utf-8")
+    pin = re.search(r"^sqlite-vec==[^\s;]+", text, re.MULTILINE)
+    if pin and not pip_install_try(f"Installing {pin[0]}", "--no-deps", pin[0], constrain = False):
+        _note("could not install sqlite-vec; searching documents stays off")
+
+
 def _install_wheelhouse_optionals() -> None:
     """--no-deps stops xformers pulling torch off its CUDA build."""
     if not _is_win_arm64_interpreter():
+        _install_sqlite_vec_for_x64_python()
         return
     for name, floor in WINDOWS_ARM64_WHEELHOUSE_OPTIONALS.items():
         version = _wheelhouse_best_version(name, floor)
@@ -6630,6 +6647,7 @@ def _windows_arm64_skip_packages(req: "Path | None" = None) -> set[str]:
     return keep_skipping
 
 
+# Lowercase, matched as prefixes of the requirement lines.
 # librosa is skipped without torch: its numba chain fails (#5046).
 NO_TORCH_SKIP_PACKAGES = {
     "torchaudio",
@@ -6637,7 +6655,25 @@ NO_TORCH_SKIP_PACKAGES = {
     "torchcodec",
     "openai-whisper",
     "librosa",
+    "descript-audio",
+    "snac",
+    "julius",
+    "pyloudnorm",
+    "argbind",
+    "randomname",
+    "einx",
+    "uroman",
+    "mecab",
+    "spandrel",
+    "tensorboard",
+    "soxr",
+    "msgpack",
+    "ftfy",
+    "openai",
 }
+# MLX imports these on a Mac. Data Recipes install tiktoken themselves.
+if not IS_MACOS:
+    NO_TORCH_SKIP_PACKAGES |= {"sentencepiece", "protobuf", "tiktoken"}
 
 # No PyPI wheel at any version, except claude-agent-sdk, whose wheels bundle a ~150 MB CLI Studio never runs.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
@@ -9523,7 +9559,7 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
         if arm64_skip:
             actual = _filter_requirements(actual, arm64_skip)
             temps.append(actual)
-    if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
+    if NO_TORCH and NO_TORCH_SKIP_PACKAGES and req.name != "data-designer-deps.txt":
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
         temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
@@ -10755,7 +10791,7 @@ def install_python_stack() -> int:
     base_total = 14 if IS_WINDOWS else 15
     if IS_WINDOWS:
         base_total += 1
-    if IS_MACOS:
+    if IS_MACOS or (NO_TORCH and not IS_WINDOWS):
         base_total -= 1
     if not IS_MACOS and not NO_TORCH:
         base_total += 1
@@ -11080,10 +11116,9 @@ def install_python_stack() -> int:
         _progress("dependency overrides")
         _install_torchao_for_torch(_probe_installed_torch_version())
 
-    if not IS_WINDOWS and not IS_MACOS:
+    if not IS_WINDOWS and not IS_MACOS and not NO_TORCH:
         _triton_kernels_step()
-        if not NO_TORCH:
-            _ensure_user_c_compiler()
+        _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")

@@ -31,12 +31,16 @@ type SentChat = { messages?: readonly unknown[] };
 
 /** Below this the refusal is about a setting, which can change. */
 const LONG_ARGUMENTS = 1_000_000;
+/** _ENVELOPE_MAX_JSON_CHARS in routes/chat_generation_runs.py. */
+const MAX_ARGUMENTS = 8_000_000;
 
+/** In code points, as the server counts. */
 function argumentChars(request: SentChat): number {
   let chars = 0;
   for (const message of (request.messages ?? []) as readonly (SentMessage | null)[]) {
     for (const call of message?.tool_calls ?? []) {
-      if (typeof call.function?.arguments === "string") chars += call.function.arguments.length;
+      const text = call.function?.arguments;
+      if (typeof text === "string") chars += text.length - (text.match(/[\ud800-\udbff][\udc00-\udfff]/g)?.length ?? 0);
     }
   }
   return chars;
@@ -49,10 +53,12 @@ export function noteRequestNotStored(threadId: string, request: SentChat): void 
   if (chars >= LONG_ARGUMENTS) refusedChars.set(threadId, chars);
 }
 
-export function requestWasNotStored(threadId: string, request: SentChat): boolean {
+export function requestIsNotStored(threadId: string, request: SentChat): boolean {
+  const chars = argumentChars(request);
+  if (chars > MAX_ARGUMENTS) return true;
   const refused = refusedChars.get(threadId);
   if (refused === undefined) return false;
-  if (argumentChars(request) >= refused) return true;
+  if (chars >= refused) return true;
   refusedChars.delete(threadId);
   return false;
 }

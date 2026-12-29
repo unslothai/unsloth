@@ -177,6 +177,7 @@ export const vi = {
     modelReady: "{model} đã sẵn sàng chỉnh sửa",
     failedModel: "Không thể chuẩn bị {model}",
     moreModels: "Chỉnh sửa với mọi mô hình và cài đặt",
+    getAnother: "Tải mô hình khác",
     thisComputer: "Máy tính này",
     connected: "Đã kết nối",
     addReference: "Thêm hình ảnh tham chiếu",
@@ -3586,19 +3587,20 @@ export const vi = {
       fullInstall: {
         label: "Loại cài đặt",
         description:
-          "Chỉ trò chuyện (GGUF). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
+          "Bản cài đặt nhẹ (GGUF). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
         descriptionMlx:
-          "Chỉ trò chuyện (GGUF/MLX). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
+          "Bản cài đặt nhẹ (GGUF/MLX). Bản cài đặt đầy đủ bổ sung huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung.",
         descriptionCpu:
-          "Chỉ trò chuyện (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
+          "Bản cài đặt nhẹ (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
         action: "Nâng cấp lên bản cài đặt đầy đủ",
         confirmTitle: "Nâng cấp lên bản cài đặt đầy đủ?",
         confirmDescription:
-          "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+          "Bản cài đặt nhẹ này chạy các mô hình GGUF. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
         confirmDescriptionMlx:
-          "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF/MLX. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+          "Bản cài đặt nhẹ này chạy các mô hình GGUF/MLX. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
         confirmDescriptionCpu:
-          "Bản cài đặt Chỉ trò chuyện này chạy các mô hình GGUF. Không tìm thấy GPU được hỗ trợ trên máy này, nên bản cài đặt đầy đủ bổ sung PyTorch cho CPU, cho phép huấn luyện trên CPU. Huấn luyện trên CPU chậm hơn nhiều so với trên GPU. Quá trình này cần ít nhất 5 GB dung lượng ổ đĩa và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+          "Bản cài đặt nhẹ này chạy các mô hình GGUF. Không tìm thấy GPU được hỗ trợ trên máy này, nên bản cài đặt đầy đủ bổ sung PyTorch cho CPU, cho phép huấn luyện trên CPU. Huấn luyện trên CPU chậm hơn nhiều so với trên GPU. Quá trình này cần ít nhất 5 GB dung lượng ổ đĩa và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+        runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
         confirmAction: "Nâng cấp",
         keywords:
           "cài đặt đầy đủ nâng cấp loại cài đặt chỉ trò chuyện huấn luyện tinh chỉnh xuất tạo ảnh full install upgrade install type chat only gguf add training train fine-tune pytorch torch export video image generation safetensors",
@@ -3611,8 +3613,6 @@ export const vi = {
         confirmTitle: "Sửa chữa bản cài đặt này?",
         confirmDescription:
           "Dừng máy chủ và chạy lại trình cài đặt, thao tác này sẽ cài đặt lại PyTorch cho GPU của máy này ở phiên bản mới nhất được hỗ trợ. Cuộc trò chuyện và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
-        confirmDescriptionChatOnly:
-          "Dừng máy chủ và chạy lại trình cài đặt. Đây là bản cài đặt Chỉ trò chuyện, nên trình cài đặt cũng sẽ nâng cấp nó lên bản cài đặt đầy đủ với PyTorch, tổng cộng vài gigabyte. Cuộc trò chuyện và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
         confirmAction: "Sửa chữa ngay",
         recommendedTorch:
           "Nên sửa chữa: bản cài đặt này có PyTorch {torch}, cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ.",
@@ -6938,6 +6938,11 @@ export const vi = {
       knowledgeBaseHint: "Tài liệu mà các cuộc trò chuyện mới tìm kiếm trước khi trả lời.",
       noKnowledgeBase: "Không có",
       missingKnowledgeBase: "Một cơ sở kiến thức không còn tồn tại",
+      folder: "Thư mục",
+      folderHint: "Các cuộc trò chuyện mới dùng chung tệp, nguồn và thư mục làm việc của dự án này.",
+      noFolder: "Không có",
+      newFolder: "Thư mục mới",
+      missingFolder: "Một thư mục không còn tồn tại",
       replyLanguage: "Ngôn ngữ trả lời",
       replyLanguageHint: "Để trống để trả lời bằng ngôn ngữ của từng tin nhắn.",
       replyLanguagePlaceholder: "Ví dụ: tiếng Tây Ban Nha",
@@ -8290,7 +8295,7 @@ export const vi = {
     checking: "Đang kiểm tra...",
     installPrompt: "Để cài đặt Unsloth, hãy nhấp vào Bắt đầu.",
     getStarted: "Bắt đầu",
-    chatOnly: "Chỉ trò chuyện: bản cài đặt nhỏ hơn, không có huấn luyện",
+    includeTraining: "Cài đặt cả huấn luyện (khoảng 5 GB). Bạn có thể thêm sau.",
     installLocation: "Vị trí cài đặt:",
     changeLocation: "Thay đổi",
     useDefaultLocation: "Dùng mặc định",
@@ -8330,6 +8335,7 @@ export const vi = {
         "Đang tải xuống PyTorch và các thư viện của nó cho GPU của máy này. Quá trình này có thể mất vài phút.",
       wontTakeLong: "Sẽ không mất nhiều thời gian.",
       upgradeFailed: "Không thể nâng cấp lên bản cài đặt đầy đủ",
+      keepCurrent: "Tiếp tục dùng Unsloth mà không nâng cấp",
       updateFailed: "Cập nhật thất bại",
     },
     closing: "Đang đóng Unsloth Desktop...",
@@ -8588,6 +8594,7 @@ export const vi = {
       ram: "{size} GB RAM",
       chat: "Trò chuyện",
       train: "Huấn luyện",
+      trainLater: "Huấn luyện (thêm sau)",
       image: "Tạo ảnh",
       video: "Tạo video",
     },
@@ -9859,6 +9866,7 @@ export const vi = {
       noModels: "Không có mô hình",
       ggufMlxOnly: "Thiết bị này chỉ chạy mô hình GGUF và MLX.",
       ggufOnly: "Thiết bị này chỉ chạy mô hình GGUF.",
+      needsFullInstall: "Bản cài đặt này chạy mô hình GGUF. Mô hình Safetensors cần bản cài đặt đầy đủ.",
     },
     connections: {
       fallbackName: "Nhà cung cấp",

@@ -174,6 +174,7 @@ export const en = {
     modelReady: "{model} is ready to edit",
     failedModel: "Could not get {model} ready",
     moreModels: "Edit with all models and settings",
+    getAnother: "Get another model",
     thisComputer: "This computer",
     connected: "Connected",
     addReference: "Add a reference picture",
@@ -3411,22 +3412,23 @@ export const en = {
       fullInstall: {
         label: "Install type",
         description:
-          "Chat only (GGUF). The full install adds training, export, video, safetensors models and additional image generation features.",
+          "Light install (GGUF). The full install adds training, export, video, safetensors models and additional image generation features.",
         descriptionMlx:
-          "Chat only (GGUF and MLX). The full install adds training, export, video, safetensors models and additional image generation features.",
+          "Light install (GGUF and MLX). The full install adds training, export, video, safetensors models and additional image generation features.",
         descriptionCpu:
-          "Chat only (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
+          "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
         confirmTitle: "Upgrade to the full install?",
         confirmDescription:
-          "This Chat only install runs GGUF models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "This light install runs GGUF models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
         confirmDescriptionMlx:
-          "This Chat only install runs GGUF and MLX models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "This light install runs GGUF and MLX models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
         confirmDescriptionCpu:
-          "This Chat only install runs GGUF models. No supported GPU was found on this machine, so the full install adds PyTorch for the CPU, which enables training on the CPU. CPU training is much slower than GPU training. It needs at least 5 GB of disk space and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "This light install runs GGUF models. No supported GPU was found on this machine, so the full install adds PyTorch for the CPU, which enables training on the CPU. CPU training is much slower than GPU training. It needs at least 5 GB of disk space and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+        runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
         confirmAction: "Upgrade",
         keywords:
-          "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
+          "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
       repairInstall: {
         label: "Repair installation",
@@ -3436,8 +3438,6 @@ export const en = {
         confirmTitle: "Repair this installation?",
         confirmDescription:
           "Stops the server and reruns the installer, which reinstalls PyTorch for this machine's GPU at the newest supported release. Chats and settings are kept. This can take several minutes.",
-        confirmDescriptionChatOnly:
-          "Stops the server and reruns the installer. This is a Chat only install, so the installer also upgrades it to the full install with PyTorch, several gigabytes in total. Chats and settings are kept. This can take several minutes.",
         confirmAction: "Repair now",
         recommendedTorch:
           "Repair recommended: this install has PyTorch {torch}, older than the managed {managedTorch} that RTX 50-series GPUs are supported on.",
@@ -6641,6 +6641,11 @@ export const en = {
       knowledgeBaseHint: "Documents new chats search first.",
       noKnowledgeBase: "None",
       missingKnowledgeBase: "A knowledge base that no longer exists",
+      folder: "Folder",
+      folderHint: "New chats share this project's files, sources and working folder.",
+      noFolder: "None",
+      newFolder: "New folder",
+      missingFolder: "A folder that no longer exists",
       replyLanguage: "Reply language",
       replyLanguageHint: "Empty matches each message's language.",
       replyLanguagePlaceholder: "For example: Spanish",
@@ -7988,6 +7993,7 @@ export const en = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Training",
+      trainLater: "Training (add later)",
       image: "Image gen",
       video: "Video gen",
     },
@@ -8043,7 +8049,7 @@ export const en = {
     checking: "Checking...",
     installPrompt: "To install Unsloth, click Get Started.",
     getStarted: "Get Started",
-    chatOnly: "Chat only: smaller install, no training",
+    includeTraining: "Also install training (about 5 GB). You can add it later.",
     installLocation: "Install location:",
     changeLocation: "Change",
     useDefaultLocation: "Use default",
@@ -8084,6 +8090,7 @@ export const en = {
         "Downloading PyTorch and its libraries for this machine's GPU. This can take several minutes.",
       wontTakeLong: "This won’t take long.",
       upgradeFailed: "Could not upgrade to the full install",
+      keepCurrent: "Keep using Unsloth without it",
       updateFailed: "Update failed",
     },
     closing: "Closing Unsloth Desktop...",
@@ -9948,6 +9955,7 @@ export const en = {
       noModels: "No models",
       ggufMlxOnly: "This device runs GGUF and MLX models only.",
       ggufOnly: "This device runs GGUF models only.",
+      needsFullInstall: "This install runs GGUF models. Safetensors models need the full install.",
     },
     connections: {
       fallbackName: "Provider",

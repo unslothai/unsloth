@@ -45,6 +45,12 @@ import {
   GeneratedImageOverlayProvider,
   useGeneratedImageOverlay,
 } from "@/components/assistant-ui/generated-image-overlay-context";
+import { withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
+import {
+  type MessageParts,
+  citationsByNumber,
+  numberedCitations,
+} from "@/components/assistant-ui/citation-utils";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
@@ -701,6 +707,7 @@ import {
 } from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useExpandedComposerFill } from "./use-expanded-composer-fill";
+import { WritingSizeIcon } from "./writing-size-icon";
 import { nativeAttachmentOwner, useNativeAttachmentDrain } from "./use-native-attachment-drain";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
@@ -6749,24 +6756,7 @@ const Composer: FC<{
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={toggleWritingExpanded}
                 >
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2.25}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="size-4"
-                    aria-hidden={true}
-                  >
-                    <path
-                      d={
-                        isWritingExpanded
-                          ? "M13 2v5h5M2 13h5v5"
-                          : "M11 4h5v5M4 11v5h5"
-                      }
-                    />
-                  </svg>
+                  <WritingSizeIcon expanded={isWritingExpanded} />
                 </TooltipIconButton>
               )}
             </div>
@@ -9657,6 +9647,18 @@ const RewindMessageButton: FC = () => {
   );
 };
 
+function replyText(
+  message: ReturnType<ReturnType<typeof useAui>["message"]>,
+): string {
+  const cited = citationsByNumber(
+    numberedCitations(message.getState().parts as MessageParts),
+  );
+  return withoutSourceMarks(
+    stripSearchImageTokens(message.getCopyText()),
+    [...cited].map(([number, { text }]) => ({ number, text })),
+  );
+}
+
 const CopyButton: FC = () => {
   const t = useT();
   const aui = useAui();
@@ -9664,7 +9666,7 @@ const CopyButton: FC = () => {
 
   const handleCopy = () => {
     const pasted = attachmentsPastedText(aui.message().getState().attachments);
-    const text = [stripSearchImageTokens(aui.message().getCopyText()), pasted]
+    const text = [replyText(aui.message()), pasted]
       .filter((part) => part.length > 0)
       .join("\n\n");
     void copy(text);
@@ -9691,7 +9693,7 @@ const SendToMainChatButton: FC = () => {
     if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
   }, []);
   const send = () => {
-    const text = stripSearchImageTokens(aui.message().getCopyText());
+    const text = replyText(aui.message());
     if (!sendToMainChat(origin(), text)) {
       toast.info(t("messageActions.mainChatGone"));
       return;

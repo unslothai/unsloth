@@ -59,6 +59,7 @@ export function CharacterCard({
         flat ? CARD_SHADOW : "shadow-[0_1px_0_rgb(0_0_0/0.04)]",
         // The portrait covers the button, so its keyboard focus shows on the card.
         "has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-ring",
+        "has-[[data-card-action]:focus-visible]:[--card-note:0]",
         selected && "ring-2 ring-primary dark:ring-primary",
       )}
       data-character-card={character.id}
@@ -110,7 +111,7 @@ export function CharacterCard({
               flat ? "text-muted-foreground" : "text-white/80",
               selecting
                 ? "pr-7"
-                : "not-pointer-coarse:group-hover/char:opacity-0 group-has-[[data-card-action]:focus-visible]/char:opacity-0",
+                : "opacity-[var(--card-note,1)] not-pointer-coarse:group-hover/char:opacity-0",
             )}
           >
             {character.creatorNotes}

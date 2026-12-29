@@ -132,3 +132,30 @@ def test_a_trainer_without_the_method_is_left_alone():
     cls = type("Bare", (), {})
     _load_generate_wrapper()(cls)
     assert not hasattr(cls, "_generate_and_score_completions")
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+def test_the_old_scores_of_an_evaluation_run_without_dropout(mode):
+    # The old scores are computed right after this switch and compared with a loss in eval mode.
+    tree = ast.parse(RL_REPLACEMENTS_PATH.read_text(encoding = "utf-8"))
+    texts = [
+        node.value.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        and "self.model.for_training(" in node.value.value
+    ]
+    assert len(texts) == 1
+    (switch,) = [
+        node
+        for node in ast.parse("if True:" + texts[0]).body[0].body
+        if isinstance(node, ast.If) and "for_training" in ast.unparse(node.test)
+    ]
+    trainer = _Trainer(training = mode == "train")
+    trainer.args = None
+    trainer.model._unsloth_gradient_checkpointing = "unsloth"
+    exec(ast.unparse(switch), {"self": trainer, "mode": mode})
+    assert "for_training" in trainer.model.calls
+    assert trainer.model.training is (mode == "train")
+    assert trainer.model.gradient_checkpointing is True
