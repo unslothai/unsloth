@@ -108,9 +108,9 @@ def _stop_in_module_moves() -> None:
     except ImportError:
         return
     module = torch.nn.Module
-    if getattr(module.to, "_unsloth_load_stop", False):
+    move, apply = getattr(module, "to", None), getattr(module, "_apply", None)
+    if move is None or apply is None or getattr(move, "_unsloth_load_stop", False):
         return
-    move, apply = module.to, module._apply
 
     def onto_a_card(args: tuple, kwargs: dict) -> bool:
         try:
