@@ -90,6 +90,28 @@ def test_prices_in_a_table_stay_in_their_cell():
     assert out.splitlines()[2:] == ["| S | £5 |", "| M | Was £8, now £6 |"]
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<div>{0}</div><div><h2>Lid</h2>{1}</div>",
+        "<div>{0}</div><div>{1}<h2>Lid</h2></div>",
+        "<div>{0}<div>Lid {1}</div></div>",
+        '{0}<img src="lid.png" alt="Lid">{1}',
+        '<div aria-label="Pan, 12 pieces, £30">Pan</div><div>{1} Lid</div>',
+        '<table><tr aria-label="Pan, 12 pieces, £30"><td>Pan</td></tr><tr><td>Lid {1}</td></tr></table>',
+    ],
+)
+def test_a_label_gives_its_price_to_no_other_product(html):
+    link = '<a aria-label="Pan, 12 pieces, £30" href="/pan">Pan</a>'
+    assert "30" not in _read(html.format(link, _drawn("£12")))
+
+
+@pytest.mark.parametrize("between", ["", "<h3>Pan</h3>", "<p>In stock</p>", '<img src="pan.png">'])
+def test_the_only_price_of_a_label_is_read_further_on(between):
+    link = '<a aria-label="Pan, £30" href="/pan">Pan</a>'
+    assert "£30" in _read(f"<div><h3>{link}</h3>{between}<div>{_drawn('£30')}</div></div>")
+
+
 def test_a_row_label_does_not_leave_half_a_price_in_a_cell():
     for drawn in (_drawn("£12<sup>.50</sup>"), _drawn("£", "12", ".50")):
         row = f'<tr aria-label="12 for £12.50"><td>S</td><td>{drawn} each</td></tr>'
@@ -119,6 +141,12 @@ def test_a_label_without_an_end_tag_stays_in_its_place(html):
     assert out.index("Now £5") < out.index("Next")
 
 
+@pytest.mark.parametrize("rest", ["<table><tr><th>Size<tr><td>M", '<a href="/m">M'])
+def test_a_price_stays_out_of_what_is_open_at_the_end_of_the_page(rest):
+    page = f'<div aria-label="Now £49.99">{_drawn("£49.99")}'
+    assert "M Now" not in html_to_markdown(page + rest) and "£49.99" in html_to_markdown(page + rest)
+
+
 @pytest.mark.parametrize(
     "html",
     [
@@ -146,10 +174,19 @@ def test_other_hidden_text_stays_out(html):
         assert hidden not in out
 
 
-def test_thousands_of_labels_take_no_longer_than_the_same_text():
-    card = '<div aria-label="Shoe {0}, £{0}.50"><a aria-label="£{0}.50"></a><i aria-hidden="true">£{0}.50</i></div>'
-    labels = "<main>" + "".join(card.format(i) for i in range(16_000))
-    text = labels.replace("aria-", "data-")
+@pytest.mark.parametrize(
+    "start,card",
+    [
+        (
+            "",
+            '<div aria-label="Shoe {0}, £{0}.50"><a aria-label="£{0}.50"></a><i aria-hidden="true">£{0}.50</i></div>',
+        ),
+        ('<a aria-label="Pan, £5">Pan</a>', '<i aria-hidden="true"> </i>'),
+    ],
+)
+def test_thousands_of_labels_take_no_longer_than_the_same_text(start, card):
+    labels = f"<main>£7.50 {start}" + "".join(card.format(i) for i in range(16_000))
+    text = labels.replace("aria-label", "data-label")
 
     def seconds(html):
         start = time.process_time()

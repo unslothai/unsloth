@@ -94,6 +94,7 @@ def _is_hidden_element(attr_dict: dict) -> bool:
 
 _MAX_LABEL_CHARS = 200
 _LABEL_WRAPPERS = frozenset({"div", "span", "p", "h2", "h3", "h4", "h5", "h6"})
+_NEXT_PRODUCT = frozenset({"a", "article", "h1", "h2", "h3", "h4", "h5", "h6", "img", "li"})
 _NUMBER = re.compile(r"\d+(?:[.,]\d+|[\s'’]\d{3}(?!\d))*")
 
 
@@ -104,15 +105,17 @@ def _numbers(text: str) -> set[str]:
 
 # Some shops hide the price they draw from screen readers and say it in an aria-label instead.
 class _NumberLabel:
-    __slots__ = ("at", "cell", "text", "numbers", "read", "hidden")
+    __slots__ = ("at", "cell", "text", "numbers", "read", "hidden", "link", "passed")
 
-    def __init__(self, at: int, cell: int, text: str, numbers: set[str]):
+    def __init__(self, at: int, cell: int, text: str, numbers: set[str], link: bool):
         self.at = at
         self.cell = cell
         self.text = text
         self.numbers = numbers
         self.read: set[str] = set()
         self.hidden: list[str] = []
+        self.link = link
+        self.passed = False
 
     def hidden_numbers(self) -> set[str]:
         # £12 and .50 can be two elements
@@ -1901,6 +1904,10 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth += 1
         if self._hidden_marks:
             return False
+        if (beside := self._label_beside) is not None and (
+            not beside.link or beside.at >= len(self._open_tags) or tag in _NEXT_PRODUCT
+        ):
+            beside.passed = True
         # a linked h1 is a logo; one in an aside is a sidebar's
         if tag == "h1" and "a" not in self._open_tags[-4:-1] and not self._open_at.get("aside"):
             self.h1_starts.append(self.getpos())
@@ -1912,7 +1919,8 @@ class _MarkdownRenderer(HTMLParser):
                 cell = self._cell_seq if self._in_cell else -1
                 if tag in _TABLE_CELL_TAGS:
                     cell = self._next_cell_seq + 1
-                self._labels.append(_NumberLabel(len(self._open_tags) - 1, cell, label, numbers))
+                at = len(self._open_tags) - 1
+                self._labels.append(_NumberLabel(at, cell, label, numbers, tag == "a"))
                 self._label_beside = None
         return True
 
@@ -2587,6 +2595,9 @@ class _MarkdownRenderer(HTMLParser):
             return
         if self._cell_hidden and data.strip():
             self._read_cell_hidden()
+        if self._label_beside is not None and data.strip():
+            self._label_beside.passed = True
+            self._label_beside.hidden = []
         numbers = _numbers(data)
         for label in (self._label_beside, self._labels[-1] if self._labels else None):
             if label is not None:
@@ -2596,14 +2607,17 @@ class _MarkdownRenderer(HTMLParser):
         parts, self._hidden_parts = self._hidden_parts, []
         beside, around = self._label_beside, self._labels[-1] if self._labels else None
         if beside is not None:
-            beside.hidden += parts
-            drawn = " ".join("".join(beside.hidden).split())
-            found = beside.hidden_numbers()
-            if found or len(drawn) > 40:
+            beside.hidden += (re.sub(r"\s+", " ", part) for part in parts)
+            drawn = "".join(beside.hidden)
+            full = len(drawn) > 40
+            drawn = " ".join(drawn.split())
+            whole = _numbers(drawn) == beside.numbers and drawn in beside.text
+            # Past other content the price can be the next product's, so only what is drawn is sure.
+            found = beside.hidden_numbers() if whole or not beside.passed else set()
+            if found or full:
                 beside.hidden = []
             if found:
                 if found - beside.read:
-                    whole = _numbers(drawn) == beside.numbers and drawn in beside.text
                     self._emit(f" {drawn if whole else beside.text} ")
                     beside.read |= beside.numbers
                 return
@@ -2691,8 +2705,10 @@ class _MarkdownRenderer(HTMLParser):
             if self._math_tex_at >= 0:
                 self._math[self._math_tex_at].clear()
             self._close_math(0)
-        if self._open_tags:
-            self._truncate_open_tags(0)
+        starts = [self._link_depth] if self._in_link else []
+        starts += self._open_at.get("table", [])[:1] + [at for at, _ in self._aria_table_at[:1]]
+        if starts and min(starts) < len(self._open_tags):
+            self._truncate_open_tags(min(starts))
         # Headers first: a frame emits into the enclosing link or cell, which must still be open.
         self._flush_header_frames()
 
@@ -2710,6 +2726,9 @@ class _MarkdownRenderer(HTMLParser):
 
         if self._in_pre:
             self._drain_pre()
+
+        if self._open_tags:
+            self._truncate_open_tags(0)
 
         while self._bq_stack:
             content = "".join(self._bq_stack.pop())
