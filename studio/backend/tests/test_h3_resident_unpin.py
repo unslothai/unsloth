@@ -277,6 +277,7 @@ def test_a_rebuild_restores_the_load_reserve_not_just_the_floor(monkeypatch):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
 @pytest.mark.parametrize("small_radeon", [True, False])
+@pytest.mark.usefixtures("readable_pagemap")
 def test_the_file_pages_of_a_block_on_the_card_leave_ram(tmp_path, monkeypatch, small_radeon):
     from core.inference import video_minimax_h3_residency as res
 
