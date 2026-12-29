@@ -104,7 +104,7 @@ export function DesktopInstallTypeControl(): ReactElement | null {
       <FullInstallDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
-        onConfirm={() => void controller.repairInstall()}
+        onConfirm={() => void controller.upgradeToFull()}
       />
     </>
   );

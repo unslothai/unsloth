@@ -3354,8 +3354,6 @@ export const zhCN = {
         confirmTitle: "要修复此安装吗？",
         confirmDescription:
           "停止服务器并重新运行安装程序，为本机 GPU 重新安装 PyTorch。聊天记录和设置会保留。这可能需要几分钟。",
-        confirmDescriptionChatOnly:
-          "停止服务器并重新运行安装程序。这是仅聊天安装，因此安装程序还会将其升级为包含 PyTorch 的完整安装（共几 GB）。聊天记录和设置会保留。这可能需要几分钟。",
         confirmAction: "立即修复",
         recommendedTorch:
           "建议修复：此安装的 PyTorch {torch} 早于受管理的 {managedTorch}，而 RTX 50 系列 GPU 需要该版本才受支持。",
@@ -7803,6 +7801,7 @@ export const zhCN = {
         "正在为这台机器的 GPU 下载 PyTorch 及其库。这可能需要几分钟。",
       wontTakeLong: "很快就好。",
       upgradeFailed: "无法升级到完整安装",
+      keepCurrent: "暂不添加，继续使用 Unsloth",
       updateFailed: "更新失败",
     },
     closing: "正在关闭 Unsloth Desktop...",
@@ -8059,6 +8058,7 @@ export const zhCN = {
       ram: "{size} GB 内存",
       chat: "聊天",
       train: "训练",
+      trainLater: "训练（可稍后添加）",
       image: "图像生成",
       video: "视频生成",
     },
@@ -9283,6 +9283,7 @@ export const zhCN = {
       noModels: "没有模型",
       ggufMlxOnly: "此设备仅能运行 GGUF 和 MLX 模型。",
       ggufOnly: "此设备仅能运行 GGUF 模型。",
+      needsFullInstall: "此安装可运行 GGUF 模型。Safetensors 模型需要完整安装。",
     },
     connections: {
       fallbackName: "提供商",

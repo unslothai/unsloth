@@ -3464,8 +3464,6 @@ export const he = {
         confirmTitle: "לתקן התקנה זו?",
         confirmDescription:
           "עוצר את השרת ומריץ מחדש את תוכנית ההתקנה, אשר מתקינה מחדש את PyTorch עבור ה-GPU של מכונה זו בגרסה הנתמכת החדשה ביותר. הצ'אטים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
-        confirmDescriptionChatOnly:
-          "עוצר את השרת ומריץ מחדש את תוכנית ההתקנה. זוהי התקנה של צ'אט בלבד, ולכן תוכנית ההתקנה גם משדרגת אותה להתקנה המלאה עם PyTorch, כמה ג'יגה-בייט בסך הכול. הצ'אטים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
         confirmAction: "תקן כעת",
         recommendedTorch:
           "מומלץ לתקן: בהתקנה זו PyTorch {torch}, ישן יותר מהגרסה המנוהלת {managedTorch} שבה נתמכים מעבדי RTX מסדרה 50.",
@@ -8012,6 +8010,7 @@ export const he = {
         "מוריד את PyTorch והספריות שלו עבור ה-GPU של המחשב הזה. זה עשוי להימשך מספר דקות.",
       wontTakeLong: "זה לא ייקח הרבה זמן.",
       upgradeFailed: "לא ניתן לשדרג להתקנה המלאה",
+      keepCurrent: "להמשיך להשתמש ב-Unsloth בלי זה",
       updateFailed: "העדכון נכשל",
     },
     closing: "סוגר את Unsloth Desktop...",
@@ -8269,6 +8268,7 @@ export const he = {
       ram: "{size} GB RAM",
       chat: "צ׳אט",
       train: "אימון",
+      trainLater: "אימון (אפשר להוסיף אחר כך)",
       image: "יצירת תמונות",
       video: "יצירת וידאו",
     },
@@ -9520,6 +9520,7 @@ export const he = {
       noModels: "אין מודלים",
       ggufMlxOnly: "המכשיר הזה מריץ מודלי GGUF ו-MLX בלבד.",
       ggufOnly: "המכשיר הזה מריץ מודלי GGUF בלבד.",
+      needsFullInstall: "התקנה זו מריצה מודלי GGUF. מודלי Safetensors דורשים את ההתקנה המלאה.",
     },
     connections: {
       fallbackName: "ספק",

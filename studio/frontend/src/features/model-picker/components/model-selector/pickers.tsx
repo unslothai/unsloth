@@ -3,6 +3,7 @@
 
 import { STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { upgradeAction } from "@/lib/full-install-prompt";
 import {
   compactSearchHaystack,
   createHaystackCache,
@@ -4820,6 +4821,20 @@ export function HubModelPicker({
     [catalog, downloadedSet, hostClass],
   );
 
+  // Named under the list, or nobody learns that they exist.
+  const withFullInstall =
+    hostClass === "torch-free" && catalog
+      ? catalog.filter(
+          (group) =>
+            !group.artifacts.some(
+              (a) =>
+                downloadedSet.has(a.repoId.toLowerCase()) ||
+                curatedArtifactIsOfferable(a.repoId, hostClass, group),
+            ),
+        ).length
+      : 0;
+  const upgrade = withFullInstall > 0 ? upgradeAction() : undefined;
+
   const catalogSeedRows = useMemo<HfModelResult[]>(() => {
     if (!task) return [];
     return dedupe(models.map((model) => model.id))
@@ -8867,6 +8882,17 @@ export function HubModelPicker({
             )}
           </div>
         </div>
+        {upgrade ? (
+          <button
+            type="button"
+            data-testid="picker-full-install-footer"
+            onClick={upgrade.onClick}
+            className="flex w-full items-center gap-2 border-t border-border/60 px-3 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none"
+          >
+            {withFullInstall} more {withFullInstall === 1 ? "model" : "models"} with the full install
+            <HugeiconsIcon icon={ChevronRightStandardIcon} className="ml-auto size-3.5 shrink-0" />
+          </button>
+        ) : null}
         {showNpuFooter && npuCatalog ? (
           <div className="relative">
             {ejectButton ? (

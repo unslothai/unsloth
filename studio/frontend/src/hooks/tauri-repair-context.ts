@@ -4,8 +4,10 @@
 import { createContext, useContext } from "react";
 
 export type TauriRepairController = {
-  /** `openAfter`: the page to open once an upgrade to the full install has restarted the server. */
-  repairInstall: (openAfter?: string) => Promise<void>;
+  /** Keeps a Chat only install Chat only. */
+  repairInstall: () => Promise<void>;
+  /** Adds PyTorch. `openAfter`: the page to open once the server is back. */
+  upgradeToFull: (openAfter?: string) => Promise<void>;
   /** If true, hide repair: refuses after screen switch */
   isExternalServer: boolean;
 };

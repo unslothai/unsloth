@@ -3646,8 +3646,6 @@ export const nl = {
         confirmTitle: "Deze installatie herstellen?",
         confirmDescription:
           "Stopt de server en voert het installatieprogramma opnieuw uit, dat PyTorch voor de GPU van deze machine opnieuw installeert in de nieuwste ondersteunde versie. Chats en instellingen blijven behouden. Dit kan enkele minuten duren.",
-        confirmDescriptionChatOnly:
-          "Stopt de server en voert het installatieprogramma opnieuw uit. Dit is een installatie voor Alleen chat, dus het installatieprogramma upgradet deze ook naar de volledige installatie met PyTorch, in totaal enkele gigabytes. Chats en instellingen blijven behouden. Dit kan enkele minuten duren.",
         confirmAction: "Nu herstellen",
         recommendedTorch:
           "Reparatie aanbevolen: deze installatie heeft PyTorch {torch}, ouder dan de beheerde {managedTorch} waarop GPU's uit de RTX 50-serie worden ondersteund.",
@@ -8382,6 +8380,7 @@ export const nl = {
         "PyTorch en de bijbehorende bibliotheken voor de GPU van deze computer downloaden. Dit kan enkele minuten duren.",
       wontTakeLong: "Dit duurt niet lang.",
       upgradeFailed: "Kan niet upgraden naar de volledige installatie",
+      keepCurrent: "Unsloth zonder de upgrade blijven gebruiken",
       updateFailed: "Update mislukt",
     },
     closing: "Unsloth Desktop sluiten...",
@@ -8644,6 +8643,7 @@ export const nl = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Trainen",
+      trainLater: "Training (later toe te voegen)",
       image: "Afbeeldingen",
       video: "Video",
     },
@@ -9925,6 +9925,7 @@ export const nl = {
       noModels: "Geen modellen",
       ggufMlxOnly: "Dit apparaat draait alleen GGUF- en MLX-modellen.",
       ggufOnly: "Dit apparaat draait alleen GGUF-modellen.",
+      needsFullInstall: "Deze installatie draait GGUF-modellen. Safetensors-modellen hebben de volledige installatie nodig.",
     },
     connections: {
       fallbackName: "Aanbieder",

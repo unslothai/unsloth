@@ -3626,8 +3626,6 @@ export const cs = {
         confirmTitle: "Opravit tuto instalaci?",
         confirmDescription:
           "Zastaví server a znovu spustí instalační program, který přeinstaluje PyTorch pro GPU tohoto počítače v nejnovější podporované verzi. Chaty a nastavení zůstanou zachovány. Může to trvat několik minut.",
-        confirmDescriptionChatOnly:
-          "Zastaví server a znovu spustí instalační program. Toto je instalace Pouze chat, takže ji instalační program zároveň upgraduje na úplnou instalaci s PyTorch, celkem několik gigabajtů. Chaty a nastavení zůstanou zachovány. Může to trvat několik minut.",
         confirmAction: "Opravit nyní",
         recommendedTorch:
           "Doporučena oprava: tato instalace má PyTorch {torch}, starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50.",
@@ -8348,6 +8346,7 @@ export const cs = {
         "Stahuje se PyTorch a jeho knihovny pro GPU tohoto počítače. Může to trvat několik minut.",
       wontTakeLong: "Nebude to trvat dlouho.",
       upgradeFailed: "Přechod na úplnou instalaci se nezdařil",
+      keepCurrent: "Používat Unsloth dál bez toho",
       updateFailed: "Aktualizace se nezdařila",
     },
     closing: "Zavírání Unsloth Desktop...",
@@ -8607,6 +8606,7 @@ export const cs = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Trénování",
+      trainLater: "Trénování (lze přidat později)",
       image: "Obrázky",
       video: "Video",
     },
@@ -9871,6 +9871,7 @@ export const cs = {
       noModels: "Žádné modely",
       ggufMlxOnly: "Toto zařízení spouští jen modely GGUF a MLX.",
       ggufOnly: "Toto zařízení spouští jen modely GGUF.",
+      needsFullInstall: "Tato instalace spouští modely GGUF. Modely Safetensors potřebují plnou instalaci.",
     },
     connections: {
       fallbackName: "Poskytovatel",

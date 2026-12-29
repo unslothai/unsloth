@@ -3642,8 +3642,6 @@ export const pl = {
         confirmTitle: "Naprawić tę instalację?",
         confirmDescription:
           "Zatrzymuje serwer i ponownie uruchamia instalator, który instaluje ponownie PyTorch dla GPU tego komputera w najnowszej obsługiwanej wersji. Czaty i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
-        confirmDescriptionChatOnly:
-          "Zatrzymuje serwer i ponownie uruchamia instalator. To instalacja Tylko czat, więc instalator uaktualni ją również do pełnej instalacji z PyTorch, łącznie kilka gigabajtów. Czaty i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
         confirmAction: "Napraw teraz",
         recommendedTorch:
           "Zalecana naprawa: ta instalacja ma PyTorch {torch}, starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50.",
@@ -8378,6 +8376,7 @@ export const pl = {
         "Pobieranie PyTorch i jego bibliotek dla GPU tego komputera. Może to potrwać kilka minut.",
       wontTakeLong: "To nie potrwa długo.",
       upgradeFailed: "Nie udało się uaktualnić do pełnej instalacji",
+      keepCurrent: "Używaj Unsloth dalej bez tego",
       updateFailed: "Aktualizacja nie powiodła się",
     },
     closing: "Zamykanie Unsloth Desktop...",
@@ -8639,6 +8638,7 @@ export const pl = {
       ram: "{size} GB RAM",
       chat: "Czat",
       train: "Trening",
+      trainLater: "Trenowanie (można dodać później)",
       image: "Obrazy",
       video: "Wideo",
     },
@@ -9909,6 +9909,7 @@ export const pl = {
       noModels: "Brak modeli",
       ggufMlxOnly: "To urządzenie uruchamia tylko modele GGUF i MLX.",
       ggufOnly: "To urządzenie uruchamia tylko modele GGUF.",
+      needsFullInstall: "Ta instalacja uruchamia modele GGUF. Modele Safetensors wymagają pełnej instalacji.",
     },
     connections: {
       fallbackName: "Dostawca",

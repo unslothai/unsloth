@@ -5,6 +5,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type CSSProperties, Fragment, useLayoutEffect, useRef } from "react";
 
 import { usePlatformStore } from "@/config/env";
+import { upgradeAction } from "@/lib/full-install-prompt";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
@@ -21,6 +22,8 @@ export interface CreateTool {
   hint?: string;
   busy?: boolean;
   gap?: boolean;
+  /** `blocked` only because the light install leaves PyTorch out. */
+  needsPyTorch?: boolean;
 }
 
 export const TRAIN_TOOL = {
@@ -37,6 +40,10 @@ export function useTrainBlocked(): string | undefined {
       ? "Training needs the full install."
       : "This install cannot train. Point at Train in the main sidebar to see why.";
   });
+}
+
+export function useTrainNeedsPyTorch(): boolean {
+  return usePlatformStore((s) => s.chatOnlyReason === "no_torch" && !s.capabilitiesUnknown());
 }
 
 export interface ToolList {
@@ -96,7 +103,12 @@ function ToolButtons({
           tool.blocked
             ? toast.info(tool.blocked, {
                 id: "create-tool",
-                action: tool.id === apart?.id ? undefined : fix,
+                action:
+                  tool.needsPyTorch && upgradeAction()
+                    ? upgradeAction()
+                    : tool.id === apart?.id
+                      ? undefined
+                      : fix,
               })
             : open()
         }

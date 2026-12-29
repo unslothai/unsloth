@@ -3406,8 +3406,6 @@ export const hi = {
         confirmTitle: "क्या यह इंस्टॉलेशन ठीक करना है?",
         confirmDescription:
           "सर्वर रोकता है और इंस्टॉलर फिर से चलाता है, जो इस मशीन के GPU के लिए PyTorch को दोबारा इंस्टॉल करता है। चैट और सेटिंग्स सुरक्षित रहती हैं। इसमें कई मिनट लग सकते हैं।",
-        confirmDescriptionChatOnly:
-          "सर्वर रोकता है और इंस्टॉलर फिर से चलाता है। यह केवल-चैट इंस्टॉल है, इसलिए इंस्टॉलर इसे PyTorch के साथ पूरे इंस्टॉल में भी अपग्रेड करता है, कुल मिलाकर कई गीगाबाइट। चैट और सेटिंग्स सुरक्षित रहती हैं। इसमें कई मिनट लग सकते हैं।",
         confirmAction: "अभी ठीक करें",
         recommendedTorch:
           "मरम्मत की सलाह: इस इंस्टॉल में PyTorch {torch} है, जो प्रबंधित {managedTorch} से पुराना है, जिस पर RTX 50-सीरीज़ GPU समर्थित हैं।",
@@ -7943,6 +7941,7 @@ export const hi = {
         "इस मशीन के GPU के लिए PyTorch और उसकी लाइब्रेरी डाउनलोड हो रही हैं। इसमें कई मिनट लग सकते हैं।",
       wontTakeLong: "इसमें ज़्यादा समय नहीं लगेगा।",
       upgradeFailed: "पूरे इंस्टॉल में अपग्रेड नहीं हो सका",
+      keepCurrent: "इसके बिना Unsloth इस्तेमाल करते रहें",
       updateFailed: "अपडेट विफल रहा",
     },
     closing: "Unsloth Desktop बंद हो रहा है...",
@@ -8201,6 +8200,7 @@ export const hi = {
       ram: "{size} GB RAM",
       chat: "चैट",
       train: "ट्रेनिंग",
+      trainLater: "ट्रेनिंग (बाद में जोड़ें)",
       image: "इमेज बनाना",
       video: "वीडियो बनाना",
     },
@@ -9464,6 +9464,7 @@ export const hi = {
       noModels: "कोई मॉडल नहीं",
       ggufMlxOnly: "यह डिवाइस केवल GGUF और MLX मॉडल चलाता है।",
       ggufOnly: "यह डिवाइस केवल GGUF मॉडल चलाता है।",
+      needsFullInstall: "यह इंस्टॉल GGUF मॉडल चलाता है। Safetensors मॉडल के लिए पूरा इंस्टॉल चाहिए।",
     },
     connections: {
       fallbackName: "प्रदाता",

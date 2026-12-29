@@ -20,6 +20,7 @@ import {
   isInt8EncoderUpgrade,
   needsOnlyAssets,
 } from "@/lib/diffusion-pipeline-load-target";
+import { saysPyTorchIsMissing, upgradeAction } from "@/lib/full-install-prompt";
 import { type ReactNode, useId, useState } from "react";
 import type { DiffusionDownloadPlan } from "@/features/images";
 
@@ -209,6 +210,7 @@ export function ImageDownloadConsentDialog({
     needsOnlyAssets(plan.entries) &&
     !entries.some((e) => e.hostedDenoiser);
   const canConfirm = !blocked && !!selected;
+  const fullInstall = saysPyTorchIsMissing(plan.incompatible_reason) ? upgradeAction() : undefined;
   const license = blocked ? null : licenseNoteFor(repoId, currentMediaCatalog());
 
   async function checkUpgrade() {
@@ -275,6 +277,18 @@ export function ImageDownloadConsentDialog({
           <DialogClose className="px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
             Cancel
           </DialogClose>
+          {fullInstall && (
+            <Button
+              type="button"
+              variant="dark"
+              onClick={() => {
+                onResolve(null);
+                fullInstall.onClick();
+              }}
+            >
+              {fullInstall.label}
+            </Button>
+          )}
           {!blocked && (
             <Button
               type="button"

@@ -15,8 +15,8 @@ const { SETTINGS_SEARCH_KEYWORDS, createSettingsSearchIndex, renderedSearchEntri
   await import("../src/features/settings/settings-search.ts");
 const { en } = await import("../src/i18n/locales/en.ts");
 
-const managed = { repairInstall: () => Promise.resolve(), isExternalServer: false };
-const external = { repairInstall: () => Promise.resolve(), isExternalServer: true };
+const managed = { repairInstall: () => Promise.resolve(), upgradeToFull: () => Promise.resolve(), isExternalServer: false };
+const external = { repairInstall: () => Promise.resolve(), upgradeToFull: () => Promise.resolve(), isExternalServer: true };
 
 const MAC_HINT = "Training on this Mac needs MLX, which requires macOS 14 or later.";
 
@@ -66,9 +66,6 @@ test("the Chat only confirm copy states the download and does not claim a reinst
   for (const unlocked of ["training", "export", "video", "safetensors", "image generation"]) {
     assert.match(full.confirmDescription, new RegExp(unlocked));
   }
-  const repair = en.settings.general.repairInstall;
-  assert.match(repair.confirmDescriptionChatOnly, /upgrades it to the full install with PyTorch/);
-  assert.doesNotMatch(repair.confirmDescriptionChatOnly, /reinstalls/);
 });
 
 test("the CPU-only Chat only copy offers CPU training and none of the GPU features", () => {
@@ -110,12 +107,12 @@ test("the greyed Train row opens the full install dialog when the upgrade is off
   assert.match(row[0], /disabled: trainBlocked && !fullInstall,/);
   // A light install is the default, so a greyed Train would look broken to every new user.
   assert.doesNotMatch(row[0], /dimmed/);
-  assert.match(row[0], /setFullInstallOpen\(true\)/);
+  assert.match(row[0], /openFullInstall\("\/studio"\)/);
   assert.match(row[0], /5 GB/);
   assert.match(row[0], /if \(trainBlocked\) \{[\s\S]*?return;\n        \}\n        navigateFromRow/);
   assert.match(row[0], /onIntent: \(\) => \{\n        if \(trainBlocked\) return;/);
   assert.match(source, /<FullInstallDialog\s+open=\{fullInstallOpen\}/);
-  assert.match(source, /onConfirm=\{\(\) => void fullInstall\.repairInstall\("\/studio"\)\}/);
+  assert.match(source, /onConfirm=\{\(\) => void fullInstall\.upgradeToFull\(openAfterFullInstall\)\}/);
   assert.match(en.settings.general.fullInstall.confirmDescription, /at least 5 GB of disk space/);
 });
 
@@ -125,7 +122,7 @@ test("the Train hint and the Export banner both carry an Install Training button
   assert.ok(row, "could not find the train nav row");
   assert.match(
     row[0],
-    /tooltipAction: fullInstall\s*\? \{ label: "Install Training", onClick: \(\) => setFullInstallOpen\(true\) \}\s*: undefined,/,
+    /tooltipAction: fullInstall\s*\? \{ label: "Install Training", onClick: \(\) => openFullInstall\("\/studio"\) \}\s*: undefined,/,
   );
   assert.match(sidebar, /tooltipAction=\{rowState\.pending \? undefined : row\.tooltipAction\}/);
   assert.match(sidebar, /<Button size="xs" onClick=\{tooltipAction\.onClick\}>/);

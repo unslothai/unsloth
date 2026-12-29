@@ -3372,8 +3372,6 @@ export const ko = {
         confirmTitle: "이 설치를 복구할까요?",
         confirmDescription:
           "서버를 중지하고 설치 프로그램을 다시 실행하여 이 컴퓨터의 GPU에 맞는 PyTorch를 다시 설치합니다. 채팅과 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
-        confirmDescriptionChatOnly:
-          "서버를 중지하고 설치 프로그램을 다시 실행합니다. 이 설치는 채팅 전용이므로 설치 프로그램이 PyTorch를 포함한 전체 설치로도 업그레이드합니다(총 수 GB). 채팅과 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmAction: "지금 복구",
         recommendedTorch:
           "복구 권장: 이 설치의 PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었습니다.",
@@ -7894,6 +7892,7 @@ export const ko = {
         "이 컴퓨터의 GPU에 맞는 PyTorch와 라이브러리를 다운로드하는 중입니다. 몇 분 정도 걸릴 수 있습니다.",
       wontTakeLong: "금방 끝납니다.",
       upgradeFailed: "전체 설치로 업그레이드할 수 없습니다",
+      keepCurrent: "추가하지 않고 Unsloth 계속 사용",
       updateFailed: "업데이트 실패",
     },
     closing: "Unsloth Desktop을 닫는 중...",
@@ -8150,6 +8149,7 @@ export const ko = {
       ram: "RAM {size}GB",
       chat: "채팅",
       train: "학습",
+      trainLater: "학습(나중에 추가)",
       image: "이미지 생성",
       video: "동영상 생성",
     },
@@ -9386,6 +9386,7 @@ export const ko = {
       noModels: "모델 없음",
       ggufMlxOnly: "이 기기에서는 GGUF 및 MLX 모델만 실행할 수 있습니다.",
       ggufOnly: "이 기기에서는 GGUF 모델만 실행할 수 있습니다.",
+      needsFullInstall: "이 설치는 GGUF 모델을 실행합니다. Safetensors 모델에는 전체 설치가 필요합니다.",
     },
     connections: {
       fallbackName: "제공업체",

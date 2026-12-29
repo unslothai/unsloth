@@ -13,6 +13,7 @@ import {
 
 const BY_COMMAND: TauriRepairController = {
   repairInstall: () => Promise.resolve(),
+  upgradeToFull: () => Promise.resolve(),
   isExternalServer: false,
 };
 
@@ -22,6 +23,12 @@ function useUpgradeController(): TauriRepairController | null {
   const isOwner = useIsAccountOwner();
   if (isTauri) return repair;
   return isOwner ? BY_COMMAND : null;
+}
+
+/** Whether this window could add PyTorch at all, before anything is known about the hardware. */
+export function useFullInstallOffered(): boolean {
+  const controller = useUpgradeController();
+  return controller !== null && !controller.isExternalServer;
 }
 
 export function useFullInstallUpgrade(): TauriRepairController | null {

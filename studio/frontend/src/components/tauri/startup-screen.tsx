@@ -40,6 +40,8 @@ interface StartupScreenProps {
   upgradingToFull?: boolean;
   onInstall: (options?: InstallOptions) => void;
   onRetry: () => void;
+  /** Leaves a failed upgrade and starts the install as it is. */
+  onKeepCurrent: () => void;
   onRetryInstall: () => void;
   onApproveElevation: () => void;
   onStartServer: () => void;
@@ -376,11 +378,13 @@ function RepairErrorContent({
   error,
   upgradingToFull,
   onRetry,
+  onKeepCurrent,
   onCopyDiagnostics,
 }: {
   error: string | null;
   upgradingToFull: boolean;
   onRetry: () => void;
+  onKeepCurrent: () => void;
   onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
 }) {
   const t = useT();
@@ -401,6 +405,11 @@ function RepairErrorContent({
             {t("desktopStartup.retry")}
           </Button>
         </DiagnosticsCopyActions>
+        {upgradingToFull && (
+          <Button variant="ghost" size="sm" onClick={onKeepCurrent}>
+            {t("desktopStartup.repair.keepCurrent")}
+          </Button>
+        )}
       </div>
     </>
   );
@@ -519,6 +528,7 @@ export function StartupScreen({
   upgradingToFull = false,
   onInstall,
   onRetry,
+  onKeepCurrent,
   onRetryInstall,
   onApproveElevation,
   onStartServer,
@@ -561,6 +571,7 @@ export function StartupScreen({
             error={error}
             upgradingToFull={upgradingToFull}
             onRetry={onRetry}
+            onKeepCurrent={onKeepCurrent}
             onCopyDiagnostics={onCopyDiagnostics}
           />
         );

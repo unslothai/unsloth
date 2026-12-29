@@ -3608,8 +3608,6 @@ export const id = {
         confirmTitle: "Perbaiki instalasi ini?",
         confirmDescription:
           "Menghentikan server dan menjalankan ulang penginstal, yang menginstal ulang PyTorch untuk GPU mesin ini ke rilis terbaru yang didukung. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
-        confirmDescriptionChatOnly:
-          "Menghentikan server dan menjalankan ulang penginstal. Ini adalah instalasi Hanya chat, jadi penginstal juga meningkatkannya ke instalasi lengkap dengan PyTorch, total beberapa gigabyte. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmAction: "Perbaiki sekarang",
         recommendedTorch:
           "Perbaikan disarankan: instalasi ini memakai PyTorch {torch}, lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50.",
@@ -8327,6 +8325,7 @@ export const id = {
         "Mengunduh PyTorch dan library-nya untuk GPU mesin ini. Proses ini dapat memakan waktu beberapa menit.",
       wontTakeLong: "Ini tidak akan lama.",
       upgradeFailed: "Tidak dapat meningkatkan ke instalasi lengkap",
+      keepCurrent: "Tetap gunakan Unsloth tanpanya",
       updateFailed: "Pembaruan gagal",
     },
     closing: "Menutup Unsloth Desktop...",
@@ -8587,6 +8586,7 @@ export const id = {
       ram: "RAM {size} GB",
       chat: "Obrolan",
       train: "Pelatihan",
+      trainLater: "Pelatihan (tambahkan nanti)",
       image: "Gambar",
       video: "Video",
     },
@@ -9857,6 +9857,7 @@ export const id = {
       noModels: "Tidak ada model",
       ggufMlxOnly: "Perangkat ini hanya menjalankan model GGUF dan MLX.",
       ggufOnly: "Perangkat ini hanya menjalankan model GGUF.",
+      needsFullInstall: "Instalasi ini menjalankan model GGUF. Model Safetensors memerlukan instalasi lengkap.",
     },
     connections: {
       fallbackName: "Penyedia",

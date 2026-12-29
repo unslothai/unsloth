@@ -3396,8 +3396,6 @@ export const ar = {
         confirmTitle: "هل تريد إصلاح هذا التثبيت؟",
         confirmDescription:
           "يوقف الخادم ويعيد تشغيل المثبّت، الذي يعيد تثبيت PyTorch لوحدة معالجة الرسومات في هذا الجهاز. تُحفظ المحادثات والإعدادات. قد يستغرق ذلك عدة دقائق.",
-        confirmDescriptionChatOnly:
-          "يوقف الخادم ويعيد تشغيل المثبّت. هذا تثبيت للدردشة فقط، لذا يرقّيه المثبّت أيضًا إلى التثبيت الكامل مع PyTorch، بحجم عدة غيغابايت إجمالًا. تُحفظ المحادثات والإعدادات. قد يستغرق ذلك عدة دقائق.",
         confirmAction: "إصلاح الآن",
         recommendedTorch:
           "يُنصح بالإصلاح: يحتوي هذا التثبيت على PyTorch {torch}، وهو أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50.",
@@ -7928,6 +7926,7 @@ export const ar = {
         "جارٍ تنزيل PyTorch ومكتباته لمعالج GPU في هذا الجهاز. قد يستغرق هذا عدة دقائق.",
       wontTakeLong: "لن يستغرق هذا وقتًا طويلًا.",
       upgradeFailed: "تعذّرت الترقية إلى التثبيت الكامل",
+      keepCurrent: "متابعة استخدام Unsloth من دونه",
       updateFailed: "فشل التحديث",
     },
     closing: "جارٍ إغلاق Unsloth Desktop...",
@@ -8186,6 +8185,7 @@ export const ar = {
       ram: "{size} غ.ب RAM",
       chat: "الدردشة",
       train: "التدريب",
+      trainLater: "التدريب (يُضاف لاحقًا)",
       image: "توليد الصور",
       video: "توليد الفيديو",
     },
@@ -9441,6 +9441,7 @@ export const ar = {
       noModels: "لا توجد نماذج",
       ggufMlxOnly: "يشغّل هذا الجهاز نماذج GGUF وMLX فقط.",
       ggufOnly: "يشغّل هذا الجهاز نماذج GGUF فقط.",
+      needsFullInstall: "يشغّل هذا التثبيت نماذج GGUF. تحتاج نماذج Safetensors إلى التثبيت الكامل.",
     },
     connections: {
       fallbackName: "المزوّد",

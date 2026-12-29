@@ -1204,7 +1204,7 @@ export function VideoPage({
                 <FullInstallDialog
                   open={fullInstallOpen}
                   onOpenChange={setFullInstallOpen}
-                  onConfirm={() => void fullInstall.repairInstall()}
+                  onConfirm={() => void fullInstall.upgradeToFull()}
                 />
               </>
             )}
@@ -4366,6 +4366,7 @@ function VideoGenerator({
     apart: {
       ...TRAIN_TOOL,
       blocked: canTrain ? undefined : "Training a video model needs the full install.",
+      needsPyTorch: nativeOnly,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
@@ -4388,6 +4389,7 @@ function VideoGenerator({
         id: "restyle",
         label: "Restyle",
         icon: MagicWand01Icon,
+        needsPyTorch: nativeOnly,
         blocked: nativeOnly
           ? "Restyling a video needs the full install."
           : localRefusal !== null

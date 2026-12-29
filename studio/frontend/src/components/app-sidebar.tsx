@@ -98,7 +98,8 @@ import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
-import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
 import {
   SidebarLimit,
@@ -1279,9 +1280,19 @@ export function AppSidebar() {
   const repair = useTauriRepairController();
   const canRepair = repair !== null && !repair.isExternalServer;
   const fullInstall = useFullInstallUpgrade();
-  const [fullInstallOpen, setFullInstallOpen] = useState(false);
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
+  const fullInstallOffered = useFullInstallOffered();
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall } = useFullInstallPrompt();
+  useEffect(() => {
+    useFullInstallPrompt.setState({ offerable: fullInstallOffered });
+  }, [fullInstallOffered]);
+  // Asked for before the hardware was looked at: find out first, then ask or drop it.
+  useEffect(() => {
+    if (!fullInstallOpen || fullInstall) return;
+    if (capabilitiesUnknown) void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
+    else closeFullInstall();
+  }, [fullInstallOpen, fullInstall, capabilitiesUnknown]);
   const chatOnlyMeasured = chatOnly && !capabilitiesUnknown;
   const trainBlocked = trainUnavailable && !capabilitiesUnknown;
   const trainDisabledHint: string | undefined = !trainBlocked
@@ -3313,7 +3324,7 @@ export function AppSidebar() {
         ? "Training is not installed. It needs at least 5 GB of disk space."
         : trainDisabledHint,
       tooltipAction: fullInstall
-        ? { label: "Install Training", onClick: () => setFullInstallOpen(true) }
+        ? { label: "Install Training", onClick: () => openFullInstall("/studio") }
         : undefined,
       spinner: trainingInProgress,
       pending: capabilitiesUnknown && !detectionDeferred,
@@ -3321,7 +3332,7 @@ export function AppSidebar() {
       onClick: () => {
         if (trainBlocked) {
           if (fullInstall) {
-            setFullInstallOpen(true);
+            openFullInstall("/studio");
             closeMobileIfOpen();
           }
           return;
@@ -7181,8 +7192,10 @@ export function AppSidebar() {
     {fullInstall && (
       <FullInstallDialog
         open={fullInstallOpen}
-        onOpenChange={setFullInstallOpen}
-        onConfirm={() => void fullInstall.repairInstall("/studio")}
+        onOpenChange={(open) => {
+          if (!open) closeFullInstall();
+        }}
+        onConfirm={() => void fullInstall.upgradeToFull(openAfterFullInstall)}
       />
     )}
     {!isTauri && (

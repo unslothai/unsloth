@@ -3612,8 +3612,6 @@ export const vi = {
         confirmTitle: "Sửa chữa bản cài đặt này?",
         confirmDescription:
           "Dừng máy chủ và chạy lại trình cài đặt, thao tác này sẽ cài đặt lại PyTorch cho GPU của máy này ở phiên bản mới nhất được hỗ trợ. Cuộc trò chuyện và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
-        confirmDescriptionChatOnly:
-          "Dừng máy chủ và chạy lại trình cài đặt. Đây là bản cài đặt Chỉ trò chuyện, nên trình cài đặt cũng sẽ nâng cấp nó lên bản cài đặt đầy đủ với PyTorch, tổng cộng vài gigabyte. Cuộc trò chuyện và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
         confirmAction: "Sửa chữa ngay",
         recommendedTorch:
           "Nên sửa chữa: bản cài đặt này có PyTorch {torch}, cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ.",
@@ -8323,6 +8321,7 @@ export const vi = {
         "Đang tải xuống PyTorch và các thư viện của nó cho GPU của máy này. Quá trình này có thể mất vài phút.",
       wontTakeLong: "Sẽ không mất nhiều thời gian.",
       upgradeFailed: "Không thể nâng cấp lên bản cài đặt đầy đủ",
+      keepCurrent: "Tiếp tục dùng Unsloth mà không nâng cấp",
       updateFailed: "Cập nhật thất bại",
     },
     closing: "Đang đóng Unsloth Desktop...",
@@ -8581,6 +8580,7 @@ export const vi = {
       ram: "{size} GB RAM",
       chat: "Trò chuyện",
       train: "Huấn luyện",
+      trainLater: "Huấn luyện (thêm sau)",
       image: "Tạo ảnh",
       video: "Tạo video",
     },
@@ -9850,6 +9850,7 @@ export const vi = {
       noModels: "Không có mô hình",
       ggufMlxOnly: "Thiết bị này chỉ chạy mô hình GGUF và MLX.",
       ggufOnly: "Thiết bị này chỉ chạy mô hình GGUF.",
+      needsFullInstall: "Bản cài đặt này chạy mô hình GGUF. Mô hình Safetensors cần bản cài đặt đầy đủ.",
     },
     connections: {
       fallbackName: "Nhà cung cấp",

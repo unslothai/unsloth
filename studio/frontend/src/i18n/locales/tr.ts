@@ -3602,8 +3602,6 @@ export const tr = {
         confirmTitle: "Bu kurulum onarılsın mı?",
         confirmDescription:
           "Sunucuyu durdurur ve yükleyiciyi yeniden çalıştırır; yükleyici, bu makinenin GPU'su için PyTorch'u desteklenen en yeni sürümle yeniden kurar. Sohbetler ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmDescriptionChatOnly:
-          "Sunucuyu durdurur ve yükleyiciyi yeniden çalıştırır. Bu bir Yalnızca sohbet kurulumu olduğundan yükleyici onu PyTorch ile tam kuruluma da yükseltir; toplamda birkaç gigabayt. Sohbetler ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
         confirmAction: "Şimdi onar",
         recommendedTorch:
           "Onarım önerilir: bu kurulumda PyTorch {torch} var; bu, RTX 50 serisi GPU'ların desteklendiği yönetilen {managedTorch} sürümünden eski.",
@@ -8320,6 +8318,7 @@ export const tr = {
         "Bu makinenin GPU'su için PyTorch ve kütüphaneleri indiriliyor. Bu işlem birkaç dakika sürebilir.",
       wontTakeLong: "Bu uzun sürmeyecek.",
       upgradeFailed: "Tam kuruluma yükseltilemedi",
+      keepCurrent: "Unsloth'u bu olmadan kullanmaya devam et",
       updateFailed: "Güncelleme başarısız oldu",
     },
     closing: "Unsloth Desktop kapatılıyor...",
@@ -8581,6 +8580,7 @@ export const tr = {
       ram: "{size} GB RAM",
       chat: "Sohbet",
       train: "Eğitim",
+      trainLater: "Eğitim (sonra eklenebilir)",
       image: "Görsel üretimi",
       video: "Video üretimi",
     },
@@ -9846,6 +9846,7 @@ export const tr = {
       noModels: "Model yok",
       ggufMlxOnly: "Bu cihaz yalnızca GGUF ve MLX modellerini çalıştırır.",
       ggufOnly: "Bu cihaz yalnızca GGUF modellerini çalıştırır.",
+      needsFullInstall: "Bu kurulum GGUF modellerini çalıştırır. Safetensors modelleri tam kurulum gerektirir.",
     },
     connections: {
       fallbackName: "Sağlayıcı",

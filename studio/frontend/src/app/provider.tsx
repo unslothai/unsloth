@@ -810,6 +810,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     closing,
     startInstall,
     retry,
+    keepCurrentInstall,
     retryInstall,
     approveElevation,
     copyDiagnostics,
@@ -825,10 +826,15 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const openAfterUpgradeRef = useRef<string | null>(null);
   const repairController = useMemo(
     () => ({
-      repairInstall: (openAfter?: string) => {
-        openAfterUpgradeRef.current = openAfter ?? null;
-        setUpgradingToFull(usePlatformStore.getState().chatOnlyReason === "no_torch");
+      repairInstall: () => {
+        openAfterUpgradeRef.current = null;
+        setUpgradingToFull(false);
         return startRepairRef.current({ forceInstaller: true });
+      },
+      upgradeToFull: (openAfter?: string) => {
+        openAfterUpgradeRef.current = openAfter ?? null;
+        setUpgradingToFull(true);
+        return startRepairRef.current({ forceInstaller: true, fullInstall: true });
       },
       isExternalServer,
     }),
@@ -1131,6 +1137,11 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             upgradingToFull={upgradingToFull}
             onInstall={startInstall}
             onRetry={retry}
+            onKeepCurrent={() => {
+              openAfterUpgradeRef.current = null;
+              setUpgradingToFull(false);
+              keepCurrentInstall();
+            }}
             onRetryInstall={retryInstall}
             onApproveElevation={approveElevation}
             onStartServer={retry}
