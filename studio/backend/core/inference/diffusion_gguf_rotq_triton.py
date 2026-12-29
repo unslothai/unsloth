@@ -280,7 +280,7 @@ def _launch(raw: Any, fmt: int, nbytes: int, k: int) -> tuple:
         torch.empty((n, k), device = raw.device, dtype = torch.int8),
         torch.empty((n,), device = raw.device, dtype = torch.float32),
     )
-    step = max(1, _MAX_ELEMS // k)
+    step = max(4, _MAX_ELEMS // k // 4 * 4)  # 4 scales are 16 bytes: other alignments recompile
     with torch.cuda.device(raw.device):
         for i in range(0, n, step):
             part = tuple(t[i : i + step] for t in out)
