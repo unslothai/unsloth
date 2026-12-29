@@ -75621,12 +75621,16 @@ class LlamaCppBackend:
             stream_tool_execution,
         )
         from core.rag.document_query import picked_kb_ids, searched_threads
-        from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
+        from core.inference.studio_tool_loop import (
+            _WEB_FETCH_CONCURRENCY,
+            _web_fetch_host,
+            _web_host_is_free,
+        )
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
             ROOM_FOR_MOST,
             LaterRoom,
-            StartedUrlRead,
+            StartedWebCall,
             build_rag_autoinject,
             document_excerpt,
             compaction_receipt_field,
@@ -75635,7 +75639,8 @@ class LlamaCppBackend:
             PythonCallAnalyses,
             has_text_only_provisional_card,
             is_high_risk_tool_call,
-            is_own_file_url,
+            names_own_file,
+            on_web_call,
             mcp_image_share,
             mcp_image_targets,
             never_needs_approval,
@@ -78973,11 +78978,13 @@ class LlamaCppBackend:
                 _text_provisional_id = _text_args_id if not has_structured_tc else ""
                 _started_reads: dict = {}
 
-                def _start_following_reads(_call_index, _host, _key):
+                def _start_following_reads(_call_index, _host, _key, _begun):
                     # Network only: approvals, pricing, the fit and the record stay in call order.
-                    _hosts = {_host, *(_started[1] for _started in _started_reads.values())}
+                    _hosts = [_host, *(_started[1] for _started in _started_reads.values())]
                     _keys = {_key, *(_started[0].key for _started in _started_reads.values())}
                     _next = max(_started_reads, default = _call_index) + 1
+                    for _started in _started_reads.values():
+                        _begun = _started[2].begun
                     while _next < len(tool_calls) and len(_hosts) < _WEB_FETCH_CONCURRENCY:
                         _function = tool_calls[_next].get("function") or {}
                         # By raw name first: preparing an MCP call can load tools.
@@ -78987,10 +78994,9 @@ class LlamaCppBackend:
                         _next_host = _web_fetch_host(_spec.tool_name, _spec.arguments)
                         if (
                             not _spec.should_execute
-                            or _next_host is None
-                            or _next_host in _hosts
+                            or not _web_host_is_free(_next_host, _hosts)
                             or _spec.key in _keys
-                            or is_own_file_url(_spec.arguments["url"], session_id)
+                            or names_own_file(_spec.arguments, session_id)
                             or compaction_receipt_field(_spec.arguments) is not None
                         ):
                             return
@@ -79024,14 +79030,17 @@ class LlamaCppBackend:
                         _started_reads[_next] = (
                             _spec,
                             _next_host,
-                            StartedUrlRead(
-                                _spec.arguments["url"].strip(),
+                            StartedWebCall(
+                                _spec.arguments,
                                 None if tool_call_timeout >= 9999 else tool_call_timeout,
                                 cancel_event,
                                 website_policy,
+                                previous = _begun,
+                                **search_images_kwargs(execute_tool, _spec.tool_name),
                             ),
                         )
-                        _hosts.add(_next_host)
+                        _begun = _started_reads[_next][2].begun
+                        _hosts.append(_next_host)
                         _keys.add(_spec.key)
                         _next += 1
 
@@ -79611,6 +79620,7 @@ class LlamaCppBackend:
                         or strict_isolation
                     ):
                         _started_read = None
+                    _call_begun = threading.Event()
                     _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
                     if (
                         _read_host is not None
@@ -79619,7 +79629,12 @@ class LlamaCppBackend:
                         and not (cancel_event is not None and cancel_event.is_set())
                         and accepts_kwarg(execute_tool, "started_read")
                     ):
-                        _start_following_reads(_call_index, _read_host, decision.key)
+                        _start_following_reads(
+                            _call_index,
+                            _read_host,
+                            decision.key,
+                            _started_read.begun if _started_read else _call_begun,
+                        )
 
                     def _invoke_tool(
                         _output_callback,
@@ -79629,6 +79644,7 @@ class LlamaCppBackend:
                         _strict = strict_isolation,
                         _read = _started_read,
                         _analyses = python_analyses,
+                        _begun = _call_begun,
                     ):
                         tool_controller.before_tool(_decision)
                         kwargs = dict(
@@ -79989,6 +80005,7 @@ class LlamaCppBackend:
                             execute_tool, "background_tasks"
                         ):
                             kwargs["background_tasks"] = True
+                        on_web_call(_begun.set)
                         return _decision.run(execute_tool, **kwargs)
 
                     # Without this the handler below re-raises and a bad argument kills the whole answer.
@@ -80015,6 +80032,8 @@ class LlamaCppBackend:
                             _tool_exc,
                         )
                         result = f"Error: tool raised an exception: {_tool_exc}"
+                    finally:
+                        _call_begun.set()
                     logger.info(
                         "tool result: name=%s budget_tokens=%s chars=%d",
                         decision.tool_name,
