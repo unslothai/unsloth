@@ -316,7 +316,6 @@ def _fork_clones(
     ):
         usage_id = original or archived
         if not usage_id:
-            # Only forks made before message links were recorded need a timestamp fallback.
             owner, usage_id = keepers.setdefault(prior or (source, stamp, role), (thread, mid))
             if owner == thread:
                 if prior:
