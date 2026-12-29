@@ -16,7 +16,6 @@ from anyio import CapacityLimiter, to_thread
 from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_frames, load_av
 from utils.media_tracks import UnreadableTrack
 
-# As WAVEFORM_BARS and computePeaks in the frontend's waveform-peaks.ts.
 BARS = 240
 _SILENCE = 0.001
 _READ_FRAMES = 1 << 18
