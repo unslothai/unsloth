@@ -645,6 +645,7 @@ import {
   chatGenerationStopPlan,
   isLegacyFallbackChatGenerationAdmissionError,
   isRequestNotStoredError,
+  isUserMessageNotPersistedError,
   type ChatGenerationRun,
   type ChatGenerationStatus,
   createChatGenerationRunUntilAbort,
@@ -8391,6 +8392,13 @@ export function createOpenAIStreamAdapter(
                     }
                     if (isRequestNotStoredError(error)) {
                       noteRequestNotStored(resolvedThreadId!, requestPayload);
+                    }
+                    if (isUserMessageNotPersistedError(error)) {
+                      // The user message never persisted in time; say so
+                      // instead of silently dropping durability.
+                      toast.warning(
+                        translate("settings.chat.notSavedStreaming"),
+                      );
                     }
                     generationDecision = "legacy";
                     // Release now: a lingering claim would let the cap fire on a checkpoint-only stream.

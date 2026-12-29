@@ -4292,6 +4292,7 @@ export const ja = {
       admissionContextFull:
         "メモリを待機中：実行中の他のチャットが共有コンテキストを使い切っています。このチャットは自動的に再開します。",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "メッセージが間に合わず保存できなかったため、この返信はストリーミングモードで生成されており、タブを閉じると失われます。",
       groups: {
         replies: { title: "応答" },
         thinkingTools: { title: "思考とツール" },

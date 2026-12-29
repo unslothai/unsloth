@@ -4351,6 +4351,7 @@ export const ptBR = {
       admissionContextFull:
         "Aguardando memória: os outros chats em execução preenchem o contexto compartilhado. Este chat continuará sozinho.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Sua mensagem não foi salva a tempo, então esta resposta está sendo gerada no modo de streaming e será perdida se você fechar a aba.",
       groups: {
         replies: { title: "Respostas" },
         thinkingTools: { title: "Raciocínio e ferramentas" },

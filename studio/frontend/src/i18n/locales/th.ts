@@ -4425,6 +4425,7 @@ export const th = {
       admissionContextFull:
         "กำลังรอหน่วยความจำ: แชทอื่นที่กำลังทำงานใช้บริบทร่วมจนเต็ม แชทนี้จะดำเนินต่อเอง",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "ข้อความของคุณบันทึกไม่ทัน ดังนั้นข้อความตอบกลับนี้จึงถูกสร้างในโหมดสตรีมมิ่งและจะสูญหายหากคุณปิดแท็บ",
       groups: {
         replies: { title: "คำตอบ" },
         thinkingTools: { title: "การคิดและเครื่องมือ" },

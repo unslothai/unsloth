@@ -4379,6 +4379,7 @@ export const de = {
       admissionContextFull:
         "Wartet auf Speicher: Die anderen laufenden Chats füllen den gemeinsamen Kontext. Dieser Chat läuft von selbst weiter.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Ihre Nachricht wurde nicht rechtzeitig gespeichert, daher wird diese Antwort im Streaming-Modus ausgeführt und geht beim Schließen des Tabs verloren.",
       groups: {
         replies: { title: "Antworten" },
         thinkingTools: { title: "Denken und Werkzeuge" },

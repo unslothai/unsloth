@@ -4586,6 +4586,7 @@ export const uk = {
       admissionContextFull:
         "Очікування пам’яті: інші активні чати заповнили спільний контекст. Цей чат продовжиться сам.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Ваше повідомлення не встигло зберегтися, тому ця відповідь генерується в режимі потокової передачі і не збережеться після закриття вкладки.",
       groups: {
         replies: { title: "Відповіді" },
         thinkingTools: { title: "Міркування та інструменти" },

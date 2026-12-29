@@ -4299,6 +4299,7 @@ export const ko = {
       admissionContextFull:
         "메모리 대기 중: 실행 중인 다른 채팅이 공유 컨텍스트를 채우고 있습니다. 이 채팅은 자동으로 계속됩니다.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "메시지가 제때 저장되지 않아 이 답변이 스트리밍 모드로 실행되고 있으며, 탭을 닫으면 사라집니다.",
       groups: {
         replies: { title: "응답" },
         thinkingTools: { title: "생각과 도구" },

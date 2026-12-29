@@ -4261,6 +4261,7 @@ export const zhCN = {
       admissionContextFull:
         "正在等待内存：其他正在运行的对话占满了共享上下文。此对话会自动继续。",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "你的消息未能及时保存，因此此回复以流式方式生成，关闭标签页后将丢失。",
       groups: {
         replies: { title: "回复" },
         thinkingTools: { title: "思考与工具" },

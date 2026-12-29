@@ -4383,6 +4383,7 @@ export const zhTW = {
       admissionContextFull:
         "正在等待記憶體：其他執行中的對話佔滿了共用上下文。此對話會自動繼續。",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "你的訊息未能及時儲存，因此此回覆以串流方式產生，關閉分頁後將遺失。",
       groups: {
         replies: { title: "回覆" },
         thinkingTools: { title: "思考與工具" },

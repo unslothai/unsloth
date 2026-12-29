@@ -4347,6 +4347,7 @@ export const ru = {
       admissionContextFull:
         "Ожидание памяти: другие активные чаты заполнили общий контекст. Этот чат продолжится сам.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Ваше сообщение не сохранилось вовремя, поэтому этот ответ генерируется в режиме потоковой передачи и не сохранится при закрытии вкладки.",
       groups: {
         replies: { title: "Ответы" },
         thinkingTools: { title: "Размышления и инструменты" },

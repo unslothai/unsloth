@@ -4479,6 +4479,7 @@ export const sv = {
       admissionContextFull:
         "Väntar på minne: de andra pågående chattarna fyller den delade kontexten. Den här chatten fortsätter av sig själv.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Ditt meddelande sparades inte i tid, så det här svaret körs i strömningsläge och försvinner om du stänger fliken.",
       groups: {
         replies: { title: "Svar" },
         thinkingTools: { title: "Tänkande och verktyg" },

@@ -4558,6 +4558,7 @@ export const tr = {
       admissionContextFull:
         "Bellek bekleniyor: çalışan diğer sohbetler paylaşılan bağlamı dolduruyor. Bu sohbet kendiliğinden devam edecek.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Mesajınız zamanında kaydedilemedi, bu nedenle bu yanıt akış modunda çalışıyor ve sekmeyi kapatırsanız kaybolacak.",
       groups: {
         replies: { title: "Yanıtlar" },
         thinkingTools: { title: "Düşünme ve araçlar" },

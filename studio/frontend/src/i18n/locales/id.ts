@@ -4563,6 +4563,7 @@ export const id = {
       admissionContextFull:
         "Menunggu memori: obrolan lain yang berjalan memenuhi konteks bersama. Obrolan ini akan berlanjut sendiri.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Pesan Anda tidak tersimpan tepat waktu, jadi balasan ini berjalan dalam mode streaming dan tidak akan bertahan setelah Anda menutup tab.",
       groups: {
         replies: { title: "Balasan" },
         thinkingTools: { title: "Penalaran dan alat" },

@@ -4602,6 +4602,7 @@ export const nl = {
       admissionContextFull:
         "Wacht op geheugen: de andere lopende chats vullen de gedeelde context. Deze chat gaat vanzelf verder.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Je bericht is niet op tijd opgeslagen, dus dit antwoord wordt in streamingsmodus gegenereerd en overleeft het sluiten van het tabblad niet.",
       groups: {
         replies: { title: "Antwoorden" },
         thinkingTools: { title: "Denken en tools" },

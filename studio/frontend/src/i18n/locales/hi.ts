@@ -4339,6 +4339,7 @@ export const hi = {
       admissionContextFull:
         "मेमोरी की प्रतीक्षा: चल रही दूसरी चैट ने साझा कॉन्टेक्स्ट भर दिया है। यह चैट अपने आप आगे बढ़ेगी।",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "आपका संदेश समय पर सहेजा नहीं जा सका, इसलिए यह उत्तर स्ट्रीमिंग मोड में चल रहा है और टैब बंद करते ही यह खो जाएगा।",
       groups: {
         replies: { title: "उत्तर" },
         thinkingTools: { title: "सोच और टूल" },

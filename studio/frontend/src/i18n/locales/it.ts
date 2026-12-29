@@ -4122,6 +4122,7 @@ export const it = {
       admissionContextFull:
         "In attesa di memoria: le altre chat in corso riempiono il contesto condiviso. Questa chat continuerà da sola.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Il tuo messaggio non è stato salvato in tempo, quindi questa risposta viene generata in modalità streaming e si perderà se chiudi la scheda.",
       groups: {
         replies: { title: "Risposte" },
         thinkingTools: { title: "Ragionamento e strumenti" },

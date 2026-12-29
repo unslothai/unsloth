@@ -4578,6 +4578,7 @@ export const cs = {
       admissionContextFull:
         "Čeká se na paměť: ostatní běžící chaty zaplnily sdílený kontext. Tento chat bude pokračovat sám.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Vaše zpráva nebyla včas uložena, takže se tato odpověď zobrazuje v režimu streamování a po zavření karty se nezachová.",
       groups: {
         replies: { title: "Odpovědi" },
         thinkingTools: { title: "Přemýšlení a nástroje" },

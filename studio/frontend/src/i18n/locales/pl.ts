@@ -4600,6 +4600,7 @@ export const pl = {
       admissionContextFull:
         "Oczekiwanie na pamięć: inne trwające czaty wypełniają wspólny kontekst. Ten czat będzie kontynuowany automatycznie.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "Twoja wiadomość nie została zapisana na czas, więc ta odpowiedź działa w trybie strumieniowania i nie przetrwa zamknięcia karty.",
       groups: {
         replies: { title: "Odpowiedzi" },
         thinkingTools: { title: "Myślenie i narzędzia" },

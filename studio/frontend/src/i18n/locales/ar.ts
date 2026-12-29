@@ -4326,6 +4326,7 @@ export const ar = {
       admissionContextFull:
         "في انتظار الذاكرة: المحادثات الأخرى الجارية تملأ السياق المشترك. ستستمر هذه المحادثة تلقائيًا.",
       admissionServingSlot: "Waiting for a serving slot",
+      notSavedStreaming: "لم تُحفظ رسالتك في الوقت المناسب، لذا يتم إنشاء هذا الرد في وضع البث ولن يبقى بعد إغلاق علامة التبويب.",
       groups: {
         replies: { title: "الردود" },
         thinkingTools: { title: "التفكير والأدوات" },
