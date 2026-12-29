@@ -215,6 +215,43 @@ def test_ram_the_int8_weights_keep_is_not_given_to_the_encoders(monkeypatch):
     assert dm._streamed_pin_plan(12_672, 4_128, reclaimable_mib = 12_500) == (False, False)
 
 
+@pytest.mark.parametrize("built_in_ram", [True, False])
+@pytest.mark.parametrize("place", ["_apply_group_offload", "_apply_streaming_offload"])
+def test_both_streamed_placements_count_the_int8_built_in_ram(monkeypatch, place, built_in_ram):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers.hooks")
+    from types import SimpleNamespace
+
+    class Denoiser(torch.nn.Module):
+        _no_split_modules = ["Sequential"]
+
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([_int8_model()])
+
+    net = Denoiser()
+    pipe = SimpleNamespace(transformer = net, components = {"transformer": net})
+    if built_in_ram:
+        dm.mark_host_int8(pipe)
+    asked = []
+
+    class Stop(BaseException):
+        pass
+
+    def plan(
+        *_args,
+        reclaimable_mib = 0,
+        **_kwargs,
+    ):
+        asked.append(reclaimable_mib)
+        raise Stop
+
+    monkeypatch.setattr(dm, "_streamed_pin_plan", plan)
+    with pytest.raises(Stop):
+        getattr(dm, place)(pipe, "cuda", None)
+    assert asked and (asked[0] >= 6 if built_in_ram else asked[0] == 0)
+
+
 def test_only_int8_layers_in_ordinary_ram_count():
     torch = pytest.importorskip("torch")
     model = _int8_model()
