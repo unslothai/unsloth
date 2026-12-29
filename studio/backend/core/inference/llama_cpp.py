@@ -19690,8 +19690,7 @@ def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str])
     return timed and _qwen4_step_kernels(cmd, env)
 
 
-# Reading ahead for one long chat on a 12 GB RTX 30: 8K prompts 1.10x to 1.18x, 31K 1.13x to 1.26x, writing the same. It
-# comes after the writing kernels are chosen: chosen first it would drop them, in one pass it can turn on CPU misses.
+# Runs after the writing-kernel pass: chosen first, it would drop those kernels; in one pass, it can turn on CPU misses.
 _IQ3_LONG_CHAIN_SWITCH = "UNSLOTH_QWEN4_IQ3_LONG_CHAIN"
 _IQ3_LONG_CHAIN_SETS = (
     ("LLAMA_MOE_EXPERTS_AT", "1"),
