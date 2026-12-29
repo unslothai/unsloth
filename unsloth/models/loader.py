@@ -480,11 +480,10 @@ _BNB_PACKING = (
 
 
 def _bnb_config_for_saves(model_config):
-    """What a later save writes next to the packed weights: the settings they were loaded with, else Unsloth's own."""
     loaded = getattr(model_config, "quantization_config", None)
     loaded = loaded.to_dict() if hasattr(loaded, "to_dict") else loaded
     if not isinstance(loaded, dict) or _loaded_quant_method(model_config) != "bitsandbytes":
-        # The storage has a value too: older unsloth_zoo versions read it when vLLM loads the saved model.
+        # Older unsloth_zoo reads the storage key when vLLM loads the save; keep it set.
         loaded = dict(
             bnb_4bit_quant_type = "nf4",
             bnb_4bit_use_double_quant = True,
@@ -492,10 +491,9 @@ def _bnb_config_for_saves(model_config):
         )
     elif loaded.get("load_in_8bit"):
         return {**loaded, "quant_method": "bitsandbytes"}
-    # A field missing in the checkpoint means the default of BitsAndBytesConfig.
     storage = str(loaded.get("bnb_4bit_quant_storage") or "uint8").split(".")[-1]
     if fsdp2_requested():
-        storage = "uint8"  # FSDP2 holds the packed bytes in a float dtype, its export writes them as uint8
+        storage = "uint8"
     return {
         "bnb_4bit_compute_dtype": dtype_from_config(model_config),
         "bnb_4bit_quant_storage": storage,
@@ -513,7 +511,6 @@ def _bnb_config_for_saves(model_config):
 
 
 def _asked_config_for_saves(model_config, asked):
-    """A checkpoint that is already in 4 or 8 bit keeps its own packing, whatever config the caller passed."""
     if _loaded_quant_method(model_config) != "bitsandbytes":
         return asked
     packed = _bnb_config_for_saves(model_config)
