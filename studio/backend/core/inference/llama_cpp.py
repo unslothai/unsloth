@@ -7230,6 +7230,10 @@ def _plan_again_as_auto(load: Callable):
 class _CommitPlan(Exception):
     """Plan again within the Windows commit limit: the context, slots and drafter chosen without it stay."""
 
+    def __init__(self, no_pin: bool = False):
+        super().__init__(no_pin)
+        self.no_pin = no_pin
+
 
 _COMMIT_PLAN = threading.local()
 
@@ -7243,18 +7247,18 @@ def _plan_again_within_commit(load: Callable):
     ):
         with self._serial_load_lock:
             try:
-                _COMMIT_PLAN.active = False
+                _COMMIT_PLAN.active = _COMMIT_PLAN.no_pin = False
                 return load(self, intent, load_cancel_event = load_cancel_event)
-            except _CommitPlan:
+            except _CommitPlan as again:
                 if self._cancel_event.is_set() or (
                     load_cancel_event is not None and load_cancel_event.is_set()
                 ):
                     logger.info("Load cancelled while Auto planned within the commit limit")
                     return False
-                _COMMIT_PLAN.active = True
+                _COMMIT_PLAN.active, _COMMIT_PLAN.no_pin = True, again.no_pin
                 return load(self, intent, load_cancel_event = load_cancel_event)
             finally:
-                _COMMIT_PLAN.active = self._commit_pin_trial = False
+                _COMMIT_PLAN.active = _COMMIT_PLAN.no_pin = self._commit_pin_trial = False
 
     return wrapped
 
@@ -37394,7 +37398,10 @@ class LlamaCppBackend:
         )
         growth = growth_bytes if commit_growth_bytes is None else commit_growth_bytes
         # Half of the commit held back for other programs counts as room, as for the smallest prompt cache.
-        if spare is not None and (spare + _HOST_RAM_HEADROOM_MIB // 2) * 1024 * 1024 < growth:
+        if spare is not None and (
+            getattr(_COMMIT_PLAN, "no_pin", False)
+            or (spare + _HOST_RAM_HEADROOM_MIB // 2) * 1024 * 1024 < growth
+        ):
             _no_check = {**(fit_kwargs.get("env") or os.environ), _WINDOWS_COMMIT_PLAN_ENV: "0"}
             if LlamaCppBackend._pinned_load_mode_keeps(
                 self, {**fit_kwargs, "env": _no_check}, growth_bytes, announce = False
@@ -50532,6 +50539,7 @@ class LlamaCppBackend:
                 _mapped_commit_spare = None
                 self._commit_refused_pin = False
                 self._commit_pin_trial = not _within_commit
+                _pin_commit_growth = None
                 self._sched_commit_fits = _llama_cpp_fits_sched_commit(binary)
                 _moe_cache_lazy_table = False
                 # Host bytes needed when the cache guard refused the cache for RAM (else None).
@@ -60511,18 +60519,16 @@ class LlamaCppBackend:
                             + _fit_load_mode_kwargs["mtp_bytes"]
                             + _ckpt_host_bytes,
                         )
+                        _pin_commit_growth = self._llama_server_growth_bytes(
+                            _MOE_PIN_SIZED_CACHE_MIN_MIB * 1024 * 1024
+                            if cache_ram is None
+                            else _growth_cache,
+                            _fit_load_mode_kwargs["kv_cache_bytes"]
+                            + _fit_load_mode_kwargs["mtp_bytes"]
+                            + _ckpt_host_bytes,
+                        )
                         if not self._pinned_load_mode_keeps(
-                            {
-                                **_fit_load_mode_kwargs,
-                                "_commit_growth_bytes": self._llama_server_growth_bytes(
-                                    _MOE_PIN_SIZED_CACHE_MIN_MIB * 1024 * 1024
-                                    if cache_ram is None
-                                    else _growth_cache,
-                                    _fit_load_mode_kwargs["kv_cache_bytes"]
-                                    + _fit_load_mode_kwargs["mtp_bytes"]
-                                    + _ckpt_host_bytes,
-                                ),
-                            },
+                            {**_fit_load_mode_kwargs, "_commit_growth_bytes": _pin_commit_growth},
                             _plain_pin_growth,
                         ):
                             _fit_load_mode = None
@@ -63076,6 +63082,32 @@ class LlamaCppBackend:
 
                 if self._commit_refused_pin and self._commit_pin_trial:
                     raise _CommitPlan
+                if (
+                    self._commit_pin_trial
+                    and _pin_commit_growth is not None
+                    and _fit_load_mode == self._FIT_LOAD_MODE
+                    and _moe_cache_candidate
+                    and _moe_cache_ram_ok
+                ):
+                    # The pin was checked without the expert cache, which keeps every expert in RAM and fills
+                    # the card with copies.
+                    _card = self._fit_vram_bytes(_fit_load_mode_kwargs)
+                    _cached_spare = self._windows_commit_spare_mib(
+                        {
+                            **_fit_load_mode_kwargs,
+                            **dict.fromkeys(self._COMMIT_CARD_TERMS, 0),
+                            "model_size": max(1, _card),
+                            "lazy_read_bytes": 0,
+                        },
+                        expert_extra_bytes = _moe_expert_bytes,
+                        moe_cache = True,
+                    )
+                    if (
+                        _cached_spare is not None
+                        and (_cached_spare + _HOST_RAM_HEADROOM_MIB // 2) * 1024 * 1024
+                        < _pin_commit_growth
+                    ):
+                        raise _CommitPlan(no_pin = True)
                 self._commit_pin_trial = False
                 _vulkan_pin_ids = gpu_indices if gpu_indices is not None else (gpu_ids or None)
                 _draft_device = (

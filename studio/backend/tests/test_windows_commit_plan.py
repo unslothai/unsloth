@@ -276,6 +276,35 @@ def test_issue_28094_the_page_lock_fits_or_goes(tmp_path):
             assert on[cell][2] == off[cell][2]
 
 
+def test_the_expert_cache_counts_before_the_experts_are_copied_into_ram(tmp_path):
+    """RTX 4060 Ti 16 GB, prompt cache typed as 0: the copied experts beside the expert cache were 4,904 MiB over."""
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
+    base = {
+        "total_mib": 16376,
+        "free_mib": 15_200,
+        "ram_mib": 32 * 1024 - 500,
+        "avail_mib": 27_000,
+        "cpus": 16,
+        "phys": 8,
+        "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
+        "pagefile_growth": 0,
+        "cache_ram": 0,
+    }
+    profiles = {
+        name: {**base, "commit_mib": (mib, mib + 12_000)}
+        for name, mib in {"short": 32_768, "wide": 46_000}.items()
+    }
+    cells = {name: f"cuda-win|qwen36_35b_a3b_q4kxl|v16|g4|r32|{name}" for name in profiles}
+    off, on = H.plan_variants(
+        tmp_path, [(list(cells.values()), OFF), (list(cells.values()), {})], profiles
+    )
+    assert _flags(on[cells["short"]], *KEPT) == _flags(off[cells["short"]], *KEPT)
+    assert _flags(on[cells["short"]], "--moe-cache-mib", "--load-mode") == ["auto", None]
+    assert on[cells["wide"]][2] == off[cells["wide"]][2]
+    assert _flags(on[cells["wide"]], "--load-mode") == ["none"]
+
+
 GEMMA16 = "cuda-win|gemma4_26b_a4b_q4kxl|v16|g4|r32"
 QWEN16 = "cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32"
 PC32 = {"avail_mib": 25 * 1024, "commit_mib": (26 * 1024, 36 * 1024)}
