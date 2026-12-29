@@ -610,6 +610,22 @@ test("questions queued during the load are sent with the new model's settings", 
   for (const params of sent) assert.deepEqual(only(params(B), ALL), OF_B);
 });
 
+test("resuming a queue on another model keeps the first answer's chat defaults", async () => {
+  useBoth();
+  let sent!: (id: string) => Params;
+  await during(B, () => {
+    sent = queue();
+    begin("list");
+  });
+  const first = only(sent(B), STORED);
+  assert.equal(first.systemPrompt, OF_B.systemPrompt);
+  assert.deepEqual(first, row("list"));
+  await during(A, () => {});
+  assert.deepEqual(shown(STORED), first);
+  assert.deepEqual(only(sent(A), STORED), first);
+  assert.equal(sent(A).temperature, OF_A.temperature);
+});
+
 test("a queued question keeps what its chat set itself", async () => {
   useBoth();
   let sent!: (id: string) => Params;

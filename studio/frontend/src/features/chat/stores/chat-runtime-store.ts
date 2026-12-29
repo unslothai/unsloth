@@ -3022,6 +3022,7 @@ export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string) => In
 function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
   const chat = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "");
   const globalEdits = sent.rememberParamsPerModel ? null : { ...inferenceParamMutationVersions() };
+  let defaults: ThreadScopedSettings | undefined;
   return (live, checkpoint) => {
     const own = getReplayedParams(
       sent.rememberParamsPerModel,
@@ -3031,7 +3032,7 @@ function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
       true,
       loadedContextFor(checkpoint) ?? undefined,
     );
-    const defaults = chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
+    defaults ??= chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
     if (live.params.checkpoint !== checkpoint) return { ...own, ...defaults };
     const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
     const base = paramsUnderChatValues?.checkpoint === checkpoint ? paramsUnderChatValues : live.params;
