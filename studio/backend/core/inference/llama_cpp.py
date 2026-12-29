@@ -19495,12 +19495,10 @@ def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (_extra_args_n_parallel(cmd, env) or 1) > 1
 
 
-# Timed with two chats, one writing beside the long prompts of the other.
 _WRITE_SHARE_MODELS = ("gemma-4-26b-a4b-it-ud-q4_k_xl", "qwen4-35b-a3b-ud-q4_k_m")
 
 
 def _writes_beside_long_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Two chats with an MTP drafter beside the expert cache: a prompt step is long, and the other chat gets one token in it."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
         model.startswith(_WRITE_SHARE_MODELS)
@@ -22004,7 +22002,6 @@ _PIN_OPT_INS = (
         min_link_gbps = _PCIE_4_X8_GBPS,
         max_link_gbps = 16.0,
     ),
-    # The same card: Gemma-4-26B writes 8.9 instead of 2.6 tokens/s, Qwen4 4.3 instead of 2.0; the prompts keep 0.968x and 0.957x.
     _PinOptIn(
         "LLAMA_SERVER_WRITE_SHARE",
         "UNSLOTH_SERVER_WRITE_SHARE",
