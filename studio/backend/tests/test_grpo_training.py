@@ -872,6 +872,9 @@ def test_numeric_match_does_not_grade_a_base_n_answer_by_its_base(mode):
         == [1] * 3
     )
     assert _score(spec, ["-101_2", "1,101_2", "10.1_2"], ["-101", "1101", "10.1"]) == [1] * 3
+    replies = ["(2516)_8", r"\left(2516\right)_{8}", "(1)_10", ".1_2", "0.1_2"]
+    refs = ["2516_8", "2516_8", "10_2", "0.1_2", ".1_2"]
+    assert _score(spec, replies, refs) == [1, 1, 0, 1, 1]
 
 
 @pytest.mark.parametrize("mode", ["auto", "last_number", "boxed"])

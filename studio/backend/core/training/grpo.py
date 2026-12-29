@@ -262,10 +262,14 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
-_BASE_DIGITS = r"\d[\d,]*(?:\.\d+)?"
+_BASE_DIGITS = r"(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
+_BASE_INNER = rf"\s*[+−-]?{_BASE_DIGITS}\s*"
+_BASE_ATOM = (
+    rf"(?:{_BASE_DIGITS}|(?:\\left\s*)?\({_BASE_INNER}(?:\\right\s*)?\)|\{{{_BASE_INNER}\}})"
+)
 _BASE_SUFFIX = r"\s*_\s*(?:\{\s*(\d{1,2})\s*\}|(\d{1,2})(?!\w))"
-_BASE_SUBSCRIPT = _re.compile(rf"(?<![\w.])({_BASE_DIGITS}){_BASE_SUFFIX}")
-_BOXED_BASE = _re.compile(rf"(\\boxed\{{\s*[+−-]?{_BASE_DIGITS})\s*\}}({_BASE_SUFFIX})")
+_BASE_SUBSCRIPT = _re.compile(rf"(?<![\w.])({_BASE_ATOM}){_BASE_SUFFIX}")
+_BOXED_BASE = _re.compile(rf"(\\boxed\{{\s*[+−-]?{_BASE_ATOM})\s*\}}({_BASE_SUFFIX})")
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"
 _UNIT_SPACE = r"(?:~|\\[,:;! ]|\\(?:q?quad|enspace|(?:neg)?(?:thin|med|thick)space)\b)"
