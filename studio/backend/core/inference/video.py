@@ -10095,7 +10095,10 @@ class VideoBackend:
 
         h3_native = is_h3_native(fam, resolve_video_model_kind(gguf_filename, model_kind))
         # The native engine has its own process.
-        if not video_sd_cpp.runs_natively(fam, resolve_video_model_kind(gguf_filename, model_kind)):
+        if not (
+            h3_native
+            or video_sd_cpp.runs_natively(fam, resolve_video_model_kind(gguf_filename, model_kind))
+        ):
             lost_card.refuse_lost_card()
         # An install may hold the components under either repo id.
         claimed_assets = (H3_GGUF_REPO, H3_COMPONENT_REPO) if h3_native else ()
@@ -14650,7 +14653,6 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         if not (is_h3_native(fam, kind) or video_sd_cpp.runs_natively(fam, kind)):
             _assert_diffusers_has(fam)
-        if not video_sd_cpp.runs_natively(fam, kind):
             lost_card.refuse_lost_card()
         install_single_file_fp32_buffers(logger)
         install_diffusers_pickle_guard(logger)
@@ -23853,6 +23855,10 @@ class VideoBackend:
         self._teardown_epoch += 1
         state, self._state = self._state, None
         if state is not None and lost_card.card_lost():
+            server_slot = getattr(getattr(state, "pipe", None), "server_slot", None)
+            if server_slot is not None:
+                with contextlib.suppress(Exception):
+                    server_slot.stop("unload")
             lost_card.keep(state)
             return
         self._float_seeds = None

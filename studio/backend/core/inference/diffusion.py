@@ -23409,6 +23409,8 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            if lost_card.card_lost():
+                                raise
                             # Pictures' keys and values before the frames: the compiler may still refer to a layer.
                             # No end_render: give_up_room reads it.
                             with suppress(Exception):
@@ -24771,7 +24773,7 @@ class DiffusionBackend:
         return self.status()
 
     def _unload_locked(self) -> None:
-        if self._state is not None and lost_card.card_lost():
+        if lost_card.card_lost():
             lost_card.keep(
                 self._state, dict(self._aux_pipes), dict(self._cn_pipes), dict(self._cn_models)
             )

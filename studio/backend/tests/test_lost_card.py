@@ -133,16 +133,61 @@ def test_an_image_model_on_a_lost_card_is_let_go_without_freeing_it(
 def test_a_video_model_on_a_lost_card_is_let_go_without_freeing_it(monkeypatch):
     backend, pinned = video_module.VideoBackend(), _Pinned()
     alive = weakref.ref(pinned)
-    backend._state = types.SimpleNamespace(pipe = types.SimpleNamespace(pinned = pinned))
+    stopped = []
+    server = types.SimpleNamespace(stop = stopped.append)
+    backend._state = types.SimpleNamespace(
+        pipe = types.SimpleNamespace(pinned = pinned, server_slot = server)
+    )
     del pinned
     monkeypatch.setattr(lost_card, "card_lost", lambda: True)
     with backend._generate_lock, backend._lock:
         backend._teardown_state_locked()
     gc.collect()
     assert backend._state is None and alive() is not None
+    assert stopped  # the native engine's own process still ends
+
+
+def test_the_native_video_engine_still_loads_on_a_lost_card(tmp_path, monkeypatch):
+    monkeypatch.setattr(lost_card, "card_lost", lambda: True)
+    loads = []
+    monkeypatch.setattr(
+        video_module.VideoBackend,
+        "_run_load_h3_native",
+        lambda self, **kwargs: loads.append(kwargs),
+    )
+    (tmp_path / "minimax_h3_fl2va-Q4_K_M.gguf").write_bytes(b"GGUF")
+    pick = {"gguf_filename": "minimax_h3_fl2va-Q4_K_M.gguf", "family_override": "minimax-h3"}
+    backend = video_module.VideoBackend()
+    backend.load_pipeline(str(tmp_path), **pick)
+    assert len(loads) == 1
+    monkeypatch.setattr(video_module.VideoBackend, "_run_load", lambda *a, **k: None)
+    backend.begin_load(str(tmp_path), **pick)
+    with pytest.raises(ValueError, match = "Restart Studio"):
+        backend.load_pipeline("Lightricks/LTX-2", family_override = "ltx-2")
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_failed_render_on_a_lost_card_keeps_what_its_frames_hold(monkeypatch, lost):
+    from core.inference.diffusion_failed_load_cleanup import forget_exception_frames
+
+    seen = []
+
+    def render():
+        pinned = _Pinned()
+        seen.append(weakref.ref(pinned))
+        raise RuntimeError("CUDA error")
+
+    monkeypatch.setattr(lost_card, "card_lost", lambda: lost)
+    try:
+        render()
+    except RuntimeError as exc:
+        forget_exception_frames(exc)
+    gc.collect()
+    assert (seen[0]() is not None) is lost
 
 
 def test_a_failed_picture_or_clip_names_the_lost_card(monkeypatch):
+    from core.inference import diffusion_engine_router
     from routes import inference as routes_inference
 
     error = RuntimeError(
@@ -158,3 +203,5 @@ def test_a_failed_picture_or_clip_names_the_lost_card(monkeypatch):
     monkeypatch.setattr(lost_card, "card_lost", lambda: True)
     monkeypatch.setattr(routes_inference, "card_lost", lambda: True)
     assert all(lost_card.CARD_LOST_DETAIL in text for text in texts())
+    monkeypatch.setattr(diffusion_engine_router, "_active_engine_name", "sd_cpp")
+    assert "Restart Studio" not in texts()[0]  # the native engine has its own process

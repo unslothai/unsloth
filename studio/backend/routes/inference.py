@@ -60046,7 +60046,9 @@ def _generate_failure_detail(
     message: str | BaseException, memory_remedies: Sequence[str] = ()
 ) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
-    if card_lost():
+    from core.inference.diffusion_engine_router import ENGINE_DIFFUSERS, active_engine_name
+
+    if active_engine_name() == ENGINE_DIFFUSERS and card_lost():
         return f"{_GENERATE_FAILURE_FALLBACK} {CARD_LOST_DETAIL}"
     if isinstance(message, BaseException):
         from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
