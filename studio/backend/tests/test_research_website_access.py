@@ -170,8 +170,10 @@ def _work(monkeypatch, decisions = ()):
         f"Read https://www.example.org/survey and {OTHER}.",
         "Read HTTPS://EXAMPLE.ORG/survey, please",
         f"\n{LINKED} \n",
+        f"请阅读{LINKED}",
+        f"URL:{LINKED}",
     ],
-    ids = ["link", "two links", "capitals", "only the link"],
+    ids = ["link", "two links", "capitals", "only the link", "embedded", "label"],
 )
 def test_a_link_in_the_message_is_read(web, monkeypatch, typed):
     _say(typed)
@@ -254,6 +256,30 @@ def test_a_site_in_allow_only_is_read(web, monkeypatch):
     _start(policy = {"allowedDomains": ["other.test"], "blockedDomains": []})
     _work(monkeypatch, READ_OTHER)
     assert web.opened == ["docs.other.test"]
+
+
+@pytest.mark.parametrize("typed", [[], ["other.test"]])
+def test_a_pasted_link_needs_a_separate_yes(web, monkeypatch, typed):
+    _say(f"See {OTHER}", metadata = {"typedSites": typed})
+    _start()
+    _work(monkeypatch, READ_OTHER)
+    assert web.opened == typed
+
+
+@pytest.mark.parametrize("script", [False, True])
+def test_retry_old_run_with_new_allow_only(web, monkeypatch, script):
+    _say(ASKED)
+    _start()
+    research_db.request_cancel("run-1")
+    conn = research_db.get_connection()
+    conn.execute("UPDATE research_runs SET config_json=json_remove(config_json, '$.namedSites')")
+    conn.commit()
+    conn.close()
+    research_db.retry(
+        "run-1", website_policy = {"allowedDomains": ["other.test"]}, via_api_key = script
+    )
+    _work(monkeypatch, READ_OTHER)
+    assert web.opened == ([] if script else ["other.test"])
 
 
 @pytest.mark.parametrize("policy", [None, {"allowedDomains": ["other.test"]}])

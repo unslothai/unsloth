@@ -61,6 +61,8 @@ test("an address the user typed needs no card, a lookalike still does", async ()
     "fetch https://www.iana.org/ for me",
     "get IANA.org.",
     "open (iana.org)",
+    "请阅读https://iana.org/",
+    "fetch https://iana。org/",
     "iana.org",
     "_iana.org_",
     "iana.org:8080",
@@ -74,12 +76,16 @@ test("an address the user typed needs no card, a lookalike still does", async ()
     "fetch https://iana.org.evil.test/",
     "fetch https://notiana.org/",
     "fetch https://data.iana.org/",
+    "fetch https://éiana.org/",
+    "fetch https://data。iana.org/",
+    "fetch https://iana.org．test/",
     "",
   ]) {
     assert.equal(page.asks("iana.org", text), true, text);
   }
   for (const [host, text] of [
     ["localhost", "curl localhost:3000"],
+    ["xn--bcher-kva.example", "read https://bücher.example/"],
     ["nas", "curl http://nas/"],
     ["printer", "read printer:8080/status at 10:30"],
     ["my_host.example.com", "curl https://my_host.example.com/status"],

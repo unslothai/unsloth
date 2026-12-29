@@ -274,13 +274,19 @@ def _initial_config(conn, thread_id, user_message_id, config):
                    SELECT m.parent_id FROM chat_messages m JOIN branch b ON m.id=b.id
                    WHERE m.thread_id=?
                )
-               SELECT content_json FROM chat_messages JOIN branch USING(id)
+               SELECT content_json, metadata_json FROM chat_messages JOIN branch USING(id)
                WHERE thread_id=? AND role='user'""",
             (user_message_id, thread_id, thread_id),
         )
         sites = set()
-        for row in rows:
-            sites.update(named_sites(content_to_text(_loads(row[0], [])).strip()))
+        for content, metadata in rows:
+            named = named_sites(content_to_text(_loads(content, [])).strip())
+            if named:
+                typed = (_loads(metadata, {}) or {}).get("typedSites")
+                if typed is None:
+                    sites.update(named)
+                elif isinstance(typed, list):
+                    sites.update(site for site in named if site in typed)
         config = {**config, "namedSites": sorted(sites)}
     return json.dumps(config, ensure_ascii = False)
 
@@ -964,6 +970,8 @@ def retry(
             config.setdefault("budgets", {})["modelTimeoutSeconds"] = int(model_timeout_seconds)
         if website_policy is not None:
             config["websitePolicy"] = website_policy
+            if not via_api_key and not config.get("viaApiKey"):
+                config.setdefault("namedSites", [])
         if inference_request is not None:
             config["model"] = inference_request["model"]
             config["inferenceRequest"] = inference_request

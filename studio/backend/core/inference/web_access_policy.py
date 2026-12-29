@@ -32,7 +32,8 @@ def named_sites(text: str) -> set[str]:
         if not any(dot in token for dot in ".。．｡"):
             continue
         try:
-            url = urlsplit(token if "://" in token else "//" + token)
+            scheme = re.search(r"https?://", token, re.IGNORECASE)
+            url = urlsplit(token[scheme.start() :] if scheme else "//" + token)
             if url.username is not None or not url.hostname:
                 continue
             host = normalize_domain(url.hostname)
