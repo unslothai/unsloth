@@ -85,7 +85,6 @@ def _on(
     cards = ((12, 0),),
     started = True,
 ):
-    """The module as it is on this system with these cards (their compute capabilities)."""
     monkeypatch.setattr(module.sys, "platform", system)
     monkeypatch.setattr(module.platform, "machine", lambda: machine)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)

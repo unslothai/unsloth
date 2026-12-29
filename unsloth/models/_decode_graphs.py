@@ -367,7 +367,7 @@ def install_rollout_stop_check():
 
 
 def _studio_default_ok():
-    """True or False, or None on Windows x64 with NVIDIA: the card decides, once a model is on it."""
+    """True or False, or None on Windows x64 without ROCm: the card decides, once a model is on it."""
     if sys.platform != "win32":
         return True
     if torch.version.hip is not None or platform.machine().upper() != "AMD64":
@@ -381,7 +381,6 @@ _WINDOWS_TIMED = {(12, 0)}
 
 
 def _model_cards(model):
-    """CUDA devices that hold the model."""
     places = getattr(model, "hf_device_map", None)
     places = list(places.values()) if places else [getattr(model, "device", None)]
     cards = set()
@@ -395,7 +394,6 @@ def _model_cards(model):
 
 
 def default_on(model = None):
-    """Whether generate() records without being asked to. Without a model every visible card must be a timed one."""
     if _STUDIO_DEFAULT_OK is not None:
         return _STUDIO_DEFAULT_OK
     if not torch.cuda.is_initialized():
