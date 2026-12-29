@@ -795,8 +795,8 @@ test("parallel calls are cut to size once, not one call at a time", () => {
   const picture = (tag: string, size: number) => ({ data: `${tag}|`.padEnd(size, "A"), mimeType: "image/png" });
   const call = (tag: string, live: number, spare: number) =>
     Array.from({ length: 8 }, (_, i) => picture(`${tag}${i}`, i < 4 ? live : spare));
-  const shown = (exchanges: ReturnType<typeof picture>[][][]) =>
-    planMcpImageBound(exchanges.flat().map((images) => [images]), { exchanges, uncapped: true }).map((batch) => batch[0].length);
+  const shown = (exchanges: ReturnType<typeof picture>[][][], uncapped = true) =>
+    planMcpImageBound(exchanges.flat().map((images) => [images]), { exchanges, uncapped }).map((batch) => batch[0].length);
 
   // The second call's spares replace the first call's large ones, so everything else fits.
   const older = Array.from({ length: 4 }, (_, i) => [[picture(`old${i}`, 500_000)]]);
@@ -809,6 +809,21 @@ test("parallel calls are cut to size once, not one call at a time", () => {
   const three = ["a", "b", "c"].map((tag) => [0, 1, 2].map((i) => picture(`${tag}${i}`, 1_400_000)));
   assert.deepEqual(shown([three]), [2, 3, 3]);
   assert.deepEqual(shown([...older, three]), [0, 0, 0, 0, 2, 3, 3]);
+  assert.deepEqual(shown([three], false), [2, 3, 3]);
+  // The count limit keeps 7 of these 11, and the last call's spares.
+  assert.deepEqual(shown([...older.slice(1), [call("a", 100_000, 100_000)], [call("b", 100_000, 2_500_000)]], false), [0, 0, 0, 3, 8]);
+});
+
+test("a picture past the count limit takes no space from the ones that stay", () => {
+  const picture = (tag: number, size: number) => ({ data: `${tag}|`.padEnd(size, "A"), mimeType: "image/png" });
+  const older = [1, 2, 3].map((tag) => [[picture(tag, 1_000_000)]]);
+  const parallel = [
+    [picture(4, 9_500_000), picture(5, 1_200_000), picture(6, 1_200_000), picture(7, 1_200_000)],
+    [picture(8, 1_200_000), picture(9, 1_200_000)],
+  ];
+  const exchanges = [...older, parallel];
+  const sent = planMcpImageBound(exchanges.flat().map((images) => [images]), { exchanges }).flat(2);
+  assert.deepEqual(sent.map((image) => Number(image.data.split("|")[0])), [5, 6, 7, 8, 9]);
 });
 
 test("large pictures keep at least the newest few that fit", () => {
