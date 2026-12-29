@@ -118,6 +118,7 @@ from .loader_utils import (
     _resolve_checkpoint_tokenizer_name,
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
+    fsdp2_requested,
 )
 import os, contextlib, contextvars, functools, re, sys, weakref
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
@@ -467,6 +468,55 @@ def _loaded_skip_modules(model_config):
         getattr(model_config, "quantization_config", None) or {},
         "llm_int8_skip_modules",
     )
+
+
+_BNB_PACKING = (
+    "bnb_4bit_quant_storage",
+    "bnb_4bit_quant_type",
+    "bnb_4bit_use_double_quant",
+    "llm_int8_skip_modules",
+)
+
+
+def _bnb_config_for_saves(model_config):
+    loaded = getattr(model_config, "quantization_config", None)
+    loaded = loaded.to_dict() if hasattr(loaded, "to_dict") else loaded
+    if not isinstance(loaded, dict) or _loaded_quant_method(model_config) != "bitsandbytes":
+        # Older unsloth_zoo reads the storage key when vLLM loads the save; keep it set.
+        loaded = dict(
+            bnb_4bit_quant_type = "nf4",
+            bnb_4bit_use_double_quant = True,
+            bnb_4bit_quant_storage = "uint8",
+        )
+    elif loaded.get("load_in_8bit"):
+        return {**loaded, "quant_method": "bitsandbytes"}
+    storage = str(loaded.get("bnb_4bit_quant_storage") or "uint8").split(".")[-1]
+    if fsdp2_requested():
+        storage = "uint8"  # the FSDP2 export writes the float-held bytes as uint8
+    return {
+        "bnb_4bit_compute_dtype": dtype_from_config(model_config),
+        "bnb_4bit_quant_storage": storage,
+        # Missing fields mean the BitsAndBytesConfig defaults.
+        "bnb_4bit_quant_type": loaded.get("bnb_4bit_quant_type", "fp4"),
+        "bnb_4bit_use_double_quant": loaded.get("bnb_4bit_use_double_quant", False),
+        "llm_int8_enable_fp32_cpu_offload": False,
+        "llm_int8_has_fp16_weight": False,
+        # None would describe a layout that never existed and make the saved adapter unreloadable.
+        "llm_int8_skip_modules": _loaded_skip_modules(model_config),
+        "llm_int8_threshold": 6.0,
+        "load_in_4bit": True,
+        "load_in_8bit": False,
+        "quant_method": "bitsandbytes",
+    }
+
+
+def _asked_config_for_saves(model_config, asked):
+    if _loaded_quant_method(model_config) != "bitsandbytes":
+        return asked
+    packed = _bnb_config_for_saves(model_config)
+    if packed["load_in_8bit"]:
+        return packed
+    return {**asked, **{name: packed.get(name) for name in _BNB_PACKING}}
 
 
 def _config_uses_remote_code(config):
@@ -3149,26 +3199,14 @@ class FastLanguageModel(FastLlamaModel):
                 except Exception:
                     _stamp_bnb = True
                 if _stamp_bnb:
-                    compute_dtype = dtype_from_config(model.config)
-                    quantization_config = {
-                        "bnb_4bit_compute_dtype": compute_dtype,
-                        "bnb_4bit_quant_type": "nf4",
-                        "bnb_4bit_use_double_quant": True,
-                        "llm_int8_enable_fp32_cpu_offload": False,
-                        "llm_int8_has_fp16_weight": False,
-                        # None would describe a layout that never existed and make the saved adapter unreloadable.
-                        "llm_int8_skip_modules": _loaded_skip_modules(model.config),
-                        "llm_int8_threshold": 6.0,
-                        "load_in_4bit": True,
-                        "load_in_8bit": False,
-                        "quant_method": "bitsandbytes",
-                    }
+                    quantization_config = _bnb_config_for_saves(model.config)
                     model.config.update({"quantization_config": quantization_config})
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
                 if hasattr(quantization_config, "to_dict"):
-                    model.config.update({"quantization_config": quantization_config.to_dict()})
-                elif isinstance(quantization_config, dict):
+                    quantization_config = quantization_config.to_dict()
+                if isinstance(quantization_config, dict):
+                    quantization_config = _asked_config_for_saves(model.config, quantization_config)
                     model.config.update({"quantization_config": quantization_config})
 
         if load_in_fp8 != False:
@@ -4688,26 +4726,14 @@ class FastModel(FastBaseModel):
                 except Exception:
                     _stamp_bnb = True
                 if _stamp_bnb:
-                    compute_dtype = dtype_from_config(model.config)
-                    quantization_config = {
-                        "bnb_4bit_compute_dtype": compute_dtype,
-                        "bnb_4bit_quant_type": "nf4",
-                        "bnb_4bit_use_double_quant": True,
-                        "llm_int8_enable_fp32_cpu_offload": False,
-                        "llm_int8_has_fp16_weight": False,
-                        # Must be what the load really used: None would make the saved adapter unreloadable.
-                        "llm_int8_skip_modules": _loaded_skip_modules(model.config),
-                        "llm_int8_threshold": 6.0,
-                        "load_in_4bit": True,
-                        "load_in_8bit": False,
-                        "quant_method": "bitsandbytes",
-                    }
+                    quantization_config = _bnb_config_for_saves(model.config)
                     model.config.update({"quantization_config": quantization_config})
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
                 if hasattr(quantization_config, "to_dict"):
-                    model.config.update({"quantization_config": quantization_config.to_dict()})
-                elif isinstance(quantization_config, dict):
+                    quantization_config = quantization_config.to_dict()
+                if isinstance(quantization_config, dict):
+                    quantization_config = _asked_config_for_saves(model.config, quantization_config)
                     model.config.update({"quantization_config": quantization_config})
 
         if load_in_fp8 != False:
