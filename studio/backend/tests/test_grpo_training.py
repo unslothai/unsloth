@@ -208,6 +208,11 @@ def test_numeric_match_compares_assignments_by_name(answer, reply, score):
         ("x = 2, y = 3", "(y, x) = (3, 2) / 2, z = 0", 0),
         ("x = 2, y = 3", r"\frac{1}{2} y = 3, x = 2", 0),
         ("x = 2, y = 3", "Done! y = 3, x = 2", 1),
+        ("x = 2, y = 3", "x = 0.\nFinally x = 2e0 and y = 3.", 1),
+        ("x = 2, y = 3", "x = 0.\nFinally x = \\sqrt{4} and y = 3.", 1),
+        ("x = 2, y = 3", "f(y, x) = (3, 2)", 0),
+        ("x = 2, y = 3", r"f\left(y, x\right) = (3, 2)", 0),
+        ("x = 2, y = 3", "So (y, x) = (3, 2)", 1),
         ("x = 2, y = 3", r"\sin y = 3, x = 2", 0),
         ("x = 2, y = 3", "x = 2, y = 3!", 1),
         ("a = 1, A = 2", "A = 1, a = 2", 0),
@@ -352,6 +357,20 @@ def test_named_answers_in_several_boxes_or_lines_keep_their_credit(mode):
     braced = _chat(r"\boxed{x_{1} = 2}" "\n" r"\boxed{x_{2} = 7}")
     assert _score(spec, [braced], ["x_1 = 2, x_2 = 7"]) == [1]
     assert _score(spec, [_chat("So $\\boxed{p = 7}$")], ["q = 2, p = 7"]) == [0]
+
+
+def test_named_answers_in_unfinished_reasoning_get_no_credit():
+    boxes = r"Let me try x = \boxed{2} and y = \boxed{3}"
+    replies = [f"<think>{boxes}", [{"role": "assistant", "reasoning_content": boxes}]]
+    replies.append(f"<think>x = 9</think>{boxes}")
+    assert _score({"type": "numeric_match"}, replies, ["x = 2, y = 3"] * 3) == [0, 0, 1]
+    for mode in ("full", "last_line"):
+        spec = {"type": "numeric_match", "extract": mode}
+        replies = [
+            "<think>x = 9, y = 9</think>- x = 2e0, y = 3",
+            "<think>x = 2</think>- y = 7, x = 2",
+        ]
+        assert _score(spec, replies, ["x = 2, y = 3"] * 2) == [1, 0]
 
 
 def test_named_answers_stay_linear_on_endless_output():

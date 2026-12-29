@@ -777,8 +777,9 @@ _CONTINUED = (
 _NAMED = _re.compile(
     r"([-+*/^×·⋅÷√±]\s*|[\d²³¼½¾](?:\s*\\?[!%])?\s*|\\[dt]?frac\s*(?:\{[^{}]*\}\s*){2}"
     r"|\\(?:cdot|times|div|pm|sqrt|sin|cos|tan|log|ln)\s*)?"
-    rf"(?:\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)(?!{_CONTINUED})"
-    rf"|(?<![\w\\^{{])({_NAME})\s*=\s*({_COORDINATE})(?!\.?\w|[({{]|,\d|{_CONTINUED}))"
+    rf"(?:(?<![\w)}}])(?<!\b[A-Za-z]\s)\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)(?!{_CONTINUED})"
+    rf"|(?<![\w\\^{{])({_NAME})\s*="
+    rf"(?:\s*({_COORDINATE})(?!\.?\w|[({{]|,\d|{_CONTINUED}))?)"
 )
 _ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
 _BULLET = _re.compile(r"^[ \t]*[-•][ \t]+", _re.M)
@@ -789,7 +790,8 @@ def _name(text: str) -> str:
     return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}\s]", "", text)
 
 
-def _names_in(line: str) -> list[tuple[str, float]]:
+def _names_in(line: str) -> list[tuple[str, Optional[float]]]:
+    """The names a line assigns; None is a value that is not read, such as \\sqrt{4}."""
     pairs = []
     for operator, names, numbers, name, number in _NAMED.findall(line):
         if _re.search(r",\s", numbers):
@@ -798,7 +800,7 @@ def _names_in(line: str) -> list[tuple[str, float]]:
         if not operator and len(names) == len(numbers):
             values = [parse_number("".join(number.split())) for number in numbers]
             pairs += zip(map(_name, names), values)
-    return [pair for pair in pairs if pair[1] is not None]
+    return pairs
 
 
 def _named_values(text: str, is_reference: bool) -> dict[str, float]:
@@ -812,7 +814,12 @@ def _named_values(text: str, is_reference: bool) -> dict[str, float]:
         pairs = _names_in(text)
         # Prose, "or" and a name with two values are not one named answer.
         rest = _AND.sub("", _NAMED.sub(lambda m: m[1] or "", text)).strip(" \n,;.()")
-        return dict(pairs) if not rest and 1 < len(dict(pairs)) == len(pairs) else {}
+        named = dict(pairs)
+        return (
+            named
+            if not rest and 1 < len(named) == len(pairs) and None not in named.values()
+            else {}
+        )
     values = {}
     # Only the last lines give the answer, and not if another number follows the names.
     for line in reversed(text.splitlines()):
@@ -823,7 +830,7 @@ def _named_values(text: str, is_reference: bool) -> dict[str, float]:
                 values.setdefault(name, value)
         elif any(map(str.isdecimal, line)) or (values and line.strip(" .*{}")):
             break
-    return values
+    return {name: value for name, value in values.items() if value is not None}
 
 
 def _all_close(found: list[float], values: list[float], tolerance: float) -> bool:
@@ -836,8 +843,11 @@ def _named_match(
     want: dict[str, float], text: str, completion: Any, mode: str, tolerance: float
 ) -> Optional[bool]:
     """Whether the reply gives each name its value; None if that cannot be told."""
+    text = text.rpartition("</think>")[2]
     got = _named_values(text, False)
     whole = _completion_text(completion).rpartition("</think>")[2]
+    if mode == "auto" and "<think>" in whole:  # A reply cut inside its reasoning has no answer.
+        return False
     boxes = whole.count("\\boxed{") if mode in ("auto", "boxed") else 0
     if boxes and want.keys() - got.keys() and (mode == "boxed" or "</answer>" not in whole):
         # The names may stand outside the box: "x = \boxed{2} and y = \boxed{3}".
