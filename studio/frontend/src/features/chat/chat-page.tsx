@@ -110,7 +110,7 @@ import {
   useNativePathLeasesSupported,
 } from "@/features/native-intents";
 import { useMarkChatCompare } from "@/features/chat-background";
-import { isNpuModelId, npuModelGone } from "@/features/npu";
+import { isNpuModelId, npuModelGone, useNpuCatalogStore } from "@/features/npu";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { isTauri } from "@/lib/api-base";
 // These barrels export only pages, so status comes from api to keep pages out of the chat chunk.
@@ -5363,6 +5363,7 @@ export function ChatPage({
   }, [restoreNewChatModel]);
   const loraInventorySettled = useChatRuntimeStore((state) => state.loraInventorySettled);
   const onDeviceListed = localModelInventory.localModels.ready && loraInventorySettled;
+  const npuModels = useNpuCatalogStore((state) => state.models);
   const onDeviceModelIds = useMemo(
     () =>
       new Set([
@@ -5428,7 +5429,7 @@ export function ChatPage({
     return () => {
       open = false;
     };
-  }, [noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds]);
+  }, [noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds, npuModels]);
 
   const inventoryRefreshStartedRef = useRef(false);
   const refreshDeferredModelInventories = useCallback(() => {
