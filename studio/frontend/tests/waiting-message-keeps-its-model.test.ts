@@ -187,11 +187,14 @@ test("a connected chat's overrides do not replace the waiting model's defaults",
   store.setState({ settingsHydrated: true });
   apply("chat-a", { topP: 0.7 });
   try {
-    const sent = send({ sampling: true });
+    let finishRead!: (row: object) => void;
+    const chat = new Promise<object>((resolve) => { finishRead = resolve; });
+    const sent = send({ sampling: true, chat });
     await trackLocalPick({ id: NEW }, async () => {
       await new Promise<void>(later);
       store.setState({ activeThreadId: "chat-b" });
-      apply("chat-b", { temperature: 1.1, topP: 0.5 });
+      apply("chat-b", { temperature: 1.1 });
+      finishRead({ modelId: OLD, createdAt: 1 });
       setParams({ ...store.getState().params, checkpoint: NEW, temperature: 0.31, topP: 0.41 }, { fromModelDefaults: true });
       store.setState({ modelLoading: false });
       store.getState().setCheckpoint(CLOUD);

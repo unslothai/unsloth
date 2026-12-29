@@ -5644,12 +5644,9 @@ export function createOpenAIStreamAdapter(
       const besideNewChat = Boolean(options.side) && shownThreadId === null;
       const readChat = async () => (await readThreadRecord?.()) ?? unsavedChat(resolvedThreadId, creationClaim, besideNewChat);
       const loading = runtime.modelLoading || awaitsLocalPick(runtime);
-      const waits =
-        loading &&
-        (bringsItsModel || !keepsConnectedModel(runtime, chatIds, await readChat()));
-      // Waits below let the user open another chat, whose settings fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
+      const waits = loading && (bringsItsModel || !keepsConnectedModel(runtime, chatIds, await readChat()));
       if (waits) {
         toast.info("Waiting for model to finish loading…");
         try {
