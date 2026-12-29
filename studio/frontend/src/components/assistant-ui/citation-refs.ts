@@ -264,18 +264,20 @@ const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
 const UNBROKEN_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])/i;
 
 function unbrokenHtml(nodes: readonly Nodes[]): [number, number][] {
-  const opened = new Map<string, number>();
+  const opened = new Map<string, number[]>();
   const out: [number, number][] = [];
   for (const node of nodes) {
     const tag = node.type === "html" && UNBROKEN_TAG.exec(node.value);
     if (!tag) continue;
     const name = tag[2].toLowerCase();
     const at = node.position?.start.offset ?? 0;
-    const start = opened.get(name);
-    if (!tag[1]) opened.set(name, at);
-    else if (start !== undefined) {
-      out.push([start, at]);
-      opened.delete(name);
+    const stack = opened.get(name) ?? [];
+    if (tag[1]) {
+      const start = stack.pop();
+      if (start !== undefined) out.push([start, at]);
+    } else {
+      stack.push(at);
+      opened.set(name, stack);
     }
   }
   return out;

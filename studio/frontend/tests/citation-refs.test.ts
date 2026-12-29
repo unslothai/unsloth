@@ -202,6 +202,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "[2] lease.pdf\n1. [3] rota.pdf",
     "Paid[^1].\n\n[^1]: By bank.",
     "Use <code>argv[1]</code>, <CODE class=\"x\">**b[2]**</CODE> or <pre>c[1]</pre>.",
+    "Use <code>a[1] + <code>b[1]</code> + c[1]</code>.",
     'See <a href="https://a.example">page [1]</a>.',
     "| Name |\n| --- |\n| <code>argv[1]</code> |",
     "~~[1]~~\n\nPay by Friday.",
