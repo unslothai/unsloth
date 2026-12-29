@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A mapper row replaces the checkpoint's own chat template. Qwen3-Coder (XML tool calls) and
-Mistral-Nemo / Mistral-Small 2501+ (Tekken [INST] spacing, [SYSTEM_PROMPT]) ship a different format
-from the row they were mapped to, so their own template has to survive."""
-
 import pytest
 
 from utils.datasets.model_mappings import MODEL_TO_TEMPLATE_MAPPER

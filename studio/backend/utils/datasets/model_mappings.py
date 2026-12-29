@@ -3,8 +3,7 @@
 
 """Maps model names to chat templates and response markers for dataset processing."""
 
-# A row replaces the checkpoint's own template at training and inference, so only list models whose
-# own template is this format (Qwen3-Coder, Mistral-Nemo and Mistral-Small 2501+ are not).
+# A row replaces the checkpoint's own template, so only list models whose own template is this format.
 TEMPLATE_TO_MODEL_MAPPER = {
     "phi-3.5": (
         "unsloth/Phi-3.5-mini-instruct-bnb-4bit",
