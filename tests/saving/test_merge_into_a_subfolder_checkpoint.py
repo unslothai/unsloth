@@ -129,7 +129,6 @@ def test_files_that_left_the_cache_come_back_at_the_loaded_commit(repo, monkeypa
     ((name, kwargs),) = calls
     assert (name, kwargs["revision"], kwargs["token"]) == (REPO, COMMIT, "token")
     assert f"{SUB}/*.safetensors" in kwargs["allow_patterns"]
-    # Trainer checkpoints also hold optimizer states, twice the size of the model.
     assert not any(pattern.endswith((".pt", "*")) for pattern in kwargs["allow_patterns"])
 
 

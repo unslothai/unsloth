@@ -8429,7 +8429,7 @@ def _unsloth_save_lora_gguf(
             # --base-model-id uses a strict AutoConfig that rejects some older configs (#13948); --base does not.
             local_base = None
             if getattr(model, "_unsloth_hub_subfolder", None):
-                # The converter would read the config at the root of the repo.
+                # The converter would read the repo root's config, not the checkpoint's.
                 local_base = base_config_dir = _live_base_config_dir(model)
             elif os.path.isdir(base_model_id):
                 # The converter indexes every tensor in --base, so a bitsandbytes folder passes only its config.
@@ -8695,7 +8695,6 @@ def _subfolder_merge_base(
     token = None,
     in_place = False,
 ):
-    """`subfolder` names one of several checkpoints in a repo; the merge itself would read the one at the root."""
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
     if not subfolder:
         return None
@@ -8704,7 +8703,7 @@ def _subfolder_merge_base(
     if not in_place and (
         is_gguf_packed_model(model) or is_gguf_dense_load(model) or base_changed_since_load(model)
     ):
-        return None  # merged into the loaded weights
+        return None
     name = model.config._name_or_path
     parts = str(subfolder).replace("\\", "/").split("/")
     outside = RuntimeError(
@@ -8717,7 +8716,6 @@ def _subfolder_merge_base(
 
     source, root = name, getattr(model, "_unsloth_modelscope_snapshot", None) or name
     if not in_place and _merge_base_model_name(name, load_in_4bit = False) != name:
-        # Another repo has the 16-bit weights: they are merged only if it has this checkpoint too.
         source = root = _merge_base_resolver(False)(name, load_in_4bit = False)
     from unsloth_zoo.saving_utils import _local_snapshot_is_complete
 
@@ -8728,7 +8726,7 @@ def _subfolder_merge_base(
         def snapshot(**kwargs):
             return snapshot_download(
                 source,
-                # Transformers 4.57's Qwen2-VL reads the attribute from text_config, which has no commit.
+                # Transformers 4.57's Qwen2-VL reads _commit_hash from text_config, which has none.
                 revision = (
                     vars(model.config).get("_commit_hash")
                     or getattr(model.config, "_commit_hash", None)
@@ -8739,7 +8737,6 @@ def _subfolder_merge_base(
                 **kwargs,
             )
 
-        # The load left the files in the cache: no request, token or write is needed for them.
         try:
             root = snapshot(local_files_only = True)
         except Exception:
@@ -8762,7 +8759,7 @@ def _subfolder_merge_base(
         raise outside
     if folder is None or not _local_snapshot_is_complete(folder):
         if in_place:
-            return None  # the loaded weights are merged; the folder would only be a reference
+            return None
         raise RuntimeError(
             f"Unsloth: the model was loaded from `{subfolder}` in {name}, but `{subfolder}` in {source} does not "
             "have all its safetensors files, so the LoRA cannot be merged into it (.bin files are not read). "
@@ -8773,14 +8770,12 @@ def _subfolder_merge_base(
     def resolver(*args, **kwargs):
         return folder
 
-    # Transformers reads a repo's custom code from its root, also for a subfolder.
     resolver.code_root = root if source == name else None
     return resolver
 
 
 @contextmanager
 def _zoo_merges_a_subfolder(resolver):
-    """unsloth_zoo takes the folder for a whole repo: one with its own code files, or an FP8 copy of its neighbour."""
     if not hasattr(resolver, "code_root"):
         yield
         return
@@ -8793,7 +8788,7 @@ def _zoo_merges_a_subfolder(resolver):
             try:
                 return copy(name, save_directory, token = token, revision = commit)
             except Exception:
-                pass  # offline: the load cached the files it needs
+                pass
         return copy(resolver.code_root, save_directory)
 
     replaced = {"_resolve_fp8_16bit_sibling": lambda *args, **kwargs: None}
