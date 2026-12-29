@@ -25,6 +25,7 @@ def resolve(request, tmp_path, monkeypatch):
         revision = None,
         kwargs = None,
         fast_inference = False,
+        trust_remote_code = False,
     ):
         files = ("adapter_config.json", "adapter_model.safetensors", *files)
         listing = SimpleNamespace(siblings = [SimpleNamespace(rfilename = name) for name in files])
@@ -37,7 +38,12 @@ def resolve(request, tmp_path, monkeypatch):
         for name in files:
             (snapshot / name).parent.mkdir(exist_ok = True)
             (snapshot / name).write_text("{}")
-        hub = dict(token = None, revision = revision, cache_dir = str(tmp_path))
+        hub = dict(
+            token = None,
+            revision = revision,
+            cache_dir = str(tmp_path),
+            trust_remote_code = trust_remote_code,
+        )
         name = L._resolve_checkpoint_tokenizer_name(
             REPO, {} if kwargs is None else kwargs, require_processor, hub, fast_inference
         )
@@ -115,19 +121,39 @@ def test_an_explicit_tokenizer_name_wins(resolve):
     assert not kwargs
 
 
-@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("trusted, readable", [(False, True), (False, False), (True, True)])
 def test_transformers_4_uses_the_base_for_a_tokenizer_it_cannot_read(
-    resolve, monkeypatch, readable
+    resolve, monkeypatch, trusted, readable
 ):
     import transformers
 
+    seen = []
+
     def load(*args, **kwargs):
+        seen.append(kwargs["trust_remote_code"])
         if not readable:
             raise ValueError("Tokenizer class TokenizersBackend does not exist")
 
     monkeypatch.setattr(L, "transformers_version", L.Version("4.57.6"))
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", load)
-    assert resolve(WHOLE) == ("adapter" if readable else None)
+    assert resolve(WHOLE, trust_remote_code = trusted) == ("adapter" if readable else None)
+    assert seen == [trusted]
+
+
+def test_truncated_siblings_use_the_root_tree(monkeypatch):
+    from huggingface_hub.hf_api import HfApi, RepoFile
+
+    def tree(self, repo_id, *, revision, token):
+        assert (repo_id, revision, token) == (REPO, COMMIT, False)
+        return [RepoFile(path = name, size = 1, oid = COMMIT) for name in WHOLE]
+
+    monkeypatch.setattr(L, "transformers_version", L.Version("5"))
+    monkeypatch.setattr(L, "_env_says_offline", lambda: False)
+    partial = SimpleNamespace(siblings = [SimpleNamespace(rfilename = "adapter_config.json")])
+    monkeypatch.setattr(L, "_LISTING_TRUST_LIMIT", 1)
+    monkeypatch.setattr(L, "_load_model_info", lambda *args: partial)
+    monkeypatch.setattr(HfApi, "list_repo_tree", tree)
+    assert L._hub_adapter_tokenizer_name(REPO, revision = COMMIT, token = False) == REPO
 
 
 def test_an_offline_load_follows_the_revision(tmp_path, monkeypatch):

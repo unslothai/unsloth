@@ -2841,6 +2841,7 @@ class FastLanguageModel(FastLlamaModel):
             hub_adapter = dict(
                 token = token,
                 revision = adapter_revision,
+                trust_remote_code = trust_remote_code,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
@@ -3866,6 +3867,7 @@ class FastModel(FastBaseModel):
             hub_adapter = dict(
                 token = token,
                 revision = adapter_revision,
+                trust_remote_code = trust_remote_code,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )

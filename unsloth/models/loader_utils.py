@@ -8128,14 +8128,21 @@ def _load_pretrained_tokenizer_fast(
 def _hub_adapter_tokenizer_name(
     repo_id,
     require_processor = False,
+    trust_remote_code = False,
     **hub_kwargs,
 ):
     lfo = bool(hub_kwargs.pop("local_files_only", False)) or _env_says_offline()
     files = None
     if not lfo:
         try:
-            info = _load_model_info(repo_id, hub_kwargs.get("revision"), hub_kwargs.get("token"))
-            files = {sibling.rfilename for sibling in info.siblings}
+            revision, token = hub_kwargs.get("revision"), hub_kwargs.get("token")
+            siblings = _load_model_info(repo_id, revision, token).siblings
+            if siblings and len(siblings) < _LISTING_TRUST_LIMIT:
+                files = {sibling.rfilename for sibling in siblings}
+            else:
+                from huggingface_hub.hf_api import HfApi, RepoFile
+                tree = HfApi().list_repo_tree(repo_id, revision = revision, token = token)
+                files = {entry.path for entry in tree if isinstance(entry, RepoFile)}
         except Exception:
             pass
     if files is None:
@@ -8157,7 +8164,7 @@ def _hub_adapter_tokenizer_name(
     try:
         from transformers import AutoTokenizer
         AutoTokenizer.from_pretrained(
-            name, local_files_only = lfo, trust_remote_code = False, **hub_kwargs
+            name, local_files_only = lfo, trust_remote_code = trust_remote_code is True, **hub_kwargs
         )
     except Exception:
         print(
