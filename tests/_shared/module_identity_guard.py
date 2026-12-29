@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
+import types
 import warnings
 
 GUARDED = ("unsloth.trainer",)
@@ -60,3 +62,23 @@ def after_test() -> None:
             "`import unsloth.trainer` in the worker would get (use monkeypatch.setitem(sys.modules, ...) so it is "
             "undone, or import unsloth._cpu_init in a subprocess): " + "; ".join(replaced)
         )
+
+
+@contextlib.contextmanager
+def kept_unsloth_modules():
+    """Puts the modules of the first import back: later tests patch those, not a second copy."""
+
+    def names():
+        return [n for n in sys.modules if n.split(".")[0] in ("unsloth", "unsloth_zoo")]
+
+    saved = {n: sys.modules[n] for n in names()}
+    try:
+        yield
+    finally:
+        for name in names():
+            del sys.modules[name]
+        sys.modules.update(saved)
+        for name, module in saved.items():
+            package, _, child = name.rpartition(".")
+            if isinstance(getattr(saved.get(package), "__dict__", {}).get(child), types.ModuleType):
+                setattr(saved[package], child, module)

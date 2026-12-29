@@ -342,7 +342,9 @@ class _Shard:
     "steps, peak_gb, held, expected",
     [(0, 2, 0, False), (1, 2, 0, True), (1, 11.5, 0, False), (1, 11.5, 2 * 2**30, True)],
 )
-def test_rows_are_kept_only_with_room(monkeypatch, steps, peak_gb, held, expected):
+def test_rows_are_kept_only_with_room(
+    own_unsloth_import, monkeypatch, steps, peak_gb, held, expected
+):
     """The first step never keeps rows; later ones need room under the earlier steps' peak."""
     _import_checkout_unsloth()
     from unsloth.models import ep_native
@@ -363,7 +365,7 @@ def test_rows_are_kept_only_with_room(monkeypatch, steps, peak_gb, held, expecte
     assert ep_native._room_for_rows(_Shard, Row) is False
 
 
-def test_a_new_trainer_starts_with_fresh_measurements(monkeypatch):
+def test_a_new_trainer_starts_with_fresh_measurements(own_unsloth_import, monkeypatch):
     _import_checkout_unsloth()
     from unsloth.models import ep_native
 
