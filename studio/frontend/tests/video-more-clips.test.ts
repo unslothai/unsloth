@@ -178,3 +178,23 @@ test("a paid clip that could not be fetched offers Try again, which follows the 
   assert.deepEqual(asked, ["paid", "paid"]);
   assert.equal(failures[0]?.[0], "Restart Studio.");
 });
+
+test("an idle record that keeps a deleted clip's id is not that clip any more", () => {
+  const { clipUnknown } = moreClips;
+  for (const [answer, unknown] of [
+    [{}, true],
+    [{ video_id: "a" }, true],
+    [{ active: true, phase: "denoise", video_id: "b" }, true],
+    [{ active: true, video_id: "a" }, false],
+    [{ phase: "completed", video_id: "a" }, false],
+    [{ phase: "failed" }, false],
+  ] as const)
+    assert.equal(clipUnknown(progress(answer), "a"), unknown, JSON.stringify(answer));
+  let clip = newClip("a", null, { status: "rendering" });
+  let reading = progressReading(clip, progress({ video_id: "a" }));
+  for (let i = 0; i < 4 && reading.kind === "keep"; i++) {
+    clip = reading.clip;
+    reading = progressReading(clip, progress({ video_id: "a" }));
+  }
+  assert.equal(reading.kind, "gone");
+});
