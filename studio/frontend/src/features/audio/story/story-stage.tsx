@@ -894,7 +894,7 @@ function Progress({
         </p>
         <ul className="story-scroll grid max-h-40 grid-cols-1 gap-2 overflow-y-auto">
           {bad.map((line) => (
-            <li key={line.id} className="bg-wash-5 flex items-center gap-3 rounded-2xl py-1.5 pl-4 pr-1.5">
+            <li key={line.id} className="bg-wash-5 flex items-center gap-3 rounded-lg py-1.5 pl-4 pr-1.5">
               <p className="min-w-0 flex-1 text-ui-14">
                 <span className="block truncate font-medium">{line.text}</span>
                 <span className="line-clamp-2 text-ui-13 text-[var(--quiet)] [overflow-wrap:anywhere]">{run.failed[line.id]}</span>
