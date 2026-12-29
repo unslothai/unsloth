@@ -5,16 +5,13 @@ import postcss, { type Rule } from "postcss";
 import selectorParser, { type Node, type Pseudo, type Selector } from "postcss-selector-parser";
 import type { Plugin } from "vite";
 
-/*
- * A browser files each rule under one id, class, attribute or tag of the last part of its selector, and tries a rule
- * without one on every element. A list such as `:is(.a, .b)` gives it none. Written out, the same rule is found by name.
- */
+// Browsers file each rule under a key of its last compound; `:is(.a, .b)` has none, so the list is written out to be found by name.
 
 type Specificity = readonly [number, number, number];
 
 const NONE: Specificity = [0, 0, 0];
 const PSEUDO_ELEMENT = /^::|^:(?:before|after|first-line|first-letter)$/i;
-// Known to every browser Studio runs in: one unknown name would void a written-out rule, but not an `:is()` list.
+// Only names all browsers Studio runs in: an unknown one voids a written-out rule, not one inside `:is()`.
 const PLAIN_PSEUDO_CLASS =
   /^:(?:is|where|not|hover|active|focus|focus-visible|focus-within|disabled|enabled|checked|empty|root|link|first-child|last-child|only-child|first-of-type|last-of-type|nth-child|nth-last-child|nth-of-type)$/i;
 
@@ -30,7 +27,6 @@ function isSelectorList(node: Node | undefined): node is Pseudo {
   return node?.type === "pseudo" && /^:(?:is|where)$/i.test(node.value);
 }
 
-/** Null where the count is not certain, so that the selector stays as it is. */
 export function specificity(nodes: readonly Node[]): Specificity | null {
   const sum = [0, 0, 0];
   for (const node of nodes) {
@@ -60,7 +56,6 @@ function lastCompound(selector: Selector): Node[] {
   return selector.nodes.slice(cut + 1);
 }
 
-// Browsers keep the rules for these apart too.
 const OWN_BUCKET = /^:(?:focus|focus-visible|root|host)$|^::(?!before$|after$)/i;
 
 function hasKey(compound: readonly Node[]): boolean {
@@ -81,7 +76,7 @@ function isPlain(selector: Selector): boolean {
   return plain;
 }
 
-/** One list member on its own: the same elements, with the specificity of the whole list. No element is named `x-`. */
+/** One list member, padded to the whole list's specificity with `:not(.x-)`-style terms that match every element. */
 function member(selector: Selector, want: Specificity): string | null {
   const have = specificity(selector.nodes);
   const text = String(selector).trim();
@@ -104,7 +99,6 @@ function members(list: Pseudo): string[] | null {
   return written.includes(null) ? null : (written as string[]);
 }
 
-/** `.a > *` out of `:is(.a > *)` or `:where(.a > *)`. */
 function childOf(list: Node | undefined): string | null {
   if (!isSelectorList(list) || list.nodes.length !== 1 || !isPlain(list.nodes[0])) return null;
   const { nodes } = list.nodes[0];
@@ -127,7 +121,6 @@ function indexed(selector: Selector): string {
   const parent = alone && first?.type === "pseudo" && first.value.toLowerCase() === ":where" ? childOf(first) : null;
   if (parent) return `:where(${parent}) > ${text}`;
 
-  // The list whose members all have a name first, then the shortest.
   let best: { at: number; written: string[]; nameless: number } | null = null;
   for (const node of last) {
     if (!isSelectorList(node)) continue;
@@ -141,10 +134,8 @@ function indexed(selector: Selector): string {
   const { at, written, nameless } = best;
   const start = selector.nodes.length - last.length;
   const before = selector.nodes.slice(0, start).map(String).join("");
-  // A `*` after a name is not valid, and adds nothing to it.
   const rest = last.filter((node) => selector.index(node) !== at && node.type !== "universal");
   const next = written.map((name) => (before + name + rest.map(String).join("").trim()).trim()).join(",");
-  // The member without a name may still find one in another list.
   return nameless > 0 ? indexSelector(next) : next;
 }
 
@@ -154,7 +145,7 @@ export function indexSelector(selector: string): string {
   return next.every((one, i) => one === String(list[i]).trim()) ? selector : next.join(",");
 }
 
-/** A minifier puts a list with `:has()` into one `:is()`, for browsers without it. Rules of their own stay as they are. */
+/** Splits a list so each `:has()` selector gets a rule of its own; a minifier would otherwise merge them back. */
 export function splitAtHas(selector: string): string[] {
   if (!/:has\(/i.test(selector)) return [selector];
   const list = selectorParser().astSync(selector, { lossless: true }).nodes.map((one) => String(one).trim());
@@ -226,7 +217,6 @@ export function indexedSelectors(): Plugin {
   return cssStep("indexed-selectors", /:(?:is|where)\(/, indexSelectors);
 }
 
-/** After every step that writes selectors. */
 export function hasSelectorsApart(): Plugin {
   return cssStep("has-selectors-apart", /:has\(/, hasRulesApart);
 }

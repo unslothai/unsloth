@@ -56,7 +56,6 @@ test("a selector the browser finds by name already stays as it is", () => {
 test("a list that cannot be written out without a change stays as it is", () => {
   for (const selector of [
     ":is(*, :hover)",
-    // One unknown name would void the whole rule outside of `:is()`.
     ":is(.a, .b:popover-open)",
     ":is(.a, .b:has(.c))",
     ":is(.a, .b::-webkit-scrollbar)",
@@ -69,7 +68,6 @@ test("a list that cannot be written out without a change stays as it is", () => 
 test("a child rule names its parent where the browser looks for it", () => {
   assert.equal(indexSelector(":is(.\\*\\:grow > *)"), ".\\*\\:grow > *");
   assert.equal(indexSelector(":is(.pick:focus *)"), ".pick:focus *");
-  // The parent is still checked first: `:last-child` on its own would mark every element of the page.
   assert.equal(
     indexSelector(":where(.space-y-1 > *):where(:not(:last-child))"),
     ":where(.space-y-1) > :where(.space-y-1 > *):where(:not(:last-child))",
