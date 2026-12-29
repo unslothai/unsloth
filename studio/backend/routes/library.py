@@ -380,7 +380,7 @@ def get_item_thumbnail(
     current_subject: str = Depends(get_current_subject),
 ):
     """An image or video item's card picture. The client adds the item's version to the URL, so it
-    can cache. The ETag keeps that copy usable once the access token, and so Vary, has changed."""
+    can cache. The ETag still confirms that copy after the token changes (Vary: Authorization)."""
     id = _from_caller(id)
     try:
         etag, data = library.thumbnail(id, _held_tags(request))

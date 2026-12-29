@@ -4239,7 +4239,6 @@ def test_a_stream_link_reads_only_its_own_accounts_item(client, two_accounts):
 
 
 def test_one_accounts_kept_thumbnail_is_not_confirmed_to_another(two_accounts, monkeypatch):
-    # The same ids and bytes in both, so only the account tells them apart.
     monkeypatch.setattr(library, "_attachment_media", lambda _ref: ("image/png", _png(8, 8, "RGB")))
     alice, bob = two_accounts
     with _account_client(alice) as as_alice, _account_client(bob) as as_bob:
