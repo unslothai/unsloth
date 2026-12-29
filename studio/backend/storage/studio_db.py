@@ -691,13 +691,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS chat_usage_origins (
-            thread_id TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            role TEXT NOT NULL,
-            owner_id TEXT NOT NULL,
-            usage_id TEXT NOT NULL,
-            PRIMARY KEY (thread_id, created_at, role)
+        CREATE TABLE IF NOT EXISTS chat_usage_links (
+            message_id TEXT PRIMARY KEY,
+            usage_id TEXT NOT NULL
         ) WITHOUT ROWID
         """
     )
@@ -6305,16 +6301,10 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
-        conn.execute(
-            """INSERT OR IGNORE INTO chat_usage_origins (thread_id, created_at, role, owner_id, usage_id)
-               SELECT m.thread_id, m.created_at, m.role, COALESCE(c.owner_id, h.thread_id),
-                      COALESCE(c.usage_id, h.usage_id)
-               FROM chat_messages m LEFT JOIN chat_usage_origins c
-                 ON c.thread_id = ? AND c.created_at = m.created_at AND c.role = m.role
-               LEFT JOIN chat_usage_history h
-                 ON h.thread_id = ? AND h.created_at = m.created_at AND h.role = m.role
-               WHERE m.thread_id = ? AND (c.owner_id IS NOT NULL OR h.thread_id IS NOT NULL)""",
-            (source_thread_id, src["forked_from_thread_id"], new_thread_id),
+        conn.executemany(
+            """INSERT OR REPLACE INTO chat_usage_links (message_id, usage_id)
+               VALUES (?1, COALESCE((SELECT usage_id FROM chat_usage_links WHERE message_id = ?2), ?2))""",
+            ((copy, original) for original, copy in id_map.items()),
         )
         # Without cast and scene, hidden turns reach the model as plain text with no cards.
         conn.execute(

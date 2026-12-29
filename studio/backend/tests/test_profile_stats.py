@@ -2261,6 +2261,28 @@ def test_restored_fork_keeps_one_copy_on_source_removal(stats_db, prune):
     assert _usage_view()["totals"]["totalTokens"] == expected
 
 
+def test_fork_preserves_distinct_replies_with_the_same_timestamp(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, "root", "m", [(start, _metadata(100, 50)), (start, _metadata(200, 50))])
+        conn.executemany(
+            "UPDATE chat_messages SET parent_id = ? WHERE id = ?",
+            [("root-u0", "root-a0"), ("root-a0", "root-u1"), ("root-u1", "root-a1")],
+        )
+        conn.commit()
+    studio_db.fork_chat_thread("root", "root-a1", "fork", _ms(start) + 40000, iter("abcd").__next__)
+    assert len(studio_db.list_chat_messages("fork")) == 4
+    studio_db.sync_chat_messages(
+        "root",
+        [],
+        prune_missing = True,
+        deleted_message_ids = [m["id"] for m in studio_db.list_chat_messages("root")],
+    )
+    studio_db.delete_chat_threads(["fork"])
+    assert _usage_view()["totals"]["totalTokens"] == 400
+    assert len(profile_stats_db.export_usage_csv().splitlines()) == 3
+
+
 def test_reparented_fork_passes_on_archived_ownership(stats_db):
     start = datetime.now() - timedelta(hours = 1)
     with closing(studio_db.get_connection()) as conn:

@@ -264,65 +264,57 @@ def _fork_clones(
     sources = {}
     keepers = {}
     children = {}
-    copied = set()
     for mid, thread, source, stamp, role, prior, original, archived in conn.execute(
         """
-        WITH copies AS (
-            SELECT m.id, m.thread_id, COALESCE(c.owner_id, t.forked_from_thread_id) AS source,
-                   m.created_at, m.role, c.usage_id
-            FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
-            LEFT JOIN chat_usage_origins c ON c.thread_id = t.id
-                AND c.created_at = m.created_at AND c.role = m.role
-            WHERE t.forked_from_thread_id IS NOT NULL AND m.created_at < t.created_at
-        )
-        SELECT m.*,
-               (SELECT p.id FROM chat_messages p WHERE p.thread_id = m.source
-                       AND p.created_at = m.created_at AND p.role = m.role ORDER BY p.id LIMIT 1),
-               CASE WHEN m.usage_id IS NOT NULL THEN
-                   (SELECT usage_id FROM chat_usage_history WHERE usage_id = m.usage_id)
+        SELECT m.id, m.thread_id, t.forked_from_thread_id, m.created_at, m.role, c.usage_id,
+               CASE WHEN c.usage_id IS NOT NULL THEN
+                   (SELECT id FROM chat_messages WHERE id = c.usage_id)
                ELSE
-                   (SELECT a.usage_id FROM chat_usage_history a WHERE a.thread_id = m.source
-                           AND a.created_at = m.created_at AND a.role = m.role
-                           ORDER BY a.usage_id LIMIT 1)
+                   (SELECT p.id FROM chat_messages p WHERE p.thread_id = t.forked_from_thread_id
+                    AND p.created_at = m.created_at AND p.role = m.role ORDER BY p.id LIMIT 1)
+               END,
+               CASE WHEN c.usage_id IS NOT NULL THEN
+                   (SELECT usage_id FROM chat_usage_history WHERE usage_id = c.usage_id)
+               ELSE
+                   (SELECT a.usage_id FROM chat_usage_history a WHERE a.thread_id = t.forked_from_thread_id
+                    AND a.created_at = m.created_at AND a.role = m.role ORDER BY a.usage_id LIMIT 1)
                END
-        FROM copies m ORDER BY m.thread_id
+        FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
+        LEFT JOIN chat_usage_links c ON c.message_id = m.id
+        WHERE c.usage_id IS NOT NULL OR (t.forked_from_thread_id IS NOT NULL AND m.created_at < t.created_at)
+        ORDER BY m.thread_id
         """
     ):
-        key = (source, stamp, role)
-        if original or archived:
-            owner, usage_id = source, original or archived
-        else:
-            owner, usage_id = keepers.setdefault(key, (thread, mid))
-            if owner == thread and prior:
-                sources[mid] = prior
-        if owner != thread:
-            clones[mid] = (usage_id, not original and bool(archived))
-            if deleting:
-                children.setdefault((owner, stamp, role), []).append((thread, usage_id))
-                copied.add((thread, stamp, role))
-    # A later prune of an intermediate fork must not turn a grandchild into a new original.
-    pending = [(key, key[0], None) for key in children if key[0] in deleting and key not in copied]
-    inherited = []
-    while pending:
-        key, owner, origin = pending.pop()
-        for thread, mid in children.pop(key, ()):
-            if pruned is not None and origin is None and mid not in pruned:
+        usage_id = original or archived
+        if not usage_id:
+            # Only forks made before message links were recorded need a timestamp fallback.
+            owner, usage_id = keepers.setdefault(prior or (source, stamp, role), (thread, mid))
+            if owner == thread:
+                if prior:
+                    sources[mid] = prior
                 continue
-            usage_id = origin or sources.get(mid, mid)
-            if origin is None:
-                live = conn.execute(
-                    "SELECT metadata_json FROM chat_messages WHERE id = ?", (mid,)
-                ).fetchone()
-                if live and (restored := _usage_source(live[0])):
-                    usage_id = restored
-                    if canonical := _usage_owner(conn, restored):
-                        owner = canonical[0]
-            child = (thread, key[1], key[2])
-            inherited.append((thread, key[1], _usage_role(key[2]), owner, usage_id))
-            pending.append((child, owner, usage_id))
+        clones[mid] = (usage_id, not original and bool(archived))
+        if deleting:
+            children.setdefault(usage_id, []).append(mid)
+
+    inherited = []
+    for mid in children.keys() - clones.keys():
+        if pruned is not None and mid not in pruned:
+            continue
+        live = conn.execute(
+            "SELECT thread_id, metadata_json FROM chat_messages WHERE id = ?", (mid,)
+        ).fetchone()
+        if not live or live[0] not in deleting:
+            continue
+        usage_id = _usage_source(live[1]) or sources.get(mid, mid)
+        pending = [mid]
+        while pending:
+            for child in children.pop(pending.pop(), ()):
+                inherited.append((child, usage_id))
+                pending.append(child)
     if inherited:
         conn.executemany(
-            "INSERT OR REPLACE INTO chat_usage_origins (thread_id, created_at, role, owner_id, usage_id) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO chat_usage_links (message_id, usage_id) VALUES (?, ?)",
             inherited,
         )
     return clones, sources
