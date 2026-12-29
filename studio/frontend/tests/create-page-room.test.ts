@@ -91,7 +91,14 @@ function composer() {
   const box = { scrollHeight: 200, scrollTop: 90, focus: () => undefined };
   const { ComposerPrompt } = load<{ ComposerPrompt: (props: object) => unknown }>("composer.tsx");
   const styles = { paddingTop: "5px", paddingBottom: "11px", lineHeight: "24px" };
-  Object.assign(globalThis, { getComputedStyle: () => styles, document: { hasFocus: () => true } });
+  const heard: Record<string, () => void> = {};
+  const window = {
+    addEventListener: (name: string, run: () => void) => void (heard[name] = run),
+    removeEventListener: () => undefined,
+    setTimeout,
+    clearTimeout,
+  };
+  Object.assign(globalThis, { window, getComputedStyle: () => styles, document: { hasFocus: () => true } });
   let text = "";
   const page = open(ComposerPrompt, () => ({ save: { text, kind: "image" }, children: null }));
   const frame = () => page.find("div").find(({ props }) => "data-prompt-size" in props)!.props;
@@ -103,7 +110,7 @@ function composer() {
   };
   const leave = (relatedTarget: unknown = null) =>
     frame().onBlur({ currentTarget: { contains: (node: unknown) => node === "inside" }, relatedTarget });
-  return { box, frame, settle, leave, button: () => page.find("TooltipIconButton")[0]?.props };
+  return { box, frame, settle, leave, heard, button: () => page.find("TooltipIconButton")[0]?.props };
 }
 
 test("the prompt grows while it is written in and goes back when the page is used", async () => {
@@ -133,6 +140,33 @@ test("the prompt grows while it is written in and goes back when the page is use
   view.getState().startRun("image");
   await settle();
   assert.equal(frame()["data-prompt-size"], "rest");
+});
+
+test("the prompt keeps its size while something is pressed, until a second click could no longer follow", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { box, frame, settle, leave, heard } = composer();
+  await settle();
+  const size = async () => {
+    await settle();
+    return frame()["data-prompt-size"];
+  };
+  heard.pointerdown();
+  frame().onFocus({ target: box });
+  assert.equal(await size(), "rest");
+  heard.pointerup();
+  t.mock.timers.tick(200);
+  heard.pointerdown();
+  t.mock.timers.tick(1000);
+  assert.equal(await size(), "rest");
+  heard.pointerup();
+  t.mock.timers.tick(300);
+  assert.equal(await size(), "writing");
+  heard.pointerdown();
+  leave();
+  assert.equal(await size(), "writing");
+  heard.pointercancel();
+  t.mock.timers.tick(300);
+  assert.equal(await size(), "rest");
 });
 
 test("a long prompt can be opened tall, and Escape closes that first", async () => {

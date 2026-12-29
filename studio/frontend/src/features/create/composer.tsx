@@ -144,6 +144,8 @@ export function ComposerModel({
   );
 }
 
+const SECOND_CLICK = 300;
+
 export function ComposerPrompt({
   pictures,
   hint,
@@ -164,14 +166,50 @@ export function ComposerPrompt({
   const [long, setLong] = useState(false);
   const tall = size === "tall";
   const field = () => frame.current?.querySelector("textarea") ?? null;
+  // A press keeps the box still, also between two clicks, or what it points at moves away under it.
+  const pressed = useRef(false);
+  const next = useRef<"rest" | "writing" | null>(null);
   const rest = () => {
+    next.current = null;
     setSize("rest");
     const box = field();
     if (box) box.scrollTop = 0;
   };
-  const write = (event: { target: EventTarget }) => {
-    if (event.target === field()) setSize((now) => (now === "rest" ? "writing" : now));
+  const settle = () => {
+    if (pressed.current || !next.current) return;
+    if (next.current === "rest") return rest();
+    next.current = null;
+    setSize((now) => (now === "rest" ? "writing" : now));
   };
+  const write = (event: { target: EventTarget }) => {
+    if (event.target !== field()) return;
+    next.current = "writing";
+    settle();
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: settle reads refs only
+  useEffect(() => {
+    let timer: number | undefined;
+    const press = () => {
+      window.clearTimeout(timer);
+      pressed.current = true;
+    };
+    const release = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        pressed.current = false;
+        settle();
+      }, SECOND_CLICK);
+    };
+    window.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+    };
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as the text changes
   useLayoutEffect(() => {
     const box = field();
@@ -201,7 +239,8 @@ export function ComposerPrompt({
         onBlur={(event) => {
           // Another window in front is not a click elsewhere on the page.
           if (event.currentTarget.contains(event.relatedTarget) || !document.hasFocus()) return;
-          rest();
+          next.current = "rest";
+          settle();
         }}
         onKeyDown={(event) => {
           if (event.key.startsWith("Arrow")) write(event);
