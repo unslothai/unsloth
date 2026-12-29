@@ -3318,7 +3318,10 @@ function useStudioRuntimeAdapters(
     ],
   );
 
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const dictation = useMemo(
+    () => new StudioDictationAdapter({ voiceLoop: !detached }),
+    [detached],
+  );
   const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>

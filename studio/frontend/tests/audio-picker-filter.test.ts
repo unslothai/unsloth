@@ -12,6 +12,9 @@ const { audioModelsForTask, isMusicGenerationModel } = await import(
   "../src/features/audio/catalog.ts"
 );
 
+const { audioRowMatchesWorkflow } = await import(
+  "../src/features/audio/picker-filter.ts"
+);
 const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } =
   await import("../src/features/audio/audio-cpp-catalog.ts");
 const { searchRowFitsDevice } = await import(
@@ -322,18 +325,19 @@ test("a Fish Audio Hub row lists on both Speak and Clone before download", () =>
 });
 
 test("every seeded audio GGUF lists on exactly the pages it runs on", () => {
-  const pages = [...WORKFLOWS.slice(0, 5), "separate", "transcribe"] as const;
+  const pages = [...WORKFLOWS.slice(0, 5), "separate", "transcribe", "detect"] as const;
   const hubTask = {
     tts: "text-to-speech",
     music: "text-to-audio",
     asr: "automatic-speech-recognition",
     sep: null,
+    vad: "voice-activity-detection",
   };
   const listed = (id: string) => {
     const model = AUDIO_CPP_MODELS.find((entry) => entry.id.endsWith(`/${id}`));
     assert.ok(model, id);
     const row = { id: model.id, task: hubTask[model.task] };
-    return pages.filter((page) => listsOn(row, page));
+    return pages.filter((page) => audioRowMatchesWorkflow(row, page));
   };
   for (const model of AUDIO_CPP_MODELS) {
     const workflows = audioCppWorkflowsFor(model);

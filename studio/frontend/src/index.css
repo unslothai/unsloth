@@ -484,6 +484,40 @@
 	--picker-panel-w: calc(6.25rem * var(--ui-space-scale, 1) + 2 * var(--picker-tab-pad) + 2 * var(--ui-icon-size-sm) + 9.875rem * var(--ui-font-scale, 1) + 2 * var(--picker-control-w));
 	--picker-panel-w-external: calc(var(--picker-panel-w) + var(--picker-tab-pad) + 4rem * var(--ui-space-scale, 1) + 2.75rem * var(--ui-font-scale, 1));
 	--icon-btn-inset: calc((2rem * var(--ui-space-scale, 1) - var(--icon-size)) / 2);
+
+	--voice-orb-idle-from: #e8ebe9;
+	--voice-orb-idle-to: #b4bcb8;
+	--voice-orb-idle-glow: rgb(148 163 158 / 0.28);
+}
+
+@keyframes voice-orb-breathe {
+	0%,
+	100% {
+		transform: scale(1);
+	}
+	50% {
+		transform: scale(1.05);
+	}
+}
+
+@keyframes voice-orb-pulse {
+	0%,
+	100% {
+		transform: scale(1);
+	}
+	50% {
+		transform: scale(1.06);
+	}
+}
+
+@keyframes voice-orb-speak {
+	0%,
+	100% {
+		transform: scale(1);
+	}
+	50% {
+		transform: scale(1.1);
+	}
 }
 
 :root:not([data-palette], .dark) {
@@ -527,6 +561,9 @@ html.client-mac {
 	--destructive-button: #ed716a;
 	--bypass: #ffd60a;
 	--full-access: #ff8f30;
+	--voice-orb-idle-from: #5a6360;
+	--voice-orb-idle-to: #2b312f;
+	--voice-orb-idle-glow: rgb(90 99 96 / 0.35);
 	--border-base: #3a3a3a;
 	--input-base: #3a3a3a;
 	--ring: #dfdfdf;

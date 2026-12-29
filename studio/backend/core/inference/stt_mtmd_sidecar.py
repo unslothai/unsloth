@@ -20,6 +20,7 @@ from typing import Iterator, Optional
 from loggers import get_logger
 
 from utils import gpu_stop
+from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -912,6 +913,7 @@ class MtmdSttSidecar:
                     stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
                     stdin = subprocess.DEVNULL,
                     env = env,
+                    **windows_hidden_subprocess_kwargs(),
                     # Die with Unsloth, so a crash never orphans a server on the GPU.
                     **child_popen_kwargs(),
                 )
