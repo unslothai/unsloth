@@ -1046,7 +1046,6 @@ def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
 
     def _batch(batch, indices):
         out = {name: [] for name in features}
-        # Changing this callback also invalidates cached rows containing stringified nulls.
         output_columns = tuple(out.items())
         for index in range(len(indices)):
             try:
