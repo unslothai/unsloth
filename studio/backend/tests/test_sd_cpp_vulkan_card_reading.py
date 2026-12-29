@@ -552,7 +552,6 @@ RX = ("AMD Radeon RX 9070 XT (RADV NAVI48)", "0000:03:00.0")
 
 @pytest.fixture
 def amd_pc(pc, monkeypatch, tmp_path):
-    """Linux: what the kernel lists of each AMD chip, read by the real function."""
     from core.inference import video_minimax_h3
 
     real = _AMDGPU_READING

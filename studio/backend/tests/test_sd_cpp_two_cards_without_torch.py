@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Without PyTorch, a second NVIDIA card must not send the text encoder and the picture's decode to the processor."""
-
 from __future__ import annotations
 
 import sys
@@ -40,7 +38,7 @@ def pc(monkeypatch):
         "UNSLOTH_SD_CPP_TE_GPU",
     ):
         monkeypatch.delenv(name, raising = False)
-    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")  # as main.py sets it
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     monkeypatch.setattr(hw, "IS_ROCM", False)
     monkeypatch.setattr(diffusion_device, "smi_free_total_mib", lambda *a, **k: (None, None))
     monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", lambda *a, **k: 0)
