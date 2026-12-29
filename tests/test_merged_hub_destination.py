@@ -194,6 +194,7 @@ def saving(monkeypatch, tmp_path):
         is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
+        _zoo_merges_a_subfolder = lambda resolver: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
         ExitStack = contextlib.ExitStack,
         logger = SimpleNamespace(warning_once = lambda *args: None),
@@ -230,6 +231,7 @@ def saving(monkeypatch, tmp_path):
         "_write_trained_gemma_rope",
         "_is_main_rank",
         "_merge_base_resolver",
+        "_subfolder_merge_base",
         "_merge_reads_live_4bit_base",
         "_inkling2_writer_saves",
     }
