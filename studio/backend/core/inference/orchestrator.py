@@ -485,6 +485,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "gguf_file": model_info.get("gguf_file"),
         "precision_folder": model_info.get("precision_folder"),
         "audio_workflows": model_info.get("audio_workflows"),
+        "audio_tools": model_info.get("audio_tools"),
         "audio_reference_text": model_info.get("audio_reference_text"),
         "audio_required_inputs": model_info.get("audio_required_inputs"),
         "audio_clone": model_info.get("audio_clone"),
