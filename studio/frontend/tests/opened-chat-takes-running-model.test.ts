@@ -48,11 +48,15 @@ type Options = {
   reloadHint?: boolean;
   config?: Record<string, unknown>;
   selected?: { id: string; quant: string };
+  opened?: string;
+  fileToken?: string | null;
+  fileAccessByModel?: Map<string, unknown>;
 };
 
 async function select(t: TestContext, options: Options = {}) {
   const { adoptOnly = true, status, reloadHint = false, config } = options;
   const selected = options.selected ?? { id: OTHER, quant: QUANT };
+  const { opened = MODEL, fileToken = "picked-file", fileAccessByModel = new Map() } = options;
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
   settingsHttp.settings = { rememberParamsPerModel: false };
@@ -66,14 +70,17 @@ async function select(t: TestContext, options: Options = {}) {
   const store = runtime.useChatRuntimeStore;
   await store.getState().hydratePersistedSettings();
   store.getState().setCheckpoint(selected.id, selected.quant);
-  store.setState({ activeNativePathToken: "picked-file", activeNativePathExpiresAtMs: 1 });
+  store.setState({
+    activeNativePathToken: fileToken,
+    activeNativePathExpiresAtMs: fileToken ? 1 : null,
+  });
 
   let reads = 0;
   let flagReads = 0;
   const scope = {
     adoptOnly,
-    modelId: MODEL,
-    loadPath: MODEL,
+    modelId: opened,
+    loadPath: opened,
     ggufVariant: QUANT,
     forceReload: false,
     nativePathToken: null,
@@ -90,9 +97,10 @@ async function select(t: TestContext, options: Options = {}) {
     defaultInferenceParams: { maxSeqLength: 4096 },
     useChatRuntimeStore: store,
     usePlatformStore: { getState: () => ({}) },
-    servedCheckpoint: () => MODEL,
+    fileAccessByModel,
+    servedCheckpoint: () => opened,
     getInferenceStatus: async () => ({
-      ...RUNNING, ...status, ...(reads++ ? options.confirmed : undefined),
+      ...RUNNING, active_model: opened, ...status, ...(reads++ ? options.confirmed : undefined),
     }),
     ensureGpuDeviceCache: async () => {},
     loadManagedLlamaFlags: async () => { flagReads++; return null; },
@@ -128,7 +136,7 @@ async function select(t: TestContext, options: Options = {}) {
   );
   const state = store.getState();
   return {
-    adopted: state.params.checkpoint === MODEL,
+    adopted: state.params.checkpoint === opened,
     flagReads,
     gpus: state.selectedGpuIds,
     fileToken: state.activeNativePathToken,
@@ -175,5 +183,25 @@ test("a model that is already running does not inherit the previous model's file
     assert.equal((await select(t, { adoptOnly, selected: otherQuant })).fileToken, null);
     const sameModel = { id: MODEL, quant: QUANT };
     assert.equal((await select(t, { adoptOnly, selected: sameModel })).fileToken, "picked-file");
+  }
+});
+
+test("going back to a dropped file's chat keeps that file for Reload", async (t) => {
+  for (const adoptOnly of [true, false]) {
+    const file = { id: "my-model.gguf", quant: QUANT };
+    const fileAccessByModel = new Map();
+    const away = await select(t, { adoptOnly, fileAccessByModel, selected: file });
+    assert.equal(away.fileToken, null);
+    const back = {
+      adoptOnly,
+      fileAccessByModel,
+      fileToken: null,
+      selected: { id: MODEL, quant: QUANT },
+    };
+    assert.equal((await select(t, { ...back, opened: file.id })).fileToken, "picked-file");
+    assert.equal((await select(t, { ...back, opened: OTHER })).fileToken, null);
+    fileAccessByModel.clear();
+    await select(t, { adoptOnly, fileAccessByModel, selected: { ...file, quant: "Q8_0" } });
+    assert.equal((await select(t, { ...back, opened: file.id })).fileToken, null);
   }
 });

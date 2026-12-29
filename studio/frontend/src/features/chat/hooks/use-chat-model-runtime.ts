@@ -364,6 +364,10 @@ function restoreRollbackConfigForClear(run: ActiveModelLoadRun): void {
 }
 
 const approvedRemoteCodeFingerprints = new Map<string, string>();
+const fileAccessByModel = new Map<
+  string,
+  { activeNativePathToken: string; activeNativePathExpiresAtMs: number | null }
+>();
 type PendingReplacementRollback = {
   checkpoint: string | null;
   config?: PerModelConfig;
@@ -1723,14 +1727,30 @@ export function useChatModelRuntime() {
                 maxSeqLength: pickedMaxSeqLength,
               });
             }
-            const previousGgufVariant =
-              useChatRuntimeStore.getState().activeGgufVariant;
+            const {
+              activeGgufVariant: previousGgufVariant,
+              activeNativePathToken,
+              activeNativePathExpiresAtMs,
+            } = useChatRuntimeStore.getState();
+            const leavesModel =
+              modelId !== selectedCheckpoint ||
+              (previousGgufVariant &&
+                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null));
+            const fileAccessKey = (id: string, variant?: string | null) =>
+              `${id}\0${variant ?? ""}`;
+            if (leavesModel && activeNativePathToken) {
+              fileAccessByModel.set(fileAccessKey(selectedCheckpoint, previousGgufVariant), {
+                activeNativePathToken,
+                activeNativePathExpiresAtMs,
+              });
+            }
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
-              ...(modelId !== selectedCheckpoint ||
-              (previousGgufVariant &&
-                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null))
-                ? { activeNativePathToken: null, activeNativePathExpiresAtMs: null }
+              ...(leavesModel
+                ? (fileAccessByModel.get(fileAccessKey(modelId, confirmedStatus.gguf_variant)) ?? {
+                    activeNativePathToken: null,
+                    activeNativePathExpiresAtMs: null,
+                  })
                 : {}),
             });
             useChatRuntimeStore
