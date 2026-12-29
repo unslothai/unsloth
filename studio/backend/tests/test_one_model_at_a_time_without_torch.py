@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep multiple models loaded, on an install without PyTorch: each pair of model kinds through the real load routes."""
-
 from __future__ import annotations
 
 import struct
@@ -56,8 +54,6 @@ PICKS = {
 
 
 class _Media:
-    """The engine process only; everything that decides about it is Studio's own."""
-
     def __init__(self, real, engine):
         self._state = None
         self._real, self._engine = real, engine
@@ -99,8 +95,6 @@ class _Media:
 
 
 class _Llama(LlamaCppBackend):
-    """llama-server without its process."""
-
     up = False
     is_loaded = is_active = property(lambda self: self.up)
     holds_no_vram = False
@@ -197,7 +191,6 @@ def studio(monkeypatch, tmp_path):
         monkeypatch.setattr(sd_cpp_backend, "_installed_accelerator_of", lambda _b: build)
 
     def memory(free_mib):
-        """A card (or a Mac) with this much memory left; every file is downloaded and has 2 GB."""
         monkeypatch.setattr(
             LlamaCppBackend,
             "_get_gpu_memory",
@@ -250,7 +243,6 @@ ON_A_GPU = [name for name, machine in MACHINES.items() if machine[-1]]
 @pytest.mark.parametrize("first, second", ORDERS)
 @pytest.mark.parametrize("name", MACHINES)
 def test_off_keeps_one_model_on_the_graphics_chip(studio, name, first, second):
-    """A model on the processor takes nothing from the others, so it stays, as with PyTorch."""
     studio.machine(name)
     studio.mode("off")
     assert studio.load(first).status_code == 200
@@ -293,7 +285,6 @@ def test_on_a_full_card_fit_replaces_and_always_refuses(studio, name, first, sec
 @pytest.mark.parametrize("name", ["windows-cuda", "linux-vulkan", "mac-metal"])
 @pytest.mark.parametrize("first, second", [("video", "image"), ("image", "video")])
 def test_a_model_whose_engine_is_not_running_yet_still_needs_its_room(studio, name, first, second):
-    """A video has no process before its first clip: free memory does not show its weights."""
     studio.machine(name)
     # A picture model on a card also leaves the planner's reserve free.
     studio.memory(28_000 if second == "image" and name != "mac-metal" else 24_000)
@@ -311,7 +302,6 @@ def test_a_model_whose_engine_is_not_running_yet_still_needs_its_room(studio, na
     "cards", [[], [(0, 20_000, 24_000), (1, 20_000, 24_000)], [(0, 20_000, 0)]]
 )
 def test_unreadable_memory_counts_as_no_room(studio, monkeypatch, cards):
-    """No reading, a second card the engines may pick, or a chip that shares the PC's RAM."""
     studio.machine("linux-vulkan")
     studio.mode("fit")
     studio.memory(60_000)

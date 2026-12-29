@@ -967,7 +967,6 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
 
 
 def _native_files_mib(files: Iterable[tuple[str, str]]) -> Optional[int]:
-    """sd.cpp holds its files as they are on disk; None while one is still to be downloaded."""
     from core.inference.diffusion_families import prefer_ungated_mirror
     from core.inference.diffusion_memory import file_size_mib
 
@@ -1177,7 +1176,6 @@ def _amd_apu_pool(gpu: int) -> Optional[dict]:
 
 
 def _pool_without_torch() -> Optional[dict[int, dict]]:
-    """The one graphics chip the engines use, read as a chat load reads it; None with several, or one that shares RAM."""
     from core.inference.llama_cpp import LlamaCppBackend
     from core.inference.sd_cpp_args import metal_without_torch
 
