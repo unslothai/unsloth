@@ -248,6 +248,11 @@ export function ModelGenerationDefaults({
         for (const id of checkpointIds) noteSavedSampling(id, nextSampling);
         setSaved(nextSampling);
       }
+      // The open Hub variant may differ from the one serving Chat.
+      const current = mode === "server-default"
+        ? await readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
+            .catch(() => null)
+        : null;
       const { minPMode, ...sampling } = samplingEdits.getValues();
       const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.getValues();
       const patch: PersistedInferenceParams = { ...sampling };
@@ -269,7 +274,12 @@ export function ModelGenerationDefaults({
         patch.seed = typedSeed;
       }
       for (const id of checkpointIds) {
-        setRememberedParamsForModel(id, patch);
+        const autoMinP = minPMode === "server-default"
+          ? (current && statusServesModel(current.status, id)
+              ? current.recommendFor(useChatRuntimeStore.getState().reasoningEnabled).minP
+              : undefined) ?? recommended.minP
+          : undefined;
+        setRememberedParamsForModel(id, patch, autoMinP);
       }
       discard();
       toast.success("Saved generation defaults for this model");

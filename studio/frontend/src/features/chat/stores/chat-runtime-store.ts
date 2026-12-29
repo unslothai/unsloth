@@ -3885,6 +3885,7 @@ type ChatRuntimeStore = {
   setRememberedParamsForModel: (
     modelId: string,
     patch: PersistedInferenceParams,
+    autoMinP?: number,
   ) => void;
   beginForgetRememberedSampling: (modelId: string) => void;
   forgetRememberedSamplingForModel: (
@@ -7236,7 +7237,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       reasoningStyle,
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
     })),
-  setRememberedParamsForModel: (modelId, patch) =>
+  setRememberedParamsForModel: (modelId, patch, autoMinP) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
       // A connected-model save is private: fence only published notifications.
@@ -7251,6 +7252,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       const merged = { ...state.paramsByModel[modelId], ...patch };
+      // Auto clears only the numeric override. The recommendation belongs to the
+      // loaded quantization and must never be written back as a model default.
+      if (autoMinP !== undefined) {
+        delete merged.minP;
+        saveSettingsPatch({ forgetInferenceParamsByModel: { [modelId]: ["minP"] } });
+        if (!state.settingsHydrated) {
+          const keys = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
+          keys.add("minP");
+          modelSamplingForgetsBeforeHydration.set(modelId, keys);
+          const edits = modelParamEditsBeforeHydration.get(modelId);
+          if (edits) delete edits.minP;
+        }
+      }
       const next = { ...state.paramsByModel, [modelId]: merged };
       // Only the moved keys: the server merges per key, so a full snapshot clobbers other tabs.
       // Not gated on hydration, unlike a defaults write: this is a typed edit for one model that
@@ -7265,6 +7279,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         });
       }
       keepEditedSamplingFromForget(state, modelId, patch);
+      if (autoMinP !== undefined) patch = { ...patch, minP: autoMinP };
       const live = state.params.checkpoint === modelId;
       const liveParams = live
         ? restoreThreadScopedParams(

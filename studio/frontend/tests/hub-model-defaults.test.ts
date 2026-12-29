@@ -101,7 +101,7 @@ test("the panel's Prompt and generation section writes Chat's own per-model memo
   );
   assert.match(
     generation,
-    /for \(const id of checkpointIds\) \{\s*setRememberedParamsForModel\(id, patch\);/,
+    /for \(const id of checkpointIds\) \{\s*const autoMinP = [^;]+;\s*setRememberedParamsForModel\(id, patch, autoMinP\);/,
   );
   assert.match(
     generation,

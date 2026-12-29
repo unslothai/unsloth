@@ -276,3 +276,20 @@ test("a delayed snapshot edit cannot outrank a newer repo pick", () => {
   assert.equal(latestModelPick([repo, snapshot], "systemPrompt")?.id, repo);
   assert.equal(latestModelPick([snapshot, repo], "systemPrompt")?.id, repo);
 });
+
+test("Back to Auto forgets only the saved Min P even while loading settings", async () => {
+  const id = "org/auto-min-p";
+  const custom = { minP: 0.8, minPMode: "custom" as const, topK: 31 };
+  settingsHttp.settings = { rememberParamsPerModel: true, inferenceParamsByModel: { [id]: custom } };
+  reset({ checkpoint: id, ...custom }, { paramsByModel: { [id]: custom } });
+  settingsHttp.hold();
+  const chat = useChatRuntimeStore.getState;
+  const hydrating = chat().hydratePersistedSettings();
+  chat().setRememberedParamsForModel(id, { minPMode: "server-default" }, 0.03);
+  settingsHttp.release?.();
+  await hydrating;
+  assert.equal(chat().paramsByModel[id].minP, undefined);
+  assert.equal(chat().paramsByModel[id].minPMode, "server-default");
+  assert.equal(chat().paramsByModel[id].topK, 31);
+  assert.equal(chat().params.minP, 0.03);
+});
