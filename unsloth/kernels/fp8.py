@@ -2505,7 +2505,14 @@ def _fp8_unit_scale_epilogue(
     return out
 
 
-def _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, out_dtype):
+def _fp8_unit_scale_mm(
+    x_quantized,
+    weight,
+    x_scale,
+    weight_scale,
+    out_dtype,
+    use_fast_accum = True,
+):
     """Rowwise FP8 GEMM on the tensorwise torch._scaled_mm: unit scales, then the row and column scales in float32."""
     one = _fp8_unit_scale(x_quantized.device)
     acc = torch._scaled_mm(
@@ -2514,7 +2521,7 @@ def _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, out_dtype):
         scale_a = one,
         scale_b = one,
         out_dtype = torch.float32,
-        use_fast_accum = True,
+        use_fast_accum = use_fast_accum,
     )
     acc = acc[0] if isinstance(acc, tuple) else acc
     return _fp8_unit_scale_epilogue(acc, x_scale, weight_scale, out_dtype)
@@ -2910,8 +2917,9 @@ def _fp8_rowwise_direct(
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
+        fast = torchao is None or torchao[0]
         if route == "tensorwise":
-            output = _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, X.dtype)
+            output = _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, X.dtype, fast)
         else:
             inside = None
             if torchao is not None and bias is not None and bias.dtype == X.dtype == torch.bfloat16:
@@ -2925,7 +2933,7 @@ def _fp8_rowwise_direct(
                 ).view(1, -1),
                 bias = _scaled_mm_fp16_bias(X, weight) if inside is None else inside,
                 out_dtype = _scaled_mm_out_dtype(X.dtype),
-                use_fast_accum = torchao is None or torchao[0],
+                use_fast_accum = fast,
             )
     else:
         W_deq = torch.empty(weight.shape, device = weight.device, dtype = X.dtype)

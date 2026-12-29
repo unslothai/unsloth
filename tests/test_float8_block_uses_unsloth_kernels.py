@@ -237,6 +237,35 @@ def test_a_trainable_block_weight_stays_with_torchao_without_gradients(monkeypat
     assert ran == ["torchao"]
 
 
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("route", ["scaled_mm", "tensorwise"])
+def test_the_accumulation_setting_of_a_layer_reaches_the_multiply(monkeypatch, route, fast):
+    used = []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            return lambda *args, **kwargs: None
+
+    def multiply(
+        x,
+        w,
+        use_fast_accum = False,
+        **kwargs,
+    ):
+        used.append(use_fast_accum)
+        return torch.zeros(x.shape[0], w.shape[1], dtype = kwargs["out_dtype"])
+
+    monkeypatch.setattr(F8, "_fp8_act_quant_per_row_kernel", Kernel())
+    monkeypatch.setattr(F8, "_fp8_rowwise_rn_cast", lambda device: False)
+    monkeypatch.setattr(F8, "_fp8_unit_scale_epilogue", lambda acc, x, w, dtype: acc.to(dtype))
+    monkeypatch.setattr(torch, "_scaled_mm", multiply)
+    X = torch.zeros(3, 512, dtype = torch.bfloat16)
+    codes = torch.zeros(256, 512, dtype = torch.float8_e4m3fn)
+    F8._fp8_rowwise_direct(X, codes, torch.ones(256, 1), None, route, (fast, 0.0))
+    F8._fp8_rowwise_direct(X, codes, torch.ones(256, 1), None, route)
+    assert used == [fast, True]
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("bias", [False, True])
 @pytest.mark.parametrize("tokens", [1, 40, 5000])
