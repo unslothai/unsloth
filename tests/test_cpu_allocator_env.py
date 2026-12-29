@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`import unsloth` sets mimalloc's purge delay on Windows before torch loads, so the large CPU buffers a training
-step frees stay committed for the next step instead of being faulted in again as fresh zero-filled pages."""
-
 import ast
 import importlib.util
 import os
@@ -19,7 +16,7 @@ MODULE = ROOT / "unsloth" / "_cpu_allocator_env.py"
 
 
 def _load():
-    # By path: importing unsloth._cpu_allocator_env would run unsloth/__init__.py (and import torch).
+    # By path: importing unsloth._cpu_allocator_env would import torch via unsloth/__init__.py.
     spec = importlib.util.spec_from_file_location("_unsloth_cpu_allocator_env_under_test", MODULE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -60,7 +57,6 @@ def test_keeps_defaults(env, platform, modules, reason):
 
 
 def test_runs_before_anything_imports_torch():
-    # Only the stdlib-only import helpers (gc threshold, metadata cache) and stdlib imports may precede the call.
     body = ast.parse((ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")).body
     call = next(
         i
@@ -89,7 +85,7 @@ def test_runs_before_anything_imports_torch():
                     "platform",
                     "sys",
                 }, ast.dump(sub)
-    for name in early - {"_cpu_allocator_env"}:  # the helpers before it never import torch
+    for name in early - {"_cpu_allocator_env"}:
         tree = ast.parse((ROOT / "unsloth" / f"{name}.py").read_text(encoding = "utf-8"))
         mods = {
             a.name.split(".")[0]
@@ -147,7 +143,7 @@ _CHURN = textwrap.dedent("""
 """)
 
 
-# Test-harness switches a user never sets: they pick unsloth's route, which is not under test here.
+# Test-harness switches that pick unsloth's route are stripped from the child env.
 _ROUTE_ENV = (
     "UNSLOTH_IS_PRESENT",
     "UNSLOTH_ZOO_DISABLE_GPU_INIT",
@@ -155,7 +151,7 @@ _ROUTE_ENV = (
     "UNSLOTH_FORCE_GPU_PATH",
     "UNSLOTH_COMPILE_DISABLE",
 )
-# The setting happens before torch loads; a route that fails later (no accelerator) has still loaded torch after it.
+# A route that fails later (no accelerator) has still loaded torch after the setting.
 _IMPORT_UNSLOTH = (
     "try:\n    import unsloth\nexcept Exception as e:\n    print('ROUTE', type(e).__name__)"
 )
@@ -181,11 +177,10 @@ def _faults(pre, **env):
     sys.platform != "win32", reason = "torch's mimalloc CPU allocator: Windows wheels"
 )
 def test_import_unsloth_reuses_freed_buffers_on_windows(monkeypatch):
-    pages = (151936 * 1024 * 6 + 80 * 151936 * 8 + 20 * 3072 * 1024 * 4) // 4096  # about 310K
+    pages = (151936 * 1024 * 6 + 80 * 151936 * 8 + 20 * 3072 * 1024 * 4) // 4096
     for k in list(os.environ):
         if k.startswith("MIMALLOC_"):
             monkeypatch.delenv(k)
-    # Kill switch: mimalloc's defaults fault every round's buffer in again (shows the check can fail).
     delay, killed = _faults(_IMPORT_UNSLOTH, UNSLOTH_CPU_HEAP_REUSE = "0")
     assert delay == "None" and killed > pages // 4, (killed, pages)
     delay, reused = _faults(_IMPORT_UNSLOTH, UNSLOTH_CPU_HEAP_REUSE = "1")

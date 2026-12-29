@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton W8A8 linear for the native int8 layers on ROCm RDNA3 / RDNA4 (gfx11xx / gfx12xx): one kernel rotates
-(ConvRot) and row-quantises the activation, one int8 GEMM applies both row scales and the bias in its epilogue.
-Opaque custom ops, so a compiled model keeps them whole; it does not merge calls on one input, so Linears sharing an
-input share one quant only where a fused forward calls ``rotq`` once (``diffusion_int8_gemm.shared_rotq_linears``).
-Each card runs a parity probe first; a failure there keeps the stock path. UNSLOTH_NATIVE_INT8_RDNA_TRITON=0 disables."""
+"""Triton W8A8 linear ops for native int8 on ROCm RDNA3 / RDNA4; UNSLOTH_NATIVE_INT8_RDNA_TRITON=0 disables."""
 
 from __future__ import annotations
 
@@ -27,10 +23,7 @@ _ARCH = re.compile(r"^gfx1[12][0-9a-f]{2}$")
 _MIN_TRITON = (3, 2)
 _ROTQ_MAX_GROUPS = 128
 _QUANT_CHUNK = 256
-# rotq: (group-rows per program BLOCK_M, K step, warps, stages); BLOCK_M grows to hold one whole activation row.
-# mm: (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, warps, stages). gfx1151 sweep at 4096 rows: K 12288 fastest at
-# 128x128x128 / 8 warps (8.41 ms vs 12.96 stock); K <= 4096 at 64x128x128 / 4 warps (1.92 vs 2.04 ms for the
-# 128-row tile, 2.45 stock; N 3072 and 12288 alike). Under 1024 rows the 64-wide tile.
+# rotq: (group-rows per program, K step, warps, stages); mm: (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, warps, stages).
 _CFG = {
     "rotq": (64, 32, 4, 1),
     "mm_large": (128, 128, 128, 8, 8, 2),
@@ -38,11 +31,7 @@ _CFG = {
     "mm_small": (64, 64, 64, 8, 4, 2),
 }
 _SHORT_K = 4096
-# Per-arch GEMM tiles where a card's own sweep beat the shared ones (bit-identical output: same int32 accumulation and
-# fp32 epilogue). gfx1201 (R9700, Triton 3.6) at the Qwen-Image-2.1 1024^2 shapes, 4160 / 4301 rows: K 4096 at
-# 128x128x128 / 4 warps / 1 stage 0.84-0.88x the shared tile's time (N 4096, 12288, 24576), K 12288 at
-# 64x128x128 / 4 warps / 1 stage 0.91x. At 15431 rows the 128-row tile also wins for K 5376, 7168 and 14336
-# (0.92-0.96x). An explicit UNSLOTH_NATIVE_INT8_RDNA_TILES entry still wins.
+# Per-arch GEMM tiles with bit-identical output; an explicit UNSLOTH_NATIVE_INT8_RDNA_TILES entry still wins.
 _ARCH_CFG = {
     "gfx1201": {
         "mm_large": (64, 128, 128, 8, 4, 1),
@@ -56,8 +45,7 @@ RDNA_TILES_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILES"
 
 
 def _tile_overrides(raw: Optional[str]) -> dict:
-    """``{"rotq": [bm, bk, warps, stages], "mm_large": [...6], "mm_large_short_k": [...6], "mm_small": [...6]}`` from
-    JSON; bad input -> {}."""
+    """Tile overrides from JSON, in _CFG's tuple layout; bad input gives {}."""
     import json
     try:
         got = json.loads(raw) if raw else {}
@@ -76,39 +64,32 @@ def _tile_overrides(raw: Optional[str]) -> dict:
 
 _ROTQ_DEFAULT = _CFG["rotq"]
 _OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
-# Discarded M / N lanes read index 0 (a select) instead of a remainder; stores keep the original offsets and mask.
-# Only on the tile where it measured faster on gfx1151 (64x64 and long-K 128x128 were slower).
+# Discarded M / N lanes read index 0, only on the tile where it measured faster on gfx1151; stores unchanged.
 ZERO_TAIL_ENV = "UNSLOTH_NATIVE_INT8_RDNA_ZERO_TAIL"
 _ZERO_TAIL_TILES = frozenset({(64, 128, 128, 8, 4, 2)})
 _ZERO_TAIL = os.environ.get(ZERO_TAIL_ENV, "").strip() != "0"
 _CFG.update(_OVERRIDES)
 _ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
-# rotq warps (8-warp / 4-warp time, gfx1151): Triton 3.8 0.66-0.87x, 3.6 0.98-1.15x, 3.9 1.09-1.17x; else the tile's 4.
+# rotq warps by Triton version, where 8 warps measured faster than the tile's 4.
 _ROTQ_WARPS_BY_TRITON = {(3, 8): 8}
 _ROTQ_WARPS_ARCHS = frozenset({"gfx1151"})
 _ROTQ_WARPS_BY_CARD: dict = {}
 # The per-row reduction tile is [BLOCK_M, ROWS_P2]; AMD WMMA layouts need both dims >= 16.
 _MIN_ROWS_P2 = 16
-# rotq_rows_packed (ConvRot g256 rotate + quant; rotq_rows' codes and scales bit for bit, int32 code stores): lanes
-# per program and warps, picked per K by the live (row, group) lanes they hold. gfx1151 sweep at 4176 rows, every K
-# bit-identical to rotq_rows (Triton 3.6 Linux / 3.8 Windows, ms): K 3072 64 lanes / 4 warps 0.265 / 0.287 vs
-# rotq_rows 0.371 / 0.376; K 9216 (36 groups: 36 of 64 lanes live, 108 of 128) 128 / 8 0.957 / 0.903 vs 1.312 / 1.634.
-# UNSLOTH_NATIVE_INT8_RDNA_ROTQ_FAST=0 runs rotq_rows; so does a UNSLOTH_NATIVE_INT8_RDNA_TILES rotq entry (its knob).
+# rotq_rows_packed must match rotq_rows' codes and scales bit for bit; a rotq tile override runs rotq_rows.
 ROTQ_FAST_ENV = "UNSLOTH_NATIVE_INT8_RDNA_ROTQ_FAST"
 _ROTQ_FAST_TILES = ((64, 4), (128, 8))  # (lanes, warps)
 _ROTQ_FAST_ARCHS = frozenset({"gfx1151"})  # measured; other RDNA cards keep rotq_rows
-# card index -> why rotq_rows_packed is off there (another arch, a failed build, the probe's bit check)
+# card index -> why rotq_rows_packed is off there
 _ROTQ_FAST_OFF: dict = {}
 
-# "devices": device key -> None (runs) or the reason it does not; "on": card index -> True, read by compiled graphs.
 # Every key exists up front: a compiled graph guards on this dict's keys, so later writes must not add any.
 _STATE: dict = {"devices": {}, "on": {}, "broken": None, "rotq": None, "mm": None}
 _LOCK = threading.Lock()
-# The parity probe's Triton builds run on this many threads before it launches (Triton compiles outside the GIL), so a
-# new card or toolchain pays about one build's time instead of every build in a row. 0 builds them inside the probe.
+# Threads that build the parity probe's kernels before it launches; Triton compiles outside the GIL.
 PARALLEL_BUILD_ENV = "UNSLOTH_NATIVE_INT8_RDNA_PARALLEL_BUILD"
 _PARALLEL_BUILD_MAX = 8
-# Set on a build thread: the launch helpers compile their kernel (``JITFunction.warmup``) without launching it.
+# Set on a build thread: the launch helpers compile their kernel without launching it.
 _WARM = threading.local()
 
 
@@ -364,7 +345,7 @@ def _rotq_warps_for(device: Any) -> int:
 def _rotq_tile(k: int, group: int) -> Optional[tuple]:
     """(group width, groups per row, BLOCK_M, rows per program), or None if K does not fit."""
     g = int(group) if group else _QUANT_CHUNK
-    # Only the group the per-card probe checks: a group below BLOCK_K skips the rotation loop and quantises zeros.
+    # Only the group the probe checks: a group below BLOCK_K skips the rotation loop and quantises zeros.
     if k <= 0 or g != _QUANT_CHUNK or k % g:
         return None
     ng = k // g
@@ -430,9 +411,7 @@ def _rotq_launch(
 
 
 def _rotq_fast_tile(k: int, group: int) -> Optional[tuple]:
-    """(groups per row, lanes per program, rows per program, warps) for rotq_rows_packed, or None (no rotation, or
-    K off the rotq_rows tiling: rotq_rows / stock keep those). The lane count holding the larger share of live
-    lanes wins; a tie keeps 64 lanes."""
+    """(groups per row, lanes per program, rows per program, warps) with the larger share of live lanes, or None."""
     if int(group or 0) != _QUANT_CHUNK or k <= 0 or k % _QUANT_CHUNK:
         return None
     ng = k // _QUANT_CHUNK
@@ -474,7 +453,7 @@ def _rotq_fast_on(device: Any) -> bool:
         return False
     index = _fast_card(device)
     if index not in _ROTQ_FAST_OFF and getattr(device, "type", None) == "cuda":
-        arch = _card_arch(device)  # read once per card
+        arch = _card_arch(device)
         if arch not in _ROTQ_FAST_ARCHS:
             _ROTQ_FAST_OFF[index] = f"not measured on {arch or 'this arch'}"
     return index not in _ROTQ_FAST_OFF
@@ -495,8 +474,7 @@ def _rotq_fast_off(device: Any, why: str) -> None:
 
 
 def _run(fn: Any, grid: tuple, *args: Any, **kwargs: Any) -> None:
-    """Launch ``fn`` on ``grid``, or on a build thread (``_WARM``) only compile it: the same arguments and options, so
-    the launch that follows finds that build in Triton's cache."""
+    """On a build thread only compile, with the launch's exact arguments, so the launch hits Triton's cache."""
     if getattr(_WARM, "on", False):
         fn.warmup(*args, grid = grid, **kwargs)
     else:
@@ -618,7 +596,6 @@ def _mm_cfg(
 
 
 def _card_arch(device: Any) -> str:
-    """gfx arch of the operand's card, read once per card ("" when unreadable or not a CUDA / HIP device)."""
     if getattr(device, "type", None) != "cuda":
         return ""
     try:
@@ -662,7 +639,6 @@ def race_report() -> dict:
 
 
 def zero_tail(cfg: tuple) -> bool:
-    """True when ``cfg`` launches with discarded lanes redirected to index 0 (see ``_ZERO_TAIL_TILES``)."""
     return _ZERO_TAIL and tuple(cfg) in _ZERO_TAIL_TILES
 
 
@@ -719,7 +695,7 @@ def reference_rotq(x2: Any, group: int) -> tuple:
 
 
 def reference_mm_stock(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) -> Any:
-    """The stock ``_w8a8_rows`` GEMM + epilogue (torch._int_mm needs > 16 rows; fewer go through fp32)."""
+    """The stock _w8a8_rows GEMM + epilogue; torch._int_mm needs > 16 rows, fewer go through fp32."""
     import torch
 
     if xq.dim() != 2:
@@ -763,9 +739,7 @@ def _ops() -> Optional[types.SimpleNamespace]:
     if custom_op is None:
         return None
     try:
-        # Both ops take the activation as it is ([..., K]) and flatten it inside: a compiled caller reshaping to
-        # [rows, K] around them handed Inductor a [numel // s1, s1] view whose width symbol it never bound
-        # (NameError: s1, FLUX.3 klein int8 edit on gfx1151).
+        # Flatten inside the ops: a caller's reshape gives Inductor a view with an unbound width symbol (NameError: s1).
         @custom_op(
             f"{_NS}::{_ROTQ_OP}",
             mutates_args = (),
@@ -815,9 +789,7 @@ def _key(device: Any) -> Any:
     return device
 
 
-# (group, K, rows) the parity probe runs, in both activation dtypes. 1040 rows: the large GEMM tiles (short K and long
-# K) with a partial last block; 96 / 64: the small tile. K covers several whole-row tilings (3 / 12 / 36 / 48 groups of
-# 256; 9216 = 36 groups in the 128-lane packed tile) and the unrotated quant.
+# (group, K, rows): covers large tiles with a partial last block, the small tile and the unrotated quant.
 _PROBE_CASES = (
     (256, 768, 1040),
     (256, 3072, 1040),
@@ -834,8 +806,7 @@ def _probe_dtypes(torch: Any) -> tuple:
 
 
 def parallel_build_workers() -> int:
-    """Threads that build the parity probe's kernels before it runs (0: the probe builds them one by one). Default:
-    half the CPUs, at most 8; ``UNSLOTH_NATIVE_INT8_RDNA_PARALLEL_BUILD=0`` turns it off, ``=N`` sets N."""
+    """Threads that build the probe's kernels before it runs; 0 means the probe builds them one by one."""
     raw = os.environ.get(PARALLEL_BUILD_ENV, "").strip().lower()
     if raw in ("0", "false", "no", "off"):
         return 0
@@ -849,9 +820,7 @@ def parallel_build_workers() -> int:
 
 
 def _probe_build_jobs(device: Any) -> list:
-    """Each Triton build ``_probe`` launches on ``device``, once: ``(kind, dtype, group, K, rows, bias)``, kind
-    "mm" (w8a8_mm), "rotq" (rotq_rows, which the probe runs beside the packed kernel or alone) or "rotq_fast"
-    (rotq_rows_packed). The large GEMM tiles (the slowest builds) first."""
+    """Each distinct Triton build _probe launches, as (kind, dtype, group, K, rows, bias), slowest builds first."""
     import torch
 
     arch = _card_arch(device)
@@ -890,8 +859,7 @@ def _probe_build_jobs(device: Any) -> list:
 
 
 def _build_one(job: tuple, device: Any) -> None:
-    """Compile (never launch) one ``_probe_build_jobs`` entry with the arguments the probe passes. Raises on a failed
-    build: the probe then builds that kernel itself and judges the failure as before."""
+    """Compile, never launch, one job with the arguments the probe passes; raises on a failed build."""
     import torch
 
     kind, dtype, group, k, rows, bias = job
@@ -921,9 +889,7 @@ def _build_one(job: tuple, device: Any) -> None:
 
 
 def load_card_libraries() -> None:
-    """Load bitsandbytes' library before this process launches kernels from several threads. It registers its own
-    kernels with HIP while it loads: beside the first launches of the build threads both waited for each other for good
-    (gfx1151 Linux, an INT8 load whose files were on disk, before diffusers was imported). Never raises."""
+    """Call before threads launch kernels: bitsandbytes' HIP registration can deadlock with first launches."""
     try:
         import bitsandbytes  # noqa: F401 - needs only torch; an import running on another thread is waited for
     except Exception:  # noqa: BLE001 - missing or broken: diffusers goes on without it as well
@@ -931,9 +897,7 @@ def load_card_libraries() -> None:
 
 
 def _build_probe_kernels(device: Any, stop: Any = None) -> Optional[dict]:
-    """Build the probe's kernels on ``parallel_build_workers()`` threads; the probe's own launches then hit Triton's
-    cache. Stats ``{"built", "jobs", "threads", "s"}``, or None when off. Never raises (a build that fails here is
-    built, and judged, by the probe)."""
+    """Build the probe's kernels on threads; never raises, as the probe rebuilds and judges a failed build."""
     workers = parallel_build_workers()
     if workers < 2:
         return None
@@ -1021,8 +985,7 @@ def _probe(device: Any) -> Optional[str]:
     return None
 
 
-# The probe also runs the ConvRot Hadamard, the kernels' closure globals and the tile race's suspended() default
-# tile: edits there re-probe.
+# The probe also runs code from these files, so edits there re-probe.
 _PARITY_SOURCES = (
     "diffusion_native_w8a8_rdna.py",
     "rocm_bf16.py",
@@ -1047,8 +1010,7 @@ def _parity_store() -> Any:
 
 
 def _stored_parity(key: Any, slot: str) -> Optional[tuple]:
-    """(why, why the packed rotq is off or None) from the probe cache for this card / arch / driver / torch /
-    Triton / source, else None (probe)."""
+    """Cached (why, why the packed rotq is off or None) for this card and toolchain, else None (probe)."""
     try:
         ns = _parity_store()
         hit = None if ns is None else ns.get(f"cuda:{int(key.index)}", slot)
@@ -1062,7 +1024,7 @@ def _stored_parity(key: Any, slot: str) -> Optional[tuple]:
 
 
 def _durable(why: Any) -> bool:
-    # A pass or a parity mismatch repeats on this card and toolchain; a failed launch (an OOM among them) may not.
+    # A pass or a parity mismatch repeats on this card and toolchain; a failed launch may not.
     return why is None or (isinstance(why, str) and bool(_PARITY_MISMATCH.match(why)))
 
 
@@ -1101,7 +1063,7 @@ def _parity_slot(arch: str) -> str:
 
 
 def first_start(device: Any = None) -> bool:
-    """No parity result of this card in this process nor on disk: ``prepare`` will build and probe. Never raises."""
+    """True when this card has no parity result in this process or on disk, so prepare will build and probe."""
     if rdna_triton_disabled():
         return False
     try:
@@ -1119,8 +1081,7 @@ def first_start(device: Any = None) -> bool:
 
 
 def prepare(device: Any = None, stop: Any = None) -> bool:
-    """Whether the RDNA kernels run on ``device``, probed once. ``stop`` (an Event) set during the builds ends the call
-    with nothing decided or stored: the next call probes."""
+    """Whether the RDNA kernels run on device; if stop is set during the builds, nothing is decided or stored."""
     if rdna_triton_disabled():
         return False
     try:
@@ -1176,11 +1137,8 @@ def prepare(device: Any = None, stop: Any = None) -> bool:
                 else:
                     timing = (time.perf_counter() - t0, build)
                     fast_off = _ROTQ_FAST_OFF.get(key.index)
-                    # A bit mismatch repeats on this card and toolchain: stored. A packed build failure may not:
-                    # nothing is stored, so the next process probes the packed kernel again rather than reading
-                    # "on" for a kernel this probe never checked.
+                    # A packed build failure may not repeat: store nothing, so the next process probes the packed kernel again.
                     if not (fast_off or "").startswith(_FAST_BUILD_FAILED):
-                        # a mismatch is stored as off; the arch gate re-applies on its own (same slot, same arch)
                         _store_parity(
                             key, slot, why, fast_off if fast_off and "differ" in fast_off else None
                         )
@@ -1214,7 +1172,7 @@ def prepare(device: Any = None, stop: Any = None) -> bool:
 
 
 def enabled_for(index: Any) -> bool:
-    """Traceable lookup of an earlier ``prepare`` for card ``index`` (never probes; a compiled graph reads one dict)."""
+    """Traceable lookup of an earlier prepare for card index; never probes."""
     return bool(_STATE["on"].get(index, False))
 
 
@@ -1223,7 +1181,7 @@ def state() -> dict:
 
 
 def rotq(x: Any, group: int) -> tuple:
-    """(int8 codes, fp32 row scales [..., 1]) of ``x`` ([..., K]): pass the activation as it is, not reshaped."""
+    """(int8 codes, fp32 row scales [..., 1]) of x ([..., K]): pass the activation as it is, not reshaped."""
     return _STATE["rotq"](x, group)
 
 

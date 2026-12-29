@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A Mamba layer whose projection is stored packed must train without the fused kernel, which reads `.weight` as a matrix."""
 
 import importlib
+import importlib.util
+import pathlib
 
 import pytest
 import torch
@@ -12,11 +13,31 @@ peft = pytest.importorskip("peft")
 
 from unsloth.models._mamba_lora import patch_mamba_fused_lora
 
+_spec = importlib.util.spec_from_file_location(
+    "_mamba_fused_lora_helpers",
+    pathlib.Path(__file__).resolve().with_name("test_mamba_fused_lora_adapters.py"),
+)
+helpers = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(helpers)
+
 KERNEL = "mamba2_split_conv1d_scan_combined"
 
 
+def _fp8_linear(monkeypatch, dense):
+    pytest.importorskip("torchao")
+    from torchao.quantization import quantize_
+    import torchao.quantization.quant_api as quant_api
+    from unsloth.models.loader_utils import _get_torchao_fp8_config
+
+    monkeypatch.setattr(quant_api, "_check_hardware_support", lambda *a, **k: None, raising = False)
+    holder = torch.nn.Sequential(dense)
+    quantize_(holder, _get_torchao_fp8_config("row"))
+    assert type(holder[0].weight.data).__name__ == "Float8Tensor"
+    return holder[0].requires_grad_(False)
+
+
 class PackedLinear(torch.nn.Linear):
-    """A Linear that keeps 4-bit codes, two per byte, in `weight`."""
+    """`weight` holds 4-bit codes, two per byte."""
 
     def __init__(self, dense):
         super().__init__(dense.in_features, dense.out_features, bias = False, device = "meta")
@@ -107,8 +128,9 @@ def test_dense_out_proj_keeps_the_fused_kernel(monkeypatch):
     assert len(seen) == 2 and all(w.is_floating_point() for w in seen)
 
 
+@pytest.mark.parametrize("fp8", [False, True], ids = ["4bit", "fp8"])
 @pytest.mark.parametrize("leaf", ["x_proj", "out_proj"])
-def test_only_the_packed_mamba_layer_leaves_the_fused_kernel(monkeypatch, leaf):
+def test_only_the_packed_mamba_layer_leaves_the_fused_kernel(monkeypatch, leaf, fp8):
     # Also covers transformers 4.x, which has no Nemotron-H.
     transformers = pytest.importorskip("transformers")
     modeling = importlib.import_module("transformers.models.mamba.modeling_mamba")
@@ -120,34 +142,27 @@ def test_only_the_packed_mamba_layer_leaves_the_fused_kernel(monkeypatch, leaf):
         x = xz.chunk(2, dim = 1)[0].transpose(1, 2)
         return F.linear(x, out_proj) + 1e-3 * F.linear(x, x_proj).sum()
 
-    slot = modeling.mamba_inner_fn
-    if isinstance(slot, torch.nn.Module):
-        monkeypatch.setattr(slot, "forward", kernel)
-    else:
-        monkeypatch.setattr(modeling, "mamba_inner_fn", kernel)
     monkeypatch.setattr(mixer_cls, "__setattr__", mixer_cls.__setattr__)
-    forward = mixer_cls.forward
+    monkeypatch.setattr(mixer_cls, "forward", mixer_cls.forward)
     if hasattr(mixer_cls, "cuda_kernels_forward"):
-        # 4.x picks this path only on CUDA with mamba_ssm.
-        def forward(
-            self,
-            hidden_states,
-            cache_params = None,
-            cache_position = None,
-            attention_mask = None,
-        ):
-            return self.cuda_kernels_forward(
-                hidden_states, cache_params, cache_position, attention_mask
-            )
-
-    monkeypatch.setattr(mixer_cls, "forward", forward)
+        helpers.force_kernel_path(monkeypatch, mixer_cls)
+    # x_proj: 8 + 2 * 4 = 16 outputs, as torchao leaves widths that are not a multiple of 16 alone.
     config = transformers.MambaConfig(
-        vocab_size = 64, hidden_size = 16, state_size = 4, num_hidden_layers = 3
+        vocab_size = 64, hidden_size = 16, state_size = 4, time_step_rank = 8, num_hidden_layers = 3
     )
     torch.manual_seed(0)
     model = transformers.MambaForCausalLM(config)
+    # After the model: transformers 5.5 / 5.10 MambaMixer.__init__ assigns this global.
+    monkeypatch.setattr(*helpers._kernel_slot(modeling), kernel, raising = False)
+    if fp8:
+        model = model.to(torch.bfloat16)
     mixers = [layer.mixer for layer in model.backbone.layers]
-    setattr(mixers[1], leaf, PackedLinear(getattr(mixers[1], leaf)))
+    dense = getattr(mixers[1], leaf)
+    packed = _fp8_linear(monkeypatch, dense) if fp8 else PackedLinear(dense)
+    setattr(mixers[1], leaf, packed)
+    if fp8:
+        from unsloth.models.loader_utils import _enable_float8_tensor_backward
+        _enable_float8_tensor_backward(model)
     _train_step(model, ["in_proj"])
     assert len(seen) == 2
     for mixer, (x_proj, out_proj) in zip((mixers[0], mixers[2]), seen):

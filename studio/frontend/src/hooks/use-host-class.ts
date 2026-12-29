@@ -10,11 +10,14 @@ import { type SlowMediaRows, normalizeSlowMediaRows } from "@/lib/slow-media-row
 import { gpuOnCard } from "@/lib/media-load-cards";
 import { useMemo } from "react";
 import { useGpuInfo } from "./use-gpu-info";
+import { useHardwareInfo } from "./use-hardware-info";
 
 export function useHostClass(card?: number | null): HostClass {
   const gpu = gpuOnCard(useGpuInfo(), card);
   const deviceType = usePlatformStore((s) => s.deviceType);
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
+  const hardware = useHardwareInfo();
+  const torchInstalled = hardware.torchMissing ? false : undefined;
   return useMemo(
     () =>
       classifyHost({
@@ -23,8 +26,16 @@ export function useHostClass(card?: number | null): HostClass {
         budgetKnown: gpu.budgetKnown,
         denseQuantSupported: gpu.denseQuantSupported,
         appleSilicon,
+        torchInstalled,
       }),
-    [deviceType, appleSilicon, gpu.backend, gpu.budgetKnown, gpu.denseQuantSupported],
+    [
+      deviceType,
+      appleSilicon,
+      gpu.backend,
+      gpu.budgetKnown,
+      gpu.denseQuantSupported,
+      torchInstalled,
+    ],
   );
 }
 
@@ -32,7 +43,7 @@ export function useNvfp4Diffusion(): boolean {
   return useGpuInfo().nvfp4Diffusion;
 }
 
-/** Whether /api/system answered, so a false useNvfp4Diffusion() is not just the unloaded default. */
+/** True once /api/system has answered. */
 export function useNvfp4DiffusionKnown(): boolean {
   return useGpuInfo().budgetKnown;
 }

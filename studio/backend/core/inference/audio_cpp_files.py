@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hardlinks weights by real name into a farm beside the cache, as audio.cpp picks loaders by
-extension after resolving symlinks; real-file caches skip it except on Windows (260-char limit)."""
+"""Hardlinks weights by real name for audio.cpp's extension check; real-file caches skip this except on Windows."""
 
 from __future__ import annotations
 
@@ -12,10 +11,12 @@ import shutil
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
-from core.inference.audio_cpp_models import AudioCppModel, snapshot_dirs
+from core.inference.audio_cpp_models import AudioCppModel, RepoFile, snapshot_dirs
+from core.inference.audio_cpp_voices import SPEAKER_FILE_SUFFIX
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -42,31 +43,49 @@ def _file_complete(path: Path, size: int = 0) -> bool:
         return False
 
 
-def _find(model: AudioCppModel, hub_cache: Path) -> Optional[tuple[Path, list[Path]]]:
-    """The first snapshot holding every file of the model's variant, with those files."""
+def is_voice(path: str) -> bool:
+    return path.endswith(SPEAKER_FILE_SUFFIX)
+
+
+def _needed(model: AudioCppModel) -> list[RepoFile]:
+    return [f for f in model.variant.files if not is_voice(f.path)]
+
+
+def _voice_path(f: RepoFile, snapshots: list[Path]) -> Optional[Path]:
+    return next((s / f.path for s in snapshots if _file_complete(s / f.path, f.size)), None)
+
+
+def _find(model: AudioCppModel, hub_cache: Path) -> Optional[tuple[Path, dict[str, Path]]]:
     if model.local_path:
         path = Path(model.local_path)
-        return (path.parent, [path]) if _file_complete(path) else None
-    for snapshot in snapshot_dirs(model.repo_id, hub_cache):
-        found = []
+        return (path.parent, {model.local_path: path}) if _file_complete(path) else None
+    snapshots = snapshot_dirs(model.repo_id, hub_cache)
+    for snapshot in snapshots:
+        found = {f.path: snapshot / f.path for f in _needed(model)}
+        if not all(_file_complete(found[f.path], f.size) for f in _needed(model)):
+            continue
         for f in model.variant.files:
-            path = snapshot / f.path
-            if not _file_complete(path, f.size):
-                break
-            found.append(path)
-        else:
-            return snapshot, found
+            if is_voice(f.path) and (path := _voice_path(f, [snapshot, *snapshots])):
+                found[f.path] = path
+        return snapshot, found
     return None
 
 
 def cached_files(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> Optional[list[Path]]:
-    """The variant's files in the HF cache (snapshot paths), or None when not fully downloaded."""
     root = hub_cache if hub_cache is not None else _hub_cache()
     try:
         found = _find(model, root)
     except OSError:
         return None
-    return found[1] if found else None
+    return list(found[1].values()) if found else None
+
+
+def with_voices_here(model: AudioCppModel) -> AudioCppModel:
+    absent = {path for path, _size in missing_files(model) if is_voice(path)}
+    if not absent:
+        return model
+    files = tuple(f for f in model.variant.files if f.path not in absent)
+    return model.with_variant(replace(model.variant, files = files))
 
 
 def is_downloaded(model: AudioCppModel) -> bool:
@@ -76,39 +95,55 @@ def is_downloaded(model: AudioCppModel) -> bool:
         return False
 
 
+def downloaded_tools(model: AudioCppModel) -> dict[str, str]:
+    from core.inference.audio_cpp_models import resolve
+    def ready(row):
+        if not is_downloaded(row):
+            return ()
+        for companion in row.companions:
+            codec = resolve(companion.id, companion.variant, network = False)
+            if codec is None or not is_downloaded(codec):
+                return ()
+        return with_voices_here(row).tools if row.voice_files else row.tools
+
+    return model.tools_among(ready)
+
+
 def missing_files(
     model: AudioCppModel, *, hub_cache: Optional[Path] = None
 ) -> list[tuple[str, int]]:
-    """``(repo path, size)`` of the variant's files the best snapshot still lacks."""
     if model.local_path:
         return []
     root = hub_cache if hub_cache is not None else _hub_cache()
     snapshots = snapshot_dirs(model.repo_id, root)
+    voices = [
+        (f.path, f.size)
+        for f in model.variant.files
+        if is_voice(f.path) and _voice_path(f, snapshots) is None
+    ]
     first: Optional[list[tuple[str, int]]] = None
     for snapshot in snapshots:
         missing = [
             (f.path, f.size)
-            for f in model.variant.files
+            for f in _needed(model)
             if not _file_complete(snapshot / f.path, f.size)
         ]
         if not missing:
-            return []
+            return voices
         if first is None:
             first = missing
-    # Measured on refs/main (unpinned downloads land there), not the older snapshot with fewest misses.
-    return first if first is not None else [(f.path, f.size) for f in model.variant.files]
+    # Measured on refs/main, where unpinned downloads land, not the snapshot with fewest misses.
+    return (first if first is not None else [(f.path, f.size) for f in _needed(model)]) + voices
 
 
 def _relative(model: AudioCppModel, repo_path: str) -> Path:
-    """A variant file's path below the model root: the spec package's root directory dropped, else
-    the umbrella folder prefix."""
     path = repo_path.replace("\\", "/")
     root = model.variant.root.strip("/")
     prefix = f"{root}/" if root else (f"{model.folder}/" if model.folder else "")
     if prefix and path.startswith(prefix):
         path = path[len(prefix) :]
     elif root:
-        # The runtime reads a package's files beside its primary GGUF: one outside the root has no place.
+        # The runtime reads a package's files beside its primary GGUF, so none may sit outside the root.
         from core.inference.audio_cpp_server import AudioCppUnavailableError
         raise AudioCppUnavailableError(f"Refusing the model file path {repo_path!r}.")
     parts = path.split("/")
@@ -124,7 +159,6 @@ def _served_path(model: AudioCppModel, farm: Path) -> Path:
 
 
 def materialize(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> str:
-    """Server-config path: the GGUF under its real name, or a package directory. Raises FileNotFoundError if not downloaded."""
     root = hub_cache if hub_cache is not None else _hub_cache()
     found = _find(model, root)
     if found is None:
@@ -136,12 +170,14 @@ def materialize(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> st
         if problem:
             from core.inference.audio_cpp_server import AudioCppUnavailableError
             raise AudioCppUnavailableError(problem)
-        return str(files[0])
-    if not windows and not any(p.is_symlink() for p in files):
-        base = snapshot / model.folder if model.folder else snapshot
+        return str(files[model.local_path])
+    beside = all(path == snapshot / name for name, path in files.items())
+    if not windows and beside and not any(p.is_symlink() for p in files.values()):
+        root = model.variant.root or model.folder
+        base = snapshot / root if root else snapshot
         return str(base if model.is_package else snapshot / model.variant.primary)
     prune_link_farm(root)
-    # One short dir per model/variant; files keep their layout (PocketTTS reads embeddings/ beside GGUF).
+    # Files keep their layout: PocketTTS reads embeddings/ beside its GGUF.
     farm_root = _link_farm_root(root)
     if _is_link(farm_root):
         _unlink_link(farm_root)
@@ -150,8 +186,8 @@ def materialize(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> st
     if problem:
         from core.inference.audio_cpp_server import AudioCppUnavailableError
         raise AudioCppUnavailableError(problem)
-    for src, entry in zip(files, model.variant.files):
-        rel = _relative(model, entry.path)
+    for name, src in files.items():
+        rel = _relative(model, name)
         dst = farm / rel
         blob = Path(os.path.realpath(src))
         # A link planted anywhere between the farm and the file would take the write elsewhere.
@@ -170,13 +206,12 @@ def materialize(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> st
                 f"The audio runtime needs a writable folder beside the Hugging Face cache ({farm_root}): "
                 f"{exc}. Move the Hugging Face cache in Settings."
             ) from exc
-        # Unique per call: concurrent first loads (dictation skips the load lock) must not unlink each other.
+        # Unique per call: concurrent first loads must not unlink each other's file.
         tmp = dst.with_name(f"{dst.name}.unsloth-tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
         try:
             try:
                 os.link(blob, tmp)
             except OSError as exc:
-                # Another volume or a filesystem without hardlinks: a copy is the only way to give the file its name.
                 logger.info("audio.cpp: hardlink failed for %s (%s); copying", rel, exc)
                 shutil.copyfile(blob, tmp)
                 shutil.copystat(blob, tmp)
@@ -188,7 +223,7 @@ def materialize(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> st
             json.dumps(
                 {
                     "repo_id": model.repo_id,
-                    "files": [[f.path, f.size] for f in model.variant.files],
+                    "files": [[f.path, f.size] for f in _needed(model)],
                 }
             ),
             encoding = "utf-8",
@@ -199,7 +234,6 @@ def materialize(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> st
 
 
 def served_path_problem(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> Optional[str]:
-    """Why Windows cannot open the path, or None; checked before any download or eviction."""
     if sys.platform != "win32":
         return None
     if model.local_path:
@@ -208,7 +242,7 @@ def served_path_problem(model: AudioCppModel, *, hub_cache: Optional[Path] = Non
         root = hub_cache if hub_cache is not None else _hub_cache()
         farm = _link_farm_root(root) / model.key
         longest = max(
-            (farm / _relative(model, f.path) for f in model.variant.files),
+            (farm / _relative(model, f.path) for f in _needed(model)),
             key = lambda p: len(str(p)),
             default = _served_path(model, farm),
         )
@@ -226,7 +260,6 @@ def _link_farm_root(hub_cache: Path) -> Path:
 
 
 def _already_materialized(dst: Path, blob: Path) -> bool:
-    """The farm already holds ``blob`` at ``dst``: the same inode, or (a copy) the same size and mtime."""
     try:
         if not dst.is_file():
             return False
@@ -239,7 +272,6 @@ def _already_materialized(dst: Path, blob: Path) -> bool:
 
 
 def _source_still_cached(model_dir: Path, hub_cache: Path) -> bool:
-    """Whether the repo files a farm entry mirrors are all still in the cache."""
     try:
         source = json.loads((model_dir / _SOURCE_MARKER).read_text(encoding = "utf-8"))
         repo_id = str(source["repo_id"])
@@ -255,7 +287,7 @@ def _source_still_cached(model_dir: Path, hub_cache: Path) -> bool:
 
 
 def prune_link_farm(hub_cache: Optional[Path] = None) -> int:
-    """Drops farm entries whose model left the cache (a hardlink would keep its disk alive); entries with no source record too. Never raises."""
+    """Drops entries with no source record or whose model left the cache (hardlinks hold disk). Never raises."""
     removed = 0
     try:
         root = hub_cache if hub_cache is not None else _hub_cache()
@@ -264,14 +296,13 @@ def prune_link_farm(hub_cache: Optional[Path] = None) -> int:
             return 0
         for model_dir in list(farm.iterdir()):
             if _is_link(model_dir):
-                # Never materialize's work: drop the link itself, never what it points at.
                 _unlink_link(model_dir)
                 continue
             if not model_dir.is_dir():
                 continue
             keep = _source_still_cached(model_dir, root)
             if not keep and not (model_dir / _SOURCE_MARKER).exists():
-                # A materialize in flight writes its marker last; only an old entry lacks one for long.
+                # A materialize in flight writes its marker last.
                 try:
                     if time.time() - model_dir.stat().st_mtime < 3600:
                         keep = True
@@ -280,7 +311,6 @@ def prune_link_farm(hub_cache: Optional[Path] = None) -> int:
             files, dirs = _walk_no_links(model_dir)
             for path in files:
                 try:
-                    # Staging files of a live materialize are young; only a crashed one is old.
                     stale_tmp = (
                         ".unsloth-tmp" in path.name and time.time() - path.stat().st_mtime > 3600
                     )
@@ -303,7 +333,7 @@ def prune_link_farm(hub_cache: Optional[Path] = None) -> int:
 
 
 def _is_link(path: Path) -> bool:
-    """A symlink or (Windows) junction: something the farm must never traverse or write through."""
+    """A symlink or Windows junction, which the farm must never traverse or write through."""
     try:
         if path.is_symlink():
             return True
@@ -324,7 +354,6 @@ def _unlink_link(path: Path) -> None:
 
 
 def _walk_no_links(top: Path) -> tuple[list[Path], list[Path]]:
-    """Files and directories under ``top``, never descending into (or returning) a link."""
     files: list[Path] = []
     dirs: list[Path] = []
     pending = [top]

@@ -49,6 +49,7 @@ import {
   ATTACHMENT_KIND_ICONS,
   ATTACHMENT_KIND_ICON_CLASS,
   attachmentFileKind,
+  projectPlaceOf,
   useChatRuntimeStore,
   withProjectPlace,
 } from "@/features/chat";
@@ -212,7 +213,6 @@ function tabAddress(tab: BrowserTab | undefined): string {
   return "";
 }
 
-/** "invoice_INV-6-1.pdf" -> "Invoice Inv 6 1", as the file button shows it. */
 export function fileTitle(name: string): string {
   const base = name
     .replace(/\.[^./]{1,8}$/, "")
@@ -225,10 +225,8 @@ export function fileTitle(name: string): string {
   );
 }
 
-// Borderless: the floating toolbar shadow (index.css) separates it. Dark values live in
-// variables so dark: cannot outrank hover.
+// Dark values live in variables so dark: cannot outrank hover.
 const PILL_SURFACE = "bg-(--pill-bg) [--pill-bg:var(--card)] dark:[--pill-bg:var(--accent)]";
-// Hover and press shade the pill: darker in light mode, lighter in dark.
 const PILL = cn(
   PILL_SURFACE,
   "[--pill-hover:8%] [--pill-press:12%] dark:[--pill-hover:7%] dark:[--pill-press:12%]",
@@ -241,16 +239,13 @@ const PILL = cn(
 const TOOLBAR_BUTTON =
   "size-8 text-foreground disabled:hover:text-foreground disabled:opacity-30";
 
-/** IconButton's own look, for toolbar buttons rendered elsewhere (DownloadsButton). */
 const TOOLBAR_ICON_BUTTON =
   "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground";
 const NAV_BUTTON =
   "size-7 rounded-full text-foreground disabled:hover:text-foreground disabled:opacity-30";
 const NAV_ICON = "size-4";
 const ANNOTATE_BUTTON = "size-7 shrink-0 rounded-full p-0 text-foreground";
-// Half a pixel right and down: the frame's whole top-left corner and the pointer aimed back at it
-// read as up and left of centre, though the strokes are centred.
-// Under the row's 16px: its dashed square fills the box, so at full size it reads larger.
+// Glyph is nudged and scaled to look centred and match the row's size.
 const ANNOTATE_GLYPH = "size-[calc(var(--spacing)*3.84)] translate-x-[0.5px] translate-y-[0.5px]";
 const NAV_STROKE = 2;
 const URLBAR =
@@ -440,18 +435,32 @@ function useTabTitle() {
 
 function NewTabContextMenu({ children }: { children: ReactNode }) {
   const t = useT();
-  const newTabShortcut = useShortcutLabel("newBrowserTab");
   const reopenShortcut = useShortcutLabel("reopenBrowserTab");
   const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
+  const toAddress = useRef(false);
   return (
     <ContextMenu>
       <ContextMenuTrigger className="contents">{children}</ContextMenuTrigger>
-      <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="" data-pill-menu="">
+      <ContextMenuContent
+        className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52"
+        data-new-tab-menu=""
+        data-pill-menu=""
+        onCloseAutoFocus={(event) => {
+          if (!toAddress.current) return;
+          toAddress.current = false;
+          event.preventDefault();
+          useBrowserStore.getState().focusAddress();
+        }}
+      >
         <SurfaceContextItem id="side" />
-        <ContextMenuItem onSelect={() => useBrowserStore.getState().newTab()}>
+        <ContextMenuItem
+          onSelect={() => {
+            toAddress.current = true;
+            useBrowserStore.getState().openBrowser(true);
+          }}
+        >
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />
           {t("browser.title")}
-          {newTabShortcut ? <ContextMenuShortcut className="text-ui-11">{newTabShortcut}</ContextMenuShortcut> : null}
         </ContextMenuItem>
         <SurfaceContextItem id="activity" />
         <SurfaceContextItem id="files" />
@@ -498,7 +507,6 @@ function TabContextMenu({ tab, children }: { tab: BrowserTab; children: ReactEle
   );
 }
 
-/** The tab's name, edited in place: Enter or leaving keeps it, Escape doesn't, empty clears it. */
 function TabRenameInput({ tab, title }: { tab: BrowserTab; title: string }) {
   const t = useT();
   const done = useRef(false);
@@ -534,7 +542,6 @@ function TabRenameInput({ tab, title }: { tab: BrowserTab; title: string }) {
 const TAB_DRAG_THRESHOLD_PX = 5;
 const TAB_SHIFT_TRANSITION = "transform 160ms cubic-bezier(0.2, 0, 0, 1)";
 
-/** Which way a tab slides while another is dragged from slot over target; passed tabs shift one place. */
 function tabShift(position: number, slot: number, target: number): -1 | 0 | 1 {
   if (slot < target && position > slot && position <= target) return -1;
   if (target < slot && position >= target && position < slot) return 1;
@@ -555,7 +562,7 @@ type TabDrag = {
   target: number;
 };
 
-/** Drag a tab to move it; the order changes once, on release: moving tabs mid-drag would move the dragged node and drop its pointer capture. */
+/** Reorder only on release: moving tabs mid-drag would drop the dragged node's pointer capture. */
 function useTabDrag(listRef: RefObject<HTMLDivElement | null>, tabCount: number) {
   const drag = useRef<TabDrag | null>(null);
   // A drag ends in a click on the tab it started on; that click shouldn't count.
@@ -719,6 +726,7 @@ function TabStrip({
   const { activateTab, closeTab, newTab, closePanel, setFullView } =
     useBrowserStore.getState();
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
+  const newTabShortcut = useShortcutLabel("newBrowserTab");
   useShortcut(
     "toggleBrowserFullView",
     (event) => {
@@ -838,7 +846,7 @@ function TabStrip({
         })}
       </div>
       <NewTabContextMenu>
-        <IconButton label={t("browser.newTab")} onClick={newTab} className={cn(STRIP_BUTTON, "me-1")}>
+        <IconButton label={t("browser.newTab")} shortcut={newTabShortcut} onClick={newTab} className={cn(STRIP_BUTTON, "me-1")}>
           <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.1)]" />
         </IconButton>
       </NewTabContextMenu>
@@ -879,7 +887,6 @@ function AddressBar({
   clicked = false,
 }: {
   tab: BrowserTab | undefined;
-  /** Shown in place of the site button. */
   leading?: ReactNode;
   actions?: ReactNode;
   hero?: boolean;
@@ -1429,7 +1436,7 @@ function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
   const entry = currentEntry(tab);
   if (entry.kind === "file") {
-    const blob = browserFile(entry.fileId);
+    const blob = entry.deleted ? undefined : browserFile(entry.fileId);
     return blob
       ? { blob, name: entry.name, contentType: entry.contentType, url: null }
       : undefined;
@@ -1454,7 +1461,6 @@ function WebActions({ tab, visible }: { tab: BrowserTab | undefined; visible: bo
   return (
     <>
       <AnnotatePageButton tab={tab} />
-      {/* Recent downloads and the one in flight; saving the page itself is in the menu. */}
       <DownloadsButton className={cn(TOOLBAR_ICON_BUTTON, NAV_BUTTON)} visible={visible} />
     </>
   );
@@ -1572,7 +1578,6 @@ async function takeScreenshot(tab: BrowserTab, page: HTMLElement, t: ReturnType<
 
 function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: ReactNode }) {
   const t = useT();
-  // Files list their own items first and skip page-only ones.
   const fileTab = tab !== undefined && currentEntry(tab).kind === "file";
   const device = useBrowserStore((state) => state.device);
   const [clearOpen, setClearOpen] = useState(false);
@@ -1794,8 +1799,7 @@ function UnsentDot({ tab, annotating }: { tab: BrowserTab; annotating: boolean }
   return <span role="img" aria-label={label} title={label} className="absolute top-0 right-0 size-2 rounded-full bg-primary ring-2 ring-background" />;
 }
 
-/** How a tab is annotated: a framed page, a native view, or Studio's own markup (new tab,
- *  internal pages, documents, errors). Null while loading. Files use Request edits. */
+/** "dom" is Studio's own markup; null for no tab, while loading, or for files, which use Request edits. */
 function annotateMode(tab: BrowserTab | undefined, native: boolean): "frame" | "native" | "dom" | null {
   if (!tab) return null;
   const entry = currentEntry(tab);
@@ -1805,7 +1809,6 @@ function annotateMode(tab: BrowserTab | undefined, native: boolean): "frame" | "
   return tab.documentType || tab.pageError ? "dom" : "frame";
 }
 
-/** Ask about the page, as with a file's Request edits. */
 function AnnotatePageButton({ tab }: { tab: BrowserTab | undefined }) {
   const t = useT();
   const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
@@ -2101,40 +2104,109 @@ function FileViewTabs({
   );
 }
 
-/** HTML and code use the browser chrome; other files keep the floating controls. */
 function usesBrowserChrome(entry: Extract<BrowserEntry, { kind: "file" }>): boolean {
   const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
   return kind === "html" || kind === "code";
 }
 
-function BrowserFileToolbar({
-  tab,
-  entry,
-  visible,
-}: { tab: BrowserTab; entry: Extract<BrowserEntry, { kind: "file" }>; visible: boolean }) {
+type FileEntry = Extract<BrowserEntry, { kind: "file" }>;
+
+function useFileToolbar(tab: BrowserTab) {
   const t = useT();
-  const navigate = useNavigate();
-  const requestEdits = useBrowserStore((state) => state.requestEdits);
-  const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
-  const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
   const { copied, copy } = useCopyFeedback(2000);
-  const { goBack, goForward } = useBrowserStore.getState();
   const download = tabDownload(tab);
   const blob = download?.blob;
-  const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
-  const hasSource = kind === "html" || kind === "markdown";
-  const showsSource = kind === "code" || kind === "text" || (hasSource && view.mode === "source");
-  const htmlPreview = kind === "html" && view.mode === "preview";
   const setView = (patch: Partial<FileViewState>) => useBrowserStore.getState().setFileView(tab.id, patch);
-  const toggleAnnotating = () =>
-    useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
     void copy(() => blob.text()).then((ok) => {
       if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
+  return { view, setView, download, blob, copied, copyContents };
+}
+
+function useFileOpeners(entry: FileEntry, blob: Blob | undefined) {
+  const navigate = useNavigate();
+  // Null for HTML and SVG, which would run on Studio's origin from a blob URL, and in the desktop app.
+  const tabType = isTauri ? null : browserTabType(entry.name, entry.contentType || blob?.type || "");
+  const openInNewChat = () => {
+    if (!blob) return;
+    startLibraryChat(navigate, {
+      files: [new File([blob], entry.name, { type: entry.contentType || blob.type })],
+    });
+  };
+  const openInBrowser = () => {
+    if (!blob || !tabType) return;
+    const url = URL.createObjectURL(new Blob([blob], { type: tabType }));
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+  return { tabType, openInNewChat, openInBrowser };
+}
+
+function RequestEditsButton({
+  tab,
+  entry,
+  className,
+  activeClassName,
+}: { tab: BrowserTab; entry: FileEntry; className: string; activeClassName: string }) {
+  const t = useT();
+  const requestEdits = useBrowserStore((state) => state.requestEdits);
+  const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
+  const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
+  return (
+    <IconButton
+      label={t("browser.file.requestEdits")}
+      pressed={canAnnotate ? annotating : undefined}
+      onClick={() => {
+        if (canAnnotate) return useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
+        const file = fileOf(tabDownload(tab));
+        // Given a bare name, small models save a second file.
+        const name = (requestEdits && projectPlaceOf(file)?.file) ?? entry.name;
+        (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name }), file);
+      }}
+      className={cn(className, annotating && activeClassName)}
+    >
+      <HugeiconsIcon icon={SquareDashedMousePointerIcon} strokeWidth={1.75} className={ANNOTATE_GLYPH} />
+      <UnsentDot tab={tab} annotating={annotating} />
+    </IconButton>
+  );
+}
+
+function WrapLinesItem({
+  always,
+  wrap,
+  onChange,
+}: { always: boolean; wrap: boolean; onChange: (wrap: boolean) => void }) {
+  const t = useT();
+  return (
+    <DropdownMenuCheckboxItem
+      checked={wrap || always}
+      disabled={always}
+      onCheckedChange={onChange}
+      onSelect={(event) => event.preventDefault()}
+    >
+      <HugeiconsIcon icon={wrap || always ? LineWrapDisableIcon : LineWrapIcon} strokeWidth={1.75} className="size-4" />
+      {t("browser.file.wrap")}
+    </DropdownMenuCheckboxItem>
+  );
+}
+
+function BrowserFileToolbar({
+  tab,
+  entry,
+  visible,
+}: { tab: BrowserTab; entry: FileEntry; visible: boolean }) {
+  const t = useT();
+  const { view, setView, download, blob, copied, copyContents } = useFileToolbar(tab);
+  const { goBack, goForward } = useBrowserStore.getState();
+  const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
+  const hasSource = kind === "html" || kind === "markdown";
+  const showsSource = kind === "code" || kind === "text" || (hasSource && view.mode === "source");
+  const htmlPreview = kind === "html" && view.mode === "preview";
+  const { tabType, openInNewChat, openInBrowser } = useFileOpeners(entry, blob);
   const runAgain = () => {
     if (kind === "html") setView({ mode: "preview" });
     useBrowserStore.getState().reload(tab.id);
@@ -2143,22 +2215,6 @@ function BrowserFileToolbar({
     htmlPreview
       ? setView({ consoleOpen: !view.consoleOpen })
       : setView({ mode: "preview", consoleOpen: true });
-  const openInNewChat = () => {
-    if (!blob) return;
-    startLibraryChat(navigate, {
-      files: [
-        new File([blob], entry.name, { type: entry.contentType || blob.type }),
-      ],
-    });
-  };
-  // Null for HTML and SVG, which would run on Studio's origin from a blob URL.
-  const tabType = browserTabType(entry.name, entry.contentType || blob?.type || "");
-  const openInBrowser = () => {
-    if (!blob || !tabType) return;
-    const url = URL.createObjectURL(new Blob([blob], { type: tabType }));
-    window.open(url, "_blank", "noopener,noreferrer");
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  };
   const consoleLabel = t("browser.file.console");
   const errorBadge =
     view.errorCount > 0 ? (
@@ -2213,29 +2269,12 @@ function BrowserFileToolbar({
         }
       />
       <div className="flex shrink-0 items-center gap-0.5">
-        <IconButton
-          label={t("browser.file.requestEdits")}
-          pressed={canAnnotate ? annotating : undefined}
-          // Without a chat to send marks to, stages a prompt naming the file.
-          onClick={() =>
-            canAnnotate
-              ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }), fileOf(download))
-          }
-          className={cn(
-            "relative",
-            ANNOTATE_BUTTON,
-            annotating &&
-              "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
-          )}
-        >
-          <HugeiconsIcon
-            icon={SquareDashedMousePointerIcon}
-            strokeWidth={1.75}
-            className={ANNOTATE_GLYPH}
-          />
-          <UnsentDot tab={tab} annotating={annotating} />
-        </IconButton>
+        <RequestEditsButton
+          tab={tab}
+          entry={entry}
+          className={cn("relative", ANNOTATE_BUTTON)}
+          activeClassName="bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25"
+        />
         {kind === "html" ? (
           <Tooltip>
             <TooltipTrigger asChild={true}>
@@ -2317,15 +2356,7 @@ function BrowserFileToolbar({
             </DropdownMenuItem>
           ) : null}
           {showsSource ? (
-            <DropdownMenuCheckboxItem
-              checked={view.wrap || kind === "text"}
-              disabled={kind === "text"}
-              onCheckedChange={(wrap) => setView({ wrap })}
-              onSelect={(event) => event.preventDefault()}
-            >
-              <HugeiconsIcon icon={view.wrap || kind === "text" ? LineWrapDisableIcon : LineWrapIcon} strokeWidth={1.75} className="size-4" />
-              {t("browser.file.wrap")}
-            </DropdownMenuCheckboxItem>
+            <WrapLinesItem always={kind === "text"} wrap={view.wrap} onChange={(wrap) => setView({ wrap })} />
           ) : null}
         </PanelMenu>
       </div>
@@ -2337,30 +2368,14 @@ function FloatingFileToolbar({
   tab,
   entry,
   visible,
-}: { tab: BrowserTab; entry: Extract<BrowserEntry, { kind: "file" }>; visible: boolean }) {
+}: { tab: BrowserTab; entry: FileEntry; visible: boolean }) {
   const t = useT();
-  const requestEdits = useBrowserStore((state) => state.requestEdits);
-  const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
-  const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
-  const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const { copied, copy } = useCopyFeedback(2000);
-  const download = tabDownload(tab);
-  const blob = download?.blob;
-  // HTML and code take BrowserFileToolbar.
+  const { view, setView, download, blob, copied, copyContents } = useFileToolbar(tab);
   const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
   const hasSource = kind === "markdown";
   const media = entry.plainText ? null : mediaKind(entry.name, entry.contentType);
   const timed = media === "video" || media === "audio";
   const showsSource = kind === "text" || (hasSource && view.mode === "source");
-  const setView = (patch: Partial<FileViewState>) => useBrowserStore.getState().setFileView(tab.id, patch);
-  const toggleAnnotating = () =>
-    useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
-  const copyContents = () => {
-    if (!blob) return;
-    void copy(() => blob.text()).then((ok) => {
-      if (!ok) toast.error(t("browser.file.copyFailed"));
-    });
-  };
   const fileLabel = (
     <>
       <KindIcon
@@ -2420,19 +2435,7 @@ function FloatingFileToolbar({
           {showsSource ? (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuCheckboxItem
-                checked={view.wrap || kind === "text"}
-                disabled={kind === "text"}
-                onCheckedChange={(wrap) => setView({ wrap })}
-                onSelect={(event) => event.preventDefault()}
-              >
-                <HugeiconsIcon
-                  icon={view.wrap || kind === "text" ? LineWrapDisableIcon : LineWrapIcon}
-                  strokeWidth={1.75}
-                  className="size-4"
-                />
-                {t("browser.file.wrap")}
-              </DropdownMenuCheckboxItem>
+              <WrapLinesItem always={kind === "text"} wrap={view.wrap} onChange={(wrap) => setView({ wrap })} />
             </>
           ) : null}
         </DropdownMenuContent>
@@ -2448,33 +2451,14 @@ function FloatingFileToolbar({
           {fileLabel}
         </div>
       )}
-      {/* A true circle, glyph centred; the label is its tooltip. A clip or a track has nothing to mark. */}
+      {/* A clip or a track has nothing to mark. */}
       {timed ? null : (
-        <IconButton
-          label={t("browser.file.requestEdits")}
-          pressed={canAnnotate ? annotating : undefined}
-          // Without a chat to send marks to, stages a prompt naming the file.
-          onClick={() =>
-            canAnnotate
-              ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(
-                  t("browser.file.requestEditsPrompt", { name: entry.name }),
-                  fileOf(download),
-                )
-          }
-          className={cn(
-            PILL,
-            "relative size-8 rounded-full p-0 text-foreground",
-            annotating && "text-primary hover:text-primary",
-          )}
-        >
-          <HugeiconsIcon
-            icon={SquareDashedMousePointerIcon}
-            strokeWidth={1.75}
-            className={ANNOTATE_GLYPH}
-          />
-          <UnsentDot tab={tab} annotating={annotating} />
-        </IconButton>
+        <RequestEditsButton
+          tab={tab}
+          entry={entry}
+          className={cn(PILL, "relative size-8 rounded-full p-0 text-foreground")}
+          activeClassName="text-primary hover:text-primary"
+        />
       )}
       <span
         aria-hidden={true}
@@ -2529,8 +2513,6 @@ function SplitChevron() {
     />
   );
 }
-
-type FileEntry = Extract<BrowserEntry, { kind: "file" }>;
 
 function CopySplit({
   tab,
@@ -2634,12 +2616,11 @@ function AppIcon({ app }: { app: OpenWithApp }) {
 
 function OpenSplit({ entry, blob }: { entry: FileEntry; blob: Blob | undefined }) {
   const t = useT();
-  const navigate = useNavigate();
   const [apps, setApps] = useState<OpenWithApp[] | null>(null);
   const listing = useRef(false);
   // Programs and scripts never open from here (browser_open_with.rs); their folder still does.
   const runsCode = isDangerousDownload(entry.name);
-  const tabType = isTauri ? null : browserTabType(entry.name, entry.contentType || blob?.type || "");
+  const { tabType, openInNewChat, openInBrowser } = useFileOpeners(entry, blob);
   const failed = () => toast.error(t("browser.file.openFailed", { name: entry.name }));
   const listApps = () => {
     if (!isTauri || !blob || runsCode || listing.current) return;
@@ -2653,18 +2634,6 @@ function OpenSplit({ entry, blob }: { entry: FileEntry; blob: Blob | undefined }
   const reveal = () => {
     if (!blob) return;
     void withLocalCopy(blob, entry.name, (copy) => revealLocalCopy(copy.id)).catch(failed);
-  };
-  const openInNewChat = () => {
-    if (!blob) return;
-    startLibraryChat(navigate, {
-      files: [new File([blob], entry.name, { type: entry.contentType || blob.type })],
-    });
-  };
-  const openInBrowser = () => {
-    if (!blob || !tabType) return;
-    const url = URL.createObjectURL(new Blob([blob], { type: tabType }));
-    window.open(url, "_blank", "noopener,noreferrer");
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   const defaultApp = apps?.find((app) => app.default) ?? null;
   const primary = isTauri
@@ -2801,7 +2770,7 @@ function DeviceBar() {
   );
 }
 
-// Floating keeps the side-pane layout, scaled down, so resizing never reflows the page; native pages zoom instead.
+// Floating scales the side-pane layout so resizing never reflows the page; native pages zoom.
 const FLOATING_PAGE_STYLE = {
   width: `calc(100% / var(${FLOATING_SCALE_VAR}, 1))`,
   height: `calc(100% / var(${FLOATING_SCALE_VAR}, 1))`,
@@ -2819,6 +2788,11 @@ const MAX_LOADING_PAGES = 3;
 /** The tabs the panel may keep running: the shown chat's while it is open, and other chats' with entered text. */
 function panelTabs(state: { tabs: BrowserTab[]; chat: string }, open: boolean): BrowserTab[] {
   return state.tabs.filter((tab) => (tab.chat === state.chat ? open : tab.typedAt !== undefined));
+}
+
+function runsPage(tab: BrowserTab): boolean {
+  const entry = currentEntry(tab);
+  return entry.kind === "web" || (entry.kind === "file" && fileBarKind(entry.name, entry.contentType, entry.plainText) === "html");
 }
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
@@ -2852,7 +2826,7 @@ function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId:
   for (const id of [...mounted].reverse()) {
     const tab = byId.get(id);
     if (!tab) continue;
-    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id) && !loading.has(id)) {
+    if (id !== activeTabId && runsPage(tab) && !typed.has(id) && !loading.has(id)) {
       if (hiddenWeb >= MAX_HIDDEN_WEB_PAGES) continue;
       hiddenWeb += 1;
     }
@@ -2867,18 +2841,17 @@ function retainedTabs(mounted: readonly string[], tabs: BrowserTab[], activeTabI
   if (pendingDrafts.length) {
     // The pending draft takes the ordinary hidden page's slot while the reader decides.
     for (const tab of tabs) {
-      if (tab.id !== activeTabId && tab.typedAt === undefined && currentEntry(tab).kind === "web") live.delete(tab.id);
+      if (tab.id !== activeTabId && tab.typedAt === undefined && runsPage(tab)) live.delete(tab.id);
     }
     for (const tab of pendingDrafts) live.add(tab.id);
-    if (tabs.filter((tab) => live.has(tab.id) && currentEntry(tab).kind === "web").length > MAX_TYPED_PAGES + MAX_HIDDEN_WEB_PAGES + 1 && activeTabId) {
+    if (tabs.filter((tab) => live.has(tab.id) && runsPage(tab)).length > MAX_TYPED_PAGES + MAX_HIDDEN_WEB_PAGES + 1 && activeTabId) {
       live.delete(activeTabId);
     }
   }
   return { live, pendingDrafts };
 }
 
-/** The chat's in-app browser, memoized so chat renders skip it. `active`: its chat is shown.
- *  Not `open`, it only keeps other chats' pages running. */
+/** Memoized so chat renders skip it. When not `open`, it only keeps other chats' pages running. */
 export const BrowserPanel = memo(function BrowserPanel({
   active: chatShown = true,
   open = true,
@@ -2892,6 +2865,13 @@ export const BrowserPanel = memo(function BrowserPanel({
   const tabs = useBrowserStore(useShallow(chatTabs));
   const keepable = useBrowserStore(useShallow((state) => panelTabs(state, open)));
   const activeTabId = useBrowserStore((state) => (open ? state.activeTabId : null));
+  const shownChat = useBrowserStore((state) => (open ? state.chat : null));
+  useEffect(() => {
+    for (const tab of keepable) {
+      const on = tab.chat !== shownChat;
+      if (currentEntry(tab).kind === "file" && (on || tab.id === activeTabId)) sendFrameCommand(tab.id, { command: "pause", on });
+    }
+  }, [keepable, shownChat, activeTabId]);
   const device = useBrowserStore((state) => state.device);
   const annotateTabId = useBrowserStore((state) => state.annotateTabId);
   const fileMode = useBrowserStore((state) => state.fileViews[state.activeTabId ?? ""]?.mode) ?? DEFAULT_FILE_VIEW.mode;
@@ -2915,7 +2895,7 @@ export const BrowserPanel = memo(function BrowserPanel({
     section.addEventListener("keydown", cycle);
     return () => section.removeEventListener("keydown", cycle);
   }, []);
-  // Zoom keys, Ctrl+wheel and the View menu zoom the page, not the interface, while focus or the pointer is here.
+  // Zoom input zooms the page, not the interface, while focus or the pointer is here.
   useEffect(() => {
     if (!active) return;
     return registerZoomScope({
@@ -2950,10 +2930,11 @@ export const BrowserPanel = memo(function BrowserPanel({
     if (previous) {
       setMounted(selection.mounted);
       const { chat, revealIn } = useBrowserStore.getState();
-      revealIn(previous.chat, previous.id);
-      if (previous.chat === chat) return;
-      const thread = threadOfChatKey(previous.chat);
-      void navigate({ to: "/chat", search: thread ? { thread } : { compare: previous.chat.slice("compare:".length) } });
+      const owner = previous.keptFor ?? previous.chat;
+      revealIn(owner, previous.id);
+      if (owner === chat) return;
+      const thread = threadOfChatKey(owner);
+      void navigate({ to: "/chat", search: thread ? { thread } : { compare: owner.slice("compare:".length) } });
     }
   };
   const fileTab = activeEntry?.kind === "file";
@@ -3013,6 +2994,7 @@ export const BrowserPanel = memo(function BrowserPanel({
             <AlertDialogCancel>{t("browser.clearData.cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={(event) => {
               event.preventDefault();
+              setMounted(mounted.filter((id) => !pendingDrafts.some((tab) => tab.id === id)));
               for (const tab of pendingDrafts) useBrowserStore.getState().updateTab(tab.id, { typedAt: undefined });
             }}>
               {t("browser.drafts.confirm")}
@@ -3021,13 +3003,13 @@ export const BrowserPanel = memo(function BrowserPanel({
         </AlertDialogContent>
       </AlertDialog>
       <FloatableContext.Provider value={floatable}>
-      {/* Not rendered while hidden: it would answer the shown panel's address and bookmark shortcuts. */}
+      {/* Unmounted while hidden, or it would answer the shown panel's shortcuts. */}
       {!open ? null : floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
         <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} besideChat={floatable} allowFullView={allowFullView} />
       )}
-      {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
+      {/* No container-type on the section: before Safari 18.5 it sinks the tab strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">
         {open ? (
           <div
@@ -3093,7 +3075,8 @@ export const BrowserPanel = memo(function BrowserPanel({
             }
           >
             <NewTabSearchContext.Provider value={NewTabSearch}>
-              {keepable.map((tab) =>
+              {/* Fixed order: a moved iframe reloads. */}
+              {[...keepable].sort((a, b) => (a.id < b.id ? -1 : 1)).map((tab) =>
                 live.has(tab.id) ? (
                   <TabView
                     key={tab.id}

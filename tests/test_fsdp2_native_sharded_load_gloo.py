@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded loading (fsdp2_sharded_loading) on a gloo CPU world of 2 vs the full load + shard_model:
-every FSDP2 local shard and 3 training steps are bitwise equal, and each rank reads only its rows."""
-
 import multiprocessing
 import os
 
@@ -97,8 +94,7 @@ def _save(
                 moe_latent_size = 8,
                 num_experts_per_tok = 2,
                 use_mamba_kernels = False,
-                # Layer 0 is an MoE block, whose cache slot on transformers >= 5.23 is a DummyLayer without
-                # get_seq_length, which a forward that builds a cache reads: training needs none.
+                # Layer 0's DummyLayer cache slot on transformers >= 5.23 lacks get_seq_length.
                 use_cache = False,
             )
         ).bfloat16()
@@ -123,7 +119,7 @@ def _save(
 
         config = transformers.AutoConfig.from_pretrained(VLM)
         torch.manual_seed(0)
-        # transformers 4 keeps the text config's own dtype (bfloat16 here): one dtype in the checkpoint.
+        # transformers 4 keeps the text config's bfloat16 dtype; the checkpoint needs one dtype.
         model = transformers.AutoModelForImageTextToText.from_config(
             config, torch_dtype = torch.float32
         ).float()
@@ -137,8 +133,7 @@ def _save(
     return directory
 
 
-# A VLM-style checkpoint of a text decoder, loaded through from_pretrained(key_mapping = ...) as Unsloth's
-# text-only loads do (_apply_text_only_key_mapping).
+# Mirrors Unsloth's text-only loads (_apply_text_only_key_mapping) via key_mapping.
 REMAP = {r"^language_model\.model\.": "model.", r"^language_model\.lm_head\.": "lm_head."}
 
 
@@ -201,7 +196,7 @@ def _prep(model, mode):
                 r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False
             )
         else:
-            # modules_to_save deep-copies a sharded-loaded linear (its chunk and its forward guard).
+            # modules_to_save deep-copies a sharded-loaded linear (its chunk and forward guard).
             config = LoraConfig(
                 r = 4,
                 lora_alpha = 8,
@@ -257,7 +252,6 @@ IGNORED = ("layers.0.mlp.down_proj.weight", "layers.0.mlp.down_proj.base_layer.w
 
 
 def _ignoring(config, model, ignore):
-    """`config` with FSDP2Config.ignored_params = {the weight of `model` named `ignore`} (None: as is)."""
     if not ignore:
         return config
     picked = {p for n, p in model.named_parameters() if n.endswith(ignore)}
@@ -266,7 +260,7 @@ def _ignoring(config, model, ignore):
 
 
 def _ignored_state(model, config):
-    """Each FSDP2Config.ignored_params entry: (is a live parameter of `model`, kept a plain whole tensor)."""
+    """Per ignored param: (is live in the model, is a plain whole tensor)."""
     live = {id(p): n for n, p in model.named_parameters()}
     return [
         (id(p) in live, type(p).__name__ != "DTensor" and p.device.type != "meta")
@@ -317,7 +311,7 @@ def _case(
             for n, p in model.named_parameters()
             if n.rsplit(".", 2)[-2] == "experts" and p.ndim == 3
         ]
-        # transformers 4 stacks only the gpt-oss experts; the others are per-expert linears, sliced as such.
+        # transformers 4 stacks only the gpt-oss experts.
         assert stacks or not (_transformers_5() or arch == "gpt_oss")
         for name, param in stacks:
             info = getattr(param, loading._PRELOAD)
@@ -405,8 +399,6 @@ def _case_refusals(rank, world, tmp, ckpt):
 
 
 def _case_dora(rank, world, tmp, ckpt):
-    """DoRA's magnitude init reads the whole base weight: refused with sharded loading, before PEFT fails on
-    this rank's rows."""
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM
 
@@ -416,10 +408,8 @@ def _case_dora(rank, world, tmp, ckpt):
         model = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
     dora = LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", use_dora = True)
     out = {"dora": _raised(lambda: get_peft_model(model, dora))}
-    # The full load still takes DoRA (the refusal is scoped to sharded-loaded weights).
     full = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
     out["full"] = _raised(lambda: get_peft_model(full, dora))
-    # Trainable tokens copy embedding rows, which a chunked embedding holds only partly: refused at shard time.
     with loading.fsdp2_sharded_loading():
         model = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
     tokens = LoraConfig(
@@ -448,7 +438,6 @@ def _full_tensor(t):
 
 
 def _one_step(native, model, ids):
-    """One forward / backward / AdamW step: (loss, clipped grad norm, full grads, full trained factors)."""
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2)
     loss = model(input_ids = ids, labels = ids).loss
     loss.backward()
@@ -463,8 +452,7 @@ def _one_step(native, model, ids):
 
 
 def _case_random_init(rank, world, tmp, ckpt, init):
-    """A random LoRA init under sharded loading vs one process (a full load, no FSDP2) from the same seed.
-    Rank 1 draws from another seed: shard_model's first-rank sync must make every rank agree."""
+    """Rank 1 draws from another seed: shard_model's first-rank sync must make every rank agree."""
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM
 
@@ -485,7 +473,7 @@ def _case_random_init(rank, world, tmp, ckpt, init):
         model = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
     torch.manual_seed(1 + rank)
     model = get_peft_model(model, lora())
-    out["init_local"] = _lora_factors(model)  # before shard_model: this rank's own draw, full size
+    out["init_local"] = _lora_factors(model)
     out["sliced"] = sum(
         1 for p in model.parameters() if getattr(p, loading._PRELOAD, None) is not None
     )
@@ -541,8 +529,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
-        # The refusal cases end without a collective. Rank 0 hosts the TCPStore: let it exit while the other
-        # rank is still setting up a mesh subgroup through that store and the other rank dies on a broken pipe.
+        # Rank 0 hosts the TCPStore: without a barrier it can exit while the other rank still uses it.
         dist.barrier()
     finally:
         dist.destroy_process_group()
@@ -594,16 +581,14 @@ def _spawn(
         ("nemotron_h", None, "expert_lora", False),
         ("qwen3_moe", None, "full", False),
         ("qwen3_moe", None, "expert_lora", False),
-        ("qwen3_moe", {"num_experts": 5}, "full", False),  # uneven chunks
+        ("qwen3_moe", {"num_experts": 5}, "full", False),
         ("mixtral", None, "lora", False),
         ("glm4_moe", None, "expert_lora", False),
         ("gpt_oss", None, "full", False),
-        ("qwen2_5_vl", None, "lora", False),  # vision tower + projector linears sliced too
-        # FSDP2Config.ignored_params naming a sharded-loaded weight: gathered whole and kept replicated.
+        ("qwen2_5_vl", None, "lora", False),
         ("llama", {"intermediate_size": 37}, "full", "ignore"),
         ("llama", {"intermediate_size": 37}, "lora", "ignore"),
         ("llama", {"intermediate_size": 37}, "lora_mts", False),
-        # A load-specific key_mapping (VLM-prefixed checkpoint of a text decoder).
         ("llama", {"intermediate_size": 37}, "lora", "remap"),
     ],
 )
@@ -632,12 +617,10 @@ def test_sharded_loading_matches_full_load_shard_model(arch, overrides, mode, fi
         assert ignored_sharded == ignored_full == ([(True, True)] if ignore else []), res["ignored"]
         assert res["diffs"] == [], (rank, res["diffs"][:6])
         assert res["dtensors"] > 0
-        # 3 steps bitwise equal to the full load (losses, clipped grad norms, final local shards).
         assert res["out"] == res["ref"], (rank, res["out"], res["ref"])
         assert res["trained_diffs"] == [], (rank, res["trained_diffs"][:6])
         assert res["unsharded"] and "shard it first" in res["unsharded"], res["unsharded"]
         stats = res["stats"]
-        # This rank read only its own rows of the sliced weights, everything else whole, nothing twice.
         assert stats["read_bytes_sliced"] == res["expect_sliced"] > 0, stats
         size = res["element_size"]
         assert (
@@ -671,8 +654,6 @@ def test_sharded_loading_refuses_dora():
 
 @pytest.mark.parametrize("init", ["orthogonal", "gaussian", True])
 def test_sharded_loading_random_lora_init_matches_one_process(init):
-    """Random LoRA inits read only full in/out features and dtype, not sharded rows; after
-    shard_model's sync every rank holds the one-process init, and an AdamW step matches."""
     with tempfile.TemporaryDirectory() as ckpt:
         _save("llama", ckpt, {"intermediate_size": 37})
         results = _spawn("random_init", ckpt = ckpt, init = init)
@@ -683,7 +664,7 @@ def test_sharded_loading_random_lora_init_matches_one_process(init):
         assert set(res["init_local"]) == set(res["init_sharded"]) == set(ref) and ref
         for name, full in ref.items():
             assert res["init_local"][name].shape == full.shape, name
-            if rank == 0:  # same seed as the one-process run: the sharded rows change nothing
+            if rank == 0:
                 assert torch.equal(res["init_local"][name], full), name
             assert torch.equal(res["init_sharded"][name], full), name
         if init == "orthogonal":

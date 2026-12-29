@@ -104,9 +104,7 @@ def _run_cpu_fallback_load(
     gpu_memory = None,
     staged_env = None,
 ):
-    """``stall_launches``: 0-based launch indexes whose child stays alive while the
-    health wait reports a startup stall (a hung driver rather than a crash), ended
-    the way ``stall_kind`` says (``no_progress`` or ``ceiling``)."""
+    """stall_launches: 0-based launch indexes that stall instead of crashing."""
     if platform is not None:
         monkeypatch.setattr(llama_cpp.sys, "platform", platform)
 
@@ -210,7 +208,8 @@ def _run_cpu_fallback_load(
     cleanups = []
 
     def _prepare_cpu_fallback(_binary, failed_cmd, _env, _server_caps, **_kwargs):
-        fallback_sources.append(list(failed_cmd))
+        if not llama_cpp._AS_AUTO_PLAN.silent:
+            fallback_sources.append(list(failed_cmd))
         if cancel_in_prepare:
             backend._cancel_event.set()
         available = (

@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for Qwen4-MoE and Qwen4Exp (transformers >= 5.25 layouts).
-
-Three parts of these models read tokens that sit on another rank's sequence shard:
-
-- the full attention layers select their keys with an indexer: queries, keys and values move to head shards, each
-  rank scores its own queries against the keys of the whole sequence, and the selected positions are gathered;
-- the n-gram table hashes the tokens before each position: every shard gets the few tokens before it;
-- the table layer's dilated convolution: every shard gets the hidden states before it.
-
-The linear attention layers are the Gated DeltaNet of ulysses_hybrid.py."""
+"""Ulysses for Qwen4-MoE and Qwen4Exp (transformers >= 5.26); linear attention is in ulysses_hybrid.py."""
 
 import functools
 import math
@@ -26,6 +17,7 @@ __all__ = [
     "QWEN4_MODEL_TYPES",
     "is_ulysses_qwen4_attention",
     "is_ulysses_qwen4_table_layer",
+    "needs_newer_transformers",
     "ulysses_qwen4_attention_forward",
     "wrap_qwen4_attention_forward",
     "wrap_qwen4_table_layer",
@@ -33,6 +25,8 @@ __all__ = [
 
 # config.model_type -> the attention class that refuses packed rows, for a model that is not built yet.
 QWEN4_MODEL_TYPES = {
+    "qwen4": "Qwen4TextAttention",
+    "qwen4_text": "Qwen4TextAttention",
     "qwen4_moe": "Qwen4MoeTextAttention",
     "qwen4_moe_text": "Qwen4MoeTextAttention",
     "qwen4_exp": "Qwen4ExpTextAttention",
@@ -74,6 +68,17 @@ def is_ulysses_qwen4_attention(module) -> bool:
     )
 
 
+def needs_newer_transformers(model) -> bool:
+    """Qwen3.8-Flash before transformers 5.26 selects its tokens inside the indexer, which cannot see other shards."""
+    if not isinstance(model, torch.nn.Module):
+        return False
+    names = set(QWEN4_MODEL_TYPES.values())
+    return any(
+        type(m).__name__ in names and not hasattr(_modeling(m), "prepare_compression_groups")
+        for m in model.modules()
+    )
+
+
 def is_ulysses_qwen4_table_layer(module) -> bool:
     if type(module).__name__ not in ("Qwen4MoeTextPLELayer", "Qwen4ExpTextPLELayer"):
         return False
@@ -94,8 +99,7 @@ def _gather(x, group):
 
 @torch.no_grad()
 def _selected_positions(module, modeling, hidden_states, position_embeddings, full_mask, group):
-    """The indexer's key positions [B, T, K] for every query of the whole sequence (-1: none), identical on every
-    rank. Each rank scores its own queries, as the module's forward does for queries that follow a cache."""
+    """Key positions [B, T, K] for every query of the whole sequence (-1: none), identical on every rank."""
     indexer = module.indexer
     size, rank = dist.get_world_size(group), dist.get_rank(group)
     batch, local, _ = hidden_states.shape

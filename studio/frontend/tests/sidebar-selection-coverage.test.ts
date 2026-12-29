@@ -8,8 +8,6 @@ import { readSrc } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = readSrc("components/app-sidebar.tsx");
 
-// The selection list also carries drag-reorder ids, so losing it breaks both.
-
 test("every chat list hands its rows a selection list", async () => {
   const source = APP_SIDEBAR;
   for (const list of [
@@ -41,7 +39,6 @@ function bodyOf(source: string, name: string): string {
 }
 
 test("picking one kind of row drops the other", async () => {
-  // Chats and folders share no bulk action, so all four entry points must drop the mix.
   const source = APP_SIDEBAR;
   for (const [name, drop] of [
     ["handleSelectionClick", "dropProjectSelection()"],
@@ -121,7 +118,6 @@ test("deleting folders in bulk cleans up like deleting one", async () => {
   assert.match(branch[1], /setActiveProjectId\(null\)/);
   assert.match(branch[1], /navigate\(\{ to: "\/chat"/);
 
-  // The redirect reads what was actually deleted, not what was requested.
   assert.match(branch[1], /deletedIds\.add\(project\.id\)/);
   assert.equal(
     /new Set\(target\.projects\.map/.test(branch[1]),
@@ -131,7 +127,7 @@ test("deleting folders in bulk cleans up like deleting one", async () => {
 });
 
 test("both sidebar expanders read translated labels", async () => {
-  // Comments name the control too, so match the rendered ternary, not the words.
+  // Comments name the control too, so match the rendered ternary.
   const source = APP_SIDEBAR;
   assert.equal(
     /\?\s*"Show less"\s*:\s*"Show more"/.test(source),
@@ -194,13 +190,12 @@ test("the shared menu items are written against the injected family", () => {
     );
     assert.match(body, /<P\.Item/);
   }
-  // The folder items default to the dropdown family; the row menu hands them its own.
   assert.match(APP_SIDEBAR, /<OpenChatFolderItem item=\{item\} Item=\{FolderItem\} \/>/);
   assert.match(APP_SIDEBAR, /<P\.Item disabled=\{item\.type !== "single"\} onSelect=\{\(\) => setTaskChat\(item\)\}>/);
 });
 
 
-// Scoped to .sidebar-row-menu: .unsloth-plus-menu alone dresses many other surfaces.
+// .unsloth-plus-menu alone dresses many other surfaces.
 
 test("every row-menu surface takes the compact class", () => {
   const surfaces = APP_SIDEBAR.match(/className="unsloth-plus-menu[^"]*"/g) ?? [];
@@ -209,7 +204,6 @@ test("every row-menu surface takes the compact class", () => {
   for (const cls of rowMenus) {
     assert.match(cls, /sidebar-row-menu/, `a row menu surface missed the class: ${cls}`);
   }
-  // Sub-content is portaled out of the menu, so it carries the class itself.
   for (const sub of APP_SIDEBAR.match(/<P\.SubContent[^>]*className="[^"]*"/g) ?? []) {
     assert.match(sub, /sidebar-row-menu/, `a submenu missed the class: ${sub}`);
   }
@@ -219,7 +213,6 @@ test("the compact class is scoped, and both menu families get the same rules", (
   const CSS = readSrc("index.css");
   assert.match(CSS, /\.unsloth-plus-menu\.sidebar-row-menu\[data-slot\] \{/);
   assert.match(CSS, /--icon-size: var\(--ui-icon-size-sm\);/);
-  // The base rule pins svg size with !important off --ui-icon-size.
   const svgRules = CSS.split("\n\t.unsloth-plus-menu").filter((r) =>
     r.includes("svg:not(.unsloth-tick)"),
   );
@@ -241,7 +234,7 @@ test("the compact class is scoped, and both menu families get the same rules", (
 });
 
 
-// Inline submenus are clipped by the parent's animated transform, so both portal out.
+// The parent's animated transform clips inline submenus.
 
 test("both menu families portal their submenus out of the parent", () => {
   for (const [file, primitive] of [
@@ -261,7 +254,7 @@ test("both menu families portal their submenus out of the parent", () => {
 });
 
 test("a row's menus are built when they open, not with every row drawn", () => {
-  // Built eagerly they were half the script time of scrolling the list.
+  // Eager building was costly when scrolling.
   assert.match(APP_SIDEBAR, /<RowContextMenu key=\{item\.id\} menu=\{\(\) => renderChatContextMenu\(item\)\}>/);
   for (const items of ["renderChatRowMenuItems(item", "renderProjectRowMenuItems(project"]) {
     assert.ok(APP_SIDEBAR.includes(`{() => ${items}, DROPDOWN_ROW_MENU)}`), items);
@@ -269,7 +262,7 @@ test("a row's menus are built when they open, not with every row drawn", () => {
 });
 
 test("a page change redraws the sidebar once per address, not on every router step", () => {
-  // The router compares by identity, so a select that builds an object needs structural sharing.
+  // The router compares by identity, so an object select needs structural sharing.
   const select = /useRouterState\(\{\s*select: \(s\) => \(\{[\s\S]*?\}\),([\s\S]*?)\}\);/.exec(APP_SIDEBAR);
   assert.ok(select, "the sidebar follows the address through one select");
   assert.match(select[1], /structuralSharing: true/);

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The events route splices stored payload_json into frames; these pin it to the old parse-and-encode bytes."""
+"""Spliced payload_json frames must match the old parse-and-encode bytes exactly."""
 
 import asyncio
 import json
@@ -88,7 +88,6 @@ def _frames(raw):
 
 
 def _old_frame(event, run = None):
-    """The frame as the route encoded it before: the parsed payload re-encoded in one json.dumps."""
     data = {
         "seq": event["seq"],
         "type": event["type"],
@@ -245,8 +244,7 @@ def test_a_stored_payload_that_is_not_one_line_of_json_keeps_the_old_frame(runni
 
     frames = _frames(asyncio.run(_stream(after = first - 1)))
 
-    # Spliced as is, a bad row would reach the client as a frame it cannot parse (or split it), and
-    # the client reconnects at that cursor forever; the old route sent a parse-and-encode.
+    # Spliced raw, a bad row would reach the client as a frame it cannot parse.
     _assert_old_bytes(frames, first - 1, runs_db.get_run("run-1"))
     payloads = [json.loads(frame.split("\ndata: ", 1)[1])["payload"] for frame in frames[:-1]]
     assert payloads == [{}, {}, {}, {"pretty": 1}, {"a": 1}, {}]

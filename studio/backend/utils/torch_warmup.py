@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Imports the ML stack on a background thread started last in lifespan; idempotent, non-fatal,
-never half-initialised; get_device() blocks until hardware stage ends, so use asyncio.to_thread."""
+"""get_device() blocks until the hardware stage ends: use asyncio.to_thread."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import time
 from contextlib import contextmanager
 from functools import partial, wraps
 from importlib._bootstrap import _ModuleLockManager
-from typing import Collection, Optional
+from typing import Callable, Collection, Optional
 
 from loggers import get_logger
 
@@ -27,7 +26,6 @@ DISABLE_ENV_VAR = "UNSLOTH_STUDIO_DISABLE_TORCH_WARM"
 
 _start_lock = threading.Lock()
 _thread: Optional[threading.Thread] = None
-# Detection epoch of the live warm: "already warmed this lifespan" vs. one whose lifespan ended.
 _thread_epoch: Optional[int] = None
 _status: dict = {"started": False, "finished": False, "stages": {}}
 
@@ -48,7 +46,6 @@ _DATASETS_ARROW_EXTENSION_TYPES = tuple(
 
 
 def _clear_external_import_state(package: str) -> list[str]:
-    """Undo native registrations made by a pure-Python module before it failed."""
     if package != "datasets":
         return []
     pyarrow = sys.modules.get("pyarrow")
@@ -73,8 +70,6 @@ def _clear_external_import_state(package: str) -> list[str]:
 
 
 def _synchronize_with_imports(fn):
-    """Run cleanup under the same per-module lock used by CPython imports."""
-
     @wraps(fn)
     def synchronized(package: str):
         with _ModuleLockManager(package):
@@ -85,14 +80,7 @@ def _synchronize_with_imports(fn):
 
 @_synchronize_with_imports
 def purge_partial_import(package: str) -> list:
-    """Drop the submodules a failed package import left behind in sys.modules.
-
-    When ``package/__init__.py`` raises, CPython evicts only the parent and keeps every submodule it executed, so the next import re-runs ``__init__`` with each ``from .x import y`` served from that cache: the package imports "successfully" while missing pieces (#7580).
-
-    Acts only on that exact signature (parent gone, submodules present), so a concurrent still-running import is left alone; returns what it removed.
-
-    Declines when any submodule is a loaded C extension: evicting one re-runs its module init, and pybind11 answers a duplicate type registration with std::terminate. Known native registries populated by pure-Python modules are reset only after every stale module has been removed and no importer has republished the parent.
-    """
+    """Declines if a leftover is a loaded C extension: a second init can std::terminate."""
     if package in sys.modules:
         return []
     prefix = package + "."
@@ -115,7 +103,6 @@ def purge_partial_import(package: str) -> list:
             ", ".join(compiled[:4]),
         )
         return []
-    # Track what actually went: a partway bail must not report a clean slate that never happened.
     removed = []
     for name in stale:
         if package in sys.modules:
@@ -140,14 +127,13 @@ def purge_partial_import(package: str) -> list:
     return removed
 
 
-# Stage -> package to purge on failure. inference_backend is absent: it imports nothing.
 _STAGE_PACKAGE = {
     "hardware": "torch",
     "transformers": "transformers",
     "datasets": "datasets",
 }
 
-# Hold the import lock across import and cleanup, or a queued importer sees stale submodules.
+# Lock import and cleanup, or queued importers see stale submodules.
 _BARE_IMPORT_STAGES = frozenset({"datasets"})
 
 
@@ -168,7 +154,6 @@ def _run_stage(name: str, fn) -> None:
             fn()
         except BaseException as exc:  # noqa: BLE001 - a warm failure must be visible, not fatal
             _status["stages"][name] = {"ok": False, "error": repr(exc)}
-            # warning, not debug: the stage stays cold and the first request pays for it.
             logger.warning("torch warm stage %r failed: %r", name, exc)
             if package:
                 purge_partial_import(package)
@@ -181,8 +166,6 @@ def _run_stage(name: str, fn) -> None:
 
 def _warm_hardware(epoch: Optional[int] = None) -> None:
     from utils.hardware import ensure_hardware_detected
-
-    # Retired passes return None without importing torch; only CUDA/ROCm hosts can seed.
     if ensure_hardware_detected(epoch) != "cuda":
         return
     # MIOpen reads MIOPEN_USER_DB_PATH only on the process's first conv.
@@ -196,7 +179,6 @@ def _warm_hardware(epoch: Optional[int] = None) -> None:
 def _warm_transformers() -> None:
     from utils.models.model_config import _detection_sets
     _detection_sets()
-    # The sets may skip the import now; keep warming it for the first request that loads a model.
     try:
         importlib.import_module("transformers.models.auto.modeling_auto")
     except Exception as exc:  # noqa: BLE001
@@ -204,28 +186,25 @@ def _warm_transformers() -> None:
 
 
 def _warm_datasets() -> None:
-    # Independent of hardware detection; datasets may import shared libraries such as torch.
     importlib.import_module("datasets")
 
 
-# Unsloth Zoo is loaded by utils.hf_xet_fallback only when a Hub operation needs it.
 def _warm_inference_backend() -> None:
     from core.inference import get_inference_backend
 
     get_inference_backend()
-    # Must precede _prime_nvlink_topology so the first dynamo import is single-threaded.
+    # Must precede _prime_nvlink_topology: first dynamo import stays single-threaded.
     ensure_dynamo_imported()
     _prime_nvlink_topology()
 
 
 def _prime_nvlink_topology() -> Optional[threading.Thread]:
-    """Runs off the load path, fire and forget (its timeouts would delay every stage), and caches success only: an early miss keeps P2P off."""
+    """Caches success only: an early miss keeps P2P off."""
 
     def _probe() -> None:
         try:
             from core.inference.llama_cpp import LlamaCppBackend
 
-            # Opted out, so the answer could never be used; the load path skips it too.
             if os.environ.get("UNSLOTH_DISABLE_DC_TUNING") == "1":
                 return
             if LlamaCppBackend._p2p_user_opted_out():
@@ -248,7 +227,6 @@ def _prime_nvlink_topology() -> Optional[threading.Thread]:
 _dynamo_lock = threading.Lock()
 _dynamo_done = False
 
-# Kill switch for the request-side gates only; the gates in front of `import diffusers` stay on.
 DYNAMO_GATE_DISABLE_ENV_VAR = "UNSLOTH_STUDIO_DISABLE_DYNAMO_IMPORT_GATE"
 DYNAMO_GATE_TIMEOUT_ENV_VAR = "UNSLOTH_STUDIO_DYNAMO_IMPORT_GATE_TIMEOUT"
 _DEFAULT_DYNAMO_GATE_TIMEOUT_S = 600.0
@@ -263,12 +241,12 @@ def _dynamo_gate_timeout() -> float:
 
 
 def gate_torch_stack_import(reason: str, log = None) -> bool:
-    """A racing torch._dynamo import can deadlock on package locks and leave a half-built module."""
+    """Racing torch._dynamo imports can deadlock, leaving a half-built module."""
     if _dynamo_done:
         _prime_cuda_driver()
         return True
     if os.environ.get(DYNAMO_GATE_DISABLE_ENV_VAR) == "1":
-        _prime_cuda_driver()  # the kill switch skips only the dynamo wait
+        _prime_cuda_driver()
         return False
     imported = ensure_dynamo_imported(
         log = log or logger, reason = reason, timeout = _dynamo_gate_timeout()
@@ -277,8 +255,15 @@ def gate_torch_stack_import(reason: str, log = None) -> bool:
     return imported
 
 
+def gate_torchao_import() -> None:
+    """torchao imports torch._dynamo, and its probes keep a failed answer for the whole process."""
+    try:
+        gate_torch_stack_import("torchao probe", logger)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("torchao import gate skipped: %r", exc)
+
+
 def _prime_cuda_driver() -> None:
-    """``cuInit`` off the GIL before the gated importer probes CUDA. See utils/cuda_driver_prime.py."""
     try:
         from utils.cuda_driver_prime import prime_cuda_driver  # noqa: PLC0415
         prime_cuda_driver()
@@ -291,7 +276,6 @@ def ensure_dynamo_imported(
     reason: Optional[str] = None,
     timeout: Optional[float] = None,
 ) -> bool:
-    """Finishes torch._dynamo on one thread; it is lazy, so an early read sees a half-initialized module."""
     global _dynamo_done
     if _dynamo_done:
         return True
@@ -328,7 +312,7 @@ def ensure_dynamo_imported(
             from utils.torch_native_fallback import install as _keep_torch_bmm_working  # noqa: PLC0415
 
             _keep_torch_bmm_working(log)
-            # Check the attribute: a cached submodule may be unbound on its parent (the broken state).
+            # A cached submodule may be unbound on its parent.
             if getattr(torch._dynamo, "utils", None) is None:
                 return False
         except Exception as exc:  # noqa: BLE001 -- no torch, or a dynamo that cannot import
@@ -341,7 +325,6 @@ def ensure_dynamo_imported(
 
 
 def _heal_kernels_conflict(log) -> None:
-    """A kernels install transformers cannot import fails every diffusers import: repair or hide it first."""
     try:
         from utils.kernels_compat import heal_kernels_conflict
     except Exception:  # noqa: BLE001
@@ -350,12 +333,12 @@ def _heal_kernels_conflict(log) -> None:
 
 
 def close_dynamo_import_window(log) -> bool:
-    """Call before importing diffusers, itself a dynamo importer that cannot recover a lost race; wrap the import of this module too."""
+    """Call before importing diffusers; wrap this module's import too."""
     _heal_kernels_conflict(log)
     imported = ensure_dynamo_imported(log = log, reason = "diffusers import")
-    # `import diffusers` probes CUDA at module level (diffusers.utils.torch_utils) with the GIL held.
+    # diffusers probes CUDA at import with the GIL held.
     _prime_cuda_driver()
-    # Not nested in the dynamo gate: the background import it waits on reaches torch._dynamo.
+    # Outside the dynamo gate: the awaited import needs torch._dynamo.
     claim_media_import_window(log)
     if imported:
         return True
@@ -366,7 +349,7 @@ def close_dynamo_import_window(log) -> bool:
     return False
 
 
-# diffusers and peft are circular: concurrent importers get a partially initialized module.
+# diffusers and peft are circular: concurrent import breaks.
 _media_import_lock = threading.Lock()
 _media_import_claimed = False
 _media_import_owner: Optional[int] = None
@@ -374,7 +357,6 @@ _media_import_owner: Optional[int] = None
 
 @contextmanager
 def background_media_import():
-    """Hold the window for background work; yields False once a load has claimed it (skip then)."""
     global _media_import_owner
     _heal_kernels_conflict(None)
     with _media_import_lock:
@@ -386,7 +368,6 @@ def background_media_import():
 
 
 def claim_media_import_window(log = None) -> bool:
-    """Wait out a background media import in flight, then keep later ones off. False on timeout."""
     global _media_import_claimed
     if _media_import_claimed or _media_import_owner == threading.get_ident():
         return True
@@ -414,7 +395,6 @@ def claim_media_import_window(log = None) -> bool:
 
 @contextmanager
 def hold_media_import_window(reason: str, log = None):
-    """Hold the window around a foreground import of the torch compile stack; an expired wait still imports."""
     global _media_import_owner
     if (
         os.environ.get(DYNAMO_GATE_DISABLE_ENV_VAR) == "1"
@@ -459,13 +439,12 @@ _STAGES = (
 
 
 def _selected_stage_names(features: Collection[str]) -> set[str]:
-    """Dependencies are shared, but an unselected feature never gets its own warm stage."""
     selected = set(features)
     stages = set()
     if selected.intersection({"hardware", "text", "media", "quantization"}):
         stages.add("hardware")
     if selected.intersection({"text", "media", "quantization"}):
-        stages.add("inference_backend")  # Dynamo must finish before any compile-stack consumer.
+        stages.add("inference_backend")  # Dynamo must finish before any compile-stack user.
     if "text" in selected:
         stages.add("transformers")
     if "datasets" in selected:
@@ -497,26 +476,21 @@ def _warm(
     started = time.perf_counter()
     if epoch is None:
         epoch = _detection_epoch()
-    # None preserves explicit legacy callers; startup always supplies its immutable selection.
     stages = None if features is None else _selected_stage_names(features)
     warm_quantization = features is None or "quantization" in features
-    # The scope binds the epoch so a mid-stage shutdown discards this pass, not republishes DEVICE.
+    # Lets a mid-stage shutdown drop this pass, not republish DEVICE.
     with _owning_epoch(epoch):
         for name, fn in _STAGES:
             if stages is not None and name not in stages:
                 continue
             if epoch is not None and _detection_epoch() != epoch:
-                # Before the first stage too: a shutdown between the epoch read and start().
                 logger.info("torch warm stopped before %s: its lifespan ended", name)
                 return
-            # Only the real stage takes the epoch; a patched _STAGES entry is called bare.
             _run_stage(name, partial(fn, epoch) if fn is _warm_hardware else fn)
             if epoch is not None and _detection_epoch() != epoch:
-                # Later stages reach get_device(), republishing DEVICE after teardown.
                 logger.info("torch warm stopped after %s: its lifespan ended", name)
                 return
             if name == "inference_backend" and warm_quantization:
-                # Dynamo is ready and this lifespan still owns the work.
                 _kick_early_quant_probe()
     _status["finished"] = True
     _status["seconds"] = round(time.perf_counter() - started, 3)
@@ -525,7 +499,6 @@ def _warm(
 
 @contextmanager
 def _owning_epoch(epoch: Optional[int]):
-    """hardware.owning_detection_epoch(), a no-op when hardware is not importable: a --no-torch host still runs the warm and each stage reports its own absence."""
     try:
         from utils.hardware import hardware as _hw
         scope = _hw.owning_detection_epoch(epoch)
@@ -537,7 +510,6 @@ def _owning_epoch(epoch: Optional[int]):
 
 
 def _detection_epoch() -> Optional[int]:
-    """The current detection epoch, or None if hardware is not importable."""
     try:
         from utils.hardware import hardware as _hw
         return _hw.current_detection_epoch()
@@ -551,7 +523,6 @@ def _warm_after(
     gate: Optional[threading.Event] = None,
     features: Optional[frozenset[str]] = None,
 ) -> None:
-    """Wait out a retired warm, then warm for ``epoch``. One importer at a time."""
     previous.join()
     _warm(epoch, gate, features)
 
@@ -559,10 +530,6 @@ def _warm_after(
 def start_background_warm(
     gate: Optional[threading.Event] = None, *, features: Optional[Collection[str]] = None
 ) -> bool:
-    """Warm selected features; omitting features preserves an explicit caller's full warm.
-
-    A finished thread from an earlier lifespan does not count; shutdown cleared the state it warmed.
-    ``gate``: reports started now, runs stages once set or after START_GATE_MAX_WAIT_S (utils/first_response_gate.py)."""
     global _thread
     if os.environ.get(DISABLE_ENV_VAR) == "1":
         return False
@@ -570,7 +537,7 @@ def start_background_warm(
     if selection is not None and not _selected_stage_names(selection):
         return False
     global _thread_epoch
-    # Epoch read before start(): reading it in the child would adopt the post-shutdown one.
+    # The child reading the epoch would adopt the post-shutdown one.
     epoch = _detection_epoch()
     with _start_lock:
         target, args = _warm, (epoch, gate, selection)
@@ -578,7 +545,6 @@ def start_background_warm(
             if _thread_epoch is not None and epoch == _thread_epoch:
                 return False
             if _thread.is_alive():
-                # Stale but mid-stage: hand off to a successor that joins it first, keeping one importer.
                 target, args = _warm_after, (_thread, epoch, gate, selection)
             else:
                 _clear_finished_warm_locked()
@@ -595,7 +561,6 @@ def start_background_warm(
 
 
 def reset_background_warm() -> bool:
-    """Resets so a later lifespan can warm afresh (shutdown cleared the state); declines while the previous warm still runs, so two never share imports."""
     with _start_lock:
         thread = _thread
         if thread is not None and thread.is_alive():
@@ -605,7 +570,7 @@ def reset_background_warm() -> bool:
 
 
 def _clear_finished_warm_locked() -> None:
-    """Drop the finished warm and its status. Caller holds ``_start_lock``."""
+    """Caller holds _start_lock."""
     global _thread, _thread_epoch
     _thread = None
     _thread_epoch = None
@@ -619,16 +584,16 @@ DIFFUSERS_PREWARM_DISABLE_ENV_VAR = "UNSLOTH_STUDIO_DISABLE_DIFFUSERS_PREWARM"
 DIFFUSERS_PREWARM_MODELS_ENV_VAR = "UNSLOTH_STUDIO_DIFFUSERS_PREWARM_MODELS"
 _DIFFUSERS_PREWARM_MODEL_MODULES = ("diffusers.models.transformers",)
 
-# Must equal the task ids of the catalog, else an empty index reads as no models and the gate refuses forever; pinned by test_diffusers_prewarm.py.
+# Must match catalog task ids (test_diffusers_prewarm.py).
 _VIDEO_TASK = "text-to-video"
 _MEDIA_PREWARM_TASKS = ("text-to-image", _VIDEO_TASK)
 
 _diffusers_prewarm_lock = threading.Lock()
 _diffusers_prewarmed = False
+_diffusers_import_failed = False
 
 
 def _a_local_model_would_load_through_diffusers() -> bool:
-    """A GGUF routed to sd.cpp imports no diffusers, so routing matters as well as presence."""
     from core.inference.diffusion_engine_router import (  # noqa: PLC0415
         ENGINE_DIFFUSERS,
         predict_engine,
@@ -639,7 +604,7 @@ def _a_local_model_would_load_through_diffusers() -> bool:
         resolve_local_media_model,
     )
 
-    # The media index is per account and this thread has none, so it answers for the owner.
+    # No account here: the media index answers for the owner.
     for task in _MEDIA_PREWARM_TASKS:
         for model_id in available_media_model_ids(task):
             pick = resolve_local_media_model(model_id, task = task)
@@ -647,22 +612,20 @@ def _a_local_model_would_load_through_diffusers() -> bool:
                 continue
             kind = pick.model_kind or ("gguf" if pick.gguf_filename else None)
             if kind != "gguf":
-                return True  # only a GGUF can go native, by either backend
+                return True
             if task == _VIDEO_TASK:
-                # The image resolver cannot answer for video; see _is_native_video_pick.
                 if _is_native_video_pick(pick):
                     continue
                 return True
             family = detected_image_family(pick)
             if family is None:
-                return True  # unknown family: diffusers is where the load would land
+                return True
             if predict_engine(family, model_kind = "gguf") == ENGINE_DIFFUSERS:
                 return True
     return False
 
 
 def _is_native_video_pick(pick) -> bool:
-    """The one video load that returns before its diffusers import; all other video loads reach it."""
     from core.inference.video_families import detect_video_family  # noqa: PLC0415
     from core.inference.video_minimax_h3 import is_h3_native  # noqa: PLC0415
 
@@ -670,7 +633,7 @@ def _is_native_video_pick(pick) -> bool:
     for base in (pick.model_path, pick.model_id):
         if not base:
             continue
-        # Same order and pair as video.py's _detect_load_family; the token may be only in the filename.
+        # Same order and pair as video.py's _detect_load_family.
         for needle in (base, f"{base}/{gguf}" if gguf else None):
             if not needle:
                 continue
@@ -680,7 +643,7 @@ def _is_native_video_pick(pick) -> bool:
                 continue
             if family is not None:
                 return bool(is_h3_native(family, "gguf"))
-    # Deliberately skips reading general.architecture from a renamed GGUF: file IO on boot.
+    # Not reading general.architecture: file IO on boot.
     return False
 
 
@@ -691,7 +654,6 @@ def _early_quant_probe() -> None:
     try:
         from core.inference.diffusion_probe_cache import has_file  # noqa: PLC0415 - stdlib only
         if has_file():
-            # A later start reads the persisted table; importing the probe module here would only slow the warm.
             return
         if not _a_local_model_would_load_through_diffusers():
             return
@@ -702,7 +664,6 @@ def _early_quant_probe() -> None:
 
 
 def _kick_early_quant_probe() -> Optional[threading.Thread]:
-    """Quant probe child starts in the warm; UNSLOTH_DIFFUSION_PROBE_EARLY=0 keeps old timing."""
     if os.environ.get(EARLY_PROBE_ENV_VAR, "").strip().lower() in ("0", "false", "no", "off"):
         return None
     thread = threading.Thread(target = _early_quant_probe, name = "early-quant-probe", daemon = True)
@@ -711,7 +672,6 @@ def _kick_early_quant_probe() -> Optional[threading.Thread]:
 
 
 def _prewarm_quant_probe() -> None:
-    """Run the 4-5 s quant smoke probe here instead of at the first image load; never fatal."""
     try:
         from core.inference.diffusion_transformer_quant import prewarm_probe_table  # noqa: PLC0415
         started = time.perf_counter()
@@ -725,7 +685,6 @@ def _prewarm_quant_probe() -> None:
 
 
 def prewarm_quant_probe_if_image_models_exist() -> None:
-    """Fallback for a selected quantization check, including when early probing is disabled."""
     if os.environ.get(DISABLE_ENV_VAR) == "1":
         return
     try:
@@ -734,18 +693,20 @@ def prewarm_quant_probe_if_image_models_exist() -> None:
     except Exception as exc:
         logger.debug("quant smoke probe gate unavailable: %r", exc)
         return
-    # Unlike the early hint, validate any persisted table against the current stack.
     _prewarm_quant_probe()
 
 
-def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -> bool:
-    """Runs after the warm joins so it cannot delay a stage; skipped once a load claims the window; opt out with UNSLOTH_STUDIO_DISABLE_DIFFUSERS_PREWARM=1."""
-    global _diffusers_prewarmed
+def prewarm_diffusers_if_image_models_exist(
+    *, warm_quantization: bool = True, load_waits: bool = False
+) -> bool:
+    """``load_waits``: a model needing diffusers is downloading."""
+    global _diffusers_prewarmed, _diffusers_import_failed
+    _diffusers_import_failed = False
     if _diffusers_prewarmed:
         return False
     if os.environ.get(DIFFUSERS_PREWARM_DISABLE_ENV_VAR) == "1":
         return False
-    # join_background_warm() is True when no worker ran, so check the disable var here too.
+    # join_background_warm() is also True when no worker ran.
     if os.environ.get(DISABLE_ENV_VAR) == "1":
         return False
     with _diffusers_prewarm_lock, background_media_import() as window_open:
@@ -755,8 +716,7 @@ def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -
             logger.debug("diffusers prewarm skipped: a load is importing diffusers")
             return False
         try:
-            if not _a_local_model_would_load_through_diffusers():
-                # Not latched: a model downloaded later lets the next lifespan reconsider.
+            if not load_waits and not _a_local_model_would_load_through_diffusers():
                 logger.debug("diffusers prewarm skipped: no local model routes to diffusers")
                 return False
         except Exception as exc:  # noqa: BLE001 -- a gate that cannot answer means skip, not crash
@@ -764,7 +724,6 @@ def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -
             return False
 
         try:
-            # On Windows ROCm diffusers reaches xformers/torchao, which need these distributed stubs.
             from core._torchao_stub import (  # noqa: PLC0415
                 alias_torchao_fqn_to_config,
                 hide_xformers_built_for_another_torch,
@@ -785,26 +744,25 @@ def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -
             return False
 
         started = time.perf_counter()
-        # The try goes INSIDE each `with`, else a waiter can republish the package before the purge.
+        # Keep try INSIDE each `with`, or a waiter can republish before purge.
         with _ModuleLockManager("diffusers"):
             try:
                 import diffusers  # noqa: F401, PLC0415
             except Exception as exc:  # noqa: BLE001 -- the load path imports it again and reports
                 logger.debug("diffusers prewarm skipped: %r", exc)
                 purge_partial_import("diffusers")
+                _diffusers_import_failed = True
                 return False
 
-        # Never nest in the scope above: CPython takes the child lock first, so nesting inverts order.
+        # Never nest in the diffusers lock: CPython takes the child lock first.
         with _ModuleLockManager("diffusers.hooks"):
             try:
                 import diffusers.hooks  # noqa: F401, PLC0415
             except Exception as exc:  # noqa: BLE001 -- the load path imports it again and reports
                 logger.debug("diffusers prewarm skipped: %r", exc)
-                # Purge the hook submodules that ran, or a later import rebuilds from them.
                 purge_partial_import("diffusers.hooks")
                 return False
 
-        # The model classes too (1.5-3.7 s of the first load); own scope for the same lock-order reason as above.
         if os.environ.get(DIFFUSERS_PREWARM_MODELS_ENV_VAR, "").strip().lower() not in (
             "0",
             "false",
@@ -820,7 +778,6 @@ def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -
                         purge_partial_import(module_name)
                         break
 
-        # Outside both locks (it imports nothing under diffusers); diffusers hard-codes _tqdm_active = True, so its bars would draw into structlog output.
         try:
             from loggers.config import quiet_third_party_progress_bars  # noqa: PLC0415
             quiet_third_party_progress_bars()
@@ -832,24 +789,30 @@ def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -
             "diffusers prewarmed in %.0fms; the first image load skips that import",
             (time.perf_counter() - started) * 1000,
         )
-    # Outside the window: a child-process probe, not an import. Startup opts into it separately.
     if warm_quantization:
         _prewarm_quant_probe()
     return True
 
 
 MEDIA_PAGE_WARM_ENV_VAR = "UNSLOTH_STUDIO_MEDIA_PAGE_WARM"
-# Below this much free RAM the import waits for the load, which plans its memory first.
 _MEDIA_PAGE_WARM_MIN_FREE_MIB = 4096
 _media_page_warm_lock = threading.Lock()
 _media_page_warm_thread: Optional[threading.Thread] = None
 _media_load_started = False
+_media_page_opened = False
+# A smaller download ends before the import would.
+_IMPORTS_MIN_DOWNLOAD_BYTES = 256 << 20
 
 
-def warm_media_imports_on_page_open() -> bool:
-    """Import the image / video stack once the Images or Video page is open, so the first load does not wait for it.
-    Chat never calls this: idle Chat keeps its memory. UNSLOTH_STUDIO_MEDIA_PAGE_WARM=0 leaves the import to the load."""
-    global _media_page_warm_thread
+def warm_media_imports_on_page_open(
+    *, to_download: Optional[int] = None, then: Optional[Callable[[], None]] = None
+) -> bool:
+    """``to_download``: bytes left; ``then`` runs after the import, on its thread."""
+    global _media_page_warm_thread, _media_page_opened
+    if to_download is None:
+        _media_page_opened = True
+    elif not _media_page_opened or to_download < _IMPORTS_MIN_DOWNLOAD_BYTES:
+        return False
     if _diffusers_prewarmed or _media_import_claimed or _media_load_started:
         return False
     if os.environ.get(MEDIA_PAGE_WARM_ENV_VAR, "").strip().lower() in ("0", "false", "no", "off"):
@@ -865,9 +828,9 @@ def warm_media_imports_on_page_open() -> bool:
         if _media_page_warm_thread is not None and _media_page_warm_thread.is_alive():
             return False
         _media_page_warm_thread = threading.Thread(
-            # The request's context: local models are listed per account.
+            # Local models are listed per account.
             target = contextvars.copy_context().run,
-            args = (_warm_media_page,),
+            args = (_warm_media_page, to_download is not None, then),
             name = "media-page-warm",
             daemon = True,
         )
@@ -879,14 +842,11 @@ _media_files_thread: Optional[threading.Thread] = None
 
 
 def read_last_model_on_page_open(kind: str) -> None:
-    """After the page's imports, read the files of the model ``kind`` ("images", "video") loaded last into the file
-    cache (``page_read_ahead``)."""
     from core.inference import page_read_ahead  # noqa: PLC0415
 
     global _media_files_thread
     if _media_load_started or not page_read_ahead.may_start():
         return
-    # the page asks for its gallery again and again, and a drive may not answer
     if _media_files_thread is not None and _media_files_thread.is_alive():
         return
     from utils.account_context import current_account_id  # noqa: PLC0415
@@ -908,67 +868,154 @@ def read_last_model_on_page_open(kind: str) -> None:
 
 
 def hand_media_imports_to_load(reason: str, log = None) -> None:
-    """Call before a load imports anything: two threads inside transformers can each get a half-initialized module.
-    Waits for the import already running and keeps the page from starting another."""
+    """Call before a load imports anything, or modules may be half-initialized."""
     from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
 
     global _media_load_started
     from core.inference import page_read_ahead  # noqa: PLC0415
 
     page_read_ahead.load_started("video" if reason.startswith("video") else "images")
-    # Not in gate_torch_stack_import: training and chat workers reach that one too.
+    # Not in torch gate: training and chat workers use it too.
     install_lean_media_imports()
     with _media_page_warm_lock:
         _media_load_started = True
-        thread = _media_page_warm_thread
+    wait_for_media_imports(reason, log)
+
+
+def wait_for_media_imports(reason: str, log = None) -> None:
+    """Never two importers: also joins a stopped load's import."""
+    thread = _media_page_warm_thread
     if thread is None or not thread.is_alive():
         return
     waited = time.perf_counter()
     thread.join(_dynamo_gate_timeout())
     (log or logger).info(
-        "%s: waited %.1fs for the import the page started", reason, time.perf_counter() - waited
+        "%s: waited %.1fs for the diffusers import already running",
+        reason,
+        time.perf_counter() - waited,
     )
+
+
+DOWNLOAD_IMPORTS_ENV_VAR = "UNSLOTH_STUDIO_DOWNLOAD_IMPORTS"
+
+
+def _stop_if_diffusers_is_broken(cancel_event: Optional[threading.Event]) -> None:
+    """The load would fail on the same import after its whole download."""
+    if cancel_event is None:
+        return
+    with _ModuleLockManager("diffusers"):
+        try:
+            import diffusers  # noqa: F401, PLC0415
+        except Exception as exc:  # noqa: BLE001
+            purge_partial_import("diffusers")
+            cancel_event.import_error = exc.with_traceback(None)
+            cancel_event.set()
+
+
+def import_beside_download(
+    load_progress: Callable[[], dict],
+    then: Optional[Callable[[], None]] = None,
+    *,
+    cancel_event: Optional[threading.Event] = None,
+) -> None:
+    """The load must call wait_for_media_imports before importing, and report ``cancel_event.import_error``."""
+    global _media_page_warm_thread
+    if (
+        _diffusers_prewarmed
+        or _media_import_claimed
+        or not _dynamo_done
+        or os.environ.get(DISABLE_ENV_VAR) == "1"
+        or os.environ.get(DOWNLOAD_IMPORTS_ENV_VAR, "").strip().lower()
+        in ("0", "false", "no", "off")
+    ):
+        return
+    try:
+        seen = load_progress()
+        missing = (seen.get("bytes_total") or seen.get("expected_bytes") or 0) - (
+            seen.get("bytes_downloaded") or seen.get("downloaded_bytes") or 0
+        )
+        if missing < _IMPORTS_MIN_DOWNLOAD_BYTES:
+            return
+        if not _media_stack_installed():
+            _stop_if_diffusers_is_broken(cancel_event)
+            return
+        if not _early_media_imports_fit():
+            return
+        # On this thread first: an older unsloth_zoo's download import takes the same window.
+        from utils import hf_xet_fallback  # noqa: PLC0415
+
+        hf_xet_fallback._load_shared()
+        with _media_page_warm_lock:
+            if _media_page_warm_thread is not None and _media_page_warm_thread.is_alive():
+                return
+
+            def run() -> None:
+                if prewarm_diffusers_if_image_models_exist(
+                    warm_quantization = False, load_waits = True
+                ):
+                    if then is not None:
+                        then()
+                elif _diffusers_import_failed:
+                    _stop_if_diffusers_is_broken(cancel_event)
+
+            thread = threading.Thread(
+                target = run,
+                name = "media-download-imports",
+                daemon = True,
+            )
+            thread.start()
+            _media_page_warm_thread = thread
+    except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
+        logger.debug("import beside the download skipped: %r", exc)
 
 
 def _media_stack_installed() -> bool:
     return all(importlib.util.find_spec(name) for name in ("torch", "diffusers"))
 
 
-def _warm_media_page() -> None:
+def _early_media_imports_fit() -> bool:
+    if not _media_stack_installed():
+        return False
+    from utils.host_memory import usable_host_ram_mib  # noqa: PLC0415
+
+    free = usable_host_ram_mib()
+    if free is not None and free < _MEDIA_PAGE_WARM_MIN_FREE_MIB:
+        logger.debug("early media imports skipped: %s MiB of RAM free", free)
+        return False
+    return True
+
+
+def _warm_media_page(model_comes: bool = False, then: Optional[Callable[[], None]] = None) -> None:
     try:
-        if not _media_stack_installed():
+        if not _early_media_imports_fit():
             return
-        from utils.host_memory import usable_host_ram_mib  # noqa: PLC0415
         from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
 
-        free = usable_host_ram_mib()
-        if free is not None and free < _MEDIA_PAGE_WARM_MIN_FREE_MIB:
-            logger.debug("media page warm skipped: %s MiB of RAM free", free)
+        if not model_comes and not _a_local_model_would_load_through_diffusers():
             return
-        if not _a_local_model_would_load_through_diffusers():
-            return
-        # Same order as a load: one finished torch._dynamo import before anything that reaches it.
         join_background_warm()
         install_lean_media_imports()
         from core.inference import page_checks_ahead  # noqa: PLC0415
 
-        # A load that already waits for this thread needs nothing more from it, except on a Radeon: see start_checks
+        # A waiting load needs this thread only on Radeon.
         if _media_load_started and not page_checks_ahead.radeon_loaded():
             return
         if not gate_torch_stack_import("media page", logger):
             return
         finish_checks = page_checks_ahead.start_checks(logger, lambda: _media_load_started)
         if not _media_load_started:
-            prewarm_diffusers_if_image_models_exist(warm_quantization = False)
+            prewarm_diffusers_if_image_models_exist(warm_quantization = False, load_waits = model_comes)
         if not _media_load_started:
             from core.inference import page_read_ahead  # noqa: PLC0415
             from core.inference.diffusion_rocm_miopen_db import warm_ahead  # noqa: PLC0415
 
-            # Speed off by hand keeps MIOpen's own solver tables; the first conv fixes them for the process.
+            # Speed off by hand: keep MIOpen's own solver tables, fixed at first conv.
             if not page_read_ahead.last_speed_off():
-                warm_ahead(logger = logger)  # Windows Radeon only; on its own thread
+                warm_ahead(logger = logger)
             if finish_checks is not None:
                 finish_checks()
+            if then is not None:
+                then()
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 
@@ -984,7 +1031,6 @@ def warm_status() -> dict:
 
 
 def join_background_warm(timeout: Optional[float] = None) -> bool:
-    """Wait for the warm thread. Returns True if it is done (or never ran)."""
     thread = _thread
     if thread is None:
         return True

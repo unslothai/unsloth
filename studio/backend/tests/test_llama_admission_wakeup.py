@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Waits for room wake when the room appears, not on their next poll; the poll only bounds what
-does not notify (the cancel event, a release-only predicate, the deadline)."""
+"""The poll only bounds what does not notify: cancel, release-only predicate, deadline."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ import time
 
 from core.inference.llama_admission import LlamaAdmissionConfig, LlamaAdmissionQueue
 
-# Far longer than any wake below may take, so a wait that only polls fails these tests.
+# Far longer than any wake may take, so a wait that only polls fails these tests.
 _SLOW_POLL_S = 5.0
 
 

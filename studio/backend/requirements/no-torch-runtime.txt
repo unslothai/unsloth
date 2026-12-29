@@ -25,7 +25,7 @@ pygments>=2.0
 # to the exact version pydantic's _ensure_pydantic_core_version check
 # expects. Pinning both under --no-deps used to drift them apart.
 pyyaml==6.0.3; sys_platform != "win32" or python_version < "3.12"
-pyyaml==6.0.5; sys_platform == "win32" and python_version >= "3.12"
+pyyaml>=6.0.3,<=6.0.5; sys_platform == "win32" and python_version >= "3.12"  # see constraints.txt
 json5>=0.9.25
 nest-asyncio==1.6.0
 

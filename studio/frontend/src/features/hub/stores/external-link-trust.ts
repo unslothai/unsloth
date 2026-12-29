@@ -13,8 +13,7 @@ function defaultStorage(): TrustStorage | null {
   }
 }
 
-/** Origin a link may be remembered under (scheme, host and port). Only http(s) on a
- *  public host name: mailto, local hosts and IP literals always ask. */
+/** Remember only public http(s) hosts. */
 export function rememberableLinkHost(url: string): string | null {
   try {
     const { protocol, hostname, origin } = new URL(url.trim());
@@ -54,7 +53,7 @@ export function loadTrustedLinkHosts(
   }
 }
 
-/** Exact origin match: trusting https://huggingface.co trusts neither its subdomains, other ports nor http. */
+/** Exact origin: no subdomains, other ports, schemes. */
 export function isTrustedLinkHost(
   url: string,
   storage: TrustStorage | null = defaultStorage(),
@@ -85,6 +84,6 @@ export function forgetTrustedLinkHosts(
   try {
     storage?.removeItem(TRUSTED_LINK_HOSTS_KEY);
   } catch {
-    // Storage unavailable: nothing was remembered.
+    // no storage
   }
 }

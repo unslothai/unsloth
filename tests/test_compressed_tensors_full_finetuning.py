@@ -1,22 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
-"""Full finetuning a pack-quantized compressed-tensors checkpoint: decompress_model keeps the int64
-`weight_shape` parameter, which full finetuning's requires_grad_(True) rejected."""
+"""decompress_model keeps int64 `weight_shape` as a parameter, breaking requires_grad_(True)."""
 
 import ast
 import os
@@ -61,8 +47,6 @@ class _Status:
 
 
 class _Compressor:
-    """Mimics compressed-tensors 0.19 decompress_model on a pack-quantized Linear."""
-
     def __init__(self, fails = False):
         self.fails = fails
 
@@ -96,11 +80,11 @@ def _model(fails = False, fmt = "pack-quantized"):
 def test_full_finetuning_can_mark_every_parameter_trainable():
     model = _model()
     _prepare_compressed_tensors_model(model, full_finetuning = True)
-    # What unsloth_zoo.prepare_model_for_training does for full_finetuning = True.
+    # Mimics unsloth_zoo.prepare_model_for_training with full_finetuning = True.
     for _, param in model.named_parameters():
         param.requires_grad_(True)
     assert model.lin.weight.requires_grad and model.lin.weight.dtype == torch.bfloat16
-    # Still saved (compressed-tensors needs it to recompress), just no longer a parameter.
+    # compressed-tensors needs weight_shape in the state dict to recompress.
     assert "lin.weight_shape" in model.state_dict()
     assert torch.equal(model.state_dict()["lin.weight_shape"], torch.tensor([4, 8]))
     assert "weight_shape" not in dict(model.lin.named_parameters())

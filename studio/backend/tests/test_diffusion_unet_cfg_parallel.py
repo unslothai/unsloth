@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CFG-parallel for U-Nets (SDXL / SD): one batch-2B call cut into two batch-B halves, the second on the replica."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -11,7 +9,7 @@ from core.inference import diffusion_multigpu as mg  # noqa: E402
 
 
 class UNet2DConditionModel(torch.nn.Module):
-    """Named like diffusers' class: the router keys on the class name."""
+    """The router keys on the class name."""
 
     def __init__(self):
         super().__init__()
@@ -100,7 +98,6 @@ def test_unet_cfg_parallel_matches_one_card_and_runs_halves_on_the_replica():
     out = _sdxl_loop(unet, lat.clone(), steps = 4)
     torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-6)
     assert len(replicas) == 1 and replicas[0] is not unet
-    # the source runs one half per step; the replica the other
     assert unet.calls == [1, 1, 1, 1]
     assert replicas[0].calls == [1, 1, 1, 1]
     assert router.stats["pairs_parallel"] == 4 and router.stats["replica_calls"] == 4
@@ -154,7 +151,7 @@ def test_unet_is_a_cfg_parallel_candidate(monkeypatch):
         unet = UNet2DConditionModel()
 
     sel = mg.MultiGpuSelection(primary = 0, secondaries = (1,))
-    # resident on the CPU here: past the U-Net gate, refused only for not being on a CUDA card
+    # On CPU: passes the U-Net gate, refused only for not being on a CUDA card.
     assert (
         mg.cfg_parallel_decline(Pipe(), offload_policy = "none", selection = sel)
         == "denoiser is not on a CUDA card"
@@ -220,7 +217,7 @@ def test_unet_with_batch_chunking_processors_is_not_a_candidate():
 def test_unet_compiled_whole_after_install_runs_whole_on_the_source():
     unet = UNet2DConditionModel()
     router, replicas = _router(unet)
-    # a deferred whole-module compile landed after the router: nn.Module.__call__ now goes through it
+    # Simulates a deferred whole-module compile landing after the router was installed.
     unet._compiled_call_impl = lambda *a, **k: unet.forward(*a, **k)
     _sdxl_loop(unet, torch.randn(1, 4, 8, 8), steps = 2)
     assert unet.calls == [2, 2] and replicas == []
@@ -309,11 +306,11 @@ def test_automatic_replica_is_not_built_on_a_card_that_got_busy(monkeypatch):
     lat = torch.randn(1, 4, 8, 8)
     _sdxl_loop(unet, lat, steps = 2)
     assert replicas == [] and "no longer idle" in (router.disabled_reason or "")
-    assert unet.calls[-1] == 2  # whole on the source from then on
+    assert unet.calls[-1] == 2
 
 
 def test_automatic_replica_is_not_built_on_a_card_another_job_keeps_busy(monkeypatch):
-    # memory still free (under 1 GiB used), but another process computes on it: the build-time recheck refuses too
+    # Memory is free but another process computes on the card, so the build-time recheck refuses.
     unet = UNet2DConditionModel()
     router, replicas = _router(unet)
     router.automatic_idle_only = True
@@ -357,7 +354,7 @@ def test_group_offloaded_denoiser_runs_cfg_parallel_from_its_onload_card(monkeyp
     monkeypatch.setattr(dm, "_offload_groups", lambda module: [Group()])
     monkeypatch.setattr(mg, "_hooks_present", lambda m: None)
     sel = mg.MultiGpuSelection(primary = 0, secondaries = (1,))
-    # parameters in host memory between calls, groups load onto cuda:0: a CFG-parallel candidate
+    # Parameters rest in host memory between calls; groups load onto cuda:0.
     assert mg._execution_device(Pipe.transformer) == torch.device("cuda", 0)
     assert mg.cfg_parallel_decline(Pipe(), offload_policy = "group", selection = sel) is None
     monkeypatch.setattr(dm, "_offload_groups", lambda module: [])

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""_warm_moe_cache: one 1-token completion after a --moe-cache-mib load, never fatal."""
 
 import inspect
 
@@ -59,6 +58,43 @@ def test_one_short_completion(backend, cmd):
     assert len(body["prompt"].split()) > 100
 
 
+@pytest.mark.parametrize(
+    "env, platform, cuda, tokens",
+    [
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "linux", True, 32),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "256"}, "linux", True, 32),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "128"}, "linux", True, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "much"}, "linux", True, 1),
+        ({}, "linux", True, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "linux", False, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "win32", True, 1),
+        ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384", "GGML_CUDA_DISABLE_GRAPHS": "1"}, "linux", True, 1),
+    ],
+)
+def test_a_raised_graph_reserve_writes_more(backend, monkeypatch, env, platform, cuda, tokens):
+    seen = []
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    monkeypatch.setattr(lc, "_lib_reads_env", lambda _dir, globs, name: seen.append(globs) or cuda)
+    backend._warm_moe_cache(_CACHE_CMD, env = env)
+    assert [kw["json"]["n_predict"] for _, kw in backend.calls] == [tokens]
+    assert all(globs is lc._GGML_CUDA_LIB_GLOBS for globs in seen)
+
+
+def test_the_longer_warmup_has_its_own_switch(backend, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_lib_reads_env", lambda *_: True)
+    for value, tokens in (("0", 1), ("1", 32)):
+        monkeypatch.setenv("UNSLOTH_MOE_CACHE_WARMUP_GRAPHS", value)
+        backend._warm_moe_cache(_CACHE_CMD, env = {"GGML_CUDA_GRAPH_RESERVE_MIB": "384"})
+        assert backend.calls[-1][1]["json"]["n_predict"] == tokens
+
+
+def test_the_warmup_gets_the_environment_of_the_server():
+    src = inspect.getsource(LlamaCppBackend.load_model)
+    call = src[src.find("self._warm_moe_cache(") :][:200]
+    assert "_last_spawn_env[1]" in call
+
+
 def test_request_error_is_swallowed(backend, monkeypatch):
     def _boom(*a, **k):
         raise lc.httpx.ConnectError("refused")
@@ -77,7 +113,7 @@ def test_load_warms_before_publishing():
     assert warm < src.find("self._publish_healthy()", warm)
 
 
-# #22062: the #268 direct-I/O seed bug in these prebuilts; the guard turns direct I/O off, cache on.
+# #22062: these prebuilts have the #268 direct-I/O seed bug; the guard turns direct I/O off.
 def _direct_io_marker(
     monkeypatch,
     tag,
@@ -113,7 +149,7 @@ def test_direct_io_guard_sets_env_on_affected_builds(monkeypatch, tag):
     "tag,repo",
     [
         ("b13019-mix-d3b4684", "unslothai/llama.cpp"),
-        ("b13042-mix-1234567", "unslothai/llama.cpp"),  # fixed rebuild, other hash
+        ("b13042-mix-1234567", "unslothai/llama.cpp"),
         ("b13046-mix-589382b", "unslothai/llama.cpp"),  # pin set with b68bf323
         ("b13047-mix-89abcde", "unslothai/llama.cpp"),
         ("b13042-mix-4eb7550", "ggml-org/llama.cpp"),
@@ -157,7 +193,6 @@ def test_direct_io_guard_kill_switch(monkeypatch):
     env = {}
     assert not lc._guard_moe_cache_direct_io(_CACHE_CMD, env, "/fake/llama-server")
     assert env == {}
-    # =on forces it for any build.
     _direct_io_marker(monkeypatch, "b13019-mix-d3b4684")
     monkeypatch.setenv("UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD", "on")
     assert lc._guard_moe_cache_direct_io(_CACHE_CMD, env, "/fake/llama-server")

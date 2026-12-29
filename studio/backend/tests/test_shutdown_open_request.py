@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request that is still open when Unsloth quits must not skip the shutdown cleanup, nor be cut off by it."""
-
 from __future__ import annotations
 
 import ast
@@ -23,8 +21,6 @@ import run
 
 
 class _App:
-    """Answers /slow after `slow` seconds and records when the lifespan's cleanup ran."""
-
     def __init__(self, slow):
         self.slow, self.events = slow, []
         self.in_request = threading.Event()
@@ -92,7 +88,7 @@ def test_the_cleanup_runs_although_a_request_never_ends(serve):
     run._wait_for_server_shutdown(timeout = 0.05)
     assert app.events == ["cleanup"]
     assert 0.2 < time.monotonic() - started < 10
-    assert thread.is_alive()  # not cut off: the process exit ends it, as before
+    assert thread.is_alive()  # Not cut off: the process exit ends it.
 
 
 def test_a_request_that_outlasts_the_grace_still_gets_its_answer(serve):
@@ -140,12 +136,12 @@ def test_a_closed_console_window_waits_for_the_cleanup(serve, monkeypatch, after
         server.should_exit = True
         time.sleep(0.5)  # the server is already waiting out the long grace
     run._run_console_shutdown(run._console_shutdown)
-    assert run._shutdown_event.is_set()  # ends the waiting loops
+    assert run._shutdown_event.is_set()
     assert app.events == ["cleanup"]  # Windows ends the process as soon as this returns
 
 
 def test_every_way_to_start_the_server_gets_the_console_handler():
-    """`unsloth studio` never reaches run.py's __main__, so run_server itself has to install it."""
+    """`unsloth studio` skips run.py's __main__, so run_server installs the handler."""
     tree = ast.parse(Path(run.__file__).read_text(encoding = "utf-8"))
     callers = [
         getattr(top, "name", "module level")
@@ -157,7 +153,6 @@ def test_every_way_to_start_the_server_gets_the_console_handler():
     assert callers == ["run_server"]
 
 
-# Serves with this file's _App and one open request, writes the pid, then waits as `unsloth studio` does.
 _CONSOLE_CHILD = """
 import os, sys, threading
 from pathlib import Path

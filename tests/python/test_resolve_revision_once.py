@@ -202,7 +202,6 @@ def test_config_probe_pins_a_wrapped_transformers_classmethod(resolver):
 
 @needs_resolved
 def test_real_resolve_revision_signature(tmp_path, monkeypatch):
-    """The real transformers helper with the cache-only path Unsloth passes through (no network)."""
     from huggingface_hub.file_download import repo_folder_name
 
     refs = tmp_path / repo_folder_name(repo_id = "org/model", repo_type = "model") / "refs"

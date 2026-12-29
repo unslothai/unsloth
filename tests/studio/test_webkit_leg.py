@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The long-chat gate's WebKit leg: verdicts, known ceilings and rechecks (CI wiring: test_webkit_leg_ci.py)."""
-
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -48,7 +46,7 @@ def _result(
 @pytest.mark.parametrize(
     "short, long_, fails",
     [
-        (150, 500, True),  # Round 11's macOS WebKit pane: 144-165 -> 460-562 ms
+        (150, 500, True),
         (150, 180, False),
         (60, 190, False),  # over 2.5x but under 200 ms
         (300, 700, False),  # under 2.5x
@@ -194,7 +192,7 @@ def test_known_ceilings_name_their_fix():
 
 
 def test_a_frame_that_is_already_long_in_the_short_chat_is_a_mount_cost_not_a_long_chat_one():
-    # WebKit on a CI runner draws a 300-600 ms frame mounting Settings at 1 turn.
+    # Mounting Settings can draw a long frame on CI WebKit even at 1 turn.
     res = _result(_cell(600, frame = 400), _cell(620, frame = 450))
     assert not [v for v in wk.judge(res, known = {}) if v["fail"]]
 
@@ -245,8 +243,7 @@ def test_equal_scrolls_are_judged_on_time_against_the_scroll_short_arm():
 
 @pytest.mark.parametrize("short_px", [0, 343, None])
 def test_a_short_arm_that_cannot_scroll_the_distance_fails_loudly(short_px):
-    # Sabotage: the 1-turn chat (343 px of range) or one with none times idle frames, not scrolling;
-    # its tiny ratio must not read as a pass.
+    # A short arm that cannot scroll times idle frames; its tiny ratio must not pass.
     short = (
         _scroll(400, short_px)
         if short_px is not None
@@ -273,7 +270,7 @@ def test_the_thread_scroll_is_not_judged_against_the_one_turn_page():
             "cells": {"browser_pane": _cell(160), "thread_scroll": _scroll(400, 1200)}
         },
     }
-    # Its short page is missing: no baseline, so a gap, not a pass against the wrong page.
+    # A missing short page is a gap, not a pass against the wrong page.
     assert [v["metric"] for v in wk.judge(res, known = {}) if v["fail"]] == []
     res[("webkit_linux", "default", wk.SCROLL_SHORT)] = {
         "cells": {"thread_scroll": {"status": "NOT_RUN: x"}}

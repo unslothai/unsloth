@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Packed SDPA rows via torch varlen_attn match the per-segment fallback."""
 
 import types
 
 import pytest
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 import unsloth  # noqa: F401
 from unsloth.utils import attention_dispatch as ad
@@ -201,7 +200,7 @@ def test_ineligible_calls_keep_the_segment_path(monkeypatch, case):
 
 @needs_varlen
 def test_lengths_overrunning_the_row_keep_the_segment_path(monkeypatch):
-    # Malformed lengths (sum 30 > 24 tokens) must raise as before, not index past the row in the kernel.
+    # Malformed lengths must raise as before, not index past the row in the kernel.
     calls = []
 
     def stub(*args, **kwargs):

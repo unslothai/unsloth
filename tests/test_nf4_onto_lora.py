@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""4-bit decode with LoRA on NVIDIA: the LoRA part is written first and the NF4 kernel adds it to its fp32 sums, so an
-update smaller than half a bf16 step of the output is kept. The kernels run in Triton's CPU interpreter, in a fresh
-process that loads nf4_gemv.py from this checkout; the routing runs on the CPU with a stand-in kernel."""
+"""The kernels run in Triton's CPU interpreter, loading nf4_gemv.py from this checkout."""
 
 import json
 import os
@@ -94,7 +92,6 @@ def test_kernels_add_what_out_holds_before_rounding():
     results = json.loads(lines[-1][4:])
     assert len(results) == 20
     for kernel, M, bias, wrong, gaps_kept, plain_ok in results:
-        # Correctly rounded sums everywhere, nothing written between the rows, and a plain call never reads out.
         assert wrong == 0 and gaps_kept and plain_ok, (kernel, M, bias, wrong)
 
 
@@ -149,12 +146,12 @@ def test_lora_is_written_first_and_rounded_once(monkeypatch, rows, bias_dtype):
     assert torch.equal(fresh, out)
     want = base + (0 if bias is None else bias.float())
     if bias_dtype != "float32":
-        # One rounding of the whole sum. Twice rounded, most of an update this small is lost.
+        # One rounding of the whole sum; rounding twice loses most of so small an update.
         assert torch.equal(out[:, 0], (want + lora.to(dtype).float()).to(dtype))
         twice = (want.to(dtype) + lora.to(dtype)).float()
         error = lambda got: (got - want - lora).norm()
         assert error(out[:, 0].float()) < error(twice)
-    # More rows than our kernel takes, or a weight row that ends inside a block: the caller's own path runs.
+    # Too many rows, or a weight row ending inside a block, takes the caller's own path.
     monkeypatch.setattr(U, "_gemv_rows_cap", lambda device: rows - 1)
     assert U._nf4_onto_lora(X, W, _state(U, N, K), A, B, 2.0) is None
 

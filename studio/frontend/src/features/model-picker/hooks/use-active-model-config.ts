@@ -63,7 +63,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   const speculativeType = useChatRuntimeStore((s) => s.speculativeType);
   const specDraftNMax = useChatRuntimeStore((s) => s.specDraftNMax);
   const nParallel = useChatRuntimeStore((s) => s.nParallel);
-  // preserve inherited launch intent until the corresponding control changes.
+  // Preserve inherited launch intent until its control changes.
   const reasoningBudget = useChatRuntimeStore((s) =>
     s.reasoningBudget === s.loadedReasoningBudget
       ? (s.loadedReasoningBudgetRequested ?? s.reasoningBudget)
@@ -140,7 +140,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       engineMtp,
       engineParallelRequests,
       customContextLength: customContextLength ?? null,
-      // Self-sizing backends carry no pin: this is the resolved length, not the user's choice.
+      // Self-sizing backends have no pin; the store holds the resolved length.
       maxSeqLength: isGgufModel || isMlx || isNpuModelId(checkpoint) ? null : maxSeqLength,
       kvCacheDtype: kvCacheDtype ?? null,
       mlxKvQuant: effectiveMlxKvQuant,
@@ -154,7 +154,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       npuPowerMode: isNpuModelId(checkpoint) ? npuPowerMode : null,
       npuPrefillChunkLen: isNpuModelId(checkpoint) ? npuPrefillChunkLen : null,
       npuImgPreResize: isNpuModelId(checkpoint) ? npuImgPreResize : null,
-      // FastFlowLM has no speculative decoding; "auto" here reads as an edit right after an NPU load.
+      // FastFlowLM has no speculative decoding; "auto" would read as an edit.
       speculativeType: isNpuModelId(checkpoint) ? null : (speculativeType ?? "auto"),
       specDraftNMax: specDraftNMax ?? null,
       nParallel: nParallel ?? null,

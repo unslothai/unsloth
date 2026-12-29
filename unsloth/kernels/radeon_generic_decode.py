@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token steps of PEFT's LoRA layers in one launch per layer on AMD Radeon, for models without a fast inference
-forward of their own (FastModel: Gemma 3 and 4, Qwen4, vision models). nf4_generic_decode.py does it for 4-bit layers;
-this file adds 16-bit, packed GGUF and FP8 ones and lets compiled blocks step aside for such a step.
-UNSLOTH_GENERIC_NF4_DECODE=0 turns it off, as do the switches of the kernels themselves."""
+"""One-launch, one-token steps of PEFT's LoRA layers on AMD Radeon."""
 
 import functools
 import os
@@ -21,7 +18,6 @@ MAX_ROWS = 16
 
 
 def _kind(base):
-    """Which one-launch kernel a base layer has: "nf4", "gguf", "fp8", "16bit" or None."""
     if getattr(type(base), "_unsloth_gguf_packed_linear", False):
         return "gguf" if K._gguf_lora_linear is not None else None
     # The Parameter itself: `.weight` of a packed layer decodes the whole matrix.
@@ -45,7 +41,7 @@ def _fp8_scale(base):
 
 
 def _with_lora(layer, x):
-    """One token per row through PEFT's LoRA layer with one rounding, or None: PEFT's forward runs."""
+    """One token per row with one rounding, or None: PEFT's forward runs."""
     if x.dim() != 3 or x.shape[1] != 1 or x.shape[0] > MAX_ROWS:
         return None
     step = D.lora_step(layer, x)
@@ -108,7 +104,7 @@ def _on_a_measured_card(index):
 
 
 def install_radeon_lora_decode():
-    """PEFT's plain LoRA layer (as unsloth_zoo last left it) asks _with_lora first. True when installed."""
+    """Wraps PEFT's plain LoRA forward as unsloth_zoo last left it."""
     if os.environ.get("UNSLOTH_GENERIC_NF4_DECODE", "1") == "0" or not K._is_rocm_torch(torch):
         return False
     try:

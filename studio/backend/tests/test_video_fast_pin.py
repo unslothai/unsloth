@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video loads' fast background pin: registered host memory filled on worker threads, same bytes and results."""
-
 import gc
 import types
 
@@ -164,8 +162,7 @@ print("DEV0_CONTEXT", primary_active(0))
 
 
 @pytest.mark.skipif(
-    # Never a bare torch.version.* string: pytest evaluates a string condition as code ("7.13.99004" is a SyntaxError).
-    # NVIDIA only (the probe reads CUDA driver contexts): AMD SDK / Radeon wheels tag only __version__ with +rocm.
+    # pytest runs a bare torch.version.* string as code; AMD wheels may tag only __version__ with +rocm.
     not torch.cuda.is_available()
     or torch.cuda.device_count() < 2
     or torch.version.cuda is None

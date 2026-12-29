@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 import torch

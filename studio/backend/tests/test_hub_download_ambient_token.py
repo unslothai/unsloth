@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ambient HF_TOKEN belongs to the operator, so an sk-unsloth key may not borrow it for private repos."""
+"""The ambient HF_TOKEN is the operator's; sk-unsloth keys may not borrow it."""
 
 import asyncio
 import io
@@ -49,7 +49,7 @@ class _Proc:
 
 
 class _ImmediateThread:
-    """Runs the watcher inline; it is pinned to an account, so the positional arguments (account, target) must reach it."""
+    """The watcher is pinned to an account, so (account, target) must reach it."""
 
     def __init__(
         self,
@@ -204,7 +204,6 @@ def test_dataset_download_route_gates_the_ambient_token(monkeypatch, via_api_key
 
 
 def _spawn_env(monkeypatch, hf_token, **kwargs):
-    """Run the real spawn_worker against a fake Popen and return the child's environment."""
     captured = {}
 
     class _Fake:
@@ -225,7 +224,6 @@ def _spawn_env(monkeypatch, hf_token, **kwargs):
 
 
 def test_an_api_caller_does_not_borrow_the_backend_hf_token(monkeypatch):
-    """Denied ambient token, an API caller gets anonymous, never the backend's HF_TOKEN."""
     monkeypatch.setenv("HF_TOKEN", "operator-secret-token")
 
     env = _spawn_env(monkeypatch, None, allow_ambient_token = False)
@@ -235,8 +233,7 @@ def test_an_api_caller_does_not_borrow_the_backend_hf_token(monkeypatch):
 
 
 def test_the_ui_still_falls_back_to_the_backend_hf_token(monkeypatch):
-    """The other half: a UI session keeps the fallback, so a private repo stays downloadable for
-    an install whose token lives in the environment rather than in Settings."""
+    """An install whose token is only in the environment must keep private downloads in the UI."""
     monkeypatch.setenv("HF_TOKEN", "operator-secret-token")
 
     env = _spawn_env(monkeypatch, None, allow_ambient_token = True)
@@ -257,8 +254,7 @@ def test_an_explicit_request_token_wins_over_the_backend_one(monkeypatch):
 def test_http_retry_preserves_ambient_token_policy(
     monkeypatch, tmp_path, cached_hf_login, allow_ambient
 ):
-    """The recovery ladder must carry the token policy: a job started without the ambient token
-    must not pick it up when the Xet worker fails and the HTTP one takes over."""
+    """The Xet-to-HTTP fallback must not regain a withheld ambient token."""
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
     monkeypatch.setattr(download_lifecycle, "_start_stall_watchdog", lambda *a, **k: None)
@@ -426,11 +422,11 @@ def test_unusable_cached_login_does_not_block_an_anonymous_worker(
 
 
 class _OIDCLike(Exception):
-    """Stands in for huggingface_hub's OIDCError, which is a plain Exception."""
+    """huggingface_hub's OIDCError is a plain Exception."""
 
 
 class _HttpxLike(Exception):
-    """Stands in for httpx.ConnectError, which is not an OSError either."""
+    """httpx.ConnectError is not an OSError either."""
 
 
 # Resolver failures other than unreadable-file errors; reachable when HF_OIDC_RESOURCE is set.
@@ -447,8 +443,7 @@ _RESOLVER_FAILURES = [
 def test_a_failed_ambient_lookup_still_starts_an_anonymous_worker(
     monkeypatch, cached_hf_login, failure
 ):
-    """The ambient lookup is best effort. Before it existed this branch was an os.environ read and
-    could not raise, so letting one escape would take a public download down with a 500."""
+    """A failed ambient lookup must not turn a public download into a 500."""
     import huggingface_hub.utils
 
     def raiser(*args):
@@ -462,8 +457,7 @@ def test_a_failed_ambient_lookup_still_starts_an_anonymous_worker(
 
 
 def test_a_failed_ambient_lookup_does_not_strand_the_xet_reservation(monkeypatch, cached_hf_login):
-    """apply_xet_env books RAM against the imminent spawn and only bind_worker_budget settles it, so
-    a resolver that escaped in between would leave the promise counted against every sibling."""
+    """apply_xet_env books RAM that only bind_worker_budget settles."""
     import huggingface_hub.utils
     from utils import hf_xet_fallback
 
@@ -490,7 +484,6 @@ def test_a_failed_ambient_lookup_does_not_strand_the_xet_reservation(monkeypatch
 def test_a_failed_ambient_lookup_reports_the_cause_without_the_credential(
     monkeypatch, caplog, cached_hf_login
 ):
-    """The warning names the cause, and a token a resolver quotes back is scrubbed."""
     import huggingface_hub.utils
 
     leaked = "hf_" + "A" * 34

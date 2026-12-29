@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from loggers import get_logger
+from utils import network_firewall, web_search_settings
 
 logger = get_logger(__name__)
 
@@ -413,8 +414,7 @@ def browser_tools(grid: bool = False) -> list[dict]:
 BROWSER_TOOL_NAMES = frozenset(tool["function"]["name"] for tool in BROWSER_TOOLS)
 BROWSER_SCREENSHOT = "browser_screenshot"
 
-# Upper bound on one action, prompts included: a navigation is a fetch of up to 25 s plus settling,
-# and a risky click waits on the user.
+# Upper bound on one action, including the wait for the user to approve a risky click.
 _ACTION_TIMEOUT_S = 600.0
 _MIN_ACTION_TIMEOUT_S = 30.0
 _MAX_URL_CHARS = 4096
@@ -493,8 +493,7 @@ def _target(arguments: dict, prefix: str = "") -> dict:
 
 
 def _host_problem(hostname: str) -> Optional[str]:
-    """Why the browser must not open this host, or None. Literal and naming checks only; the
-    resolver check runs after (``_validate_and_resolve_host``)."""
+    """Literal and naming checks only; _validate_and_resolve_host must run after."""
     host = hostname.strip("[]").rstrip(".").lower()
     if not host:
         return "the address has no host"
@@ -553,8 +552,7 @@ def _studio_port_problem(url: str) -> Optional[str]:
 
 
 def _whatwg_path(path: str) -> str:
-    """The path as the tab's URL parser leaves it: `\\` is `/`, and `.` / `..` (also as %2e)
-    segments are resolved, with no network-path meaning for a leading `//`."""
+    """Must resolve paths as the tab's URL parser does."""
     segments: list[str] = []
     parts = path.replace("\\", "/").split("/")[1:]
     for index, part in enumerate(parts):
@@ -628,8 +626,6 @@ _WINDOWS = os.name == "nt"
 
 
 def workspace_path_of(raw: Any) -> Optional[str]:
-    """The file path in a navigate target that names a file rather than a site, or None.
-    Syntax only: `page.html`, `./a/b.html`, `/abs/x.svg`, `file:///abs/x.html`."""
     target = str(raw or "").strip()
     if re.match(r"^file:", target, re.IGNORECASE):
         try:
@@ -657,8 +653,7 @@ def workspace_path_of(raw: Any) -> Optional[str]:
 
 
 def _workspace_file_named(target: str, session_id: Optional[str]) -> Optional[str]:
-    """A bare name such as `run.py`, `notes.md` or `main.go` that is a file in the workspace, else
-    None (a site). Many suffixes are also top-level domains, so the file has to exist."""
+    """Many suffixes are also top-level domains, so the file has to exist."""
     # Read-only: probing every bare host must not create a sandbox for a chat that only browses.
     from .tools import resolve_sandbox_workdir
 
@@ -674,8 +669,7 @@ def _workspace_file_named(target: str, session_id: Optional[str]) -> Optional[st
 
 
 def _read_inside(full: str, workdir: str) -> Optional[bytes]:
-    """`full`'s bytes, None if too large. Walks from a held root without following links, as
-    view_image does: a writer racing the checks can swap the file or a parent for a link."""
+    """Follows no links: a racing writer can swap the file or a parent for a link."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     if os.open in os.supports_dir_fd:
@@ -710,19 +704,22 @@ def _read_inside(full: str, workdir: str) -> Optional[bytes]:
 
 
 def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
-    """The panel's open_file action for a file in this chat's tool workspace, or ValueError
-    telling the model what to do instead."""
+    from utils.paths.path_utils import is_share_outside
+
     from .tools import resolve_sandbox_workdir
 
-    workdir = os.path.realpath(resolve_sandbox_workdir(session_id))
+    named = resolve_sandbox_workdir(session_id)
+    workdir = os.path.realpath(named)
     expanded = os.path.expanduser(path)
-    full = os.path.realpath(
-        expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
-    )
-    try:
-        inside = os.path.commonpath([workdir, full]) == workdir
-    except ValueError:
-        inside = False
+    inside = not is_share_outside(expanded, named, workdir, pathmod = os.path)
+    if inside:
+        full = os.path.realpath(
+            expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
+        )
+        try:
+            inside = os.path.commonpath([workdir, full]) == workdir
+        except ValueError:
+            inside = False
     if not inside:
         raise ValueError(
             f"{path} is outside the workspace, and the browser opens only files in it "
@@ -758,12 +755,12 @@ def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
 def normalize_navigation_url(
     raw: Any,
     website_policy: Optional[dict],
+    blocked_sites: tuple[str, ...] = (),
     *,
     redirect: bool = False,
 ) -> str:
     """The http(s) URL to open, or ValueError saying why it may not be opened."""
-    from .tools import _validate_and_resolve_host
-    from .web_access_policy import check_url_access
+    from .tools import _search_url_access, _validate_and_resolve_host
 
     url = str(raw or "").strip()
     if not url:
@@ -775,8 +772,8 @@ def normalize_navigation_url(
             raise ValueError("only http and https pages can be opened.")
         url = url.lstrip("/")
         url = ("http://" if _is_loopback(urlsplit("//" + url).hostname or "") else "https://") + url
-    allowed, reason, hostname = check_url_access(url, website_policy)
-    if not allowed:
+    reason, hostname = _search_url_access(url, website_policy, blocked_sites)
+    if reason:
         raise ValueError(reason.removeprefix("Blocked: "))
     # The desktop panel decides: it opens only the local origins the user typed there.
     host = urlsplit(url).hostname or ""
@@ -788,6 +785,10 @@ def normalize_navigation_url(
     problem = _host_problem(host)
     if problem:
         raise ValueError(f"{problem}, and the browser only opens public sites.")
+    if network_firewall.decide(hostname) == "deny":
+        raise ValueError(
+            f"{hostname} is not an allowed website (Settings > Security), so the browser can't open it."
+        )
     parsed = urlsplit(url)
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     ok, reason, _ips = _validate_and_resolve_host(hostname, port)
@@ -796,7 +797,7 @@ def normalize_navigation_url(
     # The tab opens a redirect link's target, so the target has to pass the same checks.
     target = _redirect_target(url)
     if target is not None:
-        normalize_navigation_url(target, website_policy, redirect = True)
+        normalize_navigation_url(target, website_policy, blocked_sites, redirect = True)
     return url
 
 
@@ -805,6 +806,7 @@ def _validated_request(
     arguments: dict,
     website_policy: Optional[dict],
     session_id: Optional[str] = None,
+    blocked_sites: tuple[str, ...] = (),
 ) -> dict:
     op = name.removeprefix("browser_")
     if name == "browser_navigate":
@@ -822,7 +824,8 @@ def _validated_request(
                     f"{named} is a file in the workspace, not a site. Open it as ./{named}, or give "
                     "the site's full https:// address."
                 )
-        return {"op": "navigate", "url": normalize_navigation_url(target, website_policy)}
+        url = normalize_navigation_url(target, website_policy, blocked_sites)
+        return {"op": "navigate", "url": url}
     if name == "browser_snapshot":
         request: dict = {"op": op, "full_page": arguments.get("full_page") is True}
         ref = _ref(arguments)
@@ -846,8 +849,7 @@ def _validated_request(
             raise ValueError("script must be the JavaScript to run.")
         if len(script) > _MAX_SCRIPT_CHARS:
             raise ValueError(f"script is longer than {_MAX_SCRIPT_CHARS} characters.")
-        # Approved as shown: no bidi overrides, invisible marks, blank runs hiding a tail,
-        # or line ends the prompt does not show (code after a `//` comment would run).
+        # The user approves the script as shown, so nothing in it may be hidden.
         if any(unicodedata.category(char) == "Cf" for char in script):
             raise ValueError(
                 "script has invisible or direction-changing characters; write them as \\u escapes."
@@ -1002,9 +1004,8 @@ def format_result(
     result: dict,
     website_policy: Optional[dict],
     grid: bool = False,
+    blocked_sites: tuple[str, ...] = (),
 ) -> str:
-    """The model's view of a result the tab posted. The tab is ours but echoes page content, so
-    every field is bounded and the page's words stay inside the fence."""
     from .web_access_policy import check_url_access
 
     if result.get("ok") is not True:
@@ -1030,9 +1031,18 @@ def format_result(
                 f"Error: the page went to {problem}, so its content is withheld. "
                 "Navigate to a public site."
             )
-    if url.lower().startswith(("http://", "https://")) and website_policy:
+    if url.lower().startswith(("http://", "https://")) and (
+        website_policy
+        or blocked_sites
+        or network_firewall.blocked_domains()
+        or network_firewall.confines_code()
+    ):
         allowed, _reason, host = check_url_access(url, website_policy)
-        if not allowed:
+        if (
+            not allowed
+            or web_search_settings.blocked_site_reason(url, blocked_sites)
+            or network_firewall.decide(host) == "deny"
+        ):
             return (
                 f"Error: the page went to {host or 'a site'}, which the website access policy "
                 "disallows, so its content is withheld. Navigate somewhere else."
@@ -1048,8 +1058,7 @@ def format_result(
             else "browser_find, browser_scroll or a snapshot ref"
         )
         text = text[:_MAX_MODEL_CHARS] + f"\n... (cut here: use {more} to see more)"
-    # The title and note come from the page too (a selected option's words), so everything but
-    # this tool's own framing goes inside the fence.
+    # The title and note come from the page too, so they go inside the fence.
     page = []
     if url:
         page.append(f"Page: {title + ' ' if title else ''}<{url}>")
@@ -1146,11 +1155,17 @@ def execute_browser_tool(
         )
     if not isinstance(arguments, dict):
         arguments = {}
+    from .tools import SEARCH_SETTINGS_UNREADABLE, _saved_search_settings
+
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Error: {SEARCH_SETTINGS_UNREADABLE}"
+    blocked_sites = settings.blocked_sites
     account_id = current_account_id()
     chat_id = chat_id or session_id
     grid, shot = points_of(account_id, chat_id)
     try:
-        request = _validated_request(name, arguments, website_policy, session_id)
+        request = _validated_request(name, arguments, website_policy, session_id, blocked_sites)
         if grid:
             request = _off_the_grid(request, shot)
     except ValueError as exc:
@@ -1175,8 +1190,14 @@ def execute_browser_tool(
                     "id": action_id,
                     "session_id": session_id or "",
                     **request,
-                    "allowed_domains": list(policy["allowedDomains"]),
-                    "blocked_domains": list(policy["blockedDomains"]),
+                    "allowed_domains": network_firewall.panel_allowed_domains(
+                        policy["allowedDomains"]
+                    ),
+                    "blocked_domains": [
+                        *policy["blockedDomains"],
+                        *blocked_sites,
+                        *network_firewall.blocked_domains(),
+                    ],
                     # The tab drops an unanswered question once this side stops waiting, so a late Allow can't run.
                     "timeout_s": wait,
                 }
@@ -1193,7 +1214,7 @@ def execute_browser_tool(
             "Error: the browser panel did not answer. The chat tab may be closed or the panel "
             "hidden; ask the user to keep the chat open."
         )
-    text = format_result(name, result, website_policy, grid)
+    text = format_result(name, result, website_policy, grid, blocked_sites)
     if name == BROWSER_SCREENSHOT:
         # For pixel models too: a grid model later in this chat maps its points onto this shot.
         shown = not text.startswith("Error:")

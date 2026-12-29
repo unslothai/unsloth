@@ -97,6 +97,48 @@ def test_wanted_only_on_rocm_cuda_devices_and_the_kill_switch(monkeypatch):
     assert worker._rocm_bounce_wanted("cuda") is False
 
 
+def test_a_dgx_spark_always_uses_the_buffer(monkeypatch):
+    import sys
+
+    from core.inference import host_pinning
+
+    monkeypatch.delenv(worker.ROCM_BOUNCE_ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    for shared in (True, False):
+        monkeypatch.setattr(
+            host_pinning, "cuda_is_integrated", lambda device, shared = shared: shared
+        )
+        assert worker._bounce_for_encode(None, "cuda") is shared
+    monkeypatch.setattr(host_pinning, "cuda_is_integrated", lambda device: True)
+    monkeypatch.setenv(worker.ROCM_BOUNCE_ENV, "0")
+    assert worker._bounce_for_encode(None, "cuda") is False
+    monkeypatch.delenv(worker.ROCM_BOUNCE_ENV)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert worker._bounce_for_encode(None, "cuda") is False
+
+
+@pytest.mark.parametrize("bounce", [True, False])
+def test_a_whole_onload_on_a_dgx_spark_reaches_the_buffer(monkeypatch, mapped, bounce):
+    _, views = mapped
+    monkeypatch.setattr(worker, "_bounce_for_encode", lambda *_a: bounce)
+    monkeypatch.setattr(worker, "_discrete_card", lambda _d: False)
+    monkeypatch.setattr(worker, "_shares_ram", lambda _d: False)
+    monkeypatch.setattr(worker, "_forward_to_host", lambda *a, **k: (1, 2))
+    monkeypatch.setattr(worker, "_empty_accelerator_cache", lambda _d: None)
+    monkeypatch.setitem(worker._BOUNCE, "on", False)
+    real = worker._Onload
+    monkeypatch.setattr(worker, "_Onload", lambda _device: real("cpu"))
+    module = _module(views)
+    moved = []
+    monkeypatch.setattr(module, "to", lambda d: moved.append(str(d)))
+    worker._BOUNCED["bytes"] = 0
+    worker._run_encode_on(module, {"device": "cuda:0", "resident": False}, None, "cuda:0", None)
+    total = sum(t.numel() * t.element_size() for t in views.values())
+    assert worker._BOUNCED["bytes"] == (total if bounce else 0)
+    assert bool(moved) is not bounce
+    assert all(getattr(module, n) is views[n] for n in views)
+
+
 def test_file_backed_spans_read_proc_maps(tmp_path):
     maps = tmp_path / "maps"
     maps.write_text(
@@ -132,3 +174,13 @@ def test_short_hosts_only_and_the_env_override(monkeypatch):
     assert worker._bounce_for_encode(model, "cuda") is True
     monkeypatch.setattr(worker, "_rocm_bounce_wanted", lambda device: False)
     assert worker._bounce_for_encode(model, "cuda") is False
+
+
+def test_encode_room_counts_the_page_cache_on_a_shared_memory_chip(monkeypatch):
+    from core.inference import diffusion_memory
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_a: (10 << 30, 120 << 30))
+    monkeypatch.setattr(
+        diffusion_memory, "credit_page_cache", lambda free, total, device = None: (90 << 30, total)
+    )
+    assert worker._encode_room_mib({"device": "cuda:0"}) == 90 << 10

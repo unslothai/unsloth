@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training tools: ``start_training`` for LLMs and image LoRAs, and ``list_training_runs``."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +29,6 @@ from studio_mcp.tools import READ_ONLY, WRITES, as_dict, integer, leaf_name, opt
 
 
 TRAINING_ROUTES = {"llm": "/api/train/start", "diffusion": "/api/train/diffusion/start"}
-# The dataset formats the trainer knows; the route itself accepts any string and fails later.
 FORMAT_TYPES = ("auto", "alpaca", "chatml", "sharegpt", "conversational", "raw")
 
 
@@ -106,7 +103,6 @@ def _checked_dataset(validated: Any) -> None:
 
 
 def _checked_config(config: dict[str, Any], kind: str) -> Any:
-    """Validate the config the way the route will, so a mistake is reported before any GPU work."""
     from pydantic import ValidationError
 
     from models.training import DiffusionTrainingStartRequest, TrainingStartRequest
@@ -132,7 +128,6 @@ TRAINABLE_TTS = (
     "Trainable text-to-speech models: unsloth/orpheus-3b-0.1-ft, sesame/csm-1b, "
     "unsloth/Spark-TTS-0.5B, unsloth/Llama-OuteTTS-1.0-1B."
 )
-# Never echoed by validate_only: secrets, and the host paths the request validators resolve refs into.
 HIDDEN_CONFIG_KEYS = {
     "llm": frozenset(
         {
@@ -169,7 +164,6 @@ def _shown_scalar(value: Any) -> bool:
     if not isinstance(value, str):
         return isinstance(value, (bool, int, float))
     text = value.strip()
-    # A host path or a ref: handle in any field, such as a model_name given as a local folder.
     return not (
         text.startswith(("/", "\\", "~", "ref:", "file:"))
         or (len(text) > 2 and text[1] == ":" and text[2] in "\\/")
@@ -177,7 +171,6 @@ def _shown_scalar(value: Any) -> bool:
 
 
 def _shown_config(validated: Any, kind: str) -> dict[str, Any]:
-    """The config as the route will read it: scalars, lists of scalars and flat dicts, no paths or secrets."""
     shown: dict[str, Any] = {}
     for key, value in validated.model_dump(mode = "json", exclude_none = True).items():
         if _hidden_key(key, kind):
@@ -194,7 +187,7 @@ def _shown_config(validated: Any, kind: str) -> dict[str, Any]:
 
 
 def _asked_name(asked: Any, name: str) -> str:
-    """The model as the caller named it: the validator turns a ref: handle into a host path, which must not come back."""
+    """The name the caller gave: the validator turns a ref: handle into a host path."""
     asked = str(asked or "").strip()
     if asked and not asked.startswith(("/", "\\", "~")) and ":" not in asked[1:3]:
         return asked
@@ -206,7 +199,6 @@ async def _checked_trainable(
     caller: Caller,
     asked: Any = None,
 ) -> tuple[Any, Optional[str]]:
-    """Refuse a model the trainer can't train; a codec text-to-speech model gets is_dataset_audio."""
     from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES, looks_like_audio_cpp
     from core.inference.native_audio import NATIVE_AUDIO_MODEL_IDS
     from utils.audio_tokens import NATIVE_OUTPUT_AUDIO_TYPES, TTS_AUDIO_TYPES
@@ -214,12 +206,10 @@ async def _checked_trainable(
     name = str(validated.model_name or "").strip()
     from utils.datasets.remote_images import is_network_share
 
-    # Probing a share signs Windows in to its host (NTLM); the start route judges the path itself.
     if is_network_share(name):
         return validated, None
     shown = _asked_name(asked, name)
     leaf = re.split(r"[\\/]", name.rstrip("/\\"))[-1].lower()
-    # audio.cpp rows are GGUF folders too; their refusal says more.
     if looks_like_audio_cpp(name):
         raise ToolError(
             f"{shown} runs on audio.cpp, which Unsloth Studio can run but not train. {TRAINABLE_TTS}"
@@ -236,7 +226,6 @@ async def _checked_trainable(
         )
     audio_type = NATIVE_AUDIO_MODEL_IDS.get(name.lower())
     if audio_type is None:
-        # Imported here so a test can patch the module attribute; any failure is no verdict.
         from utils.models import model_config
         try:
             audio_type, _known = await asyncio.to_thread(
@@ -267,45 +256,22 @@ async def start_training(
     kind: Literal["llm", "diffusion"] = "llm",
     validate_only: bool = False,
 ) -> TrainingStarted:
-    """Start a training job and return at once.
-    This starts real GPU work, so build the config first and check it with ``validate_only`` true, which starts nothing and returns the resolved config without paths or secrets, for example {"kind": "llm", "config": {...}, "validate_only": true}.
-    Training keeps running after this returns; follow it with get_job(kind="training", wait_s=50) (kind "diffusion_training" for kind "diffusion"), and an export with get_job(kind="export", wait_s=50).
-
-    kind "llm": ``config`` is the Unsloth Studio training request.
-    The minimum is {"model_name": a Hugging Face model repo id (not a GGUF; it is downloaded when training starts), "training_type": "LoRA/QLoRA" | "Full Finetuning" | "Continued Pretraining", "format_type": "auto" | "alpaca" | "chatml" | "sharegpt" | "conversational" | "raw", "hf_dataset": a Hugging Face dataset repo id}.
-    Instead of hf_dataset, "local_datasets" takes the ref values datasets(action="upload") and datasets(action="list") return.
-    Common options: max_steps or num_epochs, learning_rate (a string such as "2e-4"), batch_size, gradient_accumulation_steps, max_seq_length, load_in_4bit, lora_r, lora_alpha, train_split.
-    list_models with ``model`` returns that model's defaults to start from, and datasets(action="check_format") detects the dataset's format: use it when it is one of the format_type values above, otherwise "auto" (image and audio datasets included).
-    A setting Unsloth Studio does not know is refused rather than ignored.
-    For a gated model, send the X-Unsloth-HF-Token header or put hf_token in the config.
-
-    Text-to-speech: Unsloth Studio trains unsloth/orpheus-3b-0.1-ft, sesame/csm-1b, unsloth/Spark-TTS-0.5B and unsloth/Llama-OuteTTS-1.0-1B, on a CUDA GPU only (not on Apple Silicon).
-    The dataset needs an audio column ("audio" or "speech") and a text column ("text", "sentence", "transcript" or "transcription"), plus an optional speaker column ("source" or "speaker_id"); name other columns with "custom_format_mapping": {"<column>": "audio" | "text" | "speaker_id"}.
-    Set "is_dataset_audio": true and "format_type": "auto"; validate_only sets is_dataset_audio for these models and refuses GGUF, audio.cpp and other text-to-speech models it can't train.
-    GGUF and audio.cpp text-to-speech models, such as Qwen3-TTS and Breeze, can't be trained.
-    An audio dataset comes in through hf_dataset; uploads take CSV, JSON, JSONL and Parquet files only.
-
-    kind "diffusion": an image LoRA; ``config`` is the image training request, and ``data_dir`` names an image dataset in Unsloth Studio, such as the name datasets(action="upload_images") returns.
-
-    One GPU: Unsloth Studio refuses (409) while another training run or an API inference request is in flight, so wait for it to finish.
-    Starting training unloads the image and video models, and unloads chat, text-to-speech and speech-to-text models only when they don't fit beside it (speech-to-text first).
-    When it finishes, load the result with load_model(checkpoint=…), or export_model it and load that with load_model(export=…), then chat or generate_audio with it.
-    The result's ``start_request_id`` cancels a start that has not begun (cancel kind "training_start"); ``job_id`` stops a running job (cancel kind "training", or "diffusion_training" for kind "diffusion", whose progress is studio_status's ``diffusion_training``).
-    """
+    """Start a training job; it unloads image and video models. ``validate_only`` true only checks the config: do that first. Follow it with get_job(kind="training" or "diffusion_training", wait_s=50).
+    kind "llm", ``config``: "model_name" (Hugging Face id, not a GGUF), "training_type": exactly "LoRA/QLoRA" (load_in_4bit picks which) | "Full Finetuning" | "Continued Pretraining", "format_type": "auto" (images, audio) | "alpaca" | "chatml" | "sharegpt" | "conversational" | "raw", and "hf_dataset" or "local_datasets" (refs from datasets). Options: max_steps or num_epochs, learning_rate ("2e-4"), batch_size, gradient_accumulation_steps, max_seq_length, load_in_4bit, lora_r, lora_alpha, train_split, hf_token.
+    Text-to-speech (CUDA): orpheus-3b-0.1-ft, csm-1b, Spark-TTS-0.5B or Llama-OuteTTS-1.0-1B, no other. is_dataset_audio true, format_type "auto", hf_dataset (no uploads) and custom_format_mapping {"<column>": "audio" | "text" | "speaker_id"}.
+    kind "diffusion", a LoRA for an image generator: ``config`` has "data_dir", the name of an image dataset.
+    Load the result with load_model(checkpoint=…). Withdraw a start with cancel(kind="training_start", id=start_request_id)."""
     config = dict(config)
-    # validate_only echoes the config, and an id it made up would cancel nothing.
     if kind == "llm" and not validate_only and not config.get("start_request_id"):
         config["start_request_id"] = f"mcp-{secrets.token_hex(8)}"
     validated = _checked_config(config, kind)
     note = None
     if kind == "llm":
-        # A real start gets the same refusals, and a codec TTS model the audio dataset setting it needs.
         validated, note = await _checked_trainable(
             validated, current_caller(), config.get("model_name")
         )
         if validated.is_dataset_audio:
             config["is_dataset_audio"] = True
-    # The start route reads the Hub token from the body, never from the header.
     header_token = current_caller().hf_token
     if header_token and not config.get("hf_token"):
         config["hf_token"] = header_token
@@ -322,7 +288,6 @@ async def start_training(
     start_request_id = opt_text(config.get("start_request_id"))
     try:
         payload = await route_json("POST", TRAINING_ROUTES[kind], json_body = config)
-        # The route refuses some starts with a 200 and status "error".
         raise_for_status_field(payload)
     except ToolError:
         if start_request_id:
@@ -339,7 +304,6 @@ async def start_training(
 
 
 async def _acknowledge_start(start_request_id: str) -> None:
-    # A refused start hides the real run's status until acknowledged; the ack is best effort.
     try:
         await forward(
             current_caller(),
@@ -350,7 +314,6 @@ async def _acknowledge_start(start_request_id: str) -> None:
         pass
 
 
-# Scalars from a run's saved config worth showing; nothing that names a file or a folder.
 RUN_CONFIG_KEYS = (
     "model_name",
     "dataset",
@@ -387,9 +350,7 @@ def _run_fields(row: dict, folders_by_ref: dict[str, str]) -> dict[str, Any]:
 
 
 async def _folders_by_ref(caller: Caller) -> tuple[list[named.Checkpoint], dict[str, str]]:
-    """Run folders keyed by the opaque reference the runs route gives an API key for output_dir."""
     from hub.utils.host_paths import cache_reference
-
     checkpoints, folders = await named.list_checkpoints(caller)
     return checkpoints, {cache_reference(path): folder for folder, path in folders.items()}
 
@@ -406,7 +367,7 @@ async def list_training_runs(
     limit: int = 50,
     offset: int = 0,
 ) -> TrainingRuns:
-    """Training runs, newest first, with each run's folder; with ``run_id``, that run's saved settings and loss curve too. ``include_checkpoints`` lists every checkpoint by the name <<export_model: export_model takes | Unsloth Studio exports it under>>: "<run folder>" for the final weights or "<run folder>/checkpoint-N". ``limit`` is 1 to 200."""
+    """Training runs, newest first; ``run_id`` adds that run's settings and loss curve. ``include_checkpoints`` adds the checkpoint names: "<run folder>" (final) or "<run folder>/checkpoint-N"."""
     caller = current_caller()
     checkpoints, folders_by_ref = await _folders_by_ref(caller)
     limit, offset = max(1, min(limit, 200)), max(0, offset)
@@ -447,7 +408,6 @@ async def list_training_runs(
     )
 
 
-# A run outlives the call that started it and keeps using its key.
 FACTS = {"start_training": {profile.OUTLIVES_CALL}}
 
 TOOLS = ((start_training, WRITES), (list_training_runs, READ_ONLY))

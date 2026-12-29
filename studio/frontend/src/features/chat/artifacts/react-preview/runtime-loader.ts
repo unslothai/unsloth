@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The frame is an opaque origin, so the parent fetches (once per session) and inlines the files.
-
 export type PreviewRuntimeManifest = {
   files: Record<string, { url: string; bytes: number; version: string }>;
   modules: Record<string, string>;
@@ -17,7 +15,6 @@ export function createRuntimeLoader(manifest: PreviewRuntimeManifest, fetchBytes
   const pending = new Map<string, Promise<string>>();
   const order = Object.keys(manifest.files).filter((name) => name !== manifest.tailwind);
 
-  /** File names for `deps` in load order (React always first), and the imports no file provides. */
   const resolve = (deps: readonly string[]): { names: string[]; unknown: string[] } => {
     const wanted = new Set<string>([REACT_FILE]);
     const unknown: string[] = [];
@@ -33,7 +30,7 @@ export function createRuntimeLoader(manifest: PreviewRuntimeManifest, fetchBytes
     const file = manifest.files[name];
     if (!file) throw new Error(`Unknown preview library "${name}"`);
     const bytes = await fetchBytes(file.url);
-    // A stale or wrong path can come back as the app's index.html; never inline that as a script.
+    // A bad path can return index.html (0x3c is '<'); never inline it.
     if (bytes.byteLength !== file.bytes || bytes[0] === 0x3c) {
       throw new Error(`Preview library "${name}" didn't load correctly`);
     }
@@ -44,7 +41,7 @@ export function createRuntimeLoader(manifest: PreviewRuntimeManifest, fetchBytes
     let entry = pending.get(name);
     if (!entry) {
       entry = fetchFile(name);
-      // A failed fetch is forgotten, so Run again retries it.
+      // Forget failures so Run again retries.
       entry.catch(() => pending.delete(name));
       pending.set(name, entry);
     }
@@ -60,7 +57,6 @@ export function createRuntimeLoader(manifest: PreviewRuntimeManifest, fetchBytes
     resolve,
     unknownImports,
     load,
-    /** Every specifier a preview can import, for the unknown-import message. */
     available: Object.keys(manifest.modules),
     tailwind: manifest.tailwind,
   };

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep-newest-N pruning: exact cap, the just-opened file survives, one odd entry cannot stop it."""
-
 import os
 
 import pytest
@@ -48,7 +46,6 @@ def test_a_missing_directory_is_survivable(tmp_path):
 
 @pytest.mark.parametrize("population", [0, 19, 20, 21, 319])
 def test_the_protected_file_counts_toward_the_cap(tmp_path, population):
-    """Prune after the open: the protected file counts toward keep, so the directory settles at keep."""
     _seed(tmp_path, population)
     for load in range(5):
         active = tmp_path / f"llama-active{load}.log"
@@ -60,7 +57,7 @@ def test_the_protected_file_counts_toward_the_cap(tmp_path, population):
 
 
 def test_the_protected_file_survives_even_when_it_sorts_oldest(tmp_path):
-    """The active log is never deleted, even if a clock step makes it sort oldest."""
+    """A clock step may make the active log sort oldest."""
     _seed(tmp_path, 30)
     active = tmp_path / "llama-active.log"
     active.write_text("live", encoding = "utf-8")
@@ -71,8 +68,6 @@ def test_the_protected_file_survives_even_when_it_sorts_oldest(tmp_path):
 
 
 def test_a_dangling_symlink_does_not_disable_retention(tmp_path):
-    """stat() on a broken link raises. One try/except around the whole scan turned that
-    into "never prune this directory again", the growth this helper exists to stop."""
     _seed(tmp_path, 30)
     (tmp_path / "llama-dangling.log").symlink_to(tmp_path / "gone.log")
     prune_log_dir(tmp_path, PATTERN, keep = 5)

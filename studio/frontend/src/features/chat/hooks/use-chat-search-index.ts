@@ -44,19 +44,18 @@ export interface ChatSearchItem {
   id: string;
   title: string;
   userSearchText: string;
-  // Prebuilt so filtering never re-lowercases per keystroke.
   searchText: string;
   createdAt: number;
   updatedAt?: number;
   projectId?: string | null;
   isFork?: boolean;
+  /** Chats whose text is not in here: the server searches them. */
+  unloadedThreadIds?: string[];
 }
 
-// Messages are indexed for the newest threads only; older chats match by title.
 const THREAD_LIMIT = 200;
 const THREADS_PER_BATCH = 20;
 const SEARCH_REBUILD_DEBOUNCE_MS = 300;
-// Past the dialog's 180ms exit, so releasing rows never lands mid-animation.
 const ROW_RELEASE_DELAY_MS = 300;
 
 const BINARY_KEY = /b64|base64|^(images?|audio|video)$/i;
@@ -75,7 +74,7 @@ function searchableText(value: unknown, depth = 0, toolName?: string): string {
     return value.map((v) => searchableText(v, depth + 1)).join(" ");
   }
   if (typeof value === "object") {
-    // Index a widget result by what was shown, not its up-to-1MB UI seed.
+    // Index what a widget result showed, not its up-to-1MB UI seed.
     if (depth === 0 && isMcpUiToolResult(value, toolName ?? "")) {
       return searchableText(value.text, 1);
     }
@@ -88,7 +87,7 @@ function searchableText(value: unknown, depth = 0, toolName?: string): string {
   return "";
 }
 
-// The backend's search view (routes/chat_history.py _search_view_message) keeps only what this reads.
+// Mirrored in routes/chat_history.py by _search_view_message and _searchable_strings.
 function extractText(message: MessageRecord): string {
   const content = message.content;
   const pasted = attachmentsPastedText(message.attachments);
@@ -148,8 +147,6 @@ interface ItemText {
   userSearchText: string;
 }
 
-// Kept behind a closed dialog for RECENT_ITEM_TEXTS_MS: half of it makes a long history's next open
-// about twice as slow. In chars: V8 needs 1 byte per char, 2 with any non-Latin one.
 const MAX_RECENT_ITEM_TEXT_CHARS = 16_000_000;
 const RECENT_ITEM_TEXTS_MS = 10 * 60_000;
 
@@ -160,7 +157,7 @@ function forgetItemTexts(): void {
   itemTexts = new Map();
 }
 
-// A new map per auth session, so a build that began in an older one cannot store into it.
+// A new map per auth session, so an older session's build cannot store into it.
 function readItemTexts(): Map<string, ItemText> {
   if (itemTextsEpoch !== getAuthSessionEpoch()) {
     itemTextsEpoch = getAuthSessionEpoch();
@@ -204,8 +201,9 @@ function sameIds(a: string[], b: string[]): boolean {
 async function listSearchMessages(
   threadIds: string[],
   known: ReadonlyMap<string, string>,
+  obsolete: () => boolean,
 ): Promise<ChatSearchMessages> {
-  // One response for every thread can pass V8's string cap and then fails whole.
+  // One response for every thread can exceed V8's string cap and fail whole.
   const chunks: string[][] = [];
   for (let i = 0; i < threadIds.length; i += THREADS_PER_BATCH) {
     chunks.push(threadIds.slice(i, i + THREADS_PER_BATCH));
@@ -213,7 +211,7 @@ async function listSearchMessages(
   const messages: ChatSearchMessages["messages"] = new Map();
   const revisions: ChatSearchMessages["revisions"] = new Map();
   for (const batch of await Promise.all(
-    chunks.map((ids) => batchListChatSearchMessages(ids, known).catch(() => null)),
+    chunks.map((ids) => batchListChatSearchMessages(ids, known, obsolete).catch(() => null)),
   )) {
     for (const [id, list] of batch?.messages ?? []) messages.set(id, list);
     for (const [id, revision] of batch?.revisions ?? []) {
@@ -223,11 +221,28 @@ async function listSearchMessages(
   return { messages, revisions };
 }
 
-function buildItemText(
+const WORK_SLICE_MS = 8;
+
+function workSlices(): () => Promise<void> | undefined {
+  let start = performance.now();
+  return () => {
+    if (performance.now() - start <= WORK_SLICE_MS) return undefined;
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        start = performance.now();
+        resolve();
+      }, 0);
+    });
+  };
+}
+
+async function buildItemText(
   title: string,
   threadIds: string[],
   messagesByThread: ReadonlyMap<string, MessageRecord[]>,
-): Pick<ItemText, "empty" | "searchText" | "userSearchText"> {
+  pause: () => Promise<void> | undefined,
+  obsolete: () => boolean,
+): Promise<Pick<ItemText, "empty" | "searchText" | "userSearchText">> {
   const merged: MessageRecord[] = [];
   for (const tid of threadIds) {
     const arr = messagesByThread.get(tid);
@@ -239,6 +254,9 @@ function buildItemText(
   const userParts: string[] = [folded];
   const allParts: string[] = [folded];
   for (const m of merged) {
+    const turn = pause();
+    if (turn) await turn;
+    if (obsolete()) break;
     const raw = extractText(m);
     if (!raw) continue;
     const text = foldSearchText(raw);
@@ -262,7 +280,6 @@ interface ChatSearchIndexBuild {
 export async function buildChatSearchIndex(
   obsolete = () => false,
 ): Promise<ChatSearchIndexBuild> {
-  // Archived ones too: the dialog asks for this list at the same moment, so one request serves both.
   const listed = await listStoredChatThreads({ includeArchived: true });
   const active = listed.filter((thread) => !thread.archived);
 
@@ -341,12 +358,13 @@ export async function buildChatSearchIndex(
   const { messages: messagesByThread, revisions } = await listSearchMessages(
     loadedThreadIds,
     known,
+    obsolete,
   );
   const unchanged = (id: string) =>
     !messagesByThread.has(id) &&
     revisions.has(id) &&
     revisions.get(id) === known.get(id);
-  // One side of a compare chat changed: its text needs the other side's messages too.
+  // A changed compare side means refetching the unchanged side's messages too.
   const otherSides: string[] = [];
   for (const [key, text] of reusable) {
     if (text.threadIds.every(unchanged)) continue;
@@ -354,7 +372,7 @@ export async function buildChatSearchIndex(
     otherSides.push(...text.threadIds.filter(unchanged));
   }
   if (otherSides.length > 0 && !obsolete()) {
-    const sides = await listSearchMessages(otherSides, new Map());
+    const sides = await listSearchMessages(otherSides, new Map(), obsolete);
     for (const id of otherSides) revisions.delete(id);
     for (const [id, list] of sides.messages) messagesByThread.set(id, list);
     for (const [id, revision] of sides.revisions) revisions.set(id, revision);
@@ -382,16 +400,15 @@ export async function buildChatSearchIndex(
 
   const results: ChatSearchItem[] = [];
   const nextTexts = new Map<string, ItemText>();
-  let sliceStart = performance.now();
+  const pause = workSlices();
   for (const [key, { item, threadIds }] of itemThreadIds) {
-    if (performance.now() - sliceStart > 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      sliceStart = performance.now();
-    }
+    const turn = pause();
+    if (turn) await turn;
     if (obsolete()) return { items: [], complete: false };
     const loaded = threadIds.filter((id) => loadedIds.has(id));
     const kept = reusable.get(key);
-    const text = kept ?? buildItemText(item.title, loaded, messagesByThread);
+    const text = kept ?? (await buildItemText(item.title, loaded, messagesByThread, pause, obsolete));
+    if (obsolete()) return { items: [], complete: false };
     for (const id of loaded) messagesByThread.delete(id);
     if (kept) {
       nextTexts.set(key, kept);
@@ -408,6 +425,9 @@ export async function buildChatSearchIndex(
       ...item,
       userSearchText: text.userSearchText,
       searchText: text.searchText,
+      ...(loaded.length < threadIds.length && {
+        unloadedThreadIds: threadIds.filter((id) => !loadedIds.has(id)),
+      }),
     });
   }
   if (!obsolete() && readItemTexts() === keptTexts) itemTexts = nextTexts;
@@ -421,10 +441,9 @@ const MAX_CACHED_SEARCH_TEXT_CHARS = 4_000_000;
 let cachedIndex: ChatSearchItem[] | null = null;
 let cachedIndexEpoch = -1;
 
-// Scoped to the auth session: a second account must never see the previous user's chats.
+// A second account must never see the previous user's chats.
 function readCachedIndex(): ChatSearchItem[] | null {
   if (cachedIndexEpoch !== getAuthSessionEpoch()) {
-    // -1 means nothing cached yet.
     if (cachedIndexEpoch !== -1) forgetChatSearchHasRows();
     cachedIndex = null;
     cachedIndexEpoch = getAuthSessionEpoch();
@@ -444,12 +463,11 @@ export function writeCachedIndex(next: ChatSearchItem[] | null): void {
     next !== null && cachedSearchTextChars(next) > MAX_CACHED_SEARCH_TEXT_CHARS
       ? null
       : next;
-  // An invalidation keeps a ROWS answer, but an EMPTY one may be about to gain a chat.
+  // An invalidation keeps a "has rows" hint but forgets an "empty" one.
   if (next !== null) rememberChatSearchHasRows(next.length > 0);
   else if (chatSearchHadRows() === false) forgetChatSearchHasRows();
 }
 
-// A partial build is not an answer about whether history has rows.
 export function publishChatSearchBuild(
   build: ChatSearchIndexBuild,
 ): ChatSearchItem[] {
@@ -464,7 +482,7 @@ export function publishChatSearchBuild(
   return build.items;
 }
 
-// Stream chunks may join a structural refresh deadline but must not keep moving it.
+// Stream chunks must not keep postponing a pending structural refresh.
 export function shouldPostponeSearchRebuild(
   structuralRebuildPending: boolean,
   event: Event,
@@ -474,7 +492,6 @@ export function shouldPostponeSearchRebuild(
 
 const SEARCH_SESSION_CHANGED_EVENT = "unsloth-chat-search-session-changed";
 
-// Other tabs and API clients change history without notifying this document.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     // An account switch elsewhere arrives only as a storage write.
@@ -493,14 +510,12 @@ if (typeof window !== "undefined") {
     writeCachedIndex(null);
     window.dispatchEvent(new Event(CHAT_HISTORY_UPDATED_EVENT));
   });
-  // The hint outlives the page, so logout clears it for the next account.
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     forgetItemTexts();
     forgetChatSearchHasRows();
   });
 }
 
-// Readable during render so the dialog sizes before its opening paint. null = unknown.
 export function chatSearchIndexHasRows(): boolean | null {
   const cached = readCachedIndex();
   if (cached !== null) return cached.length > 0;
@@ -517,7 +532,7 @@ export function useChatSearchIndex(enabled: boolean): {
   const [loading, setLoading] = useState(false);
   const requestSeqRef = useRef(0);
 
-  // Discard in the opening render: an effect runs after commit, painting stale rows first.
+  // Discard during render: an effect runs after commit and would paint stale rows.
   const [wasEnabled, setWasEnabled] = useState(enabled);
   if (enabled !== wasEnabled) {
     setWasEnabled(enabled);
@@ -530,7 +545,6 @@ export function useChatSearchIndex(enabled: boolean): {
   useEffect(() => {
     if (!enabled) {
       setLoading(false);
-      // Release after the exit animation, not in the closing render.
       let release: ReturnType<typeof setTimeout> | null = null;
       const scheduleRelease = () => {
         // Never postponed: a stream invalidates per chunk.
@@ -572,7 +586,6 @@ export function useChatSearchIndex(enabled: boolean): {
           if (cancelled || seq !== requestSeqRef.current) return;
           if (epoch !== getAuthSessionEpoch()) return;
           const result = publishChatSearchBuild(build);
-          // A build older than the history event does not satisfy it.
           if (debounceTimer === null) {
             rebuildPending = false;
             structuralRebuildPending = false;
@@ -581,7 +594,7 @@ export function useChatSearchIndex(enabled: boolean): {
         })
         .catch(() => {
           if (cancelled || seq !== requestSeqRef.current) return;
-          // A failed rebuild must not keep the stale snapshot, which may list deleted chats.
+          // A failed rebuild must not keep a snapshot listing deleted chats.
           if (rebuildPending) writeCachedIndex(null);
           setItems(readCachedIndex() ?? []);
         })
@@ -612,7 +625,6 @@ export function useChatSearchIndex(enabled: boolean): {
       }, SEARCH_REBUILD_DEBOUNCE_MS);
     };
 
-    // Rows belong to the previous account: drop them and retire any in-flight build.
     const onSessionChanged = () => {
       if (cancelled) return;
       if (debounceTimer !== null) {
@@ -630,7 +642,7 @@ export function useChatSearchIndex(enabled: boolean): {
     return () => {
       cancelled = true;
       if (debounceTimer !== null) clearTimeout(debounceTimer);
-      // Closing cancels a queued rebuild, so drop the stale snapshot; rows stay for the exit.
+      // Closing cancels a queued rebuild: drop the cache, keep rows for exit.
       if (rebuildPending) writeCachedIndex(null);
       onItemTextsUnused();
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, scheduleRebuild);

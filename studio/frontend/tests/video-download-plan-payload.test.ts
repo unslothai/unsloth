@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** /video/download-plan refuses an unsupported precision, so the plan must carry it or GBs
- * get staged before the load refuses. */
+/** /video/download-plan refuses unsupported precision; omit it and GBs stage before load refuses. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -35,7 +34,7 @@ test("the staged plan pins its controls through the eventual load", () => {
     source.indexOf("const loadOrStage = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
   );
-  const advancedAt = flow.indexOf("const advanced = currentLoadAdvanced(opts.kind, familyOverrideRequired);");
+  const advancedAt = flow.indexOf("let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);");
   const planAt = flow.indexOf("await getVideoDownloadPlan({");
   assert.ok(advancedAt >= 0, "the staged flow must compute the advanced snapshot");
   assert.ok(planAt >= 0, "the staged flow must request the download plan");
@@ -44,6 +43,15 @@ test("the staged plan pins its controls through the eventual load", () => {
   assert.ok(source.includes("pending.opts, pending.advanced"));
 
   assert.match(flow, /handleLoadRef\.current\(repoId, opts, advanced[,)]/);
+});
+
+test("nothing downloads before its size was accepted, or when no size could be read", () => {
+  const flow = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("// A GGUF pick can arrive"));
+  const asked = flow.indexOf("const choice = await requestConsent({");
+  assert.ok(asked > 0 && asked < flow.indexOf("stage(entries);"));
+  assert.match(flow, /if \(!choice\) \{\s*setPlannedPrecisionOptions\(null\);\s*return false;/);
+  assert.equal(flow.match(/advanced = \{ \.\.\.advanced, local_files_only: true \};/g)?.length, 2);
+  assert.ok(source.includes("local_files_only: advanced.local_files_only,"));
 });
 
 test("the video picker resolves the full GGUF footprint", () => {
@@ -56,7 +64,6 @@ test("the staged plan carries the memory request too", () => {
 });
 
 test("the selected H3 task reaches both the plan and the load", () => {
-  // The STAGING plan, not the earlier footprint probe call for a named GGUF file.
   const flow = source.slice(
     source.indexOf("const loadOrStage = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
@@ -76,7 +83,7 @@ test("the selected H3 task reaches both the plan and the load", () => {
 });
 
 test("a routed H3 pipeline pick asks for the task instead of loading a default", () => {
-  // A ?model= pick from chat calls loadOrStage directly, so it needs the same H3 interception.
+  // A ?model= pick calls loadOrStage directly, so it needs H3 interception too.
   const routeEffect = source.slice(
     source.indexOf("const pick = diffusionRoutePick("),
     source.indexOf("const chooseH3Task = useCallback"),

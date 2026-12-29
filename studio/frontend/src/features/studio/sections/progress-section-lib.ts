@@ -51,8 +51,7 @@ export function sessionStepsPerSecond(
   return sessionSteps / elapsedSeconds;
 }
 
-/** Steps per second implied by the backend's ETA, which times the steps after the session's first one (its
- * compile and autotuning can take minutes); null when there is no ETA or no step left. */
+/** The backend's ETA covers steps after the session's first, whose compile and autotuning can take minutes. */
 export function etaStepsPerSecond(
   currentStep: number,
   totalSteps: number,

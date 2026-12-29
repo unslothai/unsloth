@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Codex text: message events or completed items, not response_item (injected context),
-except the user's ``!`` shell records, which exist only there."""
+"""Codex text comes from message events or completed items; response_item is injected context, except ! shell."""
 
 from __future__ import annotations
 
@@ -298,8 +297,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if not isinstance(payload, dict):
             continue
         kind = (line.get("type"), payload.get("type"))
-        # Thread + origin file + ordinal: a revert's inherited messages keep their ids, and a fork
-        # (another thread) gets its own, since message ids are unique across threads.
+        # Reverts keep inherited message ids; forks get new ones, as ids are unique across threads.
         message_id = stable_id("codex", session_id, origin, str(ordinal), length = 16)
         item = payload.get("item") if kind == ("event_msg", "item_completed") else None
         if kind == ("response_item", "message") and payload.get("role") == "user":

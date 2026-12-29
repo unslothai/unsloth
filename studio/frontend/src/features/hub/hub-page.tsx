@@ -3,7 +3,8 @@
 
 import type { PipelineType } from "@huggingface/hub";
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { matchesHubAudioTask } from "@/lib/hub-audio-task";
+import type { AudioTool } from "../audio/model-tools";
+import { hubTasksForTool, matchesHubAudioTask } from "@/lib/hub-audio-task";
 import { useHfEndpoint, useHubSource } from "@/lib/hf-endpoint";
 import { usePlatformStore } from "@/config/env";
 import {
@@ -98,6 +99,7 @@ import { ModelsToolbar } from "./catalog/models-toolbar";
 import { NpuCatalogList } from "./catalog/npu-catalog-list";
 import { NpuModelDetail } from "./catalog/npu-model-detail";
 import { OnDeviceFoldersDialog } from "./catalog/on-device-folders-dialog";
+import { useAudioCppModels } from "./hooks/use-audio-cpp-models";
 import { useDiscoverSearch } from "./hooks/use-discover-search";
 import { useFeedWriteBack } from "./hooks/use-feed-write-back";
 import { useHiddenEmbeddingModelIds } from "./hooks/use-hidden-embedding-models";
@@ -127,6 +129,7 @@ import {
   isConfiguredHiddenModelId,
   isHiddenModelId,
 } from "./lib/hidden-models";
+import { resultServesTool, withAudioCppResults } from "./lib/audio-cpp-models";
 import { inventoryRowMatches } from "./lib/inventory-search";
 import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
@@ -199,8 +202,6 @@ function isDiffusionRow(row: DiscoverRow): boolean {
   return row.capabilities.some((c) => c.key === "diffusion");
 }
 
-// Recommended curates browsing to logo'd models plus well-liked iconless ones, and to well-liked
-// checkpoints; a typed search and every other format show all matches.
 function matchesDiscoverFormat(
   result: HfModelResult,
   format: ModelFormatFilter,
@@ -295,7 +296,6 @@ function buildFocusedHeading({
   return isDataset ? "Datasets" : "Models";
 }
 
-// "All models" defaults to split layout; the choice persists across sessions.
 function readAllModelsViewPreference(): AllModelsView {
   if (typeof window === "undefined") {
     return "split";
@@ -359,7 +359,6 @@ function useModelsTabState(): {
   const navigate = useNavigate();
   const search = useSearch({ from: "/hub" });
   const urlTab: ModelsTab | null = search.tab ?? null;
-  // Opening the Hub without an explicit ?tab= always lands on Discover; the last tab is not remembered.
   const tab = urlTab ?? "discover";
 
   useEffect(() => {
@@ -435,7 +434,6 @@ export function ModelsPage() {
   const signalReady = useAppShellReadySignal();
   const navigate = useNavigate();
   const gpu = useGpuInfo();
-  // Use the saved VRAM budget so the fit filter matches the badges.
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   const inferenceGpu = useInferenceGpuInfo();
   // Audio runs load on the Audio page, so its placement decides how audio.cpp quants are judged.
@@ -454,8 +452,6 @@ export function ModelsPage() {
     catalog: VIDEO_CATALOG,
     gpu: videoGpu,
   });
-  // Judge fit by the runtime that places the row: media repos use the diffusion planner's rule,
-  // everything else the GGUF backend's inventory.
   const rowFitsDevice = useCallback(
     (result: HfModelResult) => {
       const page = studioPageForTask(result.pipelineTag);
@@ -622,7 +618,6 @@ export function ModelsPage() {
     () => findChannel(DEFAULT_DISCOVER_CHANNEL)?.sort ?? "trendingScore",
   );
   const [direction, setDirection] = useState<HfSortDirection>("desc");
-  // Null until the user picks: then Unsloth's uploads, or every uploader once a search is typed.
   const [uploaderPick, setUploaderPick] = useState<HubUploader[] | null>(null);
   // Until the popover's first change from the defaults, a capability pick keeps just that one.
   const [firstPickArmed, setFirstPickArmed] = useState(true);
@@ -658,7 +653,6 @@ export function ModelsPage() {
     hubSearch.kind === "datasets" ? "datasets" : "models";
   const [resourceType, setResourceType] =
     useState<ResourceTypeFilter>(urlResourceType);
-  // Resync on URL kind change (back/forward); it is only seeded on mount.
   const syncedUrlKind = useRef(urlResourceType);
   useEffect(() => {
     if (syncedUrlKind.current === urlResourceType) {
@@ -713,7 +707,6 @@ export function ModelsPage() {
             model.id === urlNpu && (isDiscoverTab || model.downloaded),
         ) ?? null)
       : null;
-  // A shared ?npu link opens on whatever filter the tab had; switch once, then leaving NPU closes it.
   const [npuLinkShown, setNpuLinkShown] = useState<string | null>(null);
   const npuLinkPending =
     urlNpu !== npuLinkShown &&
@@ -728,7 +721,6 @@ export function ModelsPage() {
     if (!urlNpu) setNpuLinkShown(null);
     else if (showNpuCatalog) setNpuLinkShown(urlNpu);
   }, [showNpuCatalog, urlNpu]);
-  // Leaving the NPU list (format, tab, kind) or losing the row closes its pane.
   useEffect(() => {
     if (
       !urlNpu ||
@@ -785,21 +777,32 @@ export function ModelsPage() {
   const [storedSearchFilters, setSearchFilters] = useState<ModelSearchFilters>(
     {},
   );
-  // Several capabilities show models with any of them; none shows every model.
   const [capabilityFilters, setCapabilityFilters] = useState<
     HubCapabilityFilter[]
   >([]);
-  // Pipeline tasks from an audio page's Search Hub link; they apply while the Audio filter is on.
   const [linkedAudioTask, setLinkedAudioTask] = useState<
     PipelineType[] | null
   >(null);
+  const [linkedAudioTool, setLinkedAudioTool] = useState<AudioTool | null>(null);
+  const resetDiscoverFilters = useCallback(() => {
+    setCapabilityFilters([]);
+    setDatasetModalities([]);
+    setSearchFilters({});
+    setUploaderPick(null);
+    setFirstPickArmed(true);
+  }, []);
+  const applyChannel = useCallback((id: ChannelId) => {
+    const preset = findChannel(id);
+    if (!preset) return;
+    setDiscoverFormat(preset.format);
+    setSortBy(preset.sort);
+    setDirection("desc");
+  }, []);
   const [allModelsView, setAllModelsViewState] = useState<AllModelsView>(
     readAllModelsViewPreference,
   );
   const isCompactViewport = useIsCompact();
-  // The split view's auto-picked first row; an explicit selection or leaving split clears it.
   const autoPreviewIdRef = useRef<string | null>(null);
-  // Remembers the last non-split view so "Back to Hub" drops into the prior browsing layout.
   const lastNonSplitViewRef = useRef<AllModelsView>("two");
   const setAllModelsView = useCallback(
     (view: AllModelsView) => {
@@ -842,7 +845,6 @@ export function ModelsPage() {
   const focusTabOnMount = useRef<ModelsTab | null>(null);
   const handleTabChange = useCallback(
     (next: ModelsTab) => {
-      // On compact screens the tab switch mounts the toolbar in the incoming pane.
       focusTabOnMount.current =
         isCompactViewport &&
         next !== tab &&
@@ -886,17 +888,10 @@ export function ModelsPage() {
       if (next === resourceType) return;
       setResourceType(next);
       setDownloadedFormat("all");
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
-      setUploaderPick(null);
-      setFirstPickArmed(true);
+      resetDiscoverFilters();
       setSortBrowseActive(false);
       if (next === "models") {
-        const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-        setDiscoverFormat(preset?.format ?? "recommended");
-        setSortBy(preset?.sort ?? "trendingScore");
-        setDirection("desc");
+        applyChannel(DEFAULT_DISCOVER_CHANNEL);
       }
       void navigate({
         to: "/hub",
@@ -909,23 +904,14 @@ export function ModelsPage() {
         replace: true,
       });
     },
-    [resourceType, navigate],
+    [resourceType, navigate, applyChannel, resetDiscoverFilters],
   );
 
   const handleOpenList = useCallback(
     (section: HubSection) => {
       if (urlSection === section) return;
-      const preset = findChannel(SECTION_TO_CHANNEL[section]);
-      if (preset) {
-        setDiscoverFormat(preset.format);
-        setSortBy(preset.sort);
-        setDirection("desc");
-      }
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
-      setUploaderPick(null);
-      setFirstPickArmed(true);
+      applyChannel(SECTION_TO_CHANNEL[section]);
+      resetDiscoverFilters();
       setSortBrowseActive(false);
       // An active query outranks the section in `mode`, hiding the curated list.
       setQuery("");
@@ -934,38 +920,24 @@ export function ModelsPage() {
         search: (prev) => ({ ...prev, section, model: undefined }),
       });
     },
-    [urlSection, navigate],
+    [urlSection, navigate, applyChannel, resetDiscoverFilters],
   );
   const handleBackToFeed = useCallback(() => {
-    const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-    setDiscoverFormat(preset?.format ?? "recommended");
-    setSortBy(preset?.sort ?? "trendingScore");
-    setDirection("desc");
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
+    applyChannel(DEFAULT_DISCOVER_CHANNEL);
+    resetDiscoverFilters();
     setSortBrowseActive(false);
     void navigate({
       to: "/hub",
       search: (prev) => ({ ...prev, section: undefined }),
     });
-  }, [navigate]);
+  }, [navigate, applyChannel, resetDiscoverFilters]);
   const handleResetToDiscover = useCallback(() => {
-    const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
     setModelsTab("discover");
     setResourceType("models");
     setQuery("");
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
+    resetDiscoverFilters();
     setDownloadedFormat("all");
-    setDiscoverFormat(preset?.format ?? "recommended");
-    setSortBy(preset?.sort ?? "trendingScore");
-    setDirection("desc");
+    applyChannel(DEFAULT_DISCOVER_CHANNEL);
     setSortBrowseActive(false);
     void navigate({
       to: "/hub",
@@ -978,12 +950,12 @@ export function ModelsPage() {
         kind: undefined,
       }),
     });
-  }, [navigate, setModelsTab]);
+  }, [navigate, setModelsTab, applyChannel, resetDiscoverFilters]);
 
-  // A capability link opens the sorted Discover list with that filter on (the feed ignores it).
-  // The param is consumed so later filter changes stick and a repeat link re-applies.
+  // The capability param is consumed so later filter changes stick and a repeat link re-applies.
   const urlCapability = hubSearch.capability ?? null;
   const urlTaskKey = hubSearch.audioTask?.join("|") ?? "";
+  const urlAudioTool = hubSearch.audioTool ?? null;
   useEffect(() => {
     if (!urlCapability) return;
     setResourceType("models");
@@ -991,13 +963,17 @@ export function ModelsPage() {
     setDiscoverFormat("all");
     setCapabilityFilters([urlCapability]);
     setLinkedAudioTask(
-      urlCapability === "audio" && urlTaskKey
-        ? (urlTaskKey.split("|") as PipelineType[])
-        : null,
+      urlAudioTool
+        ? [...hubTasksForTool(urlAudioTool)]
+        : urlCapability === "audio" && urlTaskKey
+          ? (urlTaskKey.split("|") as PipelineType[])
+          : null,
     );
+    setLinkedAudioTool(urlAudioTool);
     setSortBrowseActive(true);
-    // The media pages run curated Unsloth uploads, so start there.
-    setUploaderPick([...UNSLOTH_UPLOADER]);
+    setUploaderPick([
+      ...(urlCapability === "audio" ? HUB_UPLOADERS : UNSLOTH_UPLOADER),
+    ]);
     setFirstPickArmed(false);
     void navigate({
       to: "/hub",
@@ -1007,15 +983,16 @@ export function ModelsPage() {
         kind: undefined,
         capability: undefined,
         audioTask: undefined,
+        audioTool: undefined,
         section: undefined,
         model: undefined,
       }),
       replace: true,
     });
-  }, [urlCapability, urlTaskKey, navigate]);
-  // Picking another filter drops the link's tasks, so returning to Audio shows every audio model.
+  }, [urlCapability, urlTaskKey, urlAudioTool, navigate]);
   if (!capabilityFilters.includes("audio") && linkedAudioTask !== null) {
     setLinkedAudioTask(null);
+    setLinkedAudioTool(null);
   }
 
   const handleSortChange = useCallback(
@@ -1073,6 +1050,21 @@ export function ModelsPage() {
           : "feed"
     : "search";
   const isFeedMode = mode === "feed";
+  if (isFeedMode && linkedAudioTool !== null) {
+    setLinkedAudioTask(null);
+    setLinkedAudioTool(null);
+  }
+  const showsAudioCpp =
+    isModelDiscover &&
+    mode === "search" &&
+    ownerScope === "all" &&
+    hubSource !== "modelscope" &&
+    !hasSearchFilters;
+  const audioCppOnly =
+    showsAudioCpp &&
+    linkedAudioTool !== null &&
+    capabilityFilters.length === 1 &&
+    hubTasksForTool(linkedAudioTool).length === 0;
   const isChannelListMode = mode === "channel-list";
   const isSortBrowseMode =
     sortBrowseActive && isModelDiscover && !hasQuery && urlSection == null;
@@ -1088,11 +1080,9 @@ export function ModelsPage() {
   const effectiveSort: HfSortKey =
     isDatasetMode && requestedSort === "fresh" ? "createdAt" : requestedSort;
   const effectiveDirection: HfSortDirection = isFeedMode ? "desc" : direction;
-  // The format dropdown always filters the visible list, including the feed's "Latest" list, so
-  // the default (Recommended) hides unrunnable checkpoints and picking a format changes the rows.
   const effectiveDiscoverFormat: ModelFormatFilter = deferredFormatFilter;
   const checkpointQuantFormats = gpu.checkpointQuantFormats;
-  // Image / video NVFP4 also needs the build's NVFP4 switch: the backend refuses *-NVFP4 diffusion repos while it is off.
+  // The backend refuses *-NVFP4 diffusion repos while the build's NVFP4 switch is off.
   const diffusionQuantFormats = useMemo(
     () =>
       gpu.nvfp4Diffusion
@@ -1117,7 +1107,7 @@ export function ModelsPage() {
     };
   }, [liveListChannel, widenRecommendedChannel]);
 
-  // checkpointQuantFormats is a superset of diffusionQuantFormats, so this never skips a row the list shows.
+  // checkpointQuantFormats is a superset of diffusionQuantFormats, so no listed row is skipped.
   const searchBrowsing = debouncedQuery.trim() === "";
   // Keyed by contents: a system poll hands out a new array, which would restart the search.
   const quantFormatsKey = checkpointQuantFormats.join(",");
@@ -1155,7 +1145,7 @@ export function ModelsPage() {
   } = useDiscoverSearch({
     debouncedQuery,
     accessToken: apiHfToken,
-    isDiscoverTab: isDiscoverTab && !showNpuCatalog,
+    isDiscoverTab: isDiscoverTab && !showNpuCatalog && !audioCppOnly,
     isDatasetMode,
     sortBy: effectiveSort,
     direction: effectiveDirection,
@@ -1173,13 +1163,23 @@ export function ModelsPage() {
   const cachedListEntry = useHubFeedStore((state) =>
     liveListChannel ? state.channels[liveListChannel.id] : undefined,
   );
-  const visibleResults =
+  const audioCppModels = useAudioCppModels({
+    active: showsAudioCpp,
+    audioFilter: capabilityFilters.includes("audio"),
+    query: debouncedQuery,
+    tool: linkedAudioTool,
+  });
+  const listedResults =
     !hasSearchFilters &&
     results.length === 0 &&
     liveListChannel &&
     isChannelEntryFresh(cachedListEntry, liveListChannel.id, tokenFingerprint)
       ? (cachedListEntry?.results ?? results)
       : results;
+  const visibleResults = useMemo(
+    () => withAudioCppResults(listedResults, audioCppModels.results),
+    [listedResults, audioCppModels.results],
+  );
 
   useFeedWriteBack({
     channelId: hasSearchFilters ? null : liveListChannel?.id ?? null,
@@ -1202,6 +1202,7 @@ export function ModelsPage() {
   } = useHubInventory({
     kind: isDatasetMode ? "datasets" : "models",
     includeUnslothModels: true,
+    includeUmbrellaFolders: true,
   });
 
   const reloadReadySent = useRef(false);
@@ -1321,10 +1322,15 @@ export function ModelsPage() {
             (key) =>
               matchesHubCapability(row, key) &&
               (key !== "audio" ||
-                matchesHubAudioTask(row.result.pipelineTag, linkedAudioTask)),
+                (linkedAudioTool === null || !showsAudioCpp
+                  ? matchesHubAudioTask(row.result.pipelineTag, linkedAudioTask)
+                  : resultServesTool(
+                      row.result,
+                      linkedAudioTool,
+                      audioCppModels.catalog,
+                    ))),
           )) &&
         (!activeChannel?.finetunableOnly || isUnslothFinetunable(row.result)) &&
-        // Models on disk stay visible regardless of fit, matching the chat selector.
         (!fitOnDeviceOnly ||
           row.isAvailableOnDevice ||
           rowFitsDevice(row.result)),
@@ -1340,13 +1346,16 @@ export function ModelsPage() {
     diffusionQuantFormats,
     deferredCapabilityFilters,
     linkedAudioTask,
+    linkedAudioTool,
+    showsAudioCpp,
+    audioCppModels.catalog,
     activeChannel,
     fitOnDeviceOnly,
   ]);
 
   const listRows = filteredDiscoverRows;
 
-  const hubFeed = useHubFeed({
+  const trendingFeed = useHubFeed({
     accessToken: apiHfToken,
     online,
     enabled: isFeedMode,
@@ -1356,7 +1365,7 @@ export function ModelsPage() {
   const feedTrendingRows = useMemo(
     () =>
       buildDiscoverRows(
-        hubFeed.trending.results,
+        trendingFeed.results,
         effectiveCachedRows,
         effectiveLocalRows,
       )
@@ -1378,7 +1387,6 @@ export function ModelsPage() {
                 loadsCpuCheckpoints,
               ),
         )
-        // Same fit filter as the main Discover list, so the feed carousel honors the toggle too.
         .filter(
           (row) =>
             !fitOnDeviceOnly ||
@@ -1393,7 +1401,7 @@ export function ModelsPage() {
       loadsCpuCheckpoints,
       budgetFraction,
       rowFitsDevice,
-      hubFeed.trending.results,
+      trendingFeed.results,
       hiddenEmbeddingModelIds,
       modelDiscoveryInventorySignature,
       fitOnDeviceOnly,
@@ -1510,7 +1518,6 @@ export function ModelsPage() {
     ],
   );
 
-  // Exclude infra/hidden models so the header count matches the On Device list.
   const visibleCachedCount = useMemo(
     () =>
       effectiveCachedRows.filter(
@@ -1574,22 +1581,11 @@ export function ModelsPage() {
       setInventoryCapabilities([]);
       setInventoryFirstPickArmed(true);
     }
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
-  }, [isDiscoverTab, urlSection, navigate]);
+    resetDiscoverFilters();
+  }, [isDiscoverTab, urlSection, navigate, resetDiscoverFilters]);
   const handleResetInventoryFilters = useCallback(() => {
     setInventoryCapabilities([]);
     setInventoryFirstPickArmed(true);
-  }, []);
-  const handleResetPopoverFilters = useCallback(() => {
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
   }, []);
   const handleDiscoverFetchIntent = useCallback(() => {
     setDiscoverFetchIntent((value) => value + 1);
@@ -1634,6 +1630,8 @@ export function ModelsPage() {
     filteredLocalRows,
     downloadedReady,
     results: selectionResults,
+    audioCatalog: audioCppModels.catalog,
+    audioTool: linkedAudioTool,
     accessToken: apiHfToken,
     online,
   });
@@ -1669,21 +1667,12 @@ export function ModelsPage() {
     setRunConfigOpening(null);
     setDefaultConfig(null);
     autoPreviewIdRef.current = null;
-    // From split view, "Back to Hub" returns to the main hub feed (not the filtered list): leave
-    // split mode, reset discover state, and clear the inline preview and channel.
     if (allModelsView === "split" && !isCompactViewport) {
       const next = lastNonSplitViewRef.current;
       setAllModelsViewState(next);
       writeAllModelsViewPreference(next);
-      const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-      setDiscoverFormat(preset?.format ?? "recommended");
-      setSortBy(preset?.sort ?? "trendingScore");
-      setDirection("desc");
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
-      setUploaderPick(null);
-      setFirstPickArmed(true);
+      applyChannel(DEFAULT_DISCOVER_CHANNEL);
+      resetDiscoverFilters();
       setSortBrowseActive(false);
       setQuery("");
       void navigate({
@@ -1696,7 +1685,14 @@ export function ModelsPage() {
       to: "/hub",
       search: (prev) => ({ ...prev, model: undefined }),
     });
-  }, [navigate, allModelsView, isCompactViewport, runConfigOpenCoordinator]);
+  }, [
+    navigate,
+    allModelsView,
+    isCompactViewport,
+    runConfigOpenCoordinator,
+    applyChannel,
+    resetDiscoverFilters,
+  ]);
   const handleQueryChange = useCallback(
     (next: string) => {
       focusSearchOnMount.current =
@@ -1705,18 +1701,9 @@ export function ModelsPage() {
           ? next
           : null;
       if (next.trim() === "") {
-        const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-        setCapabilityFilters([]);
-        setDatasetModalities([]);
-        setSearchFilters({});
-        setUploaderPick(null);
-        setFirstPickArmed(true);
+        applyChannel(DEFAULT_DISCOVER_CHANNEL);
+        resetDiscoverFilters();
         setSortBrowseActive(false);
-        if (preset) {
-          setDiscoverFormat(preset.format);
-          setSortBy(preset.sort);
-          setDirection("desc");
-        }
       } else if (query.trim() === "") {
         // A new search starts on every uploader (Unsloth's still listed first), whatever was picked.
         setUploaderPick(null);
@@ -1737,7 +1724,16 @@ export function ModelsPage() {
       }
       setQuery(next);
     },
-    [isCompactViewport, query, urlSection, urlModel, urlNpu, navigate],
+    [
+      isCompactViewport,
+      query,
+      urlSection,
+      urlModel,
+      urlNpu,
+      navigate,
+      applyChannel,
+      resetDiscoverFilters,
+    ],
   );
 
   useEffect(() => {
@@ -1777,7 +1773,6 @@ export function ModelsPage() {
     }
   }, [allModelsView]);
 
-  // Narrowing below lg drops the auto-picked preview so the rows show; a model the user opened stays.
   useEffect(() => {
     if (!isCompactViewport || allModelsView !== "split") return;
     if (!urlModel || urlModel !== autoPreviewIdRef.current) return;
@@ -1789,11 +1784,8 @@ export function ModelsPage() {
     });
   }, [isCompactViewport, allModelsView, urlModel, navigate]);
 
-  // Split view previews the first row so the detail pane isn't empty. Feed mode included: split
-  // view shows only the master list, so its first row lands on a real README, not a placeholder.
   useEffect(() => {
     if (allModelsView !== "split" || urlModel || isCompactViewport) return;
-    // Use the filtered rows the master pane renders so the preview never lands on a filtered-out row.
     const firstId = isDiscoverTab
       ? listRows[0]?.id
       : (filteredCachedRows[0]?.id ?? filteredLocalRows[0]?.id);
@@ -1818,17 +1810,15 @@ export function ModelsPage() {
   useEffect(() => {
     // A capability link clears the section itself; applying the preset would reset its filter.
     if (!isModelDiscover || !sectionChannelId || urlCapability) return;
-    const preset = findChannel(sectionChannelId);
-    if (!preset) return;
-    setDiscoverFormat(preset.format);
-    setSortBy(preset.sort);
-    setDirection("desc");
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
-  }, [isModelDiscover, sectionChannelId, urlCapability]);
+    applyChannel(sectionChannelId);
+    resetDiscoverFilters();
+  }, [
+    isModelDiscover,
+    sectionChannelId,
+    urlCapability,
+    applyChannel,
+    resetDiscoverFilters,
+  ]);
   const handleManageLocalFolders = useCallback(
     () => setFoldersDialogOpen(true),
     [],
@@ -1888,13 +1878,9 @@ export function ModelsPage() {
       setModelsTab("discover");
       setResourceType("models");
       setDiscoverFormat("all");
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
+      // Every uploader too: base models come from other publishers.
+      resetDiscoverFilters();
       setSortBrowseActive(false);
-      // Base models come from other publishers, so search the whole Hub.
-      setUploaderPick(null);
-      setFirstPickArmed(true);
       setQuery(trimmed);
       void navigate({
         to: "/hub",
@@ -1907,7 +1893,7 @@ export function ModelsPage() {
         }),
       });
     },
-    [navigate, setModelsTab],
+    [navigate, setModelsTab, resetDiscoverFilters],
   );
   const openRunSettingsInChat = useCallback(
     (request: ModelConfigHandoffRequest) => {
@@ -1970,6 +1956,7 @@ export function ModelsPage() {
                     ),
                   ),
                   audioType: selectedModel.audioType,
+                  audioTools: selection.audioTools ?? selectedModel.audioTools,
                   isGguf: selectedModel.isGguf,
                   loadId: selectedModel.loadId,
                 })
@@ -1984,7 +1971,8 @@ export function ModelsPage() {
         )
       ) {
         toast.error(
-          `${selectedModel.hubRepoId} is not an audio model Unsloth can run yet. The Audio page lists the families it supports.`,
+          selectedModel.audioUnsupported ??
+            `${selectedModel.hubRepoId} is not an audio model Unsloth can run yet. The Audio page lists the families it supports.`,
           { duration: 7000 },
         );
         return;
@@ -2147,7 +2135,7 @@ export function ModelsPage() {
         cachedRows: filteredCachedRows,
         localRows: filteredLocalRows,
         selectedId,
-        isLoading,
+        isLoading: isLoading || audioCppModels.searching,
         downloadedReady,
         inventoryError,
         inventoryWarning,
@@ -2164,7 +2152,6 @@ export function ModelsPage() {
         hasActiveFilters:
           !isFeedMode &&
           ((isModelDiscover && hasSearchFilters) ||
-            // A search lists every uploader, so picking Unsloth narrows it.
             (isModelDiscover &&
               uploaderPick !== null &&
               ownerScope === "unsloth" &&
@@ -2177,7 +2164,6 @@ export function ModelsPage() {
                 maxRows !== undefined)) ||
             (tab === "downloaded" && typeFilterActive)),
         typeFilterActive,
-        // A single format filter makes every row's format dot the same; Recommended mixes GGUF and checkpoints.
         showFormatDots:
           isDatasetMode ||
           deferredFormatFilter === "all" ||
@@ -2188,6 +2174,7 @@ export function ModelsPage() {
       tab,
       selectedId,
       isLoading,
+      audioCppModels.searching,
       downloadedReady,
       inventoryError,
       inventoryWarning,
@@ -2271,7 +2258,7 @@ export function ModelsPage() {
             <HubFeed
               trending={{
                 rows: feedTrendingRows,
-                isLoading: hubFeed.trending.isLoading,
+                isLoading: trendingFeed.isLoading,
               }}
               deviceType={deviceType}
               isDataset={isDatasetMode}
@@ -2292,7 +2279,6 @@ export function ModelsPage() {
         </div>
       );
     }
-    // Compact pill so it stays beside the view-mode tabs even in the narrow split pane.
     return (
       <div className="flex flex-col gap-3 pt-6">
         {isChannelListMode ? (
@@ -2328,7 +2314,7 @@ export function ModelsPage() {
     setAllModelsView,
     isDatasetMode,
     feedTrendingRows,
-    hubFeed.trending.isLoading,
+    trendingFeed.isLoading,
     deviceType,
     handleSelect,
     handleOpenList,
@@ -2391,7 +2377,7 @@ export function ModelsPage() {
         uploaders={uploaders}
         uploadersChanged={uploaderPick !== null}
         onUploadersChange={handlePopoverUploadersChange}
-        onResetFilters={handleResetPopoverFilters}
+        onResetFilters={resetDiscoverFilters}
         capabilityFilters={capabilityFilters}
         onCapabilityFiltersChange={handlePopoverCapabilitiesChange}
         isolateFirstCapability={firstPickArmed}
@@ -2486,7 +2472,7 @@ export function ModelsPage() {
               className="hub-canvas z-20 flex min-h-0 flex-col max-lg:absolute max-lg:inset-0 lg:relative lg:min-w-0 lg:flex-1"
             >
               {selectedNpu && npuCatalog ? (
-                // Keyed: a pending Delete confirmation must not carry over to the next model.
+                // Keyed so a pending Delete confirm resets per model.
                 <HubDetailShell
                   key={selectedNpu.id}
                   onBack={handleCloseNpu}

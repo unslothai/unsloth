@@ -37,7 +37,8 @@ def _monitor_start_keywords(function) -> list[set[str]]:
         inference_route.openai_responses,
         inference_route.anthropic_messages,
         inference_route.openai_completions,
-        inference_route.openai_embeddings,
+        inference_route._resident_embeddings,
+        inference_route._studio_embeddings,
     ],
 )
 def test_every_profile_tracked_route_preserves_external_identity(function):

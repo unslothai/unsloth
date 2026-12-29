@@ -31,6 +31,8 @@ const approve = config.approve === true;
 const contextWindow = positiveInt(config.contextWindow, 32768);
 const maxTokens = positiveInt(config.maxTokens, Math.min(Math.floor(contextWindow / 4), 8192));
 const samplingParams = (config.samplingParams ?? {}) as Record<string, unknown>;
+const thinkingLevelMap = config.thinkingLevelMap as Record<string, string | null> | undefined;
+const thinkingLevel = typeof config.thinkingLevel === "string" ? config.thinkingLevel : "";
 const input: ("text" | "image")[] = config.vision === true ? ["text", "image"] : ["text"];
 let activeAgents = 0;
 const waitingAgents: Array<() => boolean> = [];
@@ -177,6 +179,7 @@ async function runLocalAgent(
 		provider,
 		"--model",
 		model,
+		...(thinkingLevel ? ["--thinking", thinkingLevel] : []),
 		"--no-extensions",
 		"--extension",
 		extension,
@@ -303,7 +306,8 @@ export default function unslothSubagent(pi: ExtensionAPI): void {
 			{
 				id: model,
 				name: `${model} via Unsloth`,
-				reasoning: false,
+				reasoning: config.reasoning === true,
+				...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 				input,
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 				contextWindow,

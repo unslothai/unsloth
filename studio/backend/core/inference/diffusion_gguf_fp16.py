@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF denoisers that compute in float32 on a GPU with float16 tensor cores and no bfloat16 (Volta, Turing): float32
-misses the tensor cores. Their block matmuls and attention run in float16, scaled so that nothing can overflow; the
-residual stream, norms, RoPE and modulation stay float32. ``UNSLOTH_DIFFUSION_GGUF_FP16=0`` keeps float32."""
+"""GGUF blocks and attention run in scaled float16 on no-bf16 GPUs; UNSLOTH_DIFFUSION_GGUF_FP16=0 disables."""
 
 from __future__ import annotations
 
@@ -18,7 +16,7 @@ from .diffusion_fp16_cores import card_has_only_fp16_tensor_cores, scaled_matmul
 GGUF_FP16_ENV = "UNSLOTH_DIFFUSION_GGUF_FP16"
 # Rows per matmul: bounds the float16 copies of a layer's input and output.
 _ROWS = 4096
-# Transformer class -> modules whose attention processors read ``dispatch_attention_fn`` from their globals.
+# Transformer class -> modules whose processors read dispatch_attention_fn from their globals.
 _TRANSFORMERS = {
     "Krea2Transformer2DModel": ("diffusers.models.transformers.transformer_krea2",),
     "LTX2VideoTransformer3DModel": (
@@ -27,7 +25,7 @@ _TRANSFORMERS = {
     ),
     "QwenImageTransformer2DModel": ("diffusers.models.transformers.transformer_qwenimage",),
 }
-# Where these models keep their blocks. What lies outside (embedders, projections, output) stays float32.
+# Layers outside these blocks stay float32.
 _BLOCK_PATHS = (
     "transformer_blocks",
     "text_fusion.layerwise_blocks",
@@ -55,7 +53,6 @@ def _half_weight(weight: Any) -> Any:
 
 @contextlib.contextmanager
 def held_weights(linears: tuple) -> Iterator[None]:
-    """Unpacks each weight once for several calls."""
     try:
         for linear in linears:
             linear.__dict__[_HELD] = _half_weight(linear.weight)
@@ -109,8 +106,7 @@ def install_gguf_fp16(
     logger: Optional[Any] = None,
     attention: bool = True,
 ) -> int:
-    """Number of block Linears that now multiply in float16. Before the offload hooks: they capture ``forward``.
-    ``attention=False``: an image load, whose attention ``diffusion_fp16_attention.install_image`` has already decided."""
+    """Call before the offload hooks, which capture forward. attention=False: attention is already decided."""
     if attention:
         diffusion_fp16_attention.uninstall()
     transformer = getattr(pipe, "transformer", None)

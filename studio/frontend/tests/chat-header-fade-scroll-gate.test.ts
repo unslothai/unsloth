@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Over a flat page the header fades round to a one-level seam (Firefox any space, WebKit sRGB), so
-// they stay hidden until their own thread scrolls under the header.
+// The header fade leaves a faint seam over a flat page, so it hides until the thread scrolls under.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -52,7 +51,7 @@ class FakeElement {
   removeEventListener(type: string) {
     this.listeners.delete(type);
   }
-  // Capture phase: every tracked ancestor of the target sees the event, outermost first.
+  // Capture phase: tracked ancestors see the event, outermost first.
   fire(target: FakeElement) {
     const chain: FakeElement[] = [];
     for (let el: FakeElement | null = target; el; el = el.parent) chain.unshift(el);

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA on native int8 layers on Radeon: added inside the int8 GEMM (``diffusion_rdna_lora``), one read of the input
-for every layer that shares it, and today's addmm wherever that does not apply. CPU: the launches run as reference
-math; the kernels themselves run in Triton's interpreter."""
-
 from __future__ import annotations
 
 import os
@@ -30,7 +26,6 @@ K, NAMES = 512, ("to_q", "to_k", "to_v", "ff")
 
 @pytest.fixture()
 def card(monkeypatch):
-    """A card whose check passed; ``seen`` lists the launches."""
     from peft.tuners.lora.layer import Linear
 
     seen: list = []
@@ -256,7 +251,7 @@ def test_rank_blocks_hold_the_summed_rank_or_step_through_it(rank, block):
 
 
 def test_the_measured_card_uses_one_tile_for_large_calls(monkeypatch):
-    """The plain GEMM's K > 4096 tile was slower with an adapter than main's separate sum on Linux."""
+    """With an adapter, the plain K > 4096 tile was slower than a separate sum on Linux."""
     arch = ["gfx1151"]
     monkeypatch.setattr(rdna, "_card_arch", lambda device: arch[0])
     for k in (3072, 9216, 12288):
@@ -268,8 +263,7 @@ def test_the_measured_card_uses_one_tile_for_large_calls(monkeypatch):
 
 @pytest.mark.parametrize("fault", [None, "scale", "adapter column", "one row", "nan"])
 def test_the_check_takes_bf16_roundings_and_refuses_a_wrong_kernel(card, monkeypatch, fault):
-    """The launches as bf16 math with one rounding each, as the kernels do it: a check that refuses those turns the
-    whole path off on every card."""
+    """The check must accept bf16 roundings, or it turns the path off on every card."""
     good_down, good_mm = rl._launch_down, rl._launch_mm
 
     def down(x2, a, s, h, m, r, k):

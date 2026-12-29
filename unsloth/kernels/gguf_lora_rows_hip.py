@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One decode step of a layer whose weight stays packed as GGUF blocks on AMD Radeon, with or without LoRA, in a single
-launch: out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for 1 to 128 rows, which are
-one token of as many answers or a short prompt.
-
-The design is nf4_lora_rows_hip.py's: one pass over K, matrix instructions, fp32 sums, one rounding at the end. The
-integer codes enter the products as exact 16-bit floats; a group of 16 or 32 codes shares a scale and an offset, and those
-multiply the group's fp32 sums, so the weight is never rounded to 16 bits. UNSLOTH_GGUF_LORA_ROWS_HIP=0 turns it off, =all
-takes every RDNA 3 to 4 card.
-
-FP8 (e4m3) weights with a scale per block, row or tensor run through it as one more type (fp8_lora_linear)."""
+"""out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias), W packed GGUF or FP8."""
 
 import ctypes
 import os
@@ -36,6 +27,9 @@ _LOCAL = threading.local()
 # ggml type id: (values per block, bytes per block)
 TYPES = {
     2: (32, 18),  # Q4_0
+    3: (32, 20),  # Q4_1
+    6: (32, 22),  # Q5_0
+    7: (32, 24),  # Q5_1
     8: (32, 34),  # Q8_0
     10: (256, 84),  # Q2_K
     11: (256, 110),  # Q3_K
@@ -47,11 +41,12 @@ TYPES = {
 }
 FP8 = 1000  # no ggml type: one byte per value, the scales in a tensor of their own
 
-# A lane covers 32 of a unit's 64 values of K in STEPS products. Product s takes the group (S, P) of 16 values: on gfx11 a
-# lane has all 16 and P is its half wave; on gfx12 the two half waves share them, 8 each. A type says where a group's codes,
-# scale and offset are in the block, and where its 16 values are in the row (`start`).
+# Product s takes group (S, P) of 16 values: a gfx11 lane has all 16, on gfx12 two half waves share them.
 _DECODE = r"""
 #define Q4_0 (TYPE == 2)
+#define Q4_1 (TYPE == 3)
+#define Q5_0 (TYPE == 6)
+#define Q5_1 (TYPE == 7)
 #define Q8_0 (TYPE == 8)
 #define Q2_K (TYPE == 10)
 #define Q3_K (TYPE == 11)
@@ -76,11 +71,12 @@ _DECODE = r"""
 #define CODES 2
 #define PART (8 * half)
 #endif
-#define BY_BLOCK32 (Q4_0 || Q8_0 || IQ4_NL)
-#define SMALL_CODES (!(Q5_K || Q6_K || Q8_0 || FP8))    // up to 4 bits: two codes index a table of pairs
-#define OFFSETS (Q2_K || Q4_K || Q5_K || Q6_K || Q8_0)
+#define BY_BLOCK32 (Q4_0 || Q4_1 || Q5_0 || Q5_1 || Q8_0 || IQ4_NL)
+#define FIVE_BITS (Q5_0 || Q5_1)       // the fifth bits of a block's 32 codes in one word
+#define SMALL_CODES (!(FIVE_BITS || Q5_K || Q6_K || Q8_0 || FP8))    // up to 4 bits: two codes index a table of pairs
+#define OFFSETS (Q4_1 || FIVE_BITS || Q2_K || Q4_K || Q5_K || Q6_K || Q8_0)
 #if BY_BLOCK32
-#define BLOCK_BYTES (Q8_0 ? 34 : 18)
+#define BLOCK_BYTES (Q8_0 ? 34 : Q5_1 ? 24 : Q5_0 ? 22 : Q4_1 ? 20 : 18)
 #else
 #define BLOCK_BYTES (Q2_K ? 84 : Q3_K ? 110 : Q4_K ? 144 : Q5_K ? 176 : Q6_K ? 210 : 136)
 #endif
@@ -91,7 +87,7 @@ struct Packed {
 #else
   u32 low[1][PLACES][CODES];
 #endif
-#if Q3_K || Q5_K || Q6_K
+#if FIVE_BITS || Q3_K || Q5_K || Q6_K
   u32 high[PLACES][CODES];
 #endif
   u32 head[4];
@@ -135,8 +131,8 @@ __device__ __forceinline__ void fetch(const unsigned char* row, int u, int half,
 #elif FP8
       t.low[0][q][i] = word(b + 16 * P + at);
       t.low[1][q][i] = word(b + 32 + 16 * P + at);
-#elif Q4_0 || IQ4_NL
-      t.low[0][q][i] = word(b + 18 * P + 2 + at);
+#elif BY_BLOCK32
+      t.low[0][q][i] = word(b + BLOCK_BYTES * (P + 1) - 16 + at);
 #elif IQ4_XS
       t.low[0][q][i] = word(b + 8 + 32 * v + 16 * P + at);
 #elif Q4_K
@@ -154,8 +150,13 @@ __device__ __forceinline__ void fetch(const unsigned char* row, int u, int half,
       t.low[0][q][i] = word(b + 16 + 32 * (v >> 1) + 16 * P + at);
 #endif
     }
-#if Q4_0 || IQ4_NL
-    t.head[q] = word16(b + 18 * P);
+#if Q4_1 || Q5_1
+    t.head[q] = word(b + BLOCK_BYTES * P);
+#elif Q4_0 || Q5_0 || IQ4_NL
+    t.head[q] = word16(b + BLOCK_BYTES * P);
+#endif
+#if FIVE_BITS
+    t.high[q][0] = word(b + BLOCK_BYTES * (P + 1) - 20);
 #endif
   }
 #if Q8_0
@@ -182,6 +183,10 @@ __device__ __forceinline__ void scales(const Packed& t, int u, int half, int s, 
   scale = half_float(t.head[S]), offset = -128.0f * scale;
 #elif FP8
   scale = 256.0f * __builtin_bit_cast(float, t.head[0]);
+#elif Q4_1 || Q5_1
+  scale = half_float(t.head[AT(s)] & 65535), offset = half_float(t.head[AT(s)] >> 16);
+#elif Q5_0
+  scale = half_float(t.head[AT(s)]), offset = -16.0f * scale;
 #elif Q4_0 || IQ4_NL
   scale = half_float(t.head[AT(s)]);
 #elif Q4_K || Q5_K
@@ -221,6 +226,9 @@ __device__ __forceinline__ u32 codes(const Packed& t, int u, int half, int s, in
          (((t.high[q][i] >> (4 * (v >> 1) + 2 * S + (v & 1))) & 0x01010101u) << 2);
 #elif Q5_K
   return ((t.low[0][q][i] >> (4 * S)) & 0x0f0f0f0fu) | (((t.high[q][i] >> (2 * v + S)) & 0x01010101u) << 4);
+#elif FIVE_BITS   // bits 0 to 3 of four codes to bit 4 of their bytes
+  const u32 bits = (t.high[q][0] >> (16 * S + PART + 4 * i)) & 15;
+  return ((t.low[0][q][i] >> (4 * S)) & 0x0f0f0f0fu) | (((bits * 0x00204081u) & 0x01010101u) << 4);
 #elif Q6_K
   return ((t.low[0][q][i] >> (4 * S)) & 0x0f0f0f0fu) | (((t.high[q][i] >> (4 * S + 2 * (v & 1))) & 0x03030303u) << 4);
 #else
@@ -473,9 +481,7 @@ def gguf_lora_rows(
     out = None,
     weight_scale = None,
 ):
-    """X [M, K], W the packed rows [N, bytes], A [R, K] and B [N, R] or None, bias [N] or None; one 16-bit dtype. X and
-    out [M, N] may have a row stride (X a multiple of 64), the rest is contiguous. For FP8, W [N, K] and weight_scale (scales, rows per scale, scales per row). None where the
-    kernel does not apply."""
+    """X's row stride must be a multiple of 64; weight_scale is (scales, rows per scale, scales per row)."""
     M, K = X.shape
     R = 0 if A is None else A.shape[0]
     index = X.device.index
@@ -535,8 +541,7 @@ def gguf_lora_linear(
     bias = None,
     out = None,
 ):
-    """X [M, 1, K] through a packed GGUF weight (models/gguf_packed.GgufPackedState) with LoRA A [R, K], B [N, R] if given,
-    or None: the caller runs base and LoRA one by one. Written to `out` [M, 1, N] if given. No gradient flows through it."""
+    """Returns None where the caller must run base and LoRA one by one; no gradient flows through it."""
     if not _asked(X):
         return None
     N, K = (int(n) for n in state.shape)

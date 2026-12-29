@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
 import os
@@ -78,7 +68,7 @@ def _unpermuted(value, heads):
 
 
 def build(window = 8):
-    """(config, dense state of the text model, GGUF tensors): random blocks, so nothing is rounded twice."""
+    """Blocks are random, so nothing is rounded twice."""
     from unsloth_zoo.gguf_kernels import dequantize_reference
     from unsloth_zoo.gguf_kernels.testing import random_packed
 
@@ -175,7 +165,6 @@ def write(path, config, tensors):
 
 
 def reference(config, state):
-    """transformers' own image + text class around the same text weights."""
     from transformers.models.muse_glimmer import modeling_muse_glimmer as mg
 
     full = mg.MuseGlimmerConfig(text_config = config.to_dict())
@@ -256,6 +245,69 @@ def test_packed_load_matches_transformers(muse):
     assert cached.tolist() == plain.tolist()
 
 
+@pytest.mark.parametrize("offloaded", [True, False])
+def test_offloaded_embedding_never_sits_dense_on_the_card(muse, monkeypatch, offloaded):
+    _, path, _, state = muse
+    want = _load(path)
+    decoded, rows_of = [], gp._dequantize_gguf_rows
+
+    def spy(packed, ggml_type, rows, cols, *args, **kwargs):
+        decoded.append((rows, cols, kwargs.get("device")))
+        return rows_of(packed, ggml_type, rows, cols, *args, chunk_elems = 7 * cols, **kwargs)
+
+    monkeypatch.setattr(gp, "_dequantize_gguf_rows", spy)
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: tensor.device.type != "meta")
+    with gp.gguf_input_embedding_on_host(offloaded):
+        model = _load(path)
+    table = model.get_input_embeddings()
+    assert decoded == ([(_VOCAB, model.config.hidden_size, "cpu")] if offloaded else [])
+    home = getattr(model, gp.GGUF_EMBEDDING_HOME, None)
+    assert home == (torch.device("cpu") if offloaded else None)
+    on_host = model._unsloth_gguf_packed_census.get("embedding_on_host")
+    assert on_host == ("model.embed_tokens" if offloaded else None)
+    assert type(table).__name__ == "MuseGlimmerTextNormedEmbedding"
+    torch.testing.assert_close(table.weight.data, state["model.embed_tokens.weight"])
+    with torch.no_grad():
+        assert torch.equal(model(input_ids = _ids()).logits, want(input_ids = _ids()).logits)
+
+
+def test_a_card_with_room_unpacks_the_table_itself(muse, monkeypatch):
+    _, path, _, state = muse
+    asked = []
+
+    def room(model, table_bytes, ggml_types, device):
+        waiting = [n for n, p in model.named_parameters() if p.is_meta]
+        asked.append((table_bytes, all(n in ggml_types for n in waiting if "embed" not in n)))
+        return True
+
+    monkeypatch.setattr(gp, "_room_for_whole_table", room)
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: tensor.device.type != "meta")
+    monkeypatch.setattr(gp, "_dequantize_gguf_rows", lambda *a, **k: pytest.fail("rows in RAM"))
+    with gp.gguf_input_embedding_on_host(True):
+        with pytest.MonkeyPatch.context() as late:
+            # Post-load code would move the table still on the card: not under test here.
+            late.setattr(gp, "_host_decoded_input_embedding", lambda *a: None)
+            model = _load(path)
+    table = model.get_input_embeddings().weight
+    assert asked == [(table.numel() * table.element_size(), True)]
+    torch.testing.assert_close(table.data, state["model.embed_tokens.weight"])
+
+
+@pytest.mark.parametrize("short_by", [0, 1])
+def test_room_counts_the_weights_still_to_load(monkeypatch, short_by):
+    from unsloth.models import _utils
+
+    model = torch.nn.Module()
+    model.done = torch.nn.Parameter(torch.zeros(4096))
+    with torch.device("meta"):
+        model.packed = torch.nn.Parameter(torch.zeros(64, 32))
+        model.other = torch.nn.Parameter(torch.zeros(10))
+    need = 64 * (2 + 16) + 10 * 4 + 2 * 1000 + (1 << 30)
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: need - short_by)
+    room = gp._room_for_whole_table(model, 1000, {"packed": 2}, torch.device("cuda", 0))
+    assert room is not bool(short_by)
+
+
 def test_lora_gradients_match_transformers(muse):
     _, path, config, state = muse
     import peft
@@ -332,7 +384,7 @@ def test_lora_converter_tensors_have_ndim(tmp_path, has_ndim):
 
 @pytest.mark.parametrize("route", ["gpu", "cpu"])
 def test_gpt2_default_token_past_the_vocabulary_is_dropped(muse, route):
-    """transformers adds `<|endoftext|>` to a vocabulary without it: the shared steps of both loaders drop it."""
+    """transformers adds `<|endoftext|>` to a vocabulary without it; both loaders must drop it."""
     _, path, _, _ = muse
     from types import SimpleNamespace
 
@@ -353,7 +405,6 @@ def test_gpt2_default_token_past_the_vocabulary_is_dropped(muse, route):
 
 
 def test_text_only_load_of_the_full_checkpoint(muse, tmp_path):
-    """text_only = True: the published checkpoint without its vision tower."""
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from unsloth.models._utils import (
@@ -386,8 +437,7 @@ def test_text_only_load_of_the_full_checkpoint(muse, tmp_path):
 
 
 def test_text_class_source_is_what_the_compiler_copies(muse):
-    """The zoo's compiler reads the class source and runs it in a file with the names of transformers' module: only then
-    does the text class get the fused loss instead of full logits."""
+    """The zoo compiler runs the class source with transformers' module names; needed for the fused loss."""
     import ast
     import inspect
 
@@ -417,7 +467,7 @@ def test_text_class_source_is_what_the_compiler_copies(muse):
 
 
 def test_loader_builds_the_compiled_text_class(muse, monkeypatch):
-    """register() stores the class object: after the compiler swapped its copy in, the Auto class must build that copy."""
+    """register() stores the class object, so the Auto class must pick up the compiler's swapped copy."""
     import sys
     import types
 
@@ -438,7 +488,6 @@ def test_loader_builds_the_compiled_text_class(muse, monkeypatch):
     monkeypatch.setattr(mg, "MuseGlimmerForCausalLM", compiled)
     _sync_registered_auto_classes(AutoModelForCausalLM)
     assert extra[mg.MuseGlimmerTextConfig] is compiled
-    # and back, when the stock module is restored
     monkeypatch.setattr(mg, "MuseGlimmerForCausalLM", stock)
     _sync_registered_auto_classes(AutoModelForCausalLM)
     assert extra[mg.MuseGlimmerTextConfig] is stock

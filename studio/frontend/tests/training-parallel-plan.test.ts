@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The GPUs section: contract parsing, the one-line summary, the override checks, and the rule that a
- * 0 or 1 GPU host (or a backend without the multi-GPU routes) sends nothing new. */
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

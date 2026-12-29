@@ -22,9 +22,7 @@ export type MlWarmupSettings = {
 
 type ApiMlWarmupSettings = {
   features: MlWarmupFeature[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   effective_features: MlWarmupFeature[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   disabled_by_env: boolean;
 };
 
@@ -62,7 +60,6 @@ export async function updateMlWarmupSettings(
   return fromApi(await res.json());
 }
 
-/** Keep hardware's explicit preference intact when a dependent selection is removed. */
 export function updateWarmupSelection(
   selected: readonly MlWarmupFeature[],
   feature: MlWarmupFeature,

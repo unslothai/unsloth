@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLM-assisted dataset analysis using an ephemeral GGUF helper model. Complements heuristic detection (format_detection.py, vlm_processing.py) and is only invoked when heuristics are uncertain: loads LlamaCppBackend, runs completions, unloads (VRAM freed immediately). Degrades gracefully to None when unavailable."""
-
 import logging
 import os
 import re
@@ -18,7 +16,7 @@ DEFAULT_HELPER_MODEL_VARIANT = "UD-Q4_K_XL"
 
 
 def _strip_think_tags(text: str) -> str:
-    """Strip <think>...</think> blocks, keeping content outside; if all inside, return the inner."""
+    """If all text is inside <think> tags, returns the inner text."""
     if "<think>" not in text:
         return text
 
@@ -26,7 +24,6 @@ def _strip_think_tags(text: str) -> str:
     if stripped:
         return stripped
 
-    # Everything was inside <think> tags: return the last block's inner content.
     matches = re.findall(r"<think>(.*?)</think>", text, flags = re.DOTALL)
     if matches:
         return matches[-1].strip()
@@ -35,7 +32,6 @@ def _strip_think_tags(text: str) -> str:
 
 
 def precache_helper_gguf():
-    """Pre-download the helper GGUF to the HF cache (on startup, background thread) so later ``_run_with_helper()`` calls skip the download. No-op if cached or disabled."""
     if os.environ.get("UNSLOTH_HELPER_MODEL_DISABLE", "").strip() in ("1", "true"):
         return
 
@@ -52,7 +48,7 @@ def precache_helper_gguf():
         )
         from utils.hf_cache_settings import active_hf_hub_cache
 
-        # Remember whether bars were already off: Unsloth turns them off for the whole server, so enabling them unconditionally on the way out would undo that for every later in-process download.
+        # Unsloth may have bars off server-wide; don't unconditionally re-enable them on exit.
         _bars_were_off = bool(are_progress_bars_disabled())
         disable_progress_bars()
         logging.getLogger("huggingface_hub").setLevel(logging.WARNING)
@@ -89,7 +85,6 @@ def precache_helper_gguf():
 
 
 def _run_with_helper(prompt: str, max_tokens: int = 256) -> Optional[str]:
-    """Load helper model, run one chat completion, unload. Returns text or None on failure."""
     if os.environ.get("UNSLOTH_HELPER_MODEL_DISABLE", "").strip() in ("1", "true"):
         return None
 
@@ -148,13 +143,11 @@ def _run_with_helper(prompt: str, max_tokens: int = 256) -> Optional[str]:
                 pass
 
 
-# ─── Public API ───────────────────────────────────────────────────────
 def llm_generate_vlm_instruction(
     column_names: list[str],
     samples: list[dict],
     dataset_name: Optional[str] = None,
 ) -> Optional[dict]:
-    """Ask a helper LLM for a task-specific VLM instruction when heuristics are low-confidence. Returns {"instruction": str, "confidence": 0.85} or None."""
     formatted = ""
     for i, row in enumerate(samples[:5], 1):
         parts = []
@@ -198,7 +191,6 @@ def llm_generate_dataset_warning(
     modality: str = "text",
     column_names: Optional[list[str]] = None,
 ) -> Optional[str]:
-    """Ask the helper LLM to turn technical dataset issues into a friendly warning (any modality). Returns the warning string, or None on failure."""
     if not issues:
         return None
 

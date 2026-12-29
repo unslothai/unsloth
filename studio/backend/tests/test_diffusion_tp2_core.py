@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-process TP-2 (diffusion_tp2) sharding, setup, placement and guard rules on a stub Qwen-Image-2.1 that needs
-no diffusers, so the default backend CI runs them (the model-level equivalence tests are test_diffusion_tp2.py)."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -662,8 +659,7 @@ def test_hostswap_orders_scratch_reuse_after_the_add_on_its_own_stream(monkeypat
 
 @pytest.mark.parametrize("marker", ["_diffusers_hook", "_unsloth_mmap_streamed"])
 def test_layerwise_cast_leaves_decline_tp(marker):
-    # the small-host dense load keeps bf16 storage with an fp16 compute cast on each Linear; a plain shard would
-    # drop that cast and the first denoise would mix dtypes
+    # A plain shard would drop the small-host fp16 compute cast and mix dtypes.
     m = _stub()
     leaf = m.transformer_blocks[1].attn.to_q
     object.__setattr__(leaf, marker, object() if marker == "_diffusers_hook" else True)

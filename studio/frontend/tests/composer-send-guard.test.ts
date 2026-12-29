@@ -285,9 +285,7 @@ test("the composer arms the guard with whether an IME session was open", () => {
   assert.match(thread, ARMS_WITH_IME_SESSION);
 });
 
-// AltGr is how a lot of layouts reach @, so a one-character prompt typed with
-// it must retire the equality guard. Windows reports it as Ctrl+Alt, and some
-// builds set those flags even while AltGraph reads true, so both forms count.
+// Windows reports AltGr as Ctrl+Alt, even with AltGraph true.
 test("an AltGr character is a keystroke boundary", () => {
   assert.equal(
     isGuardRetiringKey({

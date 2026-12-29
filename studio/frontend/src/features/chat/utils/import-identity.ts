@@ -47,8 +47,7 @@ export function withImportedIds(
   };
 }
 
-/** A missing message that a kept one descends from was deleted here, so it stays out.
- * Null when no message is shared: an edited first prompt, which cannot join as a second root. */
+/** A missing ancestor of a kept message was deleted here and stays out; null if none is shared (no 2nd root). */
 export function newImportedMessages(
   messages: MessageRecord[],
   storedIds: ReadonlySet<string>,

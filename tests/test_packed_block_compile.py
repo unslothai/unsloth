@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""FastLanguageModel packed rows keep the compiled decoder block: lengths become device cu_seqlens
-eagerly, attention reads nothing from the host, one graph serves every layout (CPU)."""
-
 import importlib.util
 import os
 import sys
@@ -185,9 +182,8 @@ def test_prepared_attention_is_block_diagonal_and_compiles_once(window):
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 @pytest.mark.parametrize("window", [None, 5])
 def test_prepared_attention_runs_flash_varlen_in_one_graph_on_cuda(window):
-    """sm80+: aten's flash varlen inside the graph (not the dense-mask fallback), no recompile."""
     if torch.version.hip is not None or torch.cuda.get_device_capability()[0] < 8:
-        # ROCm reports gfx capabilities >= 8 but has no traceable varlen kernel: packed rows stay uncompiled there.
+        # ROCm reports capability >= 8 but has no traceable varlen kernel.
         pytest.skip("flash varlen needs CUDA sm80+")
     graphs, calls = [], []
 
@@ -219,7 +215,6 @@ def test_prepared_attention_runs_flash_varlen_in_one_graph_on_cuda(window):
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_prepared_attention_downcasts_fp32_projections_to_flash_varlen():
-    """DoRA's fp32 q/k/v keep flash varlen, not a dense mask over the whole packed row."""
     if torch.version.hip is not None or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("flash varlen needs CUDA sm80+")
     calls = []
@@ -295,8 +290,6 @@ def test_prepare_rechecks_the_flash_policy_and_declines_inference_lengths(monkey
 
 
 def test_packed_block_kernel_takes_the_efficient_varlen_without_flash(monkeypatch):
-    """Pre-Ampere CUDA: no flash varlen, so unwindowed rows take the memory-efficient varlen probe;
-    windowed rows keep the uncompiled forward."""
     import types
 
     from unsloth.utils import attention_dispatch as AD
@@ -325,15 +318,13 @@ def test_packed_efficient_is_opt_in_and_declines_before_touching_the_device(monk
         monkeypatch.delenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", value)
-    # No CUDA call happens: the switch answers first (device index 99 would raise otherwise).
+    # The switch answers before any CUDA call; device index 99 would raise otherwise.
     assert AD._packed_efficient_ok_eager(99, torch.float16, 64, 4, 2) is False
 
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_prepared_attention_runs_efficient_varlen_in_one_graph_without_flash(monkeypatch):
-    """No flash varlen (sm75, or forced off here): aten's memory-efficient varlen inside the graph,
-    exact per document in forward and backward, one graph over two pack layouts."""
     if torch.version.hip is not None:
         pytest.skip("CUDA only")
     from unsloth.utils import attention_dispatch as AD

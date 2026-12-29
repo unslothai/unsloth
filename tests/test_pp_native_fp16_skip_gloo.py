@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float16 GradScaler skip agreement over pipeline stages when the caller uses the plain torch AMP recipe.
-An inf on one stage must skip the step and back off the scale on every stage."""
-
 import multiprocessing
 import os
 
@@ -22,7 +19,7 @@ import torch  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_pp_native_gloo import LLAMA, _free_port, _torch_pipelining_error, batch, build, ppn  # noqa: E402
 
-# fused_step_only: a fused optimizer (adamw_torch_fused), whose scaler.step checks infs without unscale_.
+# fused_step_only: a fused optimizer, whose scaler.step checks infs without unscale_.
 RECIPES = ("pp_unscale", "scaler_unscale", "scaler_step_only", "fused_step_only")
 
 
@@ -53,7 +50,7 @@ def _one_step(rank, world, recipe, inf_rank):
     scaler.update()
     after = [p.detach().clone() for p in pp.parameters()]
     try:
-        pickle.loads(pickle.dumps(scaler))  # torch.amp allows pickling a GradScaler after update()
+        pickle.loads(pickle.dumps(scaler))
         picklable = "ok"
     except Exception as exc:
         picklable = f"{type(exc).__name__}: {exc}"
@@ -86,15 +83,13 @@ def _clip_before_unscale(rank, world):
     scaler.step(opt)
     scaler.update()
     opt.zero_grad(set_to_none = True)
-    # A step without a scaler clips as before.
     pp.step(ids, labels)
     out["no_scaler_clip"] = float(pp.clip_grad_norm_(1.0))
     return out
 
 
 def _clip_after_step(rank, world):
-    """Gradients are unscaled once scaler.step ran (it unscales first) and stay so after update():
-    a grad-norm read there (logging) is correct usage and must not be refused."""
+    """Reading the grad norm after scaler.step, even after update(), must not be refused."""
     from torch.distributed.device_mesh import init_device_mesh
 
     model = build(LLAMA)
@@ -181,7 +176,7 @@ def test_pp2_finite_step_updates_every_stage(recipe):
     results = _spawn("step", recipe = recipe, inf_rank = -1)
     assert [r["unchanged"] for r in results] == [False, False], (recipe, results)
     assert [r["scale"] for r in results] == [1024.0, 1024.0], (recipe, results)
-    # Native steps record what each stage trains, so a later requires_grad_(False) still syncs it.
+    # Steps record what each stage trains, so a later requires_grad_(False) still syncs it.
     assert all(r["trained"] > 0 for r in results), results
 
 
@@ -192,7 +187,6 @@ def test_pp2_clip_before_unscale_is_refused():
 
 
 def test_pp2_scaler_still_pickles_after_update():
-    """pp.step(scaler = ...) must not leave the scaler unpicklable (torch.save(scaler) after scaler.update())."""
     results = _spawn("step", recipe = "scaler_step_only", inf_rank = -1)
     assert [r["picklable"] for r in results] == ["ok", "ok"], results
 

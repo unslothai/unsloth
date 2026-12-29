@@ -38,10 +38,8 @@ class _DiskBestWeights:
         self.token = token
         self.directory = directory
 
-    @classmethod
-    def capture(cls, trainable, output_dir):
-        import torch
-
+    @staticmethod
+    def _staging(output_dir):
         if output_dir:
             Path(output_dir).mkdir(parents = True, exist_ok = True)
         directory = tempfile.TemporaryDirectory(
@@ -50,6 +48,13 @@ class _DiskBestWeights:
         from core.export.reap import _register_staging
 
         _register_staging(directory.name)
+        return directory
+
+    @classmethod
+    def capture(cls, trainable, output_dir):
+        import torch
+
+        directory = cls._staging(output_dir)
         snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
         try:
             # torch.save copies one storage at a time to the host, so no full host copy is built.
@@ -74,6 +79,9 @@ class _DiskBestWeights:
         target = self.checkpoint_path(state_file, self.token)
         if target.is_file():
             return
+        self._link_or_copy(target)
+
+    def _link_or_copy(self, target):
         try:
             os.link(self.path, target)
         except OSError:
@@ -84,6 +92,17 @@ class _DiskBestWeights:
                 os.replace(pending, target)
             finally:
                 pending.unlink(missing_ok = True)
+
+    def pin(self, output_dir):
+        # Trainer can rotate the resume checkpoint before our next on_save.
+        directory = self._staging(output_dir)
+        path = Path(directory.name) / "weights.pt"
+        try:
+            self._link_or_copy(path)
+        except Exception:
+            directory.cleanup()
+            raise
+        self.path, self.directory = path, directory
 
     def load(self):
         import torch
@@ -182,11 +201,7 @@ def create_early_stopping_callback(
     pipeline_parallel: bool = False,
     sharded: bool = False,
 ):
-    """HF TrainerCallback: counts evaluations whose eval_loss is not below the best so far, stops the run after
-    ``patience`` of them in a row, and, like load_best_model_at_end (and zoo's MLX trainer), copies the best
-    evaluation's trainable weights back when the run finishes, so the final save holds them.
-    Its own bookkeeping, not EarlyStoppingCallback, which needs metric_for_best_model and restores nothing without
-    load_best_model_at_end, and that needs checkpoints Studio does not write by default."""
+    """Own early stopping that restores the best weights; HF's needs load_best_model_at_end and checkpoints for that."""
     from transformers import TrainerCallback
 
     if pipeline_parallel or sharded:
@@ -243,6 +258,18 @@ def create_early_stopping_callback(
                 self._restore_rank_weights(model, rank_snapshot, progress)
             else:
                 self._best_weights = weights
+            try:
+                if (
+                    isinstance(self._best_weights, _DiskBestWeights)
+                    and getattr(args, "save_total_limit", None)
+                    and folder.resolve().parent == Path(args.output_dir).resolve()
+                    and (sharded or state.is_world_process_zero)
+                ):
+                    self._best_weights.pin(args.output_dir)
+            except OSError as exc:
+                logger.warning(
+                    f"Could not protect the best weights from checkpoint rotation: {exc}"
+                )
 
         def _restore_rank_weights(self, model, snapshot, progress):
             trainable = self._trainable_parameters(model)

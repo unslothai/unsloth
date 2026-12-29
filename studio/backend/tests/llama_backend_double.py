@@ -1,29 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared attribute surface for llama.cpp backend doubles; new attributes go here, not re-declared."""
-
 from __future__ import annotations
 
 from typing import Optional
 
 from models.inference import _InferenceRuntimeFields
 
-# From the model so new Optional fields need no edit here.
 _RUNTIME_FIELDS = frozenset(_InferenceRuntimeFields.model_fields)
 
 
 class FakeLlamaCppBackend:
-    """Attributes routes/inference.py reads off a loaded GGUF backend; subclasses override per scenario."""
-
     is_loaded = True
     model_identifier = "test/model.gguf"
     is_vision = False
     supports_tools = False
-    # None matches the real property before a model is loaded.
+    # None matches the real unloaded value.
     context_length: Optional[int] = None
 
-    # Runtime fields /status mirrors, at LlamaCppBackend.__init__ values (None is rejected).
     is_diffusion = False
     supports_reasoning = False
     reasoning_always_on = False
@@ -48,7 +42,6 @@ class FakeLlamaCppBackend:
     _vision_disabled_by_user = False
     _requested_reasoning_budget = -1
     _requested_reasoning_budget_message = ""
-    # Read directly, so an absent one is an AttributeError before the drift check.
     requested_spec_mode = None
     requested_parallel_slots = 1
     effective_parallel_slots = 1
@@ -65,7 +58,7 @@ class FakeLlamaCppBackend:
         return None
 
     def __getattr__(self, name):
-        """Only runtime fields answer: a blanket None stops callers' defaults, since None is not absent."""
+        """A blanket None would hide callers' defaults."""
         if name not in _RUNTIME_FIELDS:
             raise AttributeError(name)
         try:

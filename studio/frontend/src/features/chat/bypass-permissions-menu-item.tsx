@@ -17,7 +17,6 @@ import {
   PermissionModeMenuItems,
 } from "./permission-mode-select";
 
-// Fallback while recording hides the composer pill, the normal permission-mode control.
 export function BypassPermissionsMenuItem() {
   const setBypassConfirmOpen = useChatRuntimeStore(
     (s) => s.setBypassConfirmOpen,
@@ -39,7 +38,7 @@ export function BypassPermissionsMenuItem() {
   );
 }
 
-// Mounted once at the chat-page root and store-driven, so it never duplicates in Compare.
+// Mounted once at the chat-page root, so it never duplicates in Compare.
 export function BypassPermissionsConfirmDialog() {
   const open = useChatRuntimeStore((s) => s.bypassConfirmOpen);
   const setOpen = useChatRuntimeStore((s) => s.setBypassConfirmOpen);

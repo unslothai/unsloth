@@ -47,7 +47,7 @@ test("every menu surface carries the glow of the dialog or picker it opens from"
   );
   assert.match(
     readSrc("features/model-picker/components/model-selector.tsx"),
-    /<PopoverContent\s+align="start"\s+alignOffset=\{10\}\s+dropdownGlow="picker"/,
+    /<PopoverContent\s+align=\{align\}\s+alignOffset=\{[^}]*\}\s+dropdownGlow="picker"/,
   );
 });
 

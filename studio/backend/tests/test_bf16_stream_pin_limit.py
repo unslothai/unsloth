@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""With the text encoders on the card, every streamed bf16 weight was page-locked, whatever RAM was free."""
-
 from __future__ import annotations
 
 import inspect
@@ -72,7 +70,6 @@ def _locked_mib(
     torchao = False,
     streams = True,
 ):
-    """MiB of host RAM the placement page-locks for a ``size_mib`` denoiser beside a resident text encoder."""
     locked = []
 
     def apply(module, **kwargs):
@@ -146,7 +143,7 @@ def test_wsl2_streams_from_pageable_ram(host, monkeypatch):
 
 
 def test_forced_pinning_and_int8_weights_keep_their_rule(host, monkeypatch):
-    # the planner already checked the host RAM of an int8 denoiser, which streams ~35x slower unpinned
+    # The planner already checked the host RAM of an int8 denoiser, which streams slower unpinned.
     assert _locked_mib(monkeypatch, host, 13_794, torchao = True) == 13_794
     monkeypatch.setenv(dm.GROUP_OFFLOAD_PIN_ENV, "1")
     assert _locked_mib(monkeypatch, host, 22_698) == 22_698

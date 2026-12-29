@@ -2129,11 +2129,7 @@ _SCRAPE_BUDGETS = {
 
 
 def _patch_web_rank(monkeypatch, *, retrieve = None):
-    """Stub the ephemeral web-RAG so loop-integration tests need no sqlite/vec store: by
-    default each scraped page renders as one ``<chunk>`` block, mirroring the real
-    ``retrieve_web_chunks`` output (whose retrieval/ranking is covered in test_web_rank.py)."""
     from core.rag import web_rank
-
     def default_retrieve(
         pages,
         query,
@@ -4368,6 +4364,26 @@ def test_route_still_refuses_a_second_run_while_one_is_going(research_home):
     assert caught.value.status_code == 409
 
 
+def test_a_plan_stopped_before_it_ran_stays_marked_as_stopped_without_its_run(research_home):
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    research_db.set_plan("run-1", _plan())
+    cancel_research_run(
+        "run-1",
+        SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace())),
+        current_subject = "alice",
+    )
+    ids = iter(["copy-1", "copy-2"])
+    studio_db.fork_chat_thread("thread-1", "assistant-1", "fork-1", 30, lambda: next(ids))
+    assert _rebind(_new_user_message()) is not None
+
+    for thread_id, message_id in (("fork-1", "copy-2"), ("thread-1", "assistant-1")):
+        reply = studio_db.get_chat_message(thread_id, message_id)
+        assert reply["content"] == []
+        assert reply["metadata"] == {"incomplete": {"reason": "cancelled"}}
+
+
 def test_repointing_unbinds_the_reply_it_leaves_behind(research_home):
     _create()
     _cancel_run()
@@ -4754,8 +4770,7 @@ def tools_off(request):
 
 
 def test_no_run_is_set_going_while_tools_are_off(research_home, tools_off):
-    """The worker runs web_search and search_knowledge_base outside the request, so the caller's
-    tool policy is applied by the routes that hand it a run."""
+    """The worker runs tools outside the request, so routes must apply the caller's tool policy."""
     from fastapi import HTTPException
     from routes import research_runs as research_route
 
@@ -4925,11 +4940,12 @@ def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generatio
     assert research_db.get_run("run-1")["status"] == "cancelled"
 
 
+@pytest.mark.parametrize("via_api_key", [True, False])
 @pytest.mark.parametrize("started", [True, False])
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize("recovered_id", ["gen-1", None], ids = ["recovery", "live-first"])
 def test_recovered_preamble_requires_the_generations_successful_handoff(
-    research_home, started, status, recovered_id
+    research_home, started, status, recovered_id, via_api_key
 ):
     conn = studio_db.get_connection()
     try:
@@ -4938,8 +4954,8 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(
                (id, owner_subject, thread_id, user_message_id, assistant_message_id,
                 request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
                VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
-                       'hash', '{}', 'token', ?, 3, 4, 4)""",
-            (status,),
+                       'hash', ?, 'token', ?, 3, 4, 4)""",
+            (json.dumps({"api_monitor_via_api_key": via_api_key}), status),
         )
         event = {
             "type": "tool_end",
@@ -4984,7 +5000,9 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(
             research_db.create_run(**kwargs)
         assert not research_db.has_thread_claim("thread-1")
         return
-    research_db.create_run(**kwargs)
+    run = research_db.create_run(**kwargs)
+    assert run["config"].get("viaApiKey", False) is via_api_key
+    assert ("namedSites" in run["config"]) is not via_api_key
     metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
     assert metadata["generationSettled"] is True
     assert metadata["generationStatus"] == status

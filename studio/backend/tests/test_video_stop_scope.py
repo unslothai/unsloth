@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cooperative Stop across non-modular video conditioning, pre-Step-0 denoise entry,
-HunyuanVideo-1.5 tiled VAE decode, and post-video-decode audio_vae / vocoder passes."""
-
 from __future__ import annotations
 
 import pickle
@@ -48,8 +45,6 @@ def _set_scope_switch(monkeypatch, enabled: bool) -> None:
 
 
 class _HV15ChatTokenizer:
-    """Minimal chat-template tokenizer for HunyuanVideo15Pipeline._get_mllm_prompt_embeds."""
-
     def apply_chat_template(
         self,
         messages,
@@ -78,8 +73,6 @@ class _HV15ChatTokenizer:
 
 
 class _HV15GlyphTokenizer:
-    """Minimal glyph tokenizer for HunyuanVideo15Pipeline._get_byt5_prompt_embeds."""
-
     def __call__(
         self,
         text,
@@ -102,8 +95,6 @@ class _HV15GlyphTokenizer:
 
 
 class _TinyMLLMTextEncoder(torch.nn.Module):
-    """Tiny 4-layer encoder returning hidden_states tuple like Qwen2_5_VLTextModel."""
-
     def __init__(
         self,
         vocab_size: int = 128,
@@ -174,8 +165,7 @@ def _tiny_hv15_backend(monkeypatch, *, seamfree: bool = False):
         spatial_compression_ratio = 16,
         temporal_compression_ratio = 4,
     ).eval()
-    # 256 px (16-latent) tiles with 0.25 overlap tile a 384x384 (24x24-latent) clip into multiple spatial tiles
-    # under both stock AutoencoderKLHunyuanVideo15.tiled_decode and video_vae_seamfree_tiles (low_memory=True).
+    # 256 px tiles with 0.25 overlap split the 384x384 clip spatially, in both stock and seamfree decode.
     vae.enable_tiling(
         tile_sample_min_height = 256,
         tile_sample_min_width = 256,
@@ -227,9 +217,6 @@ def _tiny_hv15_backend(monkeypatch, *, seamfree: bool = False):
     )
     backend._encode_mp4 = lambda frames, fps, audio, p, **kw: pickle.dumps(frames)
     return backend
-
-
-# ---- 1. Wan T2V conditioning & pre-Step-0 Stop -----------------------------------------------------
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -292,14 +279,11 @@ def test_wan_stop_during_positive_prompt_skips_negative_prompt_begin_denoise_and
     assert tuple(pipe.text_encoder._forward_pre_hooks) == te_pre_before
     assert tuple(pipe.transformer._forward_pre_hooks) == dit_pre_before
 
-    # Cancelled prompt encode must not poison the prompt cache; next render matches reference bitwise.
+    # A cancelled prompt encode must not poison the prompt cache.
     te_calls.clear()
     wan._solo(backend, "a red fox", 11, "next")
     assert "next" in saved
     assert np.array_equal(np.asarray(saved["next"][0]), reference)
-
-
-# ---- 2. Wan I2V multi-module conditioning Stop -----------------------------------------------------
 
 
 @pytest.mark.parametrize("stop_in", ["negative_te", "vae_encoder"])
@@ -360,9 +344,6 @@ def test_wan_i2v_stop_skips_remaining_conditioning_and_step0(monkeypatch, saved,
     assert np.array_equal(np.asarray(saved["next"][0]), reference)
 
 
-# ---- 3. Shared batch AllCancelled preservation -----------------------------------------------------
-
-
 def test_wan_shared_batch_conditioning_stop_preserves_surviving_rider_and_aborts_when_all_stop(
     monkeypatch, saved
 ):
@@ -374,7 +355,6 @@ def test_wan_shared_batch_conditioning_stop_preserves_surviving_rider_and_aborts
         wan._solo(ref_backend, "rider prompt", 29, "ref_ride")
     ref_ride = np.asarray(saved.pop("ref_ride")[0]).copy()
 
-    # Case A: leader cancels during first TE call; rider remains live -> rider clip still renders identically.
     backend = wan._backend(monkeypatch)
     pipe = backend._state.pipe
     account = video_module.current_account_id()
@@ -397,7 +377,6 @@ def test_wan_shared_batch_conditioning_stop_preserves_surviving_rider_and_aborts
     assert set(saved) == {"ride"}
     assert np.array_equal(np.asarray(saved.pop("ride")[0]), ref_ride)
 
-    # Case B: both leader and rider cancel during first TE call -> batch aborts before remaining TE calls and Step 0.
     dit_calls: list[int] = []
     te_all = {"n": 0}
     accepted_all: list[bool] = []
@@ -423,9 +402,6 @@ def test_wan_shared_batch_conditioning_stop_preserves_surviving_rider_and_aborts
     assert dit_calls == []
 
 
-# ---- 4. HunyuanVideo-1.5 dual-TE conditioning & tiled 3D VAE decode Stop --------------------------
-
-
 @pytest.mark.parametrize("seamfree", [False, True], ids = ["stock_tiles", "seamfree_lowmem_tiles"])
 @pytest.mark.parametrize("enabled", [True, False])
 def test_hv15_stop_during_dual_te_conditioning_and_tiled_vae_decode(
@@ -447,7 +423,6 @@ def test_hv15_stop_during_dual_te_conditioning_and_tiled_vae_decode(
     pipe = backend._state.pipe
     account = video_module.current_account_id()
 
-    # Part A: Stop after first Qwen text_encoder call -> skips ByT5, negative Qwen, and Step 0 DiT forwards.
     mllm_calls: list[int] = []
     byt5_calls: list[int] = []
     dit_calls: list[int] = []
@@ -478,7 +453,6 @@ def test_hv15_stop_during_dual_te_conditioning_and_tiled_vae_decode(
     assert len(byt5_calls) == (0 if enabled else 1)
     assert len(dit_calls) == (0 if enabled else 2)
 
-    # Part B: Stop after the first tile, then after the first block of the first tile.
     decoder = pipe.vae.decoder
     blocks = [resnet for up in decoder.up_blocks for resnet in up.resnets]
     hooks_before = [tuple(m._forward_pre_hooks) for m in (decoder, *blocks)]
@@ -517,13 +491,9 @@ def test_hv15_stop_during_dual_te_conditioning_and_tiled_vae_decode(
     if seamfree:
         assert pipe.vae.__dict__.get(seamfree_mod.STATS_ATTR, {}).get("oom_fallback", 0) == 0
 
-    # Recovery render matches baseline bitwise.
     backend.begin_generate(prompt = prompt, seed = 5, video_id = "next", **shape)
     wan._wait_idle(backend)
     assert np.array_equal(np.asarray(saved["next"][0]), reference)
-
-
-# ---- 5. LTX post-video-decode audio_vae / vocoder Stop --------------------------------------------
 
 
 @pytest.mark.parametrize("two_stage", [False, True], ids = ["one_stage", "two_stage"])
@@ -581,14 +551,10 @@ def test_ltx_stop_during_video_vae_decode_skips_audio_vae_and_vocoder(
     assert "_unsloth_decode_layers" not in vars(pipe.audio_vae)
     assert tuple(pipe.vocoder._forward_pre_hooks) == vocoder_pre_before
 
-    # Next render produces identical video and audio.
     ltx._solo(backend, "rain on leaves", 3, "next")
     for expected, actual in zip(ref_clip, ltx._clip(saved, "next")):
         assert expected is not None
         np.testing.assert_array_equal(expected, actual)
-
-
-# ---- 6. pacing -------------------------------------------------------------------------------------
 
 
 def test_after_a_long_call_each_call_waits_for_the_one_before_it():

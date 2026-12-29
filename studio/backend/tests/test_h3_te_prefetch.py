@@ -166,7 +166,7 @@ def test_load_starts_it_after_placement_before_the_races():
     assert (
         start
         < src.index("# Speed layer applied here after offload")
-        < src.index("keep_h3_te_resident(getattr(pipe")
+        < src.index("keep_h3_te_resident(")
     )
 
 

@@ -133,3 +133,24 @@ def test_qualification_submission_failure_releases_slot(monkeypatch):
         asyncio.run(browser.annotate_prismml_browser_response_async(REPO,response))
     assert browser._QUALIFICATION_SLOT.acquire(blocking=False)
     browser._QUALIFICATION_SLOT.release()
+
+
+def test_qualified_projector_does_not_adopt_unrelated_nested_model_projector():
+    from hub.utils.gguf_plan import build_gguf_variant_plans
+
+    def sibling(name, size, sha):
+        return SimpleNamespace(rfilename = name, size = size, lfs = {"sha256": sha})
+
+    packed = sibling(PQ, 517312992, "d5f01a4ecaf49239653308ee732ad1a0c5f802c0ddb997549fc7b694c8b45928")
+    q8 = sibling("Ternary-Bonsai-2-2B-mmproj-Q8_0.gguf", 364664352,
+                 "ac9934e8d7966d0d62442c202ec8fdad99a045dea79366c1a4a246a46f5c0533")
+    other = sibling("another-model/other-Q4_K_M.gguf", 900000000, "d" * 64)
+    other_proj = sibling("another-model/mmproj-BF16.gguf", 800000000, "e" * 64)
+    plans = build_gguf_variant_plans([packed, q8, other, other_proj], REPO)
+    assert plans["pq2_0"].target_filenames == (PQ, q8.rfilename)
+    assert other_proj.rfilename not in plans["pq2_0"].mmproj_filenames
+    ordinary = next(plan for plan in plans.values() if other.rfilename in plan.main_filenames)
+    # Upstream may allow a shared root projector, but must preserve the
+    # ordinary preferred projector belonging to the nested model.
+    assert other_proj.rfilename in ordinary.mmproj_filenames
+    assert ordinary.target_filenames == (other.rfilename, other_proj.rfilename)

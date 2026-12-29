@@ -8,6 +8,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 
@@ -26,8 +27,6 @@ import type { MediaListCards } from "@/hooks/use-media-load-cards";
 import { isMobileViewport, useIsMobile } from "@/hooks/use-mobile";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { getHubWebEndpoint } from "@/lib/hf-endpoint";
-import { openLink } from "@/lib/open-link";
 import { snapInlinePadding } from "@/lib/snap-padding";
 import { cn } from "@/lib/utils";
 import {
@@ -80,12 +79,14 @@ import {
 } from "./model-selector/hub-section";
 import { PillTabs } from "./model-selector/pill-tabs";
 import { withLoadedPrecision } from "./model-selector/loaded-precision-trigger";
+import type { AudioTool } from "../../audio/model-tools";
 import type {
   ExternalModelOption,
   ModelDownloadFootprintResolver,
   ModelOption,
   ModelPickTarget,
   ModelSelectorChangeMeta,
+  MoreModels,
 } from "./model-selector/types";
 
 export type {
@@ -100,22 +101,17 @@ export type { ModelPickerRowFilter } from "./model-selector/pickers";
 
 interface ModelSelectorProps {
   models: ModelOption[];
-  /** Models a task runtime confirms are loadable though absent from the generic Hub inventory. */
   additionalOnDeviceModels?: ModelOption[];
-  /** Task-owned runtime residency when it is separate from Chat's main slot. */
   loadedModelIdOverride?: string;
-  /** Task-owned loaded quant, paired with `loadedModelIdOverride`; null means none. */
+  /** Paired with `loadedModelIdOverride`; null means none. */
   loadedGgufVariantOverride?: string | null;
-  /** The precision the resident build runs at ("INT8", "BF16", "GGUF · Q4_K_M"), paired with
-   *  `loadedModelIdOverride`: the trigger names it instead of the catalog row's stored precision. */
   loadedPrecisionOverride?: string | null;
   externalModels?: ExternalModelOption[];
   value?: string;
-  /** Whether the selection is actually resident. Omitted means a selection is a load. */
+  /** Omitted means a selection is a load. */
   loaded?: boolean;
   activeGgufVariant?: string | null;
   onValueChange?: (value: string, meta: ModelSelectorChangeMeta) => void;
-  /** Optional task-specific resolver for companion assets a GGUF row alone cannot describe. */
   resolveDownloadFootprint?: ModelDownloadFootprintResolver;
   onEject?: (modelId?: string) => void;
   variant?: "outline" | "ghost" | "muted";
@@ -123,33 +119,26 @@ interface ModelSelectorProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   triggerDataTour?: string;
-  /** Restrict the Hub tab to a pipeline task (e.g. text-to-image). */
   task?: HfTaskFilter;
-  /** Canonical model groups (Images / Video): one row per model with a format second level. */
   catalog?: CatalogGroup[];
-  /** Also list community (non-unsloth) models for `task`; only for runtimes loading any publisher. */
+  /** Also lists non-unsloth `task` models; only for runtimes loading any publisher. */
   communityModelPolicy?: CommunityModelPolicy;
-  /** The one opaque on-device artifact kind this task runtime may load. */
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
-  /** Audio's "Load model into: CPU RAM": audio.cpp variants skip their GPU estimate. */
+  rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
-  /** A second Recommended group under its own label, e.g. "More models". */
-  moreModels?: {
-    label: string;
-    models: (ModelOption & { sizeBytes?: number | null })[];
-  };
-  /** Hub filter the Search Hub button opens with. Also shows Search Hub on curated task pickers. */
+  moreModels?: MoreModels;
+  audioTool?: AudioTool;
+  /** Search Hub button's opening Hub filter; also shows the button on curated task pickers. */
   hubCapability?: HubCapabilityFilter;
-  /** Repo Search Hub opens as a page instead of a Hub search, for models no Hub filter lists. */
-  hubRepo?: string;
-  /** Trigger text when nothing is loaded. Defaults to "Select model"; task pages name what they
-   *  pick so it reads as separate from the chat model. */
   placeholder?: string;
+  triggerLabel?: string;
+  align?: "start" | "end";
 }
 
-// Drawn inside the text box so the gap truncates away with the text.
+// Inside the text box so the gap truncates away with the text.
 const GAP_BEFORE = "before:inline-block before:w-2 before:content-['']";
 
 function ModelSelectorTrigger({
@@ -159,7 +148,6 @@ function ModelSelectorTrigger({
   className,
   dataTour,
   onEject,
-  // Task pages name what they pick ("Select image model"), so the choice reads as separate from the chat model.
   placeholder = "Select model",
   onPointerDown,
 }: {
@@ -184,7 +172,6 @@ function ModelSelectorTrigger({
           "unsloth-model-selector-trigger group/trigger flex min-w-0 items-center gap-2 transition-colors",
           variant === "outline" &&
             "rounded-full border border-border hover:bg-accent has-[[data-eject-hit]:hover]:!bg-transparent",
-          // Header rows: same corners and hover wash as the icon buttons beside it.
           variant === "ghost" &&
             "rounded-[10px] hover:bg-nav-surface-hover has-[[data-eject-hit]:hover]:!bg-transparent",
           variant === "muted" &&
@@ -195,8 +182,7 @@ function ModelSelectorTrigger({
       >
         {isLoaded &&
           (onEject ? (
-            // Mouse-only eject shortcut; keyboard and SR users use the "Eject model" button.
-            // A span keeps it out of the button's content model; pointer-events-none on touch.
+            // Mouse-only span shortcut; keyboard and SR users use the "Eject model" button.
             <span
               aria-hidden={true}
               title="Eject model"
@@ -230,7 +216,7 @@ function ModelSelectorTrigger({
         <span className="flex min-w-0 flex-1 items-baseline">
           <span className="flex min-w-0 items-baseline">
             <span className="flex max-w-full shrink-0 items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
-              <span className="min-w-0 truncate">{triggerTitle}</span>
+              <span title={triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>
             </span>
             {subtitle && (
               <span
@@ -250,13 +236,16 @@ function ModelSelectorTrigger({
                 !subtitle && GAP_BEFORE,
               )}
             >
-              {/* Its own span: a flex item drops the leading space of its text. */}
+              {/* Own span: a flex item drops the leading space of its text. */}
               {subtitle ? <span className="whitespace-pre"> - </span> : null}
               {currentModel.descriptionSuffix}
             </span>
           )}
         </span>
-        <span className="-ml-1 flex size-4 shrink-0 items-center justify-center">
+        <span
+          data-empty={currentModel ? undefined : ""}
+          className="-ml-1 flex size-4 shrink-0 items-center justify-center"
+        >
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             strokeWidth={1.75}
@@ -268,9 +257,7 @@ function ModelSelectorTrigger({
   );
 }
 
-// The user's most recently clicked Hub section, restored on every open.
 const HUB_SECTION_KEY = "unsloth_model_selector_section";
-// Only On Device / Recommended persist.
 function loadLastHubSection(): HubSection | null {
   try {
     const raw = localStorage.getItem(HUB_SECTION_KEY);
@@ -287,7 +274,6 @@ function saveLastHubSection(section: HubSection): void {
     // Ignore unavailable storage.
   }
 }
-// Preserve saved choices until the task-scoped inventory settles.
 function defaultHubSection(hasAdditionalOnDeviceModels = false): HubSection {
   return (
     loadLastHubSection() ??
@@ -324,7 +310,6 @@ function ModelSelectorContent({
   resolveDownloadFootprint,
   onEject,
   onBrowseHub,
-  browseHubHint,
   onConfigureConnection,
   task,
   catalog,
@@ -332,8 +317,12 @@ function ModelSelectorContent({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
+  audioTool,
+  align = "start",
 }: {
   open: boolean;
   openedByTouch?: RefObject<boolean>;
@@ -348,7 +337,6 @@ function ModelSelectorContent({
   resolveDownloadFootprint?: ModelDownloadFootprintResolver;
   onEject?: (modelId?: string) => void;
   onBrowseHub?: () => void;
-  browseHubHint?: string;
   onConfigureConnection?: (providerId: string) => void;
   task?: HfTaskFilter;
   catalog?: CatalogGroup[];
@@ -356,11 +344,12 @@ function ModelSelectorContent({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
-  moreModels?: {
-    label: string;
-    models: (ModelOption & { sizeBytes?: number | null })[];
-  };
+  moreModels?: MoreModels;
+  audioTool?: AudioTool;
+  align?: "start" | "end";
 }) {
   const t = useT();
   const smallScreen = useIsMobile();
@@ -400,8 +389,7 @@ function ModelSelectorContent({
   );
   const [sectionChosenThisOpen, setSectionChosenThisOpen] = useState(false);
   const [hasDeviceModels, setHasDeviceModels] = useState<boolean | null>(null);
-  // Inventory is scoped to this picker's task. A remembered On Device tab must not
-  // open empty just because another page has downloaded models.
+  // Inventory is per task: other tasks' downloads must not open a remembered On Device tab empty.
   const effectiveHubSection = resolveHubSection({
     section: hubSection,
     hasExternal,
@@ -413,7 +401,7 @@ function ModelSelectorContent({
     null,
   );
 
-  // Cleared during render, not in an effect: a reopen inside the exit animation dropped the adopted target.
+  // Cleared during render: in an effect, a quick reopen dropped the adopted target.
   const [renderedOpen, setRenderedOpen] = useState(open);
   if (renderedOpen !== open) {
     setRenderedOpen(open);
@@ -423,7 +411,6 @@ function ModelSelectorContent({
     }
   }
 
-  // The picker remounts on each open but this state does not, so re-derive on the open edge.
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open && !wasOpen.current) {
@@ -496,7 +483,7 @@ function ModelSelectorContent({
     });
   };
 
-  // Padding snaps once at mount; opened on Run settings it stayed zero after Back, so re-snap.
+  // Padding snaps once at mount; opened on Run settings it stays zero after Back, so re-snap.
   const surfaceRef = useRef<HTMLDivElement>(null);
   const showingConfig = visibleConfigTarget !== null;
   const lastShowingConfig = useRef(showingConfig);
@@ -516,12 +503,11 @@ function ModelSelectorContent({
 
   return (
     <PopoverContent
-      align="start"
-      alignOffset={10}
+      align={align}
+      alignOffset={align === "start" ? 10 : 0}
       dropdownGlow="picker"
       collisionPadding={smallScreen ? 8 : undefined}
       ref={surfaceRef}
-      // Read by the model list, which sets its right inset against the panel's own.
       data-external={hasExternal || undefined}
       aria-label={
         visibleConfigTarget
@@ -538,8 +524,8 @@ function ModelSelectorContent({
       className={cn(
         "unsloth-model-selector-menu menu-soft-surface ring-0 max-w-[calc(100vw-1rem)] min-w-0 gap-0",
         visibleConfigTarget
-          ? // Clips, never scrolls: as the scroller, the always-on scrollbar squared off its corners.
-            // !px-0: the list view's snapped inline padding would hold the scrollbar 8px off the edge.
+          ? // Clips, never scrolls: an always-on scrollbar would square the corners.
+            // !px-0 stops the list view's inline padding holding the scrollbar off the edge.
             cn(
               "max-h-[var(--radix-popover-content-available-height)] overflow-hidden p-0 !px-0",
               hasExternal
@@ -547,21 +533,20 @@ function ModelSelectorContent({
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))]",
             )
           : cn(
-              "pt-4 pb-0 pl-4",
-              // Widths track the controls they hold so the row does not wrap.
+              "overflow-hidden pt-4 pb-0 pl-4",
               hasExternal
                 ? "w-[min(var(--picker-panel-w-external),calc(100vw-1rem))] pr-4"
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))] pr-2",
             ),
       )}
     >
+      {mediaCards && <ClearCornerCards of="[data-slot=popover-content]" />}
       <TooltipProvider
         delayDuration={0}
         skipDelayDuration={0}
         disableHoverableContent={true}
       >
         {visibleConfigTarget ? (
-          // 28px sides like the list's text; the right is 20px plus the bar, an overlay strip capped at 8px.
           <div className="min-h-0 w-full overflow-y-auto pt-4.5 pr-[calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2))] pb-4.5 pl-7 [scrollbar-gutter:stable]">
             <ModelConfigPage
               key={modelConfigInstanceKey(
@@ -601,7 +586,6 @@ function ModelSelectorContent({
               onSelect={handlePick}
               resolveDownloadFootprint={resolveDownloadFootprint}
               onBrowseHub={onBrowseHub}
-              browseHubHint={browseHubHint}
               onConfigureConnection={onConfigureConnection}
               onConfigure={openConfigPage}
               onEject={hasSelection && onEject ? onEject : undefined}
@@ -611,14 +595,17 @@ function ModelSelectorContent({
               opaqueKind={opaqueKind}
               mediaCards={mediaCards}
               rowFilter={rowFilter}
+              rowNote={rowNote}
+              leadIds={leadIds}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
+              audioTool={audioTool}
               npu={npu}
               onDeviceInventoryChange={setHasDeviceModels}
               section={effectiveHubSection}
               sectionToggle={
                 <PillTabs
-                  // The panel reserves --picker-tab-pad per pill, so keep the two in step.
+                  // The panel reserves --picker-tab-pad per pill: keep both in step.
                   className="[&_[role=tab]]:px-[calc(0.75rem*var(--ui-space-scale,1)_+_var(--picker-tab-pad)/2)]"
                   ariaLabel={t("picker.hubSectionAriaLabel")}
                   tabs={hubSectionTabs}
@@ -663,11 +650,15 @@ export function ModelSelector({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
+  audioTool,
   hubCapability,
-  hubRepo,
   placeholder,
+  triggerLabel,
+  align,
   loaded,
 }: ModelSelectorProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -679,7 +670,7 @@ export function ModelSelector({
   const [uncontrolled, setUncontrolled] = useState("");
 
   const selected = value ?? uncontrolled;
-  // The chat model can be evicted by an image or video load while the pick survives.
+  // An image or video load can evict the chat model while the pick survives.
   const isLoaded = selected !== "" && (loaded ?? true);
 
   const optionById = useMemo(() => {
@@ -707,7 +698,6 @@ export function ModelSelector({
     return all;
   }, [externalModels, models, moreModels]);
 
-  // A task-owned quant names the trigger only while the trigger shows that loaded model.
   const triggerGgufVariant =
     loadedGgufVariantOverride !== undefined
       ? selected &&
@@ -728,8 +718,6 @@ export function ModelSelector({
     const found =
       optionById.get(selected) ??
       (mirrorId ? optionById.get(mirrorId) : undefined);
-    // A pick the connection no longer offers keeps its `external::` id; name it and say why it is
-    // unusable rather than letting the generic fallback hide the failure.
     const missingExternal = found
       ? null
       : missingExternalModel(selected, externalModels);
@@ -738,14 +726,12 @@ export function ModelSelector({
     const showsLoaded =
       Boolean(loadedModelIdOverride) && selected.toLowerCase() === loadedModelIdOverride?.toLowerCase();
     if (loadedPrecisionOverride && showsLoaded) {
-      // The resident build, not the row: an INT8 load of a BF16 row reads INT8.
       return withLoadedPrecision(
         found ?? { id: selected, name: fallbackName },
         loadedPrecisionOverride,
       );
     }
     if (triggerGgufVariant) {
-      // The variant is the quant, so it goes in the suffix.
       const desc = `GGUF · ${triggerGgufVariant}`;
       return found
         ? { ...found, description: undefined, descriptionSuffix: desc }
@@ -795,10 +781,6 @@ export function ModelSelector({
 
   function handleBrowseHub() {
     setOpen(false);
-    if (hubRepo) {
-      openLink(`${getHubWebEndpoint()}/${hubRepo}`);
-      return;
-    }
     void navigate({
       to: "/hub",
       search: {
@@ -806,11 +788,11 @@ export function ModelSelector({
         capability: hubCapability,
         audioTask:
           hubCapability === "audio" && task ? [task].flat() : undefined,
+        audioTool,
       },
     });
   }
 
-  // Remote model settings live on its connection, not ModelConfigPage's local load settings.
   function handleConfigureConnection(providerId: string) {
     setOpen(false);
     useSettingsDialogStore.getState().openConnectionSettings(providerId);
@@ -819,13 +801,13 @@ export function ModelSelector({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <ModelSelectorTrigger
-        currentModel={currentModel}
-        isLoaded={isLoaded}
+        currentModel={triggerLabel ? undefined : currentModel}
+        isLoaded={isLoaded && (!triggerLabel || triggerLabel !== placeholder)}
         variant={variant}
         className={className}
         dataTour={triggerDataTour}
         onEject={onEject ? () => handleEject() : undefined}
-        placeholder={placeholder}
+        placeholder={triggerLabel ?? placeholder}
         onPointerDown={(event) => {
           openedByTouch.current =
             !open && event.pointerType === "touch" && isMobileViewport();
@@ -844,7 +826,6 @@ export function ModelSelector({
         onSelect={handleSelect}
         resolveDownloadFootprint={resolveDownloadFootprint}
         onEject={onEject ? handleEject : undefined}
-        browseHubHint={hubRepo ? `Open ${hubRepo} in a new tab` : undefined}
         onBrowseHub={
           task && communityModelPolicy === "none" && !hubCapability
             ? undefined
@@ -857,8 +838,12 @@ export function ModelSelector({
         opaqueKind={opaqueKind}
         mediaCards={mediaCards}
         rowFilter={rowFilter}
+        rowNote={rowNote}
+        leadIds={leadIds}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
+        audioTool={audioTool}
+        align={align}
       />
     </Popover>
   );

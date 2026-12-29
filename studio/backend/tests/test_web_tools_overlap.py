@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Web tool latency: image lookup beside the text search, and URL reads from one batch in flight at once.
-
-Every test that checks an answer compares it with the serial path run in the same process, so the
-overlap can only change when things happen, never what the model or the client sees.
-"""
+"""Overlapped web calls are compared with a serial run in the same process."""
 
 from __future__ import annotations
 
@@ -89,8 +85,6 @@ class Transport:
 
 
 class Recorder:
-    """execute_tool stand-in: records each call's run interval and the peak number running at once."""
-
     def __init__(
         self,
         delay = 0.4,
@@ -179,7 +173,6 @@ def _run(
 
 
 def _serial_and_overlapped(monkeypatch, recorder, calls, **policy):
-    """The same batch run serially (concurrency 1, the old loop) and with overlap allowed."""
     monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 1, raising = False)
     serial_transport = Transport(calls)
     serial_lines, serial_s = _run(serial_transport, **policy)
@@ -189,11 +182,11 @@ def _serial_and_overlapped(monkeypatch, recorder, calls, **policy):
     transport = Transport(calls)
     cancel = threading.Event()
     lines, overlapped_s = _run(transport, cancel_event = cancel, **policy)
-    # A batch that finished cleanly never cancels the turn it belongs to.
+    # A batch that finished cleanly never cancels its turn.
     assert not cancel.is_set()
     assert lines == serial_lines
     assert transport.requests == serial_transport.requests
-    # Same calls executed; start order among calls running together is not observable.
+    # Start order among calls running together is not observable.
     assert sorted(recorder.calls) == sorted(serial_calls)
     return serial_peak, serial_s, overlapped_s, lines
 
@@ -219,7 +212,6 @@ def test_independent_url_reads_run_together_and_replay_in_order(monkeypatch, rec
     )
     assert serial_peak == 1
     assert recorder.peak == 3
-    # Three 0.4 s reads: about 1.2 s one after another, about 0.4 s together.
     assert overlapped_s < serial_s - 0.5, (serial_s, overlapped_s)
     assert [cid for cid, _ in _tool_ends(lines)] == ["c0", "c1", "c2"]
 
@@ -250,7 +242,7 @@ def test_web_search_queries_are_not_overlapped(monkeypatch, recorder):
 
 
 def test_reads_that_ask_first_are_never_started_early(monkeypatch, recorder):
-    # Auto mode asks before every URL read; each is answered Allow, after the previous one finished.
+    # Auto mode asks before every URL read.
     answers: list[float] = []
 
     def allow(slot, approval_id, cancel_event):
@@ -268,7 +260,7 @@ def test_reads_that_ask_first_are_never_started_early(monkeypatch, recorder):
 def test_budget_is_reserved_before_reads_start(monkeypatch, recorder):
     calls = [_url("a.example"), _url("b.example"), _url("c.example")]
     _serial_and_overlapped(monkeypatch, recorder, calls, max_calls = 2)
-    # The third read is answered by the budget card in both runs and never executes.
+    # The third read gets the budget card and never executes.
     assert sorted(recorder.calls) == ["https://a.example/p", "https://b.example/p"]
 
 
@@ -287,7 +279,7 @@ def test_cancel_stops_started_reads_promptly(monkeypatch):
     calls = [_url("a.example"), _url("b.example"), _url("c.example")]
     lines, elapsed = _run(Transport(calls), cancel_event = cancel)
     assert elapsed < 2.0
-    # The started reads saw the cancel too, and only the call the serial loop had reached is recorded.
+    # Only the call the serial loop had reached is recorded.
     assert sorted(rec.saw_cancel) == sorted(rec.calls)
     assert [cid for cid, _ in _tool_ends(lines)] == ["c0"]
     deadline = time.monotonic() + 2
@@ -297,8 +289,7 @@ def test_cancel_stops_started_reads_promptly(monkeypatch):
 
 
 def test_closing_the_stream_between_calls_stops_started_reads(monkeypatch):
-    """Closed at a yield where no tool stream is open (the next card's tool_start), the reads started
-    for later calls must stop as a closed running stream does, not run on against a gone turn."""
+    """Closing between tool streams must still stop reads started for later calls."""
     lock = threading.Lock()
     running: list = []
     seen: list = []
@@ -349,7 +340,6 @@ def test_closing_the_stream_between_calls_stops_started_reads(monkeypatch):
         await gen.aclose()
 
     asyncio.run(asyncio.wait_for(close_at_second_card(), timeout = 10))
-    # The reads for c1 and c2 were started early, so the overlap was exercised.
     assert len(seen) == 3
     deadline = time.monotonic() + 2
     while running and time.monotonic() < deadline:
@@ -367,7 +357,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         host = (self.headers.get("Host") or "").split(":")[0]
         if host.startswith("loop"):
-            # Redirects to itself forever: the hop limit must end it.
             self._redirect(f"http://{self.headers['Host']}/again")
         elif host.startswith("private"):
             self._redirect("http://169.254.169.254/latest/meta-data/")
@@ -409,7 +398,7 @@ def local_sites(monkeypatch):
     real = tools._validate_and_resolve_host
 
     def resolve(host, port):
-        # Only the test's own public-looking names reach loopback; everything else is checked for real.
+        # Only the test's public-looking names reach loopback; others are checked for real.
         if host.endswith(".sites.example"):
             return True, "", ["127.0.0.1"]
         return real(host, port)
@@ -699,7 +688,6 @@ def test_guards_hold_on_every_hop_of_overlapped_reads(monkeypatch, local_sites):
     assert lines == serial_lines
     results = dict(_tool_ends(lines))
     assert "Page" in results["c0"]
-    # The redirect hop to the metadata address is refused, not followed.
     assert results["c1"].startswith("Blocked")
     assert results["c2"] == "Failed to fetch URL: too many redirects."
     assert len(seen) == 6
@@ -748,10 +736,10 @@ def fake_ddgs(monkeypatch, tmp_path):
         tools, "_ddgs_text", lambda client, q, n, backend: client.text(q, max_results = n)
     )
     monkeypatch.setattr(tools, "_resolve_engine_tiers", lambda engines: ["auto"])
-    # A failure recorded by another test must not hold this one's lookups back.
+    # Another test's recorded failure must not hold back this one's lookups.
     monkeypatch.setattr(tools, "_text_search_failed_at", None, raising = False)
     monkeypatch.setattr(search_images, "_cache_dir", lambda: tmp_path)
-    # Registrations made here must not leak into other tests' registry.
+    # Registrations must not leak into other tests' registry.
     monkeypatch.setattr(search_images, "_registry", {})
     monkeypatch.setattr(search_images, "_inflight", {})
     monkeypatch.setattr(search_images, "_cleared_unservable", set())
@@ -781,12 +769,12 @@ def _norm(text: str) -> str:
     ids = ["generic", "named"],
 )
 def test_image_lookup_overlaps_text_search(monkeypatch, fake_ddgs, kwargs):
-    # Untimed: the first search in a process pays one-off imports the serial arm below would skip.
+    # Untimed warm-up: the first search pays one-off imports.
     tools._web_search("paris", timeout = 20, **kwargs)
     t0 = time.perf_counter()
     overlapped = tools._web_search("paris", timeout = 20, **kwargs)
     overlapped_s = time.perf_counter() - t0
-    # No sweep: the lookup runs after the text search, as it always did.
+    # No sweep makes the lookup run serially after the text search.
     if hasattr(tools, "_ImageSweep"):
         monkeypatch.setattr(tools._ImageSweep, "start", classmethod(lambda cls, *a: None))
     t0 = time.perf_counter()
@@ -794,7 +782,6 @@ def test_image_lookup_overlaps_text_search(monkeypatch, fake_ddgs, kwargs):
     serial_s = time.perf_counter() - t0
     assert "[[img:" in overlapped or "img" in overlapped
     assert _norm(overlapped) == _norm(serial)
-    # 0.3 s text + 0.3 s images one after the other; together about 0.3 s.
     assert overlapped_s < serial_s - 0.2, (serial_s, overlapped_s)
 
 
@@ -805,7 +792,7 @@ def test_text_only_search_starts_no_image_lookup(fake_ddgs):
 
 @pytest.mark.parametrize("named", [False, True], ids = ["generic", "named"])
 def test_discarded_image_lookup_registers_nothing(monkeypatch, fake_ddgs, named):
-    # A genuine text failure with no fallback: the serial path never reached the images.
+    # With no fallback, the serial path never reached the images.
     monkeypatch.setattr(_FakeDDGS, "text_error", RuntimeError("engine exploded"))
     monkeypatch.setattr(
         tools, "_wikipedia_search", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down"))
@@ -839,8 +826,7 @@ def test_cancel_during_text_search_discards_images(monkeypatch, fake_ddgs):
 
 
 def test_failing_text_engines_hold_back_the_early_image_lookup(monkeypatch, fake_ddgs):
-    """While text search keeps failing (a rate limited machine), only the first failure pays a discarded
-    lookup; the next searches send none until the engines answer again."""
+    """While text search keeps failing, only the first failure pays a discarded lookup."""
     monkeypatch.setattr(_FakeDDGS, "text_error", RuntimeError("202 Ratelimit"))
     monkeypatch.setattr(
         tools, "_wikipedia_search", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down"))
@@ -851,7 +837,7 @@ def test_failing_text_engines_hold_back_the_early_image_lookup(monkeypatch, fake
         assert result.startswith("Search failed") and "img" not in result
     time.sleep(0.5)
     assert len(_FakeDDGS.image_queries) == 1
-    # An empty sweep is an answer, not a failure: it lifts the hold, and so do results.
+    # An empty sweep is an answer, not a failure, so it lifts the hold.
     monkeypatch.setattr(_FakeDDGS, "text_error", None)
     found = tools._web_search("paris", timeout = 20, include_images = True)
     assert "img" in found
@@ -867,10 +853,9 @@ def test_failing_text_engines_hold_back_the_early_image_lookup(monkeypatch, fake
 
     monkeypatch.setattr(tools._ImageSweep, "start", classmethod(start))
     tools._web_search("paris", timeout = 20, include_images = True)
-    # Overlapped again (wall time is not asserted: it moves with host load).
+    # Wall time is not asserted: it moves with host load.
     assert len(early) == 1 and early[0] is not None
     assert len(_FakeDDGS.image_queries) == before + 1
-    # The hold expires on its own too.
     monkeypatch.setattr(_FakeDDGS, "text_error", RuntimeError("202 Ratelimit"))
     tools._web_search("paris", timeout = 20, include_images = True)
     monkeypatch.setattr(
@@ -889,7 +874,7 @@ def _in_process_turn(
     execute_tool = None,
     **loop_kwargs,
 ):
-    """One round of `calls` through the loop MLX and transformers chats use, with real page reads."""
+    """The loop MLX and transformers chats use."""
     from core.inference import safetensors_agentic
 
     monkeypatch.setattr(tools, "build_rag_autoinject", lambda *a, **k: None)
@@ -1010,7 +995,7 @@ def test_in_process_loop_cancel_stops_started_reads(monkeypatch, local_sites):
     started = time.monotonic()
 
     def cancel_once_all_reads_started():
-        # Cancel once reads overlap, not after a fixed delay: a loaded runner can start a read late.
+        # Not a fixed delay: a loaded runner can start a read late.
         while slow.peak < 3 and time.monotonic() < started + 3:
             time.sleep(0.01)
         cancel.set()

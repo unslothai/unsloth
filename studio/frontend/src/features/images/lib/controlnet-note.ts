@@ -7,7 +7,6 @@ interface LoadedModel {
   gguf_filename?: string | null;
 }
 
-/** Why the picked ControlNet will hardly show, or null. Measured: Qwen-Image follows it, 2512 does not. */
 export function controlnetFitNote(controlnetId: string, model: LoadedModel | null | undefined): string | null {
   if (controlnetId !== "qwen-union" || !model) return null;
   const names = [model.repo_id, model.base_repo, model.gguf_filename].join(" ");

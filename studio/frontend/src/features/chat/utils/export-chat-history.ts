@@ -19,7 +19,7 @@ function dateStamp(): string {
 
 const STRING_SLICE = 1 << 24;
 
-// Firefox's JSON.stringify throws past ~2^28 chars, so one video can overflow it; long strings go in slices.
+// Firefox's JSON.stringify throws past ~2^28 chars, so long strings go in slices.
 function pushJson(parts: string[], value: unknown): void {
   const long: string[] = [];
   const mark = `__unsloth_slice_${Math.random().toString(36).slice(2)}_`;

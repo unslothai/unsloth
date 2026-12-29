@@ -15,7 +15,6 @@ function refreshSoon(): void {
   if (timer !== null) window.clearTimeout(timer);
   timer = window.setTimeout(() => {
     timer = null;
-    // The library is fetched only once a character chat exists, so other accounts pay one small read.
     void useCharactersStore
       .getState()
       .refreshIndex()
@@ -30,8 +29,6 @@ function refreshSoon(): void {
   }, 400);
 }
 
-/** Loads the chat index once per sign-in, then again when another tab changes chats or this tab forks one
- *  (this tab updates the store itself for everything else). */
 function watchChatIndex(): void {
   if (typeof window === "undefined") return;
   if (!subscribed) {
@@ -39,7 +36,7 @@ function watchChatIndex(): void {
     window.addEventListener("storage", (event) => {
       if (event.key === CHAT_HISTORY_REVISION_KEY) refreshSoon();
     });
-    // The server copies a fork's cast; without its index row the fork would show as a plain chat.
+    // The server copies a fork's cast; without an index row the fork shows as a plain chat.
     subscribeChatHistoryUpdated(({ thread, coalesce }) => {
       const from = thread?.forkedFromThreadId;
       const { chatIndex } = useCharactersStore.getState();
@@ -55,7 +52,6 @@ function watchChatIndex(): void {
   }
 }
 
-/** A character chat's portrait at the start of its sidebar row. */
 export function CharacterChatMark({ threadId }: { threadId: string }) {
   const ids = useCharactersStore((s) => s.chatIndex[threadId]);
   const first = useCharactersStore((s) => (ids?.length ? s.characters[ids[0]] : undefined));

@@ -69,7 +69,6 @@ export async function readAllText(
   return text;
 }
 
-/** Stream top-level records from a JSON array or JSONL/NDJSON, including records formatted across multiple lines. */
 export interface StreamJsonOptions {
   onBytes?: (bytes: number) => void;
   onMalformed?: (text: string) => void;
@@ -103,12 +102,12 @@ function salvageLines(region: string, proven: boolean): Salvage {
   return { records, damaged };
 }
 
-const QUOTE = 34; // "
-const BACKSLASH = 92; // \
-const OPEN_BRACE = 123; // {
-const CLOSE_BRACE = 125; // }
-const OPEN_BRACKET = 91; // [
-const CLOSE_BRACKET = 93; // ]
+const QUOTE = 34;
+const BACKSLASH = 92;
+const OPEN_BRACE = 123;
+const CLOSE_BRACE = 125;
+const OPEN_BRACKET = 91;
+const CLOSE_BRACKET = 93;
 const COMMA = 44;
 const COLON = 58;
 const SPACE = 32;
@@ -135,12 +134,11 @@ async function* replay(
       yield next.value;
     }
   } finally {
-    // Closing the file's reader is what for-await did before the head was peeked.
     await rest.return?.();
   }
 }
 
-// A Studio backup is one object that can outgrow the longest string, so it is parsed member by member.
+// A Studio backup can outgrow the longest string, so it is parsed member by member.
 async function* studioBackupRecords(
   chunks: AsyncIterator<TextChunk>,
   options: StreamJsonOptions,
@@ -287,7 +285,7 @@ export async function* streamJsonRecords(
   let sawArrayEnd = false;
   let emittedRecord = false;
   let lineFramed = false;
-  // Not one concatenated buffer: a whole-file record would be re-copied and re-searched per chunk.
+  // Not one concatenated buffer: a huge record would be re-copied and re-searched per chunk.
   let src = "";
   let srcOffset = 0;
   let carry = "";
@@ -300,7 +298,6 @@ export async function* streamJsonRecords(
     try {
       buffer = consumed > 0 ? buffer.slice(consumed) + chunk.text : buffer + chunk.text;
     } catch (error) {
-      // Only a single huge record can hit the engine's max string length; translate the RangeError.
       if (error instanceof RangeError) throw new RangeError(TOO_LARGE);
       throw error;
     }
@@ -379,9 +376,8 @@ export async function* streamJsonRecords(
         }
       }
 
-      // A pending record is damaged once a later line starts a record; independent of chunk boundaries.
       if (!sawArrayStart && start >= 0) {
-        // `src` holds every newline not yet searched, so none in it means the same answer as before.
+        // `src` holds every unsearched newline, so none there means no new answer.
         const inSrc = src.lastIndexOf("\n");
         const lastNewline = inSrc >= 0 ? srcOffset + inSrc : -1;
         let at = -1;
@@ -390,7 +386,7 @@ export async function* streamJsonRecords(
           if (boundary) {
             at = carryStart + boundary.index + boundary[0].length - 1;
           } else {
-            // No match before lastNewline, so the leftmost match starts at its last non-space char or later.
+            // No match before lastNewline, so any match starts at its last non-space char or later.
             const previous = searched;
             searched = lastNewline;
             let resume = lastNewline - 1;
@@ -425,7 +421,6 @@ export async function* streamJsonRecords(
   const tail = start >= 0 ? buffer.slice(start).trim() : "";
   if (tail) {
     if (sawArrayStart) {
-      // Report a truncated array record in the same words as the closing-bracket check.
       let record: unknown;
       try {
         record = JSON.parse(tail);

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Muse-Glimmer-1.5-30B-NVFP4: ModelOpt NVFP4 Linears beside MXFP8 Linears (one power of two per 32 weights) and an
-NVFP4 embedding table, with every `weight_scale_2` stored as a list of one."""
 
 import json
 import os

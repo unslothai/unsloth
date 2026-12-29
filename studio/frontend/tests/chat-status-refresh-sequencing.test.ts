@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A media load announces itself twice, so two status refreshes race; the last issued must win,
-// or an older answer re-pins a model that was just released.
+// Two status refreshes race per media load; an older answer must not win.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -51,8 +50,6 @@ test("the lora inventory settles from its own request, not from a sibling's", ()
     SYNC,
     /const loraGeneration = includeLoras \? \+\+loraSyncGeneration : null;/,
   );
-  // Both outcomes hang off listLoras() itself so a sibling rejection cannot discard a good list.
-  // Decision API models are listed for the Library too, but never reach Chat.
   assert.match(
     LORA_REQUEST,
     /setLoras\(\s*lorasRes\.loras\s*\.filter\(\(lora\) => !lora\.is_decision\)\s*\.map\(toLoraSummary\),?\s*\)/,

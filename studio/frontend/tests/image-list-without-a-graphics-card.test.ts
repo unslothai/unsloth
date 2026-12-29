@@ -10,7 +10,10 @@ import {
   IMAGE_CATALOG,
   VIDEO_CATALOG,
   catalogToModelOptions,
+  classifyMediaGgufFit,
+  ggufFirst,
   groupForRepoId,
+  isSmallSharedGpu,
   pinnedGroupsFor,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import type { HostClass } from "../src/features/model-picker/components/model-selector/host-artifact-policy.ts";
@@ -24,9 +27,10 @@ const CPU_FIRST = [
 ];
 const OTHER_HOSTS: HostClass[] = ["unknown", "gguf-only", "accelerated", "dense-quant"];
 
-function listedFor(host: HostClass): string[] {
-  const seeds = catalogToModelOptions(IMAGE_CATALOG, host).map((o) => ({ id: o.id, isGguf: /-gguf$/i.test(o.id) }));
-  const pinned = pinnedGroupsFor(IMAGE_CATALOG, host);
+function listedFor(host: HostClass, smallSharedGpu = false): string[] {
+  const options = catalogToModelOptions(IMAGE_CATALOG, host).map((o) => ({ id: o.id, isGguf: /-gguf$/i.test(o.id) }));
+  const seeds = smallSharedGpu ? ggufFirst(options, (r) => r.isGguf) : options;
+  const pinned = pinnedGroupsFor(IMAGE_CATALOG, host, smallSharedGpu);
   return orderRecommendedRows({
     seeds,
     // MiniMax-H3-Image trends first on the Hub, as it does today.
@@ -49,6 +53,20 @@ test("without a graphics card the image list starts with the models that finish 
   assert.equal(new Set(chat).size, chat.length);
 });
 
+test("a PC whose GPU shares 16 GB of RAM starts with the same models", () => {
+  const gpu = (loadDeviceMemoryGb: number, loadDeviceSharesHostMemory = true) => ({
+    loadDeviceMemoryGb,
+    loadDeviceSharesHostMemory,
+  });
+  assert.deepEqual([7.6, 6.1, 15.6, 12.2, 0].map((gb) => isSmallSharedGpu(gpu(gb))), [true, true, false, false, false]);
+  assert.equal(isSmallSharedGpu(gpu(8, false)), false);
+  assert.deepEqual(listedFor("accelerated", true).slice(0, CPU_FIRST.length), CPU_FIRST);
+  const offerable = new Set(catalogToModelOptions(IMAGE_CATALOG, "accelerated").map((o) => o.id));
+  const chat = imageModelChoices(IMAGE_CATALOG, offerable, () => null, "accelerated", true).map((c) => c.repoId);
+  assert.deepEqual(chat.filter((id) => /gguf/i.test(id)).slice(0, CPU_FIRST.length), CPU_FIRST);
+  assert.equal(chat[0], CPU_FIRST[0]);
+});
+
 test("every other PC keeps the pinned order, and Video keeps it everywhere", () => {
   const pinned = IMAGE_CATALOG.filter((g) => g.pinToTop);
   for (const host of OTHER_HOSTS) assert.deepEqual(pinnedGroupsFor(IMAGE_CATALOG, host), pinned, host);
@@ -58,6 +76,14 @@ test("every other PC keeps the pinned order, and Video keeps it everywhere", () 
 
 test("both image lists take their order from pinnedGroupsFor", () => {
   const src = (path: string) => readFileSync(new URL(`../src/features/${path}`, import.meta.url), "utf8");
-  assert.match(src("model-picker/components/model-selector/pickers.tsx"), /pinnedGroupsFor\(catalog, hostClass\)/);
-  assert.match(src("chat/create-image-model-picker.tsx"), /host,\s*\),\s*\];/);
+  assert.match(src("model-picker/components/model-selector/pickers.tsx"), /pinnedGroupsFor\(catalog, hostClass, smallSharedGpu\)/);
+  assert.match(src("chat/create-image-model-picker.tsx"), /host,\s*smallSharedGpu,\s*\),\s*\];/);
+});
+
+test("the server's size limit marks the files that do not load there, and clears the ones that do", () => {
+  const gib = 1024 ** 3;
+  assert.equal(classifyMediaGgufFit(4.0 * gib, 6.1, 0), "fits");
+  assert.equal(classifyMediaGgufFit(4.0 * gib, 6.1, 0, 3.7), "oom");
+  assert.equal(classifyMediaGgufFit(2.4 * gib, 6.1, 0, 3.7), "fits");
+  assert.equal(classifyMediaGgufFit(2.4 * gib, 6.1, 0, 0), "oom");
 });

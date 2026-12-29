@@ -35,6 +35,10 @@ from utils.paths import ensure_dir, rag_uploads_root
 
 from . import captioner, config, embeddings, gitignore, ingestion, job_leases, pdf_ocr, store
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.project_folder_identity import (
+    project_working_folder_stable_identity,
+    same_working_folder,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +54,7 @@ _last_job_account: str | None = None
 _folder_locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _scope_locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _named_locks_lock = threading.Lock()
-# Folders being unlinked, read by the worker without rag.db: an ingest can hold the writer past the
-# default 5 s busy_timeout, so the retire write alone could not stop it (#13095).
+# Lets the worker see unlinks without rag.db, where an ingest can stall the retire write (#13095).
 _folder_cancels: set = set()
 _folder_cancels_lock = threading.Lock()
 _UNLINK_BUSY_TIMEOUT_MS = 30_000
@@ -271,12 +274,7 @@ def _disk_saturated() -> bool:
 
 
 def _wait_for_periodic_tick(stop_event: threading.Event) -> None:
-    """Sleep until the next rescan; a timer tick waits out a saturated disk, for at most the cap.
-
-    Each rescan loads sqlite-vec, and CPython's load_extension (dlopen) keeps the GIL: a page fault
-    behind a download's writeback there froze every thread for tens of seconds. Explicit wakes are
-    never held; a held tick only runs later.
-    """
+    """Rescans hold the GIL in load_extension, so timer ticks wait, up to a cap, while the disk is saturated."""
     cap = config.FOLDER_SYNC_MAX_DEFER_S
     if cap > 0:
         _write_rate_mib_s()  # baseline: the tick then sees the writeback rate over the whole interval
@@ -437,6 +435,44 @@ def _load_identity(device_id: int | str, file_id: int | str) -> tuple[int, int]:
     return load(device_id), load(file_id)
 
 
+def _stable_identity(path: str, identity: tuple[int, int]) -> str | None:
+    stable = project_working_folder_stable_identity(path, identity)
+    return f"{identity[0]}:{identity[1]}|{stable}" if stable else None
+
+
+def _current_root_identity(folder: dict) -> tuple[int, int]:
+    saved = _load_identity(folder["root_device"], folder["root_inode"])
+    identity = _root_identity(folder["path"])
+    stable = _stable_identity(folder["path"], identity)
+    same = identity == saved
+    previous = folder["root_stable_identity"]
+    if same and stable == previous:
+        return identity
+    anchor, _, known = (previous or "").partition("|")
+    if stable and known and anchor == f"{saved[0]}:{saved[1]}":
+        current = stable.partition("|")[2]
+        # Network and container filesystems (major 0) can change IDs in place.
+        other_disk = os.major(identity[0]) and known.split(":")[:2] != current.split(":")[:2]
+        same = (same and not other_disk) or same_working_folder(known, current)
+    if not same:
+        raise RuntimeError("Linked folder root identity changed")
+    if stable:
+        with closing(rag_db.get_connection()) as conn:
+            conn.execute(
+                "UPDATE linked_folders SET root_device=?, root_inode=?, root_stable_identity=? "
+                "WHERE id=? AND root_device=? AND root_inode=?",
+                (
+                    *_store_identity(identity),
+                    stable,
+                    folder["id"],
+                    folder["root_device"],
+                    folder["root_inode"],
+                ),
+            )
+            conn.commit()
+    return identity
+
+
 def _mount_points() -> frozenset[str]:
     """Return known mount boundaries without assuming directory identities are unique."""
     if os.name != "posix" or not os.path.exists("/proc/self/mountinfo"):
@@ -514,8 +550,8 @@ def create_folder(
                 raise ValueError("Linked folder changed after it was selected")
             conn.execute(
                 "INSERT INTO linked_folders(id, scope_type, scope_id, scope, path, name, "
-                "root_device, root_inode, auto_sync, status, created_at, updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "root_device, root_inode, root_stable_identity, auto_sync, status, created_at, "
+                "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     folder_id,
                     scope_type,
@@ -524,6 +560,7 @@ def create_folder(
                     normalized,
                     (name or Path(normalized).name or normalized).strip(),
                     *_store_identity((root_device, root_inode)),
+                    _stable_identity(normalized, current_identity),
                     int(auto_sync),
                     "pending",
                     now,
@@ -560,8 +597,9 @@ def _reauthorize_folder(
             if expected_identity is not None and identity != expected_identity:
                 raise ValueError("Linked folder changed after it was selected")
             conn.execute(
-                "UPDATE linked_folders SET root_device=?, root_inode=?, updated_at=? WHERE id=?",
-                (*_store_identity(identity), _now(), folder_id),
+                "UPDATE linked_folders SET root_device=?, root_inode=?, root_stable_identity=?, "
+                "updated_at=? WHERE id=?",
+                (*_store_identity(identity), _stable_identity(path, identity), _now(), folder_id),
             )
             conn.commit()
             return dict(
@@ -611,11 +649,12 @@ def get_folder(folder_id: str) -> dict | None:
 def list_folders(scope: str) -> list[dict]:
     with closing(rag_db.get_connection()) as conn:
         rows = conn.execute(
-            "SELECT f.*, COUNT(ff.relative_path) AS file_count, (SELECT j.id FROM "
+            # Not a JOIN + GROUP BY: that sorts a copy of failed_files and scan_report per file.
+            "SELECT f.*, (SELECT COUNT(*) FROM linked_folder_files ff WHERE ff.folder_id=f.id) "
+            "AS file_count, (SELECT j.id FROM "
             "linked_folder_sync_jobs j WHERE j.folder_id=f.id AND j.status IN ('pending','running') "
             "ORDER BY j.created_at LIMIT 1) AS active_job_id FROM linked_folders f "
-            "LEFT JOIN linked_folder_files ff ON ff.folder_id=f.id WHERE f.scope=? "
-            "GROUP BY f.id ORDER BY f.created_at",
+            "WHERE f.scope=? ORDER BY f.created_at",
             (scope,),
         ).fetchall()
         return [dict(row) for row in rows]
@@ -1091,6 +1130,7 @@ def request_sync(folder_id: str, *, rebuild: bool = False) -> str:
 
 def _fold_into_active_job(conn, active, kind: str) -> None:
     """Pending jobs take the kind; a running job's files are fixed, so the request becomes a successor."""
+    conn.execute("UPDATE linked_folder_sync_jobs SET periodic=0 WHERE id=?", (active["id"],))
     if active["status"] == "pending":
         if kind == "rebuild":
             conn.execute(
@@ -1349,14 +1389,13 @@ def _snapshot(root: str, metadata: dict) -> str:
             metadata["inode"],
         )
         actual = (before.st_size, before.st_mtime_ns, before.st_dev, before.st_ino)
-        # Only an identity os.fstat can reproduce is comparable: os.scandir reports none on Windows, and the
-        # lstat fallback disagrees with fstat on file systems without stable ids.
+        # Compare file ids only if os.fstat can reproduce them; os.scandir reports none on Windows.
         usable = metadata["inode"] not in (None, 0) and not metadata.get("identity_from_path")
         compared = 4 if usable else 2
         if actual[:compared] != expected[:compared]:
             raise RuntimeError("Linked source changed during reconciliation")
         if config.MAX_UPLOAD_BYTES and before.st_size > config.MAX_UPLOAD_BYTES:
-            raise RuntimeError("Linked source exceeds the RAG file size limit")
+            raise RuntimeError(_too_large_error())
         with os.fdopen(fd, "rb", closefd = False) as src, open(target, "xb") as dst:
             _copy_exact(src, dst, before.st_size)
         after = os.fstat(fd)
@@ -1679,15 +1718,45 @@ def _load_failed(folder: dict, ocr_available: Callable[[], bool]) -> dict[str, d
     return failed
 
 
+def _remembered(known_failed: dict[str, dict], rel: str, metadata: dict) -> dict | None:
+    entry = known_failed.get(rel)
+    return entry if entry and entry.get("sig") == _failure_signature(metadata) else None
+
+
+def _recheck_entry(
+    known_failed: dict[str, dict], rel: str, metadata: dict, error: str
+) -> tuple[dict, bool]:
+    """``recheck`` entries are retried: a size limit or a lock can change while size and mtime do not."""
+    previous = _remembered(known_failed, rel, metadata)
+    entry = {
+        "sig": _failure_signature(metadata),
+        # First report's time, so a lasting failure expires and is logged again.
+        "at": previous["at"] if previous else time.time(),
+        "error": error,
+        "recheck": True,
+    }
+    return entry, previous is not None
+
+
+def _too_large(metadata: dict) -> bool:
+    return bool(config.MAX_UPLOAD_BYTES) and metadata["size_bytes"] > config.MAX_UPLOAD_BYTES
+
+
+def _too_large_error() -> str:
+    return f"File exceeds the {config.MAX_UPLOAD_BYTES / (1024 * 1024):g} MB size limit"
+
+
+def _name_files(paths: list[str]) -> str:
+    named = ", ".join(sorted(paths)[:_MAX_NAMED_FAILURES])
+    remainder = len(paths) - _MAX_NAMED_FAILURES
+    return f"{named} and {remainder} more" if remainder > 0 else named
+
+
 def _failure_summary(failures: list[str]) -> str | None:
     """Name the files that could not be indexed, so the folder error is actionable."""
     if not failures:
         return None
-    named = ", ".join(sorted(failures)[:_MAX_NAMED_FAILURES])
-    remainder = len(failures) - _MAX_NAMED_FAILURES
-    if remainder > 0:
-        named = f"{named} and {remainder} more"
-    return f"{len(failures)} file(s) could not be indexed ({named})"
+    return f"{len(failures)} file(s) could not be indexed ({_name_files(failures)})"
 
 
 def _ingest_folder_document(
@@ -1788,7 +1857,7 @@ def _reconcile_folder(job_id: str) -> None:
         conn.commit()
     try:
         _check_running()
-        expected_identity = _load_identity(folder["root_device"], folder["root_inode"])
+        expected_identity = _current_root_identity(folder)
         skipped: dict[str, int] = {}
         excluded: set[str] = set()
         current, scanned_identity = _scan(folder["path"], expected_identity, skipped, excluded)
@@ -1828,6 +1897,14 @@ def _reconcile_folder(job_id: str) -> None:
         or _file_identity(current[rel]) != (known[rel]["device"], known[rel]["inode"])
     }
     changed = set(current) & set(known) if rebuild else materially_changed
+    readable_now: set[str] = set()
+    if not rebuild:
+        with closing(rag_db.get_connection()) as conn:
+            partly_read = store.partly_read_files(conn, folder["id"])
+        readable_now = {
+            row["relative_path"] for row in partly_read if ingestion.can_reread(row)
+        } & (set(current) & set(known))
+        changed |= readable_now
     work = sorted(new | changed)
     missing_by_content: dict[tuple[str, str], list[str]] = {}
     if not rebuild:
@@ -1847,9 +1924,20 @@ def _reconcile_folder(job_id: str) -> None:
         return config.OCR_SCANNED and pdf_ocr.local_ocr_configured()
 
     known_failed = {} if rebuild else _load_failed(folder, ocr_available)
-    if any(
-        known_failed.get(rel, {}).get("sig") != _failure_signature(current[rel]) for rel in work
-    ) and embeddings.download_required(embedding_model):
+    skipped_failures: dict[str, dict] = {}
+    newly_too_large: list[str] = []
+    for rel in work:
+        if _too_large(current[rel]):
+            skipped_failures[rel], reported = _recheck_entry(
+                known_failed, rel, current[rel], _too_large_error()
+            )
+            if not reported:
+                newly_too_large.append(rel)
+            continue
+        entry = _remembered(known_failed, rel, current[rel])
+        if entry is not None and not entry.get("recheck"):
+            skipped_failures[rel] = entry
+    if len(skipped_failures) < len(work) and embeddings.download_required(embedding_model):
         # One job-level wait, not every file failing the same check; the periodic sync resumes it.
         error = f"The embedding model {embedding_model!r} is not downloaded yet. " + (
             "Indexing starts on its own once its Settings download finishes."
@@ -1865,8 +1953,15 @@ def _reconcile_folder(job_id: str) -> None:
             conn.commit()
             _prune_terminal_jobs(conn)
         return
-    ingest_failed: dict[str, dict] = {}
-    cached_grace = False
+    if newly_too_large:
+        logger.warning(
+            "linked folder %s: %s file(s) over the %g MB size limit are not indexed (%s)",
+            folder["id"],
+            len(newly_too_large),
+            config.MAX_UPLOAD_BYTES / (1024 * 1024),
+            _name_files(newly_too_large),
+        )
+    ingest_failed: dict[str, dict] = dict(skipped_failures)
     total = len(work) + len(missing)
     # Files outside work are already indexed and unchanged, so they count as synced.
     _set_job(
@@ -1874,14 +1969,18 @@ def _reconcile_folder(job_id: str) -> None:
         stage = "ingesting",
         discovered = len(current),
         up_to_date = len(current) - len(work),
-        checked = 0,
+        # The composer holds sends while checked + up_to_date < discovered.
+        checked = len(skipped_failures),
+        failed = len(skipped_failures),
         renamed = renamed,
     )
     added = changed_count = 0
-    failures: list[str] = []
-    failure_errors: dict[str, str] = {}
-    withheld: set[str] = set()
-    processed = 0
+    failures: list[str] = list(skipped_failures)
+    failure_errors: dict[str, str] = {
+        rel: entry.get("error") or "Indexing failed" for rel, entry in skipped_failures.items()
+    }
+    withheld: set[str] = missing - already_withheld if skipped_failures else set()
+    processed = len(skipped_failures)
     stop_event = getattr(_worker_state, "stop_event", _stop)
     account = current_account()
     workers = _folder_ingest_workers()
@@ -1916,6 +2015,20 @@ def _reconcile_folder(job_id: str) -> None:
                 result.ingestion_job,
                 exc_info = True,
             )
+
+    def note_recheck_failure(rel: str, exc: Exception) -> None:
+        failures.append(rel)
+        failure_errors[rel] = _error_text(exc, folder["path"])
+        ingest_failed[rel], reported = _recheck_entry(
+            known_failed, rel, current[rel], failure_errors[rel]
+        )
+        withheld.update(missing - already_withheld)
+        logger.log(
+            logging.DEBUG if reported else logging.WARNING,
+            "linked-folder ingestion failed for %s",
+            rel,
+            exc_info = None if reported else (type(exc), exc, exc.__traceback__),
+        )
 
     def finish_pending(pending: _PendingIngestion) -> None:
         nonlocal added, changed_count, processed
@@ -1970,14 +2083,7 @@ def _reconcile_folder(job_id: str) -> None:
                         _cleanup_pending_ingestion(pending, result)
                         raise
                     except Exception as exc:  # noqa: BLE001
-                        failures.append(pending.relative_path)
-                        failure_errors[pending.relative_path] = _error_text(exc, folder["path"])
-                        withheld.update(missing - already_withheld)
-                        logger.warning(
-                            "linked-folder ingestion failed for %s",
-                            pending.relative_path,
-                            exc_info = (type(exc), exc, exc.__traceback__),
-                        )
+                        note_recheck_failure(pending.relative_path, exc)
                         _cleanup_pending_ingestion(pending, result)
                     else:
                         if pending.relative_path in new:
@@ -2029,18 +2135,7 @@ def _reconcile_folder(job_id: str) -> None:
         try:
             with rag_db.reuse_connections():
                 for rel in work:
-                    if known_failed.get(rel, {}).get("sig") == _failure_signature(current[rel]):
-                        # No per-file write: a folder can hold thousands of these.
-                        if is_cancel_requested(folder["id"]):
-                            raise _SyncCancelled
-                        failures.append(rel)
-                        ingest_failed[rel] = known_failed[rel]
-                        failure_errors[rel] = known_failed[rel].get("error") or "Indexing failed"
-                        if not cached_grace:
-                            # missing only shrinks during the pass, so once covers every later failure
-                            withheld.update(missing - already_withheld)
-                            cached_grace = True
-                        processed += 1
+                    if rel in skipped_failures:
                         continue
                     # Only small files queue past the workers: each queued one keeps a snapshot.
                     cap = (
@@ -2062,6 +2157,7 @@ def _reconcile_folder(job_id: str) -> None:
                         if (
                             not rebuild
                             and rel in changed
+                            and rel not in readable_now
                             and content_hash == known[rel].get("content_hash")
                         ):
                             _check_root_identity(folder["path"], scanned_identity)
@@ -2113,10 +2209,7 @@ def _reconcile_folder(job_id: str) -> None:
                         _remove_snapshot(snapshot)
                         raise
                     except Exception as exc:  # noqa: BLE001
-                        failures.append(rel)
-                        failure_errors[rel] = _error_text(exc, folder["path"])
-                        withheld.update(missing - already_withheld)
-                        logger.warning("linked-folder ingestion failed for %s", rel, exc_info = True)
+                        note_recheck_failure(rel, exc)
                         _remove_snapshot(snapshot)
                     if any(pending.relative_path == rel for pending in in_flight.values()):
                         continue
@@ -2158,8 +2251,6 @@ def _reconcile_folder(job_id: str) -> None:
     _check_running()
     _store_withheld(folder["id"], withheld)
     with closing(rag_db.get_connection()) as conn:
-        # Written while the job is still active, so a later Sync changes clears it in _request_sync and
-        # one queued behind this run (successor_kind) finds nothing to skip.
         conn.execute(
             "UPDATE linked_folders SET failed_files=CASE WHEN EXISTS(SELECT 1 FROM "
             "linked_folder_sync_jobs WHERE id=? AND successor_kind IS NOT NULL) THEN NULL ELSE ? END "
@@ -2349,8 +2440,8 @@ def _enqueue_periodic() -> None:
         for row in rows:
             conn.execute(
                 "INSERT OR IGNORE INTO linked_folder_sync_jobs"
-                "(id, folder_id, kind, status, stage, created_at) "
-                "VALUES(?,?,'sync','pending','queued',?)",
+                "(id, folder_id, kind, status, stage, periodic, created_at) "
+                "VALUES(?,?,'sync','pending','queued',1,?)",
                 (str(uuid.uuid4()), row["id"], now),
             )
         _reap_orphaned_documents(conn, now)

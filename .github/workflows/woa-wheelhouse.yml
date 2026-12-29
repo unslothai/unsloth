@@ -1,6 +1,4 @@
-# Builds, signs and publishes the win_arm64 wheels PyPI lacks: pyarrow (mandatory for
-# datasets) and sqlite-vec (optional, RAG), and a signed copy of PyPI's unsigned pandas, all signed with
-# release-desktop.yml's procedure. Dispatch only; `publish: false` by default.
+# PyPI lacks win_arm64 wheels for pyarrow and sqlite-vec; its pandas is unsigned.
 name: Windows on ARM wheelhouse
 
 on:
@@ -34,6 +32,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # Arrow's Windows ARM64 wheel support is unmerged, so it is overlaid; move both together.
   ARROW_WOA_REPO: MugundanMCW/arrow
   ARROW_WOA_REF: 423b9b38f85a2b7634f7fc8e4975b3ed573f3697  # Pyarrow_WoA @ 2026-08-18

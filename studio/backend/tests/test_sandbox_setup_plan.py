@@ -437,8 +437,7 @@ def test_windows_with_the_built_in_container_only_installs_mxc(windows, installe
     plan = plan_mod.detect(False)
     assert not any("--prepare-host" in step for step in plan.steps)
     assert plan.elevation is None and plan.needs_consent is False
-    # windows-setup, the action Chat and Settings already offer, with only the install step: installed but
-    # failing, the installer probes 1.1.0 again and moves a PC without the built-in container to 1.0.1.
+    # A failed live check reinstalls, which may downgrade MXC.
     assert plan.action == plan_mod.WINDOWS_SETUP
     assert plan.steps == (("python", "install_mxc_prebuilt.py"),)
     assert (

@@ -11,8 +11,6 @@ import {
   parseExtraArgs,
 } from "../src/features/model-picker/model-config/llama-extra-args.ts";
 
-// Each entry is one argv token for the child process.
-
 test("a plain command splits on whitespace", () => {
   assert.deepEqual(parseExtraArgs("--top-k 20 --seed 42").tokens, [
     "--top-k",
@@ -55,7 +53,6 @@ test("quotes can open mid-token and more than once", () => {
 });
 
 test("an empty quoted string is still a token", () => {
-  // Empty --grammar '' is meaningful and must not be dropped.
   assert.deepEqual(parseExtraArgs(`--grammar ''`).tokens, ["--grammar", ""]);
 });
 
@@ -75,7 +72,6 @@ test("a backslash escapes the next character outside quotes", () => {
 });
 
 test("single quotes take everything literally", () => {
-  // Inside single quotes a backslash is literal, so regex grammars survive.
   assert.deepEqual(parseExtraArgs(`--grammar 'root ::= [\\d]+'`).tokens, [
     "--grammar",
     "root ::= [\\d]+",
@@ -90,10 +86,9 @@ test("double quotes escape only what a shell escapes", () => {
 });
 
 test("a trailing backslash-newline continues the line", () => {
-  // Deliberately differs from shlex: backslash-newline is a POSIX line continuation.
   assert.deepEqual(parseExtraArgs("--top-k \\\n20").tokens, ["--top-k", "20"]);
   assert.deepEqual(parseExtraArgs("--x 'a\\\nb'").tokens, ["--x", "a\\\nb"]);
-  // An empty token here would be read by llama-server as a positional model path.
+  // llama-server would read an empty token as a positional model path.
   assert.deepEqual(parseExtraArgs("--foo value \\\n  --bar other").tokens, [
     "--foo",
     "value",
@@ -104,13 +99,12 @@ test("a trailing backslash-newline continues the line", () => {
 });
 
 test("a trailing lone backslash is kept, not treated as an error", () => {
-  // Deliberately differs from shlex (which raises): the box is often half-typed.
+  // Unlike shlex, this does not raise: the box is often half-typed.
   assert.deepEqual(parseExtraArgs("--x \\").tokens, ["--x", "\\"]);
   assert.equal(parseExtraArgs("--x \\").unterminatedQuote, null);
 });
 
 test("an unquoted Windows path loses its separators, as in a shell", () => {
-  // POSIX escaping is intended; diagnoseExtraArgs warns when it eats a separator.
   const unquoted = parseExtraArgs("--chat-template-file C:\\a\\b.jinja");
   assert.deepEqual(unquoted.tokens, ["--chat-template-file", "C:ab.jinja"]);
   assert.deepEqual([...unquoted.droppedBackslashIndices], [1]);
@@ -128,14 +122,12 @@ test("only a backslash before an ordinary character counts as dropped", () => {
   const dropped = (input: string) => [
     ...parseExtraArgs(input).droppedBackslashIndices,
   ];
-  // Escaping a space, a quote or a backslash is the point of the backslash.
   assert.deepEqual(dropped("--x a\\ b --y \\\"q\\' --z C:\\\\a"), []);
   assert.deepEqual(dropped("--foo value \\\n  --bar other"), []);
   assert.deepEqual(dropped("--x \\"), []);
-  // Quoted backslashes are kept, so nothing is lost.
   assert.deepEqual(dropped("--x \"C:\\a\" --y 'C:\\b'"), []);
   assert.deepEqual(dropped("--a C:\\x --b ok --c \\d"), [1, 5]);
-  // Whitespace the parser does not split on is ordinary, so its backslash is lost too.
+  // The parser does not split on U+00A0, so its backslash is lost too.
   assert.deepEqual(dropped("--x a\\\u00a0b"), [1]);
 });
 
@@ -145,7 +137,6 @@ test("only single quotes keep both backslashes of a UNC path", () => {
     "--model-draft",
     unc,
   ]);
-  // Double quotes still read \\ as an escaped backslash.
   assert.deepEqual(parseExtraArgs(`--model-draft "${unc}"`).tokens, [
     "--model-draft",
     "\\server\\share\\m.gguf",
@@ -153,13 +144,12 @@ test("only single quotes keep both backslashes of a UNC path", () => {
 });
 
 test("shell metacharacters are literal, because nothing here runs a shell", () => {
-  // The child is spawned from a list, so shell metacharacters have no meaning.
   assert.deepEqual(parseExtraArgs("--x a;b|c>d").tokens, ["--x", "a;b|c>d"]);
   assert.deepEqual(parseExtraArgs("--x $HOME").tokens, ["--x", "$HOME"]);
   assert.deepEqual(parseExtraArgs("--x *.gguf").tokens, ["--x", "*.gguf"]);
 });
 
-// Stored as tokens and re-rendered on open, so anything not round-tripping accumulates escaping.
+// Tokens are re-rendered on open, so a failed round trip accumulates escaping.
 
 const ROUND_TRIP: string[][] = [
   ["--top-k", "20"],
@@ -210,7 +200,6 @@ test("a value is not a flag", () => {
 });
 
 test("an attached -np value still names -np", () => {
-  // Otherwise a denied flag slips through glued to its value.
   assert.equal(extraArgFlagName("-np8"), "-np");
   assert.equal(extraArgFlagName("-np-1"), "-np");
   assert.equal(extraArgFlagName("-np"), "-np");
@@ -230,6 +219,5 @@ test("flags are collected in order without duplicates", () => {
 });
 
 test("the token cap mirrors the backend", () => {
-  // Must match the backend's limit.
   assert.equal(EXTRA_ARGS_MAX_TOKENS, 256);
 });

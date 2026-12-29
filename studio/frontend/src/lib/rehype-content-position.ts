@@ -4,7 +4,6 @@
 import type { Element, Root, RootContent } from "hast";
 import type { Plugin } from "unified";
 
-// Above every highlighted code length; longer strings (inline images) are sampled.
 const MAX_HASHED_CHARACTERS = 1 << 18;
 
 function mixText(hash: number, text: string): number {
@@ -39,7 +38,7 @@ function mixChildren(hash: number, children: RootContent[]): number {
   return mixed;
 }
 
-/** Streamdown's memo keys on source position, so fold content into positions to catch in-place edits. Must run last: positions are not real afterwards. */
+/** Folds content into positions for Streamdown's memo; must run last. */
 export const rehypeContentPosition: Plugin<[], Root> =
   function rehypeContentPosition() {
     return (tree) => {

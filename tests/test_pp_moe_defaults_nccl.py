@@ -22,8 +22,6 @@ needs_two_gpus = pytest.mark.skipif(
 @pytest.mark.parametrize("case", list(CASES))
 @pytest.mark.parametrize("family", ("qwen3", *FAMILIES))
 def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
-    """qwen3: a dense model takes the same compiled path. The first micro-batch has no padding, the next ones do: with
-    the default offloaded checkpointing its recompute once got their mask (CheckpointError)."""
     four = CASES[case].get("four", 0)
     bf16 = torch.cuda.is_bf16_supported(including_emulation = False)
     compiles = BLOCKS and (bf16 or not (four and family == "qwen3_moe"))
@@ -37,13 +35,13 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
         two = _train(
             str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, gpus = "0,1", **first
         )
-        # Gradients at the first step only, at identical weights: rounding grew to 4.3% after three updates.
+        # Only first-step gradients are compared: rounding grows after updates.
         for res in two:
-            assert res["memory"] == "unsloth_offload", res["memory"]  # the default stays on
+            assert res["memory"] == "unsloth_offload", res["memory"]
             if compiles:
                 assert res["compiled"] == "block", res["compiled"]
                 [blocks] = res["blocks"].values()
-                # A dense model trains eagerly on one card here: the run is too short to win its compile back.
+                # A dense model may run eagerly.
                 if any(alone["fallback"] for alone in one["blocks"].values()):
                     assert blocks["fallback"] == 2, (one["blocks"], blocks)
                 else:

@@ -130,8 +130,7 @@ export function resolveReasoningAnchor(
   return { ...anchor, index: -1 };
 }
 
-// Context is render-only: copy/export use the original document. Reopen only the construct
-// at the split, never an unrelated block.
+// Context is render-only; copy/export use the original document.
 function continuationPrefix(
   text: string,
   nodes: readonly MarkdownNode[],
@@ -297,8 +296,7 @@ export function reasoningFragmentEnd(
   return Math.max(start + 1, end);
 }
 
-// Parse only a bounded unfinished tail; an open fence bypasses Markdown parsing after its opener
-// so appending to a huge fence does not reparse it.
+// Parses only a bounded unfinished tail; appending to an open fence does not reparse the whole fence.
 class DocumentIndex {
   source = "";
   blocks: Block[] = [];

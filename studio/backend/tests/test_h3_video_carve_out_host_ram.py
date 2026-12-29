@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 Diffusers with every component resident on the GPU keeps no weights in host RAM, so the host-RAM checks
-must not ask for the offload tier's floor. The host that shows it: a 128 GB Strix Halo with 96 GB reserved for the GPU
-in the BIOS, where the OS sees about 32 GB and the 67.5 GB set fits the GPU's own memory."""
-
 import dataclasses
 import os
 import sys
@@ -30,8 +26,6 @@ GIB_MIB = 1024
 
 @pytest.fixture
 def card(monkeypatch):
-    """The load's GPU: ``total_gib`` of memory of ``kind``, almost all of it in use by the model loaded now."""
-
     def _set(total_gib, kind = "unified_memory"):
         memory = DeviceMemory("rocm", "cuda", kind, 4 * GIB_MIB, int(total_gib * GIB_MIB))
         monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda *a, **k: memory)
@@ -42,7 +36,6 @@ def card(monkeypatch):
 
 
 def _cuda_torch():
-    """The fake torch, with a card the host-RAM checks run on."""
     torch = sys.modules["torch"]
     torch.device = lambda name, index = None: types.SimpleNamespace(
         type = str(name).split(":")[0], index = index
@@ -69,11 +62,11 @@ def test_a_96_gb_carve_out_with_32_gb_of_ram_is_not_refused_before_the_download(
 @pytest.mark.parametrize(
     "total_gib, kind, kwargs",
     [
-        (96, "discrete_vram", {}),  # a discrete card's load reads its weights through host RAM
-        (48, "unified_memory", {}),  # the set does not fit the pool: it is parked in host RAM
-        (96, "unified_memory", {"transformer_quant": "none"}),  # the bf16 denoiser does not fit
+        (96, "discrete_vram", {}),
+        (48, "unified_memory", {}),
+        (96, "unified_memory", {"transformer_quant": "none"}),
         (96, "unified_memory", {"speed_mode": "off"}),  # speed off keeps the CPU-offload rotation
-        # Hosted int8 files are the canonical repo's only: a derivative loads its own bf16 weights.
+        # Hosted int8 files are the canonical repo's only.
         (96, "unified_memory", {"checkpoint_repo": "someone/MiniMax-H3-tuned"}),
         (
             96,
@@ -145,7 +138,6 @@ def test_a_comfyui_denoiser_file_is_priced_at_its_own_precision(
 def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
     host, card, fake_runtime, monkeypatch, total_gb, kind, refused
 ):
-    # Another process holds part of the pool, or a hosted component fell back to bf16.
     host(total_gb = total_gb, available_gb = 24.0)
     card(96, kind)
     monkeypatch.setattr(v.platform, "system", lambda: "Linux")
@@ -189,7 +181,7 @@ def test_a_load_that_would_park_weights_after_all_is_refused_at_placement(
 
 
 def test_windows_keeps_the_load_floor(host, card, monkeypatch):
-    # The Windows load holds far more private host memory than the resident floor while it fills the pool.
+    # The Windows load holds far more private host memory while filling the pool.
     monkeypatch.setattr(v.platform, "system", lambda: "Windows")
     host(total_gb = 33.4, available_gb = 24.0)
     card(96)
@@ -241,8 +233,6 @@ class _Admitted(Exception):
 
 
 def _render(monkeypatch, pool, **state):
-    """A clip through ``VideoBackend.generate``, up to its real host-RAM check, on a loaded H3 whose state records a
-    GPU placement. ``pool``: sets the card, after the load on fakes."""
     check = vmh3.h3_host_ram_shortfall
 
     def checked(*args, **kwargs):
@@ -273,11 +263,11 @@ def _render(monkeypatch, pool, **state):
     "total_gb, available_gb, pool_gib, kind",
     [
         (33.4, 20.0, 96, "unified_memory"),  # 96 GB carve-out
-        # 64 GB carve-out: passes the 40 GB load gate, so it downloaded 58 GB before the first refusal
+        # 64 GB carve-out
         (67.4, 50.0, 64, "unified_memory"),
-        # no carve-out: the set already sits in this RAM, and other programs use 8 GB
+        # no carve-out
         (134.4, 60.0, 107, "unified_memory"),
-        (67.4, 50.0, 96, "discrete_vram"),  # a 96 GB card in a 64 GB machine
+        (67.4, 50.0, 96, "discrete_vram"),  # 96 GB discrete card
     ],
 )
 def test_a_resident_set_renders_with_the_ram_it_leaves_free(
@@ -289,7 +279,7 @@ def test_a_resident_set_renders_with_the_ram_it_leaves_free(
 
 
 def test_a_shared_pool_also_needs_the_clips_own_memory(host, card, fake_runtime, monkeypatch):
-    # 1344x768x124 needs about 10 GB on the GPU, which comes out of the same RAM without a carve-out.
+    # Without a carve-out, the clip's GPU memory comes out of the same RAM.
     host(total_gb = 134.4, available_gb = 20.0, held_gb = 2.8)
     with pytest.raises(RuntimeError, match = "needs about 27 GB available system RAM"):
         _render(monkeypatch, lambda: card(107))

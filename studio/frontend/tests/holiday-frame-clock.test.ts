@@ -277,8 +277,7 @@ test("ember drag follows elapsed time, so the 15 a second clock moves embers lik
     assert.ok(Math.abs(got - want) < 1e-12);
 });
 
-// Headless and software-composited Chromium start a requested frame at once and stamp it with the last vsync, so
-// the stamp predates the wake-up timer: every draw used to read as early and cost a second, empty frame.
+// Software Chromium may stamp a requested frame before the wake-up timer.
 function runStale(ms: number, onFrame: (inFrame: boolean) => void = () => undefined): void {
   const end = now + ms;
   let grid = Math.ceil(now / vsync) * vsync;

@@ -248,8 +248,7 @@ def test_remote_template_over_size_limit_is_skipped_before_download(monkeypatch)
 
 
 def test_remote_oversized_jinja_falls_through_to_tokenizer_template(tmp_path, monkeypatch):
-    # A Jinja between MAX_CHAT_TEMPLATE_BYTES and MAX_TEMPLATE_METADATA_BYTES is dropped by the
-    # route, so fall through to tokenizer_config.json.
+    # Over the route's cap, under the metadata cap.
     import huggingface_hub
     from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 

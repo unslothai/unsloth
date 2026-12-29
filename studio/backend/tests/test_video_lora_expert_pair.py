@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.2-A14B step-distill LoRA pairs: the high-noise file bakes into ``transformer``, the low-noise one into
-``transformer_2``, Wan's original module names (``self_attn.q``, ``ffn.0``) map onto diffusers', and a baked
-step-distilled adapter sets the generation defaults (4 steps at CFG 1). Image Lightning adapters carry the same
-preset. CPU only, tiny modules, no network."""
-
 from __future__ import annotations
 
 import sys
@@ -50,7 +45,6 @@ def _write_native(
     seed: int,
     alpha = None,
 ):
-    """A lightx2v-layout adapter: ``diffusion_model.blocks.N.<wan name>.lora_down/up.weight`` (+ ``.alpha``)."""
     gen = torch.Generator().manual_seed(seed)
     params = dict(module.named_parameters())
     state, factors = {}, {}
@@ -90,7 +84,7 @@ def test_wan_native_names_bake_into_the_diffusers_modules(tmp_path, alpha):
     factors = _write_native(path, module, seed = 1, alpha = alpha)
     merged = video_lora.bake_into_module_(module, [(str(path), 1.0)])
     assert merged == 2 * len(_WAN_LEAVES)
-    # No alpha: alpha = rank (scale 1), as diffusers reads such a file; an ``.alpha`` key is alpha / rank.
+    # No alpha means scale 1, as diffusers reads it; an .alpha key is alpha / rank.
     _assert_baked(module, base, factors, scale = 1.0 if alpha is None else alpha / RANK)
 
 
@@ -123,11 +117,9 @@ def test_a_pair_bakes_high_noise_into_transformer_and_low_noise_into_transformer
     assert merged == 2 * 2 * len(_WAN_LEAVES)
     _assert_baked(high, base_high, f_high, 1.0)
     _assert_baked(low, base_low, f_low, 1.0)
-    # Each expert got its own file, not the other's.
     name = "blocks.0.attn1.to_q"
     a, b = f_low[name]
     assert not torch.allclose(_delta(high, base_high, name), b @ a, atol = 1e-2)
-    # Status records one adapter (the pair), and its recipe becomes the defaults.
     assert video_lora.baked_lora_names(pipe) == ["pair"]
     assert video_lora.baked_lora_specs(pipe) == [{"id": PAIR, "weight": 1.0}]
     assert video_lora.recommended_params(pipe) == (4, 1.0)
@@ -155,9 +147,7 @@ def test_a_missing_expert_fails_before_either_is_baked(tmp_path):
 def test_two_expert_models_take_catalog_pairs_only():
     moe = detect_video_family("", override = "wan2.2-t2v-a14b")
     wan5b = detect_video_family("", override = "wan2.2-ti2v-5b")
-    # The picker is offered (no structural refusal) ...
     assert video_lora.load_refusal(moe, "pipeline", None) is None
-    # ... a catalog pair loads, a single adapter does not.
     for pair in (PAIR, LIGHTNING):
         assert video_lora.load_refusal(moe, "pipeline", None, [(pair, 1.0)]) is None
     msg = video_lora.load_refusal(moe, "pipeline", None, [("someone/wan-style-lora", 1.0)])
@@ -192,10 +182,8 @@ def test_resolve_fetches_both_files_of_a_pair_and_gates_by_shape(monkeypatch, tm
         "wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors",
         "wan2.2_t2v_A14b_low_noise_lora_rank64_lightx2v_4step_1217.safetensors",
     ]
-    # A pair is family-gated to the two-expert model.
     with pytest.raises(diffusion_lora.LoraSelectionError, match = "not the loaded"):
         video_lora.resolve([(PAIR, 1.0)], family = "wan2.2-ti2v-5b", hf_token = None)
-    # A single Hub adapter resolved for a two-expert load is refused, not baked into one expert.
     with pytest.raises(diffusion_lora.LoraSelectionError, match = "needs a pair"):
         video_lora.resolve(
             [("someone/one:high_noise.safetensors", 1.0)],
@@ -208,7 +196,6 @@ def test_resolve_fetches_both_files_of_a_pair_and_gates_by_shape(monkeypatch, tm
 def test_distill_presets_are_listed_and_read_back():
     pairs = diffusion_lora.list_loras(family = "wan2.2-t2v-a14b")
     assert {PAIR, LIGHTNING} <= {e.id for e in pairs if e.weight_name_2}
-    # Pairs never show on a single-expert family's picker.
     assert not [e for e in diffusion_lora.list_loras(family = "wan2.2-ti2v-5b") if e.weight_name_2]
     qwen = [e for e in diffusion_lora.list_loras(family = "qwen-image") if e.recommended_steps]
     assert {e.recommended_steps for e in qwen} == {4, 8}
@@ -234,7 +221,7 @@ def test_the_lora_listing_route_carries_the_preset(monkeypatch):
 
 
 def _wan22_unipc():
-    # The shard that runs without diffusers skips the scheduler cases instead of erroring.
+    # Skip the scheduler cases where diffusers is absent.
     UniPCMultistepScheduler = pytest.importorskip("diffusers").UniPCMultistepScheduler
 
     # Wan-AI/Wan2.2-T2V-A14B-Diffusers scheduler/scheduler_config.json
@@ -255,9 +242,7 @@ def _wan22_unipc():
 
 @pytest.mark.parametrize("pair", [PAIR, LIGHTNING])
 def test_a_baked_pair_samples_with_the_publishers_euler(tmp_path, pair):
-    """lightx2v's recipes (LightX2V WanStepDistillScheduler, the Lightning V1.1 workflow) step first-order Euler on the
-    shift-5 grid; the base Wan scheduler is 2nd-order UniPC with corrector. The bake sets the preset sampler, the
-    family's static-shift rebuild keeps it, and its 4 steps equal the Euler update exactly."""
+    """lightx2v recipes use first-order Euler on the shift-5 grid, not the base Wan 2nd-order UniPC."""
     from core.inference.diffusion_flow_shift import apply_comfy_flow_shift
     from core.inference.video import VideoBackend
 
@@ -273,7 +258,7 @@ def test_a_baked_pair_samples_with_the_publishers_euler(tmp_path, pair):
         fam = fam,
     )
     assert pipe.scheduler.config.solver_order == 1
-    # The load's later static shift rebuild (ComfyUI 5 for the A14B) keeps the sampler.
+    # The load's later static-shift rebuild must keep the preset sampler.
     apply_comfy_flow_shift(pipe, 5.0)
     sched = pipe.scheduler
     assert sched.config.solver_order == 1 and sched.config.flow_shift == 5.0
@@ -318,8 +303,6 @@ def test_a_plain_bake_keeps_the_loaded_scheduler(tmp_path):
     [("wan2.2-t2v-a14b", True), ("wan2.2-ti2v-5b", False), ("qwen-image", False), (None, False)],
 )
 def test_each_picker_lists_only_what_its_load_accepts(monkeypatch, tmp_path, family, pairs_only):
-    """The two-expert picker shows only pairs (an untagged local adapter would be refused at load); every other
-    picker, including an unfiltered one, never shows a pair."""
     import asyncio
     import json
 

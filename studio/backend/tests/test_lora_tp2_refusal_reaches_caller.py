@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A TP-2 adapter refusal leaves _apply_loras as LoraSelectionError (a 400 on loras); other load failures stay wrapped."""
-
 from __future__ import annotations
 
 import threading

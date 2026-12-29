@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""LoRA GGUF export errors, run on stand-in converters without `import unsloth` (which wants a GPU)."""
 
 import ast
 import collections
@@ -8,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -67,7 +67,6 @@ def _module_constant(name):
 
 
 def _assert_save_helpers_resolve(nodes, namespace):
-    """A save.py helper the lifted code calls but nobody lifted fails here by name, not as a NameError."""
     module_functions = {n.name for n in _TREE.body if isinstance(n, ast.FunctionDef)}
     lifted = {n.name for n in nodes if isinstance(n, ast.FunctionDef)}
     used = {
@@ -127,7 +126,10 @@ def _writer(
         "tempfile": tempfile,
         "Path": pathlib.Path,
         "IS_WINDOWS": False,
-        "_LORA_CONVERTER_RUNNER": _module_constant("_LORA_CONVERTER_RUNNER"),
+        "gguf_folder_name": lambda name: name,
+        "_LORA_CONVERTER_RUNNER": runpy.run_path(str(_SAVE.parent / "_lora_gguf_converter.py"))[
+            "LORA_CONVERTER_RUNNER"
+        ],
         "_WINDOWS_MAX_PATH_CHARS": 259,
     }
     names = {
@@ -160,8 +162,7 @@ def _writer(
     return namespace["_unsloth_save_lora_gguf"]
 
 
-# Stands in for llama.cpp's converter, which indexes every tensor in --base: Inkling2 rejects bnb's packed 4-bit
-# weights there (uint8 / quant_state companions), and a LoRA needs only the config.
+# Mimics llama.cpp's converter, which rejects bnb's packed 4-bit weights in --base for Inkling2.
 _CONVERTER_READS_BASE = """
 import json, os, sys
 base = sys.argv[sys.argv.index("--base") + 1]
@@ -200,7 +201,6 @@ def test_prequantized_local_base_gives_the_converter_only_its_config(tmp_path):
         "model_type": "inkling2_loop",
         "text_config": {"model_type": "inkling2_loop_text"},
     }
-    # The config-only folder is temporary; the checkpoint is untouched.
     assert not os.path.exists(seen["base"])
     assert sorted(os.listdir(base)) == ["config.json", "model.safetensors"]
 
@@ -223,7 +223,7 @@ def test_a_newer_converter_replaces_only_the_converter_in_the_command(tmp_path):
     save = _writer(tmp_path, "raise SystemExit('the installed converter ran')", base = base)
     newer = tmp_path / "newer" / "convert_lora_to_gguf.py"
     newer.parent.mkdir()
-    # The adapter folder is the first argument, as for llama.cpp's own parser.
+    # llama.cpp's parser takes the adapter folder as the first argument.
     first = "import os, sys\nassert os.path.isdir(sys.argv[1]), sys.argv\n"
     newer.write_text(first + _CONVERTER_READS_BASE, encoding = "utf-8")
     save.__globals__["_newer_lora_gguf_converter"] = lambda *args: str(newer)
@@ -233,7 +233,7 @@ def test_a_newer_converter_replaces_only_the_converter_in_the_command(tmp_path):
 
 @pytest.mark.parametrize("source", ("local", "hub", "live"))
 def test_a_text_only_base_gives_the_converter_the_published_class(tmp_path, source):
-    # A LoRA on a merged text-only save: the converter knows only the image + text class.
+    # The converter knows only the image + text class of a merged text-only save.
     pytest.importorskip("unsloth.models.muse_glimmer")
     folder = tmp_path / "base"
     folder.mkdir()
@@ -260,7 +260,7 @@ def test_a_text_only_base_gives_the_converter_the_published_class(tmp_path, sour
 
 
 class _GgufPeft(_Peft):
-    """A LoRA model over a GGUF base: the config exists only in memory, and names no architecture."""
+    """A LoRA over a GGUF base: the config is only in memory and names no architecture."""
 
     def __init__(
         self,
@@ -279,7 +279,7 @@ class _GgufPeft(_Peft):
 
 @pytest.mark.parametrize("local", (False, True))
 def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp_path, local):
-    # A GGUF base without config.json failed the export with "Unrecognized model" / FileNotFoundError.
+    # A GGUF base without config.json must not fail the export.
     import json
 
     folder = tmp_path / "ggufs"
@@ -301,7 +301,7 @@ def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp
     assert seen["config"]["architectures"] == ["Qwen3_5ForCausalLM"]
     assert seen["config"]["mtp_num_hidden_layers"] == 1
     assert "quantization_config" not in seen["config"]
-    assert not os.path.exists(seen["base"])  # the temporary config folder is removed
+    assert not os.path.exists(seen["base"])
 
 
 @pytest.mark.parametrize(
@@ -315,7 +315,7 @@ def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp
 def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
     tmp_path, model_type, architecture
 ):
-    # llama.cpp's Qwen MTP converters assert a nonzero MTP layer count; a GGUF-read config has none.
+    # llama.cpp's Qwen MTP converters assert a nonzero MTP layer count; GGUF configs have none.
     import json
 
     config = {"model_type": model_type, "hidden_size": 64, "architectures": None}
@@ -381,7 +381,7 @@ def test_a_qwen_base_with_an_mtp_layer_count_is_passed_as_is(tmp_path):
 
 
 def test_a_gguf_inkling2_loop_base_gets_the_converters_loop_config(tmp_path):
-    # A GGUF config has only flat loop_* fields; the converter raised KeyError: 'loop_config'.
+    # A GGUF config has only flat loop_* fields, but the converter needs loop_config.
     import json
 
     config = {
@@ -478,7 +478,7 @@ def test_expert_adapter_exports_once_the_converter_can_map_it(tmp_path):
 
 _CONVERTER_CHECKS_PER_EXPERT_INPUT = """
 import os, sys
-assert os.path.basename(sys.argv[1]) == "experts", sys.argv[1]
+assert os.path.basename(sys.argv[1]) == "export", sys.argv[1]
 assert open(os.path.join(sys.argv[1], "adapter_model.safetensors")).read() == "per-expert"
 out = sys.argv[sys.argv.index("--outfile") + 1]
 open(out, "wb").write(b"GGUF")
@@ -544,7 +544,7 @@ def test_converter_error_line_is_the_last_exception_line():
     assert (
         line(["Traceback (most recent call last):", "NotImplementedError"]) == "NotImplementedError"
     )
-    # Unsupported architectures and adapter layouts exit 1 through logger.error, with no traceback.
+    # Unsupported architectures and adapter layouts exit 1 via logger.error, without a traceback.
     logged = [
         "INFO:lora-to-gguf:Loading base model: base",
         "ERROR:lora-to-gguf:Model Foo is not supported",
@@ -554,7 +554,6 @@ def test_converter_error_line_is_the_last_exception_line():
 
 
 def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away(monkeypatch):
-    # A Q4_K_M export of a LoRA trained on packed Q4_K_M weights answered like the untrained model, silently.
     tree = [
         n
         for n in _TREE.body
@@ -571,16 +570,19 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
 
     packed = types.ModuleType("unsloth.models.gguf_packed")
     packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
+    packed.is_gguf_dense_load = lambda model: getattr(model, "dense", False)
     monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
     model = _Peft()
     model.modules = lambda: []
-    assert note(model, ["q4_k_m"]) is None  # not a packed base
-    model.packed = True
+    assert note(model, ["q4_k_m"]) is None
+    model.dense = True
+    assert "q4_k_m" in note(model, ["q4_k_m"])
+    model.dense, model.packed = False, True
     for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
         assert note(model, [method]) is None, method
-    # Through the 16-bit copy, Q6_K and Q8_0 lose it when the adapted weights already have that type.
+    # Via the 16-bit copy, Q6_K and Q8_0 lose the LoRA if adapted weights already have that type.
     layer = SimpleNamespace(base_layer = SimpleNamespace(ggml_type = 8))
     model.modules = lambda: [layer]
     assert note(model, ["q6_k"]) is None
@@ -589,7 +591,7 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
     layer.base_layer.ggml_type = 14
     assert note(model, ["q8_0"]) is None
     assert '"q8_0" or "bf16"' in note(model, ["q6_k"])
-    # Written in the base's own types, Q6_K and Q8_0 lose it too, so neither is recommended there.
+    # In the base's own types Q6_K and Q8_0 lose the LoRA too, so neither is recommended.
     for method in ("q8_0", "q6_k", "q4_k_m"):
         text = note(model, [method], same_types = True)
         assert method in text and "--lora" in text and 'quantization_method = "bf16"' in text
@@ -599,7 +601,7 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
 
 
 def test_unprocessed_experts_is_the_same_named_refusal():
-    # The Qwen MoE converters raise this instead of "Can not map tensor", listing every layer's tensors.
+    # Qwen MoE converters raise this instead of "Can not map tensor".
     namespace = {"re": re}
     nodes = _load({"_lora_gguf_conversion_error"})
     exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
@@ -650,9 +652,7 @@ def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packe
             return self._base
 
     save = _writer(tmp_path, _CONVERTER_WRITES_A_LORA_GGUF, base = "unsloth/Qwen3-0.6B-GGUF")
-    save.__globals__["__package__"] = (
-        "unsloth"  # the stamp is imported from unsloth.models.gguf_packed
-    )
+    save.__globals__["__package__"] = "unsloth"
     path = save(_PackedPeft(), None, str(tmp_path / "export"))
     reader = gguf.GGUFReader(path)
     fields = {

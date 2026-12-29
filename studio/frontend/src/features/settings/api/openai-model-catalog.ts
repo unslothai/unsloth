@@ -4,7 +4,7 @@
 export type OpenAIModel = {
   id: string;
   loaded?: boolean;
-  // Ids stay bare for OpenAI compat; append `:quant` to pin one.
+  // Ids stay bare for OpenAI compat; `:quant` pins one.
   quant?: string;
 };
 
@@ -54,7 +54,7 @@ export type AudioApiTask =
 export type AudioApiModel = {
   id: string;
   loaded: boolean;
-  // text-to-speech also covers music models, which /v1/audio/speech serves too.
+  // text-to-speech includes music models, which /v1/audio/speech also serves.
   task: AudioApiTask;
   workflows?: string[];
   voices?: string[];
@@ -178,8 +178,7 @@ export function applyStudioVoicePick(
   store.setTtsStudioBuiltinVoice(target.model, voice, target.family);
 }
 
-/** A loaded TTS model that can "speak"; a saved voice prefers one that can "clone", which the
- *  server runs as a clone. */
+/** A saved voice prefers a loaded model that can clone. */
 export function loadedSpeechModelId(
   models: AudioApiModel[],
   wantsClone = false,
@@ -195,7 +194,7 @@ export function loadedSpeechModelId(
 const AUDIO_CATALOG_RETRY_MS = 15000;
 const AUDIO_CATALOG_IDLE_MS = 60000;
 
-// Polls because downloads, loads and idle unloads move no store state; slower once one is resident.
+// Polls: downloads, loads and idle unloads move no store state.
 export function watchAudioModels(
   list: () => Promise<AudioApiModel[]>,
   onModels: (models: AudioApiModel[]) => void,

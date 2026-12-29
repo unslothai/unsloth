@@ -100,6 +100,25 @@ def test_code_and_headings_copy_as_written():
         assert needle in text
 
 
+@pytest.mark.parametrize("letter", ["ü", "ğ", "ă", "ů", "Ţ", "ĳ", "Ẽ"])
+def test_letters_the_title_font_warns_about_still_export(letter):
+    body = f"<h2>Vorteile f{letter}r <strong>alle</strong></h2><p>Text</p>"
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": f"Rezept f{letter}r Apfelkuchen", "html": body}
+    )
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF")
+    text = _text(response.content)
+    assert f"Rezept f{letter}r Apfelkuchen" in text and f"Vorteile f{letter}r alle" in text
+
+
+def test_a_link_the_library_refuses_does_not_stop_the_export():
+    body = '<p><a href="https://example.com/a)b">Careers</a></p>'
+    response = _client().post("/api/chat-export/pdf", json = {"title": "x", "html": body})
+    assert response.status_code == 200
+    assert "Careers" in _text(response.content)
+
+
 def test_long_chats_span_pages():
     body = "".join(f"<p>line {index}</p>" for index in range(400))
     response = _client().post("/api/chat-export/pdf", json = {"title": "", "html": body})
@@ -337,6 +356,214 @@ def test_list_numbers_are_whole(start, items, expected):
     lines = dict(_lines(body))
     assert set(expected) <= set(lines)
     assert min(lines[number] for number in expected) >= 59.9
+
+
+def test_right_to_left_text_starts_on_the_right():
+    body = (
+        '<ol dir="rtl"><li><span dir="auto">حمّل PyCharm</span></li>'
+        '<li><p dir="auto">ثانيًا</p></li><li><span dir="ltr">Done!</span></li></ol>'
+        '<ol dir="rtl" start="100"><li>مئة</li></ol>'
+        '<ul dir="rtl"><li>بند<ul dir="ltr"><li>inner</li></ul></li></ul>'
+        '<blockquote dir="rtl"><p dir="auto">اقتباس</p></blockquote>'
+        '<p dir="auto">استخدم <code>--help</code></p>'
+    )
+    response = _client().post("/api/chat-export/pdf", json = {"title": "كم سعر Pro", "html": body})
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        words = {word[4]: word[0] for word in document[0].get_text("words")}
+        bars = [drawing["rect"].x0 for drawing in document[0].get_drawings()]
+    for marker in ("1", "2", "100", "\u2022"):
+        assert words.get(marker, 0) > 500, marker
+    assert words["Pro"] > 400
+    assert next(left for word, left in words.items() if "inner" in word) < 100
+    assert {"--help", "Done!"} <= set(words)
+    assert max(bars) > 540
+
+
+@pytest.mark.parametrize(
+    "container",
+    [
+        '<ol dir="rtl"><li><p dir="auto">بند</p>{}</li></ol>',
+        '<ul dir="rtl"><li><span dir="auto">بند</span>{}</li></ul>',
+        '<blockquote dir="rtl"><p dir="auto">اقتباس</p>{}</blockquote>',
+        '<blockquote dir="rtl"><ul dir="rtl"><li><p dir="auto">بند</p>{}</li></ul></blockquote>',
+    ],
+)
+def test_code_blocks_in_right_to_left_lists_and_quotes_run_left_to_right(container):
+    code = '<pre><code>print("hello");\nx = 1 # done!</code></pre>'
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Chat", "html": container.format(code)}
+    )
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        words = {word[4]: word[0] for word in document[0].get_text("words")}
+    assert {'print("hello");', "done!"} <= set(words)
+    assert words['print("hello");'] < 120
+
+
+def _drawn_lines(body: str) -> list[str]:
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Chat", "html": body})
+    assert response.status_code == 200
+    lines = {}
+    with pymupdf.open("pdf", response.content) as document:
+        for block in document[0].get_text("rawdict")["blocks"]:
+            for line in block.get("lines", ()):
+                for span in line["spans"]:
+                    for char in span["chars"]:
+                        if char["c"].strip():
+                            lines.setdefault(round(char["origin"][1]), []).append(
+                                (char["origin"][0], char["c"])
+                            )
+    return ["".join(char for _, char in sorted(line)) for _, line in sorted(lines.items())]
+
+
+def test_code_formulas_and_items_keep_their_own_direction_when_scripts_mix():
+    word = "שלום"
+    drawn = word[::-1]
+    lines = _drawn_lines(
+        f'<p dir="auto">{word} <code>print("{word}");</code> {word}</p>'
+        f'<p dir="auto">{word} <span class="formula">$a = {word} + b!$</span> {word}</p>'
+        f'<p dir="auto">{word} <code>a.py</code>, <code>b.py</code></p>'
+        f'<p dir="auto"><code>--</code> {word}</p>'
+        f'<ul dir="rtl"><li><span dir="auto">Run {word} now!</span></li></ul>'
+        f'<ol dir="ltr" start="3"><li><span dir="auto">{word} Python!</span></li></ol>'
+        f'<ol dir="rtl"><li><p dir="auto">One!<br><em>two!<br>{word} b!</em></p></li></ol>'
+    )
+    assert lines[-9:] == [
+        f'{drawn}print("{drawn}");{drawn}',
+        f"{drawn}$a={drawn}+b!${drawn}",
+        f"b.py,a.py{drawn}",
+        f"{drawn}--",
+        f"Run{drawn}now!\u2022",
+        f"3.!Python{drawn}",
+        "One!.1",
+        "two!",
+        f"{drawn}b!",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text", ['<p dir="auto">{}</p>', '<h2 dir="auto">{}</h2>', '<span dir="auto">{}</span>']
+)
+def test_markers_stay_on_the_side_of_their_list(text):
+    hebrew, english = text.format("שלום"), text.format("English <code>x</code> item!")
+    lines = _drawn_lines(
+        f'<ol dir="rtl"><li>{hebrew}</li><li>{english}</li></ol>'
+        f'<ul dir="rtl"><li>{hebrew}</li><li>{english}</li></ul>'
+        f'<ol dir="ltr" start="3"><li>{english}</li><li>{hebrew}</li></ol>'
+    )
+    drawn = "שלום"[::-1]
+    assert lines[-6:] == [
+        f"{drawn}.1",
+        "Englishxitem!.2",
+        f"{drawn}\u2022",
+        "Englishxitem!\u2022",
+        "3.Englishxitem!",
+        f"4.{drawn}",
+    ]
+
+
+def test_paragraphs_of_an_item_stand_on_the_side_of_their_list():
+    hebrew, english = '<p dir="auto">שלום</p>', '<p dir="auto">English!</p>'
+    body = f'<ul dir="rtl"><li>{hebrew}{english}</li></ul><ul dir="ltr"><li>{english}{hebrew}</li></ul>'
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Chat", "html": body})
+    with pymupdf.open("pdf", response.content) as document:
+        words = [
+            word for word in document[0].get_text("words") if len(word[4]) > 3 and word[1] > 130
+        ]
+    assert [word[0] > 306 for word in sorted(words, key = lambda word: word[1])] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+
+
+def test_a_right_to_left_title_of_an_english_chat_keeps_its_order():
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "מדריך Large Model (LLM)", "html": "<p>Hi (x)</p>"}
+    )
+    with pymupdf.open("pdf", response.content) as document:
+        chars = [
+            (char["origin"][0], char["c"])
+            for block in document[0].get_text("rawdict")["blocks"]
+            for line in block.get("lines", ())
+            for span in line["spans"]
+            for char in span["chars"]
+            if span["size"] > 20 and char["c"].strip()
+        ]
+    assert "".join(char for _, char in sorted(chars)) == "LargeModel(LLM)" + "מדריך"[::-1]
+
+
+def test_every_line_of_a_formula_runs_left_to_right():
+    word = "שלום"
+    drawn = word[::-1]
+    formula = f'<span class="formula">$a = {word} + b!\n{word} = -c!$</span>'
+    lines = _drawn_lines(
+        f'<p dir="auto">{word} {formula}</p>'
+        f'<ol dir="rtl"><li><p dir="auto">{word}</p></li><li><p dir="auto">See {formula} {word} ok!</p></li></ol>'
+    )
+    assert lines[-5:] == [
+        f"$a={drawn}+b!{drawn}",
+        f"{drawn}=-c!$",
+        f"{drawn}.1",
+        f"See$a={drawn}+b!.2",
+        f"{drawn}=-c!${drawn}ok!",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('<p dir="auto">שלום Run <code>x</code> now!</p>', ["!Runxnowםולש"]),
+        ('<p dir="auto">Hi שלום <code>x</code> אב!</p>', ["Hiבאxםולש!"]),
+        ('<p dir="auto">שלום Large Model (LLM)</p>', ["LargeModel(LLM)םולש"]),
+        (
+            '<ul dir="rtl"><li><span dir="auto">שלום <span class="formula">$a!\nb + אב = -c!$</span></span></li></ul>',
+            ["$a!םולש\u2022", "b+בא=-c!$"],
+        ),
+        (
+            '<p dir="auto">\u062f\u0648\u0631 (\u0632\u0631) $12</p>',
+            ["12$(\ufead\ufeaf)\ufead\ufeed\ufea9"],
+        ),
+        ('<p dir="auto">Hi (\u0632\u0631) $12</p>', ["Hi(\ufead\ufeaf)$12"]),
+        ('<p dir="auto">\u062f\u0648\u0631 <code>x</code> 5%</p>', ["%5x\ufead\ufeed\ufea9"]),
+        ('<div class="content" dir="auto">English אב\n(123) - 4</div>', ["Englishבא", "(123)-4"]),
+        ('<p dir="auto">אב <code>x</code> $<strong>12</strong></p>', ["$12xבא"]),
+        ('<p dir="auto">אמר "Run אב" x</p>', ['x"באRun"רמא']),
+        ('<p dir="auto">אב</p><pre><code>f("אב") + 1</code></pre>', ['f("בא")+1']),
+        ('<p dir="auto">Run (שלום) + 1 {אב}!</p>', ["Run(םולש)+{בא}1!"]),
+    ],
+)
+def test_mixed_lines_are_drawn_in_the_order_a_browser_draws_them(body, expected):
+    assert _drawn_lines(body)[-len(expected) :] == expected
+
+
+@pytest.mark.parametrize(
+    "outer",
+    [
+        '<ul dir="rtl"><li><span dir="auto">שלום</span>{}</li></ul>',
+        '<blockquote dir="rtl"><p dir="auto">שלום</p>{}</blockquote>',
+    ],
+)
+def test_lists_and_quotes_without_letters_take_the_side_around_them(outer):
+    code = '<ul><li><span dir="ltr"><code>a.py</code></span></li></ul>'
+    body = outer.format(
+        f'{code}<ol><li><span dir="ltr">2025</span></li></ol><blockquote>{code}</blockquote>'
+    )
+    assert _drawn_lines(body)[-3:] == ["a.py\u2022", "2025.1", "a.py\u2022"]
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Chat", "html": body})
+    with pymupdf.open("pdf", response.content) as document:
+        bars = [
+            box.x0
+            for box in (drawing["rect"] for drawing in document[0].get_drawings())
+            if box.width < 3
+        ]
+        assert (
+            min(word[0] for word in document[0].get_text("words") if word[4] in ("a.py", "2025"))
+            > 400
+        )
+    assert bars and min(bars) > 400
 
 
 def test_nested_lists_keep_their_own_numbers():

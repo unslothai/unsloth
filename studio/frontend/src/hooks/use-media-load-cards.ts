@@ -11,7 +11,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useGpuInfo } from "./use-gpu-info";
 
 export interface MediaListCards {
-  /** Null: not known (one card, equal cards, an older backend), so the lists keep the first card. */
   answer: MediaLoadCards | null;
   ask: (ids: readonly string[]) => void;
 }
@@ -35,7 +34,7 @@ export function useMediaLoadCards(
   },
 ): MediaListCards {
   const { backend, mediaCards } = useGpuInfo();
-  // A stored pick of a card that is gone loads on Automatic.
+  // A stored pick of a vanished card loads on Automatic.
   const automatic = !mediaCards?.some((card) => String(card.index) === gpu);
   const wanted = automatic && backend === "cuda" && cardsDiffer(mediaCards);
   const [asked, setAsked] = useState<readonly string[]>([]);
@@ -47,7 +46,7 @@ export function useMediaLoadCards(
       return fresh.length ? [...held, ...new Set(fresh)] : held;
     });
   }, []);
-  // Per-card formats also relabel rows outside the list, so it asks even while closed.
+  // Asks even while closed: per-card formats also relabel rows outside the list.
   const enabled = wanted && (open || mediaCards?.some((card) => card.runs) === true);
   useEffect(() => {
     if (!enabled) return;

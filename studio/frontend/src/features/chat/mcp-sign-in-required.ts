@@ -3,7 +3,7 @@
 
 import { splitMcpToolName } from "./utils/mcp-tool-name.ts";
 
-// Mirrors call_tool_sync's sign-in branch in studio/backend/core/inference/mcp_client.py.
+// Mirrors call_tool_sync in mcp_client.py.
 const SIGN_IN_ERROR = /^Error: MCP tool '.*?' did not run: (.*)/;
 const ADVICE_SUFFIX = " Tell the user.";
 
@@ -14,7 +14,6 @@ function resultText(result: unknown): string | null {
   return typeof text === "string" ? text : null;
 }
 
-/** The connector a failed MCP call needs a sign-in for, with the backend's sentence saying why. */
 export function mcpSignInRequired(
   toolName: unknown,
   result: unknown,

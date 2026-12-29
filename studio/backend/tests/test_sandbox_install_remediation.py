@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The Linux remediation must be one copy-paste: the exact command for this host, never a promise."""
 
 from __future__ import annotations
 
@@ -52,7 +51,7 @@ def test_pacman_fetches_its_databases_only_when_there_are_none(
 
 
 def test_missing_bwrap_on_ubuntu_with_userns_restriction_is_still_one_command(monkeypatch):
-    # Measured on 24.04: installing bubblewrap alone leaves it "setting up uid map: Permission denied".
+    # On 24.04, installing bubblewrap alone still fails with a uid map permission error.
     _which_only(monkeypatch, {"apt-get"})
     monkeypatch.setattr(os_sandbox, "_linux_userns_blocked_by_apparmor", lambda: True)
     remediation = os_sandbox.linux_unavailable_remediation()
@@ -72,7 +71,7 @@ def test_apparmor_block_names_the_profile_ubuntu_ships(monkeypatch):
     _which_only(monkeypatch, {"bwrap", "apt-get"})
     monkeypatch.setattr(os_sandbox, "_linux_userns_blocked_by_apparmor", lambda: True)
     remediation = os_sandbox.linux_unavailable_remediation()
-    # apparmor-profiles installs it under extra-profiles, disabled; it is not in /etc/apparmor.d.
+    # apparmor-profiles ships it disabled under extra-profiles, not in /etc/apparmor.d.
     assert (
         "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/" in remediation
     )

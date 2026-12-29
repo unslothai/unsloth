@@ -1,4 +1,4 @@
-"""Binary selection logic in install_llama_prebuilt.py; all I/O monkeypatched."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import hashlib
 import importlib.util
@@ -38,7 +38,7 @@ UPSTREAM_REPO = INSTALL_LLAMA_PREBUILT.UPSTREAM_REPO
 
 
 def _fixture_digest(name: str) -> str:
-    """Stand-in for the digest GitHub publishes; a fixture without one selects nothing."""
+    """A fixture asset without a digest selects nothing."""
     return hashlib.sha256(name.encode()).hexdigest()
 
 
@@ -79,7 +79,7 @@ def _reset_uncovered_cuda_warnings(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _disable_download_host_fast_path(monkeypatch):
-    # Mocked releases only; test_download_host_resolve.py covers the CDN fast path.
+    # Releases are mocked, so disable the download-host fast path.
     monkeypatch.setenv("UNSLOTH_LLAMA_DISABLE_DOWNLOAD_HOST_RESOLVE", "1")
 
 
@@ -91,7 +91,6 @@ def load_studio_run_module(monkeypatch):
     )
     loggers = types.ModuleType("loggers")
     loggers.get_logger = lambda name: logger
-    # run.py imports this at module scope; no server starts, so a no-op is right.
     loggers.install_uvicorn_duplicate_exception_filter = lambda: None
     monkeypatch.setitem(sys.modules, "loggers", loggers)
 
@@ -101,7 +100,7 @@ def load_studio_run_module(monkeypatch):
     startup_banner.stdout_supports_color = lambda: False
     monkeypatch.setitem(sys.modules, "startup_banner", startup_banner)
 
-    # run.py exports these at module scope in-process, so they would outlive the test.
+    # run.py sets these env vars at import, so they would outlive the test.
     for _leaked in ("UNSLOTH_STUDIO_HOME", "UNSLOTH_LLAMA_CPP_PATH"):
         monkeypatch.setenv(_leaked, os.environ.get(_leaked, ""))
         monkeypatch.delenv(_leaked)
@@ -178,7 +177,6 @@ def make_artifact(asset_name, **overrides):
 
 
 def make_cpu_artifact(asset_name, **overrides):
-    """An artifact with no CUDA runtime: no runtime line, no SM coverage, no profile."""
     nulls = dict(
         runtime_line = None,
         coverage_class = None,
@@ -373,7 +371,7 @@ class TestStudioLocalhostIpv6Warning:
         assert "http://localhost:8888" in captured.out
 
     def test_ipv6_listener_does_not_suppress_warning(self, monkeypatch):
-        # A process on ::1 is NOT Unsloth (binds 127.0.0.1 only), so http://localhost opens the wrong service.
+        # A process on ::1 is not Unsloth, which binds 127.0.0.1 only.
         run_module = load_studio_run_module(monkeypatch)
         self._prepare_loopback(run_module, monkeypatch)
         self._set_getaddrinfo(monkeypatch, [self._ipv6()])
@@ -472,7 +470,7 @@ class TestStudioLocalhostIpv6Warning:
 
         run_module._emit_startup_output("127.0.0.1", 8888, "127.0.0.1")
 
-        # Printed once at the end, not inside the banner, so it stays the final line after the tool-policy notice.
+        # The stop hint is printed once at the end, after the tool-policy notice, not in the banner.
         assert calls["banner"][0]["include_stop_hint"] is False
         assert calls["warning"] == []
         assert calls["stop_hint"] == 1
@@ -490,9 +488,6 @@ class TestStudioLocalhostIpv6Warning:
         assert calls["warning"] == []
         assert calls["reachability"] == [("203.0.113.5", 8888)]
         assert calls["stop_hint"] == 1
-
-
-# Behaviour tables live in test_prebuilt_core.py; this pins the installer's re-exports.
 
 
 def test_core_helper_aliases_bound_to_prebuilt_core():
@@ -542,8 +537,7 @@ class TestCompatibleWindowsRuntimeLines:
 
     @pytest.mark.parametrize("minor", [0, 1, 2, 3])
     def test_cuda12_needs_a_12_4_driver(self, minor):
-        # Minor-version compat alone would run the toolkit-12.8 bundles on any 12.x driver, but
-        # their -compress-mode=size device code does not load before 12.4 (#12842).
+        # CUDA 12.8 bundles' -compress-mode=size device code does not load before driver 12.4 (#12842).
         host = make_host(driver_cuda_version = (12, minor))
         assert compatible_windows_runtime_lines(host) == []
 
@@ -856,7 +850,7 @@ class TestPublishedReleaseResolution:
         assert len(api_calls) == 1
 
     def test_walk_back_skips_a_release_whose_listing_omits_the_checksum_asset(self, monkeypatch):
-        # A half-published release is judged on the listing snapshot: degrade, do not fail.
+        # A half-published release must degrade, not fail.
         tags = ["b3", "b2", "b1"]
         cdn = "https://github.com/unslothai/llama.cpp/releases/download"
         manifest = INSTALL_LLAMA_PREBUILT.DEFAULT_PUBLISHED_MANIFEST_ASSET
@@ -1092,7 +1086,7 @@ class TestValidatedChecksumsForBundle:
             validated_checksums_for_bundle("unslothai/llama.cpp", bundle)
 
     def test_rejects_exact_source_without_repo(self, monkeypatch):
-        # An exact source archive with no repo to clone from would silently fall back to upstream source at the tag.
+        # Without a repo, an exact source archive would silently fall back to upstream source at the tag.
         bundle = make_release([], release_tag = "r1", upstream_tag = "b8508")
         checksums = make_checksums_with_source(
             [], release_tag = "r1", upstream_tag = "b8508", source_commit = "a" * 40
@@ -1107,7 +1101,7 @@ class TestValidatedChecksumsForBundle:
             validated_checksums_for_bundle("unslothai/llama.cpp", bundle)
 
     def test_accepts_exact_source_when_only_bundle_has_repo(self, monkeypatch):
-        # The source repo can live only in the manifest bundle, not the checksums, so validation must accept it.
+        # The source repo may live only in the manifest bundle, not the checksums.
         bundle = make_release(
             [],
             release_tag = "r1",
@@ -1211,7 +1205,6 @@ class TestLinuxCudaChoiceFromRelease:
         assert any("unavailable_on_host" in entry for entry in log_entries)
 
     def test_blackwell_prefers_cuda13_over_torch_cuda12(self, monkeypatch):
-        # Both lines sm_120-capable: cuda13 wins over torch's cuda12.
         mock_linux_runtime(monkeypatch, ["cuda13", "cuda12"])
         host = make_host(driver_cuda_version = (13, 0), compute_caps = ["120"])
         art12 = make_artifact(
@@ -1235,7 +1228,6 @@ class TestLinuxCudaChoiceFromRelease:
         assert any("blackwell_runtime_override" in entry for entry in result.selection_log)
 
     def test_blackwell_skips_incapable_cuda13_line(self, monkeypatch):
-        # cuda13 line can't cover sm_120 (only an -older bundle): stay on native cuda12.
         mock_linux_runtime(monkeypatch, ["cuda13", "cuda12"])
         host = make_host(driver_cuda_version = (13, 0), compute_caps = ["120"])
         art13_older = make_artifact(
@@ -1259,7 +1251,6 @@ class TestLinuxCudaChoiceFromRelease:
         assert result.primary.name == "bundle-cuda12-newer.tar.gz"
 
     def test_blackwell_cuda13_unavailable_uses_cuda12(self, monkeypatch):
-        # cuda13 runtime libs absent: override must not force an undetected line.
         mock_linux_runtime(monkeypatch, ["cuda12"])
         host = make_host(driver_cuda_version = (13, 0), compute_caps = ["120"])
         art12 = make_artifact(
@@ -1320,7 +1311,7 @@ class TestLinuxCudaChoiceFromRelease:
         assert result.primary.runtime_line == "cuda13"
 
     def test_volta_host_needs_the_cuda12_line(self, monkeypatch, capsys):
-        # CUDA 13 dropped sm_70, so a V100 on a cuda13-only runtime gets no bundle (#7765).
+        # CUDA 13 dropped sm_70 (#7765).
         mock_linux_runtime(monkeypatch, ["cuda13"])
         host = make_host(driver_cuda_version = (13, 0), compute_caps = ["70"])
         art12 = make_artifact(
@@ -1345,7 +1336,6 @@ class TestLinuxCudaChoiceFromRelease:
         assert result.primary.name == "bundle-cuda12-older.tar.gz"
 
     def test_cu126_advice_reaches_a_mixed_host_cu126_can_serve(self, monkeypatch, capsys):
-        # A Volta beside an Ampere is exactly what cu126 exists for, and the cuda12 portable bundle covers both.
         mock_linux_runtime(monkeypatch, ["cuda13"])
         host = make_host(driver_cuda_version = (13, 0), compute_caps = ["70", "86"])
         release = make_release(
@@ -1367,9 +1357,9 @@ class TestLinuxCudaChoiceFromRelease:
     @pytest.mark.parametrize(
         "case,driver,caps,artifacts",
         [
-            # Kepler: no published bundle covers sm_37 at any runtime line.
+            # No published bundle covers Kepler's sm_37.
             ("kepler", (13, 0), ["37"], [("cuda12", ["50", "61"], 50, 61)]),
-            # Blackwell beside a Volta is past cu126's sm_90 ceiling.
+            # Blackwell is past cu126's sm_90 ceiling.
             (
                 "blackwell",
                 (13, 0),
@@ -1378,7 +1368,7 @@ class TestLinuxCudaChoiceFromRelease:
             ),
             # Driver too old to run a CUDA 12 runtime at all.
             ("old_driver", (11, 4), ["70"], [("cuda12", ["70", "75"], 70, 89)]),
-            # arm64 publishes no cuda12 bundle, and no aarch64 CUDA wheel goes under sm_80.
+            # arm64 has no cuda12 bundle, and no aarch64 CUDA wheel goes under sm_80.
             ("arm64", (13, 0), ["72"], [("cuda13", ["90", "121"], 90, 121)]),
         ],
     )
@@ -1421,7 +1411,7 @@ class TestLinuxCudaChoiceFromRelease:
         assert capsys.readouterr().err.count("no published CUDA bundle covers this host") == 1
 
     def test_uncovered_modern_host_gets_no_cu126_hint(self, monkeypatch, capsys):
-        # cu126 only helps a pre-Turing host; never suggest it to anyone else.
+        # cu126 only helps a pre-Turing host.
         mock_linux_runtime(monkeypatch, ["cuda13"])
         host = make_host(driver_cuda_version = (13, 0), compute_caps = ["120"])
         release = make_release([make_artifact("bundle-cuda13.tar.gz", runtime_line = "cuda13")])
@@ -1724,8 +1714,7 @@ class TestResolveInstallAttempts:
         assert approved.release_tag == "llama-prebuilt-latest"
 
     def test_windows_cuda_fork_never_falls_back_to_upstream_assets(self, monkeypatch):
-        # Fork checksums must never approve an upstream ggml-org zip by name, so a release lacking a
-        # covering bundle raises and never lists ggml-org assets.
+        # Fork checksums must never approve an upstream ggml-org zip by name.
         host = make_host(system = "Windows", machine = "AMD64")
         host.driver_cuda_version = (12, 4)
         mock_windows_runtime(monkeypatch, ["cuda12"])
@@ -1752,7 +1741,6 @@ class TestResolveInstallAttempts:
         assert UPSTREAM_REPO not in listed
 
     def test_linux_cpu_fork_without_bundle_raises_no_upstream_fallback(self, monkeypatch):
-        # If the manifest ships no CPU bundle, raise rather than reach for ggml-org upstream.
         host = make_host(
             has_usable_nvidia = False,
             has_physical_nvidia = False,
@@ -1904,7 +1892,7 @@ class TestResolveInstallAttempts:
         assert attempts[0].source_label == "published"
 
     def test_cpu_only_unsupported_arch_source_builds(self, monkeypatch):
-        # ppc64le/riscv64/s390x must source-build: the preflight checks libs, not ELF arch.
+        # These arches must source-build: the preflight checks libs, not ELF arch.
         host = make_host(
             machine = "ppc64le",
             has_usable_nvidia = False,
@@ -2155,7 +2143,6 @@ class TestWindowsCudaAttempts:
         assert result[1].runtime_line == "cuda12"
 
     def test_driver_below_published_minor_is_gated_to_cuda12(self, monkeypatch):
-        # A 13.0 driver cannot run a 13.1 build (forward minor).
         mock_windows_runtime(monkeypatch, ["cuda13"])
         host = make_host(system = "Windows", machine = "AMD64", driver_cuda_version = (13, 0))
         assets = self._upstream("13.1", "12.4")
@@ -2225,7 +2212,7 @@ class TestWindowsCudaAttempts:
         assert result[1].name == "cudart-llama-bin-win-cuda-12.4-x64.zip"
 
     def test_cudart_runtime_archive_is_paired(self, monkeypatch):
-        # #5106: the cudart bundle must surface on runtime_url.
+        # Regression #5106.
         mock_windows_runtime(monkeypatch, ["cuda13", "cuda12"])
         host = make_host(system = "Windows", machine = "AMD64", driver_cuda_version = (13, 1))
         assets = {
@@ -2256,7 +2243,6 @@ class TestWindowsCudaAttempts:
         assert result[0].runtime_name is None
 
     def test_cudart_only_assets_do_not_self_pair(self, monkeypatch):
-        # Legacy cudart-only naming path must not self-pair.
         mock_windows_runtime(monkeypatch, ["cuda13", "cuda12"])
         host = make_host(system = "Windows", machine = "AMD64", driver_cuda_version = (13, 1))
         assets = self._upstream("13.1", "12.4", current_names = True)
@@ -2267,7 +2253,6 @@ class TestWindowsCudaAttempts:
             assert attempt.runtime_name is None
 
     def test_tracks_upstream_cuda13_minor_bump(self, monkeypatch):
-        # Follow the published cuda13 minor bump, not a hardcoded 13.1.
         mock_windows_runtime(monkeypatch, ["cuda13", "cuda12"])
         host = make_host(system = "Windows", machine = "AMD64", driver_cuda_version = (13, 3))
         assets = self._upstream("13.3", "12.4")
@@ -2312,7 +2297,6 @@ class TestWindowsCudaAttempts:
         assert result[0].name == f"llama-{self.TAG}-bin-win-cuda-14.0-x64.zip"
 
     def test_new_cuda_major_degrades_to_published_cuda13(self, monkeypatch):
-        # A 14.x driver with no cuda14 build runs the newest published cuda13 build via backward compatibility.
         mock_windows_runtime(monkeypatch, ["cuda13", "cuda12"])
         host = make_host(system = "Windows", machine = "AMD64", driver_cuda_version = (14, 0))
         assets = self._upstream("13.3", "12.4")
@@ -2321,8 +2305,6 @@ class TestWindowsCudaAttempts:
 
 
 class TestWindowsCudaAttemptCoversBlackwell:
-    """A windows-cuda attempt covers Blackwell only when its toolkit minor (from the asset name) is >= 12.8, or, for app-named bundles without a toolkit minor, its declared max_sm reaches sm_120."""
-
     TAG = "b8508"
 
     def _win_cuda_attempt(self, minor):
@@ -2391,8 +2373,7 @@ class TestWindowsCudaAttemptCoversBlackwell:
 
 
 class TestDirectUpstreamWindowsAmdTakesVulkan:
-    """The direct/upstream planner runs when --published-repo is pinned, so its Windows Vulkan gate
-    must match the published one; Intel-only left Windows AMD hosts with no usable ROCm on CPU"""
+    """The direct planner (pinned --published-repo) must gate Windows Vulkan like the published one."""
 
     TAG = "b9365"
 
@@ -2460,8 +2441,6 @@ class TestDirectUpstreamWindowsAmdTakesVulkan:
 
 
 class TestDirectUpstreamBlackwellPin:
-    """On the simple/upstream path a Blackwell host drops the sm_120-incapable cuda-12.4 attempt; with no pinned fallback it falls through to the windows-cpu build, while an in-release cuda-13.3 build is taken when present."""
-
     TAG = "b9365"
 
     def _release(self):
@@ -2502,7 +2481,6 @@ class TestDirectUpstreamBlackwellPin:
         )
         plan = direct_upstream_release_plan(self._release(), host, UPSTREAM_REPO, "latest")
         order = [(a.tag, a.runtime_line or a.install_kind) for a in plan.attempts]
-        # cuda-12.4 has no sm_120 and the b9360 pin is gone, so this falls to windows-cpu.
         assert order == [(self.TAG, "windows-cpu")]
         assert "b9360" not in [a.tag for a in plan.attempts]
         assert plan.approved_checksums.artifacts == {}
@@ -2524,8 +2502,6 @@ class TestDirectUpstreamBlackwellPin:
 
 
 class TestBlackwellCuda124Exclusion:
-    """A Blackwell host must never have a windows-cuda attempt that can't offload sm_120 anywhere in its chain."""
-
     def _bw_host(self):
         return make_host(
             system = "Windows",
@@ -2621,7 +2597,7 @@ class TestBlackwellCuda124Exclusion:
 
 
 class TestLinuxPublishedAttemptsNvidiaCpuGate:
-    """Live fork-manifest path: an NVIDIA host whose CUDA selection finds nothing gets an empty attempt list (source-builds with CUDA), not the manifest CPU bundle. CPU-only hosts still get the CPU bundle."""
+    """An NVIDIA host with no CUDA match gets no attempts, so it source-builds with CUDA."""
 
     def _cpu_only_bundle(self):
         return make_release(
@@ -2662,7 +2638,6 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert [a.install_kind for a in attempts] == ["linux-cpu"]
 
     def test_a_masked_nvidia_host_takes_cuda_not_the_cpu_bundle(self, monkeypatch):
-        """A masked host selects CUDA off the physical caps, not the emptied visible ones."""
         monkeypatch.setattr(
             INSTALL_LLAMA_PREBUILT,
             "detect_torch_cuda_runtime_preference",
@@ -2678,7 +2653,7 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
             has_usable_nvidia = False,
             visible_cuda_devices = "",
             driver_cuda_version = (12, 8),
-            # select_visible_gpu_rows drops every row of a masked host; only physical caps survive.
+            # A masked host has no visible GPU rows; only physical caps survive.
             compute_caps = [],
             physical_compute_caps = ["89"],
         )
@@ -2690,7 +2665,6 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert all("cpu" not in a.name for a in attempts)
 
     def test_a_masked_nvidia_host_with_no_cuda_match_source_builds(self, monkeypatch):
-        # Empty, not the CPU bundle: the caller source-builds with CUDA, as for a visible one.
         monkeypatch.setattr(
             INSTALL_LLAMA_PREBUILT,
             "detect_torch_cuda_runtime_preference",
@@ -2713,7 +2687,6 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert attempts == []
 
     def test_a_masked_nvidia_host_is_not_rescued_onto_vulkan_either(self):
-        # An iGPU must not become a second non-CUDA route out of a masked NVIDIA host.
         host = make_host(
             has_physical_nvidia = True,
             has_usable_nvidia = False,
@@ -2726,7 +2699,7 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert all(a.install_kind not in ("linux-vulkan", "linux-cpu") for a in attempts)
 
     def test_a_masked_host_below_the_bundle_floor_is_not_handed_it(self, monkeypatch):
-        # Empty caps take a portable artifact without the min_sm check, so sm_61 would slip through.
+        # Empty caps would skip the min_sm check on portable artifacts.
         monkeypatch.setattr(
             INSTALL_LLAMA_PREBUILT,
             "detect_torch_cuda_runtime_preference",
@@ -2754,7 +2727,7 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert all(a.install_kind != "linux-cpu" for a in attempts)
 
     def test_the_masked_host_keeps_torchs_runtime_preference(self, monkeypatch):
-        """Masks hide GPUs from both gates, but torch.version.cuda is build-time and no mask touches it."""
+        """torch.version.cuda is build-time, so GPU masks do not affect it."""
         fake_torch = SimpleNamespace(
             version = SimpleNamespace(cuda = "12.8"),
             cuda = SimpleNamespace(is_available = lambda: False),
@@ -2776,12 +2749,10 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert any("hidden by CUDA_VISIBLE_DEVICES" in line for line in preferred.selection_log)
 
     def test_the_masked_branch_asks_for_the_masked_preference(self):
-        # The opt-in has to actually be passed, or the branch silently loses the shortcut.
         source = inspect.getsource(INSTALL_LLAMA_PREBUILT._linux_published_attempts)
         assert "gpu_hidden_by_mask = True" in source
 
     def _cuda_and_cpu_bundle(self):
-        """A release carrying both a covering CUDA bundle and the CPU tail."""
         return make_release(
             [
                 make_artifact(
@@ -2805,7 +2776,6 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         )
 
     def _vulkan_and_cpu_bundle(self):
-        """What unslothai/llama.cpp publishes: app-<tag>-linux-x64-vulkan.tar.gz and -cpu.tar.gz."""
         return make_release(
             [
                 make_cpu_artifact(
@@ -2836,12 +2806,10 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         return make_host(**base)
 
     def test_amd_without_rocm_gets_the_published_vulkan_bundle(self):
-        """_linux_published_attempts must prefer the Vulkan bundle over CPU for AMD hosts without ROCm."""
         host = self._gpu_host(has_amd_gpu_without_rocm = True)
         attempts = INSTALL_LLAMA_PREBUILT._linux_published_attempts(
             host, self._vulkan_and_cpu_bundle()
         )
-        # Vulkan first, CPU behind it: if the Vulkan bundle fails validation the host still gets a working engine.
         assert [a.install_kind for a in attempts] == ["linux-vulkan", "linux-cpu"]
 
     def test_intel_routing_is_unchanged(self):
@@ -2859,8 +2827,7 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert [a.install_kind for a in attempts] == ["linux-cpu"]
 
     def test_amd_next_to_a_physical_nvidia_does_not_reach_vulkan(self):
-        """Vulkan ignores CUDA_VISIBLE_DEVICES, so a hidden NVIDIA card must not be enumerated through it --
-        the same reason the other two paths test physical rather than usable NVIDIA."""
+        """Vulkan ignores CUDA_VISIBLE_DEVICES, so a hidden NVIDIA card must not be enumerated through it."""
         host = self._gpu_host(has_amd_gpu_without_rocm = True, has_physical_nvidia = True)
         attempts = INSTALL_LLAMA_PREBUILT._linux_published_attempts(
             host, self._vulkan_and_cpu_bundle()
@@ -2868,15 +2835,12 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         assert "linux-vulkan" not in [a.install_kind for a in attempts]
 
     def test_amd_without_rocm_falls_back_to_cpu_when_no_vulkan_bundle_exists(self):
-        """An older release that shipped no Vulkan bundle must still install something."""
         host = self._gpu_host(has_amd_gpu_without_rocm = True)
         attempts = INSTALL_LLAMA_PREBUILT._linux_published_attempts(host, self._cpu_only_bundle())
         assert [a.install_kind for a in attempts] == ["linux-cpu"]
 
 
 class TestPublishedWindowsCudaAttemptsDynamicMajor:
-    """The ordering seed is derived from the release's published minors, so a future CUDA major is selectable, not hidden by a hardcoded cuda12/cuda13 seed."""
-
     TAG = "b8508"
 
     def _win_cuda_artifact(self, minor, runtime_line):
@@ -2932,8 +2896,7 @@ class TestPublishedWindowsCudaAttemptsDynamicMajor:
 
 
 class TestPublishedLegacyNamedArm64BundlesAreOrdered:
-    """Legacy-minor ordering synthesised -x64.zip names and dropped the arch passed to
-    windows_cuda_attempts, so approved arm64 bundles fell back to unchecksummed upstream."""
+    """Regression: dropping the arch sent approved arm64 bundles to unchecksummed upstream."""
 
     TAG = "b8508"
 
@@ -2982,8 +2945,6 @@ class TestPublishedLegacyNamedArm64BundlesAreOrdered:
         assert all(not a.name.endswith("13.3-arm64.zip") for a in result)
 
     def test_the_artifact_gate_reads_the_arm64_name(self, monkeypatch):
-        """With two legacy minors on one line, the per-artifact gate must parse the -arm64 name to
-        drop the higher minor; an x64 spelling never matches."""
         mock_windows_runtime(monkeypatch, ["cuda13"])
         release = self._release([("13.3", "cuda13"), ("13.1", "cuda13")], ranks = {"13.3": 10})
         result = published_windows_cuda_attempts(self._host((13, 1)), release, None, arch = "arm64")
@@ -2991,15 +2952,13 @@ class TestPublishedLegacyNamedArm64BundlesAreOrdered:
         assert names == [f"llama-{self.TAG}-bin-win-cuda-13.1-arm64.zip"], names
 
     def test_the_cudart_bundle_pairs_by_the_arm64_name(self, monkeypatch):
-        """The same match feeds the cudart pairing: the arm64 runtime archive rides along."""
         mock_windows_runtime(monkeypatch, ["cuda13"])
         release = self._release([("13.1", "cuda13")], cudart = True)
         result = published_windows_cuda_attempts(self._host((13, 1)), release, None, arch = "arm64")
         assert result and result[0].runtime_name == f"cudart-llama-bin-win-cuda-13.1-arm64.zip"
 
     def test_the_explicit_arch_wins_over_the_host(self, monkeypatch):
-        """The arch argument is the contract: it must reach the legacy ordering rather than
-        being re-derived from the host, or an x64 host resolving arm64 bundles finds none."""
+        """The arch argument must reach legacy ordering, not be re-derived from the host."""
         mock_windows_runtime(monkeypatch, ["cuda13", "cuda12"])
         release = self._release([("13.1", "cuda13"), ("12.8", "cuda12")])
         host = make_host(
@@ -3010,8 +2969,6 @@ class TestPublishedLegacyNamedArm64BundlesAreOrdered:
 
 
 class TestAnUpstreamLookupFailureCostsOnlyCuda:
-    """An upstream lookup failure costs only the CUDA bundle, not the published ARM64 CPU fallback."""
-
     TAG = "b8508"
     CPU = "app-b8508-windows-arm64-cpu.zip"
 
@@ -3057,8 +3014,6 @@ class TestAnUpstreamLookupFailureCostsOnlyCuda:
 
 
 class TestResolveReleaseAssetChoicePin:
-    """The manifest install path drops sm_120-incapable windows-cuda attempts on Blackwell exactly like the filename path; with no pinned fallback a 13.1 host left with only cuda-12.4 has no usable CUDA attempt and walks back, while a 13.3 host keeps its in-release cuda-13.3 build."""
-
     TAG = "b8508"
 
     def _release(self, minors_lines):
@@ -3099,7 +3054,7 @@ class TestResolveReleaseAssetChoicePin:
     def test_no_cuda_attempt_on_published_path_for_13_1(self, monkeypatch):
         mock_windows_runtime(monkeypatch, ["cuda13", "cuda12"])
         self._no_torch(monkeypatch)
-        # Stay offline (the scanner blocks live GitHub) so no CUDA build is found.
+        # Stay offline: the scanner blocks live GitHub.
         monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "github_release_assets", lambda repo, tag: {})
         release = self._release([("13.3", "cuda13"), ("12.4", "cuda12")])
         checksums = self._checksums(["12.4"])  # 13.3 gated off for a 13.1 driver
@@ -3143,8 +3098,6 @@ class TestResolveReleaseAssetChoicePin:
 
 
 class TestWindowsAmdWithoutRocmTakesVulkan:
-    """An AMD host without usable ROCm takes the Vulkan bundle on Windows too, matching the Linux gate."""
-
     TAG = "b10909"
 
     def _release(self):
@@ -3201,7 +3154,7 @@ class TestWindowsAmdWithoutRocmTakesVulkan:
         assert result[0].install_kind == "windows-vulkan"
 
     def test_a_host_with_usable_rocm_is_not_diverted_to_vulkan(self, monkeypatch):
-        # The windows-rocm branch owns a ROCm host; stub the upstream fetch to avoid offline retries.
+        # Stub the upstream fetch to avoid offline retries.
         monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "github_release_assets", lambda repo, tag: {})
         with pytest.raises(PrebuiltFallback):
             resolve_release_asset_choice(
@@ -3219,8 +3172,6 @@ class TestWindowsAmdWithoutRocmTakesVulkan:
 
 
 class TestWindowsMaskedNvidiaTakesCuda:
-    """A masked NVIDIA GPU (CUDA_VISIBLE_DEVICES) must still select CUDA on Windows, as on Linux."""
-
     TAG = "b10909"
 
     def _cuda(self):
@@ -3286,7 +3237,7 @@ class TestWindowsMaskedNvidiaTakesCuda:
         assert {c.install_kind for c in result} == {"windows-cuda"}
 
     def test_the_masked_host_keeps_torchs_runtime_preference(self, monkeypatch):
-        # Both usual gates say 'no GPU' under the mask; skip the availability check or cu12 gets CUDA 13.
+        # Under a mask torch reports no GPU, so skip its availability check or cu12 gets CUDA 13.
         mock_windows_runtime(monkeypatch, ["cuda12"])
         seen = {}
 
@@ -3301,7 +3252,6 @@ class TestWindowsMaskedNvidiaTakesCuda:
         assert seen == {"gpu_hidden_by_mask": True}
 
     def test_selection_reads_the_physical_caps(self, monkeypatch):
-        # No published or upstream match, so source-build with CUDA, never windows-cpu.
         mock_windows_runtime(monkeypatch, ["cuda12"])
         self._no_torch(monkeypatch)
         monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "github_release_assets", lambda repo, tag: {})
@@ -3354,7 +3304,7 @@ class TestWindowsMaskedNvidiaTakesCuda:
 
 
 class TestPublishedWindowsCudaAppBundleSmSelection:
-    """app-named windows-cuda bundles carry no minor, so the driver-minor gate is skipped; selection must filter by SM coverage instead of handing every host the lowest-rank "older" bundle."""
+    """App-named windows-cuda bundles carry no minor, so selection must filter by SM coverage."""
 
     TAG = "b9457"
 
@@ -3387,7 +3337,6 @@ class TestPublishedWindowsCudaAppBundleSmSelection:
         )
         result = published_windows_cuda_attempts(host, release, None)
         assert result, "expected a windows-cuda attempt for an sm120 host"
-        # Not the lowest-rank "older" bundle (max_sm 89); the tightest covering bundle is cuda12-newer (range 86-120).
         assert result[0].name == f"app-{self.TAG}-windows-x64-cuda12-newer.zip"
 
     def _line(self, line, klass, rank):
@@ -3404,7 +3353,7 @@ class TestPublishedWindowsCudaAppBundleSmSelection:
         )
 
     def test_cuda13_reachable_on_driver_13_0(self, monkeypatch):
-        # Gating is at the major: a synthetic 13.1 minor gate dropped cuda13 on a 13.0 driver.
+        # Gate on the major: a synthetic 13.1 minor gate dropped cuda13 on a 13.0 driver.
         mock_windows_runtime(monkeypatch, ["cuda13", "cuda12"])
         release = make_release(
             [self._line("cuda12", "newer", 20), self._line("cuda13", "newer", 50)],
@@ -3422,7 +3371,7 @@ class TestPublishedWindowsCudaAppBundleSmSelection:
         assert result[0].name == f"app-{self.TAG}-windows-x64-cuda13-newer.zip"
 
     def test_app_bundle_offered_when_no_runtime_dll_detected(self, monkeypatch):
-        # torch's cudart in torch/lib is missed by DLL probing; app bundles ship their own runtime.
+        # DLL probing misses torch's cudart in torch/lib; app bundles ship their own runtime.
         mock_windows_runtime(monkeypatch, [])
         release = make_release(
             [self._line("cuda12", "newer", 20), self._line("cuda13", "newer", 50)],
@@ -3440,7 +3389,7 @@ class TestPublishedWindowsCudaAppBundleSmSelection:
 
 
 class TestPublishedRocmGfxSelection:
-    """Published ROCm bundles match by detected gfx family, not rank -- rank ties would alphabetically hand every AMD GPU the gfx103X bundle."""
+    """Match ROCm bundles by gfx family: rank ties would hand every AMD GPU the gfx103X one."""
 
     GFX = ["gfx103X", "gfx110X", "gfx120X", "gfx1150", "gfx1151"]
     MEMBERS = {
@@ -3511,7 +3460,7 @@ class TestPublishedRocmGfxSelection:
         )
 
     def test_in_prefix_but_unbuilt_arch_returns_none(self):
-        # gfx1033 shares the gfx103 prefix but is in no bundle's mapped_targets, so it falls back to source.
+        # gfx1033 shares the gfx103 prefix but is in no bundle's mapped_targets.
         release = self._release("linux-rocm", "app-b9457-linux-x64-rocm")
         for unbuilt in ("gfx1033", "gfx1035", "gfx1104", "gfx1202"):
             assert (
@@ -3522,7 +3471,7 @@ class TestPublishedRocmGfxSelection:
             ), unbuilt
 
     def test_choice_records_the_concrete_built_archs(self):
-        # mapped_targets must be the CONCRETE list: the family label matches no device's arch (#7624).
+        # mapped_targets must list concrete archs: a family label matches no device (#7624).
         release = self._release("linux-rocm", "app-b9457-linux-x64-rocm")
         choice = INSTALL_LLAMA_PREBUILT.published_rocm_choice_for_host(
             release, self._host("gfx1100"), "linux-rocm"
@@ -3531,7 +3480,6 @@ class TestPublishedRocmGfxSelection:
         assert choice.mapped_targets == ["gfx1100", "gfx1101", "gfx1102", "gfx1103"]
 
     def test_family_token_match_still_records_concrete_archs(self):
-        # The update path forwards a family token, yet the marker must still record concrete archs.
         release = self._release("linux-rocm", "app-b9457-linux-x64-rocm")
         for token in ("gfx110X", "gfx110x"):
             choice = INSTALL_LLAMA_PREBUILT.published_rocm_choice_for_host(
@@ -3542,7 +3490,7 @@ class TestPublishedRocmGfxSelection:
             assert token.lower() not in [t.lower() for t in choice.mapped_targets], token
 
     def test_family_token_matches_family_bundle(self):
-        # The update path forwards a family token (gfx110X, lowercased gfx110x); it must still hit the family bundle.
+        # The update path forwards a family token such as gfx110X or gfx110x.
         release = self._release("linux-rocm", "app-b9457-linux-x64-rocm")
         for token in ("gfx110X", "gfx110x"):
             choice = INSTALL_LLAMA_PREBUILT.published_rocm_choice_for_host(
@@ -3552,7 +3500,6 @@ class TestPublishedRocmGfxSelection:
             assert choice.name == "app-b9457-linux-x64-rocm-gfx110X.tar.gz", token
 
     def test_windows_family_token_matches_family_bundle(self):
-        # The Windows update path forwards the same family token (gfx120X), so the family match covers windows-rocm.
         release = self._release("windows-rocm", "app-b9457-windows-x64-rocm")
         choice = INSTALL_LLAMA_PREBUILT.published_rocm_choice_for_host(
             release, self._host("gfx120x"), "windows-rocm"
@@ -3562,10 +3509,6 @@ class TestPublishedRocmGfxSelection:
 
 
 class TestWindowsMixedAmdUncoveredActiveCard:
-    """RX 5700 XT (gfx1010) at device 0 beside an RX 6500 XT (gfx1034): no Windows HIP bundle
-    covers the card HIP runs on, so the install takes the Vulkan bundle, which runs on both,
-    instead of failing with "no compatible published prebuilt"."""
-
     TAG = "b11541-mix-2500203"
     ROCM = f"app-{TAG}-windows-x64-rocm-gfx103X.zip"
     VULKAN = f"app-{TAG}-windows-x64-vulkan.zip"
@@ -3589,7 +3532,6 @@ class TestWindowsMixedAmdUncoveredActiveCard:
         )
 
     def _host(self, targets):
-        # What detect_host() returned on the reporter's host, device order kept.
         return make_host(
             system = "Windows",
             machine = "AMD64",
@@ -3662,9 +3604,6 @@ class TestWindowsMixedAmdUncoveredActiveCard:
 
 
 class TestPublishedRocmBundleCoverage:
-    """Every arch the installer routes torch for needs a llama.cpp bundle or a KNOWN_GAPS entry. The gap is silent:
-    the GPU trains fine and inference drops to a HIP source build, which is correct but much slower to install."""
-
     # Mirrors unslothai/llama.cpp's llama-prebuilt-manifest.json mapped_targets.
     PUBLISHED = {
         "gfx103X": ["gfx1030", "gfx1031", "gfx1032", "gfx1034"],
@@ -3676,8 +3615,7 @@ class TestPublishedRocmBundleCoverage:
         "gfx90a": ["gfx90a"],
     }
 
-    # Routed for torch but no bundle: gfx1033/1035/1036 never built; gfx1152 (Krackan) has a torch
-    # leaf but no llama.cpp bundle yet. Drop from here once published.
+    # Routed for torch but without a llama.cpp bundle; drop each once published.
     KNOWN_GAPS = {"gfx1033", "gfx1035", "gfx1036", "gfx1152"}
 
     def _release(self):
@@ -3709,8 +3647,7 @@ class TestPublishedRocmBundleCoverage:
         )
 
     def test_known_gaps_fall_back_to_source_build(self):
-        """A gap arch must return None rather than a sibling bundle: a wrong-ISA binary fails at the first BLAS
-        call instead of merely installing slowly, which is the worse outcome."""
+        """A sibling bundle's wrong-ISA binary would fail at the first BLAS call."""
         release = self._release()
         for gfx in sorted(self.KNOWN_GAPS):
             assert (
@@ -3721,11 +3658,9 @@ class TestPublishedRocmBundleCoverage:
             ), f"{gfx} is in KNOWN_GAPS but a bundle now matches it; drop it from the set"
 
     def test_every_torch_routed_arch_is_covered_or_a_known_gap(self):
-        """The guard that would have caught gfx1152: an arch in _GFX_TO_AMD_INDEX_ARCH with no bundle must be a
-        deliberate KNOWN_GAPS entry, not an unnoticed drop to source builds."""
         import re
 
-        # Read the table from source; importing the installer pulls a heavy dependency chain this suite does not need.
+        # Read the table from source: importing the installer pulls heavy dependencies.
         stack = (PACKAGE_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
         body = re.search(r"^_GFX_TO_AMD_INDEX_ARCH[^=\n]*=\s*\{(.*?)\n\}", stack, re.S | re.M)
         assert body, "_GFX_TO_AMD_INDEX_ARCH not found in install_python_stack.py"
@@ -3740,8 +3675,6 @@ class TestPublishedRocmBundleCoverage:
 
 
 class TestPublishedMacosForkSelection:
-    """macOS routes to the fork's llama-<tag>-bin-macos-<arch>.tar.gz, selected by install_kind."""
-
     def _release(self):
         arts = [
             make_cpu_artifact(
@@ -3776,8 +3709,6 @@ class TestPublishedMacosForkSelection:
 
 
 class TestApplyApprovedHashesRuntimePair:
-    """Runtime archive inherits a manifest hash, or is dropped."""
-
     TAG = "b8508"
 
     def _runtime_paired_attempt(self) -> AssetChoice:
@@ -3821,7 +3752,6 @@ class TestApplyApprovedHashesRuntimePair:
         assert result[0].runtime_name == "cudart-llama-bin-win-cuda-13.1-x64.zip"
 
     def test_runtime_pair_dropped_when_hash_missing(self):
-        # Drop the pair rather than install an unverified runtime.
         attempt = self._runtime_paired_attempt()
         checksums = ApprovedReleaseChecksums(
             repo = "unslothai/llama.cpp",
@@ -3911,7 +3841,6 @@ class TestResolveUpstreamAssetChoice:
         assert result.name == name
 
     def test_windows_blackwell_drops_incapable_cuda_to_cpu(self, monkeypatch):
-        # Blackwell on a 13.1 driver: 13.3 is gated off and 12.4 lacks sm_120, so fall to CPU.
         names = [
             f"llama-{self.TAG}-bin-win-cuda-13.3-x64.zip",
             "cudart-llama-bin-win-cuda-13.3-x64.zip",
@@ -4050,8 +3979,6 @@ class TestPinnedMacosReleaseTag:
 
 
 class TestResolveSimpleMacosPin:
-    """Pre-26 upstream macOS resolves b9415; macOS 26 keeps latest."""
-
     TAGS = ["b9442", "b9430", "b9428", "b9415"]
 
     def _feed(self, monkeypatch):
@@ -4076,7 +4003,6 @@ class TestResolveSimpleMacosPin:
             requested_tag = "",
         ):
             calls.append((repo, published_release_tag, requested_tag))
-            # Real iterator: a specific tag yields only that release.
             if requested_tag and requested_tag != "latest":
                 yield _release(requested_tag)
                 return
@@ -4113,8 +4039,6 @@ class TestResolveSimpleMacosPin:
 
 
 class TestLinuxArm64ForkFallsBackToSource:
-    """The fork ships linux-arm64-cuda bundles; an arm64 Linux fork host delegates to the manifest-aware resolver (arm64 CUDA bundle, or source if none matches) instead of hard-failing."""
-
     def test_arm64_nvidia_fork_delegates_to_manifest_resolver(self, monkeypatch):
         called = {}
 
@@ -4142,7 +4066,7 @@ class TestLinuxArm64ForkFallsBackToSource:
         assert plans == ["plan"]
 
     def test_arm64_cpu_on_ggml_org_is_not_blocked(self, monkeypatch):
-        # ggml-org is reachable only via --published-repo, but the guard must not fire on arm64 there.
+        # ggml-org is reachable only via --published-repo; the guard must not fire on arm64 there.
         monkeypatch.setattr(
             INSTALL_LLAMA_PREBUILT,
             "iter_release_payloads_by_time",
@@ -4163,8 +4087,6 @@ class TestLinuxArm64ForkFallsBackToSource:
 
 
 class TestCpuFallback:
-    """--cpu-fallback drops GPU attributes so the host's OS/arch CPU prebuilt is selected, letting an arm64 GPU host install the fork's arm64 CPU bundle when its source build produced no binary."""
-
     _SETUP_SH = PACKAGE_ROOT / "studio" / "setup.sh"
 
     def _arm64_nvidia(self):
@@ -4202,7 +4124,6 @@ class TestCpuFallback:
         assert host.has_usable_nvidia is False
         assert host.has_physical_nvidia is False
         assert host.has_rocm is False
-        # Arch is preserved so the arm64 CPU bundle (not x64) is chosen.
         assert host.is_arm64 is True
 
     def test_cpu_forced_arm64_selects_ubuntu_arm64(self):
@@ -4226,7 +4147,6 @@ class TestCpuFallback:
             direct_upstream_release_plan(
                 release, self._arm64_nvidia(), "ggml-org/llama.cpp", "latest"
             )
-        # force_cpu drops GPU attributes, so the CPU arm64 bundle is selected.
         cpu_host = make_host(
             system = "Linux",
             machine = "aarch64",
@@ -4242,7 +4162,6 @@ class TestCpuFallback:
 
     def test_setup_sh_has_arm64_cpu_prebuilt_fallback(self):
         source = self._SETUP_SH.read_text(encoding = "utf-8")
-        # The arm64 GPU last resort pulls the fork's arm64 CPU bundle, gated on a degraded build.
         start = source.index("_ARM64_CPU_CMD=(")
         end = source.index(")", start)
         block = source[start:end]
@@ -4286,7 +4205,7 @@ class TestCudaDriverToolkitMismatchMessage:
         *,
         only_path_dir = False,
     ):
-        """only_path_dir drops the inherited PATH so no nvidia-smi is found, even if /usr/bin has one."""
+        """only_path_dir drops inherited PATH so /usr/bin's nvidia-smi is not found."""
         script = textwrap.dedent(
             f"""\
             set -euo pipefail
@@ -4417,7 +4336,6 @@ class TestCudaDriverToolkitMismatchMessage:
         assert "Unsloth supports CUDA Toolkit" not in output
 
     def test_setup_sh_cuda_version_gt_compares_numerically(self):
-        # 13.9 vs 13.10 is where a lexical compare goes wrong (9 > 1).
         script = textwrap.dedent(
             f"""\
             set -euo pipefail
@@ -4521,7 +4439,6 @@ class TestCudaDriverToolkitMismatchMessage:
         assert "CPU" not in output
 
     def test_setup_sh_parses_cuda_umd_version_variant(self, tmp_path):
-        # Newer drivers report "CUDA UMD Version"; the helper must read it too.
         mock_bin = self._fake_nvidia_smi(
             tmp_path,
             "| NVIDIA-SMI 610.00   Driver Version: 610.00   CUDA UMD Version: 13.0 |",
@@ -4540,7 +4457,6 @@ class TestCudaDriverToolkitMismatchMessage:
         assert output.strip() == "13.0"
 
     def test_setup_sh_empty_toolkit_version_skips_mismatch(self, tmp_path):
-        # The real guard requires a non-empty nvcc version before warning.
         mock_bin = self._fake_nvidia_smi(
             tmp_path,
             "| NVIDIA-SMI 580.95   Driver Version: 580.95   CUDA Version: 13.0 |",
@@ -4572,7 +4488,6 @@ class TestCudaDriverToolkitMismatchMessage:
         assert "12.0" in output
 
     def test_setup_sh_compatible_finder_rejects_too_old_only_candidate(self, tmp_path):
-        # Only candidate is below the llama minimum: finder must fail (CPU fallback), not pick 12.0.
         blocked_nvcc = self._fake_nvcc(tmp_path, "13.3")
         too_old_nvcc = self._fake_nvcc(tmp_path, "12.0")
         script = textwrap.dedent(
@@ -4626,7 +4541,6 @@ class TestCudaDriverToolkitMismatchMessage:
         return self._run_bash(script)
 
     def test_setup_sh_same_major_newer_minor_keeps_original_toolkit(self, tmp_path):
-        # Same-major newer-minor (13.3 vs driver 13.0): build CUDA with it, never fall back.
         toolkit = self._fake_nvcc(tmp_path, "13.3")
         output = self._cuda_build_decision_output(nvcc_path = toolkit, driver = "13.0")
         assert f"NVCC_PATH={toolkit}" in output
@@ -4635,7 +4549,6 @@ class TestCudaDriverToolkitMismatchMessage:
         assert "ALLOWED=true" in output
 
     def test_setup_sh_missing_driver_version_still_enables_cuda(self, tmp_path):
-        # No driver CUDA version from nvidia-smi: keep CUDA enabled (pre-fix behavior), not CPU.
         toolkit = self._fake_nvcc(tmp_path, "13.3")
         output = self._cuda_build_decision_output(nvcc_path = toolkit, driver = "")
         assert f"NVCC_PATH={toolkit}" in output
@@ -4665,7 +4578,7 @@ class TestCudaDriverToolkitMismatchMessage:
 
 
 class TestExactSourceAssetUrl:
-    """Mix builds' merge commits are never pushed, so the published source-commit asset is the only copy."""
+    """Mix merge commits are never pushed, so the source-commit asset is the only copy."""
 
     COMMIT = "c4fca6de" + "a" * 32
     INSTALL_TAG = "b9616-mix-17e50db"
@@ -4703,7 +4616,7 @@ class TestExactSourceAssetUrl:
         assert url == self._expected("unslothai/llama.cpp", self.INSTALL_TAG)
 
     def test_falls_back_to_install_tag_when_manifest_tag_missing(self):
-        # Regression: an empty manifest release_tag returned None, and hydration then 404'd on the merge commit.
+        # Regression: an empty manifest release_tag returned None, then hydration 404'd.
         checksums = self._checksums(repo = "unslothai/llama.cpp", release_tag = "")
         url = INSTALL_LLAMA_PREBUILT.exact_source_asset_url(
             checksums, "unslothai/llama.cpp", self._artifact(repo = None), True, self.INSTALL_TAG
@@ -4747,7 +4660,6 @@ class TestExactSourceAssetUrl:
         )
 
     def test_resolves_through_real_parser_chain(self):
-        # Walks the production path the hand-built cases bypass.
         payload = {
             "schema_version": 1,
             "component": "llama.cpp",
@@ -4810,7 +4722,6 @@ class TestDirectUpstreamRequiresAssetDigests:
             assert attempt.expected_sha256, f"{attempt.name} would be installed unverified"
 
     def test_a_release_with_no_published_digest_is_refused(self):
-        """Fail closed, exactly as the fork path does when no checksum covers an asset."""
         with pytest.raises(PrebuiltFallback):
             direct_upstream_release_plan(
                 self._release(with_digests = False), self._host(), UPSTREAM_REPO, "latest"
@@ -4824,8 +4735,7 @@ class TestDirectUpstreamRequiresAssetDigests:
 
 
 class TestUpstreamDigestKeepsTheFunctionalSmokeTest:
-    """Digests must not disable the smoke test, which validate_prebuilt_choice skips when a sha256
-    is set."""
+    """validate_prebuilt_choice skips the smoke test when sha256 is set; digests must not disable it."""
 
     TAG = "b9365"
 
@@ -4875,7 +4785,6 @@ class TestUpstreamDigestKeepsTheFunctionalSmokeTest:
             ), f"{attempt.name} lost the functional smoke test it ran while hashless"
 
     def test_a_manifest_approved_bundle_still_skips_it(self, monkeypatch):
-        """The negative control: the expensive-path gate must still be reachable."""
         monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "_RUN_STAGED_PREBUILT_VALIDATION", False)
         monkeypatch.delenv("UNSLOTH_LLAMA_STAGED_VALIDATION", raising = False)
         approved = AssetChoice(
@@ -4901,8 +4810,7 @@ class TestUpstreamDigestKeepsTheFunctionalSmokeTest:
         assert INSTALL_LLAMA_PREBUILT.prebuilt_needs_functional_validation(hashless)
 
     def test_probe_preresolution_agrees_with_the_validation_decision(self):
-        """All three gates must read one predicate, or an unresolved GPU probe demotes a healthy
-        pick to CPU."""
+        """All three gates must share one predicate, or an unresolved GPU probe demotes to CPU."""
         source = pathlib.Path(INSTALL_LLAMA_PREBUILT.__file__).read_text(encoding = "utf-8")
         stale = [
             line.strip()
@@ -4920,14 +4828,7 @@ class TestUpstreamDigestKeepsTheFunctionalSmokeTest:
         ), "the probe would be resolved lazily inside the per-candidate handler"
 
 
-# ===========================================================================
-# Fork-only prebuilts: no default path downloads from upstream ggml-org
-# ===========================================================================
-
-
 class TestForkOnlyPrebuilts:
-    """Prebuilt binaries and converter scripts come only from unslothai/llama.cpp releases."""
-
     TAG = "b11443-mix-d65395f"
     UPSTREAM = "b11443"
     ARM64_CUDA = f"app-{TAG}-windows-arm64-cuda13-portable.zip"
@@ -4996,7 +4897,6 @@ class TestForkOnlyPrebuilts:
         assert listed == []
 
     def test_windows_arm64_uncovered_gpu_takes_the_fork_cpu_bundle_not_upstream(self, monkeypatch):
-        """An sm_89 card is outside the fork bundle's 120-121 coverage: CPU bundle, never ggml-org."""
         self._prefer(monkeypatch)
         listed = self._no_upstream(monkeypatch)
         result = resolve_release_asset_choice(
@@ -5073,10 +4973,7 @@ class TestForkOnlyPrebuilts:
 
 
 class TestLinuxUncoveredRocmGpuTakesVulkan:
-    """Linux gfx1035 / gfx1036 (no ROCm bundle): Vulkan without hipcc, the HIP source build with it.
-
-    Not gfx1152 / gfx1153: since #21611 those Krackan Point APUs prefer Vulkan whatever hipcc says.
-    """
+    """Not gfx1152 / gfx1153: since #21611 those APUs prefer Vulkan whatever hipcc says."""
 
     TAG = "b11798-mix-f8a7950"
     ROCM = f"app-{TAG}-linux-x64-rocm-gfx110X.tar.gz"
@@ -5198,7 +5095,6 @@ class TestLinuxUncoveredRocmGpuTakesVulkan:
             )
 
     def test_beside_an_nvidia_card_the_source_build_stays(self):
-        # Vulkan would reach the NVIDIA card too; the masked-NVIDIA rules stay as they are.
         with pytest.raises(PrebuiltFallback):
             self._resolve("gfx1035", has_physical_nvidia = True)
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Async HTTP client for external LLM providers: /v1/chat/completions, Anthropic Messages translated"""
-
 import asyncio
 import base64
 import contextlib
@@ -19,6 +17,7 @@ import time
 import uuid
 import weakref
 import wave
+from collections import OrderedDict
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Sequence, Union
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
@@ -42,10 +41,17 @@ from core.inference.sse_control_frames import (
     PEER_UI_FRAME_TYPES,
     UI_EVENTS_HEADER,
 )
+from core.inference.cloud_compaction import (
+    is_provider_block,
+    names_compacted_block,
+    stream_with_overflow_retry,
+)
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
+from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
+from core.inference.steady_http import SteadyAsyncClient, transport_error_text
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -89,8 +95,7 @@ _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
 )
 
 
-# LM Studio 400s on {"type": "json_object"} ("must be 'json_schema' or 'text'"); a json_schema of the same object is the
-# same constraint. A retry, not the default: some OpenAI-compatible APIs accept json_object but not json_schema.
+# LM Studio 400s on json_object. Use the schema form only on retry: some OpenAI-compatible APIs reject it.
 def _json_object_as_schema(response_format: dict[str, Any]) -> dict[str, Any]:
     """Keep the llama.cpp-style `schema` member; absent or empty means any object, as in grammar_constraint."""
     schema = response_format.get("schema")
@@ -102,7 +107,6 @@ def _json_object_as_schema(response_format: dict[str, Any]) -> dict[str, Any]:
 def _json_object_refused_for_schema(
     status_code: int, error_text: str, response_format: Optional[dict[str, Any]]
 ) -> bool:
-    """True when the server refused JSON mode but names json_schema as the accepted spelling."""
     if status_code != 400 or not isinstance(response_format, dict):
         return False
     if response_format.get("type") != "json_object":
@@ -111,8 +115,7 @@ def _json_object_refused_for_schema(
     return "response_format" in text and "json_schema" in text
 
 
-# launch-time windows are absent from catalogues; custom covers unregistered self-hosted servers.
-# A remote Unsloth Studio lists a GGUF's native window until it loads it, then the one it runs (#24295).
+# Launch-time windows are absent from catalogues; custom covers unregistered self-hosted servers.
 _SERVED_WINDOW_PROVIDERS = frozenset({"vllm", "llama_cpp", "custom", "ollama", "unsloth_studio"})
 # Hosted providers whose model listing carries each model's window; needs the saved key.
 _CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
@@ -138,6 +141,11 @@ _served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {
 _published_efforts: dict[tuple[str, str, str, str], tuple[float, list[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+_kept_thoughts: dict[tuple[str, str, str], bool] = {}
+_thought_questions: dict[tuple[str, str, str], asyncio.Task] = {}
+# After a failure a server is left alone: a minute, twice as long each time, at most 15 minutes.
+_thought_pauses: dict[tuple[str, str, str], tuple[float, float]] = {}
+_THOUGHT_WORDS = 250
 _served_engines: dict[
     tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[str]]
 ] = {}
@@ -161,8 +169,7 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
 
 
 def remote_unsloth_running_window(entries: list[dict[str, Any]], model: str) -> Optional[int]:
-    """The window a remote Studio runs *model* with: its loaded row's context_length. An unloaded row
-    carries only native_context_length / max_context_length, a ceiling a load may never use."""
+    """An unloaded row carries only native / max context_length, a ceiling a load may never use."""
     wanted = model.strip().lower()
     for entry in entries:
         entry_id = entry.get("id")
@@ -199,7 +206,6 @@ def _listed_window(entry: dict[str, Any]) -> Optional[int]:
 # llama-server expects repeat_penalty rather than repetition_penalty.
 _REPETITION_PENALTY_BODY_KEY = {"llama_cpp": "repeat_penalty"}
 
-# structlog sends INFO diagnostics to the backend JSON stream and accepts printf-style arguments.
 logger = structlog.get_logger(__name__)
 
 _MAX_CONCATENATED_WAV_BYTES = 64 * 1024 * 1024
@@ -209,7 +215,6 @@ _MAX_CONCATENATED_WAV_SEGMENTS = 1_024
 def _merge_concatenated_wav_segments(
     audio: bytes, cancelled: Optional[threading.Event] = None
 ) -> bytes:
-    """Join a byte stream containing multiple complete WAV files into one WAV."""
     cancelled = cancelled or threading.Event()
     if len(audio) > _MAX_CONCATENATED_WAV_BYTES:
         return audio
@@ -350,8 +355,7 @@ def _is_openai_family_cloud(base_url: Optional[str]) -> bool:
     return host == "api.openai.com" or _is_azure_openai_host(host)
 
 
-# Claude Opus 4.7+ / Claude 5 / Mythos 400 on sampling params. Family is [a-z]+ so 3-5 ids
-# do not parse as 5; minor capped at 2 digits so snapshot dates are not read as minors.
+# Family is [a-z]+ so 3-5 ids do not parse as 5; minor is capped at 2 digits so dates are not minors.
 _ANTHROPIC_MODEL_VERSION = re.compile(
     r"^claude-(?P<family>[a-z]+)-(?P<major>\d+)(?:[-.](?P<minor>\d{1,2}))?(?:[-.]|$)",
     re.IGNORECASE,
@@ -371,7 +375,6 @@ def _openai_fixed_sampling_model(model: str) -> bool:
     )
 
 
-# Gemini 3.x, dotted minor optional: gemini-3-, gemini-3.1-, gemini-3.6- ...
 _GEMINI3_FAMILY = re.compile(r"^gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-")
 _GEMINI3_PRO = re.compile(r"^gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-pro")
 
@@ -384,7 +387,6 @@ def _anthropic_text_is_sendable(value: Any) -> bool:
 
 
 def _anthropic_sampling_params_removed(model: str) -> bool:
-    """Whether Anthropic rejects non-default sampling params for ``model``."""
     normalized = model.strip().lower()
     if normalized == "claude-mythos-preview" or normalized.startswith("claude-mythos-preview-"):
         return True
@@ -399,7 +401,6 @@ def _anthropic_sampling_params_removed(model: str) -> bool:
 
 
 def _openai_response_error_message(event: Any) -> str:
-    """Extract a useful message from a Responses failure event."""
     if not isinstance(event, dict):
         return "OpenAI response failed without error details."
 
@@ -432,7 +433,6 @@ def _openai_response_error_message(event: Any) -> str:
 
 
 def _openai_response_finish_reason(response: Any, *, has_tool_calls: bool = False) -> str:
-    """Map a completed Responses object to the closest Chat Completions finish reason."""
     if isinstance(response, dict) and response.get("status") == "incomplete":
         details = response.get("incomplete_details")
         reason = details.get("reason") if isinstance(details, dict) else None
@@ -482,9 +482,7 @@ _OPENAI_CITATION_MARKER = re.compile(
 
 
 def _build_citation_lookup(url_citations: list[dict[str, Any]]) -> dict[str, tuple[int, str]]:
-    """Map every known ``source_id`` alias to ``(citation_index, url)``. Accepts singular
-    ``source_id`` and plural ``source_ids``. First-seen wins on collision so an earlier citation
-    keeps its number."""
+    """First-seen wins on collision so an earlier citation keeps its number."""
     by_source: dict[str, tuple[int, str]] = {}
     for idx, cit in enumerate(url_citations, start = 1):
         url = cit.get("url")
@@ -503,15 +501,12 @@ def _build_citation_lookup(url_citations: list[dict[str, Any]]) -> dict[str, tup
 
 
 def _replace_openai_citation_markers(text: str, url_citations: list[dict[str, Any]]) -> str:
-    """Rewrite `\\ue200cite\\ue202SOURCE_ID[\\ue202LOCATOR]\\ue201` markers into `[[N]](URL)` per
-    resolvable id. Multi-source markers expand to one link per id; unresolved tokens drop.
-    Idempotent on text without private-use codepoints."""
+    """Multi-source markers expand to one link per id; unresolved tokens drop."""
     if not text or _OPENAI_CITE_STOP not in text:
         return text
     by_source = _build_citation_lookup(url_citations)
 
     def _sub(match: re.Match[str]) -> str:
-        # Each delim-split token resolves or drops; source+locator resolves by id only; empty strips marker.
         rendered: list[str] = []
         for tok in match.group(1).split(_OPENAI_CITE_DELIM):
             if not tok:
@@ -557,8 +552,7 @@ def _rewrite_citation_markers_partial(
 
 
 def _split_pending_citation_tail(text: str) -> tuple[str, str]:
-    """A citation marker can straddle SSE deltas, so the unterminated tail is buffered for the next
-    delta."""
+    """A citation marker can straddle SSE deltas, so the unterminated tail is buffered."""
     if not text:
         return text, ""
     last_open = text.rfind("")
@@ -689,7 +683,7 @@ _ANTHROPIC_THINKING_SPECS = (
         kind = "manual",
         efforts = ("none", "low", "medium", "high"),
     ),
-    # Earlier Claude 4 models and 3.7 Sonnet only take manual budget_tokens; adaptive thinking returns a 400 there.
+    # Earlier Claude 4 models and 3.7 Sonnet 400 on adaptive thinking and take manual budget_tokens.
     _AnthropicThinkingSpec(
         prefixes = (
             "claude-opus-4-1",
@@ -706,9 +700,7 @@ _ANTHROPIC_THINKING_SPECS = (
 
 
 def _anthropic_spec_prefix_matches(model_lc: str, prefix: str) -> bool:
-    """A version prefix ("claude-opus-4-1") must stop at a boundary or it swallows
-    "claude-opus-4-15"; a truncated release date ("claude-opus-4-2025") has to run on, so only a
-    4-digit tail may."""
+    """Only a prefix ending in a 4-digit date may run on, or "claude-opus-4-1" would match "claude-opus-4-15"."""
     if model_lc == prefix:
         return True
     if not model_lc.startswith(prefix):
@@ -729,7 +721,7 @@ def _anthropic_thinking_spec(model: str) -> Optional[_AnthropicThinkingSpec]:
     return None
 
 
-# A Claude id the spec table does not list yet takes adaptive thinking only when it is numbered after 4.6.
+# Claude ids missing from the spec table take adaptive thinking from 4.6 on.
 def _anthropic_model_newer_than_specs(model: str) -> bool:
     match = _ANTHROPIC_MODEL_VERSION.match(model.strip().lower())
     if match is None:
@@ -793,9 +785,12 @@ _ANTHROPIC_COMPACTION_PREFIXES = _ANTHROPIC_5_PREFIXES + (
     "claude-mythos-preview",
 )
 _ANTHROPIC_COMPACTION_BETA = "compact-2026-01-12"
+# platform.claude.com/docs/en/build-with-claude/compaction-on-demand#availability
+_ANTHROPIC_ON_DEMAND_PREFIXES = _ANTHROPIC_COMPACTION_PREFIXES + ("claude-haiku-5-5",)
+_ANTHROPIC_ON_DEMAND_BETA = "compact-2026-09-04"
 
 
-# Anthropic fast mode is limited to Opus 5/4.8; Opus 4.7 rejects speed, 4.6 reports standard, and Priority conflicts.
+# Opus 4.7 rejects speed, 4.6 reports standard, and Priority conflicts with fast mode.
 _ANTHROPIC_FAST_MODE_BETA = "fast-mode-2026-02-01"
 _ANTHROPIC_FAST_MODE_PREFIXES = (
     "claude-opus-5",
@@ -805,6 +800,50 @@ _ANTHROPIC_FAST_MODE_PREFIXES = (
 
 def _anthropic_supports_compaction(model: str) -> bool:
     return model.startswith(_ANTHROPIC_COMPACTION_PREFIXES)
+
+
+def anthropic_compacts_on_demand(model: str) -> bool:
+    return model.startswith(_ANTHROPIC_ON_DEMAND_PREFIXES)
+
+
+def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
+    return _is_openai_family_cloud(base_url) and not _is_azure_openai_host(
+        urlparse(base_url).hostname or ""
+    )
+
+
+_THINKING_REFUSAL = re.compile(
+    r"bound to a different conversation|Invalid `\w+` in `(redacted_)?thinking`"
+)
+_refused_thinking: OrderedDict[int, None] = OrderedDict()
+_REFUSED_THINKING_MAX = 4096
+
+
+class _ThinkingReplay:
+    def __init__(self, scope: int, refused: Optional[OrderedDict[int, None]]):
+        self.scope = scope
+        self.refused = refused if refused is not None else OrderedDict()
+        self.sent: list[dict[str, Any]] = []
+
+    def key(self, block: dict[str, Any]) -> Optional[int]:
+        if block.get("type") not in ("thinking", "redacted_thinking"):
+            return None
+        return hash((self.scope, block.get("signature") or block.get("data")))
+
+    def remember(self, refusal: str = "") -> bool:
+        named = re.search(r"messages\.(\d+)\.content\.(\d+)", refusal)
+        start = (int(named[1]), int(named[2])) if named else (0, 0)
+        rejected = [
+            key
+            for i, message in enumerate(self.sent)
+            if isinstance(message["content"], list)
+            for j, block in enumerate(message["content"])
+            if (i, j) >= start and (key := self.key(block)) is not None
+        ]
+        self.refused.update(dict.fromkeys(rejected))
+        while len(self.refused) > _REFUSED_THINKING_MAX:
+            self.refused.popitem(last = False)
+        return bool(rejected)
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -817,7 +856,6 @@ _CITED_TEXT_MAX_LEN = 512
 
 
 def _anthropic_citation_key(citation: dict[str, Any]) -> tuple:
-    """build a stable Anthropic citation key that preserves range ends and distinct search results."""
     ctype = citation.get("type")
     doc = citation.get("document_index")
     title = citation.get("document_title") or ""
@@ -929,7 +967,6 @@ def _apply_mistral_reasoning_controls(
     enable_thinking: Optional[bool],
     reasoning_effort: Optional[str],
 ) -> None:
-    """Mistral's reasoning control differs per model: prompt_mode, reasoning_effort, or none at all."""
     model_for_matching = model.rsplit("/", 1)[-1].strip().lower()
     spec = _mistral_thinking_spec(model_for_matching)
     body.pop("prompt_mode", None)
@@ -957,8 +994,7 @@ def _apply_mistral_reasoning_controls(
 _REASONING_EFFORT_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
 _DEEPSEEK_EFFORT_ALIASES = {"minimal": "low", "medium": "high", "xhigh": "high"}
 _LOCAL_SERVER_EFFORT_ALIASES = {"minimal": "low", "xhigh": "high", "max": "high"}
-# vLLM 0.21.0 widened chat-completions reasoning_effort to none | minimal | low | medium | high | xhigh | max; older
-# servers 400 on the extra levels (vllm/entrypoints/openai/chat_completion/protocol.py at v0.20.0 vs v0.21.0).
+# vLLM before 0.21.0 returns 400 on the reasoning_effort levels that 0.21.0 added, such as xhigh and max.
 _VLLM_FULL_EFFORT_RELEASE = "0.21.0"
 
 
@@ -1045,7 +1081,7 @@ def llama_server_effort(
     served_template: Optional[str],
     model: str = "",
 ) -> str:
-    """The level llama-server gets: one the served template names (clamped as a Studio load does), else low | medium | high."""
+    """llama-server's effort is clamped to the served template's levels, as in a Studio load, else low | medium | high."""
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
     if served_template:
@@ -1131,8 +1167,7 @@ def _served_as_kind(props: Any, owner: Any) -> Optional[str]:
 
 
 def _vllm_reasoning_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """vLLM 0.17+ reads a past turn's thinking from `reasoning` alone, 0.12-0.14 from `reasoning_content`
-    (chat_utils.py), so both go out and either server version keeps it."""
+    """vLLM 0.17+ reads past thinking from `reasoning` alone, 0.12-0.14 from `reasoning_content`; send both."""
     out = []
     for message in messages:
         thought = message.get("reasoning_content") if isinstance(message, dict) else None
@@ -1166,9 +1201,7 @@ def _is_kimi_k3(provider_type: Optional[str], model: Optional[str]) -> bool:
 
 
 def _apply_kimi_k3_controls(body: dict[str, Any], reasoning_effort: Optional[str]) -> None:
-    """kimi-k3 always reasons and has no `thinking` field; effort is low | high | max (server default max), output
-    is capped by `max_completion_tokens`, and its fixed sampling (presence_penalty incl.) is to be omitted.
-    https://platform.kimi.ai/docs/guide/kimi-k3-quickstart"""
+    """kimi-k3 always reasons and has no `thinking` field: https://platform.kimi.ai/docs/guide/kimi-k3-quickstart"""
     body.pop("thinking", None)
     body.pop("presence_penalty", None)
     if "max_tokens" in body:
@@ -1199,8 +1232,7 @@ def _apply_passthrough_reasoning_effort(
         body["reasoning_effort"] = effort
 
 
-# ollama's openai-compatible /v1/chat/completions accepts these five values.
-# https://docs.ollama.com/api/openai-compatibility
+# Values from https://docs.ollama.com/api/openai-compatibility
 _OLLAMA_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "max"})
 _OLLAMA_REASONING_EFFORT_ALIASES = {
     "minimal": "low",
@@ -1211,9 +1243,7 @@ _OLLAMA_REASONING_EFFORT_ALIASES = {
 def _apply_ollama_reasoning_controls(
     body: dict[str, Any], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
 ) -> None:
-    """Map API thinking controls onto Ollama's ``reasoning_effort`` field. Requests with neither
-    control remain unchanged. An explicit off is ``none``; an on without a level is ``medium``.
-    #9649"""
+    """An explicit off is ``none``; an on without a level is ``medium`` (#9649)."""
     effort = (reasoning_effort or "").strip().lower()
     if effort in _OLLAMA_REASONING_EFFORT_ALIASES:
         effort = _OLLAMA_REASONING_EFFORT_ALIASES[effort]
@@ -1229,10 +1259,9 @@ def _apply_ollama_reasoning_controls(
 
 # One shared client pools connections; auth and timeouts go per request, so no credentials are stored.
 def _create_shared_http_client() -> httpx.AsyncClient:
-    # Unsupported env proxy schemes (socks:// etc) raise at construction and would crash Unsloth startup (#6090);
-    # retry ignoring env proxies instead.
+    # Unsupported env proxy schemes (socks:// etc) raise at construction and would crash startup (#6090).
     try:
-        return httpx.AsyncClient()
+        return SteadyAsyncClient()
     except (ImportError, ValueError) as exc:
         exc_str = str(exc)
         if "Unknown scheme for proxy URL" not in exc_str and "socksio" not in exc_str:
@@ -1240,12 +1269,19 @@ def _create_shared_http_client() -> httpx.AsyncClient:
         logger.warning(
             "Ignoring unsupported environment proxy for the shared HTTP client: %s", exc_str
         )
-        return httpx.AsyncClient(trust_env = False)
+        return SteadyAsyncClient(trust_env = False)
 
 
 _http_client = _create_shared_http_client()
+
+
+def rebuild_shared_http_client() -> None:
+    global _http_client
+    _http_client = _create_shared_http_client()
+
+
 # Studio's own loopback runtime: an env proxy would receive its key and prompts, or fail to reach it.
-_loopback_http_client = httpx.AsyncClient(trust_env = False)
+_loopback_http_client = SteadyAsyncClient(trust_env = False)
 
 
 class _PinnedPublicTransport(httpx.AsyncBaseTransport):
@@ -1286,12 +1322,7 @@ class _PinnedPublicTransport(httpx.AsyncBaseTransport):
 
 
 class _PinnedNonMetadataTransport(_PinnedPublicTransport):
-    """Managed-account egress once the owner has allowed private addresses.
-
-    The public pin, one rule looser: the dialled address may be private, never metadata. The
-    re-resolve stays, or a name that validated as public could answer 169.254.169.254 by connect
-    time, which is the one destination this switch may not open.
-    """
+    """The address may be private, never metadata; the re-resolve stops a name rebinding to 169.254.169.254."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         from core.inference.providers import (
@@ -1354,14 +1385,13 @@ def retire_account_clients(account_id: str) -> int:
 
 
 def restore_account_clients(account_id: str) -> None:
-    """Lift the retirement tombstone: a failed delete leaves the account reactivatable, and one
-    reactivated under a tombstone would never be cached again, so no pooling and no cookies."""
+    """A failed delete leaves the account reactivatable; under a tombstone its client would never be cached."""
     with _managed_clients_lock:
         _retired_accounts.discard(account_id)
 
 
 def _rejects_max_tokens(status_code: int, error_text: str) -> bool:
-    """400 from an upstream that wants `max_completion_tokens` (Azure gpt-5.x / o-series behind custom gateways, #10787)."""
+    """Azure gpt-5.x / o-series behind custom gateways want `max_completion_tokens` (#10787)."""
     if status_code != 400:
         return False
     try:
@@ -1391,8 +1421,7 @@ def _bound_error_body(response: httpx.Response, seconds: float) -> None:
 async def _stream_post_with_compat_fallbacks(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], **kwargs
 ):
-    """Resend on a refused `max_tokens` or `json_object` before yielding; each rewrite removes its own trigger,
-    so each field changes at most once."""
+    """Resend on a refused max_tokens or json_object before yielding; each field is rewritten at most once."""
     while True:
         async with http.stream("POST", url, json = body, **kwargs) as response:
             if response.status_code != 400:
@@ -1428,7 +1457,7 @@ def _gemini_retry_delay(response: httpx.Response, attempt: int) -> Optional[floa
         try:
             requested = parsedate_to_datetime(raw).timestamp() - time.time()
         except (TypeError, ValueError, IndexError):
-            requested = math.nan  # Absent or malformed.
+            requested = math.nan
     if math.isfinite(requested):
         return max(requested, 0.0) if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
     return _GEMINI_RETRY_DELAYS_S[attempt] * random.uniform(1.0, 1.5)
@@ -1465,7 +1494,6 @@ async def _gemini_stream_post(
 async def _gemini_stream_post_once(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
 ):
-    """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
     async with http.stream("POST", url, json = body, **kwargs) as response:
         gen_config = body.get("generationConfig") or {}
         if response.status_code != 400 or "presencePenalty" not in gen_config:
@@ -1544,17 +1572,16 @@ def _owner_public_client() -> httpx.AsyncClient:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+        return SteadyAsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
     with _managed_clients_lock:
         client = _owner_public_clients.get(loop)
         if client is None:
-            client = httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+            client = SteadyAsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
             _owner_public_clients[loop] = client
         return client
 
 
 def _client() -> httpx.AsyncClient:
-    """The shared client for the owner; a screening client of its own for each managed account."""
     from utils.account_context import current_account_id, is_owner_context
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
@@ -1570,7 +1597,7 @@ def _client() -> httpx.AsyncClient:
         if client is not None:
             return client
         transport = _PinnedNonMetadataTransport() if allowed else _PinnedPublicTransport()
-        client = httpx.AsyncClient(transport = transport, trust_env = False)
+        client = SteadyAsyncClient(transport = transport, trust_env = False)
         # Its pool holds streams bound to this loop, so closing it from another loop is not equivalent.
         try:
             _client_loops[client] = asyncio.get_running_loop()
@@ -1607,7 +1634,6 @@ def safe_fetch_remote_image_sync(
     if _byte_limit <= 0:
         return None
 
-    # Reuse tools.py's pinned-IP hardening: validate-once-then-pin.
     from .tools import (
         _IRI_PATH_SAFE,
         _IRI_QUERY_SAFE,
@@ -1629,7 +1655,6 @@ def safe_fetch_remote_image_sync(
         deadline = time.monotonic() + _REMOTE_IMAGE_FETCH_DEADLINE_S
 
     def _safe_parse_https(raw_url: str) -> Optional[tuple[Any, str, int]]:
-        """Return a parsed HTTPS URL, hostname and port, or ``None``."""
         try:
             parsed_url = urlparse(raw_url)
             host_value = parsed_url.hostname
@@ -1895,7 +1920,6 @@ def custom_reasoning_fields(
     reasoning_effort: Optional[str],
     published_efforts: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Emit exactly one explicitly configured dialect. Disabled/corrupt config emits nothing."""
     if not config or not config["enabled"]:
         return {}
     off = enable_thinking is False or reasoning_effort == "none"
@@ -2033,8 +2057,6 @@ class _StallBoundStream(httpx.AsyncByteStream):
 
 
 class _StreamBounds:
-    """Read bounds for one stream request: the first-token wait, then a per-read stall bound."""
-
     def __init__(self, base: httpx.Timeout, wait_s: Optional[float], stall_s: float):
         self.wait_s = wait_s
         self.stall_s = stall_s
@@ -2129,9 +2151,31 @@ class _StreamBounds:
             await lines.aclose()
 
 
-class ExternalProviderClient:
-    """Async proxy for OpenAI-compatible external APIs."""
+def _kimi_search(enabled_tools, tool_choice):
+    disabled = isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
+    forced = (
+        isinstance(tool_choice, dict)
+        and tool_choice.get("type") == "function"
+        and isinstance(tool_choice.get("function"), dict)
+        and bool(tool_choice["function"].get("name"))
+    )
+    return not disabled and not forced and "web_search" in (enabled_tools or ())
 
+
+def _chat_source(client, params):
+    if client.provider_type == "claude_agent" or (
+        client.provider_type == "kimi"
+        and _kimi_search(params.get("enabled_tools"), params.get("tool_choice"))
+    ):
+        return None
+    return client.token_source()
+
+
+def _b64_images(payload: dict[str, Any]) -> list[str]:
+    return [str(item.get("b64_json") or "") for item in payload["data"]]
+
+
+class ExternalProviderClient:
     def __init__(
         self,
         provider_type: str,
@@ -2159,14 +2203,16 @@ class ExternalProviderClient:
         self.extra_headers = normalize_provider_extra_headers(extra_headers)
         self._header_vars: dict[str, str] = {}
         validate_provider_reasoning_contract(provider_type, self.api_type, self.reasoning_config)
-        from core.inference.providers import validate_provider_base_url
+        from core.inference.providers import provider_base_url_for_key, validate_provider_base_url
 
+        base_url = provider_base_url_for_key(provider_type, base_url, api_key)
         self.base_url = (
             base_url.rstrip("/")
             if managed_loopback or provider_type == "claude_agent"
             else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
+        self.earlier_thoughts_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2180,8 +2226,6 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
-        # ``ask_ahead``: requests already sent, by URL, what ends as each is answered, and the questions it
-        # could not connect for, whose answer the turn takes once instead of dialling again.
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
         self._answers_ahead: list[asyncio.Future] = []
@@ -2224,7 +2268,6 @@ class ExternalProviderClient:
         return hashlib.sha256(material.encode()).hexdigest()
 
     def _auth_headers(self) -> dict[str, str]:
-        """Build authentication headers using the provider's registry config."""
         from core.inference.providers import get_provider_info, speaks_native_gemini
 
         provider_info = get_provider_info(self.provider_type) or {}
@@ -2255,10 +2298,9 @@ class ExternalProviderClient:
                 headers["Authorization"] = f"Bearer {bearer_token}"
             elif bearer_token is None:
                 headers["api-key"] = self.api_key
-        # Skip auth when the key is empty (optional for local providers); httpx rejects an empty `Bearer `.
+        # httpx rejects an empty `Bearer `, and the key is optional for local providers.
         elif self.api_key:
             headers[auth_header] = f"{auth_prefix}{self.api_key}"
-        # Merge provider-specific extra headers (anthropic-version, OpenRouter attribution).
         headers.update(provider_info.get("extra_headers", {}))
         custom = render_provider_extra_headers(
             getattr(self, "extra_headers", {}), getattr(self, "_header_vars", {})
@@ -2292,11 +2334,9 @@ class ExternalProviderClient:
         return headers
 
     def _is_openai_compatible(self) -> bool:
-        """Return False for providers needing request/response translation (e.g. Anthropic)."""
         from core.inference.providers import get_provider_info, speaks_native_gemini
 
         info = get_provider_info(self.provider_type) or {}
-        # Google-hosted Gemini uses native translator; non-Google bases stay OAI-compat for LiteLLM/proxies.
         if self.provider_type == "gemini":
             if not speaks_native_gemini(self.base_url):
                 return True
@@ -2313,6 +2353,11 @@ class ExternalProviderClient:
             return True
         return not self._is_openai_compatible() and self.provider_type != "gemini"
 
+    def token_source(self) -> str:
+        managed = getattr(self, "_managed_loopback", False)
+        return usage_cap.source_of(self.base_url, managed = managed)
+
+    @usage_cap.meters_chat_lines(_chat_source)
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -2343,8 +2388,10 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
+        compact: bool = False,
+        refused_thinking: Optional[OrderedDict[int, None]] = None,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
+        """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
@@ -2392,7 +2439,6 @@ class ExternalProviderClient:
                 ):
                     yield line
                 return
-            # Gemini uses native REST contents/parts; `_stream_gemini` translates it to OpenAI chunk format.
             if self.provider_type == "gemini":
                 async for line in self._stream_gemini(
                     messages,
@@ -2413,24 +2459,55 @@ class ExternalProviderClient:
                 ):
                     yield line
                 return
-            async for line in self._stream_anthropic(
-                messages,
-                model,
-                temperature,
-                top_p,
-                max_tokens,
-                top_k,
-                enable_thinking,
-                reasoning_effort,
-                enabled_tools,
-                enable_prompt_caching,
-                anthropic_code_exec_container_id,
-                prompt_cache_ttl,
-                tool_choice,
-                fast_mode = fast_mode,
-                tools = tools,
-                response_format = response_format,
-                read_timeout = read_timeout,
+
+            replay = _ThinkingReplay(
+                hash((self.api_key, model, thread_id)),
+                _refused_thinking if thread_id else refused_thinking,
+            )
+
+            def _ask_claude() -> AsyncGenerator[str, None]:
+                replay.sent.clear()
+                return self._stream_anthropic(
+                    messages,
+                    model,
+                    temperature,
+                    top_p,
+                    max_tokens,
+                    top_k,
+                    enable_thinking,
+                    reasoning_effort,
+                    enabled_tools,
+                    enable_prompt_caching,
+                    anthropic_code_exec_container_id,
+                    prompt_cache_ttl,
+                    tool_choice,
+                    fast_mode = fast_mode,
+                    tools = tools,
+                    response_format = response_format,
+                    read_timeout = read_timeout,
+                    compact = compact,
+                    thinking_replay = replay,
+                )
+
+            refusal = ""
+
+            def _refuses_thinking(line: str) -> bool:
+                nonlocal refusal
+                refusal = line
+                return '"error"' in line and _THINKING_REFUSAL.search(line) is not None
+
+            async def _without_refused_thinking():
+                return _ask_claude if replay.remember(refusal) else None
+
+            async def _without_thinking():
+                return _ask_claude if replay.remember() else None
+
+            async for line in stream_with_overflow_retry(
+                lambda: stream_with_overflow_retry(
+                    _ask_claude, _without_refused_thinking, _refuses_thinking
+                ),
+                _without_thinking,
+                _refuses_thinking,
             ):
                 yield line
             return
@@ -2455,24 +2532,13 @@ class ExternalProviderClient:
                 thread_id = thread_id,
                 read_timeout = read_timeout,
                 on_prompt = on_prompt,
+                compact = compact,
             ):
                 yield line
             return
 
         # Kimi $web_search: 2-call round-trip with thinking off; forced-function tool_choice suppresses it.
-        _kimi_tool_choice_forced_function = (
-            isinstance(tool_choice, dict)
-            and tool_choice.get("type") == "function"
-            and isinstance(tool_choice.get("function"), dict)
-            and bool(tool_choice["function"].get("name"))
-        )
-        if (
-            self.provider_type == "kimi"
-            and not tool_choice_disabled
-            and not _kimi_tool_choice_forced_function
-            and enabled_tools
-            and "web_search" in enabled_tools
-        ):
+        if self.provider_type == "kimi" and _kimi_search(enabled_tools, tool_choice):
             async for line in self._stream_kimi_web_search(
                 messages,
                 model,
@@ -2561,18 +2627,19 @@ class ExternalProviderClient:
                 repetition_penalty
             )
 
-        # Drop registry-unusable fields so fixed-default models (Kimi k2.6) don't 400 on pydantic defaults.
+        # Fixed-default models (Kimi k2.6) return 400 on pydantic defaults.
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
+        if self.earlier_thoughts_left:
+            preserve_thinking = False
         if preserve_thinking is not None and (
             self.provider_type in ("llama_cpp", "vllm")
             or ((self._engine is not None or self._served_as) and self.reasoning_config is None)
         ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
 
-        # Kimi thinking is a top-level body field. kimi-k2-thinking is always on (ignore the toggle); kimi-k2.6
-        # defaults on, can be disabled. `keep: all` preserves every chunk for the UI panel.
+        # Kimi thinking is a top-level body field; `keep: all` preserves every chunk for the UI panel.
         if _is_kimi_k3(self.provider_type, model):
             _apply_kimi_k3_controls(body, reasoning_effort)
         elif self.provider_type == "kimi" and enable_thinking is not None:
@@ -2626,7 +2693,7 @@ class ExternalProviderClient:
                 )
             )
 
-        # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.
+        # Models in _OPENROUTER_MANDATORY_REASONING_MODELS return 400 on an explicit off.
         if self.provider_type == "openrouter":
             normalized_or_model = model.strip().lower()
             if _OPENROUTER_MISTRAL_5.match(normalized_or_model):
@@ -2677,12 +2744,10 @@ class ExternalProviderClient:
                     body.get("model"),
                 )
 
-        # Forward tools/tool_choice on every OAI-compat route; dropping them silently loses function calling.
         if tools:
             body["tools"] = tools
             if grammar_tools and served_kind == "llama_cpp":
-                # As in the GGUF loop: the parser needs every callable name, the cached prompt
-                # only the held listing.
+                # The parser needs every callable name, the cached prompt only the held listing.
                 from core.inference.chat_template_helpers import neutralize_tool_descriptions
                 body["tools"] = neutralize_tool_descriptions(grammar_tools)
                 body.setdefault("chat_template_kwargs", {})["tools"] = tools
@@ -2691,7 +2756,6 @@ class ExternalProviderClient:
             self.provider_type == "lemonade" and tool_choice_disabled and not tools
         ):
             body["tool_choice"] = tool_choice
-        # JSON mode / guided decoding; dropping `response_format` silently turns output into free prose.
         if response_format is not None:
             body["response_format"] = response_format
 
@@ -2757,12 +2821,10 @@ class ExternalProviderClient:
                     )
                     return
 
-                # Manual __anext__ so the response closes BEFORE lines_gen: avoids httpcore 1.0
-                # GeneratorExit -> RuntimeError on Python 3.13.
+                # Manual __anext__ closes the response before lines_gen, avoiding an httpcore 1.0 RuntimeError on Python 3.13.
                 from .http_stream import closing_response_lines
 
                 lines_gen = bounds.lines(closing_response_lines(response))
-                # Counters for OAI-compat streams: OpenRouter mid-stream errors are otherwise invisible server-side.
                 event_counts: dict[str, int] = {}
                 chosen_model: Optional[str] = None
                 # OpenRouter sends no web_search_call events; synthesise tool_start/tool_end from url_citation.
@@ -2846,7 +2908,6 @@ class ExternalProviderClient:
                             data_str = line[len("data:") :].strip()
                             if data_str == "[DONE]":
                                 event_counts["done"] = event_counts.get("done", 0) + 1
-                                # Emit synthetic tool_end with citations before [DONE] so the tool card completes before stream close.
                                 if (
                                     web_search_active
                                     and web_search_tool_started
@@ -2860,7 +2921,7 @@ class ExternalProviderClient:
                                 except Exception:
                                     parsed = None
                                 if isinstance(parsed, dict):
-                                    # Mid-stream error event: OpenRouter returns 200 then surfaces the failure as an SSE error event.
+                                    # OpenRouter returns 200, then reports the failure as an SSE error event.
                                     error = parsed.get("error")
                                     if is_sse_error(error):
                                         event_counts["error"] = event_counts.get("error", 0) + 1
@@ -2874,12 +2935,11 @@ class ExternalProviderClient:
                                             yield _build_web_search_tool_end(interrupted = True)
                                     else:
                                         event_counts["delta"] = event_counts.get("delta", 0) + 1
-                                    # Latch the first non-empty chunk `model` (the router-picked model) so logs and proxy callers see it.
                                     if chosen_model is None and isinstance(
                                         parsed.get("model"), str
                                     ):
                                         chosen_model = parsed["model"]
-                                    # With web_search on, scan chunk delta and message for url_citation; upstreams place them differently.
+                                    # Upstreams place url_citation on either the delta or the message.
                                     if web_search_active:
                                         choices = parsed.get("choices") or []
                                         if isinstance(choices, list):
@@ -2949,9 +3009,23 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
+
+    @contextlib.asynccontextmanager
+    async def _kimi_post(self, bounds, url, body):
+        async with (
+            usage_cap.ModelCall(self.token_source(), body) as call,
+            bounds.opened(
+                _client().stream(
+                    "POST", url, json = body, headers = self._auth_headers(), timeout = bounds.timeout
+                )
+            ) as response,
+        ):
+            if response.status_code != 200:
+                call.read({"error": True})
+            yield response, call
 
     async def _stream_kimi_web_search(
         self,
@@ -2973,7 +3047,6 @@ class ExternalProviderClient:
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
 
-        # Strip body fields the Kimi registry declares unusable (temperature/top_p -- see body_omit in providers.py).
         provider_info = self._info()
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
@@ -2996,15 +3069,7 @@ class ExternalProviderClient:
         reasoning_parts: list[str] = []
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3037,6 +3102,7 @@ class ExternalProviderClient:
                             parsed = _json.loads(data_str)
                         except Exception:
                             continue
+                        call.read(parsed)
                         for choice in parsed.get("choices") or []:
                             if not isinstance(choice, dict):
                                 continue
@@ -3075,12 +3141,11 @@ class ExternalProviderClient:
             logger.error("Kimi first-call HTTP error: %s", exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with kimi: {exc}",
+                f"Error communicating with kimi: {transport_error_text(exc)}",
                 self.provider_type,
             )
             return
 
-        # If no search is called, fall back to a plain stream without the builtin tool, as other providers do.
         search_calls = [
             tc for tc in tool_calls_acc.values() if tc["function"]["name"] == "$web_search"
         ]
@@ -3094,15 +3159,7 @@ class ExternalProviderClient:
             fallback_body["stream_options"] = {"include_usage": True}
             try:
                 bounds = self._stream_bounds()
-                async with bounds.opened(
-                    _client().stream(
-                        "POST",
-                        url,
-                        json = fallback_body,
-                        headers = self._auth_headers(),
-                        timeout = bounds.timeout,
-                    )
-                ) as response:
+                async with self._kimi_post(bounds, url, fallback_body) as (response, call):
                     if response.status_code != 200:
                         error_body = await response.aread()
                         error_text = error_body.decode("utf-8", errors = "replace")
@@ -3127,7 +3184,8 @@ class ExternalProviderClient:
                             except StopAsyncIteration:
                                 break
                             if line.strip():
-                                # Same rule as the main relay: never let the endpoint emit Unsloth's control vocabulary.
+                                call.read_line(line)
+                                # Never let the endpoint emit Unsloth's control vocabulary.
                                 relayed = sanitize_provider_sse_line(line)
                                 if relayed is not None:
                                     yield relayed
@@ -3142,12 +3200,11 @@ class ExternalProviderClient:
                 logger.error("Kimi fallback HTTP error: %s", exc)
                 yield _error_sse_line(
                     502,
-                    f"Error communicating with kimi: {exc}",
+                    f"Error communicating with kimi: {transport_error_text(exc)}",
                     self.provider_type,
                 )
             return
 
-        # Synthesize tool_start with the parsed search query so the web-search card shows "Searching for:".
         first_args_raw = search_calls[0]["function"]["arguments"] or "{}"
         try:
             first_args = _json.loads(first_args_raw)
@@ -3201,15 +3258,7 @@ class ExternalProviderClient:
         # Keep the tool on the second call so the model can search again mid-turn.
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = followup_body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, followup_body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3227,7 +3276,6 @@ class ExternalProviderClient:
                     return
 
                 lines_gen = bounds.lines(aiter_sse_lines(response))
-                # Latch final usage; a big prompt_tokens is evidence the server injected search results into context.
                 last_usage: Optional[dict[str, Any]] = None
                 annotation_shapes: set[str] = set()
                 try:
@@ -3246,6 +3294,7 @@ class ExternalProviderClient:
                                 except Exception:
                                     parsed = None
                                 if isinstance(parsed, dict):
+                                    call.read(parsed)
                                     usage = parsed.get("usage")
                                     if isinstance(usage, dict):
                                         last_usage = usage
@@ -3264,7 +3313,7 @@ class ExternalProviderClient:
                                                     annotation_shapes.add(
                                                         str(ann.get("type") or "?")
                                                     )
-                        # Same rule as the main relay: never let the endpoint speak Unsloth's control vocabulary.
+                        # Never let the endpoint emit Unsloth's control vocabulary.
                         relayed = sanitize_provider_sse_line(line)
                         if relayed is None:
                             continue
@@ -3290,7 +3339,7 @@ class ExternalProviderClient:
             logger.error("Kimi second-call HTTP error: %s", exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with kimi: {exc}",
+                f"Error communicating with kimi: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -3338,13 +3387,15 @@ class ExternalProviderClient:
         tools: Optional[list[dict[str, Any]]] = None,
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
+        compact: bool = False,
+        thinking_replay: Optional[_ThinkingReplay] = None,
     ) -> AsyncGenerator[str, None]:
-        """call Anthropic Messages and translate its SSE into OpenAI stream events."""
         import json as _json
 
         system_parts: list[str] = []
-        filtered: list[dict[str, Any]] = []
+        filtered = thinking_replay.sent if thinking_replay is not None else []
         compaction_replayed = False
+        signed_block = False
         for msg in messages:
             if msg.get("role") == "system":
                 content = msg.get("content", "")
@@ -3415,7 +3466,6 @@ class ExternalProviderClient:
                     filtered.append({"role": "user", "content": [result_block]})
                 continue
             if isinstance(content, list):
-                # preserve Unsloth input_document support when translating to Anthropic blocks.
                 anthropic_parts: list[dict[str, Any]] = (
                     [
                         block
@@ -3428,6 +3478,10 @@ class ExternalProviderClient:
                             block.get("type") != "compaction"
                             or _anthropic_supports_compaction(model)
                         )
+                        and (
+                            thinking_replay is None
+                            or thinking_replay.key(block) not in thinking_replay.refused
+                        )
                     ]
                     if msg.get("role") == "assistant" and isinstance(native_content, list)
                     else []
@@ -3437,6 +3491,12 @@ class ExternalProviderClient:
                 for part in content:
                     if part.get("type") == "text" and _anthropic_text_is_sendable(part.get("text")):
                         anthropic_parts.append({"type": "text", "text": part["text"]})
+                    elif is_provider_block(part):
+                        # Sent back as received minus `tokens`, or its signature fails.
+                        anthropic_parts.append(
+                            {key: value for key, value in part.items() if key != "tokens"}
+                        )
+                        signed_block = True
                     elif part.get("type") == "compaction":
                         # replay compaction here to avoid compacting history twice.
                         summary = part.get("content") or ""
@@ -3467,7 +3527,6 @@ class ExternalProviderClient:
                                 }
                             )
                         else:
-                            # Remote URL -- Anthropic supports the url source type natively.
                             anthropic_parts.append(
                                 {
                                     "type": "image",
@@ -3478,7 +3537,6 @@ class ExternalProviderClient:
                                 }
                             )
                     elif part.get("type") == "input_document":
-                        # Map Unsloth's input_document (file_data data-URI or file_url) to Anthropic's native `document` block.
                         url = part.get("file_url") or ""
                         data_uri = part.get("file_data") or ""
                         title = part.get("filename")
@@ -3560,7 +3618,6 @@ class ExternalProviderClient:
                 if anthropic_parts:
                     filtered.append({"role": msg["role"], "content": anthropic_parts})
             else:
-                # role="tool" follow-ups become tool_result blocks on user messages; OpenAI role=tool is invalid.
                 if msg.get("role") == "tool":
                     _tr_id = msg.get("tool_call_id") or ""
                     _tr_content = msg.get("content")
@@ -3583,7 +3640,6 @@ class ExternalProviderClient:
                         }
                     )
                     continue
-                # Assistant string with OpenAI `tool_calls`: convert to text + tool_use blocks, else tool_calls leaks.
                 if (
                     msg.get("role") == "assistant"
                     and isinstance(msg.get("tool_calls"), list)
@@ -3652,7 +3708,6 @@ class ExternalProviderClient:
             body["top_k"] = top_k
         # Anthropic caches a prefix only with cache_control; None means on (frontend default), False opts out.
         prompt_caching_enabled = enable_prompt_caching is not False
-        # 1h TTL: 2x write vs 1.25x, reads 0.1x for both, so 1h wins after one extra hit.
         cache_marker: dict[str, Any] = {"type": "ephemeral"}
         if prompt_cache_ttl in ("5m", "1h"):
             cache_marker["ttl"] = prompt_cache_ttl
@@ -3660,7 +3715,6 @@ class ExternalProviderClient:
         system = "\n\n".join(system_parts)
         if system:
             if prompt_caching_enabled:
-                # System is the most stable cross-turn prefix; own breakpoint.
                 body["system"] = [
                     {
                         "type": "text",
@@ -3684,7 +3738,7 @@ class ExternalProviderClient:
                     }
                 ]
             elif isinstance(content, list) and content:
-                # Rebuild the tail (do not mutate the caller's list) with cache_control on the final block.
+                # Rebuilt so the caller's list is not mutated.
                 head = list(content[:-1])
                 tail = content[-1]
                 if isinstance(tail, dict):
@@ -3709,7 +3763,7 @@ class ExternalProviderClient:
                 effort = "none"
             elif enable_thinking is True:
                 effort = "medium"
-        # send default-on disables alone: Anthropic defaults to valid `high` effort, while higher efforts reject them.
+        # A disable is sent without effort: Anthropic defaults to `high`, and higher efforts reject a disable.
         if (
             effort == "none"
             and thinking_spec
@@ -3717,7 +3771,6 @@ class ExternalProviderClient:
             and thinking_spec.can_disable
         ):
             body["thinking"] = {"type": thinking_spec.disable_type}
-        # the shared control maps to adaptive effort on Claude 4.6+ and manual `budget_tokens` on Claude 4.5.
         if effort and effort != "none":
             # Anthropic rejects `top_k` while thinking is enabled.
             body.pop("top_k", None)
@@ -3743,8 +3796,7 @@ class ExternalProviderClient:
                 if body.get("max_tokens", 0) <= budget_tokens:
                     body["max_tokens"] = budget_tokens + 1024
 
-        # Structured output lives beside effort under output_config (GA, no beta header):
-        # platform.claude.com/docs/en/build-with-claude/structured-outputs.
+        # platform.claude.com/docs/en/build-with-claude/structured-outputs
         _rf_schema = (
             (response_format.get("json_schema") or {}).get("schema")
             if isinstance(response_format, dict) and response_format.get("type") == "json_schema"
@@ -3756,8 +3808,7 @@ class ExternalProviderClient:
                 "schema": _rf_schema,
             }
 
-        # tool_choice="none" or pinned-function suppresses hosted tools so a stale UI toggle cannot fire server-side
-        # search/code-exec.
+        # tool_choice none or a pinned function suppresses hosted tools, so a stale UI toggle cannot fire them.
         _anthropic_tool_choice_disabled = (
             isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
         )
@@ -3817,8 +3868,10 @@ class ExternalProviderClient:
                     body.pop("thinking")
 
         client_tool_names = {tool["name"] for tool in body.get("tools", [])}
+        if _anthropic_tool_choice_disabled and client_tool_names:
+            # tool_choice bars them; undeclaring them would change the prompt from its first token.
+            _anthropic_hosted_builtins_allowed = True
 
-        # Anthropic web_search (date-pinned per model family).
         if "web_search" in pending_hosted_tools or (
             _anthropic_hosted_builtins_allowed
             and enabled_tools
@@ -3835,7 +3888,7 @@ class ExternalProviderClient:
             )
             body["tools"] = anthropic_tools
 
-        # Anthropic web_fetch: only URLs already in conversation. Date-pinned.
+        # Anthropic web_fetch only fetches URLs already in the conversation.
         web_fetch_enabled = bool(
             "web_fetch" in pending_hosted_tools
             or (
@@ -3856,7 +3909,6 @@ class ExternalProviderClient:
             )
             body["tools"] = anthropic_tools
 
-        # Server-side code execution; date-pinned tool type per model, all unlocked by the beta header below.
         code_execution_enabled = bool(
             "code_execution" in pending_hosted_tools
             or (
@@ -3875,9 +3927,12 @@ class ExternalProviderClient:
                 }
             )
             body["tools"] = anthropic_tools
-            # reuse the prior container for filesystem state; stale IDs emit container_invalidated.
+            # Reuse the prior container to keep its filesystem state.
             if anthropic_code_exec_container_id:
                 body["container"] = anthropic_code_exec_container_id
+
+        if compact:
+            body["compaction"] = {"type": "summarize"}
 
         # fast mode is limited to Opus 5/4.8 and conflicts with the Priority service tier.
         fast_mode_active = bool(fast_mode) and _anthropic_supports_fast_mode(model)
@@ -3887,7 +3942,6 @@ class ExternalProviderClient:
         url = _append_provider_path(self.base_url, "/messages")
         completion_id = f"chatcmpl-anthropic-{model.replace('/', '-')}"
 
-        # Log outgoing config keys (not messages) to prove which thinking / effort fields reached the wire.
         logger.info(
             "Anthropic request shape (model=%s, has_thinking=%s, thinking=%s, "
             "output_config=%s, temperature=%s, has_top_p=%s, has_top_k=%s, "
@@ -3911,12 +3965,12 @@ class ExternalProviderClient:
             "refusal": "content_filter",
             "model_context_window_exceeded": "length",
             "pause_turn": None,
+            "compaction": "stop",
         }
 
         logger.info("Proxying Anthropic Messages API to %s (model=%s)", url, model)
 
         request_headers = self._auth_headers()
-        # preserve registry beta flags when adding request-specific flags.
         existing_beta = request_headers.get("anthropic-beta", "").strip()
         beta_parts = (
             [p.strip() for p in existing_beta.split(",") if p.strip()] if existing_beta else []
@@ -3925,6 +3979,8 @@ class ExternalProviderClient:
             beta_parts.append(_ANTHROPIC_CODE_EXECUTION_BETA)
         if compaction_replayed and _ANTHROPIC_COMPACTION_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_COMPACTION_BETA)
+        if (compact or signed_block) and _ANTHROPIC_ON_DEMAND_BETA not in beta_parts:
+            beta_parts.append(_ANTHROPIC_ON_DEMAND_BETA)
         if fast_mode_active and _ANTHROPIC_FAST_MODE_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_FAST_MODE_BETA)
         if beta_parts:
@@ -3949,7 +4005,7 @@ class ExternalProviderClient:
                         response.status_code,
                         error_text[:500],
                     )
-                    # After a 4xx on a sent `container`, emit container_invalidated so the next turn auto-creates.
+                    # A rejected container id emits container_invalidated so the next turn auto-creates one.
                     if anthropic_code_exec_container_id and 400 <= response.status_code < 500:
                         lowered = error_text.lower()
                         if "container" in lowered and (
@@ -3968,6 +4024,7 @@ class ExternalProviderClient:
                         error_text,
                         self.provider_type,
                         response.headers.get("Retry-After"),
+                        sent_block = signed_block,
                     )
                     return
 
@@ -3979,31 +4036,24 @@ class ExternalProviderClient:
                 client_tool_chunks: list[str] = []
                 replay_blocks: dict[int, dict[str, Any]] = {}
                 replay_inputs: dict[int, str] = {}
-                # Counters tell "Anthropic never sent thinking_delta" apart from "frontend did not render the chunks".
                 event_counts: dict[str, int] = {}
                 # Query streams as input_json_delta on server_tool_use; results land in web_search_tool_result.
                 current_server_tool_use: Optional[dict[str, Any]] = None
                 current_result_block: Optional[dict[str, Any]] = None
                 web_search_calls: dict[str, dict[str, Any]] = {}
-                # code_execution state for bash/text_editor; parallel to web_search so pills don't collide.
                 current_code_exec_use: Optional[dict[str, Any]] = None
                 current_code_exec_result: Optional[dict[str, Any]] = None
                 code_execution_calls: dict[str, dict[str, Any]] = {}
-                # web_fetch state, kept apart from web_search so a turn using both does not collide.
                 current_web_fetch_use: Optional[dict[str, Any]] = None
                 current_web_fetch_result: Optional[dict[str, Any]] = None
                 web_fetch_calls: dict[str, dict[str, Any]] = {}
-                # Compaction summary arrives on start and/or text_delta; emit on content_block_stop for persistence.
+                # The compaction summary may arrive on the start event, via text_delta, or both.
                 current_compaction: Optional[dict[str, Any]] = None
                 compaction_blocks_seen = 0
-                # Deduped citations_delta entries; inline [N] after each cited run, sources sent on message_stop.
                 document_citations: list[dict[str, Any]] = []
-                # Logs generated_files_count (file_id entries v1 drops in bash results) to gauge Files API need.
                 code_execution_generated_files = 0
-                # Emit container_ready _toolEvent only if message_start.message.container.id differs from inbound id.
                 latched_container_id: Optional[str] = None
                 container_id_emitted = False
-                # Log cache usage from message_start and message_delta at stream end; verifiable without dashboard.
                 last_usage: dict[str, Any] = {}
 
                 def _content_chunk(text: str) -> str:
@@ -4050,7 +4100,6 @@ class ExternalProviderClient:
                     return "\n---\n".join(blocks)
 
                 def _format_web_fetch_result(inner: dict[str, Any]) -> str:
-                    """Title / URL block for parseSourcesFromResult; PDF bytes omitted since title and URL are enough."""
                     inner_type = inner.get("type") or ""
                     if inner_type == "web_fetch_tool_error":
                         return f"Error: {inner.get('error_code', 'unknown')}"
@@ -4064,7 +4113,7 @@ class ExternalProviderClient:
                         if isinstance(source, dict):
                             media_type = source.get("media_type") or ""
                             data = source.get("data") or ""
-                            # Inline a short text preview so the source pill has context; skip PDFs since their body is base64.
+                            # Skip PDFs: their body is base64.
                             if media_type.startswith("text/") and isinstance(data, str) and data:
                                 snippet = data[:240].strip()
                     # Frontend parseSourcesFromResult needs both `Title:` and `URL:`, so fall back to the URL as title.
@@ -4080,9 +4129,6 @@ class ExternalProviderClient:
                     return "\n".join(parts) if parts else "(fetch complete)"
 
                 def _format_code_execution_result(inner: dict[str, Any]) -> str:
-                    """Render an Anthropic code-execution result block as the preformatted text
-                    payload the frontend's CodeExecutionToolUI displays inside a <pre>. Handles
-                    bash, text_editor (view/create/str_replace), and the matching error variants."""
                     inner_type = inner.get("type") or ""
                     if inner_type.endswith("_error"):
                         return f"Error: {inner.get('error_code', 'unknown')}"
@@ -4099,7 +4145,7 @@ class ExternalProviderClient:
                             parts.append(f"return_code: {return_code}")
                         return "\n".join(parts) if parts else "(no output)"
                     if inner_type == "text_editor_code_execution_result":
-                        # Result per text_editor command: view=file content, create=is_file_update, str_replace=diff lines.
+                        # view returns file content, create returns is_file_update, str_replace returns diff lines.
                         if "lines" in inner and isinstance(inner.get("lines"), list):
                             return "\n".join(str(line) for line in inner["lines"])
                         if "is_file_update" in inner:
@@ -4232,7 +4278,6 @@ class ExternalProviderClient:
                                 "bash_code_execution_tool_result",
                                 "text_editor_code_execution_tool_result",
                             ):
-                                # Code-exec result arrives whole on the start event; finalize on content_block_stop like web_search.
                                 tool_use_id = content_block.get("tool_use_id", "")
                                 inner = content_block.get("content") or {}
                                 current_code_exec_result = {
@@ -4240,14 +4285,13 @@ class ExternalProviderClient:
                                     "inner": inner if isinstance(inner, dict) else {},
                                 }
                             elif block_type == "compaction":
-                                # Summary may arrive on start AND/OR via text_delta. Capture both; emit on stop.
                                 seed = content_block.get("content") or ""
                                 current_compaction = {
                                     "content": seed if isinstance(seed, str) else "",
                                 }
-                                encrypted = content_block.get("encrypted_content")
-                                if isinstance(encrypted, str) and encrypted:
-                                    current_compaction["encrypted_content"] = encrypted
+                                for key in ("encrypted_content", "signature"):
+                                    if isinstance(content_block.get(key), str):
+                                        current_compaction[key] = content_block[key]
 
                         elif event_type == "content_block_delta":
                             delta = event.get("delta", {})
@@ -4296,7 +4340,7 @@ class ExternalProviderClient:
                                     yield _content_chunk(thinking_text)
                             elif delta_type == "text_delta":
                                 text = delta.get("text", "")
-                                # Compaction text_deltas go to the buffer, never to the user; the summary is opaque internal state.
+                                # Compaction text is opaque internal state and must never reach the user.
                                 if current_compaction is not None:
                                     if text:
                                         current_compaction["content"] += text
@@ -4330,7 +4374,6 @@ class ExternalProviderClient:
                                         idx_for_marker = len(document_citations)
                                     yield _content_chunk(f"[{idx_for_marker}]")
                             elif delta_type == "input_json_delta":
-                                # partial_json carries tool inputs (web_search query, code-exec command); goes to the open buffer
                                 partial = delta.get("partial_json", "")
                                 if block_index in client_tool_indices:
                                     client_tool_chunks.append(
@@ -4363,7 +4406,6 @@ class ExternalProviderClient:
                                     # max_tokens can leave a partial tool block. Still process its terminal reason.
                                     replay_blocks.pop(block_index)
                             if current_server_tool_use is not None:
-                                # tool_start at server_tool_use block end; tool_end waits for the web_search_tool_result to close.
                                 buffer = current_server_tool_use["buffer"]
                                 query = ""
                                 if buffer:
@@ -4388,7 +4430,6 @@ class ExternalProviderClient:
                                 )
                                 current_server_tool_use = None
                             elif current_result_block is not None:
-                                # tool_end emits results as Title:/URL: blocks; parseSourcesFromResult in the frontend needs that.
                                 tool_use_id = current_result_block["tool_use_id"]
                                 results = current_result_block["results"]
                                 if tool_use_id in web_search_calls:
@@ -4403,7 +4444,6 @@ class ExternalProviderClient:
                                 )
                                 current_result_block = None
                             elif current_code_exec_use is not None:
-                                # tool_start fires at code-exec server_tool_use end; tool_end on the result's content_block_stop.
                                 buffer = current_code_exec_use["buffer"]
                                 parsed_args: dict[str, Any] = {}
                                 if buffer:
@@ -4428,9 +4468,7 @@ class ExternalProviderClient:
                                 )
                                 current_code_exec_use = None
                             elif current_compaction is not None:
-                                # Anthropic can fail compaction when tools are defined and returns content:null. That
-                                # block is a no-op even when it carries encrypted state: replaying it would discard
-                                # the live history. OpenAI's encrypted-only item uses a different translator below.
+                                # Failed compaction returns null content; replaying that block would discard the live history.
                                 compaction_blocks_seen += 1
                                 summary = current_compaction.get("content")
                                 if isinstance(summary, str) and summary:
@@ -4441,15 +4479,12 @@ class ExternalProviderClient:
                                         }
                                     )
                                 else:
-                                    # Do not let message_delta replay the failed native block through
-                                    # extra_content either; the rest of this turn still has to follow full history.
+                                    # Keep message_delta from replaying the failed compaction block through extra_content.
                                     replay_blocks.pop(block_index, None)
                                 current_compaction = None
                             elif current_code_exec_result is not None:
-                                # Inner code-execution result is formatted as the text payload that CodeExecutionToolUI renders.
                                 tool_use_id = current_code_exec_result["tool_use_id"]
                                 inner = current_code_exec_result["inner"]
-                                # Track generated-file count for the follow-up Files API PR. v1 drops them.
                                 if isinstance(inner, dict):
                                     file_blocks = inner.get("content")
                                     if isinstance(file_blocks, list):
@@ -4470,7 +4505,6 @@ class ExternalProviderClient:
                                 )
                                 current_code_exec_result = None
                             elif current_web_fetch_use is not None:
-                                # tool_start fires at web_fetch server_tool_use end; tool_end on result content_block_stop.
                                 buffer = current_web_fetch_use["buffer"]
                                 url = ""
                                 if buffer:
@@ -4499,7 +4533,6 @@ class ExternalProviderClient:
                                 )
                                 current_web_fetch_use = None
                             elif current_web_fetch_result is not None:
-                                # End of the web_fetch_tool_result -- format the source pill and emit tool_end.
                                 tool_use_id = current_web_fetch_result["tool_use_id"]
                                 result_text = _format_web_fetch_result(
                                     current_web_fetch_result["inner"]
@@ -4515,7 +4548,7 @@ class ExternalProviderClient:
                                 )
                                 current_web_fetch_result = None
                             elif thinking_open:
-                                # Close <think> at thinking block end; no text_delta may follow (display=omitted, thinking-only).
+                                # A thinking block may have no text_delta after it, so close <think> here.
                                 yield _content_chunk("</think>")
                                 thinking_open = False
 
@@ -4533,8 +4566,7 @@ class ExternalProviderClient:
                                 last_usage.update(
                                     {k: v for k, v in delta_usage.items() if v is not None}
                                 )
-                                # Compaction iterations are not in top-level input/output_tokens; fold them into
-                                # compaction_{input,output}_tokens for billing.
+                                # Top-level input/output_tokens exclude compaction iterations, so total them separately for billing.
                                 iterations = delta_usage.get("iterations")
                                 if isinstance(iterations, list):
                                     c_in = 0
@@ -4546,7 +4578,7 @@ class ExternalProviderClient:
                                     if c_in or c_out:
                                         last_usage["compaction_input_tokens"] = c_in
                                         last_usage["compaction_output_tokens"] = c_out
-                            # Id comes from message_delta.delta.container, not message_start; container_ready only if changed.
+                            # The container id arrives in message_delta.delta.container, not message_start.
                             delta_obj = event.get("delta") or {}
                             container_obj = delta_obj.get("container")
                             if isinstance(container_obj, dict) and latched_container_id is None:
@@ -4571,7 +4603,7 @@ class ExternalProviderClient:
                                 if thinking_open:
                                     yield _content_chunk("</think>")
                                     thinking_open = False
-                                # pause_turn is not terminal: no stop chunk. Unmapped stop_reason is warned, not defaulted to stop.
+                                # pause_turn is not terminal, so it gets no stop chunk.
                                 if stop_reason not in _finish_reason_map:
                                     logger.warning(
                                         "Unmapped Anthropic stop_reason %r (model=%s); "
@@ -4580,7 +4612,6 @@ class ExternalProviderClient:
                                         model,
                                     )
                                 mapped = _finish_reason_map.get(stop_reason, "stop")
-                                # Refusal shows a notice and a _toolEvent so the frontend prunes the turn; finish is content_filter.
                                 if stop_reason == "refusal":
                                     logger.warning(
                                         "Anthropic refusal stop_reason (model=%s)",
@@ -4623,7 +4654,7 @@ class ExternalProviderClient:
                             if thinking_open:
                                 yield _content_chunk("</think>")
                                 thinking_open = False
-                            # cited_text is truncated server-side to bound SSE bytes; document_citations drive the [N] footnotes.
+                            # Truncate cited_text to bound SSE bytes.
                             if document_citations:
                                 clean_cits = []
                                 for c in document_citations:
@@ -4638,7 +4669,6 @@ class ExternalProviderClient:
                                         "citations": clean_cits,
                                     }
                                 )
-                            # Final include_usage-style chunk so callers get cache_creation and cache_read without scraping logs.
                             usage_line = _build_usage_chunk(
                                 completion_id,
                                 "anthropic",
@@ -4669,7 +4699,6 @@ class ExternalProviderClient:
                     await lines_gen.aclose()  # now safe — aclose() is a no-op
                     raise
                 finally:
-                    # Per-event-type counts + web_search summary for triage.
                     web_search_requested = bool(enabled_tools and "web_search" in enabled_tools)
                     web_search_invocations = len(web_search_calls)
                     total_results = sum(
@@ -4684,7 +4713,6 @@ class ExternalProviderClient:
                         and sc["results"].get("type") == "web_search_tool_result_error"
                     ]
                     queries = [sc["query"] for sc in web_search_calls.values() if sc.get("query")]
-                    # cache_read_input_tokens > 0 proves cache_control works; turn 1 shows cache_creation instead.
                     code_execution_invocations = len(code_execution_calls)
                     code_execution_results = sum(
                         1 for c in code_execution_calls.values() if c.get("result") is not None
@@ -4754,7 +4782,7 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -4776,10 +4804,10 @@ class ExternalProviderClient:
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
     ) -> AsyncGenerator[str, None]:
-        """Translates Gemini's native streamGenerateContent SSE into OpenAI chunks; images ride tool_end."""
+        """Translates Gemini's native SSE into OpenAI chunks; images ride tool_end."""
         import json as _json
 
-        # Validate model id first: ../ is path traversal; early reject blocks attacker-triggered fetches.
+        # Validate the model id before any fetch: ../ would allow path traversal.
         if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
             yield _error_sse_line(
                 400,
@@ -4788,7 +4816,6 @@ class ExternalProviderClient:
             )
             return
 
-        # Translate OpenAI messages -> Gemini contents. system role promotes to top-level systemInstruction.
         system_text_parts: list[str] = []
         contents: list[dict[str, Any]] = []
         # OpenAI may drop name on role=tool; recover it from the tool_call since Gemini 400s on empty names.
@@ -4819,16 +4846,14 @@ class ExternalProviderClient:
                     media_type = (
                         header.split(";")[0].replace("data:", "").strip().lower() or "image/jpeg"
                     )
-                    # Reject non-image data URLs (e.g. data:text/html); they would 400 the request as
-                    # inlineData. Mirrors the remote-fetch path's Content-Type check.
+                    # Non-image data URLs would 400 the request as inlineData.
                     if not media_type.startswith("image/"):
                         logger.info(
                             "Gemini inlineData: refusing non-image data URL media_type=%s",
                             media_type,
                         )
                     elif b64data:
-                        # data: URLs share the same caps as fetched URLs so inline payloads do not bypass
-                        # them.
+                        # data: URLs share the fetched-URL caps so inline payloads do not bypass them.
                         padding = 2 if b64data.endswith("==") else int(b64data.endswith("="))
                         _data_approx_bytes = (len(b64data) * 3) // 4 - padding
                         count_exceeded = _remote_image_count >= _GEMINI_REMOTE_IMAGE_MAX_COUNT
@@ -4867,9 +4892,7 @@ class ExternalProviderClient:
                                 }
                             }
                 elif url:
-                    # fileData.fileUri only accepts Files-API URIs and YouTube; everything else is downloaded
-                    # and inlined. Parse host explicitly so e.g. https://evil.com/youtube.com/x is not
-                    # mis-detected.
+                    # Parse the host explicitly so https://evil.com/youtube.com/x is not taken for YouTube.
                     try:
                         _parsed_image_url = urlparse(url)
                     except (ValueError, UnicodeError):
@@ -4919,8 +4942,7 @@ class ExternalProviderClient:
                             _GEMINI_REMOTE_IMAGE_MAX_COUNT,
                         )
                     else:
-                        # Refuse pre-fetch when the per-request byte budget is spent; pass the remainder so
-                        # over-budget URLs reject on Content-Length.
+                        # Passing the remaining budget lets over-budget URLs be rejected on Content-Length.
                         _remaining_bytes = (
                             _GEMINI_REMOTE_IMAGE_MAX_TOTAL_BYTES - _remote_image_total_bytes
                         )
@@ -4938,7 +4960,6 @@ class ExternalProviderClient:
                             )
                             if _fetched is not None:
                                 _final_mime, _b64 = _fetched
-                                # base64 expands ~4/3 — recover bytes from len(_b64).
                                 _approx_bytes = (len(_b64) * 3) // 4
                                 if (
                                     _remote_image_total_bytes + _approx_bytes
@@ -4971,7 +4992,6 @@ class ExternalProviderClient:
                         ):
                             system_text_parts.append(part["text"])
                 continue
-            # Map OpenAI roles to Gemini's two-role contract.
             gemini_role = "model" if role == "assistant" else "user"
             parts: list[dict[str, Any]] = []
             if isinstance(content, str):
@@ -4990,9 +5010,7 @@ class ExternalProviderClient:
                         _image_part = _gemini_image_parts.get((msg_idx, part_idx))
                         if _image_part is not None:
                             parts.append(_image_part)
-            # Gemini history must keep every native thought/answer boundary intact so a signature is never moved
-            # onto adjacent unsigned text. The frontend carries those exact parts because OpenAI reasoning_content
-            # is not otherwise replayed to native Gemini.
+            # Keep native thought/answer boundaries so a signature never moves onto adjacent unsigned text.
             if role == "assistant":
                 _msg_extra = msg.get("extra_content") if isinstance(msg, dict) else None
                 if isinstance(_msg_extra, dict):
@@ -5042,8 +5060,7 @@ class ExternalProviderClient:
                                     _answer_part["thoughtSignature"] = _answer_sig
                                 _replayed_answers.append(_answer_part)
                         if _replayed_answers:
-                            # `content` is the UI's merged rendering of these exact native parts. Replace its text
-                            # rather than appending a second copy, and keep empty signature-only parts intact.
+                            # `content` is the UI's merged rendering of these parts, so replace its text rather than append a copy.
                             parts = [
                                 *_replayed_thoughts,
                                 *_replayed_answers,
@@ -5060,7 +5077,6 @@ class ExternalProviderClient:
                                         "thoughtSignature": _msg_sig,
                                     }
                                     break
-            # Native code_execution/image_generation parts replay from extra_content.google.native_part.
             tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else None
             if isinstance(tool_calls, list):
                 for tc in tool_calls:
@@ -5107,7 +5123,6 @@ class ExternalProviderClient:
                         fn_name.lower() in ("code_execution", "image_generation")
                         and isinstance(_native_part, dict)
                     ):
-                        # No replayable native part: skip the call and its role=tool follow-up to avoid orphan responses.
                         if isinstance(tc_id, str) and tc_id:
                             _gemini_skip_tool_result_ids.add(tc_id)
                             tool_call_names.pop(tc_id, None)
@@ -5162,7 +5177,7 @@ class ExternalProviderClient:
                     }
                     if isinstance(tc_id, str) and tc_id:
                         function_call_part["id"] = tc_id
-                    # Gemini 3: thoughtSignature echoed beside functionCall, from extra_content.google.thought_signature.
+                    # Gemini 3 needs thoughtSignature echoed beside functionCall.
                     fc_part: dict[str, Any] = {"functionCall": function_call_part}
                     sig = _google_extra.get("thought_signature") or _google_extra.get(
                         "thoughtSignature"
@@ -5175,14 +5190,12 @@ class ExternalProviderClient:
                 if _fc_parts and not any("thoughtSignature" in p for p in _fc_parts):
                     _fc_parts[0]["thoughtSignature"] = _GEMINI_DUMMY_THOUGHT_SIGNATURE
             if role == "tool":
-                # Drop follow-up when its tool_call was dropped or replayed natively; else orphan functionResponse.
                 _tc_id_for_skip = msg.get("tool_call_id")
                 if (
                     isinstance(_tc_id_for_skip, str)
                     and _tc_id_for_skip in _gemini_skip_tool_result_ids
                 ):
                     continue
-                # Recover a dropped name from the matching tool_call, since Gemini 400s on an empty name.
                 tool_name = msg.get("name") or msg.get("tool_name") or ""
                 if not tool_name:
                     tc_id = msg.get("tool_call_id")
@@ -5190,7 +5203,6 @@ class ExternalProviderClient:
                         tool_name = tool_call_names[tc_id]
                 response_payload: Any
                 if isinstance(content, list):
-                    # Flatten list-form tool content to text so functionResponse matches the string-content path.
                     _flat_parts: list[str] = []
                     for _cpart in content:
                         if (
@@ -5226,8 +5238,7 @@ class ExternalProviderClient:
                 parts = [{"functionResponse": function_response_part}]
                 gemini_role = "user"
             if parts:
-                # Merge consecutive functionResponse-only user blocks: Gemini wants parallel tool responses grouped
-                # into one user turn.
+                # Gemini wants parallel tool responses grouped into one user turn.
                 if (
                     role == "tool"
                     and contents
@@ -5279,13 +5290,11 @@ class ExternalProviderClient:
             and bool(tool_choice["function"].get("name"))
         )
         _hosted_builtins_allowed = not _tool_choice_disabled and not _tool_choice_forced_function
-        # Image-tier models reject text tools whatever the pill; decouple so Images-off plus Code avoids 400.
+        # Image-tier models reject text tools even when Images is off.
         image_tool_requested = bool(
             _hosted_builtins_allowed and enabled_tools and "image_generation" in enabled_tools
         )
-        # Strict tool / thinking strip uses the model-id check.
         is_image_model_strict = is_image_picker_model
-        # The actual modality flip only happens when the user opted in.
         is_image_model = is_image_picker_model and image_tool_requested
         if is_image_model:
             gen_config["responseModalities"] = ["TEXT", "IMAGE"]
@@ -5293,8 +5302,7 @@ class ExternalProviderClient:
             # Force TEXT-only so an image-capable model with Images OFF does not still bill for image output.
             gen_config["responseModalities"] = ["TEXT"]
 
-        # Gemini 3 uses thinkingLevel (no full off), 2.5 uses thinkingBudget; match 3.x by pattern
-        # so a new minor does not get an int budget, which Gemini 3 rejects.
+        # Match 3.x by pattern so a new minor does not get an int budget, which Gemini 3 rejects.
         _GEMINI3_ALIASES = (
             "gemini-pro-latest",
             "gemini-flash-latest",
@@ -5327,7 +5335,7 @@ class ExternalProviderClient:
             elif effort_lc == "max":
                 level = "high"
             elif effort_lc in _G3_LEVELS:
-                # Coerce legacy 3-Pro (low/high only) inputs. Undotted `gemini-3-pro` only; any dotted minor is 3.1+.
+                # Legacy 3 Pro accepts only low/high; any dotted minor is 3.1+.
                 _is_legacy_gemini3_pro = model_lc.startswith("gemini-3-pro")
                 if is_gemini3_pro and effort_lc == "minimal":
                     level = "low"
@@ -5390,7 +5398,6 @@ class ExternalProviderClient:
         )
         code_execution_allowed = not is_image_model_strict
         text_tools_allowed = not is_image_model_strict
-        # tool_choice none or forced-function suppresses hosted builtins, like Anthropic/OpenRouter gates.
         tools_array: list[dict[str, Any]] = []
         if (
             _hosted_builtins_allowed
@@ -5434,7 +5441,6 @@ class ExternalProviderClient:
         )
 
         def _resolve_local_schema_ref(root: Optional[dict[str, Any]], ref: str) -> Optional[Any]:
-            # Resolve a local JSON pointer against the schema root; returns None unless it lands on a dict.
             if not isinstance(root, dict) or not isinstance(ref, str):
                 return None
             if not ref.startswith("#/"):
@@ -5454,7 +5460,7 @@ class ExternalProviderClient:
             root: Optional[dict[str, Any]] = None,
             _seen_refs: Optional[frozenset[str]] = None,
         ) -> Any:
-            # Recursively keep only Gemini OpenAPI 3.0 keys; type [X, null] becomes type X plus nullable true.
+            # Keeps only Gemini OpenAPI 3.0 keys; type [X, null] becomes type X plus nullable true.
             if root is None and isinstance(node, dict):
                 root = node
             if _seen_refs is None:
@@ -5524,7 +5530,6 @@ class ExternalProviderClient:
                             if _saw_null:
                                 cleaned.setdefault("nullable", True)
                     elif _k in ("required", "enum", "propertyOrdering"):
-                        # Lists of plain strings; copy verbatim.
                         cleaned[_k] = _v
                     else:
                         cleaned[_k] = _v
@@ -5559,7 +5564,6 @@ class ExternalProviderClient:
             tools_array.append({"functionDeclarations": function_declarations})
         if tools_array:
             body["tools"] = tools_array
-        # OpenAI tool_choice maps to Gemini toolConfig.functionCallingConfig.mode plus allowedFunctionNames.
         if tool_choice is not None and function_declarations and text_tools_allowed:
             _mode: Optional[str] = None
             _allowed: Optional[list[str]] = None
@@ -5639,8 +5643,7 @@ class ExternalProviderClient:
             return f"data: {_json.dumps(chunk)}"
 
         def _gemini_part_extra(part: dict[str, Any]) -> Optional[dict[str, Any]]:
-            """Gemini checks each signature against the part it signed, so signatures cannot be
-            collapsed to one."""
+            """Gemini checks each signature against the part it signed, so signatures cannot be collapsed to one."""
             sig = part.get("thoughtSignature") or part.get("thought_signature")
             valid_sig = sig if isinstance(sig, str) and sig else None
             google: dict[str, Any] = {}
@@ -5671,7 +5674,6 @@ class ExternalProviderClient:
                 google["answer_part"] = answer_part
             return {"google": google} if google else None
 
-        # Gemini finish reasons -> OpenAI vocabulary.
         _finish_reason_map: dict[str, Optional[str]] = {
             "STOP": "stop",
             "MAX_TOKENS": "length",
@@ -5696,7 +5698,7 @@ class ExternalProviderClient:
         web_search_citations: list[dict[str, str]] = []
         # tool_call_id minted on the latest executableCode part; codeExecutionResult closes that envelope.
         gemini_code_exec_pending_id: Optional[str] = None
-        # Kept after tool_end so a later inline image joins this card via __IMAGES__:, not a new event.
+        # Kept after tool_end so a later inline image joins the code-exec card via __IMAGES__:, not a new event.
         last_code_exec_tool_id: Optional[str] = None
         last_code_exec_result_text: str = ""
 
@@ -5739,7 +5741,7 @@ class ExternalProviderClient:
                     )
                     web_search_tool_started = True
 
-                # __anext__ loop as in stream_chat_completion (Python 3.13 + httpcore 1.0.x GeneratorExit ordering).
+                # Manual __anext__ loop: Python 3.13 + httpcore 1.0.x GeneratorExit ordering.
                 lines_gen = bounds.lines(aiter_sse_lines(response))
                 final_finish_reason: Optional[str] = None
                 bare_json = ""
@@ -5791,16 +5793,16 @@ class ExternalProviderClient:
                             )
                             break
 
-                        # Latch usageMetadata across deltas -- the final fragment carries the complete totals.
+                        # The final usageMetadata fragment carries the complete totals.
                         usage_meta = event.get("usageMetadata")
                         if isinstance(usage_meta, dict):
                             last_usage = usage_meta
 
-                        # Blocked prompt (promptFeedback.blockReason, no candidates) must error, not look like empty success.
+                        # A blocked prompt has no candidates and must error, not look like empty success.
                         prompt_feedback = event.get("promptFeedback")
                         if isinstance(prompt_feedback, dict) and prompt_feedback.get("blockReason"):
                             block_reason = str(prompt_feedback.get("blockReason"))
-                            # Close the synthetic web_search start so no spinner stays stuck on searching after an error toast.
+                            # Close the synthetic web_search start so no spinner stays stuck after an error.
                             if (
                                 web_search_active
                                 and web_search_tool_started
@@ -5830,7 +5832,6 @@ class ExternalProviderClient:
                         for cand in candidates:
                             if not isinstance(cand, dict):
                                 continue
-                            # Collect groundingMetadata.groundingChunks[].web citations for the tool_end sent at stream close.
                             gm = cand.get("groundingMetadata")
                             if isinstance(gm, dict) and web_search_active:
                                 chunks_list = gm.get("groundingChunks") or []
@@ -5884,12 +5885,10 @@ class ExternalProviderClient:
                                             "inlineData",
                                         )
                                     ):
-                                        # Emit an empty delta when a signature has no payload.
                                         yield _text_chunk(
                                             "",
                                             extra_content = _part_extra,
                                         )
-                                    # functionCall -> OpenAI tool_calls delta envelope.
                                     fc = part.get("functionCall")
                                     if isinstance(fc, dict):
                                         fc_name = fc.get("name") or ""
@@ -5909,7 +5908,7 @@ class ExternalProviderClient:
                                                 "arguments": _json.dumps(fc_args),
                                             },
                                         }
-                                        # Gemini 3 needs the part thoughtSignature echoed next turn; stow it on extra_content.google.
+                                        # Gemini 3 needs the part's thoughtSignature echoed next turn.
                                         thought_sig = part.get("thoughtSignature") or part.get(
                                             "thought_signature"
                                         )
@@ -5932,7 +5931,6 @@ class ExternalProviderClient:
                                             ],
                                         }
                                         yield f"data: {_json.dumps(tool_chunk)}"
-                                    # Gemini code execution parts become code_execution tool events so CodeExecutionToolUI renders them.
                                     exec_code = part.get("executableCode")
                                     if isinstance(exec_code, dict):
                                         code_str = exec_code.get("code") or ""
@@ -5984,12 +5982,10 @@ class ExternalProviderClient:
                                     if isinstance(exec_result, dict):
                                         outcome = exec_result.get("outcome") or ""
                                         output = exec_result.get("output") or ""
-                                        # Non-OK Gemini outcomes (OUTCOME_FAILED, OUTCOME_DEADLINE_EXCEEDED) are surfaced as stderr.
                                         if outcome and outcome != "OUTCOME_OK":
                                             result_text = f"[{outcome}]\n{output}".rstrip()
                                         else:
                                             result_text = output
-                                        # Pair tool_end with the latest executableCode tool_start, else exec_result.id, else a fresh id.
                                         pair_id = (
                                             gemini_code_exec_pending_id
                                             or exec_result.get("id")
@@ -6109,7 +6105,6 @@ class ExternalProviderClient:
                                                     "image_b64": b64,
                                                     "image_mime": mime,
                                                 }
-                                                # Keep inlineData so multi-turn edits replay the original image as native Gemini history.
                                                 _img_part_entry: dict[str, Any] = {
                                                     "inlineData": {
                                                         "mimeType": mime,
@@ -6144,7 +6139,7 @@ class ExternalProviderClient:
                                 if mapped is not None:
                                     final_finish_reason = mapped
 
-                    # End-of-stream order: web_search tool_end, finish_reason, usage, then [DONE]; match other helpers.
+                    # End-of-stream order: web_search tool_end, finish_reason, usage, then [DONE].
                     if web_search_active and web_search_tool_started and not web_search_tool_ended:
                         blocks: list[str] = []
                         for cit in web_search_citations:
@@ -6188,12 +6183,12 @@ class ExternalProviderClient:
                         }
                         yield f"data: {_json.dumps(finish_chunk)}"
 
-                    # Fold thoughtsTokenCount into output usage; it is billed output, else cost calculators undercount.
+                    # Gemini bills thoughtsTokenCount as output, so fold it into output usage.
                     if isinstance(last_usage, dict):
                         thought_tokens = last_usage.get("thoughtsTokenCount") or 0
                         candidate_tokens = last_usage.get("candidatesTokenCount") or 0
                         prompt_tokens = last_usage.get("promptTokenCount") or 0
-                        # Fold toolUsePromptTokenCount into input: Gemini bills it apart, so total_tokens would undercount.
+                        # Gemini counts toolUsePromptTokenCount apart from the prompt, so fold it into input.
                         tool_use_prompt_tokens = last_usage.get("toolUsePromptTokenCount") or 0
                         translated_usage = {
                             "input_tokens": prompt_tokens + tool_use_prompt_tokens,
@@ -6261,7 +6256,7 @@ class ExternalProviderClient:
                 web_search_tool_ended = True
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -6284,6 +6279,7 @@ class ExternalProviderClient:
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
+        compact: bool = False,
     ) -> AsyncGenerator[str, None]:
         """Responses takes input and instructions, not messages; presence_penalty and top_k are dropped."""
         import json as _json
@@ -6307,6 +6303,7 @@ class ExternalProviderClient:
         skipped_server_builtin_call_ids: set[str] = set()
         openai_replay_items: list[dict[str, Any]] = []
         previous_response_id: Optional[str] = None
+        sent_block = False
         for msg in messages:
             role = msg.get("role")
             content = msg.get("content", "")
@@ -6333,6 +6330,7 @@ class ExternalProviderClient:
                         for part in content
                         if part.get("type") == "compaction"
                     ]
+                    sent_block = sent_block or any(map(is_provider_block, content))
                 replayed = [item for item in replayed if isinstance(item, str) and item]
                 if replayed:
                     # The item carries everything before it, and resending that would compact it again.
@@ -6345,14 +6343,13 @@ class ExternalProviderClient:
             # Responses requires function_call items paired with function_call_output by call_id.
             if role == "tool":
                 _call_id = msg.get("tool_call_id") or ""
-                # drop outputs for omitted builtins to avoid orphan function_call_output items.
                 if _call_id and _call_id in skipped_server_builtin_call_ids:
                     continue
                 if _call_id:
                     input_items.append(responses_function_output(_call_id, content))
                 continue
 
-            # Skip server-side builtin cards (builtin name plus _server_tool marker) when translating tool_calls.
+            # Skip server-side builtin cards (builtin name plus _server_tool marker).
             _tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else None
             if role == "assistant" and isinstance(_tool_calls, list):
                 # Collected: reasoning items lead the turn, known only after the builtin filter below.
@@ -6395,8 +6392,7 @@ class ExternalProviderClient:
                     _turn_items.append(
                         responses_function_call(_call_id_out, _fn["name"], _args_raw)
                     )
-                # Reasoning items returned with tool calls must be replayed with them (OpenAI docs);
-                # a trailing reasoning item with nothing after it is a hard 400, so replay none then.
+                # Replay reasoning items with their tool calls; a trailing reasoning item with nothing after it is a 400.
                 if _turn_items:
                     _msg_extra = msg.get("extra_content") if isinstance(msg, dict) else None
                     _reasoning_replay = (
@@ -6410,7 +6406,6 @@ class ExternalProviderClient:
                             if _replay:
                                 input_items.append(_replay)
                 input_items.extend(_turn_items)
-                # Assistant text was already emitted above in order, so skip the generic content branches.
                 continue
 
             if isinstance(content, str):
@@ -6432,7 +6427,7 @@ class ExternalProviderClient:
                     elif part_type == "image_url" and role != "assistant":
                         url = part.get("image_url", {}).get("url", "")
                         if url:
-                            # Responses takes image_url as a flat string (https:// and data: URLs both accepted).
+                            # Responses takes image_url as a flat string.
                             translated_parts.append({"type": "input_image", "image_url": url})
                     elif (
                         part_type == "reasoning"
@@ -6465,7 +6460,6 @@ class ExternalProviderClient:
                                 {"type": "image_generation_call", "id": call_id}
                             )
                     elif part_type == "input_document":
-                        # Map Unsloth's `input_document` onto Responses' `input_file`.
                         file_url = part.get("file_url")
                         file_data = part.get("file_data")
                         filename = part.get("filename")
@@ -6492,7 +6486,7 @@ class ExternalProviderClient:
                     input_items.append({"role": role, "content": translated_parts})
 
         if previous_response_id:
-            # Prefer previous_response_id over item replay; replay is only for old image_generation_call ids.
+            # Prefer previous_response_id over item replay.
             openai_replay_items = []
         elif (
             _openai_image_replay_requires_reasoning(model)
@@ -6537,6 +6531,9 @@ class ExternalProviderClient:
                     insert_at = index
                     break
             input_items[insert_at:insert_at] = openai_replay_items
+        if compact:
+            # developers.openai.com/api/docs/guides/compaction#request-compaction-with-an-explicit-trigger
+            input_items.append({"type": "compaction_trigger"})
 
         body: dict[str, Any] = {
             "model": model,
@@ -6555,7 +6552,7 @@ class ExternalProviderClient:
                 body["top_p"] = top_p
         if previous_response_id:
             body["previous_response_id"] = previous_response_id
-        # summary: auto emits reasoning summaries (else the panel stays blank); skip when effort is none.
+        # Without summary: auto the reasoning panel stays blank.
         summary_unsupported = bool(
             _OPENAI_REASONING_SUMMARY_UNSUPPORTED.match(model.strip().lower())
         )
@@ -6602,7 +6599,7 @@ class ExternalProviderClient:
 
         responses_user_function_tools = responses_function_tools(tools)
 
-        # A pinned user function suppresses hosted builtins (privacy, billing), like Gemini and Anthropic.
+        # A pinned user function suppresses hosted builtins (privacy, billing).
         _responses_image_generation_enabled = (
             _responses_hosted_builtins_allowed and image_generation_enabled_openai
         )
@@ -6631,7 +6628,7 @@ class ExternalProviderClient:
             ):
                 tools_array.append({"type": "web_search"})
             if _responses_hosted_builtins_allowed and code_execution_enabled_openai:
-                # Reuse the thread's container; stale ids return 400 and are cleared via container_invalidated.
+                # Stale container ids return 400 and are cleared via container_invalidated.
                 shell_env: dict[str, Any]
                 if openai_code_exec_container_id:
                     shell_env = {
@@ -6663,8 +6660,7 @@ class ExternalProviderClient:
         logger.info("Proxying OpenAI Responses API to %s (model=%s)", url, model)
 
         def _is_openai_container_expired_error(error_text: str) -> bool:
-            """Substring-match OpenAI's expired/missing code-exec container errors (no official
-            error code exists)."""
+            """Substring match, as OpenAI has no official error code for expired or missing containers."""
             lowered = error_text.lower()
             if "container" not in lowered:
                 return False
@@ -6724,6 +6720,7 @@ class ExternalProviderClient:
                             error_text,
                             self.provider_type,
                             response.headers.get("Retry-After"),
+                            sent_block = sent_block,
                         )
                         yield error_line if stream else error_line.removeprefix("data: ")
                         return
@@ -6862,7 +6859,7 @@ class ExternalProviderClient:
                         yield _json.dumps(completion)
                         return
 
-                    # Same manual __anext__ loop as stream_chat_completion; see it for GeneratorExit/aclose ordering.
+                    # Manual __anext__ loop as in stream_chat_completion, for GeneratorExit/aclose ordering.
                     lines_gen = bounds.lines(aiter_sse_lines(response))
                     done_emitted = False
                     reasoning_open = False
@@ -6870,17 +6867,15 @@ class ExternalProviderClient:
                     # .done / part.done repeat the deltas' text: show each part once, from whichever arrives first.
                     reasoning_shown_parts: set = set()
                     last_reasoning_part = None
-                    # Give each function call its own delta.tool_calls[].index so parallel calls do not collide.
+                    # Each function call needs its own tool_calls index so parallel calls do not collide.
                     saw_function_call = False
                     function_call_index = 0
-                    # Latched from response.completed/incomplete; input_tokens_details.cached_tokens shows cache hits.
                     last_usage: Optional[dict[str, Any]] = None
                     # Citations arrive on text deltas, not per call, so they go on the LAST web_search tool_end only.
                     web_search_calls: dict[str, dict[str, Any]] = {}
                     all_url_citations: list[dict[str, Any]] = []
-                    # shell_call and shell_call_output pair by call_id; emit tool_start/tool_end like the Anthropic UX.
+                    # shell_call and shell_call_output pair by call_id.
                     shell_calls: dict[str, dict[str, Any]] = {}
-                    # Latch container_id from the response or item.environment; emit container_ready when it changes.
                     latched_container_id: Optional[str] = None
                     container_id_emitted = False
                     current_openai_response_id: Optional[str] = None
@@ -6905,9 +6900,7 @@ class ExternalProviderClient:
                                 return
 
                     def _drain_pending_segments(force: bool) -> str:
-                        """Re-attempt resolution on buffered segments in order. Stops at the first
-                        still-unresolved segment unless ``force`` (end-of-stream), where
-                        lingering markers drop."""
+                        """Stops at the first unresolved segment unless force (end-of-stream), where lingering markers drop."""
                         out: list[str] = []
                         while pending_citation_segments:
                             seg = pending_citation_segments[0]
@@ -6929,8 +6922,6 @@ class ExternalProviderClient:
                         return "".join(out)
 
                     def _flush_pending_marker_tail(tail: str) -> str:
-                        """Drops an unterminated tail, which no annotation can bind; otherwise
-                        rewrite and scrub leftovers."""
                         if not tail:
                             return ""
                         if _OPENAI_CITE_STOP not in tail:
@@ -6940,12 +6931,11 @@ class ExternalProviderClient:
                         # Scrub residual private-use bytes (e.g. a partial opener).
                         for ch in ("", "", ""):
                             rendered = rendered.replace(ch, "")
-                        # Drop orphan cite<sid> literals: meaningless without the closing byte and a matching url_citation.
+                        # An orphan cite<sid> literal means nothing without its closing byte.
                         rendered = re.sub(r"^cite\S*", "", rendered)
                         return rendered
 
                     def _latch_container(*candidates: Any) -> None:
-                        """Keep the first container a shell_call environment or the response names."""
                         nonlocal latched_container_id
                         for candidate in candidates:
                             if isinstance(candidate, dict):
@@ -6954,7 +6944,6 @@ class ExternalProviderClient:
                                 latched_container_id = latched_container_id or candidate
 
                     def _flush_held_text() -> str:
-                        """Text still held for citations when the stream ends; unresolved markers drop."""
                         nonlocal pending_marker_tail
                         tail, pending_marker_tail = pending_marker_tail, ""
                         return _flush_pending_marker_tail(tail) + _drain_pending_segments(
@@ -6964,9 +6953,6 @@ class ExternalProviderClient:
                     _emit_tool_event = functools.partial(_tool_event_line, completion_id)
 
                     def _format_shell_output(output: Any) -> str:
-                        """Render `shell_call_output.output` (stdout/stderr/outcome per entry) as
-                        the preformatted text CodeExecutionToolUI shows; append
-                        return_code/(timeout) only when informative."""
                         if not isinstance(output, list):
                             return ""
                         parts: list[str] = []
@@ -7069,7 +7055,7 @@ class ExternalProviderClient:
                                     out.append(text)
                             return "".join(out)
                         if isinstance(payload, dict):
-                            # OpenAI reasoning summary text sits in different envelope fields per event variant; try each key.
+                            # OpenAI reasoning summary text sits in different envelope fields per event variant.
                             for key in ("text", "delta", "content", "summary"):
                                 if key in payload:
                                     text = _extract_reasoning_text(payload.get(key))
@@ -7134,8 +7120,7 @@ class ExternalProviderClient:
                             try:
                                 event_type = response_event_type(event, sse_event_name)
                             except ValueError:
-                                # Compatible endpoints may send Chat Completions frames: skip unknown ones, but
-                                # surface a bare {"error": ...} payload. The ChatGPT path stays strict.
+                                # Compatible endpoints may send Chat Completions frames: skip them unless they carry an error.
                                 if isinstance(event, dict) and isinstance(
                                     event.get("error"), (dict, str)
                                 ):
@@ -7150,12 +7135,12 @@ class ExternalProviderClient:
 
                             if event_type == "response.output_text.delta":
                                 delta_text = event.get("delta", "")
-                                # Record inline annotations before the rewriter so same-delta source_ids resolve in the lookup.
+                                # Record annotations before the rewriter so same-delta source_ids resolve.
                                 for ann in event.get("annotations") or []:
                                     if isinstance(ann, dict):
                                         _record_url_citation(ann)
                                 if delta_text or pending_marker_tail:
-                                    # Prepend the held-over tail so a marker straddling two SSE events resolves cleanly.
+                                    # A marker may straddle two SSE events.
                                     combined = pending_marker_tail + delta_text
                                     head, pending_marker_tail = _split_pending_citation_tail(
                                         combined
@@ -7164,7 +7149,7 @@ class ExternalProviderClient:
                                         if reasoning_open:
                                             yield _chunk_with_text("</think>")
                                             reasoning_open = False
-                                        # Retry deferred segments first to keep order; the needed annotation may have arrived inline above.
+                                        # Drain deferred segments first to keep order.
                                         flushed = _drain_pending_segments(
                                             force = False,
                                         )
@@ -7210,7 +7195,7 @@ class ExternalProviderClient:
                                         item_id,
                                         _extract_web_search_action(item),
                                     )
-                                # Register shell_call eagerly so out-of-order output still links back; probe env.container_id early.
+                                # Register early so out-of-order output still links back.
                                 if isinstance(item, dict) and item.get("type") == "shell_call":
                                     item_id = item.get("id", "") or (f"sc_{len(shell_calls)}")
                                     shell_calls.setdefault(
@@ -7305,7 +7290,7 @@ class ExternalProviderClient:
                                         }
                                     )
                                 elif item.get("type") == "shell_call":
-                                    # Join action.commands with newlines; the shared card renderer expects a single command string.
+                                    # The shared card renderer expects a single command string.
                                     item_id = item.get("id", "") or (f"sc_{len(shell_calls)}")
                                     action = item.get("action") or {}
                                     commands = (
@@ -7339,7 +7324,7 @@ class ExternalProviderClient:
                                             },
                                         }
                                     )
-                                    # Fallback: output may be bundled on the shell_call done event itself.
+                                    # Output may be bundled on the shell_call done event itself.
                                     embedded_output = item.get("output")
                                     if isinstance(embedded_output, list) and embedded_output:
                                         shell_calls[item_id]["output"] = embedded_output
@@ -7352,10 +7337,9 @@ class ExternalProviderClient:
                                             }
                                         )
                                 elif item.get("type") == "shell_call_output":
-                                    # Match shell_call_output on call_id, which is the shell_call id, so its card completes.
+                                    # call_id holds the shell_call id, so its card completes.
                                     call_id = item.get("call_id") or item.get("id") or ""
                                     output = item.get("output") or []
-                                    # Skip if the bundled-output path already finalised this card.
                                     if shell_calls.get(call_id, {}).get("tool_end_emitted"):
                                         continue
                                     if call_id in shell_calls:
@@ -7370,7 +7354,7 @@ class ExternalProviderClient:
                                         }
                                     )
                                 elif item.get("type") == "image_generation_call":
-                                    # Base64 image comes from result or b64_json; a ns-resolution id keeps concurrent gens unique.
+                                    # A nanosecond fallback id keeps concurrent generations unique.
                                     raw_item_id = item.get("id")
                                     item_id = raw_item_id or f"img_{time.time_ns()}"
                                     prompt_in = (
@@ -7406,7 +7390,6 @@ class ExternalProviderClient:
                                         }
                                     )
                                 elif item.get("type") == "function_call":
-                                    # Translate to Chat-Completions delta.tool_calls.
                                     fn_call_id = (
                                         item.get("call_id")
                                         or item.get("id")
@@ -7510,7 +7493,7 @@ class ExternalProviderClient:
                                         }
                                     )
                                     container_id_emitted = True
-                                # Overwrite the last web_search card with citations; the extractor flatMaps all cards.
+                                # The extractor flatMaps all cards, so citations go on the last one.
                                 if web_search_calls and all_url_citations:
                                     last_id = list(web_search_calls.keys())[-1]
                                     blocks: list[str] = []
@@ -7526,7 +7509,7 @@ class ExternalProviderClient:
                                             "result": "\n---\n".join(blocks),
                                         }
                                     )
-                                # Final flush: finalise any orphan shell_call so the card stops spinning.
+                                # Finalise orphan shell_calls so their cards stop spinning.
                                 for sc_id, sc_state in shell_calls.items():
                                     if sc_state.get("tool_end_emitted"):
                                         continue
@@ -7563,7 +7546,6 @@ class ExternalProviderClient:
                                     ],
                                 }
                                 yield f"data: {_json.dumps(chunk)}"
-                                # Emit the include_usage chunk after finish_reason so callers can surface cached_tokens.
                                 usage_line = _build_usage_chunk(
                                     completion_id,
                                     "openai",
@@ -7573,7 +7555,7 @@ class ExternalProviderClient:
                                     yield usage_line
 
                             elif event_type in ("response.failed", "error"):
-                                # Surface the failure to the client; the outer route emits [DONE] during its cleanup.
+                                # The outer route emits [DONE] during its cleanup.
                                 yield _error_sse_line(
                                     502,
                                     _openai_response_error_message(event),
@@ -7585,7 +7567,6 @@ class ExternalProviderClient:
                         await lines_gen.aclose()
                         raise
                     finally:
-                        # Per-turn tool summary for triage.
                         web_search_requested = bool(enabled_tools and "web_search" in enabled_tools)
                         web_search_invocations = len(web_search_calls)
                         total_citations = len(all_url_citations)
@@ -7652,7 +7633,7 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             error_line = _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
             yield error_line if stream else error_line.removeprefix("data: ")
@@ -7666,7 +7647,7 @@ class ExternalProviderClient:
         max_tokens: Optional[int] = None,
         presence_penalty: float = 0.0,
     ) -> dict[str, Any]:
-        """Non-streaming call, OpenAI-compatible providers only; Anthropic needs its own Messages API."""
+        """OpenAI-compatible providers only; Anthropic needs its own Messages API."""
         body: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -7717,7 +7698,6 @@ class ExternalProviderClient:
         speed: Optional[float] = None,
         instructions: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """Synthesize speech on a saved provider. Returns (audio_bytes, media_type)."""
         if uses_openai_realtime_speech(self.provider_type, self.base_url, model):
             return await create_openai_realtime_speech(
                 text, voice, speed, instructions, self._auth_headers(), self._timeout.read
@@ -7819,26 +7799,83 @@ class ExternalProviderClient:
             pass
         return parse_voice_listing(voices)
 
-    async def create_images(self, prompt: str, model: str, n: int, size: str) -> list[str]:
+    async def create_hosted_images(
+        self,
+        spec: Any,
+        prompt: str,
+        n: int,
+        size: Optional[tuple[int, int]],
+        choices: dict[str, str],
+        images: list[bytes],
+    ) -> list[str]:
+        from core.inference import hosted_images
+
+        if spec.api == "openai":
+            options: dict[str, Any] = dict(choices)
+            if size is not None:
+                options["size"] = hosted_images.gpt_size(*size)
+            if images:
+                return await self.create_image_edits(prompt, spec.id, n, images, options)
+            return await self.create_images(prompt, spec.id, n, None, options)
+
+        body = hosted_images.gemini_body(spec, prompt, images, size, choices)
+
+        async def _one() -> str:
+            response = await _client().post(
+                _append_provider_path(
+                    self.base_url, f"/models/{quote(spec.id, safe = '')}:generateContent"
+                ),
+                headers = self._auth_headers(),
+                json = body,
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            return hosted_images.gemini_image(response.json())
+
+        # Each picture is its own paid call: a refusal may not lose the others.
+        answers = await asyncio.gather(*(_one() for _ in range(max(1, n))), return_exceptions = True)
+        pictures = [answer for answer in answers if isinstance(answer, str)]
+        if not pictures:
+            raise answers[0]
+        return pictures
+
+    async def create_images(
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        size: Optional[str],
+        options: Optional[dict[str, Any]] = None,
+    ) -> list[str]:
+        from core.inference.hosted_images import is_gpt_image
+
+        body: dict[str, Any] = {"model": model, "prompt": prompt, "n": n, **(options or {})}
+        if size is not None:
+            body["size"] = size
+        if not is_gpt_image(model):
+            body["response_format"] = "b64_json"
         response = await _client().post(
             _append_provider_path(self.base_url, "/images/generations"),
             headers = self._auth_headers(),
-            json = {
-                "model": model,
-                "prompt": prompt,
-                "n": n,
-                "size": size,
-                "response_format": "b64_json",
-            },
+            json = body,
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_image_edits(
-        self, prompt: str, model: str, n: int, images: list[bytes]
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        images: list[bytes],
+        options: Optional[dict[str, Any]] = None,
     ) -> list[str]:
-        """POST PNGs to /images/edits. No ``size`` is sent: the server picks the output size."""
+        """No ``size`` is sent: the server picks the output size."""
+        from core.inference.hosted_images import is_gpt_image
+        from core.inference.image_sources import media_type
+
+        kinds = [media_type(image) or "image/png" for image in images]
         field = "image" if len(images) == 1 else "image[]"
         headers = self._auth_headers()
         headers.pop("Content-Type", None)
@@ -7850,16 +7887,17 @@ class ExternalProviderClient:
                 "model": model,
                 "prompt": prompt,
                 "n": str(n),
-                "response_format": "b64_json",
+                **({} if is_gpt_image(model) else {"response_format": "b64_json"}),
+                **{key: str(value) for key, value in (options or {}).items()},
             },
             files = [
-                (field, (f"image-{index}.png", image, "image/png"))
-                for index, image in enumerate(images, start = 1)
+                (field, (f"image-{index}.{kind.rpartition('/')[2]}", image, kind))
+                for index, (image, kind) in enumerate(zip(images, kinds), start = 1)
             ],
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_transcription(
         self,
@@ -7872,7 +7910,6 @@ class ExternalProviderClient:
         timestamp_granularities: Optional[list[str]] = None,
         prompt: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """Post audio to an OpenAI-compatible transcription endpoint."""
         data = {
             "model": model,
             "response_format": response_format,
@@ -7965,7 +8002,6 @@ class ExternalProviderClient:
         ]
 
     async def list_models(self) -> list[dict[str, Any]]:
-        """return each provider's OpenAI-compatible /models entries, including Anthropic."""
         if self.provider_type == "github_copilot":
             from core.inference.github_copilot import list_models
             return await list_models(self.api_key)
@@ -7999,7 +8035,7 @@ class ExternalProviderClient:
             raise
 
     async def _list_cohere_models(self) -> list[dict[str, Any]]:
-        """The compatibility base has no /models; the native list is on api.cohere.com, named by `name`."""
+        """The compatibility base has no /models; the native list is on api.cohere.com."""
         models: list[dict[str, Any]] = []
         token: Optional[str] = None
         for _ in range(5):
@@ -8072,8 +8108,7 @@ class ExternalProviderClient:
     async def _models_payload(self, timeout: Any) -> tuple[Any, list[dict[str, Any]]]:
         response = await self._ask(
             _append_provider_path(self.base_url, "/models"),
-            # Anthropic pages 20 models and native Gemini 50 by default; both cap a page at 1000. A Gemini
-            # connection through a proxy gets no native parameter it may reject.
+            # Default pages are 20 (Anthropic) or 50 (Gemini); a Gemini proxy may reject the native parameter.
             params = (
                 {"limit": 1000}
                 if self.provider_type == "anthropic"
@@ -8222,7 +8257,7 @@ class ExternalProviderClient:
         return _positive_int(settings.get("n_ctx") if isinstance(settings, dict) else None)
 
     async def served_vllm_takes_full_effort(self) -> bool:
-        """Read GET /version once a minute; an unreadable answer keeps the low | medium | high subset."""
+        """An unreadable version keeps the low | medium | high subset."""
         if "vllm" not in (self.provider_type, self._served_as):
             return False
         now = time.monotonic()
@@ -8251,10 +8286,7 @@ class ExternalProviderClient:
         return full
 
     async def ask_ahead(self, model: str, *, ollama: bool, window: bool, engine: bool) -> None:
-        """Send a custom server this turn's questions at once, then take the answers in the usual order.
-
-        Name only what the turn asks anyway: a cached window or engine changes the chat body.
-        """
+        """Ask only what the turn asks anyway: a cached window or engine changes the chat body."""
         now = time.monotonic()
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
 
@@ -8281,8 +8313,7 @@ class ExternalProviderClient:
         self._answers_ahead = [*others, kept_answered]
 
         async def kept() -> httpx.Response:
-            # Its connection stays open for the chat. Idle, it blocks a server with one thread, so it goes
-            # last, and is given up when the others still wait after its answer.
+            # Goes last: this open connection, while idle, blocks a one-thread server.
             await asyncio.wait(others, timeout = 0.025)
             http = _client()
             request = http.build_request(
@@ -8344,8 +8375,7 @@ class ExternalProviderClient:
             raise httpx.ReadTimeout("The server did not answer in time") from exc
 
     async def _in_time(self, read: Any) -> Any:
-        """Await ``read`` within the usual limit, counted again from every answer to another question:
-        a server that takes one request at a time may answer those first."""
+        """The limit restarts at each answer, as a one-request server may answer others first."""
         read = asyncio.ensure_future(read)
         try:
             while not read.done():
@@ -8394,7 +8424,7 @@ class ExternalProviderClient:
         return cached is not None and cached[0] > time.monotonic() and cached[1]
 
     async def served_context_window(self, model: str) -> Optional[int]:
-        """cache served windows and missing results for one minute to limit silent-server reads."""
+        """Caches misses too, to limit reads of silent servers."""
         if self.provider_type == "claude_agent":
             from core.inference.claude_agent import claude_agent_context_window
             return await claude_agent_context_window(model)
@@ -8432,7 +8462,7 @@ class ExternalProviderClient:
         return window
 
     async def listed_context_window(self, model: str) -> Optional[int]:
-        """A custom gateway's /v1/models window (context_length and kin), read with the served one."""
+        """A custom gateway's /v1/models window, read with the served one."""
         if self.provider_type != "custom":
             return None
         await self.served_context_window(model)
@@ -8441,7 +8471,6 @@ class ExternalProviderClient:
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
     async def catalog_context_window(self, model: str) -> Optional[int]:
-        """A hosted provider's listed window: Anthropic and Gemini input limits, OpenRouter context_length."""
         if self.provider_type not in _CATALOG_WINDOW_PROVIDERS:
             return None
         try:
@@ -8643,7 +8672,87 @@ class ExternalProviderClient:
             _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
         return template
 
+    async def _thought_capabilities(self) -> list[dict[str, Any]]:
+        """Whether earlier thoughts reach the prompt, by token count: these servers hide their template."""
+        ids = [model["id"] for model in await self.list_models() if model.get("id")]
+        messages = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a", "reasoning_content": " one" * _THOUGHT_WORDS},
+            {"role": "user", "content": "q"},
+        ]
+        controls = {"enable_thinking": True, "preserve_thinking": True}
+        if self.provider_type == "vllm":
+            from utils.hf_endpoint import is_loopback_host, is_private_host
+
+            url = urlsplit(self.base_url)
+            host = url.hostname
+            if len(ids) != 1 or (
+                # A rented server may bill the request; its key can also sit in a header or the address.
+                (self.api_key or self.extra_headers or url.query or url.password)
+                and not (is_loopback_host(host) or is_private_host(host))
+            ):
+                return []
+            key = (self.base_url, self._credential_digest(), ids[0])
+            # Not /tokenize: vLLM leaves the thoughts out of that prompt, unlike out of a chat's.
+            path = "/chat/completions"
+            body = {
+                "model": ids[0],
+                "messages": _vllm_reasoning_turns(messages),
+                "chat_template_kwargs": controls,
+                "max_tokens": 1,
+            }
+        else:
+            key, path = None, "/chat/count_tokens"
+            body = {"messages": messages, "breakdown": True, **controls}
+        if key not in _kept_thoughts:
+
+            async def ask() -> tuple[str, int]:
+                response = await _client().post(
+                    _append_provider_path(self.base_url, path),
+                    json = body,
+                    headers = self._auth_headers(),
+                    timeout = 120.0,
+                )
+                response.raise_for_status()
+                answer = response.json()
+                if key is None:
+                    tokens = (answer.get("breakdown") or {}).get("messages")
+                else:
+                    tokens = (answer.get("usage") or {}).get("prompt_tokens")
+                if not _positive_int(tokens):
+                    raise ValueError("The answer does not say how long the prompt became")
+                return str(answer.get("model") or ""), tokens
+
+            def answered(task) -> None:
+                _thought_questions.pop(asked, None)
+                if task.cancelled() or task.exception() is None:
+                    _thought_pauses.pop(asked, None)
+                else:
+                    pause = min(2 * _thought_pauses.get(asked, (0, 30.0))[1], 900.0)
+                    _thought_pauses[asked] = time.monotonic() + pause, pause
+
+            asked = key or (self.base_url, self._credential_digest(), "")
+            question = _thought_questions.get(asked)
+            if question is None:
+                if time.monotonic() < _thought_pauses.get(asked, (0.0, 0.0))[0]:
+                    return []
+                question = _thought_questions[asked] = asyncio.create_task(ask())
+                question.add_done_callback(answered)
+            loaded, tokens = await asyncio.shield(question)
+            if key is None:
+                # It counts with whatever is loaded; the quant behind the colon shares the template.
+                loaded = loaded.lower().split(":")[0]
+                ids = [model for model in ids if model.lower().split(":")[0] == loaded]
+            kept = tokens >= _THOUGHT_WORDS
+            if key is not None:
+                _kept_thoughts[key] = kept
+        else:
+            kept = _kept_thoughts[key]
+        return [{"id": model, "reasoning": {"preserve_thinking_default": kept}} for model in ids]
+
     async def served_model_capabilities(self) -> list[dict[str, Any]]:
+        if self.provider_type != "llama_cpp":
+            return await self._thought_capabilities()
         capabilities = []
         for model in _resident_model_ids(await self.list_models()):
             template = await self.served_chat_template(model, autoload = False)
@@ -8699,8 +8808,7 @@ class ExternalProviderClient:
         return vision if isinstance(vision, bool) else None
 
     async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
-        """One deadline covers the lock wait and the fetch. A timed-out lookup returns the stale listing
-        without cancelling the shared refresh, so it still fills the cache, then backs off."""
+        """A timed-out lookup returns the stale listing without cancelling the shared refresh."""
         key = self._openrouter_cache_key()
         now = time.monotonic()
         cached = _openrouter_catalog.get(key)
@@ -8767,7 +8875,6 @@ class ExternalProviderClient:
 
     @staticmethod
     def _parse_gemini_models(payload: Any) -> list[dict[str, Any]]:
-        """map Gemini models to OpenAI entries and exclude advertised embedding-only models."""
         if not isinstance(payload, dict):
             return []
         entries = payload.get("models") or []
@@ -8817,7 +8924,6 @@ class ExternalProviderClient:
         return [name for name in raw if isinstance(name, str) and name]
 
     async def _list_ollama_native_models(self) -> list[dict[str, Any]]:
-        """Ollama's /api/tags catalog, with per-model capabilities when reported."""
         root = self.base_url.removesuffix("/v1").rstrip("/")
         response = await _client().get(
             f"{root}/api/tags",
@@ -8866,9 +8972,7 @@ class ExternalProviderClient:
         return merged
 
     async def verify_models_endpoint_lightweight(self) -> None:
-        """Confirm GET /models returns 200 without buffering the full response body. Used for
-        providers with enormous catalogs (e.g. OpenRouter, Hugging Face router) where downloading
-        the full JSON would be prohibitive."""
+        """Confirm GET /models returns 200 without buffering the full response: some catalogs are enormous."""
         url = _append_provider_path(self.base_url, "/models")
         try:
             async with _client().stream(
@@ -8890,9 +8994,7 @@ class ExternalProviderClient:
             raise
 
     async def api_key_rejected(self) -> bool:
-        """True when an endpoint that needs auth refuses the key. OpenRouter and the Hugging Face
-        router answer /models without one, so that check alone passes any key. Errors other than
-        401/403 count as not rejected."""
+        """True only on a 401/403; needed because OpenRouter and Hugging Face /models answer any key."""
         if self.provider_type == "openrouter":
             url = _append_provider_path(self.base_url, "/key")
         elif self.provider_type == "vercel":
@@ -8914,16 +9016,13 @@ class ExternalProviderClient:
         return response.status_code in (401, 403)
 
     def _container_headers(self) -> dict[str, str]:
-        """Auth headers plus the required ``OpenAI-Beta: containers=v1`` opt-in; without it DELETE
-        silently no-ops (returns deleted:true but keeps the container, verified 2026-05-15)."""
+        """Without ``OpenAI-Beta: containers=v1``, DELETE returns deleted:true but keeps the container."""
         headers = self._auth_headers()
         headers["OpenAI-Beta"] = "containers=v1"
         return headers
 
     async def list_openai_containers(self) -> list[dict[str, Any]]:
-        """GET /v1/containers; returns raw container records (the route reshapes
-        them). Only valid against api.openai.com (caller guards is_openai_cloud).
-        """
+        """Only valid against api.openai.com; the caller guards is_openai_cloud."""
         response = await _client().get(
             _append_provider_path(self.base_url, "/containers"),
             headers = self._container_headers(),
@@ -8941,8 +9040,7 @@ class ExternalProviderClient:
         return result
 
     async def create_openai_container(self, name: str, ttl_minutes: int) -> dict[str, Any]:
-        """POST /v1/containers with ``expires_after.anchor="last_active_at"``. ``ttl_minutes`` is
-        the idle timeout -- every API call touching the container resets the timer."""
+        """``ttl_minutes`` is the idle timeout: every API call touching the container resets it."""
         body = {
             "name": name,
             "expires_after": {
@@ -9009,7 +9107,6 @@ def _friendly_provider_error_text(
     *,
     model: str | None = None,
 ) -> str:
-    """Rewrite common provider errors into actionable Unsloth copy."""
     if status_code == 404 and model:
         lowered = raw_message.lower()
         if "not found" in lowered or "not_found" in lowered:
@@ -9030,9 +9127,6 @@ def _friendly_provider_error_text(
 
 
 def _readable_provider_error(status_code: int, message: str, provider_type: str) -> str:
-    """Reduce an upstream error body to the sentence it carries. OpenAI, Anthropic and Gemini all
-    nest the text under `error`, so the raw body would otherwise reach the UI as a JSON blob.
-    Non-JSON input (already friendly text) passes through unchanged."""
     import json
 
     try:
@@ -9055,7 +9149,7 @@ def _readable_provider_error(status_code: int, message: str, provider_type: str)
             None,
         )
         if not isinstance(text, str) or not text.strip():
-            # FastAPI-style error bodies put detail as a string or a list of {msg, loc} validation entries.
+            # FastAPI-style bodies put detail as a string or a list of {msg, loc} entries.
             detail = payload.get("detail")
             if isinstance(detail, str):
                 text = detail
@@ -9068,7 +9162,7 @@ def _readable_provider_error(status_code: int, message: str, provider_type: str)
                 text = "; ".join(msgs) or None
 
     if not isinstance(text, str) or not text.strip():
-        # Non-JSON bodies are used as text, collapsed and capped so a stray HTML page cannot flood chat.
+        # Collapsed and capped so a stray HTML page cannot flood chat.
         raw = " ".join(message.split())[:500] if isinstance(message, str) else ""
         if isinstance(payload, dict) or not raw:
             return f"{provider_type} returned HTTP {status_code} with no error details."
@@ -9136,7 +9230,6 @@ def _count(value: Any) -> Optional[int]:
 
 
 def _fastflowlm_timings(usage: Any) -> Optional[dict[str, Any]]:
-    """Convert FastFlowLM usage metrics to llama-server timings for the UI and API monitor."""
     if not isinstance(usage, dict):
         return None
     prefill_s = _seconds_or_rate(usage.get("prefill_duration_ttft"))
@@ -9169,7 +9262,6 @@ def _fastflowlm_timings(usage: Any) -> Optional[dict[str, Any]]:
 
 
 def _with_fastflowlm_timings(line: str) -> str:
-    """Add timings to FastFlowLM's final usage chunk."""
     if '"decoding_duration"' not in line and '"prefill_duration_ttft"' not in line:
         return line
     if not line.startswith("data:"):
@@ -9198,8 +9290,6 @@ _CHARS_PER_TOKEN = 4.0
 
 
 class _Span:
-    """Clock span of one kind of streamed text, with the characters its first chunk carried."""
-
     __slots__ = ("first", "last", "first_chars", "chars")
 
     def __init__(self) -> None:
@@ -9225,16 +9315,13 @@ class _Span:
 def _studio_timings(
     usage: dict[str, Any], start: float, streamed: _Span, answer: _Span
 ) -> Optional[dict[str, Any]]:
-    """llama-server-shaped timings from provider usage and Studio's own clock."""
     completion = _int_field(usage, "completion_tokens")
     if completion is None:
         return None
     reasoning = _int_field(usage.get("completion_tokens_details"), "reasoning_tokens")
     split = reasoning is not None and 0 < reasoning <= completion
     if split:
-        # Reasoning streamed at about its counted length is the reasoning itself: rate the
-        # whole reply. A summary or hidden reasoning is far shorter: rate the answer alone.
-        # A short answer's chars/token is noisy, so a fixed prior also counts.
+        # Reasoning streamed near its counted length is raw: rate the whole reply, else the answer alone.
         reasoning_chars = streamed.chars - answer.chars
         streamed_reasoning = reasoning_chars / _CHARS_PER_TOKEN
         if answer.chars and completion > reasoning:
@@ -9250,8 +9337,7 @@ def _studio_timings(
         "predicted_n": tokens,
         "predicted_ms": span.seconds * 1000.0,
     }
-    # A reply landing in one burst has no measurable decode window, and the
-    # first chunk's tokens were generated before the window opened.
+    # The first chunk's tokens were generated before the window opened.
     after_first = span.chars - span.first_chars
     if tokens >= 1 and span.seconds >= _MIN_RATE_WINDOW_S and after_first > 0:
         timings["predicted_per_second"] = tokens * after_first / span.chars / span.seconds
@@ -9265,7 +9351,6 @@ def _studio_timings(
         prompt_n = max(prompt - (cached or 0), 0)
         timings["prompt_n"] = prompt_n
         # Time to first token can span reasoning that never streamed, so it is not prompt time.
-        # No prompt speed: queueing and network dominate a remote time to first token.
         if not split:
             timings["prompt_ms"] = (streamed.first - start) * 1000.0
     return timings
@@ -9298,10 +9383,7 @@ def _split_think(text: str, in_think: bool) -> tuple[int, int, bool]:
 
 
 def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
-    """(reasoning chars, answer chars, still inside <think>) generated in one delta.
-
-    Replay metadata (signatures, encrypted reasoning, Gemini part echoes) is not generated text.
-    """
+    """(reasoning chars, answer chars, still inside <think>); replay metadata is not generated text."""
     details = delta.get("reasoning_details")
     detail_chars = sum(
         _texts_len(part.get("text")) + _texts_len(part.get("summary"))
@@ -9337,8 +9419,6 @@ def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
 
 
 class StudioTimingClock:
-    """Studio's own clock over an OpenAI chunk stream, for a server that reports no timings."""
-
     def __init__(self) -> None:
         self._start = time.monotonic()
         self._streamed = _Span()
@@ -9375,7 +9455,6 @@ class StudioTimingClock:
 
 
 async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
-    """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
     clock = StudioTimingClock()
     upstream_timed = False
     native: Optional[dict[str, Any]] = None
@@ -9425,13 +9504,13 @@ def _error_sse_line(
     message: str,
     provider_type: str,
     retry_after: str | None = None,
+    *,
+    sent_block: bool = False,
 ) -> str:
-    """Format an error as an SSE data line in OpenAI error format. ``retry_after`` carries the
-    upstream Retry-After through: this stream is delivered under a 200, so a client that backs
-    off has nowhere else to read the delay from."""
+    """``retry_after`` goes in the body because this stream is delivered under a 200."""
     import json
 
-    error: dict[str, str] = {
+    error: dict[str, Any] = {
         "message": _readable_provider_error(status_code, message, provider_type),
         "type": "provider_error",
         "code": str(status_code),
@@ -9439,6 +9518,8 @@ def _error_sse_line(
     }
     if retry_after:
         error["retry_after"] = retry_after
+    if sent_block and names_compacted_block(status_code, message):
+        error["compaction_refused"] = True
     error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
 
@@ -9474,9 +9555,7 @@ def _build_usage_chunk(
         uncached_input = last_usage.get("input_tokens") or 0
         cache_creation = last_usage.get("cache_creation_input_tokens") or 0
         cache_read = last_usage.get("cache_read_input_tokens") or 0
-        # Anthropic reports provider-compaction work as separate usage.iterations entries and excludes
-        # it from the top-level input/output counts. Fold those billed iterations into the standard
-        # OpenAI-shaped totals so monitors and cost consumers do not undercount the turn.
+        # Anthropic's top-level counts exclude compaction, so add it or cost is undercounted.
         compaction_input = last_usage.get("compaction_input_tokens") or 0
         compaction_output = last_usage.get("compaction_output_tokens") or 0
         context_tokens = uncached_input + cache_creation + cache_read + completion_tokens
@@ -9516,12 +9595,11 @@ def _build_usage_chunk(
         if compaction_input or compaction_output:
             usage_block["compaction_input_tokens"] = compaction_input
             usage_block["compaction_output_tokens"] = compaction_output
-        # Forward the 5m/1h cache-write breakdown so cost calc applies the 2x 1h premium instead of defaulting to 5m
-        # on chat-style.
+        # The 5m/1h cache-write breakdown lets cost calc apply the 2x 1h premium.
         cc_breakdown = last_usage.get("cache_creation")
         if isinstance(cc_breakdown, dict) and cc_breakdown:
             usage_block["cache_creation"] = cc_breakdown
-        # Pass usage.speed through so the cost ledger applies the 6x multiplier, no re-derivation.
+        # The cost ledger needs usage.speed for its 6x multiplier.
         speed = last_usage.get("speed")
         if speed in ("fast", "standard"):
             usage_block["speed"] = speed
@@ -9539,7 +9617,6 @@ def _build_usage_chunk(
             "total_tokens": prompt_tokens + completion_tokens,
             "prompt_tokens_details": prompt_details,
         }
-        # Mirror output_tokens_details (reasoning_tokens) into completion_tokens_details for SDKs.
         out_details = last_usage.get("output_tokens_details")
         if isinstance(out_details, dict) and out_details:
             usage_block["completion_tokens_details"] = dict(out_details)

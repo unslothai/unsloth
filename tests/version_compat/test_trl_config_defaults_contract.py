@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Unsloth's TRL config overrides must cover only intended defaults, since stale ones drift silently."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ import math
 import pytest
 
 
-# daily-fresh-fetch collects this directory with only pytest installed.
+# daily-fresh-fetch installs only pytest here.
 if importlib.util.find_spec("torch") is None:
     pytest.skip("torch not installed", allow_module_level = True)
 
@@ -75,7 +74,7 @@ def _pristine(cls):
 
 
 def _trl_config(cls, **kwargs):
-    """TRL's own config. It turns bf16 on by default, which transformers refuses on a host without such a GPU."""
+    """TRL turns bf16 on, which transformers refuses without a bf16 GPU."""
     from transformers.utils import is_torch_bf16_gpu_available
 
     if not is_torch_bf16_gpu_available():
@@ -87,7 +86,7 @@ GRPO_TRL_FLOOR = "0.20.0"
 
 
 def _skip_if_trl_is_the_mlx_shim(trl):
-    # On Apple Silicon unsloth swaps trl.SFTConfig for an MLX alias, so there are no TRL defaults.
+    # On Apple Silicon unsloth aliases trl.SFTConfig to MLX, losing TRL defaults.
     if getattr(getattr(trl, "SFTConfig", None), "__name__", "") == "_MLXSFTConfig":
         pytest.skip("trl is unsloth's MLX shim on this platform")
 
@@ -139,7 +138,7 @@ def test_only_intended_defaults_differ_from_trl(name):
         f.name: (getattr(ours, f.name, None), getattr(theirs, f.name, None))
         for f in dataclasses.fields(theirs)
         if f.name not in INTENDED
-        and not (f.name == "use_cpu" and theirs.use_cpu)  # only _trl_config sets it
+        and not (f.name == "use_cpu" and theirs.use_cpu)
         and not f.name.endswith("_dir")
         and not _same(getattr(ours, f.name, None), getattr(theirs, f.name, None))
     }
@@ -148,7 +147,6 @@ def test_only_intended_defaults_differ_from_trl(name):
 
 @pytest.mark.parametrize("name", ["SFTConfig", "GRPOConfig"])
 def test_activation_checkpointing_kwargs_carry_the_reentrant_pin(name):
-    """Both checkpointing kwargs names hold Unsloth's use_reentrant=True pin, so neither is a silent drift."""
     cls = _config_cls(name)
     if cls is None or _pristine(cls) is cls:
         pytest.skip(f"Unsloth does not patch {name} on this TRL")
@@ -194,7 +192,6 @@ def test_other_loss_types_keep_trl_mask_default(loss_type):
 
 
 def test_trl_fields_the_overrides_key_on_are_unchanged():
-    """The loss-type overrides compare against these TRL defaults; a new spelling needs the overrides revisited."""
     fields = {f.name: f for f in dataclasses.fields(_pristine(_config_cls("GRPOConfig")))}
     assert fields["scale_rewards"].default in (True, "group"), fields["scale_rewards"].default
     assert fields["epsilon_high"].default is None, fields["epsilon_high"].default
@@ -232,7 +229,7 @@ def test_default_loss_type_is_trls_dapo():
 
 
 def test_default_dapo_keeps_trl_clip_and_truncation():
-    """Only an explicit loss_type="dapo" gets the paper's settings: masking truncated rows zeroes every update when all are."""
+    """Masking truncated rows zeroes every update when all rows are truncated."""
     _needs_loss_type("dapo")
     trl_default = _trl_config(_config_cls("GRPOConfig"))
     cfg = _grpo()
@@ -255,7 +252,7 @@ def test_explicit_beta_is_kept(loss_type, beta):
 
 
 def test_cispo_caps_the_is_weight_at_scalerl_epsilon_high():
-    """TRL clamps the CISPO weight at epsilon_high itself; its epsilon fallback (0.2) would cap every weight below 1."""
+    """TRL's epsilon_high fallback (0.2) would cap every CISPO weight below 1."""
     _needs_loss_type("cispo")
     cfg = _grpo(loss_type = "cispo")
     assert cfg.epsilon_high == 5.0

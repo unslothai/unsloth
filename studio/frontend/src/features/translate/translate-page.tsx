@@ -305,8 +305,7 @@ const PANE_HEIGHT =
   "min-h-52 max-h-[70dvh] sm:min-h-[calc(18rem*var(--ui-space-scale,1))] md:max-h-[max(18rem,calc(100dvh-10rem))]";
 const PANE_HEIGHT_WITH_PROMPT =
   "min-h-52 max-h-[60dvh] sm:min-h-[calc(13rem*var(--ui-space-scale,1))] md:max-h-[max(13rem,calc(100dvh-30rem))]";
-// The box clips and an inner element scrolls: a scrollbar on the box itself squares off its corners.
-// Its outline is an inset shadow, not a border, so the scrollbar reaches the box's very edge.
+// An inner element scrolls because a scrollbar on the box would square its corners.
 const SOURCE_BOX =
   "glass-inset overflow-hidden rounded-xl bg-background shadow-[inset_0_0_0_1px_var(--border)] dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:shadow-none";
 // A thin scrollbar keeps a margin beside its thumb; the scroller overhangs the box by that much.
@@ -724,41 +723,34 @@ function OtherModelPicker({
   const refreshLocalModels = inventory.refresh;
   const localRows = inventory.localModels.rows;
   const providers = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const namesVersion = useModelDisplayNamesVersion();
   // biome-ignore lint/correctness/useExhaustiveDependencies: learned display names arrive by version.
   const externalModels = useMemo<ComposerModelPickerSource["externalModels"]>(
     () =>
-      connectionsEnabled
-        ? providers
-            .filter((provider) => !isDecisionConnection(provider))
-            .flatMap((provider) =>
-              provider.models.map((model) => ({
-                id: buildExternalModelId(provider.id, model),
-                name: providerModelDisplayName(provider.providerType, model),
-                providerId: provider.id,
-                providerName: provider.name,
-                providerType: provider.providerType,
-              })),
-            )
-        : [],
-    [providers, connectionsEnabled, namesVersion],
+      providers
+        .filter((provider) => !isDecisionConnection(provider))
+        .flatMap((provider) =>
+          provider.models.map((model) => ({
+            id: buildExternalModelId(provider.id, model),
+            name: providerModelDisplayName(provider.providerType, model),
+            providerId: provider.id,
+            providerName: provider.name,
+            providerType: provider.providerType,
+          })),
+        ),
+    [providers, namesVersion],
   );
   const externalConnections = useMemo<
     ComposerModelPickerSource["externalConnections"]
   >(
     () =>
-      connectionsEnabled
-        ? providers.map((provider) => ({
-            id: provider.id,
-            name: provider.name,
-            providerType: provider.providerType,
-            availableModels: provider.availableModels,
-          }))
-        : [],
-    [providers, connectionsEnabled],
+      providers.map((provider) => ({
+        id: provider.id,
+        name: provider.name,
+        providerType: provider.providerType,
+        availableModels: provider.availableModels,
+      })),
+    [providers],
   );
   const hiddenIds = useMemo(() => nonTextModelIds(localRows), [localRows]);
   const loraModels = useMemo<LoraModelOption[]>(
@@ -788,7 +780,6 @@ function OtherModelPicker({
       lorasFromChatStore: true,
       externalModels,
       externalConnections,
-      connections: connectionsEnabled,
       browseOnly: true,
       hiddenIds,
       onPick,
@@ -815,7 +806,6 @@ function OtherModelPicker({
       loraModels,
       externalModels,
       externalConnections,
-      connectionsEnabled,
       hiddenIds,
       onPick,
       open,
@@ -1581,8 +1571,7 @@ export function TranslatePage() {
     return true;
   };
 
-  // Marking main on mount spares main:has(.translate-page), which Chromium re-matched per
-  // keystroke.
+  // Mark main on mount: Chromium re-matched main:has(.translate-page) on every keystroke.
   useLayoutEffect(() => {
     const host = document
       .querySelector(".translate-page")

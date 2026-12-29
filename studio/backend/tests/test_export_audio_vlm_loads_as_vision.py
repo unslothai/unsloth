@@ -44,7 +44,7 @@ def _load(
     multimodal = not is_vision if multimodal is None else multimodal
     _install_export_backend_stubs(monkeypatch)
     mod = _load_module("test_core_export_audio_vlm_vision", "core/export/export.py", monkeypatch)
-    # load_checkpoint imports it, and the stub core.export is no package to find it in.
+    # The stub core.export is not a package, so load this by hand.
     _load_module("core.export.fp32_decay", "core/export/fp32_decay.py", monkeypatch)
     text, vision, fast = _Loader(), _Loader(), _Loader()
     sys.modules["unsloth"].FastModel = fast
@@ -73,7 +73,7 @@ def _load(
 @pytest.mark.parametrize(
     "audio_type, is_vision, expect_vision",
     [
-        ("audio_vlm", True, True),  # LFM3-Omni, Gemma 3n/4
+        ("audio_vlm", True, True),
         (None, True, True),
         (None, False, False),
     ],
@@ -99,13 +99,13 @@ def test_audio_vlm_without_vision_takes_the_multimodal_load(monkeypatch, tmp_pat
 
 
 def test_audio_without_a_multimodal_class_keeps_the_text_load(monkeypatch, tmp_path):
-    # AudioFlamingo3: no vision tower, no AutoModelForMultimodalLM mapping; FastModel resolves it.
+    # AudioFlamingo3 has no vision tower or multimodal class mapping.
     backend, text, vision, fast = _load(monkeypatch, tmp_path, "audio_vlm", False, multimodal = False)
     assert (len(vision.calls), len(text.calls), len(fast.calls)) == (0, 1, 0)
 
 
 def test_an_inconclusive_vision_probe_keeps_the_text_load(monkeypatch, tmp_path):
-    # A transient probe failure reads as no vision; it must not send Gemma 3n / 4 to the multimodal class.
+    # A failed vision probe must not send Gemma 3n/4 to the multimodal class.
     backend, text, vision, fast = _load(
         monkeypatch, tmp_path, "audio_vlm", False, vision_known = False
     )

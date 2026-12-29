@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """Pure-torch reference dequantizers for ggml / GGUF types, bit-exact against llama.cpp gguf-py."""
 
 import functools
@@ -136,12 +126,7 @@ def row_bytes(ggml_type: int, cols: int) -> int:
     return (cols // block) * size
 
 
-# ---------------------------------------------------------------------------
-# Lookup tables, built once per device.
-# ---------------------------------------------------------------------------
-
-# Grids from gguf-py (MIT, llama.cpp): hex digits, each grid value packed into
-# 2 bits (3-entry maps) or 3 bits at a 4-bit stride (8-entry maps).
+# Grids from gguf-py (MIT, llama.cpp): hex digits, values packed in 2 bits or in 3 bits at a 4-bit stride.
 _IQ2XXS_HEX = (
     b"00000200050008000a00110014002000220028002a0041004400500058006100"
     b"6400800082008a00a20001010401100115014001840198010002020222028202"
@@ -547,14 +532,11 @@ def _table(name, device):
     return table
 
 
-# ---------------------------------------------------------------------------
-# Byte helpers. Blocks are (n_blocks, bytes_per_block) uint8; GGUF is little endian.
-# ---------------------------------------------------------------------------
+# Blocks are (n_blocks, bytes_per_block) uint8; GGUF is little endian.
 
 
 def _aligned(b, size):
-    # A one-row slice is already contiguous, so .contiguous() keeps its odd byte offset / stride; view(wider) refuses it.
-    # storage_offset() is a Dynamo graph break, so compiled graphs keep the plain .contiguous() path.
+    # A one-row slice counts as contiguous, so .contiguous() keeps an odd byte offset that view(wider) refuses.
     b = b.contiguous()
     if torch.compiler.is_compiling() or (
         b.storage_offset() % size == 0 and all(stride % size == 0 for stride in b.stride()[:-1])
@@ -592,9 +574,7 @@ def _sign_from_bits(bits):
     return torch.where(bits == 0, 1.0, -1.0).to(torch.float32)
 
 
-# ---------------------------------------------------------------------------
 # Per-type dequantizers: (n_blocks, bytes) uint8 -> (n_blocks, block) float32.
-# ---------------------------------------------------------------------------
 
 
 def _deq_f32(b):
@@ -997,17 +977,7 @@ def dequantize_gguf(
     return out.reshape(shape)
 
 
-# CPU training / inference on packed GGUF weights decodes every frozen weight twice per step (forward and dX). The
-# eager decoders run ~10 elementwise ops over fp32 intermediates, which costs more than the matmul they feed
-# (Q4_K 3072 x 1024: 9.3 ms eager vs 0.8 ms compiled vs 3.0 ms for its 1024-token bf16 matmul, 4 threads).
-# Inductor's C++ backend fuses each decoder, its cast and the store into the output slice into one loop with bitwise
-# equal output. A type is compiled only once its eager decodes have cost more than a cold compile, then the faster of
-# the two decoders stays. Not on Windows: PyTorch's headers leave out the vectorized number conversions for MSVC, so
-# the compiled decoder loses there.
-# UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling (on
-# Windows too) and skips the comparison.
-# The graphs are static over fixed slices of _CPU_COMPILE_ELEMS elements and a quarter of that (the tail zero
-# padded): two graphs per type. A dynamic-shape graph ran about 2x slower (Q8_0 at one thread slower than eager).
+# A type is compiled only once its eager decodes cost more than a cold compile; by default not on Windows.
 _CPU_DECODERS = {}  # ggml type -> [eager seconds, {_compile_key: decoder} | None | False (eager for good)]
 _CPU_DECODER_LOCK = threading.Lock()
 _CPU_COMPILE_ELEMS = 1 << 20
@@ -1049,8 +1019,7 @@ def _msvc_available():
         return False
 
 
-# IQ4_NL / IQ4_XS decode 1.26-1.28x slower fused with the store (Inductor halves the vector width of their table
-# gather when storing into the output), so their graphs return the float32 tile and the store runs eagerly.
+# Inductor halves the vector width of the IQ4 table gather when it stores into the output directly.
 _DECODE_THEN_STORE = frozenset((GGML_TYPE_IDS["IQ4_NL"], GGML_TYPE_IDS["IQ4_XS"]))
 
 
@@ -1083,8 +1052,7 @@ def _writer(
     ggml_type,
     key = "",
 ):
-    """fn's decode written straight into the output slice (its dtype), so Inductor fuses the cast and the store:
-    no float32 tile to copy afterwards. One code object per type and key: a shared one hits the recompile limit (8)."""
+    """One code object per type and key: a shared one hits torch.compile's recompile limit (8)."""
     if ggml_type in _DECODE_THEN_STORE:
 
         def write(blocks):
@@ -1159,8 +1127,7 @@ def _call(
         for elems in (_CPU_COMPILE_ELEMS, _CPU_COMPILE_ELEMS // 4)
     )
     if 4 * n < small:
-        # Small decodes cost little eager; padding would decode over 4x the weight, and a one-block slice keeps odd
-        # byte offsets a compiled graph cannot view as wider ints (IQ3_XXS raised).
+        # A one-block slice keeps odd byte offsets that a compiled graph cannot view as wider ints.
         return _eager(fn, blocks, dtype, out)
     state = _CPU_DECODERS.get(ggml_type)
     if state is None:
@@ -1175,9 +1142,7 @@ def _call(
         with _CPU_DECODER_LOCK:
             if state[1] is None:
                 if _cpu_compile_possible():
-                    # Lookup tables built now, not inside the first trace: a table built while tracing breaks
-                    # the graph, and torch 2.6 then cannot trace the store and recompiles it on every call.
-                    # CPU device context: an ambient default device (meta, cuda) would build them elsewhere.
+                    # A table built while tracing breaks the graph, and torch 2.6 then recompiles the store on every call.
                     with torch.device("cpu"):
                         for name in _TABLE_BUILDERS:
                             _table(name, torch.device("cpu"))

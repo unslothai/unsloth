@@ -15,7 +15,6 @@ interface Bridge {
   messages: Messages | null;
 }
 
-/** Lets UI outside the chat runtime (the side panel) ask a character to reply or read the branch on screen. */
 export const useAskBridge = create<Bridge>(() => ({ threadId: null, ask: null, messages: null }));
 
 export function registerAsk(threadId: string, ask: Ask, messages: Messages): () => void {
@@ -25,12 +24,10 @@ export function registerAsk(threadId: string, ask: Ask, messages: Messages): () 
   };
 }
 
-/** The bridge's ask for this chat, or null while another chat (or none) is on screen. */
 export function useBridgedAsk(threadId: string | null | undefined): Ask | null {
   return useAskBridge((s) => (threadId && s.threadId === threadId ? s.ask : null));
 }
 
-/** Appends a hidden turn marker that asks one character to speak, then runs it. */
 export function useAskToReply(): Ask {
   const aui = useAui();
   return useCallback(
@@ -39,7 +36,7 @@ export function useAskToReply(): Ask {
       if (thread.getState().isRunning) return;
       const message: CreateAppendMessage = {
         role: "user",
-        // Persisted and exported as is; the prompt builder replaces it with its own instruction.
+        // Persisted and exported as is; the prompt builder swaps in its own instruction.
         content: [{ type: "text", text: `[${name}'s turn]` }],
         metadata: { custom: { roleplay: { kind: "turn", speakerId: characterId } } },
         runConfig: { custom: { [CHARACTER_SPEAKER_RUN_KEY]: characterId } },

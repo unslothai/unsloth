@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Padding-free off for fixed-signature forwards, and text training via the wrapped language model."""
 
 import inspect
 import os
@@ -15,8 +14,6 @@ from unsloth.models.vision import _inherit_gradient_checkpointing_support
 
 
 class _Fixed(nn.Module):
-    """The Phi-4 shape: named arguments only."""
-
     def forward(
         self,
         input_ids = None,
@@ -60,7 +57,6 @@ class _PeftLike(nn.Module):
 
 
 def test_fixed_signature_cannot_take_packed_seq_lengths():
-    """Without the gate this model was made padding-free."""
     assert _forward_accepts_packing_kwargs(_Fixed()) is False
 
 
@@ -119,7 +115,7 @@ class _CausalLM(PreTrainedModel):
 
 
 class _Wrapper(PreTrainedModel):
-    """The Nemotron-Omni shape: transformers' default False around a model that supports it."""
+    """Nemotron-Omni shape: default False around a model that supports checkpointing."""
 
     config_class = _Cfg
 
@@ -140,11 +136,10 @@ class _Wrapper(PreTrainedModel):
 
 
 def test_wrapper_refuses_gradient_checkpointing_on_its_own():
-    """Read transformers' own method past unsloth_zoo's wrapper of gradient_checkpointing_enable."""
+    """Bypass unsloth_zoo's wrapper to reach transformers' own method."""
     model = _Wrapper(_Cfg())
     assert model.supports_gradient_checkpointing is False
-    # Transformers >= 5.23 routes both public names through _activation_checkpointing_enable, where
-    # Unsloth's wrappers sit; unwrap whichever entry point they patched.
+    # Transformers >= 5.23 routes both public names through _activation_checkpointing_enable.
     name = next(
         (
             n
@@ -190,7 +185,7 @@ from unsloth.models.vision import _text_trainable_core, _required_non_text_input
 
 
 class _OmniWrapper(PreTrainedModel):
-    """The Nemotron-Omni shape: pixel_values has no default."""
+    """Nemotron-Omni shape: pixel_values has no default."""
 
     config_class = _Cfg
 
@@ -212,8 +207,6 @@ class _OmniWrapper(PreTrainedModel):
 
 
 class _VlmWrapper(_OmniWrapper):
-    """Every transformers VLM: image inputs default to None, so a text batch is fine."""
-
     def forward(
         self,
         input_ids = None,
@@ -231,7 +224,6 @@ def test_required_non_text_inputs_are_listed():
 
 
 def test_omni_wrapper_trains_its_language_model():
-    """Without the unwrap the wrapper was trained as is."""
     model = _OmniWrapper(_Cfg())
     core = _text_trainable_core(model)
     assert isinstance(core, _CausalLM)
@@ -261,7 +253,6 @@ def test_ambiguous_wrapper_is_left_alone():
 
 
 def test_multimodal_intent_keeps_the_wrapper(capsys):
-    """Without text_only the wrapper is kept and the hint names text_only = True."""
     model = _OmniWrapper(_Cfg())
     assert _text_trainable_core(model, text_intent = False) is model
     assert hasattr(model, "vision_model")
@@ -280,7 +271,6 @@ def test_opt_out_env_keeps_the_wrapper(monkeypatch):
 
 
 def test_core_carries_the_wrapper_loader_state():
-    """The core must carry the wrapper's bitsandbytes flags and device map."""
     model = _OmniWrapper(_Cfg())
     model.is_loaded_in_4bit = True
     model.is_quantized = True
@@ -306,7 +296,6 @@ def test_core_carries_the_wrapper_loader_state():
 
 
 def test_core_inherits_the_wrapper_dtype_and_repo_path():
-    """A sub-config with no dtype left bnb's compute dtype None (backward crashed), and no path broke adapter reloads."""
     model = _OmniWrapper(_Cfg())
     model.language_model.config = _Cfg()
     model.language_model.config.dtype = None
@@ -319,7 +308,6 @@ def test_core_inherits_the_wrapper_dtype_and_repo_path():
 
 
 def test_merged_save_of_a_text_core_is_refused(tmp_path):
-    """The merge re-reads the wrapper-layout shards: it wrote an unmerged or unloadable checkpoint."""
     from unsloth.save import unsloth_generic_save
 
     from peft import LoraConfig, get_peft_model
@@ -331,7 +319,6 @@ def test_merged_save_of_a_text_core_is_refused(tmp_path):
 
 
 def test_full_finetuned_text_core_saves_its_own_weights(tmp_path):
-    """No adapter to merge: the core writes its resident state_dict, which the refusal used to block."""
     from unsloth.save import unsloth_generic_save
 
     core = _text_trainable_core(_OmniWrapper(_Cfg()))
@@ -348,7 +335,6 @@ def test_core_without_loader_state_gets_none_invented():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "bitsandbytes 4-bit needs a GPU")
 def test_peft_dispatches_the_4bit_lora_layer_on_the_core():
-    """Without the flags PEFT wraps a Linear4bit in the plain lora.Linear."""
     from transformers import AutoModelForCausalLM, BitsAndBytesConfig
     from peft import LoraConfig, get_peft_model
     import peft.tuners.lora.bnb as lora_bnb
@@ -409,7 +395,6 @@ def test_model_built_on_gradient_checkpointing_layer_is_recognised():
 
 
 def test_the_loader_carries_the_callers_text_intent_past_its_own_normalisation():
-    """loader.py passes the caller's own text_only as text_intent, not its normalised value."""
     import inspect
     from unsloth.models import loader, vision
 
@@ -420,13 +405,13 @@ def test_the_loader_carries_the_callers_text_intent_past_its_own_normalisation()
 
 
 def test_standard_tokenizer_fields_count_as_text_inputs():
-    """token_type_ids is supplied by the Trainer, so it is no reason to unwrap."""
+    """The Trainer supplies token_type_ids."""
     from unsloth.models.vision import _TEXT_BATCH_KEYS
     assert "token_type_ids" in _TEXT_BATCH_KEYS
 
 
 def test_a_required_cache_control_is_a_missing_text_input():
-    """A required cache_position is not supplied by the collator; input_ids is."""
+    """The collator supplies input_ids but not cache_position."""
     from unsloth.models.vision import _required_non_text_inputs
 
     def needs_cache(
@@ -452,7 +437,6 @@ def test_a_required_cache_control_is_a_missing_text_input():
 
 
 def test_non_bitsandbytes_quantizers_keep_their_own_dtype_handling(monkeypatch):
-    """GPTQ / HQQ / Quark refuse or special-case dtype casts; the shim must not take them over."""
     import unsloth.models.vision as vision
 
     called = []
@@ -472,7 +456,6 @@ def test_non_bitsandbytes_quantizers_keep_their_own_dtype_handling(monkeypatch):
 
 
 def test_core_keeps_the_wrapper_generation_config():
-    """generation_config.json lands on the wrapper; the child only had config defaults."""
     model = _OmniWrapper(_Cfg())
     from transformers import GenerationConfig
 
@@ -494,7 +477,7 @@ def test_adapter_save_spellings_of_a_text_core_are_not_refused(spelling, tmp_pat
 
 
 def test_full_finetuned_remote_child_core_is_refused(tmp_path):
-    """A remote-code child class is saved without auto_map or its modeling file: nothing could reload it."""
+    """A remote child class saves without auto_map or modeling file, so it cannot reload."""
     from unsloth.save import unsloth_generic_save
 
     core = _text_trainable_core(_OmniWrapper(_Cfg()))

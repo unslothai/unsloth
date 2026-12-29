@@ -42,14 +42,14 @@ def loads(request, results):
 
 
 def _files(load):
-    """The adapter files a load asked for. transformers < 5.18 also asks for config.json, which is left out."""
+    """transformers < 5.18 also asks for config.json, so it is left out."""
     files = [re.sub(r".*/resolve/[^/]+/", "", r) for r in load["requests"] if "/resolve/" in r]
     return [name for name in files if name != "config.json"]
 
 
 @pytest.mark.parametrize("name", ["again", "main after branch", "private again"])
 def test_a_cached_adapter_asks_for_no_file_twice(loads, name):
-    # PEFT asks whether the weights file exists; transformers < 5.18 cannot pin the config probe to a commit.
+    # transformers < 5.18 cannot pin PEFT's config probe to a commit.
     config = [] if loader_utils._hub_resolve_revision else ["adapter_config.json"]
     assert sorted(_files(loads[name])) == [*config, "adapter_model.safetensors"], loads[name]
 
@@ -97,11 +97,10 @@ def test_access_is_asked_again_with_the_callers_token(loads):
         assert loads[name]["tokens"] == ["hf_owner"]
     assert loads["private, other token"]["tokens"] == ["hf_other"]
     assert "is restricted" in loads["gated"]["error"]
-    # huggingface_hub < 1 reads the config from the cache, and the download step then finds files missing.
     for name in ("private, other token", "deleted"):
         texts = ("Repository Not Found", "incomplete snapshot")
         assert any(text in loads[name]["error"] for text in texts), loads[name]
     assert "Can't find 'adapter_config.json'" in loads["unknown revision"]["error"]
-    # transformers 4 guesses a config from a repo's name instead.
+    # transformers 4 guesses a config from a repo's name.
     if "error" in loads["no adapter_config"]:
         assert "Can't find 'adapter_config.json'" in loads["no adapter_config"]["error"]

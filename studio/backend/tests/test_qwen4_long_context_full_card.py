@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where Qwen4 just does not fit one NVIDIA card with its context, Auto stopped at 65,536 tokens, although a card with a little
-less free memory got more than twice as much. It now takes the longer context, but never for a smaller micro-batch."""
+"""Auto takes the longer context, but never for a smaller micro-batch."""
 
 from __future__ import annotations
 

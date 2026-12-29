@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""One new token of the cached DeepSeek-V4.1 as a recorded CUDA graph.
-
-A one-token step launches a few hundred small kernels per layer from Python, which takes far longer than the card needs
-for them. The step's shapes and addresses do not change within a generate call (decode_cache reserves its rows up front
-and updates them in place), so the first new token runs as usual and is recorded, and the later ones replay it.
-
-Outside the recording: the embedding, the n-gram rows (their table can be in RAM), the length counter and the output
-head. The first replay is compared bit for bit with the usual step. Whatever cannot be recorded runs as before and
-`STATS["refused"]` says why. UNSLOTH_DECODE_CUDA_GRAPHS=0 or UNSLOTH_DSV41_RECORD_TOKENS=0 turns it off."""
+"""One new token of the cached DeepSeek-V4.1 as a recorded CUDA graph; the first replay is checked bit for bit."""
 
 import collections
 import contextlib
@@ -30,7 +12,7 @@ import torch
 __all__ = ["TokenRecorder", "STATS"]
 
 STATS = {"recorded": 0, "replayed": 0, "refused": collections.Counter()}
-# The first new token is the usual step plus the recording, the second one runs both ways: fewer tokens gain nothing.
+# The first new token also records, the second runs both ways: fewer tokens gain nothing.
 MIN_TOKENS_LEFT = 6
 MAX_ROWS = 64
 _FREE_BYTES = 256 * 1024 * 1024
@@ -68,7 +50,6 @@ def _room(device):
 
 
 def _reason_not_to(model, x, cache):
-    """Why this generate call cannot record, None when it can."""
     from .. import _decode_graphs as graphs
 
     if os.environ.get("UNSLOTH_DSV41_RECORD_TOKENS", "1") == "0":
@@ -87,7 +68,7 @@ def _reason_not_to(model, x, cache):
         return "cache on several devices"
     if any(p.device != x.device for layer in model.layers for p in layer.parameters()):
         return "weights off the card"
-    # A recorded all_to_all runs on this rank only, and memory differs per rank: the others would wait for it.
+    # A recorded all_to_all runs on this rank only, so the other ranks would wait for it.
     if any(hasattr(p, "_unsloth_ep") for layer in model.layers for p in layer.parameters()):
         return "expert parallel"
     if any(hasattr(m, "_hf_hook") for layer in model.layers for m in layer.modules()):
@@ -100,8 +81,6 @@ def _reason_not_to(model, x, cache):
 
 
 class TokenRecorder:
-    """The recording of one generate call; belongs to its cache."""
-
     def __init__(self):
         self.graph = None
         self.inputs = ()
@@ -122,7 +101,7 @@ class TokenRecorder:
             buffer.copy_(tensor)
 
     def run(self, model, cache, step, x, rows):
-        """step(x, rows) -> hidden state of one new token; ``rows`` maps an n-gram layer to its table rows."""
+        """rows maps an n-gram layer to its table rows."""
         if self.refused is not None:
             return step(x, rows)
         if not self.asked:

@@ -85,6 +85,7 @@ class AssistantConfig(BaseModel):
     deepResearch: Optional[bool] = None
     codeTools: Optional[bool] = None
     knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
+    projectId: Optional[Annotated[str, Field(max_length = 128)]] = None
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None
@@ -149,6 +150,7 @@ class PersonaCreate(BaseModel):
     name: Name
     description: LongText = ""
     isDefault: bool = False
+    characterId: Optional[Id] = None
 
 
 class PersonaUpdate(BaseModel):
@@ -190,8 +192,8 @@ class CharacterChatCreate(BaseModel):
     reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
         default = None, max_length = 16
     )
-    # [firstMes, *alternateGreetings, *groupOnlyGreetings in a group] per character, resolved by
-    # the client (its clock and locale).
+    searchOpensLinks: bool = False
+    # Per character: first, alternate, then group-only greetings (in groups), resolved by the client.
     greetings: Optional[
         dict[Id, Annotated[list[LongText], Field(max_length = 2 * cards.MAX_GREETINGS + 1)]]
     ] = Field(default = None, max_length = db.MAX_CAST)
@@ -237,8 +239,7 @@ def _without_card(character: dict) -> dict:
 def _with_normalized_book(fields: dict) -> dict:
     # Same shape as an imported book, so the prompt builder and export never see a raw one.
     if fields.get("characterBook"):
-        # normalize_book reads extensions.position/depth before the top-level ones the editor sets;
-        # the round trip also turns NaN and Infinity, which cannot be served, into null.
+        # The export round trip lets editor position/depth win and turns NaN/Infinity into null.
         book = fields["characterBook"]
         if isinstance(book.get("entries"), list):
             book = cards.export_book(book)
@@ -532,7 +533,9 @@ def list_personas():
 @personas_router.post("", status_code = 201)
 def create_persona(payload: PersonaCreate):
     try:
-        return db.create_persona(payload.name, payload.description, payload.isDefault)
+        return db.create_persona(
+            payload.name, payload.description, payload.isDefault, payload.characterId
+        )
     except db.CharacterLimitReached as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
 
@@ -593,6 +596,7 @@ def create_character_chat(payload: CharacterChatCreate):
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
             reasoning_levels = payload.reasoningLevels,
+            search_opens_links = payload.searchOpensLinks,
             temporary = payload.temporary,
         )
     except db.PersonaNotFound:

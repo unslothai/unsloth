@@ -1,4 +1,4 @@
-"""Regression tests for installer shortcut icon selection and fallback behavior."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -141,7 +141,6 @@ def _wsl_packaged_icon_block() -> str:
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason = "bash is unavailable")
 def test_wsl_shortcut_reads_the_packaged_ico_out_of_site_packages(tmp_path):
-    """A WSL install that finds the .ico in site-packages must hand the shortcut script a Windows path."""
     dist = (
         tmp_path / "venv" / "lib" / "python3.12" / "site-packages" / "studio" / "frontend" / "dist"
     )
@@ -202,8 +201,7 @@ def test_wsl_shortcut_falls_back_when_the_ico_cannot_be_translated(tmp_path, shi
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "pwsh is unavailable")
 def test_windows_shortcut_prefers_the_packaged_icon_over_the_download(tmp_path):
-    """An irm|iex install has no $PSScriptRoot and so no $bundledIcon, which is where the
-    packaged .ico has to win."""
+    """An irm|iex install has no $bundledIcon, so the packaged .ico must win there."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     start = source.index("            $hasValidIcon = $false")
     end = source.index("            if (Test-Path -LiteralPath $iconPath) {", start)
@@ -226,7 +224,7 @@ def test_windows_shortcut_prefers_the_packaged_icon_over_the_download(tmp_path):
                 block,
             ]
         )
-        # run_pwsh: a pwsh killed at startup would read as the precedence being wrong.
+        # run_pwsh: a pwsh killed at startup would read as wrong precedence.
         return run_pwsh(
             ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
             check = True,
@@ -241,7 +239,6 @@ def test_windows_shortcut_prefers_the_packaged_icon_over_the_download(tmp_path):
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "pwsh is unavailable")
 def test_windows_packaged_icon_is_found_next_to_the_managed_python(tmp_path):
-    """Resolve one level too few or too many and nothing is found, so the icon is downloaded."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     start = source.index("            $packagedIcon = $null")
     end = source.index('            $iconUrl = "https://raw.githubusercontent.com', start)
@@ -276,9 +273,7 @@ def test_windows_packaged_icon_is_found_next_to_the_managed_python(tmp_path):
     reason = "pwsh and bash are both required",
 )
 def test_wsl_shortcut_script_copies_the_packaged_ico_instead_of_downloading(tmp_path):
-    """The half of the WSL path that runs under Windows, piped through bash because
-    install.sh writes it in an unquoted heredoc: a `$` that lost its backslash expands to
-    nothing and strips the path off Copy-Item, which no later check would catch."""
+    """Piped through bash: install.sh's unquoted heredoc expands any `$` that lost its backslash."""
     source = INSTALL_SH.read_text(encoding = "utf-8")
     start = source.index("\\$packagedIcon = '$_css_wsl_ico_win_ps'")
     end = source.index("\\$hasIcon = \\$false", start)

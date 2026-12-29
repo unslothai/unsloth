@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cancelled or crashed export leaves none of its temporary model copies on disk (a real killed child process)."""
-
 from __future__ import annotations
 
 import multiprocessing
@@ -19,7 +17,13 @@ for _path in (str(_TESTS_DIR), str(_TESTS_DIR.parent)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-_KINDS = ("gguf", "torchao", "hub_resave", "q4nx")
+_CORE_FOLDERS = {
+    "torchao": "unsloth-torchao-",
+    "gguf_lora": ".unsloth_gguf_dense_base_",
+    "hub_merged": ".unsloth-merged-",
+    "hub_compressed": ".unsloth-compressed-",
+}
+_KINDS = ("gguf", "hub_gguf", "hub_resave", "q4nx", *_CORE_FOLDERS)
 
 
 def _hang(folder, ready):
@@ -40,15 +44,21 @@ def _worker(kind, root, ready):
     root = Path(root)
     tempfile.tempdir = str(root / "tmp")
     patch = pytest.MonkeyPatch()
-    if kind == "gguf":
+    if kind in ("gguf", "hub_gguf"):
         from test_export_gguf_discovery import _backend
 
         class Model:
             def save_pretrained_gguf(self, folder, tokenizer, quantization_method):
                 _hang(folder, ready)
 
+            def push_to_hub_gguf(self, *args, **kwargs):
+                _hang(Path(tempfile.mkdtemp(prefix = "unsloth_gguf_")) / "model", ready)
+
         _, backend, save_dir, _ = _backend(patch, root, Model())
         harness._real_reap(patch, root)
+        if kind == "hub_gguf":
+            backend.export_gguf(None, "q4_k_m", push_to_hub = True, repo_id = "me/model", hf_token = "x")
+            return
         backend.export_gguf(str(save_dir), "q4_k_m")
         return
     backend = harness._CASES._non_mlx_backend(patch, "test_export_cancel_backend", [], {})
@@ -61,9 +71,9 @@ def _worker(kind, root, ready):
 
     def save_merged(folder, tokenizer, save_method, **kwargs):
         saves.append(folder)
-        if kind == "torchao":
-            # As unsloth.save does: a 16-bit merge in a temporary folder of its own.
-            _hang(Path(tempfile.mkdtemp(prefix = "unsloth-torchao-")) / "model", ready)
+        if kind in _CORE_FOLDERS:
+            parent = Path(folder).parent if kind == "gguf_lora" else None
+            _hang(Path(tempfile.mkdtemp(prefix = _CORE_FOLDERS[kind], dir = parent)) / "model", ready)
         if len(saves) == 2:
             _hang(folder, ready)
         (Path(folder) / "saved.safetensors").write_bytes(b"finished")
@@ -164,7 +174,7 @@ def test_a_gguf_kept_on_purpose_survives_the_workers_exit(tmp_path, monkeypatch)
     success, message, _ = backend.export_gguf(str(save_dir), "q4_k_m")
     assert not success and "move failed" in message
     reap.sweep_reap_staging(dead_pid = os.getpid())
-    kept = list(save_dir.glob("_tmp_model_*/model/*"))
+    kept = list(save_dir.glob("_tmp_model_*/*/*"))
     assert [p.name for p in kept] == ["Model.Q4_K_M.gguf"]
 
 

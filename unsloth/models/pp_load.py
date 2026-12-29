@@ -1,29 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-stage loading for pipeline parallelism: each rank reads only the decoder layers its stages keep.
-
-Inside `pipeline_sharded_loading(pp_mesh, schedule, config)` every transformers `from_pretrained` builds the
-model on meta, derives the split apply_pipeline_parallel will use (weights only, so later LoRA does not move
-it) and reads this rank's decoder layers plus the non-layer modules; the embedding only on the first stage's
-rank, the head only on the last's (a tied pair where either end lives). Every other weight is a storage-free
-zero-stride placeholder, so a model larger than one GPU can be split. apply_pipeline_parallel must use the
-same split (checked); a forward before it is refused. Weight-derived trainable tensors sync only from ranks
-that read the weight; weight-reading LoRA inits (PiSSA, OLoRA, MiCA, LoftQ, CorDA, LoRA-GA) skip placeholders
-and calibration-forward inits are refused. 16-bit and pre-quantized bitsandbytes 4-bit checkpoints (a 4-bit
-weight another rank owns is a storage-free Params4bit with its real QuantState shape).
-
-Quantizing on load (a bitsandbytes 4-bit BitsAndBytesConfig as quantization_config, transformers 5): transformers
-loads and quantizes this rank's owned tensors; an eligible off-stage one-to-one renamed tensor is never read. Under
-UNSLOTH_PP_SIZE it runs only when the whole 4-bit load would not fit the GPU (UNSLOTH_PP_SHARDED_LOAD=1 forces it,
-=0 keeps the full load).
-
-    mesh = init_device_mesh("cuda", (pp,), mesh_dim_names = ("pp",))
-    with pipeline_sharded_loading(mesh["pp"], schedule = "1f1b"):
-        model, tokenizer = FastLanguageModel.from_pretrained(name, load_in_4bit = False, ...)
-    model = FastLanguageModel.get_peft_model(model, ...)
-    pp = apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 4, schedule = "1f1b")
-"""
+"""Per-stage load: load_in_4bit = False, then apply_pipeline_parallel(model, mesh, n_microbatches = 4)."""
 
 from __future__ import annotations
 
@@ -93,8 +71,7 @@ def _placeholder_aware(name, original):
     def init(self, adapter_name, *args, **kwargs):
         if not base_is_placeholder(self):
             return original(self, adapter_name, *args, **kwargs)
-        # Another rank owns this layer: a zero placeholder would densify it; keep the global RNG in
-        # step with a full load (PEFT pissa_niter_N draws one sketch via torch.svd_lowrank).
+        # Another rank owns this layer: draw what PEFT pissa_niter_N would, to keep the global RNG in step.
         init_lora_weights = args[0] if args else kwargs.get("init_lora_weights")
         if (
             name == "pissa_init"
@@ -117,8 +94,7 @@ def _placeholder_aware(name, original):
 
 
 def install_placeholder_aware_lora_init():
-    """Wrap PEFT's weight-dependent LoraLayer initializers to skip pipeline_sharded_loading placeholders (a no-op
-    for every other layer). Idempotent; Unsloth's fast PiSSA / MiCA swap checks placeholders itself."""
+    """Wraps PEFT's weight-dependent LoRA initializers to skip placeholders of layers other ranks own."""
     try:
         from peft.tuners.lora.layer import LoraLayer
     except Exception:
@@ -154,9 +130,7 @@ def _split_for(model, mesh, schedule, config):
             "Unsloth: pipeline_sharded_loading does not split per-layer input tables (Gemma 4 E2B / E4B) yet; load "
             "the whole model, then apply_pipeline_parallel."
         )
-    # Trainability refusals wait for apply_pipeline_parallel (fresh loads are trainable).
-    # at_load: a VLM's text-only decision waits for the split (Trainer / UNSLOTH_PP_TEXT_ONLY); towers load whole.
-    # Aux check reads router modules only (present on every rank, meta or not).
+    # Trainability refusals wait for apply_pipeline_parallel: fresh loads are trainable.
     flags = [(p, p.requires_grad) for p in model.parameters()]
     for p, _ in flags:
         p.requires_grad_(False)
@@ -266,8 +240,7 @@ def _preload_info(model):
 
 
 def check_preloaded_split(model, pp_mesh, schedule, stages_per_rank, bounds, local_stages, parts):
-    """A pipeline_sharded_loading model must be split as loaded (other layers are placeholders). Returns the
-    loaded module or None."""
+    """The model must be split as loaded: layers other stages own are placeholders."""
     holder, info = _preload_info(model)
     if info is None:
         return None
@@ -290,8 +263,7 @@ def check_preloaded_split(model, pp_mesh, schedule, stages_per_rank, bounds, loc
 
 
 def loaded_by(parts, spec, pp, stages_per_rank, bounds):
-    """{id(parameter): pp ranks that read it} for params under a layer, embedding or head;
-    weight-derived trainable tensors sync only among those ranks, never from a placeholder."""
+    """{id(parameter): pp ranks that read it}; weight-derived tensors must never sync from a placeholder."""
     from .pp_schedules import stage_indices
 
     per_rank = [stage_indices(spec, r, pp, stages_per_rank) for r in range(pp)]
@@ -327,8 +299,7 @@ def pipeline_sharded_loading(
     schedule = "gpipe",
     config = None,
 ):
-    """Every transformers `from_pretrained` inside reads only this rank's pipeline stages (see the module
-    docstring). Pass apply_pipeline_parallel the same pp_mesh, schedule and config afterwards."""
+    """Pass apply_pipeline_parallel the same pp_mesh, schedule and config afterwards."""
     with _pipeline_loading(pp_mesh, schedule, config) as live:
         yield live
 
@@ -340,8 +311,7 @@ def _pipeline_loading(
     config,
     auto = False,
 ):
-    """pipeline_sharded_loading; `auto`: only checkpoints larger than the GPU (UNSLOTH_PP_SIZE), `pp_mesh` then
-    a callable returning it (read at the first from_pretrained)."""
+    """With `auto`, only checkpoints larger than the GPU are sharded; `pp_mesh` is then a callable returning it."""
     from .pp_schedules import schedule_spec
     from .tp_native import _sharded_from_pretrained, refuse_hf_distributed_kwargs
 
@@ -435,10 +405,7 @@ def _pipeline_loading(
 
 
 def _bnb4_on_load(cls, name, kwargs):
-    """This from_pretrained quantizes a not pre-quantized checkpoint to bitsandbytes 4-bit through a 4-bit
-    BitsAndBytesConfig (what Unsloth's loaders pass) on a transformers that sets every loaded tensor through
-    core_model_loading.set_param_for_module (5.x). Bare load_in_4bit / 8-bit kwargs and transformers 4.x keep
-    the previous behaviour (whole load under UNSLOTH_PP_SIZE, the refusal under pipeline_sharded_loading)."""
+    """Needs transformers 5.x, which sets every loaded tensor through set_param_for_module."""
     if kwargs.get("load_in_8bit") or kwargs.get("load_in_4bit"):
         return False
     asked = kwargs.get("quantization_config")
@@ -472,8 +439,7 @@ def _bnb4_on_load(cls, name, kwargs):
 
 
 def _quantized_load_bytes(name, kwargs):
-    """Bytes of a whole bitsandbytes 4-bit load of name: 2-D linear and 3-D expert weights ~0.53
-    bytes/param (codes + absmax) unless config skips them; packed/fp8 as stored, rest 16-bit."""
+    """4-bit weights take ~0.53 bytes/param (codes + absmax)."""
     import collections
     import math
 
@@ -562,9 +528,7 @@ def _gguf_sharded(state, name, kwargs):
 
 
 def _quantize_sharded(state, name, kwargs):
-    """Whether this 4-bit quantize-on-load reads per stage: always under pipeline_sharded_loading (unless
-    UNSLOTH_PP_SHARDED_LOAD=0); under UNSLOTH_PP_SIZE (auto) when UNSLOTH_PP_SHARDED_LOAD=1, or when the whole
-    4-bit load exceeds 90% of the free memory of some rank's GPU (a collective over the pp mesh)."""
+    """May run a collective over the pp mesh, so every rank must call it."""
     return _shard_by_size(state, kwargs, lambda: _quantized_load_bytes(name, kwargs))
 
 
@@ -650,10 +614,7 @@ def _quantized_placeholder(p, module):
 
 
 def _ties_embeddings(model, parts, names):
-    """Whether the lm_head shares the input embedding's weight once the load finishes. The quantize-on-load model is
-    built with tying off and set_param may already have replaced one end, so the parameter identity alone cannot tell:
-    the config's tie_word_embeddings plus the class's tied-weight declaration naming the head decide
-    (``_tied_weights_keys``: a {target: source} dict on transformers 5.x, a list of names on 4.x)."""
+    """Parameter identity alone cannot tell: set_param may already have replaced one tied end."""
     weight = getattr(parts.embed, "weight", None)
     if weight is not None and weight is getattr(parts.lm_head, "weight", None):
         return True
@@ -832,9 +793,7 @@ def _load_quantizing(
     }
 
     def stage_plan(model):
-        # The meta model as transformers built it (bitsandbytes Linear4bit already swapped in): the split
-        # apply_pipeline_parallel derives later (QuantState shapes give the same layer costs). Pure: the
-        # caller decides which plan it fills.
+        # Must match the split apply_pipeline_parallel derives later; pure, the caller decides which plan it fills.
         parts, spec, v, bounds, local = _split_for(model, mesh, schedule, config)
         owned = {i for k in local for i in range(*bounds[k])}
         holds_first, holds_last = 0 in local, len(bounds) - 1 in local
@@ -1182,8 +1141,7 @@ def load_pipeline_parallel(
     loader = None,
     **kwargs,
 ):
-    """`loader(model_name, **kwargs)` under pipeline_sharded_loading (default FastLanguageModel.from_pretrained,
-    16-bit). Returns what the loader returns; raises if no model went through the sharded path."""
+    """Runs `loader` (default FastLanguageModel.from_pretrained, 16-bit) under pipeline_sharded_loading."""
     if loader is None:
         from unsloth import FastLanguageModel
         loader = FastLanguageModel.from_pretrained

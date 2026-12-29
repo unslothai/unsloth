@@ -144,3 +144,114 @@ def test_a_dense_load_gives_the_stock_tensors(small_pieces, monkeypatch, tmp_pat
     assert list(stock) == list(fast)
     assert all(torch.equal(stock[name], fast[name]) for name in stock)
     assert fm._NAME_MAP == []
+
+
+HALF = [torch.bfloat16, torch.float16]
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dtype", HALF)
+@pytest.mark.parametrize("name", TYPES)
+def test_16_bit_is_what_the_float32_values_become(small_pieces, name, dtype):
+    data = _blocks(name, (3, 7, 256))
+    want = torch.from_numpy(gguf.dequantize(data, T[name]).copy()).to(dtype)
+    with fd.decode_to(dtype):
+        half = fd.dequantize_fast(data, T[name])
+    assert type(half) is fd.HalfArray and small_pieces
+    got = half.to_torch()
+    assert got.dtype == dtype and got.shape == want.shape
+    nan = want.isnan()
+    assert torch.equal(got.isnan(), nan)
+    assert torch.equal(got[~nan].view(torch.int16), want[~nan].view(torch.int16))
+    assert type(fd.dequantize_fast(data, T[name])) is np.ndarray
+
+
+def _half(shape = (4, 6), dtype = torch.bfloat16):
+    values = torch.arange(24, dtype = dtype).reshape(shape)
+    half = values.view(torch.uint16).numpy().copy().view(fd.HalfArray)
+    half.dtype_of_values = dtype
+    return half, values
+
+
+def test_16_bit_values_can_be_reshaped_but_not_read_as_numbers():
+    half, values = _half()
+    moved = half.reshape(2, 2, 6).swapaxes(1, 0).reshape(4, 6)
+    assert torch.equal(moved.to_torch(), values.reshape(2, 2, 6).transpose(1, 0).reshape(4, 6))
+    assert torch.equal(np.expand_dims(half, 1).to_torch(), values[:, None])
+    assert torch.equal(half.T.to_torch(), values.T) and torch.equal(
+        half[1:3].to_torch(), values[1:3]
+    )
+    assert torch.equal(fm._TorchTakesHalfArrays().from_numpy(fm._NUMPY_VIEW.copy(half)), values)
+    for read in (
+        lambda: half - 1,
+        lambda: np.log(half),
+        lambda: half.sum(),
+        lambda: half.astype(np.float32),
+        lambda: np.copy(half),
+        lambda: np.stack([half, half]),
+        lambda: np.array_split(half, 2),
+    ):
+        with pytest.raises(fd.NeedsFloat32):
+            read()
+
+
+def test_only_plain_processors_get_16_bit():
+    import transformers.modeling_gguf_pytorch_utils as module
+
+    table = fm._Processors(module.TENSOR_PROCESSORS, torch.bfloat16)
+    given = {}
+    with fd.decode_to(None):
+        for name in [*module.TENSOR_PROCESSORS, "qwen3"]:
+            assert table.get(name, module.TensorProcessor) is module.TENSOR_PROCESSORS.get(
+                name, module.TensorProcessor
+            )
+            given[name] = fd._WANTED.get() is torch.bfloat16
+    assert given["llama"] and given["qwen3"] and given["gemma2"]
+    assert not any(
+        given.get(name) for name in ("qwen2moe", "qwen3moe", "gpt_oss", "bloom", "gpt2", "mamba")
+    )
+    assert fd._WANTED.get() is None
+
+
+@pytest.mark.parametrize("why", ["16 bit", "arithmetic", "handed over"])
+@pytest.mark.parametrize("dtype", HALF)
+def test_a_16_bit_load_gives_the_stock_tensors(small_pieces, monkeypatch, tmp_path, dtype, why):
+    import inspect
+    import transformers.modeling_gguf_pytorch_utils as module
+    from transformers import AutoModelForCausalLM
+    from tests.test_gguf_packed_lora import _write_llama_gguf
+
+    if (
+        "torch_dtype"
+        not in inspect.signature(inspect.unwrap(module.load_gguf_checkpoint)).parameters
+    ):
+        pytest.skip("this Transformers converts the tensors later")
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+
+    def load():
+        return AutoModelForCausalLM.from_pretrained(
+            tmp_path, gguf_file = "tiny.gguf", dtype = dtype
+        ).state_dict()
+
+    stock = load()
+    halves, to_torch = [], fd.HalfArray.to_torch
+    monkeypatch.setattr(
+        fd.HalfArray, "to_torch", lambda self: (halves.append(1), to_torch(self))[1]
+    )
+    process = module.LlamaTensorProcessor.process
+
+    def processed(self, weights, name, **kwargs):
+        if why == "arithmetic" and name == "token_embd.weight":
+            weights = weights * 1
+        if why == "handed over" and name == "token_embd.weight":
+            kwargs["parsed_parameters"]["tensors"]["extra"] = torch.tensor(
+                weights.view(np.ndarray).copy()
+            )
+        return process(self, weights, name, **kwargs)
+
+    monkeypatch.setattr(module.LlamaTensorProcessor, "process", processed)
+    with gp._gguf_metadata_memo():
+        fast = load()
+    assert small_pieces and (halves or why == "arithmetic")
+    assert list(stock) == list(fast)
+    assert all(stock[n].dtype == fast[n].dtype and torch.equal(stock[n], fast[n]) for n in stock)

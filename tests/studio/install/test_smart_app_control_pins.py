@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins Windows to native builds Smart App Control was seen to accept."""
-
 import re
 from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -33,7 +32,7 @@ def _pins(file, name, platform, machine, python):
         ("win32", "AMD64", "3.13", ["==2.0.2"]),
         ("win32", "AMD64", "3.10", ["==2.0.2"]),
         ("win32", "ARM64", "3.13", ["==2.0.2"]),
-        # primp 2 needs Python 3.10; only Windows has Smart App Control.
+        # primp 2 needs Python 3.10; Smart App Control is Windows-only.
         ("win32", "AMD64", "3.9", []),
         ("linux", "x86_64", "3.13", []),
         ("darwin", "arm64", "3.13", []),
@@ -46,6 +45,18 @@ def test_web_search_on_windows_gets_a_primp_that_loads(file, platform, machine, 
 @pytest.mark.parametrize("python", ["3.12", "3.13", "3.14"])
 def test_chat_only_numpy_loads_on_windows_arm64(python):
     assert _pins("no-torch-runtime.txt", "numpy", "win32", "ARM64", python) == ["==2.5.5"]
+
+
+@pytest.mark.parametrize(
+    "machine, python, pins",
+    [
+        ("ARM64", "3.13", [">=17.0.0", "==19.1.0"]),
+        ("ARM64", "3.11", [">=17.0.0"]),  # 19.1.0 needs Python 3.12
+        ("AMD64", "3.13", ["<16"]),
+    ],
+)
+def test_pyav_on_windows_arm64_is_one_that_loads(machine, python, pins):
+    assert _pins("single-env/constraints.txt", "av", "win32", machine, python) == pins
 
 
 WINDOWS = [
@@ -82,7 +93,7 @@ def _exact(specifier):
     "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
 )
 def test_no_requirement_file_fights_the_windows_versions(env):
-    """Studio's steps read their file together with constraints.txt: two different versions fail the install."""
+    """Versions differing from constraints.txt fail the install."""
     fixed = dict(_live(_file_rows(REQUIREMENTS / "single-env" / "constraints.txt"), env))
     clashes = []
     for path in sorted(REQUIREMENTS.rglob("*.txt")):
@@ -116,3 +127,27 @@ def test_pip_limits_are_the_versions_of_studio(env):
         (top,) = [part.version for part in limit if part.operator == "<="]
         studio = [part.version for part in fixed[name] if part.operator in ("==", "<=")]
         assert studio == [top], f"{name}: pip up to {top}, Studio {studio}"
+
+
+@pytest.mark.parametrize(
+    "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
+)
+@pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
+def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
+    """Up to 2026.8.22, `unsloth.exe` loads PyYAML, which can block an update."""
+    allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
+    assert allowed.contains("6.0.3")
+    assert allowed.contains("6.0.5")
+
+
+@pytest.mark.parametrize("python", ["3.10", "3.11", "3.12", "3.13", "3.14"])
+def test_an_update_leaves_the_pydantic_of_an_older_installation(python):
+    """`unsloth.exe` loads pydantic-core; pydantic pins it exactly."""
+    (allowed,) = _pins("studio.txt", "pydantic", "win32", "AMD64", python)
+    allowed = SpecifierSet(allowed)
+    assert [v for v in ("2.12.5", "2.13.3", "2.13.4", "2.13.5", "2.14.4") if v in allowed] == [
+        "2.12.5",
+        "2.13.3",
+        "2.13.4",
+    ]
+    assert _pins("studio.txt", "pydantic", "linux", "x86_64", python) == ["==2.13.4"]

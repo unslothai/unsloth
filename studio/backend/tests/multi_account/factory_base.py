@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared factory vocabulary for the route isolation matrix: a factory names a seeder that creates the resource inside the acting account and returns the route's path parameters, with actor expectations defaulting to the isolation contract (owner and other account 404, unauthenticated 401/403, deactivated 401)."""
+"""Default actor expectations: owner/other 404, unauthenticated 401/403, deactivated 401."""
 
 from __future__ import annotations
 

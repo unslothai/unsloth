@@ -20,23 +20,21 @@ export interface LlamaServerLoadSettings extends ServerTuningValues {
   reasoningBudgetMessage?: string | null;
   nBatch?: number | null;
   nUbatch?: number | null;
-  /** undefined: this config never read them, so the route keeps the stored list. */
+  /** undefined keeps saved list */
   llamaExtraArgs?: string[] | null;
 }
 
-// Omit blank knobs: a sent null strips inherited flags via model_fields_set.
+// Omit blank: null strips inherited flags
 export function llamaServerLoadFields(
   settings: LlamaServerLoadSettings,
   target: {
     isGguf: boolean;
     isDiffusion: boolean;
     isMlx?: boolean;
-    /** The engine the load runs on; omitted means Studio's llama.cpp. */
     engine?: unknown;
   },
 ): Partial<LoadModelRequest> {
   const llamaServer = target.isGguf && !target.isDiffusion;
-  // Only llama.cpp reads a standalone Engram table; the saved pick stays for a switch back.
   const engramTable = llamaServer && !ggufOnManagedEngine(true, target.engine);
   const namedRuntimeScope = llamaServer && (target.engine == null || target.engine === "auto");
   if (namedRuntimeScope && settings.llamaRuntimeId !== undefined && !isRuntimeId(settings.llamaRuntimeId)) {
@@ -61,7 +59,6 @@ export function llamaServerLoadFields(
     reasoning_budget_message: budgeted
       ? (settings.reasoningBudgetMessage ?? "")
       : "",
-    // MLX reads the batch as its cap on a batched prefill and the micro-batch as its prefill step.
     ...((target.isGguf || mlx) && settings.nBatch != null
       ? { n_batch: settings.nBatch }
       : {}),
@@ -110,7 +107,6 @@ export function wireLoadRequest(
   };
 }
 
-// Forward every load field; an allow-list previously dropped settings that affect validation.
 export function validateRequestBody(
   payload: LoadModelRequest,
   hfToken: string | null,

@@ -39,12 +39,11 @@ function node(name: string, kids: Node[] = []): Node {
   return n;
 }
 
-// Codex review on #14172: the lifted title made every second move release the tooltip.
 test("a control keeps its title tooltip while the pointer moves over it", () => {
   const inner = node("inner");
   const button = node("button", [inner]);
   const panel = node("panel", [button]);
-  // The lifted button is skipped, so the hit resolves to a titled ancestor, or to nothing.
+  // The lifted button is skipped, so the hit is a titled ancestor or nothing.
   assert.equal(resolveTitleTarget(button, panel, true), button);
   assert.equal(resolveTitleTarget(button, null, true), button);
   assert.equal(resolveTitleTarget(button, inner, true), inner, "a titled child inside it still wins");
@@ -52,7 +51,7 @@ test("a control keeps its title tooltip while the pointer moves over it", () => 
   assert.equal(resolveTitleTarget(null, panel, false), panel);
 });
 
-// Codex review on #14172: lifting the title must not strip an icon button's only name.
+// Lifting a title must not strip an icon button's only name.
 test("a lifted title keeps its meaning for assistive tech", () => {
   const s = (labelled: boolean, named: boolean, described = false) => titleStandIn({ labelled, named, described });
   assert.equal(s(false, false), "aria-label", "icon-only: the title was its name");

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Causal attention on Radeon cards through Unsloth's own tiled kernels (large_head_attention.py).
-
-torch's flash attention on RDNA is slow for the calls training makes: K / V are repeated for grouped
-heads and each packed document is its own call. The tiled kernels read the kv heads in place and take
-a whole packed row at once. Only cards and head sizes that were timed use them; every other call,
-and every call on NVIDIA, runs as before. One small forward + backward is compared with fp32 math
-before the first use. UNSLOTH_ROCM_TILED_ATTENTION=0 turns this off, "all" tries every RDNA card.
-"""
+"""Causal attention on Radeon cards through Unsloth's own tiled kernels (large_head_attention.py)."""
 
 import os
 import weakref
@@ -16,7 +9,9 @@ import weakref
 import torch
 import torch.nn.functional as F
 
-__all__ = ["rocm_tiled_attention", "ROCM_TILED_STATS"]
+from ..rocm_build import is_rocm_torch
+
+__all__ = ["rocm_tiled_attention", "packed_rows_ready", "ROCM_TILED_STATS"]
 
 # refused: calls of a head size the kernels take, on a card that uses them, that torch had to run
 ROCM_TILED_STATS = {"calls": 0, "fallback": 0, "refused": 0}
@@ -24,11 +19,25 @@ _ENV = "UNSLOTH_ROCM_TILED_ATTENTION"
 _ARCHS = ("gfx1151", "gfx1200", "gfx1201")
 _RDNA = ("gfx103", "gfx110", "gfx115", "gfx120")
 _HEAD_DIMS = (64, 128)
+# Packed rows of Transformers' own attention (hf_packed_attention.py): head sizes timed per card.
+_PACKED_HEAD_DIMS = {
+    "gfx1151": (64, 128, 256, 512),
+    "gfx1200": (64, 128),
+    "gfx1201": (64, 128, 256, 512),
+}
 _MIN_LENGTH = 32
 _ARCH_OK = {}
 _CHECKED = {}
 _INTERVALS = [None]
 _KERNELS = []
+
+
+def _arch(index):
+    try:
+        arch = str(torch.cuda.get_device_properties(index).gcnArchName)
+    except Exception:
+        return ""
+    return arch.split(":", 1)[0].strip().lower()
 
 
 def _arch_ok(index):
@@ -37,11 +46,7 @@ def _arch_ok(index):
         return False
     key = (index, setting)
     if key not in _ARCH_OK:
-        try:
-            arch = str(torch.cuda.get_device_properties(index).gcnArchName)
-            arch = arch.split(":", 1)[0].strip().lower()
-        except Exception:
-            arch = ""
+        arch = _arch(index)
         _ARCH_OK[key] = arch in _ARCHS or (setting == "all" and arch.startswith(_RDNA))
     return _ARCH_OK[key]
 
@@ -93,9 +98,7 @@ def _dense_intervals(batch, total, sliding_window, device):
 
 
 def _mask_intervals(mask, batch, total, sliding_window):
-    """The keys each row of a padded causal batch may see as one range [lo, hi], int32 [batch, total],
-    or None where they are not one. 2D: a padding mask [batch, total] (1 = real token); 4D: a boolean
-    or additive mask. As the SDPA route does, a row that may see nothing sees itself."""
+    """Keys each row may see as one range [lo, hi], int32 [batch, total], or None where they are not one."""
     if mask.dim() == 4:
         from .large_head_attention import intervals_from_mask
 
@@ -175,6 +178,19 @@ def _self_check(device, dtype, head_dim):
     return passed
 
 
+def packed_rows_ready(device_index, dtype, head_dim):
+    """Whether packed rows of this head size run on Unsloth's kernels: a timed Radeon whose check passed."""
+    if (
+        not is_rocm_torch(torch)
+        or dtype not in (torch.float16, torch.bfloat16)
+        or not _arch_ok(device_index)
+        or head_dim not in _PACKED_HEAD_DIMS.get(_arch(device_index), _HEAD_DIMS)
+        or _kernels() is None
+    ):
+        return False
+    return _self_check(torch.device("cuda", device_index), dtype, head_dim)
+
+
 def rocm_tiled_attention(
     Q,
     K,
@@ -185,8 +201,7 @@ def rocm_tiled_attention(
     sliding_window = None,
     scale = None,
 ):
-    """Causal attention, Q [B, H, T, D], K / V [B, H_kv, T, D] -> [B, T, H, D]; cu_seqlens packs one
-    row into documents, attention_mask pads a batch. None when this call has to run through torch's attention."""
+    """Q [B, H, T, D], K / V [B, H_kv, T, D] -> [B, T, H, D]; None when torch's attention has to run the call."""
     if not (Q.is_cuda and Q.dim() == 4 and Q.shape[-1] in _HEAD_DIMS and _arch_ok(Q.device.index)):
         return None
     out = _tiled(Q, K, V, cu_seqlens, attention_mask, sliding_window, scale)

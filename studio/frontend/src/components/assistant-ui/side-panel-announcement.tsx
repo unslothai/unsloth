@@ -3,27 +3,29 @@
 
 import "@/i18n/en/surfaces";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
-import { usePlusMenuHintOnScreen } from "@/components/assistant-ui/plus-menu-hint";
-import { Button } from "@/components/ui/button";
+import { AnnouncementCard } from "@/components/announcement-card";
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  dismissSidePanelIntro,
+  useSidePanelIntroDone,
+} from "@/components/assistant-ui/side-panel-intro";
 import {
-  AUTH_SESSION_CLEARED_EVENT,
-  AUTH_SESSION_STORED_EVENT,
-} from "@/features/auth";
+  Backdrop,
+  Bar,
+  EDGE,
+  FEATURE_ICON,
+  INSET,
+  Icon,
+  IntroDialog,
+  SHEET,
+} from "@/components/intro-dialog";
 import {
   useBrowserPanelAvailable,
   useBrowserPrefsStore,
   useBrowserStore,
 } from "@/features/browser";
+import { CreateAnnouncement } from "@/features/create/create-announcement";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { type TranslationKey, useT } from "@/i18n";
-import { browserAccountKey } from "@/lib/account-transition";
 import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
@@ -34,7 +36,6 @@ import { cn } from "@/lib/utils";
 import {
   ArrowTurnBackwardIcon,
   ArrowUp02Icon,
-  Cancel01Icon,
   CheckListIcon,
   ComputerTerminal01Icon,
   Layers01Icon,
@@ -54,107 +55,12 @@ import {
   SparklesIcon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import {
-  type FC,
-  type ReactNode,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-
-// Kept across sign-ins and resets: only the X hides it.
-const DISMISSED_PREFIX = "unsloth_side_panel_intro_dismissed:";
-
-function dismissedKey(): string {
-  return DISMISSED_PREFIX + browserAccountKey();
-}
-
-const listeners = new Set<() => void>();
-
-function readDismissed(): boolean {
-  try {
-    return localStorage.getItem(dismissedKey()) === "true";
-  } catch {
-    return true;
-  }
-}
-
-function dismiss(): void {
-  try {
-    localStorage.setItem(dismissedKey(), "true");
-  } catch {
-    // storage unavailable
-  }
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(DISMISSED_PREFIX)) {
-      listener();
-    }
-  };
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(AUTH_SESSION_STORED_EVENT, listener);
-  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, listener);
-  return () => {
-    listeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(AUTH_SESSION_STORED_EVENT, listener);
-    window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, listener);
-  };
-}
-
-const EDGE =
-  "ring-1 ring-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-edge-gain,1)),transparent)]";
-const SHEET = cn(EDGE, "bg-white shadow-[var(--popup-shadow)] dark:bg-card");
-const CLOSE =
-  "flex cursor-pointer items-center justify-center rounded-full bg-background/60 dark:bg-background/40 text-foreground/70 backdrop-blur-md transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const INSET =
-  "bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]";
-
-const Backdrop: FC<{ className?: string }> = ({ className }) => (
-  <span
-    className={cn(
-      "absolute inset-0 block overflow-hidden bg-[#97e8ca] dark:bg-[#1f3f35]",
-      className,
-    )}
-  >
-    <span className="absolute inset-0 block blur-[14px]">
-      <span className="absolute -top-[10%] -left-[10%] h-[45%] w-[55%] rounded-full bg-[#82e4b8] dark:bg-[#25513f] blur-[18px]" />
-      <span className="absolute -bottom-[15%] -left-[10%] h-[75%] w-[50%] rounded-full bg-[#abecdf] dark:bg-[#234a43] blur-[22px]" />
-      <span className="absolute -top-[45%] -right-[12%] h-[88%] w-[72%] rotate-[8deg] rounded-[50%] bg-[#e0f8e8] dark:bg-[#39695a] blur-[14px]" />
-      <span className="absolute top-[22%] left-[33%] h-[115%] w-[17%] -rotate-[34deg] rounded-[50%] bg-[#d9f6e2] dark:bg-[#335f50] blur-[12px]" />
-      <span className="absolute -top-[18%] left-[27%] h-[62%] w-[4%] -rotate-[38deg] rounded-[50%] bg-[#b5efbf] dark:bg-[#3f6d50] blur-[4px]" />
-      <span className="absolute top-[42%] left-[58%] h-[70%] w-[30%] rounded-full bg-[#89e3c6] dark:bg-[#1b3a32] blur-[20px]" />
-    </span>
-  </span>
-);
-
-const Bar: FC<{ className?: string }> = ({ className }) => (
-  <span
-    className={cn("block h-1.5 rounded-full bg-muted-foreground/20", className)}
-  />
-);
+import type { IconSvgElement } from "@hugeicons/react";
+import { type FC, type ReactNode, useRef, useState } from "react";
 
 const Bubble: FC<{ className?: string }> = ({ className }) => (
   <span
     className={cn("block h-6 shrink-0 self-end rounded-full", INSET, className)}
-  />
-);
-
-const Icon: FC<{ icon: IconSvgElement; className?: string }> = ({
-  icon,
-  className,
-}) => (
-  <HugeiconsIcon
-    icon={icon}
-    strokeWidth={1.75}
-    className={cn("size-3.5 shrink-0", className)}
   />
 );
 
@@ -634,40 +540,6 @@ const PAGES: readonly Page[] = [
   },
 ];
 
-const PageText: FC<{ page: Page; shown: boolean }> = ({ page, shown }) => {
-  const t = useT();
-  const Title = shown ? DialogTitle : "p";
-  const Description = shown ? DialogDescription : "p";
-  return (
-    <div
-      aria-hidden={!shown}
-      className={cn(
-        "flex flex-col gap-1.5 [grid-area:1/1]",
-        !shown && "invisible",
-      )}
-    >
-      <Title className="text-balance font-heading font-semibold text-[1.35rem] leading-tight tracking-[-0.02em]">
-        {t(`composerModelPicker.announcement.${page.title}`)}
-      </Title>
-      <Description className="text-pretty text-ui-14 leading-relaxed">
-        {t(`composerModelPicker.announcement.${page.description}`)}
-      </Description>
-      <ul className="mt-2.5 flex flex-col gap-2.5 text-foreground text-ui-13">
-        {page.features.map(([icon, text]) => (
-          <li key={text} className="flex items-start gap-3">
-            {icon ? (
-              <Icon icon={icon} className="mt-0.5 size-4 text-primary" />
-            ) : (
-              <PanelIcon className="mt-0.5 size-4 text-primary" />
-            )}
-            {t(`composerModelPicker.announcement.${text}`)}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-};
-
 const CARD_ICONS = [
   ListIcon,
   FilterHorizontalCircleIcon,
@@ -679,7 +551,7 @@ const CardArt: FC = () => (
     aria-hidden="true"
     className="absolute inset-y-0 end-0 block w-[calc(196px*var(--ui-space-scale,1))]"
   >
-    <Backdrop className="[mask-image:linear-gradient(to_right,transparent,black_60%)]" />
+    <Backdrop art="card" className="[mask-image:linear-gradient(to_right,transparent,black_60%)]" />
     <span
       className={cn(
         SHEET,
@@ -718,156 +590,69 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
 }) => {
   const t = useT();
   const source = useComposerModelPickerSource();
-  const dismissed = useSyncExternalStore(subscribe, readDismissed, () => true);
+  const introduced = useSidePanelIntroDone();
   const onboarding = useOnboardingStore((s) => s.pages !== null);
-  const underHint = usePlusMenuHintOnScreen();
   const panelAvailable = useBrowserPanelAvailable();
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
   const openPanelOnClose = useRef(false);
 
-  if (!source || source.browseOnly || source.selection || !panelAvailable) {
+  if (!source || source.browseOnly || source.selection) {
     return null;
   }
-
-  const page = PAGES[at];
-  const last = at === PAGES.length - 1;
-  const advance = () => {
-    if (!last) {
-      setAt(at + 1);
-      return;
-    }
-    openPanelOnClose.current = true;
-    setOpen(false);
-  };
+  if (introduced) {
+    return onboarding ? null : <CreateAnnouncement className={className} />;
+  }
+  if (!panelAvailable) return null;
 
   return (
     <>
-      {!dismissed && !onboarding && (
-        <div
-          className={cn(
-            "flex justify-center px-2 fade-in slide-in-from-bottom-2 animate-in duration-500",
-            "[@media(max-height:34rem)]:hidden",
-            className,
-          )}
-          data-composer-announcement=""
-          data-under-hint={underHint ? "" : undefined}
-        >
-          <div className="relative w-full max-w-[calc(420px*var(--ui-space-scale,1))]">
-            <button
-              type="button"
-              onClick={() => {
-                setAt(0);
-                setOpen(true);
-              }}
-              className="announcement-surface glass-float-surface relative flex h-[calc(108px*var(--ui-space-scale,1))] w-full items-center overflow-hidden rounded-[calc(20px*var(--ui-space-scale,1))] bg-white ps-6 pe-[calc(168px*var(--ui-space-scale,1))] text-start shadow-[var(--composer-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-card"
-            >
-              <span className="flex min-w-0 flex-col gap-1">
-                <span className="font-heading font-semibold text-foreground text-ui-15 leading-tight tracking-[-0.01em]">
-                  {t("composerModelPicker.announcement.title")}
-                </span>
-                <span className="inline-flex items-center gap-0.5 text-muted-foreground text-xs">
-                  {t("composerModelPicker.announcement.learnMore")}
-                  <HugeiconsIcon
-                    icon={ChevronRightStandardIcon}
-                    strokeWidth={2}
-                    className="size-3.5 rtl:rotate-180"
-                  />
-                </span>
-              </span>
-              <CardArt />
-            </button>
-            <button
-              type="button"
-              onClick={dismiss}
-              aria-label={t("composerModelPicker.announcement.hideCard")}
-              className={cn(CLOSE, "absolute end-2.5 top-2.5 size-6")}
-            >
-              <Icon icon={Cancel01Icon} className="size-3" />
-            </button>
-          </div>
-        </div>
-      )}
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent
-          showCloseButton={false}
-          className="content-start gap-0 p-0 sm:max-w-[calc(31rem*var(--ui-space-scale,1))]"
-          onCloseAutoFocus={(event) => {
-            if (!openPanelOnClose.current) {
-              return;
-            }
-            openPanelOnClose.current = false;
-            event.preventDefault();
-            useBrowserStore.getState().openPanel();
+      {!onboarding && (
+        <AnnouncementCard
+          title={t("composerModelPicker.announcement.title")}
+          art={<CardArt />}
+          onOpen={() => {
+            setAt(0);
+            setOpen(true);
           }}
-        >
-          <DialogClose asChild={true}>
-            <button
-              type="button"
-              aria-label={t("common.close")}
-              className={cn(
-                CLOSE,
-                "absolute end-3 top-3 z-10 size-7 max-sm:fixed max-sm:top-[calc(0.75rem+var(--studio-window-chrome-top,0px))]",
-              )}
-            >
-              <Icon icon={Cancel01Icon} />
-            </button>
-          </DialogClose>
-          <div
-            aria-hidden="true"
-            className="relative h-[calc(248px*var(--ui-space-scale,1))] select-none overflow-hidden"
-          >
-            <Backdrop />
-            <div
-              key={at}
-              className="absolute inset-0 motion-safe:fade-in motion-safe:slide-in-from-bottom-2 motion-safe:animate-in motion-safe:duration-300"
-            >
-              {page.scene}
-            </div>
-          </div>
-          <div aria-live="polite" className="grid px-7 pt-6">
-            {PAGES.map((each, index) => (
-              <PageText key={each.title} page={each} shown={index === at} />
-            ))}
-          </div>
-          <div className="flex items-center justify-between px-7 pt-7 pb-6">
-            <div className="-ms-1.5 flex">
-              {PAGES.map(({ title }, index) => (
-                <button
-                  key={title}
-                  type="button"
-                  onClick={() => setAt(index)}
-                  aria-label={t("composerModelPicker.announcement.page", {
-                    page: index + 1,
-                  })}
-                  aria-current={index === at ? "step" : undefined}
-                  className="group/dot flex h-6 cursor-pointer items-center rounded-full px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <span
-                    className={cn(
-                      "block h-1.5 rounded-full transition-all duration-300",
-                      index === at
-                        ? "w-5 bg-foreground"
-                        : "w-1.5 bg-muted-foreground/30 group-hover/dot:bg-muted-foreground/60",
-                    )}
-                  />
-                </button>
-              ))}
-            </div>
-            <Button
-              variant="dark"
-              size="hero"
-              className="gap-2 px-5 py-2 text-ui-14"
-              onClick={advance}
-            >
-              {last ? <PanelIcon className="size-4" /> : null}
-              {last
-                ? t("browser.surfaces.openPanel")
-                : t("composerModelPicker.announcement.next")}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+          onDismiss={dismissSidePanelIntro}
+          className={className}
+        />
+      )}
+      <IntroDialog
+        open={open}
+        onOpenChange={setOpen}
+        pages={PAGES.map(({ title, description, features, scene }) => ({
+          id: title,
+          title: t(`composerModelPicker.announcement.${title}`),
+          description: t(`composerModelPicker.announcement.${description}`),
+          features: features.map(([icon, text]) => ({
+            icon: icon ?? <PanelIcon className={FEATURE_ICON} />,
+            text: t(`composerModelPicker.announcement.${text}`),
+          })),
+          scene,
+        }))}
+        at={at}
+        onAt={setAt}
+        finish={
+          <>
+            <PanelIcon className="size-4" />
+            {t("browser.surfaces.openPanel")}
+          </>
+        }
+        onFinish={() => {
+          openPanelOnClose.current = true;
+          setOpen(false);
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!openPanelOnClose.current) {
+            return;
+          }
+          openPanelOnClose.current = false;
+          event.preventDefault();
+          useBrowserStore.getState().openPanel();
+        }}
+      />
     </>
   );
 };

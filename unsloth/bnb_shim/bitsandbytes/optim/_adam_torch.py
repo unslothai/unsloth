@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes' Adam / AdamW updates in plain torch (CPU tensors, GPUs without Triton, a failed
-Triton launch). Same algorithm and state layout as the Triton kernels in
-unsloth/kernels/adam8bit_blockwise.py, with IEEE float32 ops instead of bitsandbytes' fast-math
-ones, so a value can differ from bitsandbytes in the last bit (and a code sitting on a midpoint
-by one step). `compute_dtype=torch.float64` evaluates the same update in float64 (the oracle the
-tests compare both against). Decoupled weight decay applies before the step unless
-UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's order), as in the Triton kernels."""
+"""bitsandbytes' Adam in torch; keep algorithm and state layout as in kernels/adam8bit_blockwise.py."""
 
 import os
 
@@ -23,7 +17,7 @@ __all__ = [
 BLOCKSIZE = 256
 # Blocks per chunk, bounding the float temporaries on large weights.
 _CHUNK_BLOCKS = 1 << 14
-# Weights stepped as one, up to this many elements: a launch per weight and operation costs more than the maths.
+# Max elements of small weights stepped as one, since per-weight launches cost more than the maths.
 _MANY = 1 << 20
 
 
@@ -40,8 +34,7 @@ def _scalars(step, lr, beta1, beta2, weight_decay, dtype, device):
 
 
 def _boundaries(code, signed):
-    """x takes the code number of boundaries below it. They are the midpoints of bitsandbytes' search, which ends
-    on an even code and moves off it only strictly past a midpoint: an exact midpoint goes to the even code."""
+    """x takes the number of boundaries below it; an exact midpoint goes to the even code, as in bitsandbytes."""
     upper = torch.cat((code[1:-1], code.new_ones(1)))  # its search starts with 1.0 as the upper end
     middle = (code[:-1] + upper) * 0.5
     below = torch.nextafter(middle, middle.new_full((), -float("inf")))
@@ -50,7 +43,7 @@ def _boundaries(code, signed):
 
 
 def quantize_2d_torch(code, x, signed):
-    """bitsandbytes' quantize_2D: the nearer of the sorted 256-entry code by midpoint. Returns int64 codes."""
+    """Nearest entry of the sorted 256-entry code by midpoint, as int64; NaN gives 0."""
     q = torch.bucketize(x.contiguous(), _boundaries(code, signed))
     return q.masked_fill_(torch.isnan(x), 0)
 
@@ -102,8 +95,7 @@ def adam_8bit_blockwise_torch(
     v_floor = False,
     decay_before = None,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. v_floor: a positive second
-    moment keeps a nonzero code, as the Triton kernels' V_FLOOR (8-bit embedding state)."""
+    """In place; v_floor: a positive second moment keeps a nonzero code, as the Triton kernels' V_FLOOR."""
     n = p.numel()
     if n == 0:
         return
@@ -168,7 +160,7 @@ def adam_8bit_blockwise_torch(
 
 
 def _side_by_side(tensors, pads, value):
-    """One flat copy, every tensor padded to whole blocks as adam_8bit_blockwise_torch pads one."""
+    """Pads each tensor to whole blocks, as adam_8bit_blockwise_torch does."""
     first = tensors[0]
     fill = first.new_full((BLOCKSIZE,), value)
     parts = []
@@ -185,8 +177,7 @@ def adam_8bit_many_torch(
     *scalars,
     v_floor = False,
 ):
-    """adam_8bit_blockwise_torch for many small weights of one device, dtype, code and hyperparameters, with the same
-    bits. members: (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2); scalars: step ... weight_decay."""
+    """members: (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2), all of one device, dtype and code."""
     while members:
         count = total = 0
         while count < len(members) and (not count or total + members[count][0].numel() <= _MANY):
@@ -234,8 +225,7 @@ def adam_32bit_torch(
     round_g = False,
     decay_before = None,
 ):
-    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no skip_zeros). update_scale: a 0-d
-    tensor multiplying the step size; round_g rounds the scaled gradient to its dtype (bnb 32-bit kernel)."""
+    """In place; update_scale: 0-d step size multiplier; round_g: round the scaled gradient to its dtype."""
     if p.numel() == 0:
         return
     cd = compute_dtype

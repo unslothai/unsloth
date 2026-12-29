@@ -198,6 +198,18 @@ def test_files_that_usually_hold_a_login_start_left_out(repo):
     assert ".npmrc" not in repo.sees("secret")[0]
 
 
+def test_a_private_or_large_file_on_a_cut_changes_list_is_known_as_one(repo, monkeypatch):
+    monkeypatch.setattr(project_git, "LARGE_FILE_BYTES", 100)
+    monkeypatch.setattr(project_git.project_files, "CHANGES_MAX", 3)
+    repo.stage({"z.bin": "x" * 101, "z.pem": "x"})
+    repo.write({"a.txt": "new", **{f"b{n}.bin": "x" * 101 for n in range(3)}})
+    repo.write({f"b{n}.pem": "x" for n in range(3)})
+    listed = project_git.project_files.git_changes(repo.path, counts = True)["changes"]
+    assert [change["path"] for change in listed] == ["a.txt", "z.bin", "z.pem"]
+    large, secret = repo.sees("large", "secret")
+    assert "z.bin" in large and "z.pem" in secret
+
+
 def test_a_refused_commit_changes_nothing(repo):
     repo.write(new_txt = "new")
     refused("changed", repo.commit, "x", None, NOBODY)
@@ -289,6 +301,7 @@ def test_a_push_address_shows_the_host_git_will_contact(repo):
     repo.git("remote set-url --push --add origin c.test:o/r")
     assert repo.sees("remoteUrl") == ["b.test/o/r, c.test/o/r"]
     assert project_git._redact("fatal: https://me:s@h/x denied") == "fatal: https://h/x denied"
+    assert project_git._redact("fatal: https://me:s@t@h/x denied") == "fatal: https://h/x denied"
 
 
 @posix_only
@@ -444,6 +457,9 @@ def test_a_refusal_names_the_real_cause():
         ("fatal: Unable to create '/x/index.lock': Permission denied", "unreadable", None),
         ("fatal: Unable to create '/x/index.lock': File exists.", "busy", None),
         ("git@github.com: Permission denied (publickey).", "auth", None),
+        ("fatal: Authentication failed for 'https://github.com/o/r/'", "sign_in", None),
+        ("fatal: Authentication failed for 'https://GitHub.com/o/r/'", "sign_in", None),
+        ("fatal: Authentication failed for 'https://github.com.evil.test/'", "auth", None),
         ("cannot lock ref 'a/b': 'a' exists; cannot create 'a/b'", "taken", None),
         ("fatal: unable to access 'https://h/': Failed to connect", "network", None),
         (rules, "remote_rules", "GH013: No.\n- Use a pull request."),
@@ -527,6 +543,17 @@ def test_undoing_a_discard_only_changes_files_that_have_not_moved_on(repo):
     repo.save("Another file", b_txt = "later")
     assert repo.restore(saved) == {"files": 2}
     assert repo.read("a.txt", "t.txt") == ["edited", "edited"]
+
+
+def test_a_staged_rename_rewritten_since_still_lists_and_commits_its_old_file(repo):
+    body = "".join(f"line {n}\n" for n in range(30))
+    repo.save("Old", old_txt = body, notes_md = "mine")
+    repo.git("mv old.txt new.txt")
+    repo.write(new_txt = "rewritten\n" * 30, notes_md = "changed")
+    listed = project_git.project_files.git_changes(repo.path, counts = True)["changes"]
+    repo.record(*(c["path"] for c in listed if c["path"] != "notes.md"))
+    assert repo.git("ls-tree --name-only HEAD").split() == ["a.txt", "b.txt", "new.txt", "notes.md"]
+    assert repo.dirty == "M notes.md"
 
 
 def test_a_rename_in_capitals_only_is_committed_discarded_and_undone(repo):

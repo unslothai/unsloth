@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Message-aware rolling context helpers for local chat inference."""
-
 from __future__ import annotations
 
 import json
+import operator
 import os
 import bisect
 import re
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, Optional
 
 _OMITTED_TOOL_EXCHANGE = "[Earlier tool exchange omitted from the rolling context window.]"
@@ -23,16 +23,24 @@ _COMPACTION_HEADROOM_RATIO = max(
 )
 
 
+def _priced_as_reported(part: Any) -> Any:
+    if not (isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part):
+        return part
+    if part["tokens"]:
+        return _image_stand_in(part["tokens"])
+    return {"type": "text", "text": part.get("content") or ""}
+
+
 def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset()) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
     countable = [
-        part
+        _priced_as_reported(part)
         for part in content
         if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES - priced)
     ]
-    if len(countable) == len(content):
+    if len(countable) == len(content) and all(map(operator.is_, countable, content)):
         return message
     copy = dict(message)
     copy["content"] = countable or ""
@@ -40,7 +48,7 @@ def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset
 
 
 _IMAGE_PART_TYPES = frozenset(("image_url", "input_image"))
-# One token per repeat on the tokenizers Studio serves, so N repeats count as N tokens (#14968).
+# One token per repeat on the tokenizers Studio serves (#14968).
 _IMAGE_STAND_IN_TOKEN = " the"
 
 
@@ -49,7 +57,6 @@ def _image_stand_in(tokens: int) -> dict:
 
 
 def _message_with_priced_images(message: dict, price_image: Callable[[dict], int]) -> dict:
-    """Counting copy only: replace images and priced audio with token stand-ins."""
     content = message.get("content")
     if not isinstance(content, list):
         return message
@@ -76,7 +83,6 @@ def _message_with_priced_images(message: dict, price_image: Callable[[dict], int
 def messages_with_priced_images(
     messages: list[dict], price_image: Callable[[dict], int]
 ) -> list[dict]:
-    """Keep the text and charge media with a known token price."""
     priced = [_message_with_priced_images(message, price_image) for message in messages]
     return messages if all(before is after for before, after in zip(messages, priced)) else priced
 
@@ -100,8 +106,6 @@ def estimate_message_tokens_with_priced_images(
 
 
 def image_dimensions(part: dict) -> Optional[tuple[int, int]]:
-    """(width, height) of an inline image part, or None when it cannot be read cheaply."""
-    # Chat Completions nests {"url": ...}; Responses' input_image carries the string directly.
     image = part.get("image_url")
     url = image.get("url") if isinstance(image, dict) else image
     if not isinstance(url, str) or not url.startswith("data:"):
@@ -176,9 +180,9 @@ def estimate_messages_tokens_dense(messages: list[dict]) -> int:
     return total
 
 
-# Base64/hex/minified JSON run 1.1-2.8 chars/token vs 3.3 for English; 64 since base64 wraps at 76.
+# Base64 wraps at 76, so a run of 64 catches it.
 _DENSE_RUN_CHARS = 64
-# Two characters per token, not one: stays below the measured cost of every sample, so no turn is over-priced.
+# Stays below the measured cost of every sample, so no turn is over-priced.
 _DENSE_RUN_CHARS_PER_TOKEN = 2
 _DENSE_RUN_RE = re.compile(r"\S{%d,}" % _DENSE_RUN_CHARS)
 
@@ -186,7 +190,6 @@ _DENSE_RUN_RE = re.compile(r"\S{%d,}" % _DENSE_RUN_CHARS)
 def estimate_messages_tokens_conservative(
     messages: list[dict], *, dense_ascii: bool = False
 ) -> int:
-    """Long unbroken runs are charged as blobs; ``dense_ascii`` charges all ASCII that way."""
     total = 0
     for message in messages:
         try:
@@ -206,7 +209,6 @@ def estimate_messages_tokens_conservative(
 
 
 def group_turns(messages: list[dict]) -> list[list[dict]]:
-    """Split messages into the turn groups the rolling window evicts as single units."""
     groups: list[list[dict]] = []
     for message in messages:
         starts_tool_exchange = message.get("role") == "assistant" and bool(
@@ -227,22 +229,45 @@ def group_turns(messages: list[dict]) -> list[list[dict]]:
 
 
 def goes_on_from_notes(message: dict) -> bool:
-    """The user turn Studio writes behind the notes of a cut thought."""
     from core.inference.tool_call_parser import continue_after_length_message
     return (
         message.get("role") == "user" and message.get("content") == continue_after_length_message()
     )
 
 
+class LoopNotice(dict):
+    """A user message that the tool loop wrote itself."""
+
+
+def with_content(message: dict, content) -> dict:
+    changed = {**message, "content": content}
+    return LoopNotice(changed) if isinstance(message, LoopNotice) else changed
+
+
+question_may_leave: ContextVar[bool] = ContextVar("question_may_leave", default = False)
+
+
+def is_loop_notice(message: dict) -> bool:
+    if message.get("role") != "user":
+        return False
+    if isinstance(source_of(message), LoopNotice):
+        return True
+    # A copy, or read back from a saved chat.
+    from core.inference.tool_call_parser import without_loop_notice
+
+    text = message.get("content")
+    return isinstance(text, str) and bool(text) and not without_loop_notice(text)
+
+
 def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
+    skipped = goes_on_from_notes if question_may_leave.get() else is_loop_notice
     for at in range(len(groups) - 1, -1, -1):
-        if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):
+        if any(m.get("role") == "user" and not skipped(m) for m in groups[at]):
             return at
     return None
 
 
 def window_groups(messages: list[dict]) -> list[list[dict]]:
-    """``group_turns``, with the notes of a cut thought beside the turn that goes on from them."""
     groups: list[list[dict]] = []
     for group in group_turns(messages):
         if goes_on_from_notes(group[0]) and groups:
@@ -256,7 +281,7 @@ def window_groups(messages: list[dict]) -> list[list[dict]]:
 
 
 class Shortened(dict):
-    """A shorter copy. What tracks messages by identity must not take its ``source`` for dropped."""
+    """A shorter copy; whatever tracks messages by identity must not take its ``source`` for dropped."""
 
     def __init__(self, message: dict, **shown):
         super().__init__(message, **shown)
@@ -264,6 +289,29 @@ class Shortened(dict):
 
     def __reduce__(self):
         return dict, (dict(self),)
+
+
+class SentAgain(dict):
+    """What stood in place of the first calls of a run, in the prompt that goes on from it."""
+
+
+class AskedAgain(Shortened):
+    """The request of such a run, with what was looked up for it."""
+
+
+class WithoutThought(Shortened):
+    def __init__(self, message: dict):
+        super().__init__(message)
+        self.pop("reasoning_content", None)
+        self.whole = message
+
+
+# Set while counting as if the template drops the thoughts of earlier turns.
+counted_without_thoughts: ContextVar[bool] = ContextVar("counted_without_thoughts", default = False)
+
+
+# (tokens of left look-ups, older turns restated): a replay must not refill their place with older turns.
+left_out: ContextVar[tuple[int, Optional[int]]] = ContextVar("left_out", default = (0, None))
 
 
 def source_of(message: dict) -> dict:
@@ -284,8 +332,6 @@ def truncate_oldest_messages(
     min_dropped: int = 0,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> tuple[list[dict], int]:
-    """Drop oldest turns, keeping system messages and the latest. ``min_dropped`` evicts past the
-    fit, so a boundary can be re-applied."""
     if not messages or (keep_ratio >= 1.0 and min_dropped <= 0):
         return messages, 0
 
@@ -300,7 +346,7 @@ def truncate_oldest_messages(
     dropped = 0
     protected_ids = protected_message_ids or set()
     latest_user_group = newest_users_group(groups)
-    # The newest notes are the only copy of a cut thought: each set is made from the ones before.
+    # The newest notes are the only copy of a cut thought.
     newest_notes = max(
         (
             index
@@ -336,6 +382,8 @@ def truncate_oldest_messages(
                 next_index += 1
         if not any(group_index in protected_groups for group_index in unit):
             eviction_units.append(unit)
+        elif is_loop_notice(groups[index][0]):
+            eviction_units += [[at] for at in unit[1:] if at not in protected_groups]
         index = next_index if starts_user_turn else index + 1
 
     dropped_groups: set[int] = set()
@@ -364,8 +412,7 @@ def truncate_oldest_messages(
 def messages_without_unpriced_media(
     messages: list[dict], priced: frozenset = frozenset()
 ) -> list[dict]:
-    """Text-only lower bound: ``/apply-template`` misses tokens the multimodal processor adds later.
-    The request still sends every media part. ``priced`` part types are kept: the caller counts them."""
+    """Lower bound without media but ``priced`` parts (caller counts them); the request still sends all media."""
     stripped = [_message_without_unpriced_media(message, priced) for message in messages]
     return (
         messages if all(before is after for before, after in zip(messages, stripped)) else stripped
@@ -383,11 +430,32 @@ def has_unpriced_media(messages: list[dict]) -> bool:
 
 
 def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
-    """Prompt tokens left after reply room; exported so recall and client share one formula."""
     if context_length <= 1:
         return context_length
     requested = max_tokens if max_tokens is not None and max_tokens > 0 else context_length
     return context_length - min(requested, max(1, context_length // 4))
+
+
+def reply_lends(
+    context_length: int,
+    max_tokens: Optional[int],
+    prompt_tokens: int = 0,
+) -> int:
+    """What a prompt may still borrow of the room kept for the reply."""
+    target = prompt_budget(context_length, max_tokens)
+    return (context_length - target) // 4 - max(0, prompt_tokens - target)
+
+
+def prompt_ceiling(
+    context_length: int,
+    max_tokens: Optional[int],
+    asked: Optional[tuple[int, Optional[int]]] = None,
+) -> int:
+    """The budget with what the reply lends; a caller's limit that had its whole room keeps it."""
+    target = prompt_budget(context_length, max_tokens)
+    window, limit = asked or (context_length, max_tokens)
+    kept = limit if limit and 0 < limit <= window // 4 else 0
+    return max(target, min(target + reply_lends(context_length, max_tokens), window - kept))
 
 
 # "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
@@ -414,7 +482,7 @@ def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> 
 def local_fit_limits(
     window: int, max_tokens: Optional[int], percent: Optional[int]
 ) -> tuple[int, Optional[int]]:
-    """Keeps the real window as context_length when the reply reserve alone moves the trigger (refusal wording reads it)."""
+    """Keeps the real window where possible: refusal wording reads it."""
     if not percent or window <= 1:
         return window, max_tokens
     target = prompt_trigger(window, percent)
@@ -426,7 +494,7 @@ def local_fit_limits(
 
 _RETRIEVAL_BUDGET_SHARE = 0.5
 
-# Small on purpose: missing the reserve is survivable, so this only rules out the stub-answer end.
+# Small on purpose: this only rules out stub answers.
 _RESCUE_REPLY_FLOOR_DIVISOR = 16
 
 
@@ -437,7 +505,6 @@ def retrieval_budget(
     *,
     reply_returns: bool = False,
 ) -> int:
-    """Retrieval room: at most half the budget with reply_returns, as the reply is protected."""
     target = prompt_budget(context_length, max_tokens)
     room = max(0, target - int(prompt_tokens or 0))
     if reply_returns:
@@ -445,10 +512,8 @@ def retrieval_budget(
     return room
 
 
-# Headroom for the tokenizer disagreeing with the character-based estimate that sized a result.
 _TOOL_RESULT_BUDGET_BUFFER = 0.99
 
-# Charged only when the result is really cut, never up front.
 _RESULT_NOTICE_RESERVE = 128
 
 
@@ -472,8 +537,7 @@ def turn_is_servable(
     *,
     buffer: float = _TOOL_RESULT_BUDGET_BUFFER,
 ) -> bool:
-    """Whether the next prompt fits given an EMPTY result. `tool_result_budget` clamps at zero,
-    which reads as cut-hard rather than as the refusal it is."""
+    """`tool_result_budget` clamps at zero, which hides that even an empty result cannot fit."""
     if context_length <= 1:
         return True
     return prompt_tokens + _RESULT_NOTICE_RESERVE + _reply_floor(context_length) <= context_length
@@ -489,20 +553,16 @@ def turn_overflow_tokens(context_length: int, prompt_tokens: int) -> int:
 
 
 def _reply_floor(context_length: int) -> int:
-    """Least reply room a turn must leave to be worth running. Not `prompt_budget`, which reserves
-    all of `max_tokens` and refused 3,504-token turns at a 4096 window; llama-server admits on
-    size alone (`n_tokens() >= n_ctx`)."""
+    """Not `prompt_budget`: reserving all of `max_tokens` refuses turns that llama-server admits."""
     return max(1, context_length // _RESCUE_REPLY_FLOOR_DIVISOR)
 
 
-# How much must be at stake before a receipt is worth the edit; below this the placeholder is a wash.
 _PATH_KEYS = frozenset({"path", "file_path", "filePath"})
 _RECEIPT_PATH_MAX_CHARS = 120
 
 _ARG_COMPACTION_FLOOR_CHARS = 1024
-# Not zero: a receipt is about 100 characters, so eliding anything shorter grows the call.
+# A receipt is about 100 characters, so eliding anything shorter grows the call.
 _ARG_COMPACTION_AGGREGATE_LEAF_FLOOR = 256
-# Matches the per-leaf floor: the same amount of window either way.
 _ARG_COMPACTION_TOTAL_FLOOR_CHARS = 1024
 
 
@@ -522,34 +582,30 @@ def _compacted_arguments(
     phrase: Optional[str] = None,
     reply: object = None,
 ) -> Optional[str]:
-    """Receipt replacing a completed call's arguments, or None to keep them; names the path, since a
-    bare [omitted] reads as failure and draws a retry of the same oversized write."""
+    """Names the path: a bare [omitted] reads as failure and draws a retry of the write."""
     # Not a default: the constant is defined below.
     phrase = phrase or _completed_phrase_for(name, reply)
     if not isinstance(arguments, str):
         return None
-    # Refused calls skip the floor (prompt already over); size check still stops growth.
+    # Refused calls skip the floor: the prompt is already over.
     refused = phrase == _REFUSED_PHRASE
     if not refused and len(arguments) < _ARG_COMPACTION_TOTAL_FLOOR_CHARS:
         return None
     try:
         parsed = json.loads(arguments)
     except Exception:
-        # Size-only receipt; worded from phrase so a REFUSED call is not replayed as run.
+        # Worded from phrase so a refused call is not replayed as run.
         _unparseable = json.dumps(
             {"_unsloth_compacted": f"{len(arguments)} chars {phrase.format(where = '')}"},
             ensure_ascii = False,
         )
-        # Checked here too: a short refused call could get a receipt longer than it replaces.
         return _unparseable if len(_unparseable) < len(arguments) else None
     if not isinstance(parsed, dict):
         return None
     path = parsed.get("path") or parsed.get("file_path") or parsed.get("filePath")
     elided = 0
 
-    # Chosen from the TOTAL so many medium edits still compact.
     _leaf_floor = (
-        # A refused call takes what it can get, floored only where a leaf is shorter than its receipt.
         _REFUSED_LEAF_FLOOR
         if refused
         else _ARG_COMPACTION_AGGREGATE_LEAF_FLOOR
@@ -558,21 +614,17 @@ def _compacted_arguments(
     )
 
     def _shrink(value: Any, key: str = "") -> Any:
-        """Elide every large string at any depth: `edit_file` takes an `edits` ARRAY, so content
-        sits at `edits[i].new_string`."""
         nonlocal elided
-        # Path keys are never elided: they name the file, and the receipt promises its content.
         if key in _PATH_KEYS:
             return value
         if isinstance(value, str) and len(value) >= _leaf_floor:
             elided += len(value)
-            # Path repeats per leaf only when cheaper than its field; always kept as is.
             where = (
                 f" to {path}"
                 if path and key not in _PATH_KEYS and len(str(path)) <= _RECEIPT_PATH_MAX_CHARS
                 else ""
             )
-            # `old_string` names text the edit REMOVED; the completed phrasing is true only of `new_string`.
+            # `old_string` names text the edit removed, so "already written" would be false.
             leaf_phrase = _COMPLETED_NEUTRAL_PHRASE if key == "old_string" else phrase
             return f"<{len(value)} chars {leaf_phrase.format(where = where)}>"
         if isinstance(value, dict):
@@ -588,24 +640,21 @@ def _compacted_arguments(
         compacted = json.dumps(kept, ensure_ascii = False)
     except Exception:
         return None
-    # Never grow the prompt to describe it: bulk spread over many small fields leaves nothing worth eliding.
     return compacted if len(compacted) < len(arguments) else None
 
 
-# A leaf shorter than its own receipt costs room to elide.
 _REFUSED_LEAF_FLOOR = 110
 _REFUSED_PHRASE = (
     "of arguments you sent, elided; this call was refused before it ran and nothing was written"
 )
 # Must not read as tool OUTPUT: the model concluded its file was mangled.
 _COMPLETED_PHRASE = "of arguments you sent, already written{where}; elided to save room. Not tool output; the file on disk holds it."
-# Neutral receipt for python, terminal, search, MCP; file wording said code arg was on disk.
+# Neutral, for non-file tools: file wording said code arg was on disk.
 _COMPLETED_NEUTRAL_PHRASE = (
     "of arguments you sent, elided to save room; the call already ran. Not tool output"
 )
 _FILE_WRITING_TOOLS = frozenset({"edit_file"})
 
-# Bracketed = leaf receipt, bare = `_unsloth_compacted` receipt for unparseable arguments.
 _RECEIPT_PHRASES = "|".join(
     re.escape(phrase).replace(r"\{where\}", rf"(?: to [^\n]{{1,{_RECEIPT_PATH_MAX_CHARS}}})?")
     for phrase in (_REFUSED_PHRASE, _COMPLETED_PHRASE, _COMPLETED_NEUTRAL_PHRASE)
@@ -638,10 +687,9 @@ def compaction_receipt_field(
     return None
 
 
-# Failed replies ran but missed the ask; file wording would claim a write that never landed.
 _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceback")
 
-# `_fit_result_to_room` swaps even an `Error: ...` for a stub without the markers above.
+# `_fit_result_to_room` replaces even an `Error: ...` with these stubs.
 _INCONCLUSIVE_REPLY_MARKERS = (
     "no context room left",
     "chars for the model;",
@@ -650,7 +698,6 @@ _INCONCLUSIVE_REPLY_MARKERS = (
 
 
 def _reply_proves_a_write(name: str, content: object) -> bool:
-    """Needs a file tool and a non-failure reply: the name alone misleads, as python can write."""
     if name not in _FILE_WRITING_TOOLS:
         return False
     if not isinstance(content, str):
@@ -667,7 +714,6 @@ def _completed_phrase_for(name: str, reply: object = None) -> str:
 
 
 def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[dict]:
-    """Compacts arguments of one just-run call even if protected; None, not the receipt: it is per tool."""
     return _compact_one_call(messages, call_id, None)
 
 
@@ -679,7 +725,6 @@ def ends_of_own_text(message: dict) -> dict:
     for key, mark in (("reasoning_content", ""), ("content", "[… omitted …]\n")):
         if not isinstance(message.get(key), str):
             continue
-        # A thought written into the answer stays closed.
         *thought, text = message[key].rsplit("</think>", 1)
         if len(text) > 2 * _THOUGHT_END_CHARS:
             end = text[-_THOUGHT_END_CHARS:]
@@ -697,12 +742,11 @@ def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
-    """Drop declined call's arguments, named as never sent; refusal replies still cost prompt."""
     return _compact_one_call(messages, call_id, _REFUSED_PHRASE)
 
 
 def _last_index_with_call(messages: list[dict], call_id: str) -> int:
-    """Call ids repeat across turns (call_0 each turn), so take only the last match."""
+    """Call ids repeat across turns."""
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.get("role") != "assistant":
@@ -729,7 +773,6 @@ def _compact_one_call(
     call_id: str,
     phrase: Optional[str] = None,
 ) -> list[dict]:
-    """Receipt worded by phrase; None lets the tool choose, as only file tools may claim disk."""
     if not call_id:
         return messages
     target = _last_index_with_call(messages, call_id)
@@ -763,9 +806,15 @@ def _compact_one_call(
     return out
 
 
-# A `role=tool` reply proves an ANSWER, not an execution: the approval gate answers a declined call with one.
-_DID_NOT_RUN_MARKERS = (
+# A `role=tool` reply proves an ANSWER, not an execution: the approval gate answers declined calls too.
+_DECLINED_MARKERS = (
     "the user declined to run this tool call",
+    "this tool call was not run",
+    "this call needs approval",
+    "this tool call was cancelled",
+)
+_DID_NOT_RUN_MARKERS = (
+    *_DECLINED_MARKERS,
     "could not be read",
     "nothing ran",
     "nothing was run",
@@ -781,8 +830,14 @@ def _reply_shows_execution(content: object) -> bool:
     return not any(marker in head for marker in _DID_NOT_RUN_MARKERS)
 
 
-def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]":
-    """Keyed by site not id: ids restart each turn; an old success vouched for a declined call."""
+def _reply_shows_a_decline(content: object) -> bool:
+    return isinstance(content, str) and content.strip().lower().startswith(_DECLINED_MARKERS)
+
+
+def _executed_call_sites(
+    messages: list[dict], shows: Callable[[object], bool] = _reply_shows_execution
+) -> "dict[tuple[int, str], object]":
+    """Keyed by site, not id: ids restart each turn."""
     pending: dict[str, list[int]] = {}
     executed: dict[tuple[int, str], object] = {}
     for index, message in enumerate(messages):
@@ -800,41 +855,56 @@ def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]
         sites = pending.get(str(call_id))
         if not sites:
             continue
-        # Newest pending: a stale older site under the same id would leave the real call uncompactable.
+        # Newest pending: an older site under the same id may be stale.
         site = sites.pop()
-        if _reply_shows_execution(message.get("content")):
+        if shows(message.get("content")):
             executed[(site, str(call_id))] = message.get("content")
     return executed
 
 
-def _compactable_calls(messages: list[dict], protect_last: int) -> list[tuple[int, int, str, int]]:
-    """(message index, call position, receipt, chars saved) per answered call, oldest first."""
+def _compactable_calls(
+    messages: list[dict],
+    protect_last: int,
+    declined: bool = False,
+) -> list[tuple[int, int, str, int]]:
+    """(message index, call position, receipt, chars saved) per finished call, oldest first, after any declined ones."""
     answered = _executed_call_sites(messages)
-    if not answered:
+    refused = _executed_call_sites(messages, _reply_shows_a_decline) if declined else {}
+    if not answered and not refused:
         return []
     limit = max(0, len(messages) - int(protect_last or 0))
     found: list[tuple[int, int, str, int]] = []
+    found_refused: list[tuple[int, int, str, int]] = []
     for index, message in enumerate(messages[:limit]):
         calls = message.get("tool_calls")
         if message.get("role") != "assistant" or not isinstance(calls, list):
             continue
         for position, call in enumerate(calls):
             function = call.get("function") if isinstance(call, dict) else None
-            if not isinstance(function, dict) or (index, str(call.get("id") or "")) not in answered:
+            if not isinstance(function, dict):
+                continue
+            site = (index, str(call.get("id") or ""))
+            was_refused = site in refused
+            if was_refused:
+                if len(str(function.get("arguments") or "")) < _ARG_COMPACTION_TOTAL_FLOOR_CHARS:
+                    continue
+            elif site not in answered:
                 continue
             replacement = _compacted_arguments(
                 str(function.get("name") or ""),
                 function.get("arguments"),
-                reply = answered[(index, str(call.get("id") or ""))],
+                _REFUSED_PHRASE if was_refused else None,
+                reply = answered.get(site),
             )
             if replacement is not None:
                 saved = len(str(function.get("arguments") or "")) - len(replacement)
-                found.append((index, position, replacement, saved))
-    return found
+                (found_refused if was_refused else found).append(
+                    (index, position, replacement, saved)
+                )
+    return found_refused + found
 
 
 def _newest_freeing(calls: list[tuple[int, int, str, int]], free_chars: int) -> int:
-    """How many of the newest calls it takes to save `free_chars` characters."""
     freed = taken = 0
     for *_, saved in reversed(calls):
         if freed >= free_chars:
@@ -872,16 +942,15 @@ def compact_completed_tool_arguments(
     *,
     protect_last: int = 0,
     free_chars: Optional[int] = None,
+    declined: bool = False,
 ) -> tuple[list[dict], int]:
-    """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
-    `free_chars` compacts newest first, so the cached prefix survives longest (#21522)."""
-    calls = _compactable_calls(messages, protect_last)
+    """Rewrites only the replayed copy; `free_chars` compacts newest first to keep the cached prefix (#21522)."""
+    calls = _compactable_calls(messages, protect_last, declined)
     if free_chars is not None:
         calls = calls[len(calls) - _newest_freeing(calls, free_chars) :]
     return _with_receipts(messages, calls)
 
 
-# Chars per token, roughly 3-4 for code and prose; the exact recount catches any shortfall.
 _ARG_CHARS_PER_TOKEN = 4
 
 
@@ -892,10 +961,8 @@ def compact_newest_tool_arguments(
     fits: Callable[[list[dict]], bool],
     protect_last: int = 0,
 ) -> tuple[list[dict], int]:
-    """Fewest newest calls that `fits` accepts, from the character estimate up; every call when none
-    does or no larger count was verified before a recount raised. No headroom: it moved the change
-    back past the checkpoints a hybrid model resumes from."""
-    calls = _compactable_calls(messages, protect_last)
+    """No headroom: it would move the change back past checkpoints a hybrid model resumes from."""
+    calls = _compactable_calls(messages, protect_last, declined = True)
     if not calls:
         return messages, 0
 
@@ -903,7 +970,7 @@ def compact_newest_tool_arguments(
         return _with_receipts(messages, calls[len(calls) - count :])
 
     def accepted(count: int) -> Optional[bool]:
-        """None when the recount raised: a failing tokenizer would fail every probe after it, slowly."""
+        """None when the recount raised: later probes would fail too."""
         try:
             return bool(fits(newest(count)[0]))
         except Exception:
@@ -913,7 +980,7 @@ def compact_newest_tool_arguments(
     verdict = accepted(estimate) if estimate < len(calls) else False
     if verdict:
         return newest(estimate)
-    # Bisect above a short estimate; `enough` stays verified or every call, so a raising recount stops there.
+    # `enough` is verified or every call, so a raising recount can stop here.
     short, enough = estimate, len(calls)
     while verdict is not None and enough - short > 1:
         middle = (short + enough) // 2
@@ -926,7 +993,7 @@ def compact_newest_tool_arguments(
 
 
 def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int]:
-    """Index of the first replaced message; compactions must keep the rest by identity."""
+    """Compactions must keep unchanged messages by identity."""
     for index, (old, new) in enumerate(zip(before, after)):
         if old is not new:
             return index
@@ -934,10 +1001,8 @@ def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int
 
 
 def _blamed_role(message: dict) -> str:
-    """Advice key is the role, except tool_calls turns, where a new reply is the wrong lever."""
     role = str(message.get("role") or "")
     if role == "assistant" and message.get("tool_calls"):
-        # Smaller-file advice only when a FILE dominates; python or MCP payloads cannot shrink.
         _dominant = None
         _dominant_size = -1
         for call in message.get("tool_calls") or []:
@@ -955,8 +1020,7 @@ def _blamed_role(message: dict) -> str:
 
 
 def _blamed_role_for_turn(messages: list[dict]) -> str:
-    """Blame the newest TURN, not the newest message: a `tool_calls` block renders only once
-    answered, so the reply's marginal cost includes the call's arguments."""
+    """A `tool_calls` block renders only once answered, so the reply's marginal cost includes the call."""
     if not messages:
         return ""
     latest = messages[-1]
@@ -966,7 +1030,6 @@ def _blamed_role_for_turn(messages: list[dict]) -> str:
     for message in reversed(messages[:-1]):
         role = str(message.get("role") or "")
         if role != "assistant":
-            # Anything between the call and this reply means the reply belongs to no call.
             if role == "tool":
                 continue
             break
@@ -977,7 +1040,6 @@ def _blamed_role_for_turn(messages: list[dict]) -> str:
             for call in message.get("tool_calls") or []
         ):
             break
-        # Only when the CALL is the bigger half: a dominant tool result still gets the tool advice.
         _call_chars = sum(
             len(str((call.get("function") or {}).get("arguments") or ""))
             for call in message.get("tool_calls") or []
@@ -993,7 +1055,6 @@ def _blamed_role_for_turn(messages: list[dict]) -> str:
 def _latest_turn_count(
     messages: list[dict], count_tokens: Callable[[list[dict]], int]
 ) -> tuple[int, bool]:
-    """Estimated when the template refuses a lone tool result; the floor is for counts only."""
     if not messages:
         return 0, False
     try:
@@ -1003,7 +1064,6 @@ def _latest_turn_count(
 
 
 def _shared_prompt_tokens(count_tokens: Callable[[list[dict]], int]) -> int:
-    """Measured token cost of an empty prompt (template, tools), subtracted from blame counts."""
     try:
         return max(0, int(count_tokens([])))
     except Exception:
@@ -1013,9 +1073,7 @@ def _shared_prompt_tokens(count_tokens: Callable[[list[dict]], int]) -> int:
 def _marginal_turn_count(
     fitted: list[dict], count_tokens: Callable[[list[dict]], int], irreducible_tokens: int
 ) -> Optional[int]:
-    """What the newest turn ADDED, by difference against the same prompt without it, so the floor
-    cancels. `irreducible_tokens` must be the count of `fitted`. None when the prefix cannot be
-    priced."""
+    """`irreducible_tokens` must be the count of `fitted`."""
     try:
         return int(irreducible_tokens) - int(count_tokens(list(fitted)[:-1]))
     except Exception:
@@ -1029,7 +1087,7 @@ def turn_diagnosis(
     irreducible_tokens: int,
     fitted: Optional[list[dict]] = None,
 ) -> dict[str, Any]:
-    """latest_turn_exact False means the two counts use different units and must not be compared."""
+    """latest_turn_exact False: the two counts use different units; do not compare them."""
     if not messages:
         return {
             "latest_turn_tokens": 0,
@@ -1040,19 +1098,17 @@ def turn_diagnosis(
     latest, exact = _latest_turn_count(messages, count_tokens)
     shared = _shared_prompt_tokens(count_tokens) if exact else 0
     if exact and latest <= shared:
-        # Gemma-4 renders a lone tool turn as nothing, so price it by difference, reported floor-inclusive.
+        # Gemma-4 renders a lone tool turn as nothing, so price it by difference.
         marginal = _marginal_turn_count(
             fitted if fitted is not None else messages, count_tokens, irreducible_tokens
         )
         if marginal is not None and marginal > 0:
             latest = marginal + shared
         else:
-            # Nothing countable: price the message JSON, no floor; the estimate carries none.
             latest = int(estimate_messages_tokens(messages[-1:]))
             shared = 0
-            # What is REPORTED is now the estimate, and that is what the flag describes.
             exact = False
-    # Never all of either side: a floor at or above them would leave no ratio to compare.
+    # A floor at or above either side would leave no ratio to compare.
     shared = max(0, min(shared, latest - 1, int(irreducible_tokens) - 1))
     return {
         "latest_turn_tokens": latest,
@@ -1063,7 +1119,6 @@ def turn_diagnosis(
 
 
 def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
-    """Overrides get the same ``[0, 0.9]`` clamp: a UI slider cannot drop the whole prompt."""
     if value is None:
         return None
     try:
@@ -1075,6 +1130,21 @@ def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
     return max(0.0, min(0.9, ratio))
 
 
+def estimated_once(messages: list[dict], estimate_message: Callable[[dict], int]) -> Callable:
+    """``estimate_message`` that measures each of ``messages`` once; they must stay alive and unchanged."""
+    sizes: dict[int, Optional[int]] = {id(message): None for message in messages}
+
+    def estimate(message: dict) -> int:
+        if id(message) not in sizes:
+            return estimate_message(message)
+        size = sizes[id(message)]
+        if size is None:
+            size = sizes[id(message)] = estimate_message(message)
+        return size
+
+    return estimate
+
+
 def _counted_overflow(
     messages: list[dict],
     target: int,
@@ -1082,11 +1152,7 @@ def _counted_overflow(
     estimate_message: Callable[[dict], int],
     protected_message_ids: Optional[set[int]] = None,
 ) -> Optional[tuple[list[dict], int, int]]:
-    """(window, dropped, tokens) for a newest window counted over target, else None.
-
-    Older turns only add tokens, so this proves the whole history overflows without rendering it (#21257);
-    a real count, since chars per token is unbounded (whitespace tokens) and templates drop past reasoning.
-    """
+    """Older turns only add tokens, so this proves overflow without a full render (#21257)."""
     if target <= 0:
         return None
     total = sum(estimate_message(m) for m in messages)
@@ -1102,7 +1168,7 @@ def _counted_overflow(
         if not dropped or not _renders_as_in_history(messages, window, alive):
             return None
         tokens = count_tokens(window)
-        # A filler turn the cut inserts is absent from the history; a whole prompt around one bounds its cost.
+        # A filler turn is absent from the history; a whole prompt around one bounds its cost.
         fillers = [m for m in window if id(m) not in alive]
         proven = tokens - (
             len(fillers) * count_tokens([{"role": "user", "content": "."}, fillers[0]])
@@ -1117,9 +1183,7 @@ def _counted_overflow(
 
 
 def _renders_as_in_history(messages: list[dict], window: list[dict], alive: set[int]) -> bool:
-    """Whether every kept turn renders as in the whole history: the history's own tail, with only
-    system, developer, user or filler turns kept ahead of it. An older assistant or tool turn kept
-    without the reply after it can render more (GPT-OSS shows a call's analysis once its final is gone)."""
+    """An older assistant or tool turn kept without the reply after it can render more (e.g. GPT-OSS analysis)."""
     kept = 0
     while (
         kept < len(window)
@@ -1154,11 +1218,11 @@ def fit_rolling_context(
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
-    """Drops oldest turns; reserve_tokens never affects trimming; sticky_dropped replays the boundary."""
     if context_length <= 1:
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
+    estimate_message = estimated_once(messages, estimate_message)
     fitted = list(messages)
     dropped_total = 0
     proof = _counted_overflow(
@@ -1175,7 +1239,7 @@ def fit_rolling_context(
             ),
         )
 
-    # Over budget: a saved boundary is branch-specific; rollback would evict a fitting chat.
+    # A saved boundary is branch-specific: it must not evict a chat that fits.
     if sticky_dropped > 0 and initial_tokens > prompt_target:
         candidate, dropped = truncate_oldest_messages(
             fitted,
@@ -1202,13 +1266,11 @@ def fit_rolling_context(
     if adopted:
         fitted, dropped_total, current_tokens = window, window_dropped, window_tokens
 
-    # Phase two: take a chunk out rather than skimming to the brim, so the boundary can stay put.
     trim_target = prompt_target
-    # Keyed on the ratio, not `headroom`, which is zeroed for threadless and incognito requests that chose nothing.
+    # Keyed on the ratio: `headroom` is also zero when the caller keeps no boundary.
     min_bite = True
     if current_tokens > prompt_target:
-        # Summed, not max()'d: the reserve is spent at once on recalled passages. Only for callers that can restore
-        # the boundary, since a deeper cut pays only if remembered.
+        # Summed, not max()'d: the reserve is spent at once on recalled passages.
         ratio = clamp_compaction_headroom_ratio(headroom_ratio)
         if ratio is None:
             ratio = _COMPACTION_HEADROOM_RATIO
@@ -1235,8 +1297,7 @@ def fit_rolling_context(
         dropped_total += dropped
         current_tokens = count_tokens(fitted)
     if adopted and current_tokens <= trim_target:
-        # Bites price turns by window density, which over-cuts a mixed history: refill the deepest cut that fits.
-        # Cuts snap to whole turns, so `upper` bounds the cut sizes not yet tried.
+        # Bites price turns by window density, which over-cuts a mixed history.
         lo, upper = window_dropped, dropped_total
         mid = upper - 1
         while upper - lo > 1:
@@ -1264,7 +1325,7 @@ def fit_rolling_context(
                 messages, context_length - 1, count_tokens, estimate_message, protected_message_ids
             )
             initial_tokens = max(initial_tokens, over[2]) if over else count_tokens(messages)
-        # Stay strictly under n_ctx (llama-server refuses at it); one token over loses history and answer.
+        # llama-server refuses at n_ctx, so stay strictly under it.
         reply_floor = min(
             max(1, context_length // _RESCUE_REPLY_FLOOR_DIVISOR),
             context_length - prompt_target,
@@ -1279,9 +1340,7 @@ def fit_rolling_context(
             "dropped_messages": dropped_total if rescued else 0,
             "prompt_tokens_before": initial_tokens,
             "prompt_tokens_after": current_tokens if rescued else initial_tokens,
-            # FluxTransformerBlock / FluxSingleTransformerBlock: modulation goes via AdaLayerNormZero; this fuses the inline norm2 modulation and gated residual adds
             "irreducible_tokens": current_tokens,
-            # `fitted` is what `current_tokens` prices, so the turn can be counted by difference rather than estimated
             **turn_diagnosis(
                 messages, count_tokens, irreducible_tokens = current_tokens, fitted = fitted
             ),
@@ -1299,26 +1358,32 @@ def fit_rolling_context(
     }
 
 
-# withSandboxAttachmentPaths' note (sandbox-attachments.ts): only these attachments have a copy to point at.
+# Must match the note withSandboxAttachmentPaths writes (sandbox-attachments.ts).
+_CHANGE_AT = r'(?:edit|save your change to) "(?:[^"\\\n]|\\.)*"(?: in the project)?'
 _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
     r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*?)??'
-    r'(?P<edit>; to change the file, (?:edit|save your change to) "(?:[^"\\\n]|\\.)*" in the project)?\]\n'
+    rf"(?P<edit>; to change the file, {_CHANGE_AT}"
+    rf"|; only when the user asks to change this file, {_CHANGE_AT}; a new version gets its own file"
+    r'|; "(?:[^"\\\n]|\\.)*" only says which file is meant'
+    r'; answer a question or a wish for ideas, such as "how about \.\.\.\?", "what if \.\.\.\?", "how would this sound \.\.\.\?", '
+    r'"could this be shorter\?" or "suggest \.\.\.", with a suggestion and without changing the file; only when the user tells you '
+    r'to change this file, such as "shorten this", "translate this" or "can you make this \.\.\.\?", '
+    rf'{_CHANGE_AT}; when in doubt, as with "could this be shorter", only answer; '
+    r"a second version gets its own file)?\]\n"
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
-# The frontend's wrapper tag (attachment, pasted_text, document_annotations); the cut goes inside it.
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")
-# The browser parsers' header ("[PDF: name]", runtime-provider.tsx): their text has no closing tag.
+# The browser parsers' header (runtime-provider.tsx): no closing tag.
 _LABELLED_TEXT_RE = re.compile(r"\[[A-Z]+: [^\n]*\]\n")
 _TRAILING_NOTES_RE = re.compile(r"(?:\n{1,2}\[[^\n]*\])*")
-# Room left for the fit's own additions (carried block, recall), so a cut turn is not refused one step later.
 _ATTACHMENT_FIT_MARGIN = 0.125
-# No tokenizer packs more characters than this into one token, so a longer body cannot fit and is never counted.
+# No tokenizer packs more characters into one token, so a longer body cannot fit.
 _MAX_CHARS_PER_TOKEN = 16
 
 
 def _sandbox_attachment_notes(text: str):
-    """Same matches as ``_SANDBOX_ATTACHMENT_NOTE_RE.finditer``, but linear: finditer retries from every ``[``; at most one match per line."""
+    """Linear, unlike the regex's ``finditer``, which retries from every ``[``."""
     found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY)
     while found >= 0:
         end = text.find("\n", found)
@@ -1333,8 +1398,7 @@ def _sandbox_attachment_notes(text: str):
 
 
 def _attachment_spans(text: str):
-    """(note, open tag, inner text, close tag, trailing text) per sandbox-backed attachment."""
-    # A note starts an attachment only when its content follows; a file quoting the note is text (#16913).
+    # A file may quote the note: an attachment needs content after it (#16913).
     notes, openers, fences = [], [], []
     for note in _sandbox_attachment_notes(text):
         fences.append(note.start())
@@ -1342,7 +1406,7 @@ def _attachment_spans(text: str):
         if opened or _LABELLED_TEXT_RE.match(text, note.end()):
             notes.append(note)
             openers.append(opened)
-    # Wrappers pair with closing tags like brackets, so a quoted attachment nests; an unclosed one runs to the next note.
+    # Wrappers pair like brackets; an unclosed one runs to the next note.
     pending = [i for i, opened in enumerate(openers) if opened]
     ends, open_by_tag, nxt = {}, {}, 0
     tags = {openers[i].group("tag") for i in pending}
@@ -1368,7 +1432,7 @@ def _attachment_spans(text: str):
             yield note, "", body, "", ""
             continue
         closing = f"\n</{opened.group('tag')}>"
-        # A later note-shaped line still fences the search, so a stray close tag after it stays in the tail.
+        # A later note-shaped line fences the search for the close tag.
         fence = bisect.bisect_left(fences, extent)
         limit = fences[fence] if fence < len(fences) else len(text)
         close = text.rfind(closing, opened.end(), min(limit, note.end() + len(body))) - note.end()
@@ -1382,7 +1446,6 @@ def _attachment_spans(text: str):
 
 
 def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
-    """Attachments longer than ``keep_chars`` keep their first whole lines (``excerpt``) or only their path."""
     # Split off first: a PDF's text has no closing tag, so they would be cut as part of it.
     files, named = _split_named_lines(text)
     spans = list(_attachment_spans(files))
@@ -1431,12 +1494,11 @@ def _cut_content(content: Any, keep_chars: int, *, excerpt: bool) -> Any:
 
 
 def _split_named_lines(text: str) -> tuple[str, str]:
-    """The text without the ``<attachment_lines>`` blocks the frontend (named-lines.ts) ends a turn with, and those blocks."""
+    """The frontend (named-lines.ts) ends a turn with ``<attachment_lines>`` blocks."""
     closing, named = "\n</attachment_lines>", ""
     while (end := text.rfind(closing)) >= 0:
         end += len(closing)
         start = text.rfind("\n<attachment_lines name=", 0, end)
-        # Only Studio's own bracketed notes (mcp_image.note_attached_image) may follow.
         if start < 0 or not _TRAILING_NOTES_RE.fullmatch(text, end):
             break
         text, named = text[:start] + text[end:], text[start:end] + named
@@ -1479,8 +1541,7 @@ def fit_oversized_attachments(
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
 ) -> list[dict]:
-    """Cuts oversized sandbox-backed attachments so later requests render the same (newest keeps its
-    start, older the path); rewrites in place, since a copy would be archived as evicted."""
+    """Rewrites in place: a copy would be archived as evicted."""
     if not context_length or context_length <= 1:
         return messages
     attached = [
@@ -1510,7 +1571,6 @@ def fit_oversized_attachments(
             content = _cut_content(content, 0, excerpt = index == latest)
             return count_tokens([*base, {**message, "content": content}])
 
-        # Named lines only repeat the file, so they never cost the turn its place.
         if smallest(message["content"]) > budget >= smallest(bare):
             message["content"] = bare
     for index in attached:

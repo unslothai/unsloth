@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ModelOpt NVFP4 checkpoints (nvidia/Qwen3-30B-A3B-NVFP4 layout) load through the compressed-tensors NVFP4A16
-rewrite: routed experts packed as Nvfp4ExpertParam (multiply mode, exact), 2-D Linears as weight_packed with an
-fp32 global scale 1 / weight_scale_2, only the activation / kv scales dropped, and a baseline that still fails."""
 
 import json
 import os
@@ -245,6 +242,58 @@ def test_modelopt_nvfp4_loads_packed(ckpt, arm):
     assert torch.isfinite(out).all()
 
 
+@pytest.fixture(params = ["0.31", "0.33"])
+def old_ckpt(ckpt, tmp_path, request):
+    """As NVFP4/Polaris-4B-Preview-FP4 (ModelOpt 0.31) and NVFP4/Qwen3-0.6B-FP4 (0.33): no quant_method."""
+    import shutil
+
+    path, ref = ckpt
+    old = str(tmp_path / "old")
+    shutil.copytree(path, old)
+    with open(os.path.join(old, "config.json")) as f:
+        cfg = json.load(f)
+    quant = cfg["quantization_config"]
+    del quant["quant_method"], quant["config_groups"]["group_0"]["targets"]
+    quant["kv_cache_scheme"] = "FP8"
+    if request.param == "0.31":
+        del quant["config_groups"]
+    with open(os.path.join(old, "config.json"), "w") as f:
+        json.dump(cfg, f)
+    return old, ref
+
+
+@pytest.mark.parametrize("arm", ["rewrite", "unsloth"])
+def test_checkpoints_of_older_modelopt_load_packed(old_ckpt, arm):
+    path, ref = old_ckpt
+    _check(*_load(path, arm), ref)
+
+
+def test_merged_save_is_refused_for_older_modelopt(old_ckpt):
+    import unsloth_zoo.saving_utils as zoo_saving
+    mo.refuse_modelopt_nvfp4_merged_save()
+    with pytest.raises(RuntimeError, match = "ModelOpt NVFP4"):
+        zoo_saving.determine_base_model_source(old_ckpt[0], None, "merged_16bit")
+
+
+def test_only_modelopt_configs_get_the_name():
+    from types import SimpleNamespace
+
+    for quant in (
+        None,
+        {},
+        {"bits": 4, "group_size": 64},
+        {"quant_method": "gptq", "quant_algo": "x"},
+    ):
+        config = SimpleNamespace(quantization_config = quant)
+        assert not mo.name_modelopt_config(config)
+        assert config.quantization_config is quant
+    quant = {"quant_algo": "FP8", "kv_cache_quant_algo": None}
+    config = SimpleNamespace(quantization_config = quant)
+    assert mo.name_modelopt_config(config)
+    assert config.quantization_config == {**quant, "quant_method": "modelopt"}
+    assert "quant_method" not in quant
+
+
 def test_fp8_linears_of_a_mixed_repo_load_scaled(ckpt, tmp_path):
     """Both transformers majors: per-expert Linears (4) and stacks (5) stay NVFP4 beside FP8 Linears."""
     from safetensors.torch import load_file, save_file
@@ -387,11 +436,22 @@ def test_save_pretrained_writes_a_reloadable_checkpoint(ckpt, tmp_path):
 
 
 def test_rewritten_config_reaches_the_fast_language_model_load(ckpt):
-    # FastLlamaModel hands model_config to from_pretrained only when modelopt_rewritten says so; without it
-    # transformers rereads the raw ModelOpt config and the NVFP4 checkpoint fails to load.
+    # FastLlamaModel passes model_config on only if modelopt_rewritten; else the NVFP4 load fails.
     from unsloth.models.modelopt_fp8 import modelopt_rewritten
 
     config = transformers.AutoConfig.from_pretrained(ckpt[0])
     assert not modelopt_rewritten(config)
     check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = ckpt[0])
     assert modelopt_rewritten(config)
+
+
+def test_a_compiled_layer_runs_after_a_plain_transformers_load(ckpt, tmp_path):
+    # The first forward decompresses the model and must not leave wrapped layers, also after a save.
+    model, _ = _load(ckpt[0], "rewrite")
+    ids = torch.tensor([[1, 2, 3, 4]])
+    gate = model.model.layers[0].mlp.gate
+    router = torch.compile(lambda x: gate(x), backend = "eager", fullgraph = True)
+    for _ in range(2):
+        model(ids)
+        router(torch.ones(3, H, dtype = torch.bfloat16))
+        model.save_pretrained(tmp_path)

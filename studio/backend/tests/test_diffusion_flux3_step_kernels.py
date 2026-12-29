@@ -315,6 +315,23 @@ def test_the_block_traces_in_one_graph(monkeypatch):
     assert all(torch.equal(a, b) for a, b in zip(got, want))
 
 
+def test_a_streamed_block_gives_the_picture_of_a_resident_one(monkeypatch):
+    block, _ = _block(monkeypatch, step.LEVERS)
+    args = _inputs()
+    want = step.run(block, *args)
+    del block.__dict__[step.REC_QKV]
+    before = step.call_counts()
+    got = step.run(block, *args)
+    assert {k: v - before[k] for k, v in step.call_counts().items()} == dict.fromkeys(before, 1)
+    assert all(torch.equal(a, b) for a, b in zip(got, want))
+
+    def forward(ctx, x, cmod, mod, cos, sin):
+        return step.run(block, ctx, x, cmod, mod, (cos, sin))
+
+    traced = torch.compile(forward, backend = "eager", fullgraph = True)(*args[:4], *args[4])
+    assert all(torch.equal(a, b) for a, b in zip(traced, want))
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -458,3 +475,87 @@ def test_a_replica_builds_its_own_records(installable):
     assert not step.installed(replica)
     assert step.REC_QKV not in replica.blocks[0].__dict__
     assert fused.rebuild_replica(Flux3Transformer2DModel(), replica) == 0
+
+
+def _stream(model, monkeypatch, device):
+    pytest.importorskip("diffusers.hooks.group_offloading")
+    from core.inference import diffusion_int8_fused as int8_fused
+    from core.inference import rocm_bf16
+    from diffusers.hooks import apply_group_offloading
+
+    model.to_empty(device = "cpu")
+    apply_group_offloading(
+        model,
+        onload_device = torch.device(device),
+        offload_device = torch.device("cpu"),
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    monkeypatch.setattr(int8_fused, "resident_cuda_cards", lambda module: ())
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    return model
+
+
+def test_a_block_streamed_klein_gets_the_fused_kernels(installable):
+    from core.inference import diffusion_convrot_quant as cq
+    from core.inference import diffusion_flux_convrot_fused as fused
+    from core.inference import diffusion_int8_gemm as gemm
+    from core.inference import rocm_bf16
+
+    armed, repointed = [], []
+    installable.setattr(cq, "_arm_producer", lambda index: armed.append(index) or True)
+    installable.setattr(gemm, "merge_payloads", lambda *a, **k: repointed.append(a))
+    model = _stream(Flux3Transformer2DModel(), installable, "cuda:0")
+    assert fused._arm_cards(model) == [0] and armed == [0]
+    record = model.blocks[0].__dict__
+    assert record.get(step.REC) == step.LEVERS
+    assert step.REC_QKV not in record and not repointed
+
+    installable.setenv(step.ENV, "0")
+    fused._arm_cards(model)
+    assert not step.installed(model)
+    installable.delenv(step.ENV)
+
+    installable.setattr(rocm_bf16, "is_rocm_torch", lambda t: True)
+    assert fused._arm_cards(model) == [] and not step.installed(model)
+
+
+def test_a_denoiser_that_streams_to_no_nvidia_card_keeps_todays_path(installable):
+    from core.inference import diffusion_convrot_quant as cq
+    from core.inference import diffusion_flux_convrot_fused as fused
+
+    installable.setattr(cq, "_arm_producer", lambda index: pytest.fail("armed"))
+    model = _stream(Flux3Transformer2DModel(), installable, "cpu")
+    assert fused._arm_cards(model) == [] and not step.installed(model)
+
+
+def test_a_streamed_flux2_keeps_todays_path(installable):
+    from core.inference import diffusion_convrot_quant as cq
+    from core.inference import diffusion_flux_convrot_fused as fused
+
+    installable.setattr(cq, "_arm_producer", lambda index: pytest.fail("armed"))
+    flux2 = type("Flux2Transformer2DModel", (Flux3Transformer2DModel,), {})
+    assert fused._arm_cards(_stream(flux2(), installable, "cuda:0")) == []
+
+
+def test_a_producer_probe_without_room_is_no_verdict(monkeypatch):
+    from core.inference import diffusion_convrot_quant as cq
+
+    results = [torch.cuda.OutOfMemoryError("CUDA out of memory"), None]
+
+    def layout(*args):
+        error = results.pop(0)
+        if error is not None:
+            raise error
+        return False
+
+    monkeypatch.setattr(cq, "_PRODUCER_DEVICE", {})
+    monkeypatch.setattr(cq, "_PRODUCER_VERDICT_OFF", set())
+    monkeypatch.setattr(cq, "_H16_DEVICE", {7: True})
+    monkeypatch.setattr(cq, "_producer_op", lambda: "op")
+    monkeypatch.setattr(cq, "_producer_probe_inputs", lambda *args: (None, None, None))
+    monkeypatch.setattr(cq, "producer_layout_ok", layout)
+    assert cq._arm_producer(7) is False and 7 not in cq._PRODUCER_DEVICE
+    assert cq._arm_producer(7) is False and cq._PRODUCER_DEVICE[7] is False

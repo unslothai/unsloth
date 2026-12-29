@@ -49,7 +49,7 @@ function DropdownMenuContent({
   ref,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
-  /** Rendered after the scrolling viewport, for controls pinned to the panel. */
+  /** Rendered after the scrolling viewport, pinned to the panel. */
   outside?: React.ReactNode;
 }) {
   const snappedRef = useSnappedPaddingRef(ref);
@@ -63,14 +63,13 @@ function DropdownMenuContent({
         collisionPadding={useWindowChromeCollisionPadding(collisionPadding)}
         align={align}
         className={cn(
-          // Whole-pixel width (Firefox offsets hover pills otherwise). The 3px nudge must be margin, not
-          // translate: a transform here would clip every position:fixed submenu.
+          // Whole-pixel width for Firefox hover pills; the 3px nudge is margin, as a transform clips fixed submenus.
           "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 bg-popover text-popover-foreground min-w-48 max-w-[calc(100vw-32px)] rounded-lg p-1 duration-100 z-50 max-h-(--radix-dropdown-menu-content-available-height) w-[round(calc(var(--radix-dropdown-menu-trigger-width)_+_6px*var(--ui-space-scale,1)),1px)] data-[align=start]:-ml-[calc(3px*var(--ui-space-scale,1))] data-[align=end]:ml-[calc(3px*var(--ui-space-scale,1))] origin-(--radix-dropdown-menu-content-transform-origin) flex flex-col overflow-hidden",
           className,
         )}
         {...props}
       >
-        {/* Scroll an inner viewport: a scrollbar on the rounded surface squares its corners in WebKit. */}
+        {/* Scroll an inner viewport: a scrollbar on the rounded surface squares corners in WebKit. */}
         <div
           data-slot="dropdown-menu-viewport"
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
@@ -284,9 +283,7 @@ function DropdownMenuSubContent({
   ref,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent> & {
-  /** Grow upward so the last item lines up with the trigger. */
   alignEnd?: boolean;
-  /** Centre on the trigger row (Radix only aligns a submenu to its start). */
   alignCenter?: boolean;
 }) {
   const isMobile = useIsMobile();
@@ -345,10 +342,10 @@ function DropdownMenuSubContent({
       : centred && endShift !== null
         ? endShift / 2 + (alignOffset ?? 0)
         : alignOffset;
-  // Transparent, not hidden, while measuring: hidden content misses Radix's keyboard autofocus.
+  // Transparent, not hidden: hidden content misses Radix's keyboard autofocus.
   const measuring = (endAligned || centred) && endShift === null;
   return (
-    // Portaled: inline, a transform in the parent menu's scroll container clips the submenu.
+    // Portaled: inline, a transform in the parent's scroll container clips the submenu.
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.SubContent
         ref={composedRef}
@@ -370,7 +367,6 @@ function DropdownMenuSubContent({
         )}
         {...props}
       >
-        {/* Capped and scrolled like DropdownMenuContent, so a long list stays reachable. */}
         <div
           data-slot="dropdown-menu-viewport"
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"

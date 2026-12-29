@@ -21,7 +21,6 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 ATTN_AUTO = "auto"
 ATTN_NATIVE = "native"
 
-# User-facing alias -> the diffusers dispatcher backend name.
 _ALIASES: dict[str, str] = {
     "native": "native",
     "sdpa": "native",
@@ -49,7 +48,6 @@ _DISPATCHER_NAMES: dict[str, str] = {
 
 
 def canonical_attention_request(value: Any) -> Any:
-    """A request lowered and stripped, with a diffusers dispatcher name folded onto Studio's alias; others unchanged."""
     if not isinstance(value, str):
         return value
     folded = value.strip().lower()
@@ -57,8 +55,6 @@ def canonical_attention_request(value: Any) -> Any:
 
 
 def normalize_attention_backend(value: Optional[str]) -> Optional[str]:
-    """Lower/strip a requested backend; None / "" / "auto" -> "auto". Raises ValueError for an
-    unsupported alias so a bad request is rejected cheaply."""
     if value is None:
         return ATTN_AUTO
     normalized = canonical_attention_request(str(value))
@@ -93,7 +89,7 @@ def _cuda_capability() -> Optional[tuple[int, int]]:
 
 
 def _backend_arch_supported(backend: str) -> bool:
-    """False only if the CUDA arch is outside backend's range; unknown is True, never blocking."""
+    """An unknown CUDA arch is True, so it never blocks."""
     bounds = _ARCH_CAPABILITY.get(backend)
     if bounds is None:
         return True
@@ -105,13 +101,12 @@ def _backend_arch_supported(backend: str) -> bool:
 
 
 def _is_cuda_nvidia(target: Any) -> bool:
-    """CUDA device on an NVIDIA (non-ROCm) build -- where cuDNN attention applies."""
     if getattr(target, "device", None) != "cuda":
         return False
     try:
         import torch
 
-        # Shared with stub installer; torch.version.hip alone misreads AMD wheels that tag only __version__.
+        # torch.version.hip alone misreads AMD wheels that tag only __version__.
         from core._torchao_stub import _module_is_rocm
         return not _module_is_rocm(torch)
     except Exception:  # noqa: BLE001
@@ -132,10 +127,10 @@ _SDPA_PROBE_LOCK = threading.Lock()
 _SDPA_PROBE_CACHE: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
-# An incomplete ROCm probe is retried, but not by every check of the same load (up to 90 s per attempt).
+# An incomplete ROCm probe is retried, but not by every check of the same load.
 _ROCM_PROBE_RETRY_S = 120.0
 _ROCM_PROBE_INCOMPLETE: dict[tuple[str, str], float] = {}
-# Probe keys whose unanswered probe put the parent on MATH: they read as math-only until a probe answers.
+# Keys whose unanswered probe forced MATH: they read as math-only until a probe answers.
 _ROCM_PROBE_FORCED_MATH: set[tuple[str, str]] = set()
 
 # Candidate-card probes must not flip the process-wide SDPA switches the running card also uses.
@@ -166,7 +161,6 @@ _ROCM_UNVERIFIED_LOGGED: set[str] = set()
 
 
 def _rocm_device_arch(device: str) -> str:
-    """Normalised gfx target torch presents for ``device``, "" when unreadable. Never raises."""
     try:
         import torch
 
@@ -177,8 +171,7 @@ def _rocm_device_arch(device: str) -> str:
 
 
 def _rocm_kfd_silicon_archs(device: str) -> Optional[list[str]]:
-    """KFD's silicon target for ``device``; every KFD GPU's when the masks cannot be composed into its physical node
-    (a UUID mask, GPU_DEVICE_ORDINAL, an index past the list)."""
+    """KFD's silicon target for ``device``; every KFD GPU's when the physical index cannot be resolved."""
     try:
         import torch
 
@@ -198,7 +191,7 @@ def _rocm_kfd_silicon_archs(device: str) -> Optional[list[str]]:
 
 
 def _rocm_aotriton_experimental_verified(device: str) -> bool:
-    """Whether AOTriton's experimental kernels are verified on ``device``; an unreadable arch is False."""
+    """An unreadable arch counts as unverified."""
     verified = ROCM_AOTRITON_EXPERIMENTAL_VERIFIED_ARCHS
     if _rocm_device_arch(device) not in verified:
         return False
@@ -215,7 +208,7 @@ def _rocm_aotriton_experimental_verified(device: str) -> bool:
 
 
 def _rocm_children_experimental(device: str) -> bool:
-    # UNSLOTH_ALLOW_ROCM_FUSED_SDPA=1 leaves the parent's fused kernels on: the children then answer for what it runs.
+    # UNSLOTH_ALLOW_ROCM_FUSED_SDPA=1 keeps the parent's fused kernels on, so the children must probe those.
     return not _rocm_guard_allowed() or _rocm_aotriton_experimental_verified(device)
 
 
@@ -252,9 +245,7 @@ def _probe_rocm_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
         if str(dtype) in ("torch.float16", "torch.bfloat16") and not _rocm_children_experimental(
             device
         ):
-            # No child answered, and the parent would run unconfirmed fused kernels under its experimental opt-in.
-            # Report MATH so callers bound the score matrix; _sdpa_capability does not memoize it, so the probe retries.
-            # A read-only probe reports MATH too (a split plan then drops or guards the card) but leaves the flags.
+            # No child answered, so fused kernels are unconfirmed: report MATH so callers bound the score matrix.
             try:
                 if not _SDPA_PROBE_READ_ONLY.get():
                     _apply_rocm_guard((SDPA_MATH,))
@@ -267,7 +258,7 @@ def _probe_rocm_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
 
 _SDPA_CHILD_SOURCES = ("diffusion_attention.py", "rocm_sdpa_probe.py")
 _SDPA_CHILD_STORE: list = []  # [Namespace or None]
-# Namespace tables are not thread-safe and two dtypes may probe one card at once; never held across the children.
+# Namespace tables are not thread-safe; never hold this while the children run.
 _SDPA_CHILD_STORE_LOCK = threading.Lock()
 
 
@@ -283,7 +274,7 @@ def _sdpa_child_store() -> Any:
     return _SDPA_CHILD_STORE[0]
 
 
-# One set of children per card and dtype: a load that comes meanwhile takes their answer, also none after 90 s.
+# One set of children per card and dtype: a concurrent load takes their answer, even an empty one.
 _SDPA_CHILD_TURNS: dict = {}
 
 
@@ -316,8 +307,7 @@ def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
 
 
 def _rocm_sdpa_children_answer(device: str, dtype: Any) -> tuple[str, ...]:
-    """``_run_rocm_sdpa_children``, answered from the probe cache when this card, arch, driver, torch, env and probe
-    source already gave a complete answer; an incomplete one (a child timed out or crashed) is never stored."""
+    """An incomplete answer (a child timed out or crashed) is never stored."""
     arch = _rocm_device_arch(device)
     slot = (
         f"{arch}:{str(dtype).removeprefix('torch.')}:experimental={int(_rocm_children_experimental(device))}"
@@ -364,15 +354,18 @@ def _run_rocm_sdpa_children(device: str, dtype: Any) -> tuple[str, ...]:
     import sys
     from utils.child_stdio import utf8_child_env
     from utils.native_path_leases import child_env_without_native_path_secret
+    from utils.rocm_blas_env import add_torch_matmul_env
     from utils.subprocess_compat import windows_hidden_subprocess_kwargs
     from utils.torch_device_probe import ROCM_DLL_DIRS_ENV_VAR, _rocm_dll_directories
     from .rocm_sdpa_probe import RESULT_PREFIX
 
-    # Same bootstrap as the device probe: a fresh interpreter lacks main.py's ROCm DLL registrations.
+    # A fresh interpreter lacks main.py's ROCm DLL registrations.
     child_env = child_env_without_native_path_secret()
     dll_directories = _rocm_dll_directories()
     if dll_directories:
         child_env[ROCM_DLL_DIRS_ENV_VAR] = os.pathsep.join(dll_directories)
+    # Their reference is a 16-bit matmul.
+    add_torch_matmul_env(child_env)
     if not _rocm_children_experimental(device):
         # "0" is check_env's opt-out: AOTriton's experimental archs answer "No available kernel".
         child_env[ROCM_AOTRITON_EXPERIMENTAL_ENV] = "0"
@@ -415,7 +408,7 @@ def _run_rocm_sdpa_children(device: str, dtype: Any) -> tuple[str, ...]:
 
     if probe("MATH") != "available":
         return ()
-    # One child per backend, run concurrently: an in-process fused failure would poison Studio.
+    # One child per backend: an in-process fused failure would poison Studio.
     candidates = (
         (SDPA_FLASH, "FLASH_ATTENTION"),
         (SDPA_MEM_EFFICIENT, "EFFICIENT_ATTENTION"),
@@ -463,8 +456,7 @@ def mps_prefill_attention(
     attn_mask: Any = None,
     seq_dim: int = -2,
 ) -> bool:
-    """Whether torch runs this SDPA call on the MPS prefill kernel rather than the MPSGraph path that materialises the
-    score matrix. ``seq_dim`` is the query's sequence axis (1 for diffusers' ``[B, S, H, D]``)."""
+    """False means the MPSGraph path, which materialises the score matrix; ``seq_dim`` is the query's sequence axis."""
     import torch
 
     if (
@@ -474,7 +466,7 @@ def mps_prefill_attention(
         return False
     if query.dtype not in (torch.float32, torch.float16, torch.bfloat16):
         return False
-    # torch converts a bool mask to an additive one in q's dtype; a float mask of another dtype falls back.
+    # torch converts a bool mask to q's dtype; a float mask of another dtype falls back.
     if attn_mask is not None and attn_mask.dtype not in (torch.bool, query.dtype):
         return False
     if torch.is_grad_enabled() and any(t.requires_grad for t in (query, key, value)):
@@ -488,13 +480,11 @@ def mps_prefill_attention(
 
 
 def _mps_sdpa_kernels() -> tuple[str, ...]:
-    """MPS ignores ``sdpa_kernel``, so answer from the build: only torch 2.13+ has a fused (prefill) kernel. Shape-blind:
-    callers that know the family's head dims pass them to ``sdpa_math_only``."""
+    """MPS ignores ``sdpa_kernel``, so answer from the build; head dims are not checked here."""
     return (SDPA_FLASH, SDPA_MATH) if mps_prefill_supported() else (SDPA_MATH,)
 
 
 def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
-    """Probe execution; ROCm runs in fresh children so launch errors stay isolated."""
     import torch
     from torch.nn.attention import SDPBackend
 
@@ -512,7 +502,7 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
         return _mps_sdpa_kernels()
     if device.split(":")[0] == "cuda" and _module_is_rocm(torch):
         return _probe_rocm_sdpa_kernels(device, dtype)
-    # Cheap, yet realistic: fused kernels reject some head_dims that a 1-element probe misses.
+    # Fused kernels reject some head_dims that a 1-element probe misses.
     q = torch.zeros((1, 2, 8, 64), device = device, dtype = dtype)
     available: list[str] = []
     for name, kind, backend in candidates:
@@ -529,7 +519,7 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
 
 
 def available_sdpa_kernels(target: Any) -> tuple[str, ...]:
-    """SDPA backends that really run on target; empty when the probe cannot run, never read as math-only."""
+    """Empty when the probe cannot run; never read that as math-only."""
     kernels = _sdpa_capability(target)
     if _target_device(target).split(":")[0] == "mps":
         # MPS dispatch ignores the torch.backends.cuda toggles.
@@ -566,7 +556,7 @@ def _sdpa_capability(target: Any) -> tuple[str, ...]:
         available = _probe_sdpa_kernels(device, dtype)
     except Exception:  # noqa: BLE001 - a probe is a diagnostic; it may never fail a load
         available = ()
-    # Memoize only an answer: empty means the probe itself failed (transient), and a forced MATH is retried.
+    # Empty means the probe itself failed (transient), and a forced MATH is retried: memoize neither.
     if not available or key in _ROCM_PROBE_FORCED_MATH:
         return available
     with _SDPA_PROBE_LOCK:
@@ -585,7 +575,7 @@ def _family_sdpa_kernels(target: Any, head_dims: Any = None) -> tuple[str, ...]:
 
 
 def sdpa_math_only(target: Any, head_dims: Any = None) -> bool:
-    """True only when MATH ran and every sub-quadratic backend refused; an empty probe answer is False."""
+    """An empty probe answer is False."""
     available = _family_sdpa_kernels(target, head_dims)
     if not available:
         return False
@@ -593,7 +583,7 @@ def sdpa_math_only(target: Any, head_dims: Any = None) -> bool:
 
 
 def sdpa_subquadratic_confirmed(target: Any, head_dims: Any = None) -> bool:
-    """True only when a sub-quadratic SDPA kernel was seen to run; an unanswered probe is False."""
+    """An unanswered probe is False."""
     return any(k in _SDPA_SUBQUADRATIC for k in _family_sdpa_kernels(target, head_dims))
 
 
@@ -638,7 +628,6 @@ def warn_if_sdpa_math_only(
     logger: Any = None,
     head_dims: Any = None,
 ) -> bool:
-    """Log math-only at load, not 70 seconds into a doomed generation; returns whether it warned."""
     if not sdpa_math_only(target, head_dims):
         return False
     if logger is not None:
@@ -733,7 +722,7 @@ def _apply_rocm_guard(available: tuple[str, ...], logger: Any = None) -> tuple[s
         ),
     ):
         if name in available:
-            # The flags are process-wide: a healthy card gets back only what this guard turned off for another.
+            # The flags are process-wide: re-enable only what this guard turned off for another card.
             if name in _ROCM_GUARD_DISABLED and not enabled():
                 switch(True)
             _ROCM_GUARD_DISABLED.discard(name)
@@ -752,16 +741,12 @@ def _apply_rocm_guard(available: tuple[str, ...], logger: Any = None) -> tuple[s
     return tuple(disabled)
 
 
-# gfx1151 (Strix Halo): AOTriton's SDPA tuning covers contiguous [B, H, S, D] only, and diffusers' native backend
-# hands SDPA permuted [B, S, H, D] views. Once one head of the strided k/v outgrows L2 the strided call is far slower
-# than copying k/v first (ComfyUI #16726, pytorch/pytorch#190154). Output is bit-identical. 0 disables.
+# gfx1151: strided k/v is far slower than copying first once a head outgrows L2 (pytorch/pytorch#190154).
 ROCM_CONTIGUOUS_KV_ENV = "UNSLOTH_DIFFUSION_ROCM_CONTIGUOUS_KV"
 ROCM_CONTIGUOUS_KV_ARCHES = ("gfx1151",)
 ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
-# gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
-# 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
-# gfx1200 (RX 9060 XT), same stride rule: 1.8x at 67.2 MiB, 2.9x at 96, 5.4x at 220; none at 64 MiB and below.
+# Discrete RDNA: strided k/v is slower only at a power-of-two token stride >= 8 KiB, above these k + v bytes.
 ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {
     "gfx1200": (67 * 1024**2, 8 * 1024),
     "gfx1201": (136 * 1024**2, 8 * 1024),
@@ -772,8 +757,7 @@ _ROCM_CONTIGUOUS_KV_BYTES: dict[
 
 
 def _rocm_contiguous_kv_wanted(key: Any, value: Any) -> bool:
-    """True when one head of the strided ``[B, S, H, D]`` k/v exceeds L2 (gfx1151), or k + v reach the card's byte
-    floor with a qualifying token stride (discrete RDNA)."""
+    """Takes ``[B, S, H, D]`` k/v; gfx1151 compares one head to L2, discrete RDNA uses byte and stride floors."""
     try:
         if key.dim() != 4 or value.dim() != 4:
             return False
@@ -837,8 +821,7 @@ def _hm_enabled() -> bool:
 
 
 def _wrapped_or_traced(torch: Any, t: Any) -> bool:
-    """True for tensors the raw-pointer copy must not see: functorch wrappers (vmap / jvp), forward-AD duals, zero
-    tensors / no storage, dispatch or function modes, jit.trace (none records a raw launch). Unknown: stock copy."""
+    """True for tensors the raw-pointer copy must not see (functorch, forward AD, modes, tracing) or on any error."""
     try:
         from .diffusion_native_w8a8_cuda import eager_traced
 
@@ -861,8 +844,7 @@ def _wrapped_or_traced(torch: Any, t: Any) -> bool:
 
 
 def _fast_heads_major(t: Any) -> Any:
-    """``t.permute(0, 2, 1, 3).contiguous()`` for a ``[B, S, H, D]`` tensor with dense token rows, as one Triton copy
-    (bytes moved unchanged, so bit-identical); None when the tensor does not qualify. ROCm only (the only caller)."""
+    """Bit-identical ``t.permute(0, 2, 1, 3).contiguous()`` for ``[B, S, H, D]``; None when t does not qualify."""
     try:
         compiling = _thread_compiling()
     except Exception:  # noqa: BLE001
@@ -936,8 +918,6 @@ def _set_arg(args: list, kwargs: dict, index: int, name: str, value: Any) -> Non
 
 
 def _contiguous_native(native_fn: Any) -> Any:
-    """The native backend with the ROCm layout fixes: q/k/v during training (token floor), else large k/v."""
-
     def _contiguous_kv(*args: Any, **kwargs: Any) -> Any:
         if kwargs.get("_parallel_config") is None:
             args = list(args)
@@ -959,7 +939,6 @@ def _contiguous_native(native_fn: Any) -> Any:
 
 
 def _install_contiguous_native() -> bool:
-    """Wraps diffusers' native backend once per process; True when the wrapper is (now) in place."""
     try:
         from diffusers.models.attention_dispatch import (
             AttentionBackendName,
@@ -981,8 +960,7 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1200 / gfx1201: large k/v with a power-of-two
-    token stride. False elsewhere: other GPUs untouched."""
+    """gfx1151: k/v over L2 reach SDPA contiguous; gfx1200 / gfx1201: large k/v with a power-of-two token stride."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False
     if not _is_cuda_rocm(target):
@@ -1016,18 +994,14 @@ def install_rocm_contiguous_kv(target: Any) -> bool:
     return _install_contiguous_native()
 
 
-# gfx1151 training copies q too: fwd+bwd 1.10x-1.36x at 2,560-8,192 tokens, 7% slower at 1,024, hence the floor.
-# 0 disables; a positive integer moves the floor.
+# gfx1151 training: copying q too is slower on short sequences, hence the floor. 0 disables.
 ROCM_CONTIGUOUS_QKV_TRAIN_ENV = "UNSLOTH_DIFFUSION_ROCM_TRAIN_CONTIGUOUS_QKV"
 ROCM_CONTIGUOUS_QKV_TRAIN_MIN_TOKENS = 2560
-_ROCM_CONTIGUOUS_QKV_TRAIN: dict[
-    int, int
-] = {}  # device index -> token floor, gfx1151 cards of a training run only
+_ROCM_CONTIGUOUS_QKV_TRAIN: dict[int, int] = {}  # device index -> token floor
 
 
 def _rocm_contiguous_qkv_wanted(query: Any, key: Any, value: Any) -> bool:
-    """Training on gfx1151: grad on (the measured fwd+bwd; sample renders keep their path), q and k both at least the
-    token floor (self / joint attention, not short cross-attention)."""
+    """Only with grad on, and q and k both at the floor: short cross-attention keeps its path."""
     if not _ROCM_CONTIGUOUS_QKV_TRAIN:
         return False
     try:
@@ -1053,8 +1027,7 @@ def _rocm_contiguous_qkv_floor() -> Optional[int]:
 
 
 def install_rocm_contiguous_qkv_training() -> tuple[int, ...]:
-    """Training: q/k/v at or over the token floor reach SDPA contiguous on gfx1151 cards. Returns the card indices it
-    covers; () elsewhere (other GPUs, CPU, MPS, kill switch), leaving the native backend untouched."""
+    """Returns the gfx1151 card indices covered; pass them to uninstall_rocm_contiguous_qkv_training."""
     floor = _rocm_contiguous_qkv_floor()
     if floor is None:
         return ()
@@ -1081,7 +1054,6 @@ def install_rocm_contiguous_qkv_training() -> tuple[int, ...]:
 
 
 def uninstall_rocm_contiguous_qkv_training(cards: Any) -> None:
-    """Undo ``install_rocm_contiguous_qkv_training`` for in-process callers; the k/v inference gate is untouched."""
     for i in cards or ():
         _ROCM_CONTIGUOUS_QKV_TRAIN.pop(i, None)
 
@@ -1094,12 +1066,7 @@ def select_attention_backend(
     family: Any = None,
     speed_unset: bool = False,
 ) -> Optional[str]:
-    """The dispatcher backend name to apply, or None to leave the diffusers default.
-
-    An explicit alias is honored (apply falls back if its kernel is unavailable). ``auto``
-    upgrades to cuDNN on NVIDIA CUDA only when a speed profile is active (so ``off`` stays
-    bit-identical), and on ROCm with verified flash_attn to ``ROCM_FLASH_CANDIDATE`` (resolved by timing in
-    ``apply_attention_backend``) unless speed is explicitly ``off``; elsewhere returns None (native)."""
+    """None keeps the diffusers default; auto stays native when speed is explicitly off."""
     alias = normalize_attention_backend(requested)
     if alias == "unsloth_int8":
         alias = ATTN_AUTO
@@ -1115,7 +1082,7 @@ def select_attention_backend(
             if getattr(target, "device", None) == "cuda" and not _is_cuda_nvidia(target):
                 return backend
             return None
-        # cuDNN / flash* / sage are CUDA+NVIDIA-only (elsewhere the first generation crashes), except verified ROCm FA2.
+        # cuDNN / flash* / sage crash at the first generation off NVIDIA CUDA, except verified ROCm FA2.
         if not _is_cuda_nvidia(target):
             if backend == "flash" and _is_cuda_rocm(target) and _rocm_flash_attn_runs(target):
                 return backend
@@ -1135,7 +1102,7 @@ def select_attention_backend(
 
 
 def _diffusers_aiter_usable() -> bool:
-    """Local diffusers ``aiter`` backend present and importable (0.41+ has only the unfetched hub kernel)."""
+    """diffusers 0.41+ has only the hub kernel, which Studio does not fetch."""
     try:
         from diffusers.models import attention_dispatch as dispatch
         names = {getattr(m, "value", None) for m in getattr(dispatch, "AttentionBackendName", ())}
@@ -1151,7 +1118,6 @@ _AITER_MISSING_REASON = (
 
 
 def auto_attention_reason(engaged: Optional[str]) -> str:
-    """Status reason for an ``auto`` pick that engaged ``engaged`` (None = native)."""
     if not engaged:
         return "diffusers default"
     if "cudnn" in engaged:
@@ -1162,7 +1128,6 @@ def auto_attention_reason(engaged: Optional[str]) -> str:
 
 
 def attention_status_reason(requested: Optional[str], engaged: Optional[str]) -> str:
-    """Status reason for the load's attention pick: the auto reason for None / "auto", else "requested"."""
     try:
         is_auto = normalize_attention_backend(requested) == ATTN_AUTO
     except ValueError:
@@ -1172,14 +1137,11 @@ def attention_status_reason(requested: Optional[str], engaged: Optional[str]) ->
     return "requested"
 
 
-# ---------------------------------------------------------------- what an attention pick actually runs (status)
-
-# Studio's INT8 attention kernel (``diffusion_int8_attention.BACKEND``), named here so the census needs no kernel import.
+# Copy of diffusion_int8_attention.BACKEND, so the census needs no kernel import.
 INT8_ATTENTION_BACKEND = "unsloth_int8"
-# On every DiT after ``_apply_attention_backend``: None when the backend it tried engaged, else
-# ``{"tried", "engaged", "reason"}`` (and ``status`` when the platform cannot run it at all).
+# On every DiT after an apply: None if the tried backend engaged, else {tried, engaged, reason[, status]}.
 ATTENTION_DECLINE_ATTR = "_unsloth_attention_decline"
-# The first reason a fallback point gave during one ``_apply_attention_backend`` call on this thread.
+# First fallback reason of the running _apply_attention_backend call on this thread.
 _APPLY_NOTES = threading.local()
 _STATUS_FELL_BACK = "fell_back"  # diffusion_auto_policy.RESOLVED_FELL_BACK
 _STATUS_UNSUPPORTED = "unsupported"  # diffusion_auto_policy.RESOLVED_UNSUPPORTED
@@ -1201,7 +1163,6 @@ _BACKEND_LABELS = {
 
 
 def _note_decline(why: str) -> None:
-    """Keep the first fallback reason of the running ``_apply_attention_backend`` call."""
     if why and getattr(_APPLY_NOTES, "why", None) is None:
         _APPLY_NOTES.why = str(why)
 
@@ -1224,7 +1185,6 @@ def _dtype_name(target: Any) -> str:
 
 
 def _status_name(backend: Any) -> str:
-    """A dispatcher backend (name, enum, ``_AutoCudnn``, None) as the status spells it; None is native SDPA."""
     if backend is None:
         return ATTN_NATIVE
     name = str(getattr(backend, "value", backend)).strip()
@@ -1232,7 +1192,6 @@ def _status_name(backend: Any) -> str:
 
 
 def _same_backend(name: str) -> frozenset:
-    """The engaged names that honor a pick of ``name``: the kernels-hub SageAttention build is SageAttention."""
     if name in ("sage", "sage_hub"):
         return frozenset({"sage", "sage_hub"})
     if name in (ATTN_NATIVE, "sdpa"):
@@ -1264,7 +1223,6 @@ def _pipes(pipe: Any) -> list:
 
 
 def attention_decline(pipe: Any) -> Optional[dict]:
-    """Why the last attention apply on ``pipe`` (or any of its views) ran something else, or None."""
     for p in _pipes(pipe):
         try:
             candidates = [p, *_attention_dits(p)]
@@ -1278,7 +1236,6 @@ def attention_decline(pipe: Any) -> Optional[dict]:
 
 
 def _module_route(proc: Any) -> Optional[str]:
-    """The backend one attention processor runs: INT8 when a strided processor or the dispatch route takes it."""
     if proc is None or not hasattr(proc, "_attention_backend"):
         return None
     if getattr(proc, "_unsloth_int8", False) is True:
@@ -1329,7 +1286,7 @@ def _platform_name(target: Any) -> str:
 
 
 def explicit_attention_decline(target: Any, requested: Any) -> Optional[tuple[str, str]]:
-    """``(reason, status)`` when ``select_attention_backend`` drops an explicit pick before any kernel is tried, else None."""
+    """(reason, status) when select_attention_backend drops an explicit pick before trying a kernel, else None."""
     try:
         alias = normalize_attention_backend(requested)
     except ValueError:
@@ -1370,7 +1327,6 @@ def explicit_attention_decline(target: Any, requested: Any) -> Optional[tuple[st
 
 
 def _census_note(census: dict, value: str) -> str:
-    """ "; 40 of 60 attention modules run SageAttention, 20 run native SDPA" when the modules are split, else ""."""
     if len(census) < 2:
         return ""
     total = sum(census.values())
@@ -1388,8 +1344,7 @@ def attention_resolved_entry(
     target: Any = None,
     reason: Optional[str] = None,
 ) -> tuple:
-    """``(explicit, engaged, reason[, status])`` for ``build_resolved_record``, read off the modules: never names a backend
-    no module runs; an explicit pick that did not engage reads ``fell_back`` / ``unsupported``."""
+    """(explicit, engaged, reason[, status]), read off the modules: never names a backend no module runs."""
     census = attention_census(pipe) if pipe is not None else {}
     claimed = _status_name(engaged)
     value = claimed
@@ -1449,7 +1404,6 @@ def attention_resolved_entry(
 
 
 def annotate_attention_resolved(resolved: Any, pipe: Any) -> Any:
-    """Adds ``engaged``, ``modules`` (None when uncountable) and ``routed`` to the ``attention_backend`` entry."""
     entry = resolved.get("attention_backend") if isinstance(resolved, dict) else None
     if not isinstance(entry, dict):
         return resolved
@@ -1461,7 +1415,6 @@ def annotate_attention_resolved(resolved: Any, pipe: Any) -> Any:
 
 
 def live_attention_entry(entry: Any, pipe: Any, engaged: Any) -> Any:
-    """The load-time ``attention_backend`` entry, re-read when the modules moved since. Never raises."""
     if not isinstance(entry, dict) or "routed" not in entry or pipe is None:
         return entry
     try:
@@ -1492,19 +1445,18 @@ ROCM_FLASH_CANDIDATE = "_rocm_flash_candidate"
 
 
 class _AutoCudnn(str):
-    """The ``auto`` cuDNN pick. Equal to ``"_native_cudnn"`` for every caller; ``apply_attention_backend`` alone tells
-    it from an explicit ``cudnn`` request, so it can leave native where torch already dispatches cuDNN (Blackwell)."""
+    """Equals "_native_cudnn"; lets apply_attention_backend tell an auto pick from an explicit cudnn request."""
 
     __slots__ = ()
 
 
 AUTO_CUDNN = _AutoCudnn("_native_cudnn")
-# B200 torch 2.13 bf16: SDPA picks cuDNN at head_dim 64/128, FLASH at 256; probe per head_dim.
+# B200, torch 2.13, bf16: SDPA picks cuDNN at head_dim 64/128 but FLASH at 256, so probe per head_dim.
 BLACKWELL_NATIVE_ATTN_ENV = (
     "UNSLOTH_DIFFUSION_BLACKWELL_NATIVE_ATTN"  # auto (default) | 0 keeps the cuDNN pin
 )
 _NATIVE_DISPATCH_CACHE: dict[tuple[str, str, int, bool], bool] = {}
-# Native flash measured faster than the cuDNN pin at every DiT/U-Net shape, bf16+fp16 (torch 2.14.1+cu130); others keep the pin.
+# CUDA capabilities where native flash beat the cuDNN pin (torch 2.14.1+cu130); others keep the pin.
 FLASH_FASTER_CAPABILITIES: dict[tuple[int, int], str] = {
     (
         8,
@@ -1517,32 +1469,21 @@ FLASH_FASTER_CAPABILITIES: dict[tuple[int, int], str] = {
 }
 NATIVE_FLASH_ATTN_ENV = "UNSLOTH_DIFFUSION_NATIVE_FLASH_ATTN"  # auto (default) | 0 keeps the cuDNN pin on FLASH_FASTER_CAPABILITIES cards
 _NATIVE_FLASH_CACHE: dict[tuple[str, str, int, bool], bool] = {}
-# DiTs whose block attention carries a key-padding mask on every call. Torch's FLASH kernel takes no mask, so native
-# SDPA runs those calls on mem-efficient attention, not flash: the native-dispatch probes ask with a mask for them.
-# Krea 2 pads its text rows (diffusers: "Krea 2 always attends with a text padding mask"; Studio trims them to a
-# 128-row bucket and keeps the mask): native ran fmha_cutlassF for 34% of an L4 Turbo render. The cuDNN pin is 0.54-0.57x
-# per masked call on A100 / L4 and cut the A100 render 3.45 -> 2.89 s, no further from an fp32 attention reference.
-# Chroma, HunyuanImage-2.1 and Ideogram 4 mask every call too and are left out: Chroma's pinned render was not
-# repeatable across processes on an A100 (base was), and the other two are unmeasured end to end.
+# DiTs that mask every call: torch's FLASH kernel takes no mask, so native dispatch is probed with a mask.
 MASKED_ATTENTION_DITS: dict[str, str] = {
     "Krea2Transformer2DModel": "text rows padded to a 128-row bucket, masked as keys in every block",
 }
 ROCM_FLASH_ENV = "UNSLOTH_DIFFUSION_ROCM_FLASH"  # auto (timed) | 0 (auto never picks flash) | 1 (verified is enough)
 ROCM_FLASH_MIN_GAIN = 0.03
-# Accuracy is judged on the raw attention output (flash vs native SDPA, same inputs), not the block: the residual and
-# FFN would dilute a wrong attention. Rel L1 over the output, and the largest abs error over the largest abs output.
+# Judged on raw attention output, not the block: the residual and FFN would dilute a wrong attention.
 ROCM_FLASH_BLOCK_TOL = 2e-2  # attention output rel L1
 ROCM_FLASH_MAX_TOL = 5e-2  # attention max abs error / max abs output
 ROCM_FLASH_PROBE_TOKENS = 4096  # the load-time bucket: a 1024^2 image DiT sequence
 # Gated per (query, key) length bucket pair, so a 4096 verdict never decides a 30k-token call.
 ROCM_FLASH_MIN_BUCKET = 256
-ROCM_FLASH_LONG_PROBE = (
-    16384  # from here the probe times fewer runs (one native SDPA call is seconds at 64k tokens)
-)
+ROCM_FLASH_LONG_PROBE = 16384  # from this length the probe times fewer runs
 ROCM_FLASH_ADMISSIONS: dict[tuple, dict] = {}
 # Bump when the block probe changes what it measures: every stored verdict is then re-timed.
-# 2: the flash arm runs through diffusers' dispatch (the generation path), not flash_attn_func directly.
-# 3: accuracy from the raw attention output (rel L1 + max_rel), not the block output; verdicts per length bucket.
 ROCM_FLASH_PROBE_VERSION = 3
 ROCM_FLASH_CACHE_DIR_ENV = "UNSLOTH_DIFFUSION_ROCM_FLASH_CACHE_DIR"
 
@@ -1573,7 +1514,7 @@ def _rocm_gfx_arch(target: Any) -> str:
 
 
 def _flash_attn_installed() -> bool:
-    """Without importing it, so an ``auto`` load on a card without flash_attn logs nothing."""
+    """Does not import flash_attn, so an auto load on a card without it logs nothing."""
     import sys
 
     if "flash_attn" in sys.modules:
@@ -1592,8 +1533,7 @@ def _rocm_auto_flash(target: Any, family: Any = None) -> bool:
 
 
 def _dit_attention_geometries(pipe: Any) -> tuple[tuple[int, ...], ...]:
-    """Every distinct (hidden, heads, head_dim[, context width]) among the attention modules of every denoiser DiT, read off ``to_q``
-    + ``heads`` (or ``num_heads``); flash is set on all of them, so all of them are timed."""
+    """Distinct (hidden, heads, head_dim[, context width]); flash is set on all of them, so all are timed."""
     found: set[tuple[int, int, int]] = set()
     for dit in _attention_dits(pipe):
         modules = getattr(dit, "modules", None)
@@ -1646,12 +1586,7 @@ def _time_rocm_flash_block(
     ctx_dim: Optional[int] = None,
     batch: int = 1,
 ) -> dict:
-    """``kv_tokens`` / ``ctx_dim`` (default ``tokens`` / ``hidden``): a cross-attention block, queries from the image
-    stream and keys / values from a ``kv_tokens``-long context ``ctx_dim`` wide. ``batch`` samples per call. Median ms of one synthetic DiT block with native SDPA vs flash_attn (timing only), plus the error of the raw
-    flash attention output against native SDPA on the same q / k / v (accuracy).
-
-    Both arms go through diffusers' ``dispatch_attention_fn`` exactly as generation does (flash behind Studio's mask
-    guard), so a flash_attn build whose ``flash_attn_func`` rejects the arguments diffusers passes fails here."""
+    """Native and flash arms both use diffusers' dispatch_attention_fn, so arguments flash_attn rejects fail here."""
     import time
 
     import torch
@@ -1663,7 +1598,7 @@ def _time_rocm_flash_block(
     if dtype not in (torch.float16, torch.bfloat16):
         dtype = torch.bfloat16
     inner = heads * head_dim
-    # Drawn on the device in the run dtype: a long bucket staged in host float32 would need GiBs of unbudgeted RAM.
+    # Drawn on the device: a long bucket staged in host float32 would need GiBs of unbudgeted RAM.
     gen = torch.Generator(device = device).manual_seed(0)
 
     def rand(*shape):
@@ -1787,7 +1722,6 @@ def _rocm_flash_block_admitted(
     target: Any,
     logger: Any = None,
 ) -> bool:
-    """Resolve ``ROCM_FLASH_CANDIDATE``: flash only if it runs and (mode auto) wins the block timing with matching output."""
     if target is None or not _rocm_auto_flash(target):
         return False
     mode = _rocm_flash_mode()
@@ -1803,7 +1737,7 @@ def _rocm_flash_block_admitted(
     for geometry in geometries:
         if not _rocm_flash_geometry_admitted(device, dtype, geometry, logger):
             return False
-    # diffusers' flash backend raises on attn_mask: masked calls (e.g. mixed-padding batches) must run native
+    # diffusers' flash backend raises on attn_mask: masked calls must run native.
     if not _install_rocm_flash_dispatch_guard():
         return False
     gate: dict[tuple, frozenset] = {}
@@ -1818,22 +1752,18 @@ def _rocm_flash_block_admitted(
     return True
 
 
-# Length gating belongs to the DiT an auto load admitted, not to a shape: the gate {(device, dtype, heads, head_dim):
-# hidden sizes} lives on that DiT and is active only while it runs (its forward hooks), so a model loaded with explicit
-# flash or UNSLOTH_DIFFUSION_ROCM_FLASH=1 is never gated, whichever loaded first.
+# Per DiT, {(device, dtype, heads, head_dim): geometries}: a model loaded with explicit flash is never gated.
 ROCM_FLASH_GATE_ATTR = "_unsloth_rocm_flash_gate"
 # Per thread so concurrent forwards never see each other; Dynamo traces threading.local reads.
 _ROCM_FLASH_LOCAL = threading.local()
-# (device, dtype, *geometry, query bucket, key bucket, batch bucket) -> flash serves it, filled on an eager call's
-# first use (the probe or a stored verdict). In memory: a bucket the probe rejected stays native.
+# (device, dtype, *geometry, query bucket, key bucket, batch bucket) -> whether flash serves it.
 _ROCM_FLASH_BUCKETS: dict[tuple, bool] = {}
 # Unrun probes defer per DiT, not verdicts; a transient shortfall cannot disable a working kernel
 ROCM_FLASH_DEFERRED_ATTR = "_unsloth_rocm_flash_deferred"
 _ROCM_FLASH_GATE_LOCK = threading.Lock()
 # SDPA baseline for verdicts; if it moves, in-memory caches drop and keyed disk cache decides.
 _ROCM_FLASH_BASELINE: list = [None]
-# ``torch.fx.experimental.symbolic_shapes.statically_known_true`` when this torch's Dynamo traces it in graph (no
-# guard), else None. Resolved outside tracing, when the dispatch guard installs.
+# statically_known_true when this torch's Dynamo traces it without a guard, else None.
 _ROCM_FLASH_STATICALLY_KNOWN_TRUE: list = [None]
 
 
@@ -1862,7 +1792,6 @@ def _sync_rocm_flash_baseline() -> None:
 
 
 def _rocm_flash_bucket(tokens: Any) -> int:
-    """Largest power of two <= tokens, at least ROCM_FLASH_MIN_BUCKET, open ended."""
     bucket = ROCM_FLASH_MIN_BUCKET
     while tokens >= bucket * 2:
         bucket *= 2
@@ -1870,7 +1799,6 @@ def _rocm_flash_bucket(tokens: Any) -> int:
 
 
 def _rocm_flash_batch_bucket(batch: int) -> int:
-    """Largest power of two <= batch (1, 2, 4, ...), open ended."""
     bucket = 1
     while batch >= bucket * 2:
         bucket *= 2
@@ -1891,12 +1819,7 @@ def _rocm_flash_capturing() -> bool:
 
 
 def _rocm_flash_length_reason(query: Any, key: Any) -> Optional[str]:
-    """None when flash serves this call, else why not. Only calls made inside a DiT an auto load admitted are gated
-    (explicit flash and ``UNSLOTH_DIFFUSION_ROCM_FLASH=1`` are not). A call is decided by its (batch, query length, key
-    length) bucket, timed on first use. A traced (torch.compile) call is decided once, at trace time, by
-    ``_rocm_flash_traced_reason``: its answer is baked into the graph, and the bucket edges compare symbolically, so a
-    dynamic length guards on its bucket range, not on its value (a new bucket recompiles, a new length inside one
-    does not). A graph capture runs native."""
+    """None when flash serves this call, else why not; a traced call's answer is baked into its graph."""
     gate = _active_rocm_flash_gate()
     if not gate:
         return None
@@ -1912,8 +1835,7 @@ def _rocm_flash_length_reason(query: Any, key: Any) -> Optional[str]:
     except Exception:  # noqa: BLE001 - not an NHD tensor call: leave it to the kernel as before
         return None
     if traced:
-        # Nothing here may graph-break: the device index, the verdict tables and any probe are read in plain Python
-        # by the constant-marked helpers, called with constants only (the gate's own key, never a traced size).
+        # Nothing here may graph-break: the constant-marked helpers get constants only, never a traced size.
         match = None
         for shape, found in gate.items():
             if shape[1] == dtype_name and heads == shape[2] and head_dim == shape[3]:
@@ -1923,9 +1845,7 @@ def _rocm_flash_length_reason(query: Any, key: Any) -> Optional[str]:
             return None
         h, d, geometries = match[0][2], match[0][3], tuple(sorted(match[1]))
         b_bucket = _rocm_flash_batch_bucket(batch)
-        # Self / joint attention: keys and queries share one length symbol. ``statically_known_true`` answers that
-        # without a guard, so cross attention (an independent key length) never specialises on the query length.
-        # A torch whose Dynamo cannot trace it (2.6) compares directly, which guards.
+        # statically_known_true adds no guard on the query length; the plain == fallback (torch 2.6) does.
         known = _ROCM_FLASH_STATICALLY_KNOWN_TRUE[0]
         joint = known(kv == seq) if known is not None else kv == seq
         kv_bucket = None if joint else _rocm_flash_bucket(kv)
@@ -1976,9 +1896,7 @@ def _rocm_flash_length_reason(query: Any, key: Any) -> Optional[str]:
 
 
 def _once_per_trace(fn: Any, *args: Any) -> Any:
-    """``fn(*args)``, answered once per compile. After a graph break Dynamo traces the frame again and every call must
-    answer as before (else SpeculationLogDivergence), though the trace itself, or another thread, has found new
-    verdicts since. The answers live on torch's compile context: one object for all attempts, gone after the last."""
+    """Answered once per compile: Dynamo retraces after a graph break and must see the same answers."""
     try:
         from torch._guards import CompileContext
 
@@ -2008,9 +1926,7 @@ def _rocm_flash_traced_reason_now(
     kv_bucket: int,
     b_bucket: int,
 ) -> Optional[str]:
-    """The traced call's route, run in plain Python while Dynamo traces (``torch.compiler.assume_constant_result``,
-    marked when the guard installs): the same verdict as an eager call of this bucket, timing it now if unknown (no
-    room beside the live forward -> native for this graph). Never raises: anything odd runs native."""
+    """Runs in plain Python while Dynamo traces; times an unknown bucket now, or goes native if there is no room."""
     try:
         import torch
 
@@ -2028,7 +1944,7 @@ def _rocm_flash_traced_reason_now(
 
 # Traced query lengths are routed by segments up to this many tokens; longer ones guard on their own bucket.
 _ROCM_FLASH_SEGMENT_LIMIT = 1 << 22
-# Admission keys with no stored verdict at first stored-only lookup (later verdicts reach the per-bucket route).
+# Admission keys with no stored verdict at their first stored-only lookup.
 _ROCM_FLASH_STORED_MISSES: set = set()
 _ROCM_FLASH_SLOWER = "slower or inexact at this size"
 
@@ -2036,8 +1952,7 @@ _ROCM_FLASH_SLOWER = "slower or inexact at this size"
 def _rocm_flash_bucket_known(
     device: str, dtype: Any, geometries: tuple, q_bucket: int, kv_bucket: int, b_bucket: int
 ) -> Optional[bool]:
-    """This bucket's verdict if already known (in memory, this load's admissions or the stored timings), never
-    probing: True flash, False native, None untimed or deferred."""
+    """Never probes: True flash, False native, None untimed or deferred."""
     deferred = getattr(_ROCM_FLASH_LOCAL, "deferred", None)
     verdict: Optional[bool] = True
     for g in geometries:
@@ -2075,11 +1990,7 @@ def _rocm_flash_traced_segments_now(
     kv_bucket: Optional[int],
     b_bucket: int,
 ) -> tuple:
-    """The query-length axis of a traced call as ascending ``(end, bucket, known, reason)`` segments: a run of
-    neighbouring buckets whose known verdict matches is one segment (``reason`` its route), an untimed bucket is its
-    own (``known`` False). ``kv_bucket`` None means keys are as long as queries. Run in plain Python while Dynamo
-    traces (constant-marked like ``_rocm_flash_traced_reason``); ``()`` when anything is odd (the caller falls back
-    to the per-bucket route)."""
+    """Ascending (end, bucket, known, reason) query-length segments; kv_bucket None: keys as long as queries."""
     try:
         import torch
 
@@ -2148,7 +2059,6 @@ def _rocm_flash_bucket_reason(
 def _native_sdpa_fused_serves(
     device: Any, dtype: Any, heads: int, head_dim: int, tokens: int, kv_tokens: int, batch: int
 ) -> bool:
-    """True if torch's dispatcher takes an enabled fused kernel at this shape; else math."""
     try:
         import torch
         from torch.backends.cuda import (
@@ -2178,7 +2088,7 @@ def _native_sdpa_fused_serves(
 
 
 def block_activation_bytes(hidden: int, inner: int, width: int, elem: int) -> tuple[int, int]:
-    """(per-query, per-key) token bytes of a DiT block's widest activations, fused SDPA; ``width`` = key hidden size."""
+    """(per-query, per-key) token bytes of a DiT block's widest activations; width = key hidden size."""
     per_query = (11 * int(hidden) + 3 * int(inner)) * int(elem) + 2 * int(inner) * 4
     per_key = (int(width) + 2 * int(inner)) * int(elem)
     return per_query, per_key
@@ -2192,11 +2102,7 @@ def _rocm_flash_probe_bytes(
     dtype: Any,
     device: Any = "cuda",
 ) -> int:
-    """Upper bound on what ``_time_rocm_flash_block`` allocates: its weights, the block's widest activations and the
-    fp32 accuracy outputs (measured on gfx1151: 5.46 GiB at Wan's 64k tokens, this gives 8.1 GiB). Unless a fused SDPA
-    kernel is confirmed for this exact shape (``guard_rocm_fused_sdpa`` may have turned them off, or one may not serve
-    this length / head size), the native arm runs math SDPA, which also holds fp32 scores and their softmax, batch x
-    heads x queries x keys each."""
+    """Upper bound on the probe's allocations; without a fused kernel, math SDPA also holds fp32 scores + softmax."""
     hidden, heads, head_dim = (int(v) for v in geometry[:3])
     width = int(geometry[3]) if len(geometry) > 3 else hidden
     inner = heads * head_dim
@@ -2209,7 +2115,7 @@ def _rocm_flash_probe_bytes(
 
 
 def _rocm_flash_attention_share(geometry: tuple, tokens: int, kv_tokens: int) -> float:
-    """Upper bound on attention's share of the block's FLOPs over a bucket pair, at the top length (2 * tokens - 1)."""
+    """Upper bound on attention's share of the block's FLOPs over a bucket pair, at the top length."""
     try:
         hidden, heads, head_dim = (int(v) for v in tuple(geometry)[:3])
         width = int(geometry[3]) if len(geometry) > 3 else hidden
@@ -2228,7 +2134,7 @@ def _rocm_flash_attention_share(geometry: tuple, tokens: int, kv_tokens: int) ->
 
 
 def _rocm_flash_probe_fits(device: str, need: int) -> bool:
-    """Probe room: free plus idle cache, less 25% + 256 MiB and the VRAM Budget reserve; unknown is none"""
+    """Free plus idle cache, less the VRAM Budget reserve, must hold need + 25% + 256 MiB."""
     try:
         import torch
 
@@ -2253,12 +2159,9 @@ def _rocm_flash_geometry_admitted(
     live: bool = False,
     stored_only: bool = False,
 ) -> Optional[bool]:
-    """Whether flash is admitted for ``geometry`` (hidden, heads, head_dim[, context width]) at ``batch`` x ``tokens``
-    queries x ``kv_tokens`` keys (default square, batch 1). None when the probe could not run (it raised, or ``live``,
-    inside a running forward, and there is no room for it beside that forward's tensors): nothing is cached.
-    ``stored_only``: None instead of probing when no verdict is known yet."""
+    """None when the probe could not run, or stored_only has no verdict; geometry[3] is the context width."""
     kv = tokens if kv_tokens is None else int(kv_tokens)
-    # Geometry, lengths and batch as separate fields: a flat tuple aliases (h, H, d, ctx) at n with (h, H, d) at ctx x n.
+    # Nested geometry: a flat tuple aliases (h, H, d, ctx) at n with (h, H, d) at ctx x n.
     key = (device, str(dtype), tuple(geometry), tokens, kv, batch)
     _sync_rocm_flash_baseline()
     cached = ROCM_FLASH_ADMISSIONS.get(key)
@@ -2268,7 +2171,7 @@ def _rocm_flash_geometry_admitted(
     if share < ROCM_FLASH_MIN_GAIN and _native_sdpa_fused_serves(
         device, dtype, int(geometry[1]), int(geometry[2]), tokens, kv, batch
     ):
-        # Under the gain a timed win is noise (verdicts flipped across processes): route untimed, ignore stored timings.
+        # Attention's share is under the required gain, so a timed win would be noise: ignore stored timings.
         rec = {"admitted": False, "untimed": True, "attention_share": share, "tokens": tokens}
         if kv != tokens:
             rec["kv_tokens"] = kv
@@ -2290,7 +2193,7 @@ def _rocm_flash_geometry_admitted(
         )
     toolchain = _rocm_flash_toolchain_key(device)
     path = _rocm_flash_cache_path(toolchain)
-    # Timings of a batch in one launch say nothing about one launch per row: their own slot, single images keep theirs.
+    # Timings of a batch in one launch say nothing about one launch per row, so rows get their own slot.
     rows = "rows" if batch != 1 and _install_rocm_flash_rows() else ""
     size = (str(tokens) if kv == tokens else f"{tokens}x{kv}") + (
         "" if batch == 1 else f"b{batch}{rows}"
@@ -2321,7 +2224,7 @@ def _rocm_flash_geometry_admitted(
                 need / 2**30,
             )
             return None
-    _ROCM_FLASH_LOCAL.probing = True  # the probe's own flash calls are neither gated nor counted
+    _ROCM_FLASH_LOCAL.probing = True  # the probe's own flash calls are not gated
     try:
         shape = {} if kv == tokens else {"kv_tokens": kv}
         if len(geometry) > 3:
@@ -2360,7 +2263,6 @@ def _real_number(value: Any) -> bool:
 
 
 def _rocm_flash_record_ok(rec: Any) -> bool:
-    """Every field a verdict is derived from has the type and range the probe writes; anything else is a cache miss."""
     import math
     try:
         if not isinstance(rec, dict) or not isinstance(rec.get("finite"), bool):
@@ -2422,8 +2324,6 @@ def _rocm_flash_wins(rec: dict) -> bool:
 def _log_rocm_flash_verdict(
     logger: Any, device: str, geometry: tuple, rec: dict, source: str
 ) -> None:
-    """Never raises: the values are formatted defensively, whatever a record holds."""
-
     def num(value: Any, spec: str) -> str:
         try:
             return format(float(value), spec) if _real_number(value) else "?"
@@ -2452,10 +2352,7 @@ _ROCM_DRIVER_VERSION: list = []
 
 
 def _rocm_driver_version() -> str:
-    """The ROCm stack this process actually runs on, not the wheel's build (``torch.version.hip``): the HIP runtime's
-    ``hipDriverGetVersion`` from the libamdhip64 this process loaded (HIP runtime API), plus the amdgpu kernel driver
-    (``/sys/module/amdgpu/version`` for the DKMS driver, else the kernel release for the in-tree one). Read once per
-    process; parts that cannot be read are left out."""
+    """The ROCm stack this process runs on (HIP runtime, amdgpu driver), not the wheel's torch.version.hip."""
     if _ROCM_DRIVER_VERSION:
         return _ROCM_DRIVER_VERSION[0]
     import ctypes
@@ -2496,8 +2393,7 @@ def _rocm_driver_version() -> str:
 
 
 def _diffusers_flash_path_fingerprint() -> str:
-    """diffusers version + a hash of the code generation runs flash through (``dispatch_attention_fn`` and the
-    registered FLASH backend, unwrapped from Studio's guard), so a diffusers change that alters the call re-times."""
+    """Hashes the diffusers flash call path, so a diffusers change that alters the call re-times."""
     import hashlib
     import inspect
 
@@ -2525,9 +2421,7 @@ def _diffusers_flash_path_fingerprint() -> str:
 
 
 def _flash_attn_build_fingerprint() -> str:
-    """size + mtime_ns of the flash_attn kernel files this process loaded: the CK extension (``flash_attn_2_cuda``) or,
-    for the Triton AMD backend, the source files of the package ``flash_attn_interface.flash_attn_gpu`` came from. A
-    rebuild in place (same version, same path) changes it. Stat only."""
+    """size + mtime_ns of the loaded flash_attn kernel files: an in-place rebuild changes it."""
     import importlib.util
     import sys
 
@@ -2563,8 +2457,7 @@ def _flash_attn_build_fingerprint() -> str:
 
 
 def _rocm_flash_toolchain_key(device: str) -> Optional[str]:
-    """What the block timing depends on: card + gfx arch, torch, HIP, the flash_attn build (version, install path, CK or
-    Triton backend) and the probe itself. None (in-memory only) when any part is unreadable."""
+    """What the block timing depends on; None (in-memory only) when any part is unreadable."""
     try:
         import hashlib
         import importlib.metadata
@@ -2581,8 +2474,7 @@ def _rocm_flash_toolchain_key(device: str) -> Optional[str]:
         if fa is None:
             import flash_attn as fa
         fa_version = getattr(fa, "__version__", None) or importlib.metadata.version("flash_attn")
-        # flash_attn_interface reads exactly this to route to the Triton AMD kernels instead of the CK extension, and
-        # falls back to Triton itself when the CK extension does not import; its USE_TRITON_ROCM is the outcome.
+        # flash_attn may fall back to Triton itself when CK does not import; USE_TRITON_ROCM is the outcome.
         triton_amd = getattr(
             sys.modules.get("flash_attn.flash_attn_interface"), "USE_TRITON_ROCM", None
         )
@@ -2615,8 +2507,7 @@ def _rocm_flash_toolchain_key(device: str) -> Optional[str]:
 
 
 def _native_sdpa_baseline() -> str:
-    """The native arm a verdict was timed against: which SDPA backends are on (``guard_rocm_fused_sdpa``, the user, or
-    ``UNSLOTH_ALLOW_ROCM_FUSED_SDPA`` move them) and the AOTriton experimental switch that decides whether they run."""
+    """The native arm a verdict was timed against: enabled SDPA backends and the AOTriton experimental switch."""
     import torch
 
     cuda = torch.backends.cuda
@@ -2669,7 +2560,7 @@ def _load_rocm_flash_verdicts(path: Optional[str], toolchain: Optional[str]) -> 
 def _save_rocm_flash_verdict(
     path: Optional[str], toolchain: Optional[str], slot: str, rec: dict
 ) -> None:
-    """Best effort, under a file lock: merge what another process stored since, then write a temp file and replace."""
+    """Best effort: re-reads under the lock to merge what another process stored since."""
     if path is None:
         return
     import contextlib
@@ -2698,7 +2589,7 @@ def _save_rocm_flash_verdict(
 
 # Max abs error of the probe's flash_attn output against an fp32 reference (bf16 eps is ~4e-3).
 _ROCM_FLASH_PROBE_TOL = 2e-2
-# (device, dtype) -> whether flash_attn ran and matched. Only answers are cached; an unaskable probe is retried.
+# (device, dtype) -> whether flash_attn ran and matched; a probe that could not run is not cached.
 _ROCM_FLASH_PROBE_CACHE: dict[tuple[str, str], bool] = {}
 _ROCM_FLASH_MISSING_LOGGED: list[bool] = []
 
@@ -2719,12 +2610,11 @@ def _module_logger() -> Any:
 
 
 def _run_rocm_flash_probe(device: str, dtype: Any) -> bool:
-    """Tiny ``flash_attn_func`` on ``device`` vs an fp32 reference; False when it raises or disagrees."""
     import torch
     from flash_attn import flash_attn_func
 
     if dtype not in (torch.float16, torch.bfloat16):
-        # diffusers' flash backend is half precision only, and the CK build raises on fp32 at the first call
+        # diffusers' flash backend is half precision only, and the CK build raises on fp32.
         if dtype is not None:
             return False
         dtype = torch.bfloat16
@@ -2747,8 +2637,7 @@ _ROCM_FLASH_ENV_PREFIXES = ("HSA_", "HIP_", "ROCR_", "ROCM_", "TRITON_", "FLASH_
 
 
 def _rocm_flash_check_context(device: str, dtype: Any) -> Optional[str]:
-    """What the check depends on beyond the toolchain key: the check itself, this very card, the kernel, torch's commit
-    and the ROCm / Triton overrides. None where the driver is the Windows one, whose updates cannot be seen."""
+    """What the check depends on beyond the toolchain key; None on Windows drivers, whose updates cannot be seen."""
     import hashlib
     import inspect
     import platform
@@ -2766,7 +2655,7 @@ def _rocm_flash_check_context(device: str, dtype: Any) -> Optional[str]:
 
 
 def _rocm_flash_runs_note(device: str, dtype: Any) -> tuple[Optional[str], Optional[str]]:
-    """``(path, content)`` of the note that flash_attn ran and matched here; Nones when nothing may be stored."""
+    """(path, content) of the note that flash_attn ran and matched here; Nones when nothing may be stored."""
     try:
         toolchain = _rocm_flash_toolchain_key(device)
         path = _rocm_flash_cache_path(toolchain)
@@ -2807,7 +2696,6 @@ def _note_rocm_flash_runs(path: Optional[str], content: Optional[str]) -> None:
 
 
 def _rocm_flash_attn_runs(target: Any) -> bool:
-    """True only when flash_attn imports and its kernel ran and matched on this ROCm card at this dtype."""
     device = _indexed_cuda_device(
         str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
     )
@@ -2828,7 +2716,7 @@ def _rocm_flash_attn_runs(target: Any) -> bool:
                 _ROCM_FLASH_HINT,
             )
         return False
-    # A kernel that ran and matched is not checked again at every start (2 s on an R9700). A failure is.
+    # A kernel that passed is not checked again at every start; a failure is.
     note = _rocm_flash_runs_note(device, dtype)
     if _rocm_flash_known_to_run(*note):
         return _ROCM_FLASH_PROBE_CACHE.setdefault(key, True)
@@ -2848,16 +2736,16 @@ def _rocm_flash_attn_runs(target: Any) -> bool:
 
 
 def _cudnn_attention_supported() -> bool:
-    """cuDNN SDPA needs SM80+; T4/V100 fail at generation, gate on capability; unknown passes."""
+    """cuDNN SDPA needs SM80+: T4/V100 fail at generation. Unknown capability passes."""
     have = _cuda_capability()
     return have is None or have >= (8, 0)
 
 
-# Arch support varies by sageattn build, so a run per card is the gate. (device, dtype, head_dim) -> "" or why not.
+# (device, dtype, head_dim) -> "" or why not; arch support varies by sageattn build.
 _SAGE_PROBE_CACHE: dict[tuple[str, str, int], str] = {}
 
 _SAGE_MAX_HEAD_DIM = 128  # sageattn raises above 128
-# SageAttention 2 lands near cos 0.9999 / rel-L1 0.01-0.03 vs fp32 here; a wrong-arch or broken build is far outside.
+# SageAttention 2 is approximate, so the bounds are loose; a wrong-arch or broken build is far outside.
 _SAGE_MIN_COSINE = 0.99
 _SAGE_MAX_REL_L1 = 0.08
 
@@ -2868,7 +2756,7 @@ def _run_sage_probe(
     head_dim: int = 128,
     sageattn: Any = None,
 ) -> str:
-    """Empty when sageattn matches fp32 SDPA at head_dim, else the reason; raises if unaskable."""
+    """Empty when sageattn matches fp32 SDPA at head_dim, else the reason; raises on OOM."""
     import torch
 
     if sageattn is None:
@@ -2910,7 +2798,7 @@ def _run_sage_probe(
 
 
 def _indexed_cuda_device(device: str) -> str:
-    """Bare "cuda" -> the card pinned on this thread, so one card's verdict is never reused for another."""
+    """Bare "cuda" -> this thread's current card, so one card's verdict is never reused for another."""
     if device != "cuda":
         return device
     try:
@@ -2937,8 +2825,7 @@ def _sage_kernel_runs(
     logger: Any = None,
     head_dims: Any = None,
 ) -> Optional[bool]:
-    """True when ``sageattn`` passed its self-check at every head dim it serves; False when it raised, failed, or is
-    not importable (not cached: a later install may fix it); None (unaskable) keeps the request."""
+    """None (unaskable) keeps the request; an import failure is not cached, a later install may fix it."""
     device = str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
     if not device.startswith("cuda"):
         return None
@@ -2970,7 +2857,7 @@ def _sage_kernel_runs(
 
 
 def _runs_in_float32(target: Any) -> bool:
-    """fp32 pipeline (video families promote fp16 on cards without bf16): Sage never applies."""
+    """Video families promote fp16 to fp32 on cards without bf16; Sage cannot run there."""
     dtype = getattr(target, "dtype", None)
     if dtype is None:
         return False
@@ -2978,7 +2865,7 @@ def _runs_in_float32(target: Any) -> bool:
     return name in ("float32", "fp32", "float")
 
 
-# Calls Sage cannot take run native; the checks read only shapes/dtypes/mask, so no graph break.
+# Calls Sage cannot take run native; the checks read only shapes, dtypes and the mask, so no graph break.
 _SAGE_GUARD_ATTR = "_unsloth_sage_guard"
 _SAGE_ROUTED: dict[str, int] = {}
 _SAGE_ROUTED_LOGGED: set[str] = set()
@@ -3010,7 +2897,7 @@ def _sage_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any) -> Op
 
 
 def _note_reroute(label: str, reason: str, counts: dict, logged: set) -> None:
-    """Count and log once per reason. Eager only: under torch.compile it would be a traced side effect."""
+    """Eager only: under torch.compile the count would be a traced side effect."""
     try:
         if _thread_compiling():
             return
@@ -3041,7 +2928,7 @@ _SAGE_OP_LOCK = threading.Lock()
 
 
 def _sage_custom_op(sage_fn: Any, op_name: str = _SAGE_OP_NAME) -> Optional[Any]:
-    """An opaque ``torch.library`` op around a diffusers attention function (NHD), or None. Used for Sage and FA4."""
+    """Opaque torch.library op around a diffusers attention function (NHD), or None; used for Sage and FA4."""
     with _SAGE_OP_LOCK:
         slot = _SAGE_OPS.setdefault(op_name, {})
         if "op" in slot:
@@ -3153,7 +3040,7 @@ def _install_sage_dispatch_guard() -> bool:
     )
 
 
-# diffusers' flash_4_hub raises on any attn_mask too; head dims are checked at load (_fa4_kernel_runs).
+# diffusers' flash_4_hub raises on any attn_mask; head dims are checked at load (_fa4_kernel_runs).
 _FA4_ROUTED: dict[str, int] = {}
 _FA4_ROUTED_LOGGED: set[str] = set()
 
@@ -3180,11 +3067,11 @@ def _note_fa4_reroute(reason: str) -> None:
     _note_reroute("FlashAttention 4", reason, _FA4_ROUTED, _FA4_ROUTED_LOGGED)
 
 
-# The hub FA4 launch (CuTe DSL, tvm-ffi) breaks a fullgraph compile 5 times per Flux block: keep it opaque, like Sage.
+# The hub FA4 launch graph-breaks a fullgraph compile, so it runs as an opaque op.
 _FA4_OP_NAME = "unsloth_studio::flash_4_hub_attention_nhd"
 
 
-# diffusers' flash (FA2) backend raises on any attn_mask; on ROCm those calls run native instead.
+# diffusers' flash (FA2) backend raises on any attn_mask; on ROCm those calls run native.
 _ROCM_FLASH_ROUTED: dict[str, int] = {}
 _ROCM_FLASH_ROUTED_LOGGED: set[str] = set()
 
@@ -3195,9 +3082,7 @@ def _rocm_flash_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any)
     return _rocm_flash_length_reason(query, key)
 
 
-# flash_attn's Triton AMD kernel numbers its work groups batch first, so in a batch neighbouring groups read other
-# images' keys / values and evict each other's cache (gfx1151, per image: 10.1 ms alone, 22.7 in a batch of 4, one launch
-# per row 10.9, bit-identical). 0 keeps the package's own launch.
+# Launch flash_attn's Triton AMD kernel once per row: batched rows evict each other's cache. 0 disables.
 ROCM_FLASH_ROWS_ENV = "UNSLOTH_DIFFUSION_ROCM_FLASH_ROWS"
 _ROCM_FLASH_ROWS_ATTR = "_unsloth_rocm_flash_rows"
 _ROCM_FLASH_ROWS_LOGGED = [False]
@@ -3248,7 +3133,7 @@ def _rocm_flash_rows_fwd(stock: Any) -> Any:
 
 
 def _install_rocm_flash_rows() -> bool:
-    """Wraps the Triton AMD build's ``fwd`` once per process; True when it is (now) in place. CK builds are left alone."""
+    """Wraps only the Triton AMD build's fwd; CK builds are left alone."""
     try:
         import importlib
 
@@ -3286,19 +3171,16 @@ def _install_rocm_flash_dispatch_guard() -> bool:
     )
 
 
-# Per DiT, the routes its attention calls took in the current generation: {"flash": n, "<reroute reason>": m}. Report
-# only: nothing reads it to choose a kernel, size memory or key a calibration.
+# Per DiT: {"flash": n, "<reroute reason>": m} for this generation. Report only, never used to choose a kernel.
 ROCM_FLASH_TALLY_ATTR = "_unsloth_rocm_flash_tally"
 _ROCM_FLASH_HOOKS_ATTR = "_unsloth_rocm_flash_hooks"
-# On the pipe: every DiT the hooks went on, whatever attribute holds it (a MiniMax-H3 view hooks transformer_ref, which
-# _attention_dits does not enumerate). Reset, report and the memory guard iterate this.
+# On the pipe: every hooked DiT, including ones _attention_dits does not enumerate (MiniMax-H3 views).
 _ROCM_FLASH_DITS_ATTR = "_unsloth_rocm_flash_dits"
-# On a hooked DiT: its live CFG replicas (weak refs), reset by begin_attention_run with the source.
+# On a hooked DiT: weak refs to its live CFG replicas.
 _ROCM_FLASH_REPLICAS_ATTR = "_unsloth_rocm_flash_replicas"
 
 
 def _rocm_flash_dits(pipe: Any) -> list:
-    """The hooked DiTs of ``pipe`` (registry, then any hooked one _attention_dits still sees), each once."""
     found: list = []
     registry = getattr(pipe, _ROCM_FLASH_DITS_ATTR, None) if pipe is not None else None
     for dit in list(registry or ()) + list(_attention_dits(pipe) if pipe is not None else ()):
@@ -3308,7 +3190,6 @@ def _rocm_flash_dits(pipe: Any) -> list:
 
 
 def _with_rocm_flash_replicas(dits: list) -> list:
-    """``dits`` followed by their live CFG replicas (``track_rocm_flash_replica``)."""
     out = list(dits)
     for source in dits:
         replicas = getattr(source, _ROCM_FLASH_REPLICAS_ATTR, None)
@@ -3325,7 +3206,7 @@ def _compiling() -> bool:
 
 
 def _note_rocm_flash_route(route: str) -> None:
-    """Count one eager call on the running DiT's tally (this thread's). Traced and replayed calls are not counted."""
+    """Traced and replayed calls are not counted."""
     if _compiling() or getattr(_ROCM_FLASH_LOCAL, "probing", False):
         return
     tally = getattr(_ROCM_FLASH_LOCAL, "tally", None)
@@ -3338,8 +3219,7 @@ def _note_rocm_flash_ran() -> None:
 
 
 def _track_rocm_flash_calls(pipe: Any) -> None:
-    """Forward hooks on each DiT running ROCm flash: while it runs, this thread's gate (auto loads only) and tally are
-    its own. Each hooked DiT is recorded on the pipe (``_rocm_flash_dits``). Idempotent."""
+    """Hooks set this thread's gate and tally to the running DiT's own."""
     for dit in _attention_dits(pipe):
         try:
             registry = getattr(pipe, _ROCM_FLASH_DITS_ATTR, None)
@@ -3361,8 +3241,7 @@ def _hook_rocm_flash_dit(dit: Any) -> None:
     if getattr(dit, _ROCM_FLASH_HOOKS_ATTR, None):
         return
 
-    # Dynamo replays these threading.local writes, so traced calls see the gate too.
-    # Use the hook's ``dit`` arg, never a closure: that cycle pins a dropped CFG replica's weights on its card.
+    # Use the hook's dit arg, never a closure: that cycle pins a dropped CFG replica's weights on its card.
     def pre(dit, _args) -> None:
         outer = getattr(_ROCM_FLASH_LOCAL, "stack", None)
         if outer is None:
@@ -3400,9 +3279,7 @@ def _hook_rocm_flash_dit(dit: Any) -> None:
 
 
 def track_rocm_flash_replica(source: Any, replica: Any, device: Any) -> None:
-    """A CFG replica (``diffusion_multigpu.build_replica``, root hooks cleared) runs its forward on its own worker
-    thread, where the source's hooks never set the gate: give it its own hooks and the source's gate keyed to its
-    card, so its calls are gated (and their buckets timed) on that card exactly as the source's are."""
+    """A CFG replica runs on its own thread, so it needs its own hooks and the gate keyed to its card."""
     if not getattr(source, _ROCM_FLASH_HOOKS_ATTR, None):
         return
     gate = getattr(source, ROCM_FLASH_GATE_ATTR, None)
@@ -3417,7 +3294,7 @@ def track_rocm_flash_replica(source: Any, replica: Any, device: Any) -> None:
     except Exception:  # noqa: BLE001
         return
     _hook_rocm_flash_dit(replica)
-    try:  # the replica outlives a generation: its deferred buckets must be retried at the next one as the source's are
+    try:  # the replica outlives a generation, so its deferred buckets must be reset with the source's
         replicas = getattr(source, _ROCM_FLASH_REPLICAS_ATTR, None)
         if not isinstance(replicas, weakref.WeakSet):
             replicas = weakref.WeakSet()
@@ -3428,9 +3305,7 @@ def track_rocm_flash_replica(source: Any, replica: Any, device: Any) -> None:
 
 
 def _untrack_rocm_flash_calls(pipe: Any) -> None:
-    """Undo ``_track_rocm_flash_calls`` for this pipe's DiTs once they no longer run ROCm flash (a re-apply picked
-    another backend), so the badge and the memory guard stop treating them as flash. Only the DiTs this pipe (or view)
-    owns: an MoE view leaves the other expert's hooks alone."""
+    """Unhooks only the DiTs this pipe or view owns; an MoE view leaves the other expert's hooks alone."""
     dits = _attention_dits(pipe) if pipe is not None else []
     for dit in dits:
         handles = getattr(dit, _ROCM_FLASH_HOOKS_ATTR, None)
@@ -3457,13 +3332,12 @@ def attention_may_run_native(pipe: Any) -> bool:
 
 
 def rocm_flash_ran(pipe: Any) -> Optional[tuple[str, str]]:
-    """``(value, reason)`` describing the current generation's routes for a ROCm flash pipe, or None when it is not one.
-    A run with no counted call (compiled or graphed attention, which the guard cannot see) says so."""
+    """(value, reason) for the current generation's routes, or None when no DiT runs ROCm flash."""
     dits = _rocm_flash_dits(pipe)
     if not dits:
         return None
     total: dict[str, int] = {}
-    for dit in _with_rocm_flash_replicas(dits):  # a CFG replica's calls are this generation's too
+    for dit in _with_rocm_flash_replicas(dits):
         tally = getattr(dit, ROCM_FLASH_TALLY_ATTR, None)
         if isinstance(tally, dict):
             for name, count in tally.items():
@@ -3491,7 +3365,7 @@ def rocm_flash_ran(pipe: Any) -> Optional[tuple[str, str]]:
 
 
 def begin_attention_run(state: Any) -> None:
-    """Generation boundary: resets per-DiT tallies; buckets with an unrun probe are retried."""
+    """Call at each generation start: resets tallies and lets deferred buckets be retried."""
     for dit in _with_rocm_flash_replicas(_rocm_flash_dits(getattr(state, "pipe", None))):
         if isinstance(getattr(dit, ROCM_FLASH_TALLY_ATTR, None), dict):
             try:
@@ -3502,8 +3376,7 @@ def begin_attention_run(state: Any) -> None:
 
 
 def report_attention_run(state: Any) -> None:
-    """After a generation: the ``resolved`` attention badge (value + reason) describes the routes it took. Report only:
-    ``state.attention_backend`` stays the engaged backend, which recipes, calibration keys and compile caches key on."""
+    """Updates only the badge: recipes, calibration keys and compile caches key on state.attention_backend."""
     try:
         ran = rocm_flash_ran(getattr(state, "pipe", None))
         resolved = getattr(state, "resolved", None)
@@ -3527,8 +3400,7 @@ def _install_fa4_dispatch_guard() -> bool:
     )
 
 
-# Whether the hub FA4 build runs correctly here, once per (device, dtype, head_dim) through diffusers' dispatch: catches
-# cards with no code (sm110 / sm120 unverified) and API drift. An exact kernel, so the bound is tight.
+# (device, dtype, head_dim) -> "" or why not. FA4 is an exact kernel, so the bounds are tight.
 _FA4_PROBE_CACHE: dict[tuple[str, str, int], str] = {}
 _FA4_MIN_COSINE = 0.999
 _FA4_MAX_REL_L1 = 0.02
@@ -3539,7 +3411,7 @@ def _run_fa4_probe(
     dtype: Any,
     head_dim: int = 128,
 ) -> str:
-    """Empty when flash_4_hub matches fp32 SDPA at ``head_dim``, else why not. Raises on OOM."""
+    """Empty when flash_4_hub matches fp32 SDPA at head_dim, else why not. Raises on OOM."""
     import torch
     from diffusers.models.attention_dispatch import AttentionBackendName, dispatch_attention_fn
 
@@ -3578,7 +3450,7 @@ def _fa4_kernel_runs(
     logger: Any = None,
     head_dims: Any = None,
 ) -> Optional[bool]:
-    """True when flash_4_hub passed at every DiT head dim; False with a logged reason; None unaskable."""
+    """True when flash_4_hub passed at every DiT head dim, False when it failed, None when unaskable."""
     device = str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
     if not device.startswith("cuda"):
         return None
@@ -3611,7 +3483,7 @@ def _fa4_kernel_runs(
     return not error
 
 
-# Compiled at import: a cold re.match inside a traced region (the MPS prefill check) fails fullgraph tracing.
+# Compiled at import: a cold re.match inside a traced region fails fullgraph tracing.
 _VERSION_RE = re.compile(r"\s*(\d+(?:\.\d+)*)")
 
 
@@ -3648,7 +3520,6 @@ def _sage_usable(
     target: Any,
     logger: Any = None,
 ) -> bool:
-    """Whether an explicit ``sage`` request may engage: not fp32, kernel passes at the DiT head dims, guard in place."""
     if target is not None and _runs_in_float32(target):
         _note_decline(_SAGE_FP32_REASON)
         if logger is not None:
@@ -3687,15 +3558,14 @@ def _sage_usable(
     return True
 
 
-# PyPI has only SageAttention 1 (diffusers refuses it), so sage uses the kernels-hub build.
-# Version 2 first (it also covers sm100), then 3; the model-type mirror's version 1 builds stop at torch 2.10.
+# PyPI has only SageAttention 1, which diffusers refuses, so sage can use the kernels-hub build.
 SAGE_HUB_BACKEND = "sage_hub"
 _SAGE_HUB_REPO = "kernels-community/sage-attention"
 _SAGE_HUB_VERSIONS = (2, 1)
 _SAGE_HUB_DIRECT_VERSIONS = (2, 3)
 _SAGE_HUB_PROBE_CACHE: dict[tuple[str, str, int], str] = {}
 _SAGE_HUB_LOCK = threading.Lock()
-# A failed fetch, remembered so the in-lock apply does not repeat it. Cleared by a restart, like _INSTALL_ATTEMPTED.
+# A failed fetch, remembered until restart so the in-lock apply does not repeat it.
 _SAGE_HUB_FAILED: list[str] = []
 SAGE_SOURCE_HINT = (
     "SageAttention 2 is not published on PyPI (pip only has SageAttention 1.0.6), so on this platform it needs a "
@@ -3716,7 +3586,7 @@ def _pip_sage2_installed() -> bool:
 
 
 def _load_sage_hub_kernel() -> tuple[Any, str]:
-    """``(sageattn, "")`` from the hub build, set in diffusers' ``sage_hub`` slot, or ``(None, why)``. Never raises."""
+    """(sageattn, "") from the hub build, also set in diffusers' sage_hub slot, or (None, why)."""
     with _SAGE_HUB_LOCK:
         try:
             from diffusers.models.attention_dispatch import (
@@ -3735,8 +3605,7 @@ def _load_sage_hub_kernel() -> tuple[Any, str]:
             from kernels import get_kernel
         except Exception as exc:  # noqa: BLE001
             return None, f"the kernels package is not importable ({type(exc).__name__}: {exc})"
-        # Studio's own loader first: the kernels release transformers < 5.13 imports next to (0.12.3) reads only
-        # the hub's model-type mirror, which has no build for current torch.
+        # Direct loader first: kernels 0.12.3 reads only the hub's model-type mirror, with no build for current torch.
         fn, direct_why = _load_sage_hub_direct()
         if callable(fn):
             config.kernel_fn = fn
@@ -3770,7 +3639,7 @@ def _sage_hub_kernel_runs(
     sageattn: Any,
     head_dims: Any = None,
 ) -> tuple[Optional[bool], str]:
-    """``(True, "")`` when the hub ``sageattn`` passed at every head dim, ``(False, why)``, or ``(None, "")`` unaskable."""
+    """(True, "") when the hub sageattn passed at every head dim, (False, why), or (None, "") when unaskable."""
     device = str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
     if not device.startswith("cuda"):
         return None, ""
@@ -3804,8 +3673,6 @@ def _sage_hub_backend(
     target: Any,
     logger: Any = None,
 ) -> Optional[str]:
-    """``sage_hub`` when the hub build passes its self-check here (before any DiT is switched), else None, logged."""
-
     def _decline(why: str) -> None:
         _note_decline(why)
         if logger is not None:
@@ -3910,8 +3777,7 @@ def _cutlass_dsl_dependents() -> list[str]:
 
 
 def _fa4_python_deps_plan() -> tuple[list[str], Optional[str]]:
-    """``(requirements, refusal)`` for the hub FA4 build. An out-of-range cutlass-dsl is never replaced (a user's quack
-    or a newer FlashInfer may need it): the request is refused instead."""
+    """(requirements, refusal); never replaces an out-of-range cutlass-dsl, other packages may need it."""
     reqs: list[str] = []
     kernels = _dist_version("kernels")
     if (
@@ -3940,7 +3806,7 @@ def _fa4_python_deps_plan() -> tuple[list[str], Optional[str]]:
 
 
 def _pinned_constraints_file() -> Optional[str]:
-    """Every installed distribution pinned, so a dependency install cannot move anything."""
+    """Pins every installed distribution so a dependency install cannot move anything."""
     try:
         from .diffusion_nvfp4_install import _write_constraints, installed_distributions
         return _write_constraints(installed_distributions())
@@ -4006,7 +3872,7 @@ def _activate_installed_pth_files(names: tuple[str, ...] = _PTH_DISTRIBUTIONS) -
 
 
 def _ensure_fa4_python_deps(logger: Any = None) -> Optional[str]:
-    """Install the hub FA4 build's imports at versions it loads with. Returns the refusal reason, or None."""
+    """Returns the refusal reason, or None."""
     import importlib
     import subprocess
     import sys
@@ -4017,7 +3883,7 @@ def _ensure_fa4_python_deps(logger: Any = None) -> Optional[str]:
             logger.warning("diffusion.attention: %s; using the default backend", refusal)
         return refusal
     if not reqs:
-        # An NVFP4 FlashInfer install earlier in this process may have added cutlass-dsl without running its .pth.
+        # A FlashInfer install earlier in this process may have added cutlass-dsl without running its .pth.
         _activate_installed_pth_files()
         return None
     key = "fa4-deps:" + ",".join(reqs)
@@ -4048,7 +3914,7 @@ def _ensure_fa4_python_deps(logger: Any = None) -> Optional[str]:
             )
             _refresh_diffusers_kernels_version(logger)
         if deps:
-            # Resolved (cutlass-dsl needs its libs and cuda-python); the constraints add only new packages.
+            # The constraints, when available, stop pip from moving installed packages.
             cmd = base + (["-c", constraints] if constraints else []) + deps
             subprocess.run(cmd, capture_output = True, timeout = 600, check = True)
         importlib.invalidate_caches()
@@ -4074,7 +3940,7 @@ def _ensure_fa4_python_deps(logger: Any = None) -> Optional[str]:
 
 # Wheels only (--only-binary=:all:): source builds need a CUDA toolchain the host may lack.
 _INSTALLABLE_BACKENDS: dict[str, tuple[str, str]] = {
-    # Never ``sageattention`` from PyPI (only SageAttention 1 there): the hub build is the installable one.
+    # PyPI sageattention is only SageAttention 1, so use the hub build.
     "sage": ("kernels", "kernels"),
     "flash": ("flash_attn", "flash-attn"),
     "_flash_3_hub": ("kernels", "kernels"),  # FA3/FA4 from the HF kernels hub
@@ -4083,25 +3949,23 @@ _INSTALLABLE_BACKENDS: dict[str, tuple[str, str]] = {
     "xformers": ("xformers", "xformers"),
 }
 
-# On-demand install gate (mirrors UNSLOTH_DIFFUSION_SD_CPP_INSTALL): auto (default) / 1 installs a missing package
-# when a gated backend is requested; 0 never installs and falls back to native.
+# auto (default) or 1 installs a missing package on request; 0 never installs.
 _ATTENTION_INSTALL_ENV = "UNSLOTH_DIFFUSION_ATTENTION_INSTALL"
 
 # A recorded attempt stops the in-lock apply re-running the 600s install under _generate_lock.
 _INSTALL_ATTEMPTED: set[str] = set()
 
-# Wheel resolved against the running torch; probe timeouts are transient and not cached.
+# Wheels resolved against the running torch.
 _MATCHED_WHEEL_BACKENDS = frozenset({"xformers"})
 _XFORMERS_WHEEL_TARGET: Optional[tuple[Optional[str], Optional[str]]] = None
 _XFORMERS_WHEEL_LOCK = threading.Lock()
 
 
-# Scheme-qualified URLs only; nothing else in these messages can carry a credential.
 _URL_IN_TEXT = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s'\"<>]+")
 
 
 def _redacted_for_log(text: str) -> str:
-    """Redacts every URL in free text, stripping userinfo, query and fragment; pip echoes URLs in stderr."""
+    """pip echoes URLs in stderr, and they may carry credentials."""
     try:
         from utils.wheel_utils import redact_url_credentials
     except Exception:  # noqa: BLE001 -- redaction must never be the thing that breaks a log
@@ -4118,13 +3982,12 @@ def _xformers_wheel_target() -> tuple[Optional[str], Optional[str]]:
         try:
             from utils.wheel_utils import probe_torch_wheel_env, xformers_wheel_url
 
-            # include_windows: this is the one resolver that HAS win_amd64 wheels upstream. timeout matches the other
-            # probe_torch_wheel_env callers.
+            # include_windows: xFormers publishes win_amd64 wheels.
             env = probe_torch_wheel_env(timeout = 30, include_windows = True)
         except Exception as exc:  # noqa: BLE001 -- must never break a model load
             return (None, f"the xFormers wheel could not be resolved ({exc})")
         if env is None:
-            # Uncached: no wheel_platform_tag on macOS/Windows ARM; timeouts are transient.
+            # Not cached: a probe timeout is transient.
             return (
                 None,
                 "torch could not be probed, or this platform has no xFormers wheel "
@@ -4132,9 +3995,7 @@ def _xformers_wheel_target() -> tuple[Optional[str], Optional[str]]:
             )
         url = xformers_wheel_url(env)
         if url is None:
-            # Name the platform. Linux aarch64 reaches here with a perfectly ordinary torch, and reporting only the
-            # torch and CUDA would read as "upstream never built this pair" when the truth is "upstream never built it
-            # for this arch".
+            # Name the platform: Linux aarch64 has no wheel even for a supported torch and CUDA pair.
             target = (
                 None,
                 f"no xFormers wheel is published for torch "
@@ -4167,8 +4028,6 @@ def _kernels_hub_compatible() -> bool:
 
 
 def _ensure_attention_backend_installed(backend: str, logger: Any = None) -> Optional[str]:
-    """Best-effort install of ``backend``'s package, plus the hub FA4 build's dependencies for ``flash_4_hub``. Returns
-    the refusal reason, or None; see ``_ensure_backend_package``."""
     if backend == "sage" and _pip_sage2_installed():
         return None
     reason = _ensure_backend_package(backend, logger)
@@ -4245,7 +4104,7 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
             return None
     except Exception:  # noqa: BLE001 - a broken install probes as missing; try the install
         pass
-    # PyPI flash-attn is the CUDA build: never pip it onto a ROCm torch. Policy, so no _INSTALL_ATTEMPTED record.
+    # PyPI flash-attn is the CUDA build: never pip it onto a ROCm torch.
     if backend == "flash" and _torch_is_rocm():
         reason = "flash-attn on PyPI is the NVIDIA CUDA build"
         if logger is not None:
@@ -4273,9 +4132,8 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
                 )
             return refusal
         package = wheel_url
-    # Pip gets the real URL; the log gets a redacted one, since the mirror URL may carry a token.
+    # Log a redacted URL, since the mirror URL may carry a token.
     display = _redacted_for_log(package)
-    # Once per process, else the in-lock apply re-runs it under _generate_lock.
     if package in _INSTALL_ATTEMPTED:
         return None
     _INSTALL_ATTEMPTED.add(package)
@@ -4296,7 +4154,7 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
         )
     try:
         subprocess.run(
-            # --no-deps: wheels pin an exact torch that would replace the running one; no ABI check here.
+            # --no-deps: wheels pin an exact torch that would replace the running one.
             [
                 sys.executable,
                 "-m",
@@ -4311,7 +4169,7 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
             timeout = 600,
             check = True,
         )
-        # Import caches list directories: invalidate them or find_spec can miss the new wheel.
+        # Without this, find_spec can miss the new wheel.
         importlib.invalidate_caches()
         if package == "kernels":
             from utils.kernels_compat import check_kernels_install
@@ -4321,7 +4179,7 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
                 _refresh_diffusers_kernels_version(logger)
     except Exception as exc:  # noqa: BLE001 - no wheel / no network -> native fallback
         if logger is not None:
-            # CalledProcessError.str() shows only the exit code; surface stderr so the fallback is diagnosable.
+            # str(CalledProcessError) shows only the exit code.
             stderr = getattr(exc, "stderr", None)
             if stderr:
                 if isinstance(stderr, bytes):
@@ -4329,7 +4187,7 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
                 logger.warning(
                     "diffusion.attention: could not install %s; pip failed with: %s",
                     display,
-                    # pip echoes the URL it was given, so redact the body too rather than only the name in front of it.
+                    # pip echoes the URL it was given, so redact its output too.
                     _redacted_for_log(stderr.strip()) or str(exc),
                 )
             else:
@@ -4352,19 +4210,16 @@ def _torch_is_rocm() -> bool:
 
 
 def _attention_dits(pipe: Any) -> list:
-    """Every DiT the denoise loop runs: the primary ``transformer`` plus a second expert some
-    families carry (Ideogram's ``unconditional_transformer``, an MoE ``transformer_2``). The
-    backend must be set on ALL of them, else the second DiT keeps the native default."""
+    """Every DiT the denoise loop runs: the backend must be set on all, or the second keeps the native default."""
     from .diffusion_autoopt.targets import denoiser_dits
     return denoiser_dits(pipe)
 
 
-# head_dim 256 (Ideogram 4) has no cuDNN kernel on torch 2.11-2.13 (cuDNN 9.19/9.20); a pinned cuDNN then has no fallback.
+# cuDNN 9.19/9.20 (torch 2.11-2.13) has no head_dim 256 kernel, and a pinned cuDNN has no fallback.
 _CUDNN_HEAD_DIM_CACHE: dict[tuple[str, str, int], bool] = {}
 
 
 def _dit_head_dims(pipe: Any) -> set[int]:
-    """The attention head dims of every denoiser DiT: ``config.attention_head_dim``, else any module's ``head_dim``."""
     dims: set[int] = set()
     for dit in _attention_dits(pipe):
         config = getattr(dit, "config", None)
@@ -4396,12 +4251,12 @@ CUDNN_HEAD_DIM_PROBE_ENV = "UNSLOTH_DIFFUSION_CUDNN_HEAD_DIM_PROBE"
 
 
 def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
-    """True when cuDNN attention runs at ``head_dim``: SDPA's gate, then one launch; raises when unaskable."""
+    """True when cuDNN attention runs at head_dim; raises when that cannot be determined."""
     import torch
 
     if dtype not in (torch.float16, torch.bfloat16):
         dtype = torch.bfloat16
-    # Not _probe_sdpa_kernels' shape: torch segfaults on relaunching a shape cuDNN failed to build (MHA.cpp graph cache).
+    # torch segfaults on relaunching a shape cuDNN failed to build, so do not reuse _probe_sdpa_kernels' shape.
     q = torch.zeros((1, 2, 16, int(head_dim)), device = device, dtype = dtype)
     try:
         from torch.backends.cuda import SDPAParams, can_use_cudnn_attention
@@ -4415,9 +4270,7 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
             params = SDPAParams(q, q, q, None, 0.0, False)
         if not can_use_cudnn_attention(params, False):
             return False
-        # cuDNN can still build no engine (a cu128 torch with the CUDA 13 NVRTC the Docker image uses on sm_121).
-        # sdpa_kernel's flags are process-wide and would fail other threads' attention, CPU included; only the gate
-        # makes the bare op safe to ask (alone it accepts head_dim 256).
+        # sdpa_kernel flags are process-wide and would break other threads; the gate makes the bare op safe.
         direct = torch._scaled_dot_product_cudnn_attention
     from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
@@ -4434,13 +4287,13 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
 
 
 def _cudnn_runs_head_dim(target: Any, head_dim: int) -> Optional[bool]:
-    """Whether cuDNN attention runs at ``head_dim`` on ``target``; None when unaskable (not cached)."""
+    """Whether cuDNN attention runs at head_dim on target; None when that cannot be determined (not cached)."""
     device = str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
     if not device.startswith("cuda"):
         return None
     device = _indexed_cuda_device(device)
     dtype = getattr(target, "dtype", None)
-    # Keyed on the dtype the probe runs at, so fp32 then bf16 never launches a failed shape twice (segfault).
+    # Keyed on the dtype the probe runs at: launching a failed shape twice segfaults.
     asked = "torch.float16" if str(dtype) == "torch.float16" else "torch.bfloat16"
     key = (device, asked, int(head_dim))
     cached = _CUDNN_HEAD_DIM_CACHE.get(key)
@@ -4459,8 +4312,7 @@ def _native_sdp_choice(
     head_dim: int,
     masked: bool = False,
 ) -> int:
-    """torch's own SDPA dispatch choice (an ``SDPBackend`` value) at ``head_dim`` / ``dtype`` on ``device``; ``masked``
-    asks with a boolean key-padding mask, as a ``MASKED_ATTENTION_DITS`` block call carries."""
+    """torch's own SDPA choice (an SDPBackend value); masked asks with a boolean key-padding mask."""
     import torch
 
     q = torch.zeros(1, 2, 256, int(head_dim), device = device, dtype = dtype)
@@ -4472,12 +4324,10 @@ def _native_sdp_choice(
 
 
 def _dits_mask_attention(pipe: Any) -> bool:
-    """True when any denoiser DiT is a ``MASKED_ATTENTION_DITS`` class (its block attention is masked every call)."""
     return any(type(dit).__name__ in MASKED_ATTENTION_DITS for dit in _attention_dits(pipe))
 
 
 def _probe_choice(device: str, dtype: Any, head_dim: int, masked: bool) -> int:
-    # the unmasked call keeps the 3-argument form
     if masked:
         return _native_sdp_choice(device, dtype, head_dim, masked = True)
     return _native_sdp_choice(device, dtype, head_dim)
@@ -4489,9 +4339,7 @@ def _device_capability(device: str) -> tuple[int, int]:
 
 
 def _native_dispatches_cudnn(pipe: Any, target: Any) -> bool:
-    """True on a Blackwell (SM100+) NVIDIA card when torch's own SDPA dispatch picks cuDNN for every DiT head dim at the
-    run dtype (with a key-padding mask for ``MASKED_ATTENTION_DITS``), so the ``auto`` pin would change no kernel.
-    Unknown head dims, dtype or capability keep the pin."""
+    """True when native SDPA on Blackwell already picks cuDNN for every head dim; unknowns keep the pin."""
     if (os.environ.get(BLACKWELL_NATIVE_ATTN_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -4532,8 +4380,7 @@ def _native_dispatches_cudnn(pipe: Any, target: Any) -> bool:
 
 
 def _native_flash_measured_faster(pipe: Any, target: Any) -> bool:
-    """True on a ``FLASH_FASTER_CAPABILITIES`` card whose native SDPA picks FLASH for every DiT head dim (asked with a
-    key-padding mask for ``MASKED_ATTENTION_DITS``, which then never get FLASH); else keep the pin."""
+    """True when native SDPA picks FLASH for every head dim on a FLASH_FASTER_CAPABILITIES card."""
     if (os.environ.get(NATIVE_FLASH_ATTN_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     if not _is_cuda_nvidia(target):
@@ -4554,7 +4401,7 @@ def _native_flash_measured_faster(pipe: Any, target: Any) -> bool:
         dtype = getattr(target, "dtype", None)
         if dtype not in (torch.bfloat16, torch.float16):
             return False
-        # a masked block call never runs flash (no kernel takes the mask): ask the way the real call does
+        # No flash kernel takes a mask, so ask the way the real block call does.
         masked = _dits_mask_attention(pipe)
         for dim in sorted(dims):
             key = (device, str(dtype), int(dim), masked)
@@ -4574,7 +4421,7 @@ def _cudnn_serves_pipe(
     target: Any,
     logger: Any = None,
 ) -> bool:
-    """False only when cuDNN demonstrably lacks a DiT head_dim. ``UNSLOTH_DIFFUSION_CUDNN_HEAD_DIM_PROBE=0`` skips it."""
+    """False only when cuDNN demonstrably lacks a DiT head_dim."""
     if (os.environ.get(CUDNN_HEAD_DIM_PROBE_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -4616,7 +4463,6 @@ def _configure_native_attention(pipe: Any, target: Any, logger: Any) -> None:
 
 
 def _auto_request(requested: Any) -> bool:
-    """Whether a load left the attention pick to Studio (no request, "" or "auto")."""
     try:
         return normalize_attention_backend(requested) == ATTN_AUTO
     except ValueError:
@@ -4633,8 +4479,7 @@ def explicit_pick_fallback(
     speed_active: bool,
     family: Any = None,
 ) -> Optional[str]:
-    """Closest kernel to an unrunnable pick, keeping strided processors and fused QK-RoPE; flash to
-    SDPA flash, others auto cuDNN; None unless NVIDIA and speed on; speed off bit-identical."""
+    """Closest kernel to an unrunnable pick; None with speed off, which must stay bit-identical."""
     try:
         alias = normalize_attention_backend(requested)
     except ValueError:
@@ -4665,24 +4510,7 @@ def apply_attention_backend(
     fallback: Any = None,
     strided_processors: bool = False,
 ) -> Optional[str]:
-    """Sets the backend on every DiT (None means native, set explicitly so an earlier pin cannot leak).
-
-    ``requested`` is the load's own attention request: ``unsloth_int8`` (or its env switch) then routes the strided
-    processors of a native pick to the INT8 kernel, and that name is returned; with no request and the switch unset,
-    the strided processors of a family in ``AUTO_DITS`` race for it (``install_auto``). The DiTs whose processors call
-    diffusers' attention dispatch route there too (``diffusion_int8_attention_dispatch``): by name or the env switch
-    wherever the kernel is accurate, and with the switch unset for the families that race it on this card, unless
-    ``speed_active`` is False (``int8_attention_speed_active``: speed off by request stays bit-identical).
-
-    ``int8_policy`` is the load's ``diffusion_int8_attention.Int8Policy`` (or its ``int8_attention`` request): ``on``
-    forces the kernel like the name, ``off`` keeps it off every route, ``auto`` / None leave the env switch in charge.
-    An explicit attention pick (native, sage, cuDNN, flash) is never raced over automatically: only a forced kernel
-    (``on``, the name, the env switch ``1``) layers INT8 on top of it.
-
-    ``fallback`` (``explicit_pick_fallback``): what runs when ``backend`` ends on native SDPA, i.e. an explicit kernel
-    that could not engage.
-
-    ``strided_processors``: callers whose processors call SDPA themselves; ``auto`` names native's kernel instead."""
+    """INT8 is never raced over an explicit attention pick; only a forced kernel layers on top of it."""
 
     def int8_settles() -> bool:
         if not _auto_request(requested):
@@ -4744,7 +4572,6 @@ def apply_attention_backend(
                 pass
             if install_requested(pipe, requested, target, logger = logger, policy = int8_policy):
                 return BACKEND
-            # switch unset: the strided processors of a raced family (FLUX.3) race their incumbent
             if _auto_request(requested) and install_auto(
                 pipe,
                 target,
@@ -4792,7 +4619,6 @@ def _apply_attention_backend(
     strided_processors: bool = False,
     int8_settles: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
-    """Sets ``backend`` (or native) on every DiT and returns what engaged; a decline is recorded in ``ATTENTION_DECLINE_ATTR``."""
     _APPLY_NOTES.why = None
     tried = None if backend in (None, ROCM_FLASH_CANDIDATE) else str(backend)
     try:
@@ -4840,8 +4666,7 @@ def _apply_attention_backend_impl(
     install_sdpa_pin()
     tp = [t for t in _attention_dits(pipe) if _tp_installed(t)]
     if tp:
-        # diffusers' setter walks modules(), which cannot reach the TP shards' processors: the shards keep the
-        # backend they were built with, and that is what is reported (no silent mismatch)
+        # diffusers' setter cannot reach the TP shards' processors, so they keep the backend they were built with.
         kept = getattr(tp[0], ATTENTION_BACKEND_ATTR, None)
         if logger is not None:
             logger.info(
@@ -5035,8 +4860,7 @@ def _apply_attention_backend_impl(
                 _track_rocm_flash_calls(pipe)
             else:
                 _untrack_rocm_flash_calls(pipe)
-            # set_attention_backend also pins the backend process-wide. Each DiT's processors keep it locally, so reset
-            # the global to native ONCE, else a later component inherits this kernel.
+            # set_attention_backend also pins process-wide: reset the global or a later component inherits this kernel.
             _reset_global_backend_to_native(logger)
             if logger is not None:
                 logger.info("diffusion.attention: backend=%s", backend)
@@ -5055,7 +4879,7 @@ def _apply_attention_backend_impl(
 ATTENTION_BACKEND_ATTR = "_unsloth_attention_backend"
 # auto's cuDNN pick, not explicit: diffusion_krea2_prefix_kv may swap it for flash on mask-free calls
 ATTENTION_AUTO_PICK_ATTR = "_unsloth_attention_auto_pick"
-# the pin is the kernel native SDPA dispatches at every head dim: strided processors may skip the sdpa_kernel wrapper
+# native SDPA dispatches this kernel at every head dim: strided processors may skip the sdpa_kernel wrapper
 NATIVE_KERNEL_ATTR = "_unsloth_attention_native_kernel"
 
 
@@ -5076,7 +4900,7 @@ def _tag_dits(
 
 
 def _refresh_native_kernel(dit: Any, native_kernel: bool) -> None:
-    """Strided processors copy the tag, so a later pick must reach them too or a cuDNN re-pick stays unwrapped."""
+    """Strided processors copy the tag, so a later pick must reach them too."""
     modules = getattr(dit, "modules", None)
     if not callable(modules):
         return
@@ -5090,11 +4914,10 @@ def _refresh_native_kernel(dit: Any, native_kernel: bool) -> None:
 
 
 def _active_attention_backend() -> Optional[str]:
-    """The diffusers process-wide active attention backend name, or None if undeterminable."""
     try:
         from diffusers.models.attention_dispatch import _AttentionBackendRegistry
 
-        # get_active_backend() returns (AttentionBackendName, fn) or None; read element 0's .value
+        # get_active_backend() returns (AttentionBackendName, fn) or None
         active = _AttentionBackendRegistry.get_active_backend()
         if active is None:
             return None
@@ -5105,9 +4928,6 @@ def _active_attention_backend() -> Optional[str]:
 
 
 def _reset_global_backend_to_native(logger: Any) -> None:
-    """Reset the process-wide active backend to native after a successful per-transformer set, so
-    a later unconfigured component doesn't inherit this kernel (the DiT's own processors keep it).
-    Best-effort: if the diffusers internals move, the prior (leaking) behavior is unchanged."""
     if _active_attention_backend() == ATTN_NATIVE:
         return
     try:
@@ -5121,9 +4941,8 @@ def _reset_global_backend_to_native(logger: Any) -> None:
 
 
 def _restore_native_backend(set_backend_fn: Any, logger: Any) -> None:
-    """Force the native default when the global active backend isn't already native."""
     if _active_attention_backend() == ATTN_NATIVE:
-        return  # already native -> avoid redundant work and an extra dispatcher warning
+        return
     try:
         set_backend_fn(ATTN_NATIVE)
     except Exception as exc:  # noqa: BLE001 - best-effort restore
@@ -5144,7 +4963,7 @@ _NULL_PROCESSOR_CACHE: dict = {}
 
 
 def _set_hunyuan_null_mask(module: Any, enabled: bool) -> None:
-    """Null-mask flag on block attention, valid only for the forward whose pre-hook removed the padding."""
+    """The flag is valid only for the forward whose pre-hook removed the padding."""
     for blk in getattr(module, "transformer_blocks", []):
         attn = getattr(blk, "attn", None)
         if attn is not None:
@@ -5152,7 +4971,6 @@ def _set_hunyuan_null_mask(module: Any, enabled: bool) -> None:
 
 
 def _hunyuan_null_mask_state(module: Any) -> bool:
-    """The null-mask flag this call's pre-hook set (read by the graph layer as part of its key)."""
     for blk in getattr(module, "transformer_blocks", []):
         attn = getattr(blk, "attn", None)
         if attn is not None:
@@ -5161,14 +4979,13 @@ def _hunyuan_null_mask_state(module: Any) -> bool:
 
 
 def _null_mask_processor_cls():
-    """Skips attn_mask only when the DiT is flagged; otherwise delegates to the stock processor."""
     cached = _NULL_PROCESSOR_CACHE.get("cls")
     if cached is not None:
         return cached
 
     import torch
 
-    # read at call time, as the stock processor does, so the INT8 dispatch route sees these calls too
+    # read at call time so the INT8 dispatch route sees these calls too
     from diffusers.models import attention_dispatch
     from diffusers.models.transformers.transformer_hunyuan_video15 import (
         HunyuanVideo15AttnProcessor2_0,
@@ -5254,7 +5071,6 @@ def _null_mask_processor_cls():
                 if getattr(attn, "to_add_out", None) is not None:
                     encoder_hidden_states = attn.to_add_out(encoder_hidden_states)
 
-            # Always the 2-tuple, matching the stock processor's return contract.
             return hidden_states, encoder_hidden_states
 
     _NULL_PROCESSOR_CACHE["cls"] = _HunyuanNullMaskProcessor
@@ -5262,16 +5078,16 @@ def _null_mask_processor_cls():
 
 
 def _trim_stream(states, mask):
-    """Drops globally padded columns; all_valid (no partly padded column left) means no mask needed."""
+    """Drops globally padded columns; all_valid means no mask is needed."""
     if states is None or mask is None or mask.dim() != 2:
-        return states, mask, True  # nothing to mask -> treat as no-padding
+        return states, mask, True
     mb = mask.bool()
-    keep = mb.any(dim = 0)  # column valid for at least one batch element
+    keep = mb.any(dim = 0)
     if not bool(keep.all()):
         states = states[:, keep]
         mask = mask[:, keep]
         mb = mb[:, keep]
-    # Vacuously True for a 0-length stream, e.g. the unused byt5 stream in t2v; all slots valid.
+    # Vacuously True for a 0-length stream, e.g. the unused byt5 stream in t2v.
     all_valid = bool(mb.all().item())
     return states, mask, all_valid
 
@@ -5280,7 +5096,7 @@ _TRIM_MEMO_ATTR = "_unsloth_trim_memo"
 
 
 def _trim_plan(module: Any, kwargs: dict) -> dict:
-    """Trim plan per input set, reused across steps; keyed on tensors and versions, so edits replan."""
+    """Reused across steps; keyed on tensor identity and versions, so in-place edits replan."""
     import torch
 
     names = ("image_embeds", "encoder_attention_mask", "encoder_attention_mask_2")
@@ -5303,12 +5119,12 @@ def _trim_plan(module: Any, kwargs: dict) -> dict:
             plan[name] = (None, True)
             continue
         mb = mask.bool()
-        keep = mb.any(dim = 0)  # column valid for at least one batch element
+        keep = mb.any(dim = 0)
         index = None
         if not bool(keep.all()):
             index = keep.nonzero().squeeze(1)
             mb = mb.index_select(1, index)
-        # vacuously True for a 0-length stream, fine for an unused secondary stream (byt5 in t2v)
+        # vacuously True for a 0-length stream (byt5 in t2v)
         plan[name] = (index, bool(mb.all().item()))
     memo.insert(0, (srcs, versions, plan))
     del memo[4:]  # the CFG branches of one render
@@ -5316,7 +5132,6 @@ def _trim_plan(module: Any, kwargs: dict) -> dict:
 
 
 def _apply_trim(states: Any, mask: Any, decided: tuple) -> tuple:
-    """``_trim_stream`` with its decisions already made: the same columns, gathered on the device."""
     if states is None or mask is None or mask.dim() != 2:
         return states, mask, True
     index, all_valid = decided
@@ -5327,7 +5142,7 @@ def _apply_trim(states: Any, mask: Any, decided: tuple) -> tuple:
 
 
 def _hunyuan_trim_pre_hook(module, args, kwargs):
-    """Strips padding so attention runs fused; call the module, never module.forward, which skips it."""
+    """Call the module, never module.forward, which skips this hook."""
     import torch
 
     original = dict(kwargs)
@@ -5363,7 +5178,6 @@ def _hunyuan_trim_pre_hook(module, args, kwargs):
         _set_hunyuan_null_mask(module, null_ok)
         return args, kwargs
     except Exception:  # noqa: BLE001 - optimisation only; never break the forward
-        # Different arch, not a refreshed Qwen-Image: 14.2 GB DiT, a larger Qwen3-VL 8B encoder; bf16, so resident equals on-disk; sizes from Hub metadata
         kwargs.clear()
         kwargs.update(original)
         _set_hunyuan_null_mask(module, False)
@@ -5371,14 +5185,13 @@ def _hunyuan_trim_pre_hook(module, args, kwargs):
 
 
 def _hunyuan_trim_post_hook(module, _args, output):
-    """Clears the null-mask flag after every forward, including ones that raise, so it cannot latch on."""
+    """Runs after every forward, including ones that raise, so the flag cannot latch on."""
     _set_hunyuan_null_mask(module, False)
     return output
 
 
 def hunyuan_branch_null_mask(kwargs: dict) -> bool:
-    """The null-mask flag ``_hunyuan_trim_pre_hook`` sets for a call whose kwargs it already trimmed: no padded slot
-    left in any stream. False (the stock masked path) when unsure."""
+    """Expects kwargs _hunyuan_trim_pre_hook already trimmed; False (the stock masked path) when unsure."""
     import torch
     try:
         primary = kwargs.get("encoder_hidden_states")
@@ -5404,7 +5217,6 @@ def hunyuan_branch_null_mask(kwargs: dict) -> bool:
 
 
 def _install_null_processors(dit: Any, logger: Any) -> bool:
-    """Swap stock block processors for the null-mask subclass; keep any pinned attention backend"""
     try:
         cls = _null_mask_processor_cls()
     except Exception as exc:  # noqa: BLE001 - diffusers moved / unavailable -> skip
@@ -5447,9 +5259,8 @@ def install_hunyuan_attention_trim(
             continue
         if not _install_null_processors(dit, logger):
             continue
-        # installation and every idle period start in the conservative state
         _set_hunyuan_null_mask(dit, False)
-        # The flag picks the attention branch inside the forward, so a CUDA graph keys on it (diffusion_cuda_graph).
+        # The flag picks the attention branch inside the forward, so a CUDA graph must key on it.
         dit._unsloth_graph_key_extra = functools.partial(_hunyuan_null_mask_state, dit)
         if getattr(dit, "_unsloth_trim_hook", None) is None:
             pre_handle = None

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Progress and durable results for the Studio transcription screen."""
-
 import asyncio
 import collections
 import contextlib
@@ -48,7 +46,6 @@ async def stream_transcript(
         if closed:
             return
         now = time.monotonic()
-        # A phase change ("loading", "downloading_aligner", "transcribing") is never throttled away.
         if update.get("phase") or now - last_update >= 0.25:
             last_update = now
             loop.call_soon_threadsafe(publish, update)

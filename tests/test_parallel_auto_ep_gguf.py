@@ -247,8 +247,7 @@ def _two_cards(monkeypatch, auto, *free):
             pass
 
 
-# These sizes need 18.97 GiB. The real file, Qwen3-30B-A3B Q4_K_XL, reserved at most 16.5 GiB on a 24 GB card with ep=2
-# (up to 0.5 GiB more than with FSDP2), so expert parallel is taken only with 2 GiB to spare.
+# Expert parallel needs 2 GiB to spare; these sizes need 18.97 GiB.
 @pytest.mark.parametrize(
     "free, want",
     [

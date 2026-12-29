@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Managed accounts must not reach owner-local or LAN provider URLs, as MCP servers already don't."""
+"""Managed accounts must not reach owner-local or LAN provider URLs."""
 
 import http.server
 import threading
@@ -41,8 +41,6 @@ def isolated(monkeypatch, tmp_path):
 
 @pytest.fixture
 def local_provider():
-    """A loopback OpenAI-compatible server standing in for the owner's llama-server."""
-
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             body = ('{"data": [{"id": "%s"}]}' % OWNER_LOCAL_MODEL).encode()
@@ -108,14 +106,13 @@ def test_managed_account_cannot_save_a_private_provider_base_url(local_provider)
 
 @pytest.fixture
 def owner_allows_private_urls(monkeypatch):
-    """The installation owner has opened private addresses to managed accounts (#11382)."""
     from core.inference import external_provider
     from utils import managed_provider_url_settings
 
     monkeypatch.setattr(
         managed_provider_url_settings, "get_managed_private_provider_urls_allowed", lambda: True
     )
-    # Module-level singleton; reset so the choice is made fresh.
+    # _managed_clients is a module-level singleton; reset it.
     monkeypatch.setattr(external_provider, "_managed_clients", {}, raising = False)
 
 
@@ -138,7 +135,6 @@ def test_managed_account_may_save_a_private_base_url_once_the_owner_allows_it(
 def test_managed_account_may_list_models_from_a_private_url_once_the_owner_allows_it(
     local_provider, owner_allows_private_urls
 ):
-    """The save and the send have to agree, or the connection saves and then never works."""
     with client_for(ALICE) as client:
         listed = client.post(
             "/providers/models",

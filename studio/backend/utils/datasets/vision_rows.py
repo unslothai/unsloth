@@ -1,19 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vision training rows that do not keep every picture decoded.
-
-A decoded picture takes 4 bytes per pixel: 10,000 photos of 1024 x 768 are 31 GB. Rows keep them only up to a share of
-the free RAM. Beyond it a row remembers where its pictures came from and decodes them again each time it is read."""
-
 import functools
 
-# Of the RAM that is free when the conversion starts.
+# Share of the RAM free when conversion starts.
 _DECODED_SHARE = 0.35
 
 
 class _StoredPicture:
-    """Stands in a row for a picture that is not kept decoded: number ``k`` in the cell that ``read()`` returns."""
+    """Placeholder for picture number k in the cell that read() returns."""
 
     __slots__ = ("read", "k", "resolve")
 
@@ -22,7 +17,6 @@ class _StoredPicture:
 
 
 def _with_pictures(row, change):
-    """A copy of the row with ``change`` applied to each picture; texts and tools are shared."""
     out = dict(row)
     if row.get("images"):
         out["images"] = [change(image) for image in row["images"]]
@@ -42,14 +36,14 @@ def _with_pictures(row, change):
 
 
 def _decoded(row):
-    cells, pictures = [], {}  # each once: one picture can stand in several turns
+    cells, pictures = [], {}  # one picture can stand in several turns
 
     def change(image):
         if not isinstance(image, _StoredPicture):
             return image
         if image.k not in pictures:
             if not cells:
-                cells.extend(image.read())  # one column of one row
+                cells.extend(image.read())
             pictures[image.k] = image.resolve(cells[image.k])
         return pictures[image.k]
 
@@ -63,7 +57,7 @@ def _decoded(row):
 
 
 class VisionRows(list):
-    """Rows with ``messages``. Reading a row decodes the pictures it does not hold; copies and splits decode nothing."""
+    """Reading a row decodes its stored pictures; copies and splits decode nothing."""
 
     def __getitem__(self, key):
         got = super().__getitem__(key)
@@ -76,7 +70,6 @@ class VisionRows(list):
         return VisionRows, (self.as_stored(),)
 
     def as_stored(self):
-        """The rows without decoding anything: a stored picture stays a placeholder."""
         return list(super().__iter__())
 
     def picked(self, indices):
@@ -93,8 +86,6 @@ def _free_bytes():
 
 
 class PictureKeeper:
-    """Collects converted rows and decides which pictures stay decoded."""
-
     def __init__(self):
         self.rows, self.left = [], int(_free_bytes() * _DECODED_SHARE)
 
@@ -130,7 +121,7 @@ def _read_cell(dataset, column, index):
 
 
 class cell_reader:
-    """Marks pictures with the cell they came from. ``resolve`` turns a cell value into a picture."""
+    """resolve turns a cell value into a picture."""
 
     def __init__(self, dataset, column, resolve):
         self.column, self.resolve = column, resolve
@@ -143,15 +134,15 @@ class cell_reader:
 
         value = cell[k] if isinstance(cell, list) else cell
         if self.source is None or (isinstance(value, str) and "://" in value):
-            return  # reading it again would need the network: it stays decoded
+            return  # rereading needs the network, so keep decoded
         if not isinstance(image, Image.Image):
-            return  # still encoded
+            return
         read = functools.partial(_read_cell, self.source, self.column, index)
         image.unsloth_stored = _StoredPicture(read, k, self.resolve)
 
 
 def _pictures_are_local(dataset, column):
-    """Embedded bytes or files of this machine. Arrow only: nothing is decoded or copied."""
+    """Arrow only: nothing is decoded or copied."""
     import pyarrow as pa
     import pyarrow.compute as pc
 

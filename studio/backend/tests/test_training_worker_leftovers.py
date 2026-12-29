@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A killed training run leaves none of its large temporary folders on disk (a real killed child process)."""
-
 from __future__ import annotations
 
 import json
@@ -31,19 +29,18 @@ _KINDS = {
 
 
 def _worker(kind, root, ready):
-    """The real code that makes each folder, then a run that never ends."""
     root = Path(root)
     tempfile.tempdir = str(root / "tmp")
     reap._registry = lambda: root / "reap_staging.json"
     if kind == "audio":
         sys.path.insert(0, str(Path(__file__).parent))
-        from test_audio_rows_arrow import tmod  # its trainer import works without Unsloth installed
+        from test_audio_rows_arrow import tmod  # this import works without Unsloth installed
 
         trainer = SimpleNamespace()
         rows = tmod.UnslothTrainer._audio_rows(trainer, writer_batch_size = 1)
         for index in range(20):
             rows.append({"input_values": [float(index)] * 1000})
-        # Open while the process is killed, as in a run; the folder goes with its trainer.
+        # The trainer stays alive: its folder goes with it.
         keep = trainer, rows  # noqa: F841
     elif kind == "s3":
         from core.training import s3_dataset
@@ -114,7 +111,7 @@ def test_a_force_stop_removes_only_the_stopped_runs_folder(running, kind):
     }.get(kind, ()):
         pytest.importorskip(needed)
     proc, folder = running(kind)
-    # A folder of an earlier version has no owner marker: it may be anything, so it stays.
+    # A folder without an owner marker may be anything, so it stays.
     unmarked = folder.with_name(_KINDS[kind] + "old")
     unmarked.mkdir()
     (unmarked / "rows.arrow").write_bytes(b"old")
@@ -164,7 +161,7 @@ def test_the_next_run_removes_what_a_power_loss_left(running):
 @pytest.mark.skipif(os.name == "nt", reason = "Windows has no pid namespaces")
 def test_a_container_under_the_same_host_name_never_calls_a_live_run_dead(running, monkeypatch):
     proc, folder = running("s3")
-    # What a container with its own process list sees: the owner's pid does not exist there.
+    # As seen from a container, the owner's pid does not exist.
     monkeypatch.setattr("psutil.pid_exists", lambda pid: False)
     reap.sweep_reap_staging()
     reap.sweep_reap_staging(dead_pid = proc.pid)
@@ -187,7 +184,7 @@ def test_a_long_run_does_not_collect_open_markers(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason = "no marker locks on Windows")
 def test_a_drive_that_keeps_open_files_does_not_fail_the_cleanup(tmp_path, monkeypatch):
-    """NFS renames a deleted file that is still open to .nfs*, so its folder is never empty."""
+    """NFS renames open deleted files to .nfs*, so the folder is never empty."""
     import fcntl
 
     monkeypatch.setattr(reap, "_registry", lambda: tmp_path / "reap_staging.json")
@@ -205,7 +202,7 @@ def test_a_drive_that_keeps_open_files_does_not_fail_the_cleanup(tmp_path, monke
     reap._register_staging(str(folder))
     assert not reap._MARKER_LOCKS
     with open(folder / reap._OWNER_FILE, "rb+") as marker:
-        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)  # nothing still holds it open
+        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_a_damaged_list_does_not_stop_a_run(tmp_path, monkeypatch):

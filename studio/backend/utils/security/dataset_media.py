@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Managed-account dataset media limited to readable local paths and Hub URLs with caller token
-only; other URLs refused; .arrow fully validated; install() lazy, idempotent."""
-
 import functools
 import importlib.abc
 import importlib.util
@@ -12,6 +9,8 @@ import re
 import stat
 import sys
 import tempfile
+import time
+from urllib.parse import urlsplit
 
 _DECODERS = {
     "datasets.features.image": "Image",
@@ -22,9 +21,13 @@ _DECODERS = {
 }
 _ARROW = "datasets.packaged_modules.arrow.arrow"
 _EXTRACT = "datasets.utils.extract"
+_AUDIO_LOADERS = "transformers.audio_utils"
+_AUDIO_TIMEOUT_S = 30
+_AUDIO_TOTAL_TIMEOUT_S = 300
+_AUDIO_ATTEMPTS = 5
+_GUARDED_MODULES = (*_DECODERS, _ARROW, _EXTRACT, _AUDIO_LOADERS)
 _SOURCE_SUFFIX = ".unsloth-source"
 _SOURCE_MAX_BYTES = 16384
-# Protocols ``datasets`` chains in front of an outer location ("zip://member::<outer>").
 _MARK = "_unsloth_dataset_media_guard"
 _SNAPSHOT_REPO = re.compile(r"[\\/]datasets--([^\\/]+?)--([^\\/]+)[\\/]")
 _dataset_repos: set[str] = set()
@@ -33,7 +36,7 @@ _extracted_sources: dict[str, str] = {}
 
 
 class MediaPathRefused(PermissionError, ValueError):
-    """A ValueError too, so check-format answers 400 like any other unreadable dataset."""
+    """A ValueError too, so check-format answers 400."""
 
 
 def _is_owner() -> bool:
@@ -45,7 +48,7 @@ def _is_owner() -> bool:
 
 
 def allow_dataset_repos(*repo_ids) -> None:
-    """Snapshot files of these Hub datasets may be decoded: the job loaded them with the account's own token."""
+    """Call only for datasets the job loaded with the account's own token."""
     _dataset_repos.update(
         str(repo).strip() for repo in repo_ids if isinstance(repo, str) and repo.strip()
     )
@@ -71,7 +74,6 @@ def _training_snapshot(path: str) -> bool:
 
 
 def _extracted_source(path: str):
-    """The archive an extracted file came from, or None when it is not under the extraction cache."""
     from datasets import config
     from datasets.utils.extract import ExtractManager
 
@@ -83,7 +85,7 @@ def _extracted_source(path: str):
     source = _extracted_sources.get(top)
     if source is None:
         try:
-            # A record planted as a FIFO or a link (an archive member can name it) must not block or redirect the read.
+            # A planted FIFO or symlink record must not block or redirect the read.
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(top + _SOURCE_SUFFIX, flags)
             with os.fdopen(fd, "rb") as f:
@@ -95,7 +97,7 @@ def _extracted_source(path: str):
             source = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return ""
-        # The directory is named by a hash of the archive's path, so a recorded source can not name another one.
+        # The dir name hashes the archive path, so a record cannot name another source.
         expected = ExtractManager(cache_dir = None)._get_output_path(source)
         if os.path.realpath(expected) != top:
             return ""
@@ -109,7 +111,7 @@ def _require_readable(path: str, depth: int = 0) -> None:
     from core.training.account_jobs import visible_cached_path
     from utils.paths.path_utils import is_network_or_device_path
 
-    # As the decoders open it: `~` is a plain name, and `..` steps up from where a link leads.
+    # Resolve as decoders open it: ~ is literal, and .. steps up from a link's target.
     if os.pardir in re.split(r"[\\/]", path):
         if is_network_or_device_path(path):
             _refuse(path)
@@ -139,7 +141,6 @@ def _record_extraction(extract):
         if output_path != input_path:
             source, top = os.path.abspath(str(input_path)), os.path.realpath(str(output_path))
             _extracted_sources[top] = source
-            # Atomic rename: readers never see a partial record.
             temp = None
             try:
                 fd, temp = tempfile.mkstemp(
@@ -166,7 +167,6 @@ def _record_extraction(extract):
 
 
 def require_readable_media(path) -> None:
-    """Refuse a local media path the managed account may not read; a no-op for the owner."""
     if not _is_owner():
         _require_readable(str(path))
 
@@ -177,7 +177,6 @@ _READ_THROUGH_PROTOCOLS = frozenset(
 
 
 def _anchored(pattern: str):
-    """``pattern``'s ``{field}`` placeholders as groups and the rest literal, matched against a whole string."""
     parts = re.split(r"{([^:}]+)(?::[^}]+)?}", pattern)
     regex = "".join(
         f"(?P<{part}>.+)" if index % 2 else re.escape(part) for index, part in enumerate(parts)
@@ -186,7 +185,7 @@ def _anchored(pattern: str):
 
 
 def _hub_fields(source: str):
-    """Repo fields of a Hub dataset file URL, else None. Matched whole: string_to_dict searches anywhere."""
+    """Match the whole URL: string_to_dict searches anywhere."""
     from datasets import config
     from datasets.utils.py_utils import string_to_dict
 
@@ -211,7 +210,6 @@ def _hub_fields(source: str):
 
 
 def _permitted_tokens(value, token_per_repo_id):
-    """The token mapping the decoder may use for ``value``; raises for a path the account may not read."""
     if isinstance(value, str):
         path, raw = value, None
     elif isinstance(value, dict):
@@ -222,8 +220,7 @@ def _permitted_tokens(value, token_per_repo_id):
         return token_per_repo_id
     from datasets.utils.file_utils import is_local_path
 
-    # A chained URL ("zip://inner::<outer>") reads the outer location, but only an archive,
-    # compression or cache hop reads through to the next one: `file://x::hf://...` opens x.
+    # Only archive, compression or cache hops read through "::"; file://x::hf://... opens x.
     *hops, source = path.split("::")
     if any(hop.split("://", 1)[0] not in _READ_THROUGH_PROTOCOLS for hop in hops):
         _refuse(path)
@@ -232,17 +229,17 @@ def _permitted_tokens(value, token_per_repo_id):
         return token_per_repo_id
     fields = _hub_fields(source)
     if fields is None:
-        # Not a Hub file the decoder can key a token on: it would dial it with the server's credentials.
+        # The decoder would dial a non-Hub URL with the server's credentials.
         _refuse(path)
     tokens = dict(token_per_repo_id or {})
     if not isinstance(tokens.get(fields["repo_id"]), str):
-        # None and True both mean the server's own token; only a token the caller supplied is sent.
+        # None and True both mean the server's token; only a caller-supplied token is sent.
         tokens[fields["repo_id"]] = False
     return tokens
 
 
 def _refuse_network_share(value) -> None:
-    """A bytes-less cell naming a Windows share: opening it signs in to that host (NTLM), owner or not."""
+    """Opening a Windows share signs in to that host (NTLM), so this applies to the owner too."""
     path = (
         value if isinstance(value, str) else value.get("path") if isinstance(value, dict) else None
     )
@@ -268,6 +265,75 @@ def _decode_guard(decode_example):
     return guarded
 
 
+def _cut_off(body, headers) -> bool:
+    sent = {name.lower(): value.strip() for name, value in headers}
+    length = sent.get("content-length", "")
+    return (
+        sent.get("content-encoding", "").lower() in ("", "identity")
+        and length.isdecimal()
+        and len(body) < int(length)
+    )
+
+
+def _fetch_audio(url: str) -> bytes:
+    """Public addresses only, IP pinned, redirects re-checked, size capped."""
+    from core.inference.tools import _fetch_url_raw
+    from utils.datasets.remote_images import guard_url
+    from utils.media_playlist import refuse_playlist
+    from utils.upload_limits import AUDIO_INPUT_MAX_BYTES
+
+    deadline = time.monotonic() + _AUDIO_TOTAL_TIMEOUT_S
+    for attempt in range(_AUDIO_ATTEMPTS):
+        if attempt:
+            delay = 2 ** (attempt - 1)
+            if time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
+        meta = {}
+        error, body, _ = _fetch_url_raw(
+            guard_url(url),
+            timeout = _AUDIO_TIMEOUT_S,
+            deadline = deadline,
+            extra_headers = {"Accept": "*/*"},
+            raw_bytes_max = AUDIO_INPUT_MAX_BYTES,
+            meta_out = meta,
+        )
+        if error is None and _cut_off(body, meta.get("headers", ())):
+            error = "Failed to fetch URL: the download ended early"
+        if error is None:
+            refuse_playlist(body)
+            return body
+        status = meta.get("status", 0)
+        if not error.startswith("Failed to") or (400 <= status < 500 and status not in (408, 429)):
+            break
+    raise OSError(f"Could not download audio {url}: {error}")
+
+
+def _audio_guard(load):
+    """The loader would download a web link itself, with no address check."""
+
+    @functools.wraps(load)
+    def guarded(audio, *args, **kwargs):
+        link = isinstance(audio, str) and audio.startswith(("http://", "https://"))
+        if not link or _is_owner():
+            return load(audio, *args, **kwargs)
+        body = _fetch_audio(audio)
+        # transformers names a format it cannot decode by the extension.
+        extension = re.search(r"\.\w{1,5}\Z", urlsplit(audio).path, re.ASCII)
+        fd, path = tempfile.mkstemp(extension.group() if extension else "", "unsloth-audio-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+            return load(path, *args, **kwargs)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:  # Windows: a decoder that failed can still hold it
+                pass
+
+    return guarded
+
+
 def _validated_cast(cast_table):
     @functools.wraps(cast_table)
     def guarded(self, pa_table, *args, **kwargs):
@@ -278,7 +344,7 @@ def _validated_cast(cast_table):
 
 
 def guard_decoder(decode_example):
-    """``decode_example`` behind the account check; for a decoder installed after ``install()``."""
+    """Puts the account check on a decoder installed after install()."""
     if getattr(decode_example, _MARK, False):
         return decode_example
     guarded = _decode_guard(decode_example)
@@ -305,6 +371,10 @@ def _patch(module) -> None:
         if owner is not None:
             _patch_attribute(owner, "_cast_table", _validated_cast)
         return
+    if module.__name__ == _AUDIO_LOADERS:
+        for name in ("load_audio", "load_audio_as"):
+            _patch_attribute(module, name, _audio_guard)
+        return
     owner = getattr(module, _DECODERS[module.__name__], None)
     if owner is not None:
         _patch_attribute(owner, "decode_example", _decode_guard)
@@ -329,7 +399,7 @@ class _Finder(importlib.abc.MetaPathFinder):
         path,
         target = None,
     ):
-        if name not in _DECODERS and name not in (_ARROW, _EXTRACT):
+        if name not in _GUARDED_MODULES:
             return None
         sys.meta_path.remove(self)
         try:
@@ -343,8 +413,14 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 
 def install() -> None:
-    for name in (*_DECODERS, _ARROW, _EXTRACT):
+    for name in _GUARDED_MODULES:
         if name in sys.modules:
             _patch(sys.modules[name])
     if not any(isinstance(finder, _Finder) for finder in sys.meta_path):
         sys.meta_path.insert(0, _Finder())
+
+
+def restore_after_unsloth_import() -> None:
+    # The core's codec fallback can replace datasets.Audio.decode_example.
+    if not _is_owner():
+        install()

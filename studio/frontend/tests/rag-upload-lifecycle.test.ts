@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
+import * as droppedFolders from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { terminalJobStatus } from "../src/features/rag/types/rag.ts";
+import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import { isLinkedFolderManaged, terminalJobStatus } from "../src/features/rag/types/rag.ts";
 import type {
   IndexJob,
   JobEvent,
@@ -24,6 +26,7 @@ type Hook = {
   uploading: boolean;
   hasIndexing: boolean;
   upload: (files: File[], scope?: ScopeOverride) => Promise<void>;
+  remove: (documentId: string) => Promise<boolean>;
   retry: (documentId: string) => Promise<void>;
   canRetry: (documentId: string) => boolean;
   refresh: (opts?: { quiet?: boolean }) => Promise<boolean>;
@@ -49,6 +52,7 @@ function harness(
     session?: () => number;
     failDeletes?: boolean;
     scope?: RagDocumentScope;
+    keepFailed?: boolean;
     vision?: () => Promise<object>;
     api?: Record<string, unknown>;
   } = {},
@@ -105,6 +109,7 @@ function harness(
     useRagDocuments: (
       scope: RagDocumentScope | null,
       lister: () => Promise<RagDocument[]>,
+      options?: { keepFailed?: boolean },
     ) => Hook;
   }>(
     new URL(
@@ -113,6 +118,7 @@ function harness(
     ),
     {
       react,
+      "@/lib/dropped-folders": droppedFolders,
       "@/features/auth": { getAuthSessionEpoch: options.session ?? (() => 0) },
       "@/features/native-intents": {},
       // No desktop update is running in these: every failure here is a real one and must report.
@@ -124,9 +130,11 @@ function harness(
         toast: {
           error: (message: string) => errors.push(message),
           info: (message: string) => infos.push(message),
+          warning: (message: string) => infos.push(message),
         },
       },
-      "../types/rag": { terminalJobStatus },
+      "../types/rag": { isLinkedFolderManaged, terminalJobStatus },
+      "./source-folder-copy": sourceFolderCopy,
       "../api/rag-availability": {
         useRagAvailabilityStore: {
           getState: () => ({ isUnavailable: () => false }),
@@ -170,7 +178,7 @@ function harness(
     },
     render() {
       cursor = 0;
-      const result = runHook(scope, lister);
+      const result = runHook(scope, lister, { keepFailed: options.keepFailed });
       for (const effect of effects.splice(0)) effect();
       return result;
     },
@@ -837,6 +845,35 @@ test("a chat reopened during its upload waits for the files still to come", asyn
   }
 });
 
+test("a file removed in a chat leaves the side chat's list too", async () => {
+  let listed = [{ id: "doc", filename: "report.pdf", status: "completed" }] as RagDocument[];
+  let removing = 0;
+  const options = {
+    list: async () => listed,
+    api: {
+      deleteDocument: async () => void (listed = []),
+      knowledgeBaseUploadCount: () => removing,
+      noteKnowledgeBaseUpload(kbId: string, delta: number) {
+        removing += delta;
+        window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+      },
+    },
+  };
+  const chat = harness(options);
+  const side = harness(options);
+  try {
+    for (const app of [chat, side]) app.render();
+    await flush();
+    assert.equal(side.render().documents.length, 1);
+    await chat.render().remove("doc");
+    await flush();
+    const { documents, hasIndexing } = side.render();
+    assert.deepEqual([documents, hasIndexing], [[], false]);
+  } finally {
+    for (const app of [chat, side]) app.dispose();
+  }
+});
+
 function knowledgeBase(list: () => Promise<RagDocument[]>) {
   const counts = new Map<string, number>();
   const upload = deferred<{ documentId: string; jobId: string; filename: string }>();
@@ -923,5 +960,78 @@ test("a knowledge base list that keeps failing after an upload stops holding the
   } finally {
     manager.dispose();
     chat.dispose();
+  }
+});
+
+const KB_SCOPE = { type: "kb", kbId: "kb" } as const;
+const kbApi = {
+  KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT: "kb-uploads",
+  knowledgeBaseUploadCount: () => 0,
+};
+const row = (doc: Partial<RagDocument>) => ({ filename: "scan.pdf", managed: false, ...doc }) as RagDocument;
+
+test("files that failed earlier are listed where files are managed, and only there", async () => {
+  const list = async () => [
+    row({ id: "bad", status: "failed", error: "No text could be extracted" }),
+    row({ id: "synced", status: "failed", linkedFolderId: "folder" }),
+    row({ id: "good", status: "completed" }),
+  ];
+  for (const keepFailed of [true, false]) {
+    const app = harness({ list, keepFailed, scope: KB_SCOPE, api: kbApi });
+    try {
+      app.render();
+      await flush();
+      const hook = app.render();
+      assert.deepEqual(
+        hook.documents.map((doc) => doc.id),
+        keepFailed ? ["bad", "good"] : ["good"],
+      );
+      assert.equal(hook.canRetry("bad"), keepFailed);
+      assert.equal(hook.canRetry("good"), false);
+    } finally {
+      app.dispose();
+    }
+  }
+});
+
+test("a file with unread pages is read again in place, and stays listed when that fails", async () => {
+  const old = row({ id: "old", status: "completed", numChunks: 4, unreadPages: [2] });
+  const second = deferred<IndexJob>();
+  const retried: string[] = [];
+  let listed = [old];
+  const app = harness({
+    keepFailed: true,
+    scope: KB_SCOPE,
+    list: async () => listed,
+    events: async function* () {},
+    getJob: async () => second.promise,
+    api: {
+      ...kbApi,
+      retryDocument: async (id: string) => {
+        retried.push(id);
+        listed = [row({ id: "new", status: "running" }), old];
+        return { documentId: "new", jobId: "job", filename: "scan.pdf" };
+      },
+    },
+  });
+  const ids = () => app.render().documents.map(({ id, status }) => [id, status]);
+  try {
+    app.render();
+    await flush();
+    assert.equal(app.render().canRetry("old"), true);
+    await app.render().retry("old");
+    await app.render().refresh({ quiet: true });
+    assert.deepEqual(retried, ["old"]);
+    assert.deepEqual(ids(), [["new", "running"]]);
+    listed = [row({ id: "new", status: "failed", error: "gone" }), old];
+    second.resolve({ id: "job", documentId: "new", status: "failed", error: "gone" });
+    await flush();
+    await flush();
+    assert.deepEqual(ids(), [
+      ["new", "failed"],
+      ["old", "completed"],
+    ]);
+  } finally {
+    app.dispose();
   }
 });

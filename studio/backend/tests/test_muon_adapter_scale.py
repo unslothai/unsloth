@@ -14,7 +14,6 @@ _BACKEND = Path(__file__).resolve().parent.parent
 @pytest.mark.parametrize("optim", ["muon", "muon_8bit"])
 @pytest.mark.parametrize("is_cpt", [False, True])
 def test_adapter_muon_runs_keep_the_default_rms_target(tmp_path, optim, is_cpt):
-    # Unit RMS at the 1e-3 adapter rate diverged by 1000 steps in bf16 and went NaN in fp16.
     with stubbed_unsloth():
         from core.training.trainer import UnslothTrainer
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CUDA_VISIBLE_DEVICES = "" hides the GPUs on Windows too: "-1" is set before anything asks for a GPU."""
-
 import importlib.util
 import os
 import pathlib
@@ -60,7 +58,7 @@ finally:
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "Windows only")
 def test_the_first_question_for_a_gpu_already_reads_minus_one():
-    """The driver reads the variable once, at the first question. unsloth/bnb_shim asks while `import unsloth` runs."""
+    """The driver reads the variable once; unsloth/bnb_shim asks during `import unsloth`."""
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "UNSLOTH_ALLOW_CPU": "1"}
     run = subprocess.run(
         [sys.executable, "-c", FIRST_QUESTION, str(ROOT)],
@@ -75,7 +73,6 @@ def test_the_first_question_for_a_gpu_already_reads_minus_one():
 
 
 def test_the_check_of_the_test_suite_accepts_it_on_windows(pytestconfig):
-    """tests/conftest.py stops a test file whose import changes the device settings."""
     plugins = pytestconfig.pluginmanager.get_plugins()
     device_route_changes = next(
         p.device_route_changes for p in plugins if hasattr(p, "device_route_changes")

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF denoiser on an NVIDIA bf16 card or a gfx1200 / gfx1201 / gfx1151 Radeon multiplies in INT8: one kernel turns a
-``GGUFLinear``'s packed weight into rotated INT8 rows right before the multiply (``diffusion_gguf_rotq_triton``), the
-activation gets the same rotation, and both go through the fused INT8 GEMM. A Radeon unpacks the weight to bf16 first
-and uses the kernels of its INT8 Linears (``diffusion_native_w8a8_rdna``), which measured faster there. The packed
-weight stays the only stored copy, so a streamed load keeps its host RAM, transfers and LoRA support. Taken only by the
-Linears the family's hosted INT8 build quantises. UNSLOTH_DIFFUSION_GGUF_W8A8=0 keeps the bf16 multiply; so does
-Precision "Off". =1 also takes the other Radeon chips."""
+"""GGUF INT8 multiply on NVIDIA bf16 and gfx1200/1201/1151 (UNSLOTH_DIFFUSION_GGUF_W8A8: 0 off, 1 all Radeons)."""
 
 from __future__ import annotations
 
@@ -20,26 +14,24 @@ from typing import Any, Optional
 
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
-# Families that take it by default: the whole renders were measured against bf16. A caller may pass its own set.
 FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
-_SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3: the same layers and widths, so the same cards
-# gfx1201: RX 9070 / 9070 XT / R9700, gfx1200: RX 9060 XT. One GGUF layer on an R9700, 14080 rows, bf16
-# against INT8, unpacking included: 4096 -> 16384 wide 17.9 / 9.5 ms, 16384 -> 4096 27.8 / 11.2 ms, 4096 -> 4096 4.3 / 2.7 ms.
-# gfx1151 (Ryzen AI Max), 1280x704 clips of 121 frames on Linux, warm: 177 s in bf16, 144 s in INT8.
-# gfx1200, the same clips on an RX 9060 XT 16 GB, second and later ones: 127 s in bf16, 107 s in INT8.
+WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b"})
+WAN_ARCHS = frozenset({"gfx1151"})
+# Mean bits per weight: Q4_K_M 5.3, Q5_K_S 5.5. Wider files were picked for their precision.
+_WAN_MAX_BITS = 5.4
+VIDEO_FAMILIES = FAMILIES | WAN_FAMILIES
+_SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
+# gfx1200: RX 9060 XT, gfx1201: RX 9070 / R9700, gfx1151: Ryzen AI Max
 ROCM_ARCHS = frozenset({"gfx1200", "gfx1201", "gfx1151"})
-_GFX1200_MIN_BYTES = 12 << 30  # the card is also sold with 8 GB, where no clip was rendered
+_GFX1200_MIN_BYTES = 12 << 30  # The 8 GB card is untested.
 _GROUP = 256
-# Fewer rows than this cost as much in the conversions as the INT8 multiply saves.
+# Below this, conversions cost as much as the INT8 multiply saves.
 MIN_ROWS = 256
-_MARK = "_unsloth_gguf_w8a8"  # the fewest input rows this Linear takes the INT8 multiply for (0 / absent: never)
+_MARK = "_unsloth_gguf_w8a8"  # fewest input rows for the INT8 multiply (0 / absent: never)
 _KEEP = "_unsloth_gguf_w8a8_keep"  # another Linear reads this one's input next (Q / K / V)
 _GELU = "_unsloth_gguf_w8a8_gelu"  # set around one call: put the tanh GELU in the multiply; "done" once it is
-_WHOLE = (
-    "_unsloth_gguf_w8a8_whole"  # on the denoiser: no Linear of the INT8 build is left in 16 bits
-)
+_WHOLE = "_unsloth_gguf_w8a8_whole"  # on the denoiser: no Linear of the INT8 build stays in 16 bits
 _STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
-# card index -> (GEMM tile, GELU in it) this route launches itself where compiled layers keep cuBLAS (RTX 30)
 _TILES: dict = {}
 _NO_TILE = (None, False)
 _SLOT = threading.local()  # .codes: (weak ref to an input, [its INT8 rows and scales])
@@ -62,7 +54,6 @@ def early_build_spec(
     requested: Optional[str] = None,
     families: Any = FAMILIES,
 ) -> Optional[dict]:
-    """What ``start_prebuild``'s caller needs to build this load's INT8 check kernels beside its reads, or None."""
     try:
         if getattr(family, "name", None) not in families:
             return None
@@ -79,8 +70,7 @@ def _refusal(
     requested: Optional[str],
     patched: Optional[bool] = None,
 ) -> Optional[str]:
-    """Why this load keeps the bf16 multiply, or None, before any kernel is checked. ``patched``: the GGUF forward's
-    state where the load has not patched it yet."""
+    """Why this load keeps the bf16 multiply, or None. patched: GGUF forward state if the load has not patched yet."""
     import torch
 
     from .diffusion_gguf_compile import is_forward_patched
@@ -112,23 +102,24 @@ def _refusal(
             or torch.cuda.get_device_properties(index).total_memory < _GFX1200_MIN_BYTES
         ):
             return "on gfx1200 only for LTX-2.5 on the 16 GB card"
+        if name in WAN_FAMILIES and arch not in WAN_ARCHS:
+            return "Wan takes it on Ryzen AI Max only"
         return None
+    if name in WAN_FAMILIES:
+        return "Wan takes it on Ryzen AI Max only"
     return auto_bf16_when_resident_cap_reason(
         _SAME_DENOISER.get(name, name), tuple(torch.cuda.get_device_capability(index))
     )
 
 
 def _timed_checks(index: int) -> bool:
-    """The multiply's checks include a latency race on this card (an arch without its own tile, RTX 30)."""
     import torch
 
     from . import diffusion_int8_gemm
-
     return diffusion_int8_gemm.unlisted_arch(tuple(torch.cuda.get_device_capability(index)))
 
 
 def _rdna() -> Any:
-    """The kernels of a Radeon's INT8 Linears, or None on an NVIDIA build of torch."""
     import torch
 
     from .rocm_bf16 import is_rocm_torch
@@ -141,7 +132,6 @@ def _rdna() -> Any:
 
 
 def _multiply_refusal(index: int) -> Optional[str]:
-    """Checks the card's INT8 multiply (slow on the first start of an install); None once this route has one."""
     rdna = _rdna()
     if rdna is not None:
         import torch
@@ -163,13 +153,11 @@ def install(
     target: Any,
     *,
     requested: Optional[str] = None,
-    families: Any = FAMILIES,
+    families: Any = VIDEO_FAMILIES,
     types: Any = None,
     min_rows: int = MIN_ROWS,
     logger: Any = None,
 ) -> int:
-    """Marks the Linears to multiply in INT8 and returns their count (0: the load runs as before). Never raises.
-    ``types``: GGUF type names to take (None: every block-quantised one). ``min_rows``: fewer input rows stay bf16."""
     name = getattr(family, "name", None)
     if transformer is None or name not in families:
         return 0
@@ -178,12 +166,13 @@ def install(
     start = checked = time.perf_counter()
     try:
         why = _refusal(family, target, requested)
+        if not why and name in WAN_FAMILIES and _mean_bits(transformer) > _WAN_MAX_BITS:
+            why = "the file has over 4 bits"
         marked = 0 if why else mark(transformer, name, types = types, min_rows = min_rows)
         if marked:
             from . import diffusion_gguf_rotq_triton as gguf_rotq
 
             index, linears = _card_index(target), _marked(transformer)
-            # the converters compile on their own threads while this one checks the multiply
             radeon = _rdna() is not None
             builds = None if radeon else gguf_rotq.start_builds(linears, index)
             if builds is not None and _timed_checks(index):
@@ -219,6 +208,25 @@ def install(
     return marked
 
 
+def install_all(
+    denoisers: list,
+    family: Any,
+    target: Any,
+    *,
+    logger: Any = None,
+    **kwargs: Any,
+) -> int:
+    counts = [install(dit, family, target, logger = logger, **kwargs) for dit in denoisers]
+    if all(counts):
+        return sum(counts)
+    for dit, count in zip(denoisers, counts):
+        if count:
+            unmark(dit)
+            if logger is not None:
+                logger.info("diffusion.gguf_w8a8: bf16 multiply kept in both denoisers")
+    return 0
+
+
 def _multiply_name(target: Any) -> str:
     tile = _TILES.get(_card_index(target), _NO_TILE)[0]
     if tile:
@@ -231,7 +239,6 @@ def _marked(transformer: Any) -> list:
 
 
 def whole(transformer: Any) -> bool:
-    """Whether every Linear the family's INT8 build quantises multiplies in INT8 here, with no LoRA beside it."""
     from .video_lora import LORAS_BAKED_ATTR
     return bool(getattr(transformer, _WHOLE, False)) and not getattr(
         transformer, LORAS_BAKED_ATTR, False
@@ -251,7 +258,6 @@ def mark(
     types: Any = None,
     min_rows: int = MIN_ROWS,
 ) -> int:
-    """The Linears the family's rotated INT8 build quantises, where they are packed and the kernels take their shape."""
     from diffusers.quantizers.gguf.utils import GGUFLinear
 
     from . import diffusion_native_w8a8_cuda as cuda_rotq
@@ -269,10 +275,11 @@ def mark(
         return 0
     wanted = make_filter_fn(DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme(TQ_INT8, family))
     count = left = 0
-    # a family without a table entry (LTX-2.5) has every quantised Linear rotated
     listed = set(convrot_fqns(transformer, wanted, group, suffixes)) if group else None
     for fqn, module in transformer.named_modules():
         if not (wanted(module, fqn) if listed is None else fqn in listed):
+            continue
+        if family in WAN_FAMILIES and not fqn.startswith("blocks."):
             continue
         on = (
             isinstance(module, GGUFLinear)
@@ -288,8 +295,22 @@ def mark(
     for module in transformer.modules():
         _mark_shared(module)
         _fold_gelu(module)
-    setattr(transformer, _WHOLE, bool(count) and not left)
+    # Only LTX gains INT8 attention from being whole.
+    setattr(transformer, _WHOLE, bool(count) and not left and family not in WAN_FAMILIES)
     return count
+
+
+def _mean_bits(transformer: Any) -> float:
+    """Measured from the weights: file names can be wrong or name no quant type."""
+    from diffusers.quantizers.gguf.utils import GGUFLinear
+
+    linears = [
+        m
+        for n, m in transformer.named_modules()
+        if n.startswith("blocks.") and isinstance(m, GGUFLinear)
+    ]
+    stored = sum(m.weight.numel() * m.weight.element_size() for m in linears)
+    return 8 * stored / max(1, sum(m.in_features * m.out_features for m in linears))
 
 
 def _packed(module: Any, types: Any) -> bool:
@@ -299,9 +320,8 @@ def _packed(module: Any, types: Any) -> bool:
 
 
 def _mark_shared(attn: Any) -> None:
-    """Q, K and V of one attention read one tensor: all but the last one called keep its INT8 rows for the next."""
     qkv = [getattr(attn, n, None) for n in ("to_q", "to_k", "to_v")]
-    # A LoRA hands its input to the packed layer first, so the three still read one tensor.
+    # A LoRA hands its input to the packed layer first.
     qkv = [getattr(m, "base_layer", m) for m in qkv]
     if not all(getattr(m, _MARK, 0) for m in qkv):
         return
@@ -315,7 +335,7 @@ def _mark_shared(attn: Any) -> None:
 def _gelu_class() -> Any:
     from diffusers.models.activations import GELU
     class Int8GELU(GELU):
-        """The multiply applies the tanh GELU itself. A LoRA wraps ``proj`` and its delta comes first: stock order."""
+        """The multiply applies the tanh GELU itself; a LoRA on proj keeps stock order, as its delta comes first."""
 
         def forward(self, hidden_states: Any) -> Any:
             proj = self.proj
@@ -366,7 +386,7 @@ def takes(module: Any, inputs: Any) -> bool:
     from .diffusion_native_quant import _autocast_on
 
     rows = inputs.numel() // module.in_features
-    # raw launches carry no autograd edge, no autocast dtype, and tracers miss them
+    # raw launches carry no autograd or autocast, and tracers miss them
     return not (
         inputs.dtype != torch.bfloat16
         or rows < least
@@ -378,13 +398,12 @@ def takes(module: Any, inputs: Any) -> bool:
 
 
 def packed_codes(weight: Any, quant_type: Any) -> Optional[tuple]:
-    """(int8 [out, in], fp32 [out]) of a packed weight in the rotated basis, or None (unpack it, then ``dense_codes``)."""
+    """(int8 [out, in], fp32 [out]) in the rotated basis, or None (then unpack the weight and use dense_codes)."""
     from .diffusion_gguf_rotq_triton import convert
     return convert(weight.as_tensor(), quant_type)
 
 
 def dense_codes(dense: Any) -> tuple:
-    """``packed_codes`` of an unpacked bf16 weight; the caller drops ``dense`` before the GEMM."""
     rdna = _rdna()
     if rdna is None:
         from . import diffusion_native_w8a8_cuda as cuda_rotq
@@ -408,7 +427,7 @@ def _input_codes(module: Any, inputs: Any) -> tuple:
     _SLOT.codes = None
     if getattr(module, _KEEP, False):
         kept = [codes]
-        # a clip that ends before the last of Q / K / V frees them with its input
+        # frees the rows with their input if a clip ends early
         _SLOT.codes = (weakref.ref(inputs, lambda _ref: kept.clear()), kept)
     return codes
 
@@ -420,7 +439,7 @@ def multiply(module: Any, inputs: Any, codes: tuple, bias: Any) -> Any:
     weight, weight_scale = codes
     xq, xs = _input_codes(module, inputs)
     rdna = _rdna()
-    if rdna is not None:  # its multiply has no GELU: ``Int8GELU`` applies it after
+    if rdna is not None:  # its multiply has no GELU: Int8GELU applies it after
         out = rdna.w8a8_mm(xq, xs, weight, weight_scale, bias, inputs.dtype)
         return out.reshape(*inputs.shape[:-1], weight.shape[0])
     index = inputs.device.index

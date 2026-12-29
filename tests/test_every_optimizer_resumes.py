@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A run resumes as if it had never stopped, with every optimizer the Trainer builds here. Adafactor's did not: its eps
-is a pair, which the reader of packed Adam moments took as a number, and its float32 state was cast to bf16 weights."""
+"""Adafactor's eps is a pair, and its float32 state must not be cast to bf16."""
 
 import json
 import os

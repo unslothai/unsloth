@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A None from cached_repo_ref_for_path fails open and skips the access check."""
-
 import sys
 from pathlib import Path
 
@@ -18,7 +16,6 @@ def _make_repo(
     dir_name: str,
     sha: str = "abc",
 ) -> Path:
-    """A cache repo laid out as huggingface_hub writes it, snapshot symlinks included."""
     repo = root / dir_name
     snapshot = repo / "snapshots" / sha
     blobs = repo / "blobs"
@@ -32,15 +29,13 @@ def _make_repo(
             try:
                 link.symlink_to(Path("..") / ".." / "blobs" / f"blob{index}")
             except (OSError, NotImplementedError):
-                # Windows without Developer Mode refuses symlinks; the cache falls back to copies.
                 link.write_text("{}")
     return snapshot
 
 
 @pytest.fixture(autouse = True)
 def restore_environ():
-    """The child-side scrub writes os.environ directly, which monkeypatch cannot undo for keys it
-    never saw. Snapshot the whole mapping so one test's scrub is not the next one's premise."""
+    """monkeypatch cannot undo the child-side scrub's direct os.environ writes."""
     import os
 
     saved = dict(os.environ)
@@ -60,9 +55,7 @@ def cache_root(monkeypatch, tmp_path):
 
 
 def test_snapshot_symlink_into_blobs_still_names_its_repo(cache_root):
-    """resolve(strict=True) lands in blobs/, which is under the same repo dir."""
     from hub.utils.hf_cache_state import cached_repo_ref_for_path
-
     snapshot = _make_repo(cache_root, "models--Org--Private-Model")
     assert cached_repo_ref_for_path(snapshot / "model.safetensors") == (
         "Org/Private-Model",
@@ -71,7 +64,6 @@ def test_snapshot_symlink_into_blobs_still_names_its_repo(cache_root):
 
 
 def test_cached_private_dataset_path_is_attributed_to_the_dataset_repo(cache_root):
-    """A dataset snapshot passed as a model must be authorized; matching only models-- skipped it."""
     from hub.utils.hf_cache_state import cached_repo_id_for_path, cached_repo_ref_for_path
 
     snapshot = _make_repo(cache_root, "datasets--org--private-data")
@@ -87,9 +79,6 @@ def test_cached_space_path_is_attributed(cache_root):
 
 
 def test_a_decoy_repo_dir_inside_a_snapshot_does_not_hide_the_real_repo(cache_root):
-    """Repo file paths are arbitrary, so a private snapshot may contain "models--foo--bar", and
-    committing to the DEEPEST match returned None for a path plainly inside models--org--private.
-    """
     from hub.utils.hf_cache_state import cached_repo_ref_for_path
 
     snapshot = _make_repo(cache_root, "models--org--private")
@@ -102,7 +91,6 @@ def test_a_decoy_repo_dir_inside_a_snapshot_does_not_hide_the_real_repo(cache_ro
 
 
 def test_a_symlink_from_outside_cannot_launder_a_private_snapshot(cache_root, tmp_path):
-    """resolve(strict=True) runs first, so the link's target is what gets authorized."""
     from hub.utils.hf_cache_state import cached_repo_ref_for_path
 
     snapshot = _make_repo(cache_root, "models--org--private")
@@ -115,13 +103,11 @@ def test_a_symlink_from_outside_cannot_launder_a_private_snapshot(cache_root, tm
 
 
 def test_a_single_segment_repo_id_round_trips(cache_root):
-    """models--gpt2 has no separator at all."""
     from hub.utils.hf_cache_state import cached_repo_ref_for_path
     assert cached_repo_ref_for_path(_make_repo(cache_root, "models--gpt2")) == ("gpt2", "model")
 
 
 def test_a_repo_in_a_second_cache_root_is_attributed(monkeypatch, tmp_path):
-    """A box whose cache has moved keeps the old HF_HOME in the remembered roots."""
     from hub.utils import hf_cache_state
 
     first = tmp_path / "hub"
@@ -138,7 +124,6 @@ def test_a_repo_in_a_second_cache_root_is_attributed(monkeypatch, tmp_path):
 
 
 def test_a_prefix_collision_sibling_of_a_cache_root_is_not_attributed(monkeypatch, tmp_path):
-    """ "hub_evil" is not "hub": containment is decided by samefile, not by name."""
     from hub.utils import hf_cache_state
 
     root = tmp_path / "hub"
@@ -150,7 +135,6 @@ def test_a_prefix_collision_sibling_of_a_cache_root_is_not_attributed(monkeypatc
 
 
 def test_a_lookalike_outside_every_cache_root_is_not_attributed(cache_root, tmp_path):
-    """Not the operator's cache, so there is nothing of theirs to protect."""
     from hub.utils.hf_cache_state import cached_repo_ref_for_path
 
     outside = _make_repo(tmp_path / "elsewhere", "models--org--private")
@@ -159,7 +143,6 @@ def test_a_lookalike_outside_every_cache_root_is_not_attributed(cache_root, tmp_
 
 
 def test_an_unreadable_cache_root_authorizes_rather_than_skips(monkeypatch, tmp_path):
-    """Fail closed: the unscannable root may be the one this path belongs to."""
     from hub.utils import hf_cache_state
 
     missing = tmp_path / "gone"
@@ -175,7 +158,7 @@ def test_an_unreadable_cache_root_authorizes_rather_than_skips(monkeypatch, tmp_
 
 
 def test_repo_ids_round_trip_through_the_cache_dir_name(cache_root):
-    """Repo ids cannot contain a double hyphen, so the cache dir name splits unambiguously on it."""
+    """Repo ids cannot contain "--", so cache dir names split unambiguously on it."""
     from huggingface_hub.utils import HFValidationError, validate_repo_id
 
     from hub.utils.hf_cache_state import cached_repo_ref_for_path
@@ -190,7 +173,6 @@ def test_repo_ids_round_trip_through_the_cache_dir_name(cache_root):
 
 
 def test_local_dataset_paths_in_the_cache_require_caller_authorization(monkeypatch, cache_root):
-    """local_datasets takes any readable path, including one inside the operator's cache."""
     import routes.training as training_routes
     from fastapi import HTTPException
 
@@ -236,7 +218,7 @@ def test_local_dataset_paths_outside_the_cache_are_left_alone(monkeypatch, cache
 
 
 def test_diffusion_child_drops_the_saved_login_for_a_tokenless_api_key(monkeypatch):
-    """The diffusion child is spawned, so the scrub must happen inside it, before any Hub import."""
+    """The diffusion child is spawned, so it must scrub inside itself, before any Hub import."""
     from core.training import diffusion_training_service as service
 
     for key in ("HF_TOKEN", "HF_HUB_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
@@ -274,7 +256,6 @@ def test_diffusion_child_forwards_the_callers_own_token(monkeypatch):
 
 
 def test_diffusion_child_leaves_a_studio_session_alone(monkeypatch):
-    """No allow_ambient, or True: the saved login is exactly what a UI start should use."""
     from core.training import diffusion_training_service as service
 
     monkeypatch.setenv("HF_TOKEN", "operator-saved-login")
@@ -282,9 +263,8 @@ def test_diffusion_child_leaves_a_studio_session_alone(monkeypatch):
 
     import os
 
-    # conftest points HF_TOKEN_PATH at the isolated cache; it must stay unchanged.
     token_path_before = os.environ.get("HF_TOKEN_PATH")
-    # Compare to before: another test may have left HF_HUB_DISABLE_IMPLICIT_TOKEN set.
+    # Another test may have left HF_HUB_DISABLE_IMPLICIT_TOKEN set.
     implicit_before = os.environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN")
     for config in ({}, {"allow_ambient": True}):
         service._default_target(event_queue = None, stop_queue = None, config = config)
@@ -294,7 +274,6 @@ def test_diffusion_child_leaves_a_studio_session_alone(monkeypatch):
 
 
 def test_a_cached_diffusion_base_requires_caller_authorization(monkeypatch, cache_root):
-    """Scrubbing the child env does not protect an already-cached base, which is read from disk."""
     import routes.training as training_routes
     from fastapi import HTTPException
 
@@ -334,7 +313,7 @@ def test_a_cached_diffusion_base_requires_caller_authorization(monkeypatch, cach
 def test_a_remote_named_cached_base_is_authorized_when_the_hub_probe_fails_open(
     monkeypatch, cache_root
 ):
-    """A repo-named cached base must be authorized from disk, since an offline Hub probe fails open."""
+    """An offline Hub probe fails open, so a cached base must be authorized from disk."""
     import routes.training as training_routes
     from fastapi import HTTPException
 
@@ -372,7 +351,6 @@ def test_a_remote_named_cached_base_is_authorized_when_the_hub_probe_fails_open(
     )
     assert seen["is_cached"] is False
 
-    # An interrupted download (empty repo dir) must not refuse a public base.
     (cache_root / "models--org--interrupted-base").mkdir()
     training_routes._refuse_unauthorized_cached_local_paths(
         ["org/interrupted-base"],
@@ -381,14 +359,13 @@ def test_a_remote_named_cached_base_is_authorized_when_the_hub_probe_fails_open(
     )
     assert seen["is_cached"] is False
 
-    # A bare model name (no owner) is not a repo id; it must not be probed as one.
     seen.clear()
     training_routes._refuse_unauthorized_cached_local_paths(["gpt2", ""], False, "model")
     assert seen == {}
 
 
 def test_the_worker_rebuilds_the_anonymous_sentinel_rather_than_none():
-    """Worker rebuilds the anonymous sentinel: None would authorize cached private weights."""
+    """None would authorize cached private weights."""
     from core.training.worker import _worker_hf_token
     from hub.utils.hf_tokens import AmbientAuthorizedToken, cache_reads_authorized, is_anonymous
 
@@ -399,7 +376,7 @@ def test_the_worker_rebuilds_the_anonymous_sentinel_rather_than_none():
     assert _worker_hf_token({"allow_ambient": True}) is None
     assert _worker_hf_token({}) is None
 
-    # An API key's own token stays a plain str, so it is probed rather than trusted outright.
+    # A plain str token is probed rather than trusted outright.
     own = _worker_hf_token({"allow_ambient": False, "hf_token": "  hf_caller  "})
     assert own == "hf_caller"
     assert not isinstance(own, AmbientAuthorizedToken)
@@ -410,7 +387,6 @@ def test_the_worker_rebuilds_the_anonymous_sentinel_rather_than_none():
 
 
 def test_the_worker_no_longer_launders_the_sentinel_through_or_none():
-    """A guard against the tempting `config.get("hf_token") or None` simplification coming back."""
     import inspect
 
     from core.training import worker
@@ -420,7 +396,6 @@ def test_the_worker_no_longer_launders_the_sentinel_through_or_none():
 
 
 def test_an_interrupted_download_is_not_evidence_of_a_cached_read(monkeypatch, cache_root):
-    """A repo directory with no usable snapshot has disclosed nothing, so refusing it protects nothing."""
     from hub.utils.hf_cache_state import repo_cache_has_usable_snapshot
 
     metadata = ("config.json", "adapter_config.json")
@@ -442,7 +417,6 @@ def test_an_interrupted_download_is_not_evidence_of_a_cached_read(monkeypatch, c
 
 
 def test_an_unreadable_repo_directory_still_counts_as_cached(monkeypatch, cache_root):
-    """The predicate answers a guard, so its own failure must not open what it guards."""
     import os
 
     from hub.utils.hf_cache_state import repo_cache_has_usable_snapshot
@@ -459,7 +433,6 @@ def test_an_unreadable_repo_directory_still_counts_as_cached(monkeypatch, cache_
 
 
 def test_a_disabled_eval_path_is_not_authorized(monkeypatch, cache_root):
-    """A disabled eval path is never checked, matching the trainer, so it can't refuse the run."""
     import inspect
 
     import routes.training as training_routes
@@ -474,25 +447,21 @@ def test_a_disabled_eval_path_is_not_authorized(monkeypatch, cache_root):
 
 
 def test_only_the_effective_diffusion_fetch_target_is_authorized():
-    """Authorize only the effective fetch target; checking the original base refuses public mirrors."""
     import inspect
 
     import routes.training as training_routes
 
     source = inspect.getsource(training_routes.start_diffusion_training)
     assert '[normalized_cfg.fetch_base_model or normalized_cfg.base_model or ""]' in source
-    # The gated preflight above resolves the same target, so the two cannot drift apart.
     assert "normalized_cfg.fetch_base_model or normalized_cfg.base_model" in source
 
 
 def test_a_metadata_less_probe_needs_content_not_just_a_revision_dir(cache_root):
-    """Metadata-less probes need content; an interrupted download's empty snapshot is unusable."""
     from hub.utils.hf_cache_state import repo_cache_has_usable_snapshot
 
     (cache_root / "models--org--empty-rev" / "snapshots" / "abc").mkdir(parents = True)
     assert repo_cache_has_usable_snapshot("model", "org/empty-rev") is False
 
-    # Weights in a per-component subdirectory, as diffusers lays a pipeline out, do count.
     unet = cache_root / "models--org--pipeline" / "snapshots" / "abc" / "unet"
     unet.mkdir(parents = True)
     (unet / "diffusion_pytorch_model.safetensors").write_text("w")
@@ -500,7 +469,6 @@ def test_a_metadata_less_probe_needs_content_not_just_a_revision_dir(cache_root)
 
 
 def test_a_streaming_start_skips_the_cached_dataset_check():
-    """Streaming reads the Hub, never the cache, and preflight already verified it remotely."""
     import inspect
 
     import routes.training as training_routes
@@ -512,8 +480,7 @@ def test_a_streaming_start_skips_the_cached_dataset_check():
 
 
 def test_a_metadata_less_probe_ignores_repo_boilerplate(cache_root):
-    """huggingface_hub fetches the model card and .gitattributes first, so a barely started
-    download leaves a revision holding nothing a loader reads. That must not read as cached."""
+    """huggingface_hub fetches the model card and .gitattributes first."""
     from hub.utils.hf_cache_state import repo_cache_has_usable_snapshot
 
     revision = cache_root / "models--org--card-only" / "snapshots" / "abc"
@@ -523,13 +490,12 @@ def test_a_metadata_less_probe_ignores_repo_boilerplate(cache_root):
     (revision / "LICENSE").write_text("apache-2.0")
     assert repo_cache_has_usable_snapshot("model", "org/card-only") is False
 
-    # Unknown formats count: the denylist must never become a weight-format allowlist.
+    # The denylist must never become a weight-format allowlist.
     (revision / "weights.unknown-format").write_bytes(b"w")
     assert repo_cache_has_usable_snapshot("model", "org/card-only") is True
 
 
 def test_a_shadowed_hub_dataset_is_not_the_source():
-    """Shadowed by local_datasets or s3_config, a Hub dataset is neither read nor refused."""
     from types import SimpleNamespace
 
     from routes.training import _hf_dataset_is_the_source
@@ -557,8 +523,6 @@ def test_the_shadowed_dataset_gate_is_wired_into_the_start():
 
 
 def test_a_diffusion_data_dir_cannot_name_a_cached_repo(tmp_path, monkeypatch):
-    """The diffusion data_dir is contained to the dataset roots, so it cannot name a path in the
-    operator's Hugging Face cache: absolute, traversing and symlinked forms are all refused."""
     import routes.training as training_routes
     from utils.paths import datasets_root
 
@@ -582,9 +546,7 @@ def test_a_diffusion_data_dir_cannot_name_a_cached_repo(tmp_path, monkeypatch):
 
 
 def test_the_diffusion_config_tolerates_the_new_policy_key():
-    """allow_ambient rides the raw config dict; the trainer dataclass must ignore it."""
     from core.training.diffusion_train_common import _config_from_dict
-
     cfg = _config_from_dict(
         {
             "base_model": "org/sdxl",

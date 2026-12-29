@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pre-quantized bitsandbytes 4-bit under sharded loading: each rank fills only the packed bytes and
-QuantState stats it keeps (stats are 1/64 of the bytes)"""
-
 from __future__ import annotations
 
 import contextlib
@@ -44,8 +41,7 @@ _STAT_SUFFIXES = (
     "quant_state.bitsandbytes__nf4",
     "quant_state.bitsandbytes__fp4",
 )
-# Every dtype name a safetensors header can hold and torch has a type for; names of a newer torch are left out on an
-# older one. F4 packs two values into one element of its last dimension.
+# F4 packs two values into one element of its last dimension.
 _SAFETENSORS_DTYPES = {
     name: getattr(torch, attr)
     for name, attr in {
@@ -236,8 +232,7 @@ def meta_state_dict(reader):
 
 @contextlib.contextmanager
 def _skeleton_tables():
-    """The build below has no checkpoint files and no weight data: streamed lookup tables are bound after it, and a
-    weight conversion transformers runs on the CPU (a table stored as many shards) stays on meta."""
+    """Conversions transformers runs on the CPU must stay on meta: the skeleton has no weight data."""
     zoo_tables = sys.modules.get("unsloth_zoo.frozen_table_store")
     listed = getattr(zoo_tables, "iter_frozen_table_modules", None)
     try:
@@ -293,8 +288,7 @@ def prequantized_skeleton(
     state_dict,
     files = (),
 ):
-    """The transformers model on meta for a pre-quantized checkpoint; state_dict tensors get their
-    parameter dtype; 4-bit weights stay unloaded. `files`: its safetensors files, for streamed lookup tables."""
+    """state_dict tensors get their parameter dtype; 4-bit weights stay unloaded."""
     kwargs = {
         k: v
         for k, v in kwargs.items()

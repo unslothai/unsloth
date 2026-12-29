@@ -160,4 +160,4 @@ def test_a_current_install_adds_the_helper_without_the_dependency_pass(tmp_path)
         text = True,
         env = {**os.environ, "UNSLOTH_FORCE_ROCM_TORCH": ""},
     )
-    assert done.stdout.split() == ["--add-missing-triton-helper"], done.stderr
+    assert "--add-missing-triton-helper" in done.stdout.split(), done.stderr

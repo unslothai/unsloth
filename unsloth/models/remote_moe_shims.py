@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Train-mode forwards for DeepSeek-V3-derived remote MoE ports, keyed on structure never repo name;
-no-op for the native transformers models."""
+"""Train-mode forwards for DeepSeek-V3-derived remote MoE ports, matched on structure, never on repo name."""
 
 import contextlib
 import functools
@@ -108,7 +97,7 @@ def _has_own_training_dispatch(body) -> bool:
 
 
 def _forward_has_no_training_branch(cls) -> bool:
-    """True for inference-only ports (training reaches `moe_infer` or nothing); unreadable source -> False."""
+    """True for inference-only ports; unreadable source returns False."""
     import ast
     import inspect
     import textwrap
@@ -149,9 +138,7 @@ _ROUTER_SCORE_FUNCTIONS = frozenset(
 
 
 class _CopyRouterScores(torch.overrides.TorchFunctionMode):
-    """Kimi-Linear adds its score bias in place to the sigmoid / softmax output that op's backward
-    saved: hand the gate a copy instead. Only the scores are copied and no saved-tensor hooks are
-    pushed, so gradient checkpointing and activation offload still own the gate's saved tensors."""
+    """Kimi-Linear adds its bias in place to scores that backward saved, so hand the gate a copy."""
 
     def __torch_function__(
         self,
@@ -169,7 +156,6 @@ class _CopyRouterScores(torch.overrides.TorchFunctionMode):
 def _gate_forward_without_training_assert(original):
     @functools.wraps(original)
     def forward(self, hidden_states):
-        # The block shim calls the gate with training already off, so this covers both paths.
         copies = _CopyRouterScores() if torch.is_grad_enabled() else contextlib.nullcontext()
         with copies:
             if not self.training:
@@ -216,8 +202,7 @@ def _moe_train_dispatch(block, x, topk_idx, topk_weight):
         # Without CP an unrouted expert keeps its None gradient: the step must not drop the others.
         forget_expert_tokens(block)
     if every_expert:
-        # Lets the step drop zero grads of experts no rank routed to. CP-appended padding is excluded; caller
-        # padding counts (the Ulysses mixers route it as one process does).
+        # Lets the step drop zero grads of experts no rank routed to; CP-appended padding is excluded.
         real_token_mask = getattr(manager, "real_token_mask", None)
         real = real_token_mask(num_tokens) if callable(real_token_mask) else None
         if real is not None:
@@ -253,7 +238,7 @@ def _moe_train_dispatch(block, x, topk_idx, topk_weight):
 
 
 def _moe_forward_with_training_path(original):
-    # Reuse the port's forward (eval flags, swapped moe_infer): rebuilding it would skip Kimi-K3's latent projections.
+    # Reuse the port's forward: rebuilding it would skip Kimi-K3's latent projections.
     @functools.wraps(original)
     def forward(self, hidden_states):
         if getattr(self, "ep_size", 1) > 1:
@@ -287,7 +272,7 @@ def _moe_forward_with_training_path(original):
 
 
 def _rebind_accelerate_hook(module):
-    # device_map hooks keep the bound original in `_old_forward`, bypassing class patches (multi-GPU Kimi hit the assert).
+    # device_map hooks keep the bound original in `_old_forward`, bypassing class patches.
     if "_old_forward" not in vars(module):
         return False
     import types
@@ -350,8 +335,7 @@ def _names_a_packed_expert(entry, stack, leaf):
 
 
 def packed_expert_target_parameters(model, target_parameters, requested_leaves):
-    """Packed MXFP4 expert LoRA stays opt in: keep a stack's gate_up_proj (w1/w3) / down_proj (w2) only if
-    the request named its pre-stacking expert Linears, matched as PEFT would (regex fullmatch / dotted suffix)."""
+    """Packed MXFP4 expert LoRA is opt in: the request must name the pre-stacking expert Linears (w1/w3, w2)."""
     counts = {}
     for name, m in model.named_modules():
         if _is_packed_experts(m):
@@ -384,10 +368,6 @@ def packed_expert_target_parameters(model, target_parameters, requested_leaves):
         else:
             kept.extend(f"{stack}.{projection}" for stack in chosen)
     return kept or None
-
-
-# Eval routing without a host sync: remote moe_infer reads counts back and loops experts, one GEMM
-# chain per active expert; grouped GEMMs keep counts on device and compute every routed token.
 
 
 _EXPERT_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
@@ -435,10 +415,7 @@ def _log_fallback(reason):
 
 
 def _grouped_mm_candidates(weight):
-    """Grouped GEMMs that keep the offsets on the device, best first. torch._grouped_mm only has a real kernel on
-    sm90 / sm100 (and ROCm): elsewhere torch 2.9+ loops over host-copied offsets (a sync per layer that also
-    breaks CUDA Graph capture) and 2.8 raises, so sm80 / sm89 / sm120 use unsloth_zoo's Triton grouped GEMM.
-    UNSLOTH_MOE_INFER_GROUPED=torch|triton|0 forces one or turns the grouped path off."""
+    """Grouped GEMMs, best first; torch._grouped_mm has a real kernel only on sm90 / sm100 and ROCm."""
     choice = os.environ.get("UNSLOTH_MOE_INFER_GROUPED", "auto").strip().lower()
     if choice in ("0", "false", "off"):
         return []
@@ -455,7 +432,7 @@ def _grouped_mm_candidates(weight):
     return candidates
 
 
-# _grouped_mm_for ran out of memory: no verdict, so nothing is cached and the next call probes again.
+# _grouped_mm_for ran out of memory: nothing is cached and the next call probes again.
 _NO_VERDICT = object()
 
 
@@ -467,9 +444,7 @@ def _probe_out_of_memory(error):
 
 
 def _grouped_mm_for(weights):
-    """The first grouped GEMM that reproduces a plain matmul on these weights' device / dtype / layout (a tiny
-    call each), or None, logged once, so a refusal keeps the original loop instead of failing generation.
-    _NO_VERDICT when a probe ran out of memory (the next candidate is not tried: it would be cached instead)."""
+    """First grouped GEMM matching a plain matmul on these weights, None, or _NO_VERDICT when a probe hits OOM."""
     first = weights[0]
     if not first.is_cuda:
         return None
@@ -482,7 +457,7 @@ def _grouped_mm_for(weights):
             offsets = torch.tensor([1, 2], dtype = torch.int32, device = first.device)
             for weight in weights:
                 weight = weight.detach()
-                # Deterministic inputs: the global RNG stream a seeded sample relies on stays untouched.
+                # Deterministic inputs keep the global RNG stream of a seeded sample untouched.
                 inputs = torch.arange(2 * weight.shape[1], device = weight.device).view(2, -1)
                 inputs = inputs.float().sin().div(weight.shape[1] ** 0.5).to(weight.dtype)
                 stacked = torch.stack([weight, weight.flip(0)])
@@ -505,8 +480,7 @@ class _ExpertStack(tuple):
     snapshot = None
 
     def __reduce__(self):
-        # A copied / unpickled block has its own weights: without a snapshot the stack is rebuilt.
-        # A plain tuple also keeps torch.save(model) loadable by builds without this class.
+        # A copied block has its own weights, so drop the snapshot; a plain tuple loads without this class.
         return tuple, (tuple(self),)
 
 
@@ -525,7 +499,7 @@ def _snapshot_experts(experts):
 
 
 def _grouped_experts_live(block, stacked):
-    """False once an expert changes: per-forward identity checks, data_ptr for weight.data, type for __class__."""
+    """False once an expert changes; data_ptr catches weight.data swaps, type catches __class__ swaps."""
     snapshot = getattr(stacked, "snapshot", None)  # an older build pickled a plain tuple
     if snapshot is None:
         return False
@@ -545,8 +519,7 @@ def _grouped_experts_live(block, stacked):
 
 
 def _grouped_experts(block):
-    """Stacks expert weights into [E, out, in] buffers the experts alias; Parameters kept so an
-    earlier optimizer owns them. None unless bf16 / fp16 linears on a torch._grouped_mm device."""
+    """Stacks weights into [E, out, in] buffers the experts alias; Parameters are kept for existing optimizers."""
     cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
     if cached is not _MISSING and (cached is None or _grouped_experts_live(block, cached)):
         return cached
@@ -635,12 +608,10 @@ def _is_host_synced_moe_infer(cls) -> bool:
         source = inspect.getsource(infer)
     except (OSError, TypeError):
         return False
-    # The DeepSeek-style loop: counts to the host, then one expert at a time.
     return ".cpu()" in source and "self.experts[" in source
 
 
 def prepare_remote_moe_for_inference(model):
-    """LLaDA2-style eval moe_infer goes grouped; training, LoRA, quantized, CPU keep original."""
     patched = []
     for module in model.modules():
         cls = type(module)
@@ -651,7 +622,7 @@ def prepare_remote_moe_for_inference(model):
         ):
             cls.moe_infer = _grouped_moe_infer(cls.__dict__["moe_infer"])
             patched.append(cls.__name__)
-        # Stale or refused stacks are re-decided; stale buffers are never used or kept alive.
+        # Drop stale or refused stacks so they are re-decided and stale buffers are freed.
         cached = module.__dict__.get("_unsloth_grouped_experts", _MISSING)
         if cached is not _MISSING and (cached is None or not _grouped_experts_live(module, cached)):
             module.__dict__.pop("_unsloth_grouped_experts")

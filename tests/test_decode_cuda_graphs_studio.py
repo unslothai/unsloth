@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""studio_generation() turns graphed decode on per thread on NVIDIA CUDA; =0 wins, others stay eager.
-Loads _decode_graphs.py by file path (importing unsloth needs an accelerator)."""
+"""Loaded by file path, since importing unsloth needs an accelerator."""
 
 import importlib.util
 import threading
@@ -10,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
 _SOURCE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_decode_graphs.py"
@@ -22,7 +21,7 @@ def G(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.ENABLED = None
-    module._STUDIO_DEFAULT_OK = True  # the Linux default; the Windows test overrides it
+    module._STUDIO_DEFAULT_OK = True
     monkeypatch.delenv(ENV, raising = False)
     return module
 
@@ -50,7 +49,6 @@ def test_studio_scope_honours_the_variable(G, monkeypatch):
 
 
 def test_studio_scope_stays_eager_off_nvidia(G, monkeypatch):
-    # ROCm (HIP), XPU, MPS and CPU hosts: _default_ok() is False.
     monkeypatch.setattr(G, "_DEFAULT_OK", False)
     with G.studio_generation():
         assert G.enabled() is False
@@ -78,7 +76,7 @@ def test_studio_scope_unwinds_on_error(G, monkeypatch):
 
 
 def test_studio_scope_is_off_on_native_windows(G, monkeypatch):
-    # Native Windows CUDA capture is unverified: the Studio default stays eager there, =1 still forces.
+    # Native Windows CUDA capture is unverified.
     monkeypatch.setattr(G, "_DEFAULT_OK", True)
     monkeypatch.setattr(G, "_STUDIO_DEFAULT_OK", False)
     with G.studio_generation():
@@ -118,7 +116,7 @@ def test_studio_generate_graphed_plain_generate_eager(monkeypatch):
     def replays():
         return G.stats(model).get("replays", 0)
 
-    # Plain generate() graphs by default too (generate_scope); =0 is the eager reference.
+    # Plain generate() graphs by default too; =0 is the eager reference.
     monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "0")
     eager = gen()
     assert replays() == 0

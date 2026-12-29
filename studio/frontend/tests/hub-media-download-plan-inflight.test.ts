@@ -42,30 +42,22 @@ const { resolveCompanionBytes } = await import(
 
 const REPO = "org/model-GGUF";
 const body = (filename = "m-Q8_0.gguf") => ({
-  // biome-ignore lint/style/useNamingConvention: API schema
   model_path: REPO,
-  // biome-ignore lint/style/useNamingConvention: API schema
   gguf_filename: filename,
-  // biome-ignore lint/style/useNamingConvention: API schema
   model_kind: "gguf" as const,
-  // biome-ignore lint/style/useNamingConvention: API schema
   hf_token: "hf_x",
 });
 const plan = (extra: Record<string, unknown> = {}) => ({
   entries: [
     {
-      // biome-ignore lint/style/useNamingConvention: API schema
       repo_id: "org/base",
       files: ["enc.safetensors"],
       bytes: 9,
-      // biome-ignore lint/style/useNamingConvention: API schema
       gguf_filename: null,
       checkpoint: false,
     },
   ],
-  // biome-ignore lint/style/useNamingConvention: API schema
   total_bytes: 9,
-  // biome-ignore lint/style/useNamingConvention: API schema
   checkpoint_bytes: 4,
   ...extra,
 });
@@ -149,7 +141,6 @@ test("a plan still pending past the share window is not joined", async () => {
     assert.equal(requests.length, 2);
     assert.notEqual(fresh, stalled);
     assert.equal(freshJoined, fresh);
-    // The stalled request settling late must not drop the newer entry.
     requests[0].settle(200, plan());
     await stalled;
     assert.equal(inFlightMediaDownloadPlan("images", body(), 0), fresh);
@@ -164,7 +155,6 @@ test("a plan still pending past the share window is not joined", async () => {
 
 test("each caller keeps its own handling of a shared answer", async () => {
   requests.length = 0;
-  // biome-ignore lint/style/useNamingConvention: API schema
   const failed = plan({ plan_failed: true });
   const companion = resolveCompanionBytes(
     "images",
@@ -199,7 +189,6 @@ test("both Hub plan callers go through the shared request without new resets", (
   );
   assert.match(assets, /await inFlightMediaDownloadPlan\(/);
   assert.match(assets, /promise: fetchPlan\(inventoryVersion\)/);
-  // An inventory bump must not re-key fetchPlan: that would reset an open dialog.
   assert.match(assets, /\}, \[repoId, filename, token, runtime\]\);/);
   assert.doesNotMatch(assets, /getDiffusionDownloadPlan|getVideoDownloadPlan/);
 });

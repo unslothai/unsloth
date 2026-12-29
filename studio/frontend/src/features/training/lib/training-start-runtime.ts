@@ -178,8 +178,7 @@ export async function reconcileTrainingStartTransportFailure(
     return { kind: "recovered" };
   }
   if (pending && isTrainingStartLeaseActive(lease)) {
-    // The backend reserves ids before preflight, so a still-pending start may yet be rejected; do not
-    // adopt its job id.
+    // Don't adopt a pending start's job id: it is reserved before preflight, which may still reject.
     settleUnconfirmedTrainingStart(lease, pending.message);
     return { kind: "unknown" };
   }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Estimate-memory must load no model, touch no device and download nothing; checked behaviourally."""
-
 import sys
 import threading
 import time
@@ -10,8 +8,6 @@ import types as _types
 from pathlib import Path
 
 import pytest
-
-# Stub heavy deps before importing the module under test.
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -21,7 +17,6 @@ _loggers_stub = _types.ModuleType("loggers")
 _loggers_stub.get_logger = lambda name: __import__("logging").getLogger(name)
 sys.modules.setdefault("loggers", _loggers_stub)
 
-# Stub needs get_logger: process-wide setdefault, and freshness_flow calls it at import.
 _structlog_stub = _types.ModuleType("structlog")
 _structlog_stub.get_logger = lambda *a, **k: __import__("logging").getLogger("stub")
 sys.modules.setdefault("structlog", _structlog_stub)
@@ -66,7 +61,6 @@ from types import SimpleNamespace  # noqa: E402
 import routes.inference as ri  # noqa: E402
 from models.inference import EstimateMemoryRequest  # noqa: E402
 
-# Load the real GGUF builder by path; `tests` is not importable on every runner.
 import importlib.util as _ilu  # noqa: E402
 
 _kv_spec = _ilu.spec_from_file_location(
@@ -80,7 +74,6 @@ _make_gguf_bytes = _kv_mod._make_gguf_bytes
 
 @pytest.fixture(autouse = True)
 def _side_effect_caches_are_clean():
-    """Both module caches are TTL'd, not per-request, so they leak across tests."""
     ri._estimate_files_cache.clear()
     ri._estimate_config_cache.clear()
     yield
@@ -101,7 +94,6 @@ _SIDE_EFFECT_GQA_FIELDS = {
 
 @pytest.fixture
 def side_effect_gguf(tmp_path) -> str:
-    """A pure-GQA header: standard branch, and the SWA resolver never fires."""
     arch = "qwen3"
     kv = {"general.architecture": arch}
     kv.update({f"{arch}.{k}": v for k, v in _SIDE_EFFECT_GQA_FIELDS.items()})
@@ -111,7 +103,6 @@ def side_effect_gguf(tmp_path) -> str:
 
 
 def _run_estimate(fastapi_request = None, **kwargs):
-    """Call the route directly, bypassing the auth dependency."""
     return asyncio.run(
         ri.estimate_memory(
             EstimateMemoryRequest(**kwargs),
@@ -122,12 +113,10 @@ def _run_estimate(fastapi_request = None, **kwargs):
 
 
 def _request_carrying_slots(slots: int):
-    """A stand-in for the FastAPI request carrying the server's slot default."""
     return SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = slots)))
 
 
 def _priced_locally(monkeypatch, gguf_path: str):
-    """Pin the route onto a local header so only the property under test moves."""
     config = SimpleNamespace(
         identifier = "local/model",
         gguf_file = gguf_path,
@@ -143,7 +132,6 @@ def _priced_locally(monkeypatch, gguf_path: str):
 
 
 def _pin_on_disk(monkeypatch):
-    """Pins the on-disk gate as both a bool and a tri-state, so tests ignore the revision."""
     monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda _id: True)
     monkeypatch.setattr(
         ri,
@@ -154,14 +142,12 @@ def _pin_on_disk(monkeypatch):
 
 
 def _hub_offline_now() -> bool:
-    """Reads the HF_HUB_OFFLINE constant, not the env var, since the env var is only read at import."""
+    """Read the HF_HUB_OFFLINE constant: the env var is only read at import."""
     import huggingface_hub.constants as _hf_constants
     return bool(_hf_constants.HF_HUB_OFFLINE)
 
 
 class TestTheOnDiskGateAndTheNetwork:
-    """The gate is fail-OPEN, and what it opens onto is a Hub round trip."""
-
     def test_a_host_with_no_establishable_cache_root_yields_no_roots(self, monkeypatch):
         def _tier_one_import_fails():
             raise ModuleNotFoundError("No module named 'structlog'")
@@ -260,7 +246,6 @@ class TestTheOnDiskGateAndTheNetwork:
         ), f"the estimate tried to leave the machine {len(outbound)}x: {outbound[:5]}"
 
     def test_an_unreadable_cache_root_answers_not_downloaded(self, tmp_path, monkeypatch):
-        # Unreadable roots report absent (refusal), contrary to the gate's docstring.
         if sys.platform == "win32":
             pytest.skip("POSIX permission bits")
         import os
@@ -309,10 +294,7 @@ class TestTheOnDiskGateAndTheNetwork:
 
 
 class TestInertProbeFallback:
-    """``_probe_backend`` must not answer a fault with a process-reaping backend."""
-
     def test_a_fault_inside_the_constructor_is_not_answered_by_reaping(self, monkeypatch):
-        # A TypeError inside __init__ must not fall back to a constructor that reaps servers.
         constructions = []
         reaps = []
 
@@ -383,7 +365,7 @@ class TestInertProbeFallback:
             for n in ast.walk(init)
             if isinstance(n, ast.Call) and n.lineno not in guarded
         ]
-        # .set() on an Event this __init__ just created cannot raise either.
+        # .set() on an Event this __init__ just created cannot raise.
         own_events = {
             ast.unparse(t)
             for st in ast.walk(init)
@@ -407,12 +389,9 @@ class TestInertProbeFallback:
 
 
 class TestSlotResolutionStaysOffTheEventLoop:
-    """``_effective_parallel_slots`` shells out to ``llama-server --help``."""
-
     def test_the_capability_probe_never_runs_on_the_event_loop_thread(
         self, monkeypatch, side_effect_gguf
     ):
-        # Asserted by thread identity, not timing: the binary probe must stay off the event loop.
         _priced_locally(monkeypatch, side_effect_gguf)
 
         probe_threads = []
@@ -441,7 +420,6 @@ class TestSlotResolutionStaysOffTheEventLoop:
         )
 
     def test_the_slot_default_is_still_read_from_the_app_state(self, monkeypatch, side_effect_gguf):
-        # The settings read stays on the loop side (app state).
         _priced_locally(monkeypatch, side_effect_gguf)
         monkeypatch.setattr(
             ri.LlamaCppBackend,
@@ -468,7 +446,7 @@ class TestSlotResolutionStaysOffTheEventLoop:
 
 
 class TestTheRequestParameterAnnotation:
-    """``fastapi_request: Request = None`` is the form that works, not a slip."""
+    """The bare `Request = None` annotation is deliberate."""
 
     def test_the_route_registers_and_receives_a_real_request(self):
         from fastapi import FastAPI, Request
@@ -485,7 +463,7 @@ class TestTheRequestParameterAnnotation:
         assert body["injected"] == "Request"
 
     def test_optional_request_would_break_route_registration(self):
-        # Optional[Request] breaks FastAPI injection at decoration time; keep the bare annotation.
+        # Optional[Request] breaks FastAPI route registration; keep the bare annotation.
         from typing import Optional
 
         import fastapi
@@ -511,10 +489,7 @@ class TestTheRequestParameterAnnotation:
 
 
 class TestEstimateCachesUnderConcurrency:
-    """Both caches are module state reached from ``asyncio.to_thread`` workers."""
-
     def test_evicting_and_inserting_from_many_threads_never_raises(self, monkeypatch):
-        # Concurrent eviction must not tear min() over the dict (KeyError/RuntimeError).
         threads = 64
         keys = ri._ESTIMATE_CONFIG_CACHE_MAX * 4
         _pin_on_disk(monkeypatch)
@@ -585,7 +560,7 @@ class TestEstimateCachesUnderConcurrency:
         assert max(sizes) <= ri._ESTIMATE_FILES_CACHE_MAX + threads
 
     def test_a_cold_key_is_resolved_once_per_caller_not_once(self, monkeypatch):
-        # No in-flight dedup by design; this test must change if single-flight is added.
+        # No in-flight dedup by design; change this test if single-flight is added.
         threads = 32
         _pin_on_disk(monkeypatch)
         resolutions = []
@@ -625,7 +600,6 @@ class TestEstimateCachesUnderConcurrency:
         assert len(ri._estimate_config_cache) == 1
 
     def test_an_entry_is_not_born_already_expired(self, monkeypatch):
-        # The TTL stamp must be taken after resolution or slow entries insert already stale.
         clock = {"t": 1000.0}
         _pin_on_disk(monkeypatch)
         monkeypatch.setattr(
@@ -681,8 +655,6 @@ class TestEstimateCachesUnderConcurrency:
 
 
 class TestTokenAndSubjectIsolation:
-    """A gated repo resolves per credential; entries must not cross."""
-
     def test_two_tokens_never_receive_each_others_config(self, monkeypatch):
         _pin_on_disk(monkeypatch)
 
@@ -709,7 +681,6 @@ class TestTokenAndSubjectIsolation:
         assert ri._cached_estimate_config("org/gated", None, None, False) is None
 
     def test_the_token_is_fingerprinted_not_stored_in_the_key(self):
-        # Tokens must not be dict keys verbatim; module state shows up in heap dumps.
         secret = "hf_thisIsASecretToken"
         fingerprint = ri._estimate_token_fingerprint(secret)
         assert secret not in fingerprint
@@ -760,8 +731,6 @@ class TestTokenAndSubjectIsolation:
 
 
 class TestNoDeviceIsTouched:
-    """ "no device is touched" -- the third clause of the route's docstring."""
-
     def test_a_full_request_allocates_nothing_and_launches_nothing(
         self, monkeypatch, side_effect_gguf
     ):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads of messages[locale] must sit behind the check that retries once, then names the locale."""
-
 from __future__ import annotations
 
 import re
@@ -19,7 +17,6 @@ def _source() -> str:
 
 
 def test_the_driver_still_reads_a_catalog_by_locale():
-    """If this stops being true the test below passes for the wrong reason."""
     source = _source()
     assert _CATALOG_READ.search(
         source
@@ -27,7 +24,7 @@ def test_the_driver_still_reads_a_catalog_by_locale():
 
 
 def test_every_catalog_read_sits_behind_the_check_that_gives_up():
-    """Every catalog read must sit after the last check, the one that stops the driver, not the retry."""
+    """Reads must follow the last check, which stops the driver, not the retry."""
     source = _source()
     guards = [match.start() for match in _GUARD.finditer(source)]
     assert guards, (
@@ -55,7 +52,6 @@ def test_every_catalog_read_sits_behind_the_check_that_gives_up():
 
 
 def test_the_failure_names_the_locale_and_what_the_store_reported():
-    """The whole point of the change: an error a reader can act on."""
     source = _source()
     index = source.index("catalog never loaded")
     window = source[index - 200 : index + 400]
@@ -67,7 +63,6 @@ def test_the_failure_names_the_locale_and_what_the_store_reported():
 
 
 def test_the_load_is_retried_before_it_is_called_a_failure():
-    """One transient fetch must not fail a leg; the loader keeps a retry URL for it."""
     source = _source()
     index = source.index("catalog never loaded")
     before = source[:index]

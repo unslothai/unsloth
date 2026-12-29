@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only FLUX.2 sd.cpp renders: the server's final latent decodes in torch the way diffusers' FLUX.2 pipelines decode
-it, only where that is allowed, and a decode failure falls back to sd.cpp's own decode."""
-
 from __future__ import annotations
 
 import base64
@@ -42,7 +39,7 @@ _TINY = dict(
 
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
-    monkeypatch.delenv(tv.ENV, raising = False)
+    monkeypatch.setenv(tv.ENV, "1")
     monkeypatch.delenv(_FOLD_ENV, raising = False)
     monkeypatch.setattr(tv.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(tv.platform, "system", lambda: "Linux")
@@ -56,7 +53,7 @@ def _clean(monkeypatch):
 def _tiny_vae_file(tmp_path, with_config = True):
     torch.manual_seed(0)
     vae = AutoencoderKLFlux2(**_TINY).eval()
-    # Non-trivial batch-norm statistics, so the denormalize step is exercised.
+    # Non-trivial batch-norm statistics exercise the denormalize step.
     vae.bn.running_mean.copy_(torch.randn_like(vae.bn.running_mean) * 0.1)
     vae.bn.running_var.copy_(torch.rand_like(vae.bn.running_var) + 0.5)
     path = tmp_path / "vae" / "diffusion_pytorch_model.safetensors"
@@ -70,7 +67,6 @@ def _tiny_vae_file(tmp_path, with_config = True):
 
 
 def _reference(vae, latent):
-    """Flux2KleinPipeline's post-denoise decode, written against diffusers' own helpers."""
     from diffusers.image_processor import VaeImageProcessor
     from diffusers.pipelines.flux2.pipeline_flux2_klein import Flux2KleinPipeline
 
@@ -96,14 +92,14 @@ def test_decode_matches_the_diffusers_pipeline_decode(tmp_path):
     import numpy as np
 
     diff = np.abs(np.asarray(got[0], dtype = np.int16) - np.asarray(want[0], dtype = np.int16))
-    # channels_last against contiguous fp32: at most one rounding step on a few pixels.
+    # channels_last vs contiguous fp32: at most one rounding step on a few pixels.
     assert diff.max() <= 1 and (diff > 0).mean() < 0.01
     assert tv.STATS["decoded"] == 1
 
 
 def test_decode_without_a_config_uses_the_flux2_defaults(tmp_path, monkeypatch):
     _vae, path = _tiny_vae_file(tmp_path, with_config = False)
-    # No config next to the file: AutoencoderKLFlux2() defaults, which the tiny weights do not fit.
+    # Without a config, AutoencoderKLFlux2() defaults apply, which the tiny weights do not fit.
     with pytest.raises(RuntimeError):
         tv.decode([_as_wire(torch.zeros(1, 32, 2, 2))], path)
 
@@ -244,36 +240,12 @@ def test_applies_only_to_cpu_flux2_renders(tmp_path, monkeypatch):
     assert not tv.applies(_state(tmp_path))
 
 
-def test_other_cpu_architectures_need_the_switch(tmp_path, monkeypatch):
-    monkeypatch.setattr(tv.platform, "machine", lambda: "aarch64")
-    assert not tv.applies(_state(tmp_path))
-    monkeypatch.setenv(tv.ENV, "1")
-    assert tv.applies(_state(tmp_path))
-
-
 @pytest.mark.parametrize(
-    "system, machine, native, on",
-    [
-        ("Linux", "x86_64", None, True),
-        ("Windows", "AMD64", "x86_64", True),
-        ("Windows", "AMD64", "arm64", False),
-        ("Windows", "ARM64", "arm64", False),
-        ("Linux", "aarch64", None, False),
-        ("Darwin", "x86_64", None, False),
-        ("Darwin", "arm64", None, False),
-    ],
+    "value, on", [(None, False), ("", False), ("0", False), ("1", True), ("on", True)]
 )
-def test_the_default_is_x86_64_linux_and_windows(monkeypatch, system, machine, native, on):
-    from core.inference import wsl_host
-
-    monkeypatch.setattr(tv.platform, "system", lambda: system)
-    monkeypatch.setattr(tv.platform, "machine", lambda: machine)
-    monkeypatch.setattr(wsl_host, "native_machine", lambda: native)
-    assert tv.enabled() is on
-    monkeypatch.setenv(tv.ENV, "1")
-    assert tv.enabled()
-    monkeypatch.setenv(tv.ENV, "0")
-    assert not tv.enabled()
+def test_the_torch_decode_runs_only_on_request(tmp_path, monkeypatch, value, on):
+    monkeypatch.delenv(tv.ENV) if value is None else monkeypatch.setenv(tv.ENV, value)
+    assert tv.applies(_state(tmp_path)) is on
 
 
 def test_server_client_parses_and_checks_latents():
@@ -408,8 +380,6 @@ def test_a_failed_torch_decode_falls_back_to_the_server_decode(tmp_path):
 
 
 class _WireServer(_Server):
-    """The real client parser on a completed job: a malformed latent response raises inside ``img_gen_latents``."""
-
     def __init__(self, job):
         super().__init__(None)
         self.job = job
@@ -443,7 +413,7 @@ def test_a_malformed_latent_response_falls_back_to_the_server_decode(tmp_path, j
 
 
 def test_a_failed_latent_render_is_not_retried_as_png(tmp_path):
-    # Only a response this client cannot use falls back; a render the server itself failed still raises.
+    # Only an unusable latent response falls back; a render the server itself failed still raises.
     class _Failing(_Server):
         def img_gen_latents(self, payload, **_kw):
             self.calls.append("latent")
@@ -470,7 +440,7 @@ def test_the_server_decode_stays_everywhere_else(tmp_path, monkeypatch, accepts,
 
 
 def test_an_unloadable_decoder_skips_the_latent_request(tmp_path):
-    # A decoder that cannot be built must not cost a render: the server decode runs once, no latent is asked for.
+    # A decoder that cannot be built must not cost a render, so no latent is requested.
     server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
     b, state = _backend(tmp_path, server)
     Path(state.files.vae).write_bytes(b"not a safetensors file")
@@ -573,6 +543,7 @@ def test_a_host_without_room_for_the_decode_keeps_the_server_decode(tmp_path, mo
     need = tv.decode_bytes(16, 16) + tv._DECODE_RESERVE_BYTES
     # Windows also reads its own commit headroom, which would answer for the unknown case below.
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: None)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: (need >> 20) - 1)
     server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
     b, state = _backend(tmp_path, server)
@@ -628,6 +599,7 @@ def test_windows_commit_headroom_caps_the_host_ram_reading(monkeypatch):
     from core.inference import diffusion_memory
 
     need_mib = (tv.decode_bytes(64, 64) + tv._DECODE_RESERVE_BYTES) >> 20
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: need_mib + 64)
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: None)
     assert tv.fits_host_ram(64, 64)
@@ -651,7 +623,7 @@ def test_a_stop_during_the_torch_decode_skips_the_rest_of_the_chunk(tmp_path, mo
 
     def _decode(z, **kw):
         decoded.append(z.shape[0])
-        kwargs["cancel"].set()  # Stop pressed while the first image decodes.
+        kwargs["cancel"].set()
         return real(z, **kw)
 
     monkeypatch.setattr(vae, "decode", _decode)

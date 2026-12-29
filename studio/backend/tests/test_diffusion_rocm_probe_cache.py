@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ROCm load probes (regional compile, SDPA children, RDNA W8A8 parity) persist their verdicts in the probe cache,
-so a returning process skips them; a toolchain change re-probes; NVIDIA never reaches them. CPU-only fakes."""
-
 from __future__ import annotations
 
 import types
@@ -21,7 +18,6 @@ from core.inference import diffusion_speed as speed
 
 @pytest.fixture
 def rocm(monkeypatch, tmp_path):
-    """A visible gfx1151 card on a ROCm torch with a readable driver; ``new_process()`` drops every in-RAM answer."""
     props = types.SimpleNamespace(
         name = "AMD Radeon 8060S", uuid = "GPU-amd-1", major = 11, minor = 5, gcnArchName = "gfx1151"
     )
@@ -67,9 +63,6 @@ def _counting_probe(monkeypatch, verdict = (True, "rel max err 0.00415, 25.6s"))
     return calls
 
 
-# (a) a second process reads the stored verdict and does not compile
-
-
 def test_a_returning_process_reads_the_stored_compile_verdict(monkeypatch, rocm, caplog):
     calls = _counting_probe(monkeypatch)
     assert rc.rocm_block_compile_probe(0) == (True, "rel max err 0.00415, 25.6s")
@@ -110,9 +103,6 @@ def test_kill_switch_and_force_skip_the_store(monkeypatch, rocm, tmp_path):
     assert not list(tmp_path.glob("diffusion_rocm_block_compile.json"))
 
 
-# (b) the key invalidates on a version change
-
-
 @pytest.mark.parametrize("change", ["torch", "driver", "arch", "triton", "source", "env"])
 def test_a_toolchain_change_reprobes(monkeypatch, rocm, change):
     calls = _counting_probe(monkeypatch)
@@ -136,7 +126,7 @@ def test_a_toolchain_change_reprobes(monkeypatch, rocm, change):
 
 
 def test_amd_sdk_wheel_without_torch_version_hip_reads_the_rocm_driver(monkeypatch, rocm):
-    # AMD SDK / Radeon wheels leave torch.version.hip unset; asking the NVIDIA driver returned None, so nothing persisted.
+    # AMD SDK / Radeon wheels leave torch.version.hip unset, so the ROCm driver must still be read.
     monkeypatch.setattr(torch.version, "hip", None)
     fp = pc.fingerprint("cuda:0")
     assert fp is not None and fp["driver"] == rocm["driver"]
@@ -145,9 +135,6 @@ def test_amd_sdk_wheel_without_torch_version_hip_reads_the_rocm_driver(monkeypat
     rocm["new_process"]()
     rc.rocm_block_compile_probe(0)
     assert calls == [0]
-
-
-# (c) NVIDIA is unchanged
 
 
 def test_nvidia_never_probes_reads_or_writes(monkeypatch, tmp_path):
@@ -180,9 +167,6 @@ def test_nvidia_fingerprint_keeps_asking_the_nvidia_driver(monkeypatch, tmp_path
     )
     fp = pc.fingerprint("cuda:0")
     assert fp is not None and fp["driver"] == "nvrm580.95.05" and fp["hip"] == "None"
-
-
-# (d) a small host compiles the probe in-process
 
 
 @pytest.mark.parametrize(
@@ -228,9 +212,6 @@ def test_the_probe_compiles_under_the_cap_and_restores_it(monkeypatch, small, ex
     assert seen == [1, 1] if expected == 1 else seen == [32, 32]
     assert cfg.compile_threads == 32
     monkeypatch.setattr(cfg, "compile_threads", before)
-
-
-# the other two uncached ROCm probes
 
 
 def test_sdpa_children_are_answered_from_the_store_on_return(monkeypatch, rocm):
@@ -306,7 +287,6 @@ def test_rdna_w8a8_parity_digest_covers_the_modules_the_probe_runs():
 
 
 def test_a_cgroup_v1_quota_caps_the_probe_pool(monkeypatch, tmp_path):
-    # Older container runtimes expose only cpu.cfs_quota_us / cpu.cfs_period_us.
     from utils import cpu_threads
 
     monkeypatch.setattr(cpu_threads.sys, "platform", "linux")
@@ -318,7 +298,7 @@ def test_a_cgroup_v1_quota_caps_the_probe_pool(monkeypatch, tmp_path):
 
 
 def test_a_rocm_package_repair_reprobes(monkeypatch, rocm):
-    # `unsloth studio update` can repair the AMD device / SDK packages under the same torch version.
+    # `unsloth studio update` can repair AMD device / SDK packages under the same torch version.
     monkeypatch.setattr(pc, "_ROCM_DISTS", [["amd-torch-device-gfx1151==1.0"]])
     calls = _counting_probe(monkeypatch)
     rc.rocm_block_compile_probe(0)

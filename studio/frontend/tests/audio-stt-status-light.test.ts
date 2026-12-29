@@ -21,7 +21,7 @@ const STATUS = "/api/inference/audio/stt/status";
 
 const adapter = readSrc("features/chat/adapters/studio-model-dictation-adapter.ts");
 const start = adapter.indexOf("export async function fetchSttStatus(");
-const end = adapter.indexOf("/** Without whisper-server", start);
+const end = adapter.indexOf("export function sttEngineStatusFor", start);
 assert.ok(start >= 0 && end > start);
 const asked: string[] = [];
 const { fetchSttStatus, fetchSttStatusLight } = new Function(

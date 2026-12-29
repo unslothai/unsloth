@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A wheel missing studio reports null silently, and a payload change blocks desktop launch."""
-
 import importlib.util
 import json
 import os
@@ -26,7 +24,7 @@ SPEC.loader.exec_module(ILP)
 
 MANAGED_RS = PACKAGE_ROOT / "studio" / "src-tauri" / "src" / "preflight" / "managed.rs"
 
-# Spelled out rather than derived from the command's dict, which could not notice a dropped key.
+# Spelled out: deriving these from the command's dict could not notice a dropped key.
 PRE_PR_KEYS: dict[str, type | tuple[type, ...]] = {
     "desktop_protocol_version": int,
     "desktop_manageability_version": int,
@@ -45,7 +43,6 @@ EXPECTED_MANAGEABILITY_VERSION = 2
 
 
 def _venv_python() -> Path | None:
-    """The interpreter of the prepared venv, or None when it was never built."""
     override = os.environ.get("UNSLOTH_DESKTOP_CAP_VENV")
     root = (
         Path(override).expanduser()
@@ -79,11 +76,10 @@ def _capabilities(
     *,
     json_output: bool = True,
 ):
-    """Runs the installed CLI outside the checkout, with Studio and llama.cpp paths pointed at fixtures."""
     env = dict(os.environ)
     env["UNSLOTH_LLAMA_CPP_PATH"] = str(install_dir)
     env["UNSLOTH_STUDIO_HOME"] = str(tmp_path / "studio_home")
-    # cwd matters: from the checkout `studio` would resolve to the source tree, not site-packages.
+    # From the checkout, `studio` would resolve to the source tree, not site-packages.
     args = [str(_console_script()), "studio", "desktop-capabilities"]
     if json_output:
         args.append("--json")
@@ -99,7 +95,6 @@ def _capabilities(
 
 
 def _shared_health_groups() -> list[list[str]]:
-    """Runtime file groups every install kind on this platform shares, read from the health tables."""
     host = ILP.platform_only_host()
     prefix = "windows-" if host.is_windows else "macos-" if host.is_macos else "linux-"
     kinds = sorted(k for k in ILP.INSTALL_KIND_BACKENDS if k.startswith(prefix))
@@ -123,7 +118,6 @@ def _shared_health_groups() -> list[list[str]]:
 
 
 def _complete_tree(root: Path) -> Path:
-    """Empty files suffice: installed_runtime_health only looks and never executes."""
     host = ILP.platform_only_host()
     runtime_dir = ILP.install_runtime_dir(root, host)
     runtime_dir.mkdir(parents = True, exist_ok = True)
@@ -140,7 +134,6 @@ def _complete_tree(root: Path) -> Path:
 
 
 def _assert_pre_pr_payload_intact(payload: dict) -> None:
-    """Every key an older desktop already reads, still present and still its old type."""
     for key, expected in PRE_PR_KEYS.items():
         assert key in payload, f"{key} disappeared from the capability payload"
         # bool subclasses int, so an int field must not accept a bool.
@@ -156,12 +149,6 @@ def _assert_pre_pr_payload_intact(payload: dict) -> None:
 
 @NEEDS_VENV
 def test_studio_is_importable_from_an_installed_wheel():
-    """The whole feature hangs off this import succeeding outside a source checkout.
-
-    ``desktop_capabilities`` swallows every probe exception, so a ``studio`` package
-    missing from the wheel would report null for every user with no error. Run from a cwd
-    that is not the checkout, or the tree beside the tests answers instead.
-    """
     assert VENV_PYTHON is not None
     probe = (
         "import studio.install_llama_prebuilt as m; "
@@ -209,7 +196,6 @@ def test_a_complete_tree_reports_true_with_an_empty_reason(tmp_path):
 
 @NEEDS_VENV
 def test_a_quarantined_library_reports_false_with_a_reason(tmp_path):
-    """The shape antivirus leaves behind; the reason string is what the desktop shows."""
     root = tmp_path / "llama.cpp"
     runtime_dir = _complete_tree(root)
     victim = sorted(
@@ -228,7 +214,6 @@ def test_a_quarantined_library_reports_false_with_a_reason(tmp_path):
 
 @NEEDS_VENV
 def test_a_missing_llama_server_reports_binaries_missing(tmp_path):
-    """Only libraries are named, so on Linux/macOS a quarantined llama-server reads complete."""
     root = tmp_path / "llama.cpp"
     runtime_dir = _complete_tree(root)
     ext = ".exe" if ILP.platform_only_host().is_windows else ""
@@ -243,7 +228,6 @@ def test_a_missing_llama_server_reports_binaries_missing(tmp_path):
 
 @NEEDS_VENV
 def test_the_human_readable_form_still_prints_every_key(tmp_path):
-    """The desktop reads --json; a support request pastes the bare form, same dict."""
     root = tmp_path / "llama.cpp"
     _complete_tree(root)
     rc, out = _capabilities(root, tmp_path, json_output = False)
@@ -255,7 +239,7 @@ def test_the_human_readable_form_still_prints_every_key(tmp_path):
 
 @NEEDS_VENV
 def test_the_probe_stays_off_the_critical_path_budget(tmp_path):
-    """Runs at every launch under a timeout; a half-second bound catches probes, not CI jitter."""
+    """The half-second bound is meant to catch probes, not CI jitter."""
     assert VENV_PYTHON is not None
     root = tmp_path / "llama.cpp"
     _complete_tree(root)
@@ -291,13 +275,6 @@ def test_the_probe_stays_off_the_critical_path_budget(tmp_path):
 
 @NEEDS_VENV
 def test_an_unimportable_probe_leaves_the_verdict_null(tmp_path):
-    """The ``except Exception`` arm, exercised rather than read.
-
-    A denied tree, a corrupt marker or a missing ``studio`` package must all land on null
-    with the rest of the payload unchanged. ImportError is the one that would hit every
-    user at once, so it is the one simulated: a meta_path hook refusing the module while a
-    complete tree, which would otherwise answer true, sits on disk.
-    """
     assert VENV_PYTHON is not None
     root = tmp_path / "llama.cpp"
     _complete_tree(root)
@@ -334,7 +311,6 @@ def test_an_unimportable_probe_leaves_the_verdict_null(tmp_path):
 
 
 def test_the_command_emits_exactly_the_pre_pr_keys_plus_the_two_new_ones():
-    """Reads source so it runs without the venv; each key must be an Option<T> in managed.rs."""
     source = (PACKAGE_ROOT / "unsloth_cli" / "commands" / "studio.py").read_text(encoding = "utf-8")
     body = source.split("def desktop_capabilities(", 1)[1]
     body = body.split("if json_output:", 1)[0]
@@ -345,7 +321,6 @@ def test_the_command_emits_exactly_the_pre_pr_keys_plus_the_two_new_ones():
 
 @NEEDS_VENV
 def test_dropping_the_new_keys_yields_the_pre_pr_payload(tmp_path):
-    """Neither version constant may move, or the CLI reads as stale; new keys are additive."""
     root = tmp_path / "llama.cpp"
     _complete_tree(root)
     rc, out = _capabilities(root, tmp_path)
@@ -357,7 +332,6 @@ def test_dropping_the_new_keys_yields_the_pre_pr_payload(tmp_path):
 
 
 def test_the_desktop_reads_every_emitted_key_as_optional():
-    """A pre-PR CLI omits both keys, serde reads them as None; every field must stay Option."""
     source = MANAGED_RS.read_text(encoding = "utf-8")
     struct_body = source.split("struct DesktopCapability {", 1)[1].split("\n}", 1)[0]
     fields = dict(re.findall(r"^\s+([a-z_]+):\s*(.+),$", struct_body, flags = re.MULTILINE))
@@ -369,7 +343,6 @@ def test_the_desktop_reads_every_emitted_key_as_optional():
 
 
 def test_unknown_keys_do_not_break_the_desktop_parse():
-    """Keeps the desktop parse tolerant: the capability struct must never gain deny_unknown_fields."""
     source = MANAGED_RS.read_text(encoding = "utf-8")
     assert "deny_unknown_fields" not in source
     prologue = source.split("struct DesktopCapability {", 1)[0]
@@ -377,7 +350,6 @@ def test_unknown_keys_do_not_break_the_desktop_parse():
 
 
 def test_unknown_keys_do_not_break_the_cli_side_consumer():
-    """The CI probe reads named keys only, so extra keys in the payload must stay inert."""
     probe = PACKAGE_ROOT / ".github" / "scripts" / "interrupted_install_probe.py"
     if not probe.is_file():
         pytest.skip("CI probe script not present in this tree")
@@ -396,7 +368,6 @@ def test_unknown_keys_do_not_break_the_cli_side_consumer():
 
 
 def test_the_managed_probe_is_skipped_when_a_custom_runtime_is_active(monkeypatch):
-    """Skip the managed probe under a user's own runtime; the backend would never open that tree."""
     active = _active_helper()
     monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
     assert active() is True
@@ -410,9 +381,6 @@ def test_the_managed_probe_is_skipped_when_a_custom_runtime_is_active(monkeypatc
 
 
 def test_the_managed_runtime_path_override_is_not_treated_as_a_custom_runtime(monkeypatch):
-    """UNSLOTH_LLAMA_CPP_PATH moves the managed root itself, so default_managed_llama_dir
-    already grades exactly the tree that variable names. Skipping on it would drop the
-    coverage for every user who relocated their install."""
     active = _active_helper()
     monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
     monkeypatch.setenv("UNSLOTH_LLAMA_CPP_PATH", "/opt/relocated/llama.cpp")
@@ -420,7 +388,7 @@ def test_the_managed_runtime_path_override_is_not_treated_as_a_custom_runtime(mo
 
 
 def _helper_namespace(studio_home = None):
-    """Reads the helper block from the CLI source, since importing the module pulls in typer."""
+    """Reads the helper block from source, since importing the CLI module pulls in typer."""
     text = (
         pathlib.Path(__file__).resolve().parents[3] / "unsloth_cli" / "commands" / "studio.py"
     ).read_text(encoding = "utf-8")
@@ -449,7 +417,7 @@ def _active_helper():
 
 
 def test_an_inferred_studio_root_is_graded_not_the_legacy_tree(tmp_path, monkeypatch):
-    """Grade the studio root inferred from sys.prefix; the desktop scrubs STUDIO_HOME before spawning."""
+    """The desktop scrubs STUDIO_HOME before spawning, so the root comes from sys.prefix."""
     for name in (
         "LLAMA_SERVER_PATH",
         "UNSLOTH_LLAMA_CPP_PATH",
@@ -465,7 +433,6 @@ def test_an_inferred_studio_root_is_graded_not_the_legacy_tree(tmp_path, monkeyp
 
 
 def test_a_legacy_install_still_grades_the_legacy_tree(tmp_path, monkeypatch):
-    """With nothing inferred or exported, the answer is the tree every ordinary install has."""
     for name in (
         "LLAMA_SERVER_PATH",
         "UNSLOTH_LLAMA_CPP_PATH",
@@ -479,8 +446,6 @@ def test_a_legacy_install_still_grades_the_legacy_tree(tmp_path, monkeypatch):
 
 
 def test_an_explicit_studio_home_is_left_alone(tmp_path, monkeypatch):
-    """An ambient UNSLOTH_STUDIO_HOME is the user's, not an inference, and it must survive
-    the call unchanged rather than being replaced by the inferred root."""
     for name in (
         "LLAMA_SERVER_PATH",
         "UNSLOTH_LLAMA_CPP_PATH",
@@ -496,7 +461,6 @@ def test_an_explicit_studio_home_is_left_alone(tmp_path, monkeypatch):
 
 
 def test_a_deleted_llama_server_path_does_not_suppress_the_managed_verdict(tmp_path, monkeypatch):
-    """A deleted LLAMA_SERVER_PATH falls through to the managed tree, which must still be graded."""
     active = _active_helper()
     monkeypatch.setenv("LLAMA_SERVER_PATH", str(tmp_path / "gone" / "llama-server"))
     assert active() is True
@@ -508,7 +472,6 @@ def test_a_deleted_llama_server_path_does_not_suppress_the_managed_verdict(tmp_p
 
 
 def test_a_dangling_symlink_pin_falls_through_like_any_absent_pin(tmp_path, monkeypatch):
-    """A dangling symlink pin is absent, so the finder falls through and the managed tree is graded."""
     if os.name == "nt":
         pytest.skip("POSIX symlink semantics")
     active = _active_helper()
@@ -524,7 +487,6 @@ def test_a_dangling_symlink_pin_falls_through_like_any_absent_pin(tmp_path, monk
 
 
 def test_a_user_set_runtime_override_is_not_ours_to_repair(tmp_path, monkeypatch):
-    """A user's UNSLOTH_LLAMA_CPP_PATH override is not graded, since setup cannot repair that tree."""
     active = _active_helper()
     override = tmp_path / "relocated" / "llama.cpp"
     server = (
@@ -548,7 +510,6 @@ def test_a_user_set_runtime_override_is_not_ours_to_repair(tmp_path, monkeypatch
 
 
 def test_the_cli_s_own_inferred_override_is_not_mistaken_for_a_user_pin(tmp_path, monkeypatch):
-    """A CLI-inferred UNSLOTH_LLAMA_CPP_PATH is not a user pin, and the backend walks past it."""
     active = _active_helper()
     studio_home = tmp_path / "custom-studio"
     managed = studio_home / "llama.cpp"
@@ -580,7 +541,7 @@ def test_the_cli_s_own_inferred_override_is_not_mistaken_for_a_user_pin(tmp_path
 
 
 def test_a_master_root_grades_the_runtime_beside_studio_not_the_one_under_it(tmp_path, monkeypatch):
-    """A master root grades llama.cpp beside studio/, not under it, to match the installer's export."""
+    """A master root puts llama.cpp beside studio/, matching the installer's export."""
     active = _active_helper()
     master = tmp_path / "portable"
     managed = master / "llama.cpp"
@@ -608,7 +569,6 @@ def test_a_master_root_grades_the_runtime_beside_studio_not_the_one_under_it(tmp
 
 
 def test_the_master_root_rule_is_the_one_the_export_writes(tmp_path, monkeypatch):
-    """One rule, not two that can drift: the value graded has to be the value exported."""
     namespace = _helper_namespace()
     master_dir = namespace["_master_root_llama_dir"]
     monkeypatch.delenv("UNSLOTH_HOME", raising = False)
@@ -621,7 +581,6 @@ def test_the_master_root_rule_is_the_one_the_export_writes(tmp_path, monkeypatch
 
 
 def test_an_override_that_holds_no_server_does_not_outrank_the_stored_folder(tmp_path, monkeypatch):
-    """An override with no server yields to the stored folder, since the backend never loads it."""
     active = _active_helper()
     monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_MANAGED_LLAMA_CPP_PATH", raising = False)
@@ -635,11 +594,7 @@ def test_an_override_that_holds_no_server_does_not_outrank_the_stored_folder(tmp
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX ~name expansion")
 def test_an_override_naming_no_account_answers_instead_of_raising(tmp_path, monkeypatch):
-    """Codex 3962938521, P2. Path.expanduser raises RuntimeError for a "~name" that resolves
-    to no account, which an override left in a service unit or a .env after a rename does, and
-    this doctor's whole job is to answer. Every other reader of the variable goes through
-    expanded_user_path, which hands an unresolvable name back unchanged, so the override then
-    reaches the search as an ordinary path, finds nothing, and the documented order continues."""
+    """Codex 3962938521: Path.expanduser raises RuntimeError for a "~name" with no account."""
     active = _active_helper()
     monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_MANAGED_LLAMA_CPP_PATH", raising = False)
@@ -651,7 +606,7 @@ def test_an_override_naming_no_account_answers_instead_of_raising(tmp_path, monk
 
 
 def _stub_stored_selection(monkeypatch, selected):
-    """The helper imports by name, so parent packages must be in sys.modules or real ones get pulled in."""
+    """The helper imports by name, so stub parent packages too or real ones get pulled in."""
     import types
 
     for name in ("studio", "studio.backend", "studio.backend.utils"):
@@ -661,7 +616,7 @@ def _stub_stored_selection(monkeypatch, selected):
     settings = types.ModuleType("studio.backend.utils.llama_cpp_path_settings")
     settings.get_stored_custom_llama_cpp_path = lambda: selected
     settings.llama_server_candidates = _real_llama_server_candidates
-    # The real reader: without it the guarded import failed and tests graded the fallback.
+    # Without this reader the guarded import fails and tests grade the fallback.
     settings.expanded_user_path = lambda value: pathlib.Path(os.path.expanduser(str(value)))
     monkeypatch.setitem(sys.modules, "studio.backend.utils.llama_cpp_path_settings", settings)
     prebuilt = types.ModuleType("studio.install_llama_prebuilt")
@@ -670,7 +625,6 @@ def _stub_stored_selection(monkeypatch, selected):
 
 
 def _managed_dir_rule():
-    """Mirrors default_managed_llama_dir: override, then the custom studio home, then legacy root."""
     override = (os.environ.get("UNSLOTH_LLAMA_CPP_PATH") or "").strip()
     if override:
         return pathlib.Path(override).expanduser()
@@ -683,7 +637,7 @@ def _managed_dir_rule():
 
 
 def _real_llama_server_candidates(directory):
-    """The shipped layouts, read off llama_cpp_path_settings rather than retyped."""
+    """Must stay in sync with the layouts in llama_cpp_path_settings."""
     root = pathlib.Path(directory)
     name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
     candidates = [root / name, root / "build" / "bin" / name]
@@ -693,7 +647,6 @@ def _real_llama_server_candidates(directory):
 
 
 def test_a_skipped_runtime_verdict_says_so_in_its_reason(monkeypatch):
-    """A skipped verdict must name the skip in its reason, so the desktop does not cache it."""
     source = (
         pathlib.Path(__file__).resolve().parents[3] / "unsloth_cli" / "commands" / "studio.py"
     ).read_text(encoding = "utf-8")
@@ -706,7 +659,6 @@ def test_a_skipped_runtime_verdict_says_so_in_its_reason(monkeypatch):
 
 
 def test_the_stored_settings_lookup_can_reach_its_own_database_module(monkeypatch):
-    """The stored-folder lookup silently reads as absent unless studio/backend is on sys.path."""
     import subprocess
     import sys as _sys
 
@@ -730,15 +682,7 @@ def test_the_stored_settings_lookup_can_reach_its_own_database_module(monkeypatc
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX ~ expansion")
 def test_the_finder_expands_the_override_the_way_every_other_reader_does(tmp_path, monkeypatch):
-    """Codex 3960401528, P1. ``default_managed_llama_dir``, ``get_stored_custom_llama_cpp_path``
-    and the desktop's own pinning all expand UNSLOTH_LLAMA_CPP_PATH; the finder's
-    ``Path(custom_llama_cpp)`` was the one literal read. A "~/llama.cpp" written into a
-    service unit, a .env or the Windows environment dialog reaches the process unexpanded, so
-    the finder searched a folder named ~ beside the working directory, walked past it and
-    loaded a different runtime than the probe graded and the desktop fingerprinted.
-
-    Driven against the real finder rather than read off the source: importing it costs about
-    a third of a second."""
+    """Codex 3960401528: the finder must expand ~ in UNSLOTH_LLAMA_CPP_PATH like other readers."""
     backend_dir = PACKAGE_ROOT / "studio" / "backend"
     if str(backend_dir) not in sys.path:
         sys.path.insert(0, str(backend_dir))

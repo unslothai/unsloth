@@ -4,7 +4,7 @@
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from core.inference.audio_workflows import inventory_audio_workflows
 
@@ -73,6 +73,9 @@ class GgufVariantDetail(BaseModel):
     estimated_resident_gb: Optional[float] = Field(
         None,
         description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+    )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this variant serves"
     )
     lookup_table_bytes: int = Field(
         0,
@@ -187,6 +190,10 @@ class GgufVariantsResponse(BaseModel):
     default_variant: Optional[str] = Field(
         None, description = "Recommended default quantization variant"
     )
+    audio_tool_variants: Optional[Dict[str, str]] = Field(
+        None,
+        description = "The variant to start with on each Audio page tool an audio.cpp repo serves",
+    )
     resolved_locally: bool = Field(
         False,
         description = "Whether this answer came from resolving repo_id as a local path",
@@ -194,6 +201,13 @@ class GgufVariantsResponse(BaseModel):
     dependencies_resolved: bool = Field(
         False,
         description = "Whether Hub metadata was available to resolve the variant's required companion files",
+    )
+    drafter_kinds: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Separate-file drafters ('dspark', 'dflash') published in the repo or cached beside "
+            "it; None when the Hub's file list was not available"
+        ),
     )
     loadable_variants: Optional[List[str]] = Field(
         None,
@@ -225,6 +239,12 @@ class GgufVariantsResponse(BaseModel):
         description = (
             "Whether this server's llama.cpp loads a standalone Engram table (--ple); "
             "None when the repo publishes none or the build could not be probed"
+        ),
+    )
+    extras_pending: bool = Field(
+        False,
+        description = (
+            "Lookup table and Engram details were still being read; ask again shortly to get them"
         ),
     )
 
@@ -316,6 +336,9 @@ class LocalModelInfo(BaseModel):
     audio_workflows: Optional[List[str]] = Field(
         None,
         description = "Audio page workflows (speak, clone, music, transcribe) this row serves; null when not audio",
+    )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this row's files serve"
     )
     base_model: Optional[str] = Field(
         None,
@@ -418,6 +441,7 @@ class CachedRepoBase(BaseModel):
     audio_type: Optional[str] = None
     # Audio page workflows the row serves, from the task first: audio.cpp music rows carry no audio_type.
     audio_workflows: Optional[List[str]] = None
+    audio_tools: Optional[List[str]] = None
 
     @model_validator(mode = "after")
     def derive_audio_workflows(self):
@@ -437,6 +461,9 @@ class CachedGgufRepo(CachedRepoBase):
         ),
     )
     umbrella_folder: bool = False
+    has_unfinished_variant: bool = Field(
+        False, description = "The audio.cpp umbrella row only: some folder's download was stopped"
+    )
 
 
 class CachedGgufResponse(BaseModel):

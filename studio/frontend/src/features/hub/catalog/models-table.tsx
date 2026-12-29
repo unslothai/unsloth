@@ -141,8 +141,6 @@ export function HubListHeader({
           </button>
         )}
         <div className="min-w-0 space-y-0.5">
-          {/* truncate keeps the heading on one line and clips a long search
-              query with an ellipsis instead of overflowing the pills. */}
           <h2 className="truncate text-ui-18 font-semibold tracking-[-0.02em] text-foreground">
             {title}
           </h2>
@@ -450,7 +448,7 @@ export const ResultCard = memo(function ResultCard({
               {part.node}
             </span>
           ))}
-          <span className="hub-meta-tag">
+          <span className="hub-meta-tag" hidden={row.result.statsUnknown}>
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={1.75}
@@ -458,7 +456,7 @@ export const ResultCard = memo(function ResultCard({
             />
             {formatCompact(row.result.downloads)}
           </span>
-          <span className="hub-meta-tag">
+          <span className="hub-meta-tag" hidden={row.result.statsUnknown}>
             <HugeiconsIcon
               icon={FavouriteIcon}
               strokeWidth={1.75}
@@ -484,8 +482,6 @@ export const ResultCard = memo(function ResultCard({
   );
 });
 
-// Compact master-pane row for split view: avatar + name/owner left, stats right,
-// with a selected highlight for the model shown in the detail pane.
 export const ResultSplitRow = memo(function ResultSplitRow({
   row,
   deviceType,
@@ -555,7 +551,7 @@ export const ResultSplitRow = memo(function ResultSplitRow({
         </span>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-0.5 text-ui-10p5 tabular-nums text-muted-foreground/70">
-        <div className="flex items-center gap-2">
+        <div className={cn("flex items-center gap-2", row.result.statsUnknown && "invisible")}>
           <span className="inline-flex items-center gap-1">
             <HugeiconsIcon
               icon={FavouriteIcon}

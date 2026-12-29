@@ -56,7 +56,7 @@ export async function withAttachmentOriginal(
       ? (originalUpload(pending.file) ?? (forPythonTool ? pending.file : null))
       : null;
   if (!upload) return complete;
-  // A temporary chat keeps its files in memory, python tool or not: it promises nothing is saved.
+  // A temporary chat keeps files in memory, even for python: nothing is saved.
   if (temporary) return { ...complete, file: pending.file } as CompleteAttachment;
   try {
     const original: ChatAttachmentOriginal = await uploadChatAttachmentOriginal(upload, epoch);
@@ -74,7 +74,7 @@ export async function persistAttachmentOriginals(
     (attachments ?? []).map(async (attachment) => {
       const { file, ...rest } = attachment as CompleteAttachment & { file?: unknown };
       if (file === undefined) return attachment;
-      // A file was kept only because a send wanted it stored (a python turn keeps any document).
+      // A file still held here means a send wanted it stored.
       const upload =
         file instanceof File && !attachmentOriginal(rest) ? (originalUpload(file) ?? file) : null;
       if (!upload) return rest as CompleteAttachment;
@@ -88,7 +88,6 @@ export async function persistAttachmentOriginals(
   );
 }
 
-/** Originals a save wrote, keyed by message id, then attachment id. */
 export type SavedAttachmentOriginals = Map<string, Map<string, ChatAttachmentOriginal>>;
 
 export function savedAttachmentOriginals(
@@ -107,7 +106,7 @@ export function savedAttachmentOriginals(
   return saved;
 }
 
-/** The open thread with the saved originals added, or null when none is missing; the next autosave would drop them. */
+/** Adds saved originals the next autosave would otherwise drop; returns null when none is missing. */
 export function withSavedAttachmentOriginals(
   exported: ExportedMessageRepository,
   saved: SavedAttachmentOriginals,
@@ -121,7 +120,6 @@ export function withSavedAttachmentOriginals(
       const original = originals.get(attachment.id);
       if (!original || attachmentOriginal(attachment)) return attachment;
       messageChanged = true;
-      // The original replaces the in-memory file, as in persistAttachmentOriginals.
       const kept = { ...attachment, original } as CompleteAttachment & { file?: unknown };
       delete kept.file;
       return kept;
@@ -178,7 +176,7 @@ export async function restoreAttachmentOriginals(backup: Record<string, unknown>
   }
 }
 
-// Unreferenced originals are swept after an hour; re-upload at half that to restart the clock.
+// Unreferenced originals are swept after an hour; re-upload at half that age.
 const STAGED_UPLOAD_MAX_AGE_MS = 30 * 60 * 1000;
 
 export function reuseStagedUpload(stagedAt: number | undefined, now = Date.now()): boolean {

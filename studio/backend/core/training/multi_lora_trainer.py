@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA jobs trained together on one base via fused multi-LoRA kernels; each member keeps its own
-dataset, rank, alpha, LR, epochs, seed, optimizer and output; events carry member_run_id."""
+"""LoRA jobs trained together on one base via fused multi-LoRA kernels; events carry member_run_id."""
 
 from __future__ import annotations
 
@@ -59,7 +58,7 @@ class _Member:
     params: list = field(default_factory = list)
     done: bool = False
     row_bound: Optional[int] = None
-    # Share of the dataset the bound kept: epoch counts passes over the whole dataset, as alone.
+    # Share of the dataset the bound kept: epoch counts passes over the whole dataset.
     kept_row_fraction: float = 1.0
 
 
@@ -102,7 +101,7 @@ def _detect_model(trainer, config: dict, hf_token) -> None:
 
 
 def _member_row_bound(trainer, config: dict) -> Optional[int]:
-    """The single job's max_steps row bound, from the probed branch as worker.py derives it."""
+    """The single job's max_steps row bound; must match how worker.py derives it."""
     from core.training.dataset_bounds import max_train_rows_for_config
 
     raw_text = (
@@ -160,7 +159,7 @@ def _format_dataset(
 
 
 def _load_base(trainer, config: dict, hf_token, event_queue) -> Optional[bool]:
-    """The single job's LoRA load; returns the effective 4-bit flag, or None when stopped."""
+    """Returns the effective 4-bit flag, or None when stopped."""
     from core.training import worker
     from utils.hf_xet_fallback import start_watchdog
 
@@ -286,7 +285,6 @@ def _moe_refusal(model) -> Optional[str]:
 
 
 def _expert_targets(model, target_modules) -> Optional[list[str]]:
-    """The fused expert parameters the lone job's get_peft_model adds as PEFT target_parameters."""
     if not _is_moe(model):
         return None
     from unsloth.models._utils import get_moe_target_modules, get_moe_target_parameters
@@ -302,7 +300,7 @@ _SSM_CLASS_TAGS = ("mamba", "ssm", "shortconv", "short_conv", "hymba")
 
 
 def _has_ssm_mixer(model) -> bool:
-    """A Mamba / SSM / short-conv mixer; Gated DeltaNet (Qwen3.5 linear attention) is checked batched and passes."""
+    """Detects Mamba / SSM / short-conv mixers; Gated DeltaNet (Qwen3.5 linear attention) passes the batched check."""
     return any(
         any(tag in type(module).__name__.lower() for tag in _SSM_CLASS_TAGS)
         for module in model.modules()
@@ -328,11 +326,10 @@ def _lone_target_modules(target_modules):
 
 
 def _resolve_targets(model, target_modules) -> list[str]:
-    """PEFT leaf names: a list or the Studio default; all-linear skips only the output head."""
     if isinstance(target_modules, str):
         target_modules = [target_modules]
     target_modules = list(target_modules or [])
-    # As the single job: explicit names beside "all-linear" win; "all-linear" alone means every linear layer.
+    # As the single job: explicit names beside "all-linear" win.
     explicit = [m for m in target_modules if m != "all-linear"]
     if explicit or not target_modules:
         return explicit or list(_DEFAULT_TARGETS)
@@ -367,7 +364,7 @@ def _multi_lora_layers(model):
 
 
 def _routed_modules(model):
-    """The modules a forward calls: dense LoRA layers and expert containers (their stacks are not modules)."""
+    """Dense LoRA layers and expert containers, whose stacks are not modules."""
     from unsloth.kernels import multi_lora
 
     # Unsloth releases before the expert kernel still batch dense jobs.
@@ -377,7 +374,7 @@ def _routed_modules(model):
     return [(n, m) for n, m in model.named_modules() if isinstance(m, kinds)]
 
 
-# As get_peft_regex's vision_tags: a text forward never reaches these, and alone they stay untrained too.
+# As get_peft_regex's vision_tags: a text forward never reaches these.
 _VISION_TAGS = ("vision", "image", "visual", "patch")
 
 
@@ -464,7 +461,7 @@ def _check_routed(model, device) -> None:
 
 
 def _text_tokenizer(tokenizer):
-    """A vision model's processor reads a text-only call's first argument as images; the single job unwraps it."""
+    """A vision model's processor reads a text-only call's first argument as images."""
     from transformers import ProcessorMixin
 
     if isinstance(tokenizer, ProcessorMixin) and hasattr(tokenizer, "tokenizer"):
@@ -488,13 +485,13 @@ def _is_raw_text(final_format: str, config: dict) -> bool:
 
 
 def _token_rows(rows) -> list:
-    """One int32 array per row, not a list of Python ints (9x the host RAM)."""
+    """int32 arrays, because lists of Python ints take far more host RAM."""
     import numpy as np
     return [np.asarray(x, dtype = np.int32) for x in rows]
 
 
 def _column_rows(dataset, name: str) -> list:
-    """A token column as int32 rows sliced from one buffer, never as Python ints."""
+    """Rows are sliced from one int32 buffer, never held as Python ints."""
     import numpy as np
     import pyarrow as pa
 
@@ -519,7 +516,7 @@ def _tokenize_member(
     vocab_size = None,
     wrapped: bool = False,
 ):
-    """(tokenizer to save, [(input_ids, labels)]) with the single SFT path's tokenization and masking."""
+    """Must match the single SFT path's tokenization and masking."""
     from datasets import Dataset
 
     from utils.datasets.completion_masking import (
@@ -545,8 +542,7 @@ def _tokenize_member(
     member_tok = _member_tokenizer(tokenizer, model_name, final_format)
     labels = None
     if final_format == PRETOKENIZED_FORMAT:
-        # The lone job's checks (ids inside the vocabulary, mask and label lengths) and truncation: a bad
-        # dataset then fails only its own member, never the shared forward.
+        # The lone job's checks: a bad dataset then fails only its own member, never the shared forward.
         dataset = prepare_pretokenized_dataset(
             dataset, max_seq_length = max_length, vocab_size = vocab_size
         )
@@ -651,7 +647,7 @@ def _windows(n_rows: int, batch_size: int, grad_accum: int, seed: int):
 
 
 def _member_scheduler(config: dict, lr: float, total_steps: int):
-    """The single job's schedule for this member, on a stand-in optimizer: it only yields learning rates."""
+    """The single job's schedule, on a stand-in optimizer: it only yields learning rates."""
     import torch
     from transformers import get_scheduler
 
@@ -672,8 +668,6 @@ def _member_scheduler(config: dict, lr: float, total_steps: int):
 
 
 class _PerMemberLR:
-    """Steps every member's own schedule and writes its rate into that member's parameter group."""
-
     def __init__(self, optimizer, schedulers: list):
         self.optimizer = optimizer
         self.schedulers = schedulers
@@ -702,7 +696,7 @@ class _PerMemberLR:
 
 
 class _MemberLossScale:
-    """Per-member fp16 loss scale with GradScaler's rules: a shared one lets one member's overflow skip every step."""
+    """Per-member fp16 loss scale: a shared one lets one member's overflow skip every step."""
 
     def __init__(
         self,
@@ -715,14 +709,14 @@ class _MemberLossScale:
         self.growth_interval = growth_interval
 
     def grad_scale(self, adapter_ids, device):
-        """GradScaler's loss scaling per row or token, in fp32: a logit's gradient comes only from its member's loss."""
+        """Loss scale per row or token, in fp32: a logit's gradient comes only from its member's loss."""
         import torch
 
         scale = torch.tensor(self.scale, dtype = torch.float32, device = device)
         return scale[adapter_ids.to(device).clamp_min(0)]
 
     def unscale_(self, slot: int, params: list) -> bool:
-        """Unscales the member's gradients; False (and its gradients dropped) when any is not finite."""
+        """Returns False and drops the member's gradients when any is not finite."""
         import torch
 
         grads = [p.grad for p in params if p.grad is not None]
@@ -758,7 +752,7 @@ def _hidden_state_head(model):
 
 
 def _returns_hidden_states(model, out, head) -> bool:
-    """Whether ``out`` is hidden states; a forward that ignores UNSLOTH_RETURN_HIDDEN_STATES returns logits."""
+    """A forward that ignores UNSLOTH_RETURN_HIDDEN_STATES returns logits."""
     try:
         from unsloth.models.rl_replacements import _unsloth_pref_returns_hidden_states
         return bool(_unsloth_pref_returns_hidden_states(model, out, head.weight))
@@ -771,7 +765,7 @@ def _fp16_loss_scale(fp16: bool, members: int) -> Optional[_MemberLossScale]:
 
 
 def _packs(model) -> bool:
-    """Whether the single job packs here (unsloth.trainer blocklist, packed-kwargs and hybrid varlen gates)."""
+    """Whether the single job packs here; mirrors unsloth.trainer's gates."""
     try:
         from unsloth import trainer as unsloth_trainer
         from unsloth.utils.packing import _enable_hf_packed_attention, mark_allow_overlength
@@ -810,7 +804,7 @@ def _packs(model) -> bool:
 
 
 def _packed_forward_isolated(model) -> bool:
-    """Measured: Qwen3.5 on transformers 5.3 passes every static check yet its full attention crossed documents."""
+    """Measured: Qwen3.5 on transformers 5.3 passes every static check yet its attention crossed documents."""
     import torch
 
     embeddings = model.get_input_embeddings()
@@ -841,7 +835,7 @@ def _packed_forward_isolated(model) -> bool:
 
 
 def _pack_num_proc(tokenizer, trainer = None) -> Optional[int]:
-    """The single job's packing workers: TRL packs each worker's shard on its own, so the count moves the rows."""
+    """TRL packs each worker's shard on its own, so the worker count moves the rows."""
     from core.training.trainer import _block_swap_engaged, _tokenizer_blocks_map_workers
     from utils.datasets.online_tokenization import host_memory_fork_veto
     from utils.hardware import dataset_map_num_proc
@@ -856,8 +850,7 @@ def _pack_num_proc(tokenizer, trainer = None) -> Optional[int]:
         1 if (_tokenizer_blocks_map_workers(tokenizer) or fork_veto) else None,
         serial_as_none = False,
     )
-    # The same loader as the tokenize pool: `import unsloth.dataset_num_proc` would run the package
-    # __init__ (torch patches, the model stack) and fails outright on an install without unsloth_zoo.
+    # Not imported as unsloth.dataset_num_proc: that runs the package __init__, which fails without unsloth_zoo.
     policy = _shared_policy()
     if policy is None:
         return None if count is None or count <= 1 else count
@@ -870,7 +863,7 @@ def _pack_rows(
     num_proc: Optional[int] = None,
     wrapped: bool = False,
 ) -> tuple[list, list]:
-    """The single job's packing (wrapped, else TRL's default strategy) of one member's documents into rows of max_length."""
+    """Must match the single job's packing: wrapped, else TRL's default strategy."""
     import dataclasses
     import inspect
 
@@ -898,7 +891,7 @@ def _pack_rows(
     else:
         packed = pack_dataset(dataset, max_length, map_kwargs = {"num_proc": num_proc})
     ids = _column_rows(packed, "input_ids")
-    # Wrapped packing (also TRL < 0.20's only strategy) keeps no boundaries: one sequence per row, as the single job trains it.
+    # Wrapped packing (also TRL < 0.20's only strategy) keeps no boundaries: one sequence per row.
     lengths = (
         [list(n) for n in packed["seq_lengths"]]
         if "seq_lengths" in packed.column_names
@@ -908,7 +901,7 @@ def _pack_rows(
 
 
 def _collate_packed(rows: list, slots: list, lengths: list) -> dict:
-    """One padding-free row as the single job packs it, each token routed to its member, no label across packed sequences."""
+    """One padding-free row, each token routed to its member, no label across packed sequences."""
     import numpy as np
     import torch
 
@@ -1073,7 +1066,6 @@ def _oom_message(exc: BaseException) -> Optional[str]:
 
 
 def run_multi_lora_training(event_queue: Any, stop_queue: Any, config: dict) -> None:
-    """Worker entry for ``config["batch_members"]`` (same event and stop contract as one job)."""
     members = [
         _Member(slot = -1, run_id = m["run_id"], config = m["config"]) for m in config["batch_members"]
     ]
@@ -1106,8 +1098,7 @@ def run_multi_lora_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
 
 def _retries_with_batched_offload_plan(exc, config: dict, members: list, session: dict) -> bool:
-    """A first-step OOM under offload_layers = "auto" whose load-time plan sized for one adapter under
-    adamw_8bit: the batch holds every member's adapter and optimizer state, so reload with room for them."""
+    """The load-time "auto" offload plan sized for one adapter, but the batch holds every member's state."""
     if not _oom_message(exc) or config.get("offload_layers") != "auto":
         return False
     trainer = session.get("trainer")
@@ -1155,9 +1146,7 @@ def _restart_after_first_step_oom(event_queue, config: dict, members: list, sess
     ]
 
 
-# Optimizer state bytes per trainable param for the optimizers create_optimizer builds, as Core prices them
-# (_optimizer_state_bytes_per_param): 8-bit moments 2, AdamW4bit 1, Muon 8, torch AdamW two fp32 moments 8 plus a
-# foreach temporary of 4. The temporary lives for one param group at a time, and the batch has one group per member.
+# Bytes per trainable param as Core prices them: (optimizer state, foreach temporary for one param group).
 _BATCH_OPTIM_STATE_BYTES = {
     "adamw_8bit": (2, 0),
     "adamw_bnb_8bit": (2, 0),
@@ -1166,24 +1155,18 @@ _BATCH_OPTIM_STATE_BYTES = {
     "adamw_torch": (8, 4),
     "adamw_torch_fused": (8, 4),
 }
-# Core's load-time Auto plan prices one rank-r adapter at an fp32 weight + fp32 grad + adamw_8bit state per param.
+# Core's Auto plan prices fp32 weight + fp32 grad + adamw_8bit state per param.
 _PLAN_BYTES_PER_PARAM = 8 + 2 + 1 / 32
 
 
 def _batched_offload_plan_shape(config: dict) -> dict:
-    """The batch and rank an Auto offload plan sizes its training reserve for. Core's load-time plan prices one
-    adapter of the given rank under adamw_8bit, but a batched step holds every member's adapter and optimizer
-    state at once: give it the rank whose adamw_8bit cost matches all of them under the real optimizer (LoRA
-    params grow linearly in rank). Rows stay the largest member's batch: measured on a T4, Core's per-row
-    activation estimate already over-covers a batched step. Used only to reload after a first-step OOM, so a batch
-    that fits keeps the single-job plan."""
+    """Returns the largest member batch and the rank whose adamw_8bit cost matches all members' adapters."""
     configs = [m.get("config") or {} for m in config.get("batch_members") or []] or [config]
     rows = max(max(int(c.get("batch_size", 2) or 1), 1) for c in configs)
     ranks = [max(int(c.get("lora_r", 16) or 16), 1) for c in configs]
     optim = str(config.get("optim", "adamw_8bit") or "adamw_8bit")
     state, per_group = _BATCH_OPTIM_STATE_BYTES.get(optim, (8, 4))
     cost = sum(ranks) * (8 + state) + max(ranks) * per_group
-    # Never below the single-job shape this used to pass, so no batch reserves less than before.
     base_rows = max(int(config.get("batch_size", 2) or 1), 1)
     base_rank = max(int(config.get("lora_r", 16) or 16), 1)
     return {
@@ -1238,7 +1221,7 @@ def _run(
 
     session = {} if session is None else session
     if "trainer" in session:
-        # A retry reuses the trainer and the stop reader, which keeps a reference to both.
+        # The stop reader keeps a reference to both, so a retry must reuse them.
         trainer, inbox = session["trainer"], session["inbox"]
     else:
         trainer = _new_trainer()
@@ -1304,7 +1287,7 @@ def _run(
             "Batched training does not support GPT-2 style Conv1D layers; train these jobs one at a time."
         )
     if getattr(trainer.model, "peft_config", None):
-        # A saved LoRA loads as a PeftModel; the multi-LoRA layers would train fresh adapters and drop its weights.
+        # The multi-LoRA layers would train fresh adapters and drop a saved LoRA's weights.
         raise RuntimeError(
             "Batched training cannot continue an existing LoRA adapter; train these jobs one at a time."
         )
@@ -1329,7 +1312,7 @@ def _run(
             final_format = (
                 str(info.get("final_format", "")).lower() if isinstance(info, dict) else ""
             )
-            # The single job turns packing off for pre-tokenized rows, whose labels packing would drop.
+            # Packing would drop the labels of pre-tokenized rows.
             packing = member.config.get("packing") and final_format != PRETOKENIZED_FORMAT
             if packing and packs is None:
                 packs = _packs(model)
@@ -1344,7 +1327,7 @@ def _run(
                 vocab_size = int(model.get_input_embeddings().num_embeddings),
                 wrapped = wrapped,
             )
-            # Saved as the single job saves it: the full processor (preprocessor_config.json for export).
+            # Export needs the full processor (preprocessor_config.json).
             member.tokenizer = processor if member_tok is tokenizer else member_tok
             if packing and packs:
                 documents = len(member.rows)
@@ -1383,7 +1366,7 @@ def _run(
             use_rslora = use_rslora,
         )
     except ValueError as exc:
-        # Expert-only targets (just gate_up_proj): the single job trains no dense layer either.
+        # Expert-only targets (just gate_up_proj) match no dense layer, which is valid.
         if not expert_targets or "No linear layers named" not in str(exc):
             raise
         injected = []
@@ -1433,7 +1416,7 @@ def _run(
         else:
             member.output_dir = _unique_output_dir(cfg, model_name, taken)
         _send(event_queue, "output_dir", member, output_dir = member.output_dir)
-        # As the single job: a later resume of this run reads the same rows back (no marker reads as unbounded).
+        # A later resume must read the same rows back; no marker reads as unbounded.
         if member.row_bound and not _record_row_bound(member):
             logger.warning(
                 "Could not record the max_steps row bound in %s: resuming this run later "
@@ -1509,8 +1492,6 @@ def _run(
 def _build_sft_trainer(
     model, tokenizer, config, live, grad_accum, device, event_queue, export, take_messages, stop_all
 ):
-    """TRL SFTTrainer over the batch: each step gives members their own window, clipping, and LR
-    schedule."""
     import torch
     from datasets import Dataset
     from torch.utils.data import DataLoader
@@ -1580,7 +1561,7 @@ def _build_sft_trainer(
                     model._hf_peft_config_loaded = loaded
             # compute_loss already normalizes each adapter by its own window's tokens.
             self.model_accepts_loss_kwargs = True
-            # Every Trainer clips through this one call (4.x inline, 5.x via _clip_grad_norm): clip per member.
+            # Every Trainer clips through this one call (4.x inline, 5.x via _clip_grad_norm).
             self.accelerator.clip_grad_norm_ = self._clip_members
             self.stopped = False
             self.round = []
@@ -1609,7 +1590,6 @@ def _build_sft_trainer(
                     for m in live
                 ]
                 optim = config.get("optim", "adamw_8bit") or "adamw_8bit"
-                # adamw_bnb_8bit is the same optimizer as adamw_8bit (Studio relabels it).
                 if optim in ("adamw_8bit", "adamw_bnb_8bit"):
                     import bitsandbytes as bnb
                     self.optimizer = bnb.optim.AdamW8bit(groups, betas = _adam_betas(config))
@@ -1624,8 +1604,7 @@ def _build_sft_trainer(
                 elif optim == "muon":
                     from unsloth.optimizers.muon import UnslothMuon
 
-                    # Adapters are 2-D (3-D for experts); one group per member keeps
-                    # _PerMemberLR's group-to-member map.
+                    # One group per member keeps _PerMemberLR's group-to-member map.
                     for group in groups:
                         group["use_muon"] = True
                     self.optimizer = UnslothMuon(groups)
@@ -1747,7 +1726,7 @@ def _build_sft_trainer(
             norm_type = 2,
             **kwargs,
         ):
-            # The rate this step uses, as a lone job reports it (read before the scheduler moves).
+            # Read before the scheduler moves: the rate this step uses.
             self.step_lrs = [group["lr"] for group in self.optimizer.param_groups]
             drop_absent_adapter_grads_(self.model)
             self.skipped = set()

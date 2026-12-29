@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Labels from the NVIDIA feedback: multi-GPU means one computer (p.13, p.29), and training's NF4 is not NVFP4 (p.21).
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -15,7 +13,7 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
     const hint = select.slice(0, select.indexOf("value={selectedGpu}"));
     assert.match(hint, /Multi-GPU means the cards inside this one computer/);
     assert.match(hint, /two machines \(for example two DGX Sparks\)[^"]*is not part of this release/);
-    // Automatic placement does use a second card, so the hint must not say the model never spans cards.
+    // Automatic placement does use a second card.
     assert.doesNotMatch(hint, /never split across cards/);
   });
 }

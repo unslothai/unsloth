@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LAUNCH_PLAN_REAL_LIBS links a release's libraries over the stubs: a second run in the same folder leaves them whole."""
-
 from __future__ import annotations
 
 import os

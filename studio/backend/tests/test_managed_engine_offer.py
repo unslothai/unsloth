@@ -352,3 +352,84 @@ def test_amd_is_not_offered_fbgemm_fp8(tmp_path):
         for method in ("fbgemm_fp8",):
             metadata = {"quantization_config": {"quant_method": method}}
             assert route._managed_engine_offer_for(_config(tmp_path, metadata), None) is None
+
+
+EXL3 = {"quantization_config": {"quant_method": "exl3"}}
+_NVIDIA_ONLY = "ExLlamaV3 requires a supported NVIDIA GPU."
+
+
+@pytest.mark.parametrize("reason", [_NVIDIA_ONLY, None])
+@pytest.mark.parametrize("loading", [False, True])
+def test_exl3_on_default(tmp_path, reason, loading):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest, ValidateModelRequest
+
+    model = str(tmp_path)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "qwen3", **EXL3}), encoding = "utf-8"
+    )
+    with (
+        patch("core.inference.engine_install.support_reason", return_value = reason),
+        patch.object(
+            route, "_resolve_model_identifier_for_request", return_value = (model, model, False)
+        ),
+        patch.object(route, "get_llama_cpp_backend", return_value = SimpleNamespace(is_loaded = False)),
+        patch.object(
+            route, "get_inference_backend", return_value = SimpleNamespace(active_model_name = None)
+        ),
+        patch.object(
+            route.account_access,
+            "require_idle_other_accounts",
+            side_effect = AssertionError("load proceeded"),
+        ),
+    ):
+        if loading:
+            request = SimpleNamespace(
+                app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1))
+            )
+            check = route._load_model_impl(
+                LoadRequest(model_path = model), request, current_subject = "test-user"
+            )
+        else:
+            check = route.validate_model(
+                ValidateModelRequest(model_path = model), current_subject = "test-user"
+            )
+            if reason is None:
+                assert asyncio.run(check).managed_engine_offer.engines == ["tabbyapi"]
+                return
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(check)
+        assert caught.value.status_code == 400
+        hint = reason or "Set Inference engine to ExLlamaV3 in the run settings."
+        assert caught.value.detail == f"EXL3 models do not run on the Default engine. {hint}"
+
+
+def test_exl3_in_the_selected_hub_cache_is_refused_even_if_the_probe_fails(tmp_path):
+    from fastapi import HTTPException
+
+    remote = SimpleNamespace(is_local = False, identifier = "org/model")
+    cache = tmp_path / "models--org--model"
+    (cache / "refs").mkdir(parents = True)
+    (cache / "refs/main").write_text("rev", encoding = "utf-8")
+    snapshot = cache / "snapshots/rev"
+    snapshot.mkdir(parents = True)
+    _config(snapshot, {"text_config": {"quantization_config": {"quant_method": " ExL3 "}}})
+    with (
+        patch("utils.hf_cache_settings.active_hf_hub_cache", return_value = str(tmp_path)),
+        patch("core.inference.engine_install.support_reason", side_effect = RuntimeError("probe")),
+        patch("huggingface_hub.hf_hub_download", side_effect = AssertionError("network")),
+        pytest.raises(HTTPException, match = "EXL3 models do not run on the Default engine"),
+    ):
+        route._managed_engine_offer_for(remote, None)
+
+
+def test_other_quantizations_do_not_probe_engines_on_load(tmp_path):
+    with patch("core.inference.engine_install.support_reason") as probe:
+        for metadata in (NVFP4, {"quantization_config": {"quant_method": "awq"}}, {}):
+            assert (
+                route._managed_engine_offer_for(_config(tmp_path, metadata), None, loading = True)
+                is None
+            )
+        probe.assert_not_called()

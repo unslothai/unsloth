@@ -109,7 +109,9 @@ def test_a_pinned_function_with_an_invalid_name_adds_no_hosted_tools(monkeypatch
         enabled_tools = ["web_search", "code_execution", "image_generation"],
     )
     no_arguments = {"type": "object", "properties": {}, "additionalProperties": False}
-    assert body["tools"] == [{"type": "function", "name": "ping", "parameters": no_arguments}]
+    assert body["tools"] == [
+        {"type": "function", "name": "ping", "parameters": no_arguments, "strict": False}
+    ]
     assert body["tool_choice"] == {"type": "function", "name": 123}
 
 
@@ -475,9 +477,6 @@ def test_responses_function_call_output_translates_to_delta_tool_calls(monkeypat
 
 
 def test_responses_parallel_function_calls_get_distinct_indices(monkeypatch):
-    """Parallel function_call items must get distinct delta.tool_calls[].index slots, or index-keyed
-    clients merge the second call into the first."""
-
     def handler(request: httpx.Request) -> httpx.Response:
         events = [
             {"type": "response.created"},

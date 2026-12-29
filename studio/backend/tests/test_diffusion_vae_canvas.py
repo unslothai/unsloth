@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Composited-canvas tiled VAE decode (diffusion_vae_canvas): the overlap-add oracle, stock equality outside the
-four-tile corners, kill switches, fallbacks and the graph race bookkeeping. CPU only."""
-
 from __future__ import annotations
 
 import copy
@@ -21,8 +18,7 @@ def _clean_env(monkeypatch):
 
 
 def _image_vae_cls():
-    # The VAE is diffusers' or the vendored copy, which builds on diffusers' base classes; the backend
-    # test shards do not install diffusers.
+    # The vendored VAE copy still needs diffusers, which the backend test shards do not install.
     pytest.importorskip("diffusers")
     from core.inference.diffusion_minimax_h3_image import vae_class
     return vae_class()
@@ -51,7 +47,7 @@ def _tiny_image_vae(seed: int = 0):
                 p.normal_(0, 0.5)
             elif name.endswith("bias"):
                 p.normal_(0, 0.1)
-    # 4x: 16 px tiles, >= 4 px overlaps (latent-aligned), so a 6x9-latent canvas is a 2x3 grid.
+    # 4x VAE: latent-aligned overlaps of at least 4 px make a 6x9-latent canvas a 2x3 grid.
     vae.tile_sample_min_height = vae.tile_sample_min_width = 16
     vae.tile_sample_min_overlap_height = vae.tile_sample_min_overlap_width = 4
     return vae
@@ -63,7 +59,7 @@ def _overlap_add(
     x,
     dtype = torch.float64,
 ):
-    """Independent oracle: sum of w * tile over sum of w, w = product of the stock ramps, in float64."""
+    """Independent oracle: sum(w * tile) / sum(w), w = product of the stock ramps, in float64."""
     ys, yl, yov = y
     xs, xl, xov = x
     H, W = ys[-1] + yl[-1], xs[-1] + xl[-1]
@@ -90,7 +86,6 @@ def _overlap_add(
 
 
 def _corner_mask(y, x):
-    """Pixels inside both a vertical and a horizontal overlap (where four tiles meet)."""
     ys, yl, yov = y
     xs, xl, xov = x
     H, W = ys[-1] + yl[-1], xs[-1] + xl[-1]
@@ -118,7 +113,7 @@ def _raw_tiles(vae, z, plan):
 
 
 def test_constant_grid_matches_the_overlap_add_and_stock_does_not():
-    """V1: 4 constant tiles 0/1/2/3 with overlap 2 (scripts/consolidate_nov12/seam_check.py)."""
+    """V1: 4 constant tiles with overlap 2 (scripts/consolidate_nov12/seam_check.py)."""
     vals = [[0.0, 1.0], [2.0, 3.0]]
     tiles = [[torch.full((1, 1, 4, 4), v) for v in r] for r in vals]
     y = x = ([0, 2], [4, 4], [2])
@@ -244,7 +239,7 @@ def test_tile_batch_groups_are_even(monkeypatch):
 
 
 def test_speed_off_keeps_one_tile_per_call(monkeypatch):
-    """speed=False (UNSLOTH_H3_IMAGE_SPEED=0) must not batch tiles on CUDA: stock memory and numerics, canvas kept."""
+    """speed=False (UNSLOTH_H3_IMAGE_SPEED=0) must keep stock memory and numerics on CUDA."""
     vae = _tiny_image_vae()
     monkeypatch.setattr(C, "tile_batch_setting", lambda: None)
     monkeypatch.setattr(C, "_decoder_tile_bytes", lambda v, t: 1)
@@ -297,7 +292,7 @@ def test_half_decoder_falls_back_to_fp32_on_a_bad_decode(monkeypatch):
 
 
 def test_flat_image_keeps_the_half_decoder_when_fp32_is_flat_too(monkeypatch):
-    """A solid-colour image decodes flat in any dtype: the probe re-checks in fp32 once and keeps fp16."""
+    """A solid colour decodes flat in any dtype, so the probe re-checks in fp32 once and keeps fp16."""
     vae = _tiny_image_vae()
     C.install(vae, "cpu")
     vae._unsloth_canvas_half = True
@@ -391,11 +386,10 @@ class _Ev:
 
 
 def test_race_times_runs_not_single_calls():
-    """Replicas overlap: a run of N calls is timed first start to last end, so per-call intervals that undercount
-    the overlapped replays cannot make an arm look faster than it is."""
+    """Replicas overlap, so a run of N calls is timed from first start to last end."""
     r = C._Race((4,))
     r.pending += [(0, _Ev(0), _Ev(10)), (0, _Ev(10), _Ev(20)), (0, _Ev(20), _Ev(30))]
-    # 4 replicas: each call's own interval is 1 ms (its replay ran ahead), the run took 36 ms
+    # 4 replicas: each call's own interval is 1 ms, but the run took 36 ms.
     r.pending += [
         (4, _Ev(30), _Ev(39)),
         (4, _Ev(48), _Ev(49)),
@@ -583,8 +577,7 @@ def test_h3_canvas_alone_stays_off_when_asked(monkeypatch, off):
 
 
 def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_referenced():
-    """An unload must not leave the tile graphs' private pools reserved because something outside still holds the
-    VAE (``release`` empties the weights in place for exactly that case)."""
+    """release() empties weights in place because something outside may still hold the VAE."""
     from core.inference import diffusion_minimax_h3_image as H
 
     vae = _tiny_image_vae()
@@ -638,3 +631,103 @@ def test_a_failed_tile_graph_capture_settles_its_card_before_the_eager_decode(mo
         assert tg.failed and calls == [device]
     finally:
         tg.drop()
+
+
+@pytest.mark.parametrize("component", ["decoder", "post_quant_conv"])
+def test_weights_print_tracks_replaced_buffers(component):
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.Linear(2, 2)
+    vae.post_quant_conv = torch.nn.Linear(2, 2)
+    layer = getattr(vae, component)
+    layer.register_buffer("scale", torch.ones(2))
+    before = C._weights_print(vae)
+    layer.scale = layer.scale.clone()
+    assert C._weights_print(vae) != before
+
+
+def test_park_drops_graphs_before_swapping_storage():
+    from core.inference.diffusion_vae_park import _Park
+
+    vae = torch.nn.Linear(2, 2)
+    original = vae.weight.data_ptr()
+    dropped = []
+
+    class _Graphs:
+        def drop(self):
+            dropped.append(vae.weight.data_ptr())
+
+    race = C._Race((1, 2))
+    race.graphs = _Graphs()
+    vae._unsloth_canvas_races = {"key": race}
+    _Park(vae, "cpu", None).park()
+    assert vae.weight.data_ptr() != original
+    assert dropped == [original]
+    assert "_unsloth_canvas_races" not in vae.__dict__
+
+
+def test_park_does_not_count_graph_memory_as_freed(monkeypatch):
+    from core.inference import diffusion_vae_park as park_mod
+
+    allocated = [10 << 20]
+
+    class _Graphs:
+        def drop(self):
+            allocated[0] -= 8 << 20
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _d = None: allocated[0])
+    vae = torch.nn.Linear(1024, 1024)
+    race = C._Race((1, 2))
+    race.graphs = _Graphs()
+    vae._unsloth_canvas_races = {"key": race}
+    park_mod._Park(vae, "cuda", None).park()
+    assert allocated == [2 << 20]
+    assert park_mod._state(vae)["freed"] == 0
+
+
+def test_parked_edits_do_not_record_tile_graphs_again(monkeypatch):
+    """Recording costs more than one eager decode, so a VAE that parks for every edit goes eager after the first."""
+    from core.inference.diffusion_vae_park import _Park
+
+    recorded = []
+
+    class _Graphs:
+        pool_bytes = 0
+        failed = None
+        release = staticmethod(lambda rep: None)
+
+        def __init__(self, fn, *_):
+            self.fn, self.replicas = fn, []
+
+        def grow(self, n, *_):
+            recorded.append(n)
+            self.replicas = [types_ns(bytes = 0)] * n
+            return True
+
+        def keep(self, n):
+            del self.replicas[n:]
+
+        def drop(self):
+            self.replicas = []
+
+        def launch(self, _k, inputs, _ready):
+            return self.fn(torch.cat(inputs)), self.replicas[0]
+
+    monkeypatch.setattr(C, "TileGraphs", _Graphs)
+    monkeypatch.setattr(C, "graph_pool_cap", lambda _d: 1 << 40)
+    monkeypatch.setattr(C, "tile_graphs_setting", lambda: 1)
+    monkeypatch.setattr(
+        C, "_graph_arms", lambda v, _d: (1,) if v.__dict__.get("_unsloth_canvas_graphs") else ()
+    )
+    monkeypatch.setattr(torch.cuda, "Event", lambda **_k: types_ns(record = lambda *_a: None))
+    vae = _tiny_image_vae()
+    vae._unsloth_canvas_graphs = True
+    z = torch.randn(1, 8, 48, 48)
+    with torch.no_grad():
+        for _edit in range(3):
+            park = _Park(vae, "cpu", None)
+            park.park()
+            park.unpark()
+            C.canvas_decode(vae, z)
+    assert len(recorded) == 1
+    assert vae._unsloth_canvas_graphs is False

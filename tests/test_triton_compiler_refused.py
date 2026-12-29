@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Smart App Control blocks the file only a first Triton kernel needs (a ptxas, triton_amd_codegen.dll): Triton goes
-off at import instead of stopping the training that starts it. Simulated here: no Windows."""
+"""Smart App Control can block a file only a first Triton kernel needs; simulated, no Windows."""
 
 import importlib
 import os
@@ -101,7 +100,6 @@ def test_another_error_is_left_to_triton(compiler):
 def test_a_refused_file_turns_triton_off(compiler, monkeypatch):
     compiler.errors = [_error() for _ in range(99)]
     said = []
-    # The whole switch, with everything it changes put back afterwards.
     monkeypatch.setattr(
         off, "logger", types.SimpleNamespace(warning = lambda *a: said.append(a[0] % a[1:]))
     )

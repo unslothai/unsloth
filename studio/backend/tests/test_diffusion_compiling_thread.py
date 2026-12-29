@@ -178,8 +178,6 @@ def test_an_uncounted_global_flag_is_still_trusted(monkeypatch):
 
 @pytest.mark.skipif(not _PER_THREAD, reason = "this torch has no flag per thread")
 def test_a_flag_per_thread_is_trusted_beside_another_threads_compile(monkeypatch, parked_compile):
-    """An export sets the flag of its own thread without a compile session: Studio read False there while another
-    thread compiled, because it still took the flag for the process-wide one."""
     from core.inference import diffusion_compiling as dc
 
     if hasattr(torch.compiler, "_is_compiling_flag"):

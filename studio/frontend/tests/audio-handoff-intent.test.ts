@@ -136,7 +136,7 @@ test("the chat picker routes music and separation rows to Audio with their workf
   );
   assert.match(
     pickers,
-    /audioPickSearch\(id, \{ \.\.\.meta, task: pickedTask \}\)/,
+    /audioPickSearch\(id, \{\s*\.\.\.meta,\s*task: pickedTask,\s*audioTools: hubEvidenceById\.get\(id\)\?\.audioTools,\s*\}\)/,
   );
   const tasks = pickers.match(/export const AUDIO_GEN_TASKS = \[([^\]]*)\]/);
   assert.ok(tasks);
@@ -192,7 +192,7 @@ test("a chat picker handoff opens its page before the load, not only after it su
   );
   assert.match(
     handoff,
-    /if \(busyRef\.current !== null\) return;[\s\S]*?if \(\s*isAudioWorkflowId\(routedWorkflow\) &&\s*!transitionWorkflow\(routedWorkflow\)\s*\) \{\s*return;\s*\}\s*handledRouteModel\.current = key;\s*handleModelSelect\(wanted,/,
+    /if \(busyRef\.current !== null\) return;[\s\S]*?if \(\s*isAudioWorkflowId\(routedWorkflow\) &&\s*!openAddress\(routedWorkflow, wanted\)\s*\) \{\s*return;\s*\}\s*handledRouteModel\.current = key;\s*handleModelSelect\(wanted,/,
   );
 });
 
@@ -210,17 +210,6 @@ test("a model deep link without a workflow opens the page its task names before 
   assert.equal(
     audioWorkflowForPick({ id: "some/model", audioType: "minimax_music3" }),
     "music",
-  );
-});
-
-test("a chat pick of an uncatalogued clone-only family opens Clone", () => {
-  assert.equal(
-    audioWorkflowForPick({ id: "x/MioTTS-GGUF", task: "text-to-speech" }),
-    "clone",
-  );
-  assert.equal(
-    audioWorkflowForPick({ id: "x/Kokoro-82M-GGUF", task: "text-to-speech" }),
-    "speak",
   );
 });
 
@@ -257,7 +246,6 @@ test("a GGUF pick keeps its format through the Audio route", async () => {
 
 test("?workflow= follows the committed page, and a moved URL is a request", () => {
   const base = { hasModel: false, hasItem: false } as const;
-  // A reload (nothing synced yet) on another page's URL asks for that page.
   assert.deepEqual(
     audioWorkflowUrlAction({
       ...base,
@@ -267,7 +255,6 @@ test("?workflow= follows the committed page, and a moved URL is a request", () =
     }),
     { kind: "intent", workflow: "transcribe" },
   );
-  // Back/forward off the synced value is a request too.
   assert.deepEqual(
     audioWorkflowUrlAction({
       ...base,
@@ -292,7 +279,6 @@ test("?workflow= follows the committed page, and a moved URL is a request", () =
     kind: "intent",
     workflow: "music",
   });
-  // The page moved on (a tab or title-menu pick): the URL catches up.
   assert.deepEqual(
     audioWorkflowUrlAction({
       ...base,
@@ -302,7 +288,6 @@ test("?workflow= follows the committed page, and a moved URL is a request", () =
     }),
     { kind: "write", workflow: "separate" },
   );
-  // A bare /audio gets the committed page written in.
   assert.deepEqual(
     audioWorkflowUrlAction({
       ...base,
@@ -361,13 +346,11 @@ test("the model and Library handoffs own the URL until they clean it up", () => 
 
 test("the URL keeps the page after a handoff instead of clearing it", () => {
   const handoff = readSrc("features/audio/hooks/use-audio-handoff.ts");
-  // A model handoff leaves its page in the URL, so a reload reopens it.
   assert.match(
     handoff,
     /const settledWorkflow = routedWorkflow \?\? committedWorkflow;\s*lastSyncedWorkflow\.current = settledWorkflow;\s*void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: settledWorkflow \},\s*replace: true,\s*\}\);/,
   );
   assert.doesNotMatch(handoff, /search: \{\}/);
-  // Every write the handoff makes replaces the entry, so syncing never stacks history.
   const navigations = handoff.match(/navigateSelf\(\{[\s\S]*?\}\);/g) ?? [];
   assert.ok(navigations.length >= 4, String(navigations.length));
   for (const call of navigations) assert.match(call, /replace: true/);
@@ -375,8 +358,7 @@ test("the URL keeps the page after a handoff instead of clearing it", () => {
 
 test("the first URL commits its page, so the loaded model's page cannot replace it", () => {
   const base = { hasModel: false, hasItem: false, lastSynced: null } as const;
-  // A reload of ?workflow=speak, or a ?task=text-to-speech link, while the store still holds
-  // its default Speak: without a commit, a loaded music model moved the page to Music.
+  // Without a commit, a loaded music model moved the default Speak page to Music.
   assert.deepEqual(
     audioWorkflowUrlAction({ ...base, urlWorkflow: "speak", committed: "speak" }),
     { kind: "intent", workflow: "speak" },

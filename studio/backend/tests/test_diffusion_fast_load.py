@@ -316,8 +316,7 @@ def test_fast_upload_matches_a_plain_to_byte_for_byte(monkeypatch):
 
 @torch_cuda
 def test_the_ring_waits_for_work_queued_on_the_current_stream(monkeypatch):
-    """A target block the allocator hands back while the current stream still has a queued write into it must not be
-    written by the side stream first: the queued write would land on top of the uploaded bytes."""
+    """Side-stream uploads must wait for writes queued on the current stream."""
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(fl, "_UPLOAD_CHUNK_BYTES", 1 << 20)
     src = torch.arange(1 << 20, dtype = torch.int32)  # 4 MiB, four ring chunks

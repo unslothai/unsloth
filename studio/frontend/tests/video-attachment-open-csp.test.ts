@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Studio's CSP (backend and tauri.conf.json) has no data: in connect-src, so fetch() on a sent
-// attachment's data URL is refused outside `tauri dev`: "Could not open clip.mp4" (#16248).
+// Studio's CSP blocks fetch() of data: URLs outside `tauri dev`.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

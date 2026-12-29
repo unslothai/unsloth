@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""native_save_optimizer_sharded called directly on a gloo CPU world of 2 with a TCPStore, which rank
-0 hosts. Rank 0 is the only node leader, so it clears and commits the checkpoint directory in
-fsdp2_save._writers_in_turn; rank 1 only reads the outcome. Rank 0 returns, destroys its process
-group and exits at once, as a script ending on that save does, and rank 1 reads the commit's outcome
-only once rank 0's process is gone (or after EXIT_WAIT_S). Rank 1 must still read it: rank 0's
-store has to outlive it."""
+"""Rank 0's TCPStore must outlive it until rank 1 has read the commit's outcome."""
 
 import datetime
 import os
@@ -29,9 +24,6 @@ EXIT_WAIT_S = 10.0
 
 
 class _LateCommitReadStore:
-    """Rank 1's view of the store: its read of the commit's outcome waits until rank 0 has returned
-    from the save and its process is gone (at most EXIT_WAIT_S; with the store guard rank 0 stays)."""
-
     def __init__(self, store, returned, pid_file):
         self._store = store
         self._returned = returned
@@ -71,7 +63,7 @@ def _worker(rank, world, port, directory, out):
         init_method = f"tcp://127.0.0.1:{port}",
         rank = rank,
         world_size = world,
-        timeout = datetime.timedelta(seconds = 60),  # a cold runner can take long to start rank 0
+        timeout = datetime.timedelta(seconds = 60),
     )
     try:
         native = _load_native()
@@ -95,7 +87,7 @@ def _worker(rank, world, port, directory, out):
     except Exception as exc:
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}"}))
     finally:
-        # No barrier: rank 0 tears down its store the moment it is done, as a script's end does.
+        # No barrier: rank 0 tears down its store at once, as a script's end does.
         try:
             dist.destroy_process_group()
         except Exception:

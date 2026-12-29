@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Radeon: a LoRA goes onto the hosted int8 file that the load reads without one, instead of a build from the released
-16-bit model."""
-
 from __future__ import annotations
 
 import pytest
@@ -37,6 +34,7 @@ def _planned(monkeypatch, pair, place, **kwargs):
     """What the backend plans to fetch and load, through its real memory planner."""
     total, arch = place
     card._card(monkeypatch, arch, total)
+    monkeypatch.setattr(D, "hosted_int8_takes_lora_files", lambda *a, **k: True)
     if arch == "gfx1151":
         from core.inference import diffusion_layer_split_plan as lsp
 
@@ -74,6 +72,7 @@ FAMILIES = [
     QWEN,
     ("krea/Krea-2-Turbo", "krea-2"),
     ("OpenMOSS-Team/MOSS-Image-SFT", "moss-image"),
+    ("black-forest-labs/FLUX.2-klein-4B", "flux.2-klein"),
 ]
 CARDS = [
     CARD,

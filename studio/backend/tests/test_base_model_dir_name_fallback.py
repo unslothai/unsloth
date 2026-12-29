@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Folder-name fallback for base model detection; a two-segment name must not yield unsloth/."""
-
 import importlib.util
 import json
 import sys
@@ -33,7 +31,7 @@ from utils.training_runs import (  # noqa: E402
 )
 
 
-# Names `\w` accepts but the Hub's ASCII charset rejects.
+# Names \w accepts but the Hub rejects.
 _NON_ASCII_NAMES = (
     "Café-8B",
     "naïve_v2",
@@ -49,7 +47,6 @@ _NON_ASCII_NAMES = (
 
 
 def test_the_non_ascii_cases_are_word_characters():
-    """Non-vacuity: every name above must be one `\\w` accepts, or it proves nothing."""
     import re
     for name in _NON_ASCII_NAMES:
         assert re.fullmatch(r"[\w.-]+", name), name
@@ -70,7 +67,7 @@ def test_the_non_ascii_cases_are_word_characters():
         ("unsloth__Qwen3-8B_1771227800", "unsloth/_Qwen3-8B"),
         ("unsloth_Qwen3-8B__project-demo_1771227800", "unsloth/Qwen3-8B"),
         ("unsloth_x__project--y_1771227800", "unsloth/x__project-y"),
-        # A non-timestamp tail is part of the name, so the whole name is unparseable.
+        # A non-timestamp tail is part of the name, so it is unparseable.
         ("unsloth_llama_3_8b", None),
         ("unsloth_gpt_oss_20b", None),
         ("unsloth_Qwen3-8B_final", None),
@@ -102,13 +99,11 @@ def test_base_model_from_run_dir_name(dir_name, expected):
 )
 @pytest.mark.parametrize("project_name", [None, "Demo Project", "customer support"])
 def test_a_generated_run_dir_name_parses_back_to_its_model(repo_id, project_name):
-    """The parser is the generator read backwards; this is what stops the two drifting."""
     dir_name = build_default_output_dir_name(repo_id, project_name, timestamp = 1771227800)
     assert base_model_from_run_dir_name(dir_name) == repo_id
 
 
 def test_the_bare_org_is_never_returned():
-    """``unsloth/`` fails huggingface_hub's validate_repo_id, so it must never escape."""
     candidates = [
         "unsloth_",
         "unsloth__1771227800",
@@ -137,12 +132,11 @@ def test_the_bare_org_is_never_returned():
     ],
 )
 def test_a_folder_name_that_cannot_be_a_repo_id_is_refused(dir_name):
-    """A hand-made folder name is user input; refuse any parse the Hub would not accept as a repo id."""
     assert base_model_from_run_dir_name(dir_name) is None
 
 
 def test_the_transcribed_repo_id_rule_is_never_looser_than_the_hubs():
-    """The rule is transcribed to keep this module stdlib-only, so pin it to the real one."""
+    """The rule is copied to stay stdlib-only, so pin it to the Hub's."""
     hub_validate = pytest.importorskip("huggingface_hub.utils").validate_repo_id
 
     def hub_accepts(name):
@@ -176,7 +170,6 @@ def test_the_transcribed_repo_id_rule_is_never_looser_than_the_hubs():
         "a b",
         "a\tb",
         "a-b.c_d",
-        # Non-ASCII word chars: `\w` matches them, the Hub charset does not.
         *_NON_ASCII_NAMES,
     ]
     looser = [
@@ -189,7 +182,6 @@ def test_the_transcribed_repo_id_rule_is_never_looser_than_the_hubs():
 
 
 def test_no_non_ascii_letter_or_digit_can_reach_a_repo_id():
-    """Non-ASCII letters or digits must never reach a repo id; sweeps one character from each block."""
     escaped = [
         name
         for name in _NON_ASCII_NAMES
@@ -207,7 +199,6 @@ def test_no_non_ascii_letter_or_digit_can_reach_a_repo_id():
     ],
 )
 def test_a_non_ascii_digit_run_is_not_a_timestamp(stamp):
-    """Non-ASCII digits must not count as a timestamp; the regex and isdigit() are Unicode aware."""
     assert stamp.isdigit(), "the case is only meaningful if str.isdigit() accepts it"
     assert base_model_from_run_dir_name(f"unsloth_Qwen3-8B_{stamp}") is None
     assert model_segment_from_default_output_dir_name(f"unsloth_Qwen3-8B_{stamp}") is None
@@ -250,7 +241,6 @@ def test_checkpoint_detection_end_to_end(tmp_path, dir_name, expected):
 
 
 def test_a_named_base_model_still_wins_over_the_directory_name(tmp_path):
-    """The fallback must stay a last resort: an explicit config is never second-guessed."""
     adapter = tmp_path / "unsloth_Qwen3-8B_1771227800"
     adapter.mkdir()
     (adapter / "adapter_config.json").write_text(
@@ -261,13 +251,9 @@ def test_a_named_base_model_still_wins_over_the_directory_name(tmp_path):
 
 
 def test_a_trailing_separator_does_not_change_the_answer(tmp_path):
-    """Callers pass raw user input; ``Path.name`` must have already normalised it."""
     adapter = tmp_path / "unsloth_Qwen3-8B_1771227800"
     _write_adapter(adapter)
     assert get_base_model_from_lora(str(adapter) + "/") == "unsloth/Qwen3-8B"
-
-
-# _resolve_base_model is reached through get_base_model_from_lora.
 
 
 def test_the_transformers_resolvers_agree_with_the_model_config_one(tmp_path):

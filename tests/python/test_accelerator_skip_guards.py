@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Guards read the recorded real accelerator, since a spoofed torch.cuda.is_available returns True."""
 
 from __future__ import annotations
 
@@ -16,7 +15,6 @@ import pytest
 
 _TESTS_ROOT = Path(__file__).resolve().parents[1]
 
-# Only these files may call the raw torch probe API.
 _SPOOF = _TESTS_ROOT / "_zoo_aggressive_cuda_spoof.py"
 
 _ALLOWED = {
@@ -25,8 +23,6 @@ _ALLOWED = {
     _TESTS_ROOT / "conftest.py",
 }
 
-# Every spoofed probe a skip guard could ask; kept in step by
-# test_the_spoofed_probe_list_keeps_up_with_the_spoof.
 _SPOOFED_CALLS = {
     ("torch", "cuda", "is_available"),
     ("torch", "xpu", "is_available"),
@@ -42,7 +38,7 @@ _SPOOFED_CALLS = {
 # Spoofed names that are actions, not questions; every spoofed name must be in one bucket.
 _SPOOFED_NON_PREDICATES = {
     ("torch", "Tensor", "is_pinned"),
-    # A stream handle read at import by unsloth/kernels/utils.py; nothing branches on it.
+    # Stream handle read at import by unsloth/kernels/utils.py; nothing branches on it.
     ("torch", "_C", "_cuda_getCurrentRawStream"),
     ("torch", "Tensor", "pin_memory"),
     ("torch", "cuda", "Event"),
@@ -70,7 +66,7 @@ _SPOOFED_NON_PREDICATES = {
     ("torch", "cuda", "synchronize"),
 }
 
-# Calls whose tensor placement depends on the spoofed probe. An allow-list, not a general lint.
+# An allow-list of calls whose tensor placement follows the spoofed probe, not a general lint.
 _DEVICE_INFERRING_CALLS = {
     ("PeftModel", "from_pretrained"): "torch_device",
     ("PeftMixedModel", "from_pretrained"): "torch_device",
@@ -90,7 +86,6 @@ def _dotted(node: ast.AST) -> tuple[str, ...]:
 
 
 def _skipif_calls(tree: ast.AST):
-    """Every `pytest.mark.skipif(...)` decorator call in the module."""
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
@@ -101,8 +96,6 @@ def _skipif_calls(tree: ast.AST):
                 yield decorator
 
 
-# has_real_accelerator() for any device, has_real_cuda() when cuda is named; see
-# _satisfying_gates.
 _REAL_PROBES = ("has_real_accelerator", "has_real_cuda")
 
 
@@ -119,7 +112,6 @@ def _is_negated_real_accelerator(node: ast.AST) -> bool:
 
 
 def _gate_named(node: ast.AST, negated: bool) -> str:
-    """The recorded-answer probe this conjunct gates on, or "" if it is not one."""
     if negated:
         if not (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)):
             return ""
@@ -131,14 +123,13 @@ def _gate_named(node: ast.AST, negated: bool) -> str:
 
 
 def _satisfying_gates(call: ast.Call) -> frozenset[str]:
-    """torch.cuda needs has_real_cuda(); has_real_accelerator() is also true on XPU or NPU-only hosts."""
+    """has_real_accelerator() is also true on XPU or NPU-only hosts, so it cannot gate torch.cuda."""
     if _dotted(call.func)[:2] == ("torch", "cuda"):
         return frozenset({"has_real_cuda"})
     return frozenset(_REAL_PROBES)
 
 
 def _unguarded_spoofed_calls(node: ast.AST, gates: frozenset[str] = frozenset()):
-    """A spoofable probe is safe once an earlier and/or conjunct has already settled its case."""
     if isinstance(node, ast.BoolOp):
         negated = not isinstance(node.op, ast.And)
         seen = gates
@@ -173,7 +164,7 @@ def test_no_skip_guard_reads_a_spoofable_accelerator_probe():
         try:
             tree = ast.parse(path.read_text(encoding = "utf-8"))
         except SyntaxError:
-            # Fixtures here are deliberately unparseable on this interpreter (3.9 floor checks).
+            # Some fixtures are deliberately unparseable on this interpreter.
             continue
         for decorator in _skipif_calls(tree):
             for call in _unguarded_spoofed_calls(decorator):
@@ -191,7 +182,6 @@ def test_no_skip_guard_reads_a_spoofable_accelerator_probe():
 
 
 def test_the_spoofed_probe_list_keeps_up_with_the_spoof():
-    """Every spoofed name must be classed as a guard predicate or plumbing, or skip guards go unchecked."""
     spoof = ast.parse(_SPOOF.read_text(encoding = "utf-8"))
     patched = set()
     for node in ast.walk(spoof):
@@ -210,7 +200,7 @@ def test_the_spoofed_probe_list_keeps_up_with_the_spoof():
         "guard would:\n  " + "\n  ".join(unclassified)
     )
 
-    # A listed name that stopped being spoofed would make the guard reject a safe idiom.
+    # A listed name no longer spoofed would make the guard reject a safe idiom.
     stale = sorted(".".join(n) for n in (classified - patched) if n[1] == "cuda")
     assert not stale, (
         "these are listed as spoofed but the spoof no longer patches them:\n  " + "\n  ".join(stale)
@@ -218,7 +208,6 @@ def test_the_spoofed_probe_list_keeps_up_with_the_spoof():
 
 
 def _device_inferring_calls(tree: ast.AST):
-    """Every call in the module that lets a library resolve the device from the spoof."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -251,7 +240,6 @@ def test_no_test_lets_a_loader_infer_the_device_from_a_spoofed_probe():
 
 
 def test_the_device_scanner_would_catch_a_regression(tmp_path):
-    """Not vacuous: the forbidden shape must trip it and the fixed shape must not."""
     bad = ast.parse(
         "from peft import PeftModel\n\n\n"
         "def test_x(base, path):\n    PeftModel.from_pretrained(base, path)\n"
@@ -296,8 +284,7 @@ _SURVIVES_THE_SPOOF_PROBE = textwrap.dedent(
 
 
 def test_the_recorded_answer_survives_the_spoof():
-    """Subprocess, since spoof.apply() never restores torch.cuda.is_available and would poison the
-    worker."""
+    """Subprocess: spoof.apply() never restores torch.cuda.is_available and would poison the worker."""
     proc = subprocess.run(
         [
             sys.executable,
@@ -339,7 +326,6 @@ def test_the_recorded_answer_survives_the_spoof():
 
 
 def test_this_file_never_applies_the_spoof_in_process():
-    """Fails if this file applies the spoof in-process, which poisons later tests on the xdist worker."""
     tree = ast.parse(Path(__file__).read_text(encoding = "utf-8"))
     offenders = [
         f"line {node.lineno}"
@@ -357,7 +343,6 @@ def test_this_file_never_applies_the_spoof_in_process():
     "probe", ["torch.cuda.is_available", "torch.xpu.is_available", "torch.accelerator.is_available"]
 )
 def test_the_scanner_would_catch_a_regression(probe, tmp_path):
-    """The scan is not vacuous: hand it the shape it forbids and it must object."""
     offending = tmp_path / "test_offending.py"
     offending.write_text(
         "import pytest\nimport torch\n\n\n"
@@ -409,7 +394,6 @@ def test_a_guard_short_circuited_on_the_real_probe_is_accepted(condition):
         ("not has_real_accelerator() and torch.cuda.device_count() < 2", "or-gate under and"),
         ("torch.cuda.device_count() < 2", "no gate at all"),
         ("x if has_real_cuda() else torch.cuda.device_count() < 2", "not a bool chain"),
-        # The broad probe is true on XPU-only hosts, so it does not settle torch.cuda.
         ("not has_real_accelerator() or torch.cuda.device_count() < 2", "broad gate on cuda"),
         (
             "has_real_accelerator() and torch.cuda.get_device_capability()[0] >= 12",
@@ -426,7 +410,6 @@ _OTHER_ACCELERATOR_DEVICES = ("xpu", "npu", "mps", "hpu")
 
 
 def _names_a_cuda_device(node: ast.AST) -> list[int]:
-    """Lines naming a cuda device string; a body that also names xpu or npu is not CUDA-only."""
     strings = [
         child.value
         for child in ast.walk(node)
@@ -459,7 +442,6 @@ def _gated_only_on_the_broad_probe(func: ast.AST) -> bool:
 
 
 def test_no_cuda_only_test_is_gated_on_the_broad_accelerator_probe():
-    """CUDA-only tests must not gate on has_real_accelerator(), which is also true on XPU or NPU hosts."""
     offenders = []
     for path in _python_test_files():
         try:
@@ -481,8 +463,6 @@ def test_no_cuda_only_test_is_gated_on_the_broad_accelerator_probe():
 
 
 def test_the_cuda_gate_scanner_would_catch_a_regression():
-    """Not vacuous, and not over-broad: the narrow gate and a non-device string both pass."""
-
     def offenders(source):
         tree = ast.parse(source)
         return [
@@ -516,7 +496,6 @@ def test_the_cuda_gate_scanner_would_catch_a_regression():
 
 
 def _fails_on_a_missing_accelerator(tree: ast.AST):
-    """`if <accelerator probe>: pytest.fail(...)` anywhere in the module: the probe-guarded failure."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.If):
             continue
@@ -537,8 +516,7 @@ def _fails_on_a_missing_accelerator(tree: ast.AST):
 
 
 def test_no_test_fails_for_a_missing_accelerator():
-    # Repo tests (CPU) run `-m 'not server and not e2e'`, so gpu-marked tests are collected on CPU-only runners:
-    # a test that needs a device skips there, it does not fail.
+    # CPU CI runs `-m 'not server and not e2e'`, so gpu tests are collected there; skip, don't fail.
     offenders = []
     for path in _python_test_files():
         try:
@@ -555,7 +533,6 @@ def test_no_test_fails_for_a_missing_accelerator():
 
 
 def test_the_missing_accelerator_failure_scanner_would_catch_a_regression():
-    """Not vacuous: both probe spellings trip it, a skip and an unrelated fail do not."""
     spoofed = ast.parse(
         "def test_x():\n    if not torch.cuda.is_available():\n        pytest.fail('cuda')\n"
     )

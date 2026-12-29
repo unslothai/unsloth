@@ -28,8 +28,7 @@ const OXLINT_MIN_TIMEOUT_MS = 1_000;
 const TOOL_DIR = dirname(fileURLToPath(import.meta.url));
 // Lint with the shipped empty config only: never one found next to or above the snippets.
 const OXLINT_CONFIG_PATH = join(TOOL_DIR, "oxlintrc.json");
-// Windows cannot run the extensionless .bin/oxlint shim (spawn only tries .com/.exe there) and
-// refuses the .cmd one without a shell, so run oxlint's bin entry with this Node instead.
+// Windows can't spawn the .bin shims here; run oxlint with Node.
 const IS_WINDOWS = process.platform === "win32";
 const OXLINT_ENTRY = join(TOOL_DIR, "node_modules", "oxlint", "bin", "oxlint");
 // Windows caps a whole command line at 32,767 chars and batch_size is unbounded: lint in chunks.

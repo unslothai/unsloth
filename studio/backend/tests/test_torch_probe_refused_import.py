@@ -97,7 +97,6 @@ def test_the_windows_rocm_repair_does_not_reinstall_a_refused_torch(stack, monke
     monkeypatch.setattr(stack, "_detect_windows_gfx_arch", lambda: "gfx1151")
     monkeypatch.setattr(stack, "_windows_routes_multiarch", lambda gfx: False)
     monkeypatch.setattr(stack, "_installed_rocm_wheel_family", lambda: None)
-    monkeypatch.setattr(stack, "_install_bnb_windows_rocm", lambda: True)
     reinstalls = []
     monkeypatch.setattr(
         stack, "pip_install_try", lambda *args, **kwargs: reinstalls.append(args) or True

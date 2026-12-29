@@ -36,6 +36,7 @@ import {
   isQueryDraftId,
   latestPasteDraft,
   publishDraft,
+  temporaryDraftId,
   writeComposerDraft,
   writePasteDraft,
 } from "@/features/chat/utils/composer-draft";
@@ -45,7 +46,9 @@ import {
   isTypedPart,
   splitInlinePastes,
 } from "@/features/chat/utils/pasted-text";
+import { noteOutsideText, typedSitesIn } from "@/features/chat/utils/typed-sites";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
+import { useInDetachedChat } from "@/features/chat/runtime-provider";
 import { type TranslationKey, translate, useT } from "@/i18n";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
@@ -91,7 +94,8 @@ async function runEnhance(
   input: HTMLTextAreaElement | null,
   instruction: string,
   label: string,
-  keepPastes = false,
+  keepPastes: boolean,
+  threadId: string | null | undefined,
 ) {
   const before = shown.getState().text;
   const pastes = composerPastes(shown.getState().attachments);
@@ -150,13 +154,15 @@ async function runEnhance(
   });
   try {
     const after = typedOnly
-      ? await enhanceTyped(parts, instruction, controller.signal, stream)
+      ? await enhanceTyped(parts, instruction, controller.signal, stream, threadId)
       : await enhancePrompt(
           draft,
           instruction,
           controller.signal,
           stream,
+          { threadId },
         );
+    noteOutsideText(after, typedSitesIn(before) ?? []);
     stream(after);
     const left = settled || typedOnly ? [] : shown.getState().attachments;
     const used = pastes.filter((paste) =>
@@ -261,6 +267,7 @@ export function PromptEnhanceSubmenu({
   const t = useT();
   const aui = useAui();
   const newChatNonce = useContext(NewChatNonceContext);
+  const inSideChat = useInDetachedChat();
   const running = usePromptEnhanceRun((s) => s.running);
   const custom = usePromptEnhanceOptions((s) => s.custom);
   const save = usePromptEnhanceOptions((s) => s.save);
@@ -310,6 +317,7 @@ export function PromptEnhanceSubmenu({
     const saveDraft = useChatRuntimeStore.getState().incognito
       ? null
       : (text: string, pastes: readonly string[] = []) => {
+          if (!item.remoteId && temporaryDraftId(newChatNonce)) return;
           writeComposerDraft(draftKey, text);
           if (shared) publishDraft(text, ENHANCE_DRAFT_SOURCE);
           if (pastes.length > 0) {
@@ -328,6 +336,7 @@ export function PromptEnhanceSubmenu({
       instruction,
       label,
       keepPastes,
+      inSideChat ? null : undefined,
     );
   };
   const runDescribed = () => {

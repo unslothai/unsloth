@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for diffusion ControlNet support: discovery/resolve/preprocess/gate helpers, the
-request-model validation, the family wiring, and the diffusers ControlNet pipe manager."""
-
 from __future__ import annotations
 
 import sys
@@ -551,6 +548,7 @@ def _cn_backend(
     snapshot = lambda *a, **k: dm.DeviceMemory("cuda", "cuda", "discrete_vram", card["free"], 24576)  # noqa: E731
     monkeypatch.setattr(d, "snapshot_device_memory", snapshot)
     monkeypatch.setattr(d, "reclaimable_snapshot_device_memory", snapshot)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PIN_CREDIT_MAPPED", "0")
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram_mib)
     monkeypatch.setattr(dm, "estimate_image_runtime_mib", lambda **k: needed_mib)
     streamed = []

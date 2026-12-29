@@ -48,12 +48,11 @@ function readInWorker(file: Blob, password?: string, signal?: AbortSignal): Prom
   });
 }
 
-// Each worker holds its own page images.
 const MAX_WORKERS = 2;
 let reading = 0;
 const waiting: (() => void)[] = [];
 
-/** Reads in a worker of its own, since PDF.js never finishes some damaged files; reads here if none starts. */
+/** Reads in its own worker, as PDF.js never finishes some damaged files; reads here if no worker starts. */
 export async function readPdf(file: Blob, password?: string, signal?: AbortSignal): Promise<PdfText> {
   signal?.throwIfAborted();
   if (reading < MAX_WORKERS) reading++;

@@ -62,7 +62,7 @@ function isUnsupported(error: unknown): boolean {
       rejectsPinField = true;
       return true;
     }
-    // A backend downgraded since support was probed also rejects this client's operation metadata.
+    // A downgraded backend also rejects operation metadata.
     if (
       type === "extra_forbidden" &&
       loc.length === 1 &&
@@ -70,7 +70,6 @@ function isUnsupported(error: unknown): boolean {
     ) {
       return true;
     }
-    // Older backends also reject the migration's expectedAbsent naming the new field.
     return (
       type === "value_error" &&
       loc.length === 1 &&
@@ -81,7 +80,7 @@ function isUnsupported(error: unknown): boolean {
   return onlyUnsupportedPins && rejectsPinField;
 }
 
-/** Drop pins a later entry unpins; that unpin fences each dropped pin's server ID. */
+/** Drop pins a later unpin covers; that unpin fences their server IDs. */
 function compactReplay(operations: PinOperation[]): PinOperation[] {
   const unpinFor = new Map<string, PinOperation & { cancels: string[] }>();
   const kept: PinOperation[] = [];
@@ -100,7 +99,7 @@ function compactReplay(operations: PinOperation[]): PinOperation[] {
     const serverId = operation.serverId ?? operation.operationId;
     unpinFor.get(fenceId)!.cancels.push(serverId);
     const ids = operation.ids.filter((id) => !unpinFor.has(id));
-    // Same server ID, replayed before the fence: an already-committed copy is just acknowledged.
+    // Same server ID, before the fence: a committed copy is just acknowledged.
     if (ids.length > 0) kept.push({ ...operation, ids, serverId });
   }
   return kept
@@ -115,7 +114,6 @@ function sameIds(left: string[] | undefined, right: string[]): boolean {
     left.every((id, index) => id === right[index]);
 }
 
-/** Older servers use a durable local journal which is replayed after upgrade. */
 export function createPinnedChatsTransport(options: PinnedChatsTransportOptions) {
   let localOnly = false;
   let generation = 0;
@@ -146,7 +144,7 @@ export function createPinnedChatsTransport(options: PinnedChatsTransportOptions)
     if (!state) {
       const baseIds = validatePinnedIds(expected ?? lastRemote ?? options.readLegacy())!;
       state = { baseIds, pinnedIds: baseIds.slice(), operations: [] };
-      // Failure to save the recovery record must not be reported as a local save.
+      // A failed recovery-record save must not count as a local save.
       options.writeFallback(state);
     }
     if (!localOnly) {
@@ -169,7 +167,6 @@ export function createPinnedChatsTransport(options: PinnedChatsTransportOptions)
     if (options.migrateLegacy) {
       const migrated = validatePinnedIds(await options.migrateLegacy(ids));
       assertCurrent(epoch);
-      // No valid legacy IDs may remain after pruning deleted chats.
       return migrated;
     }
     if (current !== undefined) return current;
@@ -199,7 +196,7 @@ export function createPinnedChatsTransport(options: PinnedChatsTransportOptions)
       if (!applied) throw new ReplayConflictError("Pinned chats changed in another browser. Please try again.");
     }
     assertCurrent(epoch);
-    // Cleared only once every write is acknowledged; the server deduplicates a retried replay.
+    // Clear only after every ack; the server deduplicates retried replays.
     options.writeFallback(undefined);
     localOnly = false;
     lastRemote = current?.slice();
@@ -210,7 +207,7 @@ export function createPinnedChatsTransport(options: PinnedChatsTransportOptions)
   function localCompareAndSet(expected: string[] | undefined, next: string[], operation?: PinOperation) {
     const state = readFallback();
     if (!state) throw new Error("Local pinned chats are unavailable");
-    // A pin another tab's unpin already fenced arrived late: acknowledge it, never apply it.
+    // A pin already fenced by another tab's unpin: acknowledge, never apply.
     const replayId = operation && (operation.serverId ?? operation.operationId);
     if (replayId && state.operations.some((entry) => entry.cancels?.includes(replayId)))
       return { pinnedIds: state.pinnedIds, applied: true };
@@ -247,7 +244,7 @@ export function createPinnedChatsTransport(options: PinnedChatsTransportOptions)
           (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) ||
           (error instanceof ChatSettingsRequestError &&
             (error.status >= 500 || error.status === 429 || error.status === 408));
-        // A refused replay keeps the saved view, so a later unpin can compact that pin away.
+        // A refused replay keeps the saved view so a later unpin can compact that pin.
         if (state && (transient || error instanceof ReplayConflictError)) return state.pinnedIds;
         return fallback(error, epoch).pinnedIds;
       }
@@ -256,7 +253,7 @@ export function createPinnedChatsTransport(options: PinnedChatsTransportOptions)
       const epoch = generation;
       const state = readFallback();
       if (state) return state.pinnedIds;
-      // load() just replayed the baseline and offline changes; reimporting would duplicate them.
+      // load() just replayed offline changes; reimporting would duplicate them.
       if (recoveredOnLoad) return lastRemote?.slice();
       try {
         const current = await remoteMigration(validatePinnedIds(ids)!, lastRemote, epoch);

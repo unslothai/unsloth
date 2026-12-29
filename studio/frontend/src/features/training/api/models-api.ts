@@ -25,13 +25,9 @@ interface BackendTrainingDefaults {
   save_total_limit?: number;
   eval_steps?: number;
   early_stopping_patience?: number;
-  /** Drafter training block (same shape as the start request's `drafter`). */
   drafter?: unknown;
-  /** GRPO settings (same shape as the start request's `grpo`). */
   grpo?: unknown;
-  /** DPO / ORPO / KTO settings (same shape as the start request's `preference`). */
   preference?: unknown;
-  /** YAML only: which preference objective the preference block is for. */
   preference_method?: unknown;
   weight_decay?: number;
   random_seed?: number;
@@ -102,7 +98,7 @@ export interface ModelConfigResponse {
   decision_checkpoints?: DecisionCheckpoint[] | null;
   decision_layout?: DecisionLayout | null;
   is_audio: boolean;
-  // False when tokenizer_config.json was unreadable, so is_audio false means unknown.
+  // False means tokenizer_config.json was unreadable: is_audio unknown.
   audio_type_known?: boolean;
   is_lora: boolean;
   base_model?: string | null;
@@ -116,7 +112,7 @@ export interface ModelConfigResponse {
   training_gguf_quant?: string | null;
 }
 
-// laya: a Laya checkpoint. clef: Cloudflare Clef. llm: a text or vision LLM trained with a Clef decision head.
+// laya: Laya; clef: Cloudflare Clef; llm: an LLM with a Clef decision head.
 export type DecisionLayout = "laya" | "clef" | "llm";
 
 export function decisionLayoutHasLlmBackbone(
@@ -128,7 +124,6 @@ export function decisionLayoutHasLlmBackbone(
 export interface ModelConfigRequestOptions {
   preferLocalCache?: boolean;
   localPath?: string | null;
-  // Ask for an LLM's defaults as a decision model; Laya and Clef are decision models anyway.
   asDecision?: boolean;
 }
 
@@ -148,7 +143,7 @@ interface LocalModelListResponse {
   models: LocalModelInfo[];
 }
 
-/** Pass the token so a gated/private VLM is not misread as non-vision. */
+/** Without the token, a gated/private VLM reads as non-vision. */
 export async function checkVisionModel(
   modelName: string,
   hfToken?: string | null,

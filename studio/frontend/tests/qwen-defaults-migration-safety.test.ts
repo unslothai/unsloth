@@ -65,13 +65,19 @@ function seedActiveQwen(overrides: Record<string, unknown> = {}): void {
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The migration loads a module on demand, which can outlast any fixed wait on a busy machine. */
+async function migrationSettled(): Promise<void> {
+  await sleep(50);
+  await awaitPendingQwenDefaultsMigration();
+}
+
 async function adoptQwenDefaults(): Promise<void> {
   const active = useChatRuntimeStore.getState();
   active.setParams(
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 }
 
 function serverRow(key = QWEN38): Record<string, unknown> {
@@ -242,7 +248,6 @@ test("a model id containing slashes stays one absence-fence path segment", async
 });
 
 test("the loaded model's reasoning mode survives hydration", async () => {
-  // A small Qwen defaults to non-thinking while storage still says thinking.
   resetHttp({
     ...BUILTIN_DEFAULT,
     reasoningEnabled: true,
@@ -325,7 +330,7 @@ test("a model without reasoning support is migrated as non-thinking", async () =
 });
 
 test("an empty stored model map is declined, since it cannot be fenced", async () => {
-  // An empty map matches any populated one by recursive subset, so this declines to write unfenced.
+  // An empty map matches any populated one by recursive subset, so it cannot be fenced.
   resetHttp({
     ...BUILTIN_DEFAULT,
     inferenceParams: {
@@ -350,8 +355,6 @@ test("an empty stored model map is declined, since it cannot be fenced", async (
 });
 
 test("case-distinct POSIX paths keep separate reasoning-mode records", async () => {
-  // Two different files on a case-sensitive filesystem. The mode recorded for
-  // one must not gate hydration or pick the migration table for the other.
   const upper = "/home/u/Models/qwen3.8-27b";
   const lower = "/home/u/models/qwen3.8-27b";
   resetHttp({
@@ -396,7 +399,7 @@ test("a checkpoint switch during the conditional write is not migrated", async (
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   const after = useChatRuntimeStore.getState();
   const otherRow = after.paramsByModel[other] as Record<string, number>;
@@ -405,7 +408,6 @@ test("a checkpoint switch during the conditional write is not migrated", async (
 });
 
 test("case-distinct POSIX ownership claims still conflict", async () => {
-  // Different files, so competing ownership claims must cancel rather than the later one win.
   const upper = "/home/u/Models/qwen3.8-27b";
   const lower = "/home/u/models/qwen3.8-27b";
   resetHttp({
@@ -438,7 +440,7 @@ test("case-distinct POSIX ownership claims still conflict", async () => {
     { ...second.params, checkpoint: lower },
     { fromModelDefaults: true, migrateOwnedGlobalQwenDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   const global = settingsHttp.settings.inferenceParams as Record<
     string,
@@ -469,7 +471,7 @@ test("selecting an external Qwen migrates its dormant row", async () => {
   }));
 
   useChatRuntimeStore.getState().setCheckpoint(external, null);
-  await sleep(60);
+  await migrationSettled();
 
   const row = serverRow(external);
   assert.equal(row.temperature, 1);
@@ -497,7 +499,6 @@ test("the send barrier waits for a migration a model pick just scheduled", async
   }));
 
   useChatRuntimeStore.getState().setCheckpoint(external, null);
-  // Raced against a deadline so a regression fails instead of hanging CI.
   const settled = await Promise.race([
     awaitPendingQwenDefaultsMigration().then(() => "settled"),
     new Promise((resolve) => setTimeout(() => resolve("timeout"), 5000)),
@@ -520,7 +521,7 @@ test("an edit racing the conditional write does not strand local on legacy", asy
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   assert.equal(serverRow().temperature, 1);
   const after = useChatRuntimeStore.getState();
@@ -539,7 +540,7 @@ test("a decision field that sanitizes away blocks the write", async () => {
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   // Check the row, not the queue: an earlier case's debounced PUT can land here.
   assert.equal(serverRow().presencePenalty, 0);
@@ -581,7 +582,7 @@ test("a case-distinct external switch during the write is not migrated", async (
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   const lowerRow = useChatRuntimeStore.getState().paramsByModel[lower] as Record<
     string,
@@ -637,7 +638,6 @@ test("an earlier retry settling does not clear a later retry's barrier", async (
   await sleep(30);
   setTimeout(releaseSecond, 40);
 
-  // The deadline keeps a wrongly cleared barrier a failure rather than a hang.
   await Promise.race([
     awaitPendingQwenDefaultsMigration(),
     new Promise((resolve) => setTimeout(resolve, 5000)),
@@ -746,7 +746,7 @@ test("a status-only reasoning marker does not pick the migration table", async (
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   assert.equal(serverRow().temperature, 0.7);
   assert.equal(serverRow().topP, 0.8);
@@ -767,7 +767,7 @@ test("a null model map is fenced rather than treated as empty", async () => {
   });
 
   useChatRuntimeStore.getState().setActivePresetSource("builtin-default");
-  await sleep(80);
+  await migrationSettled();
 
   const globals = settingsHttp.settings.inferenceParams as Record<
     string,
@@ -793,7 +793,7 @@ test("per-model memory enabled during the read cancels the global migration", as
   });
 
   useChatRuntimeStore.getState().setActivePresetSource("builtin-default");
-  await sleep(80);
+  await migrationSettled();
 
   const globals = settingsHttp.settings.inferenceParams as Record<
     string,
@@ -861,7 +861,7 @@ test("adopting the startup model clears the unowned pre-hydration mark", async (
 
   settingsHttp.release?.();
   await hydrating;
-  await sleep(60);
+  await migrationSettled();
 
   const global = settingsHttp.settings.inferenceParams as Record<
     string,
@@ -887,7 +887,7 @@ test("a thread pin survives the race recovery path", async () => {
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(80);
+  await migrationSettled();
 
   assert.equal(
     useChatRuntimeStore.getState().params.presencePenalty,
@@ -949,7 +949,7 @@ test("a model switch during hydration still gets its own row migrated", async ()
   }));
   releaseConfirm();
   await hydrating;
-  await sleep(80);
+  await migrationSettled();
 
   const row = (
     settingsHttp.settings.inferenceParamsByModel as Record<
@@ -976,15 +976,13 @@ test("a custom preset chosen mid-write keeps its own legacy-valued fields", asyn
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(80);
+  await migrationSettled();
 
   const after = useChatRuntimeStore.getState().params;
   assert.equal(after.presencePenalty, 0);
   assert.equal(after.minP, 0.01);
 });
 
-// #10671: a remembered "Max" is a marker, never a live cap; adopting a migrated
-// row that carries it must leave the load's window on screen.
 test("adopting a migrated row never puts the Max marker on screen", async () => {
   const { REMEMBERED_MAX_TOKENS_MAX } = await import(
     "../src/features/chat/lib/per-model-params.ts"
@@ -1007,7 +1005,7 @@ test("adopting a migrated row never puts the Max marker on screen", async () => 
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   assert.notEqual(
     useChatRuntimeStore.getState().params.maxTokens,

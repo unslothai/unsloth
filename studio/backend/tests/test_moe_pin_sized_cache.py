@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA prices Inkling 2's pinned experts beside the prompt cache the plan gives, not beside the 8 GB default
-(UNSLOTH_MOE_PIN_SIZED_CACHE: "0" sets the 8 GB aside, "on" does it for every MoE)."""
-
 from __future__ import annotations
 
 import sys
@@ -31,7 +28,7 @@ ON_REQUEST = [
     "cuda-win|qwen4_35b_a3b_iq3xxs|v08|g4|r64|avail24",
 ]
 SAME = [
-    "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink18",  # RAM for the mapped experts only
+    "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink18",  # RAM for mapped experts only
     "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|auto",
     "cuda-win|inkling2_mini_q4kxl|v08|g4|r64|ink24",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|avail18",

@@ -1,14 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""4-bit linear on AMD Radeon (RDNA 3, 3.5 and 4) in one pass over the packed weight: out[M, N] = X[M, K] @ dequant(W).T,
-for the few rows of a decode step up to a few hundred. Unsloth's bitsandbytes stand-in uses it, where the alternative
-writes the whole weight in 16 bit first.
-
-The 16-bit NF4 levels go into the matrix instructions unscaled, and each block's scale multiplies its fp32 sum, so the
-weight is never rounded after scaling: a little nearer to an fp32 product than dequantize + matmul."""
+"""4-bit linear on AMD RDNA 3, 3.5 and 4 in one pass over the packed weight."""
 
 import ctypes
 import os
+import threading
 
 import torch
 
@@ -186,8 +182,7 @@ def _config(
     gfx,
     bf16 = True,
 ):
-    """(row tiles, column tiles, splits of K) of one work group; the fastest on gfx1151 for 1 to 512 rows and weights of
-    1.4 to 25 million values."""
+    """(row tiles, column tiles, splits of K) of one work group, tuned on gfx1151."""
     if _FORCED is not None:
         return _FORCED
     units = K // 64
@@ -207,6 +202,44 @@ def _config(
 
 _FORCED = None
 _ARGUMENTS = [ctypes.c_void_p] * 9 + [ctypes.c_int] * 4
+_LAUNCHING = threading.Lock()  # setting X and out, then launching, is more than one step of Python
+
+
+def _address(t):
+    return None if t is None else t.data_ptr()
+
+
+class _Launch:
+    __slots__ = ("slots", "pointers", "before", "launch")
+
+    def __init__(self, index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, bias):
+        gfx = 12 if H.arch(index).startswith("gfx12") else 11
+        config = _config(M, N, K, gfx, bf16)
+        defines = {"BF16": bf16, **dict(zip(("WM", "WN", "SPLIT"), config))}
+        function = H.function(
+            _KERNELS, (index, bf16, config), index, "nf4_rows", H.MATRIX_OPS + _BODY, defines
+        )
+        values = (None, W, absmax, code2, absmax2, offset, levels, bias, None)
+        values += (M, N, K, int(code2 is not None))
+        self.slots = [kind(value) for kind, value in zip(_ARGUMENTS, values)]
+        self.pointers = (ctypes.c_void_p * len(values))(
+            *(ctypes.cast(ctypes.byref(slot), ctypes.c_void_p) for slot in self.slots)
+        )
+        rows = (8 if gfx == 11 else 16) * config[0]
+        blocks = -(M // -rows), -(N // -(16 * config[1])), 1
+        self.before = (function, *blocks, 32 * config[2], 1, 1, 0)
+        self.launch = H.library("amdhip64").hipModuleLaunchKernel
+        self.launch.argtypes = [ctypes.c_void_p, *([ctypes.c_uint] * 7), *([ctypes.c_void_p] * 3)]
+
+    def __call__(self, x, out, *same):
+        from .nf4_lora_rows_cuda import _stream
+
+        stream = _stream()
+        with _LAUNCHING:
+            self.slots[0].value, self.slots[8].value = x, out
+            code = self.launch(*self.before, stream, self.pointers, None)
+        H.check(code, "hipModuleLaunchKernel")
+        STATS["calls"] += 1
 
 
 def nf4_rows(
@@ -220,63 +253,26 @@ def nf4_rows(
     N,
     bias = None,
 ):
-    """X [M, K] (bf16 / fp16, contiguous), W the packed bytes, absmax fp32 or, with code2 / absmax2 / offset, its 8-bit
-    codes; blocks of 64. bias: [N] in X's dtype. None where the kernel does not apply."""
+    """absmax: fp32, or 8-bit codes with code2 / absmax2 / offset; blocks of 64. None where it does not apply."""
     M, K = X.shape
     index = X.device.index
     if not 0 < M <= most_rows(index) or K % 64 or N < 1:
         return None
-    gfx = 12 if H.arch(index).startswith("gfx12") else 11
-    config = _config(M, N, K, gfx, X.dtype is torch.bfloat16)
     with torch.cuda.device(index):
-        bf16 = X.dtype is torch.bfloat16
-        defines = {"BF16": bf16, **dict(zip(("WM", "WN", "SPLIT"), config))}
-        function = H.function(
-            _KERNELS, (index, bf16, config), index, "nf4_rows", H.MATRIX_OPS + _BODY, defines
-        )
+        addresses = map(_address, (W, absmax, code2, absmax2, offset, levels, bias))
+        launch = _Launch(index, X.dtype is torch.bfloat16, M, N, K, *addresses)
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
-        nested = code2 is not None
-        pointer = lambda t: None if t is None else t.data_ptr()
-        values = (
-            pointer(X),
-            pointer(W),
-            pointer(absmax),
-            pointer(code2),
-            pointer(absmax2),
-            pointer(offset),
-            pointer(levels),
-            pointer(bias),
-            pointer(out),
-            M,
-            N,
-            K,
-            int(nested),
-        )
-        arguments = [kind(value) for kind, value in zip(_ARGUMENTS, values)]
-        pointers = (ctypes.c_void_p * len(arguments))(
-            *(ctypes.cast(ctypes.byref(a), ctypes.c_void_p) for a in arguments)
-        )
-        rows = (8 if gfx == 11 else 16) * config[0]
-        launch = H.library("amdhip64").hipModuleLaunchKernel
-        launch.argtypes = [ctypes.c_void_p, *([ctypes.c_uint] * 7), *([ctypes.c_void_p] * 3)]
-        H.check(
-            launch(
-                function,
-                -(M // -rows),
-                -(N // -(16 * config[1])),
-                1,
-                32 * config[2],
-                1,
-                1,
-                0,
-                torch.cuda.current_stream().cuda_stream,
-                pointers,
-                None,
-            ),
-            "hipModuleLaunchKernel",
-        )
-    STATS["calls"] += 1
+        launch(X.data_ptr(), out.data_ptr())
     return out
+
+
+def base_plan(M, quant_state, device, dtype, address, bias_address, tensors):
+    N, K = (int(n) for n in quant_state.shape)
+    addresses = map(_address, tensors)
+    launch = _Launch(
+        device.index, dtype is torch.bfloat16, M, N, K, address, *addresses, bias_address
+    )
+    return launch, M, None
 
 
 def applies(X, quant_state):
@@ -295,8 +291,7 @@ def applies(X, quant_state):
     K = int(quant_state.shape[1])
     if quant_state.nested and quant_state.state2.blocksize != 256:
         return False
-    # Up to the cap even where decoding a large weight once is as fast: for a power of two size (Llama's 2048 x 8192) the
-    # plain matmul after it takes three times as long.
+    # Up to the cap even where a decode is as fast: for power of two sizes the matmul after it takes 3x as long.
     return K % 64 == 0 and X.shape[-1] == K and 0 < X.numel() // K <= most_rows(X.device.index)
 
 
@@ -335,12 +330,16 @@ def nf4_linear(
     except torch.OutOfMemoryError:
         raise
     except Exception as error:
-        _FAILED.append(error)
-        print(
-            f"Unsloth: the one pass 4-bit kernel for Radeon is off ({type(error).__name__}: {str(error)[:300]}); "
-            "4-bit layers decode the whole weight instead, which is slower for small batches."
-        )
+        _failed(error)
         return None
+
+
+def _failed(error):
+    _FAILED.append(error)
+    print(
+        f"Unsloth: the one pass 4-bit kernel for Radeon is off ({type(error).__name__}: {str(error)[:300]}); "
+        "4-bit layers decode the whole weight instead, which is slower for small batches."
+    )
 
 
 _FAILED = []

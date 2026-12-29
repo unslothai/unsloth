@@ -6,7 +6,6 @@ from pathlib import Path
 
 
 def _folders():
-    # studio/ and unsloth/ lie side by side in the repository and in the wheel, also where unsloth cannot be imported.
     yield Path(__file__).resolve().parents[4] / "unsloth"
     spec = importlib.util.find_spec("unsloth")
     yield from map(Path, getattr(spec, "submodule_search_locations", None) or ())

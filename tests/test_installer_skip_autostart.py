@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression tests for installer controls and process exits."""
 
 from __future__ import annotations

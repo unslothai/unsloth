@@ -13,7 +13,6 @@ export function shouldUseVisionDatasetCheck(
   );
 }
 
-/** DPO, ORPO, KTO and GRPO find their columns themselves; the chat roles of the mapping dialog do not apply. */
 export function readsOwnColumns(trainingMethod: string): boolean {
   return trainingMethod === "preference" || trainingMethod === "grpo";
 }

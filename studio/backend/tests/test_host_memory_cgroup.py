@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fake cgroup trees drive the single usable-host-RAM reader that all memory sizing consumers share."""
-
 import os
 import sys
 import types
@@ -16,14 +14,14 @@ if str(BACKEND_ROOT) not in sys.path:
 
 try:
     from utils import host_memory  # noqa: E402
-except ImportError:  # a tree without the shared reader: only the consumer contract tests apply
+except ImportError:
     host_memory = None
 
 reader = pytest.mark.skipif(host_memory is None, reason = "utils.host_memory not in this tree")
 
 GIB = 1024**3
 MIB = 1024**2
-# What the kernel writes to memory.limit_in_bytes for an unlimited v1 group on 4 KiB pages.
+# The kernel's value for an unlimited cgroup v1 limit on 4 KiB pages.
 V1_UNLIMITED = 9223372036854771712
 
 
@@ -53,7 +51,6 @@ def _v2(
 
 @pytest.fixture
 def fake_cgroup(tmp_path, monkeypatch):
-    """Point every cgroup reader (the shared one and llama.cpp's patch points) at a fake tree."""
     root = tmp_path / "cgroup"
     root.mkdir()
     proc = tmp_path / "proc_self_cgroup"
@@ -73,7 +70,6 @@ def fake_cgroup(tmp_path, monkeypatch):
 
 @pytest.fixture
 def host(monkeypatch):
-    """A fixed host-wide psutil reading: 1.5 TiB total, 1.2 TiB available."""
     import psutil
 
     state = {"total": 1536 * GIB, "available": 1229 * GIB}
@@ -140,7 +136,7 @@ def test_v1_headroom_uses_hierarchical_inactive_file(fake_cgroup, host):
 
 @reader
 def test_v1_container_root_mount(fake_cgroup, host):
-    # A v1 container sees its own group at the mount root while /proc/self/cgroup names the host path.
+    # A v1 container's group is at the mount root, but /proc/self/cgroup names the host path.
     fake_cgroup.membership("12:memory:/docker/abc\n")
     d = fake_cgroup.root / "memory"
     _write(d / "memory.limit_in_bytes", str(8 * GIB))
@@ -151,12 +147,12 @@ def test_v1_container_root_mount(fake_cgroup, host):
 
 @reader
 def test_nested_parent_slice_binds_with_sibling_usage(fake_cgroup, host):
-    # The leaf scope allows 70 GiB but its parent slice caps at 64 GiB and siblings already use 40.
+    # The parent slice caps at 64 GiB and siblings use 40, under the leaf's 70 GiB.
     fake_cgroup.membership("0::/workload.slice/studio.scope\n")
     _v2(fake_cgroup.root, "workload.slice/studio.scope", limit = 70 * GIB, current = 10 * GIB)
     _v2(fake_cgroup.root, "workload.slice", limit = 64 * GIB, current = 50 * GIB)
-    assert host_memory.cgroup_headroom_mib() == 14 * 1024  # parent remainder, not the leaf's 60
-    assert host_memory.cgroup_limit_mib() == 64 * 1024  # tightest limit
+    assert host_memory.cgroup_headroom_mib() == 14 * 1024
+    assert host_memory.cgroup_limit_mib() == 64 * 1024
     assert host_memory.usable_host_ram_mib() == 14 * 1024
 
 
@@ -190,11 +186,11 @@ def test_over_limit_usage_clamps_headroom_to_zero(fake_cgroup, host):
 @pytest.mark.parametrize(
     "limit, current, expect_headroom_mib",
     [
-        ("garbage", str(GIB), None),  # unparsable limit: level skipped
-        ("", str(GIB), None),  # empty limit file
-        ("-5", str(GIB), None),  # negative limit
-        (str(4 * GIB), "garbage", 4 * 1024),  # unparsable usage: whole limit is the remainder
-        (str(4 * GIB), "-1", 4 * 1024),  # negative usage: same
+        ("garbage", str(GIB), None),
+        ("", str(GIB), None),
+        ("-5", str(GIB), None),
+        (str(4 * GIB), "garbage", 4 * 1024),
+        (str(4 * GIB), "-1", 4 * 1024),
     ],
 )
 @reader
@@ -219,7 +215,6 @@ def test_malformed_stat_and_binary_files_never_raise(fake_cgroup, host):
 
 @reader
 def test_unreadable_proc_self_cgroup_reads_the_root_only(fake_cgroup, host):
-    # No /proc/self/cgroup (e.g. a sandbox): only the mount root is consulted.
     _v2(fake_cgroup.root, "", limit = 12 * GIB, current = 2 * GIB)
     assert host_memory.cgroup_headroom_mib() == 10 * 1024
 
@@ -286,14 +281,12 @@ def test_h3_guard_capacity_is_capped_by_the_cgroup(fake_cgroup, host, monkeypatc
 
     _h3_held(monkeypatch, 30.0)
     fake_cgroup.membership("0::/s.scope\n")
-    # 58 GiB limit, the server already charges 35 GiB (30 GB of it the reusable model).
     _v2(fake_cgroup.root, "s.scope", limit = 58 * GIB, current = 35 * GIB)
     capacity = vmh3.h3_host_capacity_bytes()
     assert capacity == 23 * GIB + int(30.0 * 1e9 / 1024) * 1024
     assert capacity <= 58 * GIB
     kw = dict(text_encoder_gb = 27.2, transformer_gb = 20.3, text_encoder_streamed = True)
     assert vmh3.h3_host_ram_shortfall(11.0, **kw) is None
-    # Below the measured floor the cgroup is what refuses, not the 1.2 TiB the host reports.
     floor = vmh3.H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     small = int((floor - 2.0) * 1e9)
     _v2(fake_cgroup.root, "s.scope", limit = small, current = 35 * GIB)
@@ -304,7 +297,7 @@ def test_h3_guard_capacity_is_capped_by_the_cgroup(fake_cgroup, host, monkeypatc
 def test_h3_guard_capacity_never_exceeds_the_limit(fake_cgroup, host, monkeypatch):
     from core.inference import video_minimax_h3 as vmh3
 
-    # Held anon charged to ANOTHER cgroup (or counted twice) still cannot lift capacity past the limit.
+    # Held anon charged to another cgroup or counted twice must not lift capacity past the limit.
     _h3_held(monkeypatch, 60.0)
     fake_cgroup.membership("0::/s.scope\n")
     _v2(fake_cgroup.root, "s.scope", limit = 58 * GIB, current = 1 * GIB)
@@ -360,11 +353,9 @@ def test_api_system_memory_reports_the_cgroup_view(fake_cgroup, host, monkeypatc
     assert memory["percent_used"] == pytest.approx(3.4, abs = 0.05)
     tiers = vmh3.h3_diffusers_fit_tiers()
     if tiers:
-        # The picker's RAM tier is the guard's floor: 58 GiB admits the H3 row, as the guard admits the render.
         assert memory["available_gb"] >= tiers[0]["system_ram_gb"]
         floor_gib = tiers[0]["system_ram_gb"]
         _v2(fake_cgroup.root, "s.scope", limit = int((floor_gib - 1) * GIB), current = 0)
-        # A limit under the floor withdraws the row, while the host still reports 1.2 TiB free.
         assert _system_memory(monkeypatch)["available_gb"] < floor_gib
 
 
@@ -397,7 +388,7 @@ def _stat(directory: Path, **counters) -> None:
 
 @reader
 def test_v2_active_file_cache_is_reclaimable(fake_cgroup, host):
-    """Kaggle: twice-read model files sit on active_file; counting them as used shrank headroom 17 -> 3 GiB."""
+    """Kaggle: twice-read model files sit on active_file and must count as reclaimable."""
     fake_cgroup.membership("0::/\n")
     _v2(fake_cgroup.root, "/", limit = 32 * GIB, current = 30 * GIB)
     _stat(
@@ -408,7 +399,7 @@ def test_v2_active_file_cache_is_reclaimable(fake_cgroup, host):
         active_file = 14 * GIB,
         shmem = 0,
     )
-    # 32 - (30 - 1 inactive - 14 active) = 17 GiB, not 32 - (30 - 1) = 3 GiB.
+    # 32 - (30 - 1 inactive - 14 active) = 17 GiB
     assert host_memory.cgroup_headroom_mib() == 17 * 1024
     assert host_memory.usable_host_ram_mib() == 17 * 1024
     assert host_memory.cgroup_limit_mib() == 32 * 1024
@@ -416,7 +407,7 @@ def test_v2_active_file_cache_is_reclaimable(fake_cgroup, host):
 
 @reader
 def test_v2_shmem_is_never_counted_as_free(fake_cgroup, host):
-    """shmem/tmpfs is in ``file`` but on the anon LRU: not droppable."""
+    """shmem/tmpfs is in `file` but on the anon LRU: not droppable."""
     fake_cgroup.membership("0::/\n")
     _v2(fake_cgroup.root, "/", limit = 32 * GIB, current = 28 * GIB)
     _stat(
@@ -430,7 +421,7 @@ def test_v2_shmem_is_never_counted_as_free(fake_cgroup, host):
         active_file = 6 * GIB,
     )
     headroom = host_memory.cgroup_headroom_mib()
-    # 32 - (28 - 2 - 6) = 12 GiB; crediting ``file`` (incl. the 12 GiB shmem) would claim 24 GiB.
+    # 32 - (28 - 2 - 6) = 12 GiB
     assert headroom == 12 * 1024
     assert headroom < (32 - (28 - 20)) * 1024
 
@@ -453,7 +444,6 @@ def test_v2_mapped_dirty_and_writeback_active_pages_are_not_credited(fake_cgroup
 
 @reader
 def test_v2_never_below_the_inactive_only_reading(fake_cgroup, host):
-    """Over-subtraction clamps at zero."""
     fake_cgroup.membership("0::/\n")
     _v2(fake_cgroup.root, "/", limit = 32 * GIB, current = 30 * GIB)
     _stat(fake_cgroup.root, inactive_file = 2 * GIB, active_file = 3 * GIB, file_mapped = 9 * GIB)
@@ -498,7 +488,7 @@ def test_v1_hierarchical_active_file_is_reclaimable_and_shmem_is_not(fake_cgroup
         total_dirty = 0,
         total_writeback = 0,
     )
-    # 16 - (14 - 1 - (6 - 1)) = 8 GiB; total_cache (incl. 2 GiB shmem) would claim 11 GiB.
+    # 16 - (14 - 1 - (6 - 1)) = 8 GiB
     assert host_memory.cgroup_headroom_mib() == 8 * 1024
 
 

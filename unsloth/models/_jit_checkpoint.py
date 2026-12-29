@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TrainingArguments(enable_jit_checkpoint = True) on more than one rank: every rank saves at the same step.
-
-transformers' JITCheckpointCallback (trainer_jit_checkpoint.py) arms a 3 s timer on SIGTERM and checks a per-rank
-flag at on_step_begin / on_pre_optimizer_step / on_step_end / on_epoch_end. A scheduler signals each rank on its
-own, so the timers fire at slightly different times. When one rank's flag flips before a check and another's after
-it, the first rank enters _save_checkpoint (collective under DDP, FSDP2 and native FSDP2) while the second runs the
-next step's collectives: the job hangs and leaves a checkpoint with only the incomplete sentinel. Measured on
-2x T4 (native FSDP2): 21-36 ms between the two signals was enough.
-
-Here the timer only marks the request as pending, and every check first takes the maximum of the pending flags
-over all ranks (one int all_reduce on a CPU gloo group; every rank reaches the same checks in the same order), so
-either every rank saves at that check or none does. A single process keeps transformers' behaviour.
-
-SIGUSR1 requests the same save early: Slurm's `--signal=USR1@<seconds>` sends it ahead of the time limit.
-"""
+"""Ranks must agree on the save step: _save_checkpoint is collective under DDP, FSDP2 and native FSDP2."""
 
 import os
 import signal
@@ -37,7 +23,7 @@ def _world():
 
 
 def _agreement_group(dist):
-    """CPU gloo group: host-side vote, no device sync; collective creation is fine at install."""
+    """A CPU gloo group lets the ranks vote without a device sync."""
     if "gloo" in str(dist.get_backend()).lower():
         return None
     try:
@@ -61,8 +47,7 @@ def _any_rank(dist, flag, group):
 
 def _agree(manager):
     if getattr(manager, "_unsloth_jit_done", False):
-        # After one agreed checkpoint training stops; later timers (another rank's signal, a repeat)
-        # must not start another; all ranks set the flag at the same check and skip the vote.
+        # Training stops after one agreed checkpoint, so later timers must not start another.
         manager.is_checkpoint_requested = False
         return
     pending = bool(getattr(manager, _PENDING, False))
@@ -179,7 +164,6 @@ def _wrap_train_begin(callback):
         return
 
     def on_train_begin(*args, **kwargs):
-        # A later train() call on the same Trainer starts with no checkpoint taken.
         manager = getattr(callback, "jit_manager", None)
         if manager is not None:
             manager._unsloth_jit_done = False
@@ -207,7 +191,7 @@ def _wrap_train_end(callback):
 
 
 def install_jit_checkpoint_agreement(trainer):
-    """Called after Trainer.__init__. True when a JIT checkpoint callback was made rank-agreed."""
+    """Call after Trainer.__init__."""
     if os.environ.get("UNSLOTH_JIT_CHECKPOINT_AGREE", "1") == "0":
         return False
     args = getattr(trainer, "args", None)

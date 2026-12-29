@@ -132,6 +132,12 @@ import { useSystemInfo } from "@/hooks/use-system";
 import { diffusionTrainGuideUrl } from "./diffusion-train-guides";
 import { diffusionTrainingProgress } from "./diffusion-train-progress";
 import { runningTrainingSelection, trainingRunSelection } from "./diffusion-train-restore";
+import {
+  FIRST_FAMILY,
+  type TrainPage,
+  offeredFamilies,
+  trainsOnClips,
+} from "./train-families";
 import { useDiffusionTrainingStatus } from "./use-diffusion-training-status";
 import { type LrScheduler, lrSchedulePreset } from "./diffusion-train-lr-schedule";
 import {
@@ -140,7 +146,6 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 
-// Fallback list for an older backend whose /info reports none, in popularity order.
 type FamilyPreset = {
   name: string;
   label: string;
@@ -149,7 +154,6 @@ type FamilyPreset = {
     rank: number;
     lr: number;
     resolution: number;
-    // A family's recommended run length (MiniMax-H3-Image overfits a style quickly); absent = the panel's 500.
     steps?: number;
     // Both or neither: a warmup count is inert under "constant".
     lrScheduler?: LrScheduler;
@@ -161,7 +165,28 @@ type FamilyPreset = {
   qlora_vram_gb?: number | null;
   note?: string;
   base_specs?: DiffusionTrainableFamily["base_specs"];
+  is_video?: boolean;
 };
+
+const VIDEO_PRESETS: FamilyPreset[] = [
+  {
+    name: FIRST_FAMILY.video,
+    label: "LTX-2.5",
+    base_repos: ["Lightricks/LTX-2.5-Diffusers"],
+    defaults: {
+      rank: 32,
+      lr: 0.0001,
+      resolution: 512,
+      lrScheduler: "constant_with_warmup",
+      lrWarmupSteps: 20,
+    },
+    vram_note: "",
+    params: "22B",
+    qlora_vram_gb: 24,
+    note: "Learns a look from still images, not motion.",
+    is_video: true,
+  },
+];
 
 const FAMILY_PRESETS: FamilyPreset[] = [
   {
@@ -373,6 +398,7 @@ function mergeFamilies(reported?: DiffusionTrainableFamily[]): FamilyPreset[] {
       qlora_vram_gb: r.qlora_vram_gb ?? null,
       note: r.note ?? "",
       base_specs: r.base_specs,
+      is_video: r.is_video,
     });
   }
   return merged;
@@ -416,7 +442,6 @@ function TrainingPresetControl({
   );
 }
 
-/** Apart from the panel: reaching an edge redraws the fade, not the settings. */
 function SettingsScroller({ children }: { children: ReactNode }) {
   const { attach, onScroll, className } = useScrollFades();
   return (
@@ -435,6 +460,7 @@ function SettingsScroller({ children }: { children: ReactNode }) {
 
 interface DiffusionTrainPanelProps {
   active: boolean;
+  page?: TrainPage;
   loadedFamily?: string | null;
   loadedBaseRepo?: string | null;
   familyName: string;
@@ -442,16 +468,14 @@ interface DiffusionTrainPanelProps {
   baseChoice: string;
   onBaseChoiceChange: (repo: string) => void;
   onFamiliesChange?: (families: FamilyPreset[]) => void;
-  // One owner per store: Video keeps its own Train panel mounted, and two would race the saved selection.
+  // One owner per store: Video keeps its Train panel mounted, and two would race the saved selection.
   savedPresets?: boolean;
   onTrainingComplete?: () => void;
   onDeploy?: (args: AdapterDeployRequest) => void;
-  // Video-family adapters bake into the video loader instead; absent = no Deploy for them.
   onDeployVideo?: (args: AdapterDeployRequest) => void;
 }
 
-/** Kept mounted with the page so a long run survives tab switches; polling is gated on `active`.
- *  The pages redraw on every key of a prompt, so the panel is memoized behind stable handlers. */
+/** The panel is memoized behind stable handlers because pages redraw on every prompt keystroke. */
 export function DiffusionTrainPanel(props: DiffusionTrainPanelProps) {
   const latest = useRef(props);
   useLayoutEffect(() => {
@@ -474,6 +498,7 @@ export function DiffusionTrainPanel(props: DiffusionTrainPanelProps) {
 
 const TrainPanel = memo(function TrainPanel({
   active,
+  page = "image",
   loadedFamily,
   loadedBaseRepo,
   onTrainingComplete,
@@ -490,30 +515,41 @@ const TrainPanel = memo(function TrainPanel({
   const [infoLoadState, setInfoLoadState] = useState<
     "idle" | "loading" | "loaded" | "failed"
   >("idle");
-  const families = useMemo(() => mergeFamilies(info?.families), [info?.families]);
+  const reported = Boolean(info?.families?.length);
+  const families = useMemo(
+    () => (page === "video" && !reported ? VIDEO_PRESETS : mergeFamilies(info?.families)),
+    [page, reported, info?.families],
+  );
+  const offered = useMemo(
+    () => offeredFamilies(page, families, familyName),
+    [page, families, familyName],
+  );
 
   const setFamilyName = onFamilyNameChange;
-  // `info` itself is always replaced: rereading it seeds the untouched fields again.
-  const sentFamilies = useRef(families);
+  const sentFamilies = useRef<FamilyPreset[]>([...offered]);
   useEffect(() => {
-    sentFamilies.current = keepSame(sentFamilies.current, families);
+    sentFamilies.current = keepSame(sentFamilies.current, [...offered]);
     onFamiliesChange?.(sentFamilies.current);
-  }, [families, onFamiliesChange]);
+  }, [offered, onFamiliesChange]);
   const family = useMemo(
-    () => families.find((f) => f.name === familyName) ?? families[0],
-    [families, familyName],
+    () => offered.find((f) => f.name === familyName) ?? offered[0],
+    [offered, familyName],
   );
+  useEffect(() => {
+    if (page === "video" && reported && family && family.name !== familyName)
+      setFamilyName(family.name);
+  }, [page, reported, family, familyName, setFamilyName]);
   const reportedFamily = useMemo(
     () => info?.families?.find((f) => f.name === familyName),
     [info?.families, familyName],
   );
-  // sdxl trains the U-Net with mixed_precision; every other family is a DiT using base_precision.
   const isDiT = familyName !== "sdxl";
-  const isH3 = familyName === "minimax-h3";
-  // MiniMax-H3-Image trains on its 6 distilled sampler steps: no shift and no CFG dropout (guidance-distilled).
+  const isH3 = trainsOnClips(familyName);
+  const things = isH3 ? "clips" : "images";
+  // MiniMax-H3-Image trains on 6 distilled sampler steps: no shift or CFG dropout.
   const isH3Image = familyName === "minimax-h3-image";
   const supportsCfgDropout = isDiT && !isH3 && !isH3Image;
-  // H3 shifts its video and audio schedules separately and applies a number to video only: no shared control.
+  // H3 applies a shift number to video only, so it gets no shared control.
   const supportsFlowShift = isDiT && !isH3 && !isH3Image;
   // An EMPTY precision_modes list on a DiT family means this host cannot train it at all (the reason rides in
   // vram_note); only an ABSENT field means an older backend. SDXL reports [] too but is not precision-gated,
@@ -536,15 +572,12 @@ const TrainPanel = memo(function TrainPanel({
   }, [reportedFamily?.precision_modes, familyUntrainable]);
   const supportsCompile = reportedFamily?.supports_compile ?? isDiT;
   const system = useSystemInfo();
-  // MiniMax-H3 rejects nonzero save_steps, so the field is hidden for it.
+  // MiniMax-H3 rejects nonzero save_steps.
   const supportsCheckpoints = reportedFamily?.supports_checkpoints ?? true;
-  // Video families render no previews and REFUSE a nonzero sample_every; an older backend has none at all.
+  // Video families REFUSE a nonzero sample_every.
   const supportsSamples = reportedFamily?.supports_samples ?? false;
-  // Same for buckets: MiniMax-H3 always trains one packed canvas, and an older backend drops the field.
   const supportsBucketing = reportedFamily?.supports_bucketing ?? false;
-  // Same for the batch axis: MiniMax-H3's forward covers ONE packed sequence and its validation REFUSES a batch
-  // above 1 rather than clamping, so a value carried over from another family rejected Start with nothing saying
-  // why. Hidden when the family caps it at 1.
+  // MiniMax-H3 REFUSES a batch above 1, so hide the field when the family caps it at 1.
   const maxBatchSize = reportedFamily?.max_train_batch_size ?? null;
   const batchIsFixed = maxBatchSize != null && maxBatchSize <= 1;
 
@@ -554,7 +587,6 @@ const TrainPanel = memo(function TrainPanel({
   const [dataset, setDataset] = useState<string>(UPLOAD_DATASET);
   const [uploadName, setUploadName] = useState("my-images");
   const [continuationDatasetName, setContinuationDatasetName] = useState<string | null>(null);
-  // a typed name is the user's: a taken one shows the note instead of being replaced.
   const uploadNameEdited = useRef(false);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -586,23 +618,18 @@ const TrainPanel = memo(function TrainPanel({
   const [saveSteps, setSaveSteps] = useState(0);
   const [sampleEvery, setSampleEvery] = useState(0);
   const [samplePromptsText, setSamplePromptsText] = useState("");
-  // 0 keeps every checkpoint; backend default 2.
+  // 0 keeps every checkpoint.
   const [saveTotalLimit, setSaveTotalLimit] = useState(2);
-  // LR schedule. Warmup applies only to non-constant schedules. Seeded from the family, which is
-  // where the flow-matching DiTs' short ramp comes from.
   const [lrScheduler, setLrScheduler] = useState<LrScheduler>("constant");
   const [lrWarmupSteps, setLrWarmupSteps] = useState(0);
   const [gradCheckpoint, setGradCheckpoint] = useState(true);
   const [bucketing, setBucketing] = useState(true);
   const [randomFlip, setRandomFlip] = useState(false);
-  // Only the DiT loops read it, and MiniMax-H3 refuses it: it has no unconditional branch to train.
   const [cfgDropout, setCfgDropout] = useState(0);
   const [loraDropout, setLoraDropout] = useState(0);
   // "default" sends nothing, so each family keeps its own default.
   const [flowShiftMode, setFlowShiftMode] = useState<"default" | "custom">("default");
   const [flowShift, setFlowShift] = useState(3);
-  // sdxl (U-Net) trains in a mixed-precision autocast; the DiT families quantise the frozen base
-  // weights and ignore this.
   const [precision, setPrecision] = useState<"bf16" | "fp16" | "no">("bf16");
   const [basePrecision, setBasePrecision] = useState<
     "nf4" | "bf16" | "int8" | "fp8" | "mxfp8" | "auto"
@@ -619,12 +646,12 @@ const TrainPanel = memo(function TrainPanel({
     system,
   });
   const settingsDirty = useRef(false);
-  // Tracked separately: warmup's control is hidden under "constant", so a stale value is invisible.
+  // Tracked separately: warmup is hidden under "constant", so a stale value is invisible.
   const lrScheduleDirty = useRef(false);
   const precisionDirty = useRef(false);
   // `family` is a new object after every refreshInfo(), so track the base pick by name.
   const baseDirty = useRef(false);
-  // Set only by the user choosing a family or base; a finished run's status may seed the form until then.
+  // Set only by the user's family or base pick; until then a finished run's status may seed the form.
   const modelPickedByUser = useRef(false);
   const seededBaseFamily = useRef<string | null>(null);
 
@@ -633,11 +660,10 @@ const TrainPanel = memo(function TrainPanel({
   const [prevRuns, setPrevRuns] = useState<DiffusionTrainingRunSummary[]>([]);
   const [viewRun, setViewRun] = useState<DiffusionTrainingRunDetail | null>(null);
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
-  // Clamped to the running state at read time so a fresh run never inherits it.
   const [stopRequestedLocal, setStopRequestedLocal] = useState(false);
   const [resumingJobId, setResumingJobId] = useState<string | null>(null);
 
-  // only the newest request may set state: an older one settling late must not undo it.
+  // Only the newest request may set state.
   const infoRequestId = useRef(0);
   const refreshInfo = useCallback(async (): Promise<DiffusionTrainingInfo | null> => {
     const requestId = ++infoRequestId.current;
@@ -655,7 +681,6 @@ const TrainPanel = memo(function TrainPanel({
     }
   }, []);
 
-  // The effect below starts loading; set while rendering, it needs no second draw.
   const [wasActive, setWasActive] = useState(false);
   if (active !== wasActive) {
     setWasActive(active);
@@ -663,12 +688,16 @@ const TrainPanel = memo(function TrainPanel({
   }
 
   // On first activation, load the dataset list and preselect a trainable base.
+  const preselected = useRef(false);
   useEffect(() => {
     if (!active) return;
     void refreshInfo().then((i) => {
+      if (!i) return;
+      const first = !preselected.current;
+      preselected.current = true;
       setDataset((cur) => {
-        if (cur !== UPLOAD_DATASET && i?.datasets.some((d) => d.name === cur)) return cur;
-        return i && i.datasets.length > 0 ? i.datasets[0].name : UPLOAD_DATASET;
+        if (cur === UPLOAD_DATASET ? !first : i.datasets.some((d) => d.name === cur)) return cur;
+        return i.datasets[0]?.name ?? UPLOAD_DATASET;
       });
     });
   }, [active, refreshInfo]);
@@ -694,8 +723,8 @@ const TrainPanel = memo(function TrainPanel({
     [info?.datasets],
   );
   const pendingExamples = useMemo(
-    () => examples.filter((ex) => !importedNames.has(ex.id)),
-    [examples, importedNames],
+    () => (isH3 ? [] : examples.filter((ex) => !importedNames.has(ex.id))),
+    [examples, importedNames, isH3],
   );
 
   const importExample = useCallback(
@@ -734,7 +763,6 @@ const TrainPanel = memo(function TrainPanel({
     family?.name !== familyName && (infoLoadState === "idle" || infoLoadState === "loading");
   useEffect(() => {
     if (!family || familyPending) return;
-    // Compare by name: an info refresh yields a new object but is not a family change.
     if (seededBaseFamily.current !== family.name) {
       seededBaseFamily.current = family.name;
       baseDirty.current = false;
@@ -775,7 +803,7 @@ const TrainPanel = memo(function TrainPanel({
     if (isDiT) setPrecision("bf16");
   }, [isDiT]);
 
-  // Clamp to the current family: baseChoice can briefly hold another family's repo.
+  // baseChoice can briefly hold another family's repo.
   const effectiveBase =
     baseChoice === CUSTOM_BASE || (family?.base_repos ?? []).includes(baseChoice)
       ? baseChoice
@@ -784,7 +812,7 @@ const TrainPanel = memo(function TrainPanel({
   const resolvedBase = (effectiveBase === CUSTOM_BASE ? customBase : effectiveBase).trim();
   const basePrequantized = isDiT && repoIsPrequantized(resolvedBase);
 
-  // A prequantized base cannot use dense precisions; flip to "auto" so the backend does not reject it.
+  // The backend rejects dense precisions on a prequantized base.
   useEffect(() => {
     if (basePrequantized && DENSE_PRECISIONS.has(basePrecision)) {
       precisionDirty.current = false;
@@ -895,11 +923,11 @@ const TrainPanel = memo(function TrainPanel({
   // Seed from a finished run only after the stored preset applies, else applyPresetParams sees a user edit.
   const [presetsSettled, setPresetsSettled] = useState(!savedPresets);
   const markPresetsSettled = useCallback(() => setPresetsSettled(true), []);
-  // Not every control sets a dirty ref (family, toggles), so any edit before presets settle counts.
+  // Not every control sets a dirty ref, so any edit before presets settle counts.
   const editedBeforePresets = useRef(false);
   const trainRailRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // Listens on the scroller natively: its opening tag must carry only className (rail clamp).
+    // Native listener: the scroller's opening tag must carry only className (rail clamp).
     const root = trainRailRef.current?.parentElement;
     if (!root) {
       return;
@@ -934,7 +962,7 @@ const TrainPanel = memo(function TrainPanel({
       if (!presetsReadyRef.current && userEdited) {
         return params;
       }
-      // Default re-seeds from the family as a fresh page does; a named preset owns every field.
+      // Default re-seeds from the family; a named preset owns every field.
       const owned = params !== defaultPresetParams;
       settingsDirty.current = owned;
       lrScheduleDirty.current = owned;
@@ -993,7 +1021,6 @@ const TrainPanel = memo(function TrainPanel({
     [families, setFamilyName, setBaseChoice],
   );
 
-  // After a reload the page defaults to FLUX.1-dev; show the running job's family and base instead, once per job.
   const seededRunJob = useRef<string | null>(null);
   useEffect(() => {
     const jobKey = status?.job_id ?? "";
@@ -1002,9 +1029,11 @@ const TrainPanel = memo(function TrainPanel({
       formUntouched: presetsSettled && !modelPickedByUser.current,
     });
     if (!run) return;
+    const video = families.find((f) => f.name === run.familyName)?.is_video === true;
+    if (page === "video" && !video && !status?.active && status?.status !== "running") return;
     seededRunJob.current = jobKey;
     applyRunSelection(run);
-  }, [status, families, applyRunSelection, presetsSettled]);
+  }, [status, families, page, applyRunSelection, presetsSettled]);
 
   // The backend keeps the terminal status until the next start, so dismissal is local.
   const [dismissedJobId, setDismissedJobId] = useState<string | null>(null);
@@ -1020,7 +1049,6 @@ const TrainPanel = memo(function TrainPanel({
 
   const stopRequested = running && stopRequestedLocal;
 
-  // The run record lands shortly after the terminal status (delayed refetch below).
   const liveRunSummary = useMemo(
     () => prevRuns.find((r) => r.job_id === status?.job_id) ?? null,
     [prevRuns, status?.job_id],
@@ -1036,7 +1064,7 @@ const TrainPanel = memo(function TrainPanel({
 
   // Re-armed in onStart too, so a run notifies even if "running" is never observed.
   const notifiedComplete = useRef(false);
-  // Keyed by job too: a hidden tab skips idle polls, so a run started elsewhere may finish unseen.
+  // Keyed by job too: a hidden tab skips idle polls, so another run may finish unseen.
   const notifiedJobId = useRef<string | null>(null);
   useEffect(() => {
     const producedAdapter =
@@ -1062,8 +1090,7 @@ const TrainPanel = memo(function TrainPanel({
   const continuingUploadName = isDatasetContinuation(uploadName, continuationDatasetName);
   const createsDataset = uploadMode && !continuingUploadName;
   const takenName = createsDataset ? existingDatasetName(uploadName, occupiedDatasets) : null;
-  // A captions-only folder is not in the picker, so the backend explicitly marks safe continuations.
-  // Other unlisted names include Studio's internal dataset storage and must stay blocked.
+  // Captions-only folders are unlisted; only backend-marked ones are safe (others may be Studio internal).
   const takenNameUnlisted =
     takenName !== null && (info?.continuation_dataset_names ?? []).includes(takenName);
   const takenNameMessage = takenNameUnlisted
@@ -1072,13 +1099,12 @@ const TrainPanel = memo(function TrainPanel({
   useEffect(() => {
     if (!uploadMode || continuingUploadName || uploadNameEdited.current) return;
     setUploadName((current) =>
-      existingDatasetName(current, occupiedDatasets)
-        ? freeDatasetName(occupiedDatasets)
+      existingDatasetName(current, occupiedDatasets) || !current.startsWith(`my-${things}`)
+        ? freeDatasetName(occupiedDatasets, things)
         : current,
     );
-  }, [uploadMode, continuingUploadName, occupiedDatasets]);
-  // Trainable items in the picked dataset, images and clips alike. caption_count is the folder
-  // total over both kinds, so every ratio must be against this and not image_count.
+  }, [uploadMode, continuingUploadName, occupiedDatasets, things]);
+  // caption_count covers images and clips, so compare it with this, not image_count.
   const selectedItemCount = selectedDataset ? datasetItemCount(selectedDataset) : 0;
   const fullyCaptioned = Boolean(
     selectedDataset &&
@@ -1111,7 +1137,7 @@ const TrainPanel = memo(function TrainPanel({
         .catch(() => {});
     };
     refetch();
-    // Terminal status can precede the run JSON being written, so refetch again shortly after.
+    // Terminal status can precede the run JSON being written, so refetch shortly after.
     let delayed: ReturnType<typeof setTimeout> | undefined;
     if (status?.status === "completed" || status?.status === "stopped" || status?.status === "error") {
       delayed = setTimeout(refetch, 1500);
@@ -1126,7 +1152,6 @@ const TrainPanel = memo(function TrainPanel({
     try {
       const detail = await getDiffusionTrainingRun(jobId);
       setViewRun(detail);
-      // Opening a run from history points an untouched form at its family and base; a user's own pick stays.
       if (!modelPickedByUser.current) {
         const opened = trainingRunSelection(detail, families);
         if (opened) applyRunSelection(opened);
@@ -1151,7 +1176,7 @@ const TrainPanel = memo(function TrainPanel({
 
   const uploadTo = useCallback(
     async (name: string, picked: File[], createOnly = false) => {
-      if (picked.length === 0) return;  // the picker was cancelled
+      if (picked.length === 0) return;
       if (!name) {
         toast.error("Give the dataset a folder name, e.g. my-style-photos.");
         return;
@@ -1188,7 +1213,6 @@ const TrainPanel = memo(function TrainPanel({
       setUploading(true);
       try {
         const misKeyed = await metadataKeyedOnSubfolders(files);
-        // The tree goes up in slices under the part/byte cap; an unreadable cap stops the upload.
         let maxBytes: number;
         try {
           maxBytes = (await loadUploadLimitSettings({ force: true })).maxUploadSizeBytes;
@@ -1218,12 +1242,11 @@ const TrainPanel = memo(function TrainPanel({
             );
             return;
           }
-          // A case-insensitive dataset root maps "photos" onto "Photos", so fall back to a folded match.
+          // A case-insensitive dataset root maps "photos" onto "Photos".
           const folder =
             known.datasets.find((d) => d.name === name) ??
             known.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
           if (folder) {
-            // Without a listing the check cannot run, so stop the upload.
             let held: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
             try {
               held = await listDiffusionDatasetImages(folder.name);
@@ -1374,7 +1397,7 @@ const TrainPanel = memo(function TrainPanel({
       return;
     }
     if (dataset === UPLOAD_DATASET) {
-      toast.error("Upload your training images first (or pick an existing dataset).");
+      toast.error(`Upload your training ${things} first (or pick an existing dataset).`);
       return;
     }
     if (!outputDir.trim()) {
@@ -1431,11 +1454,10 @@ const TrainPanel = memo(function TrainPanel({
         output_dir: outputDir.trim(),
         instance_prompt: instancePrompt.trim() || undefined,
         resolution,
-        // Epochs mode overrides train_steps on the backend.
         train_steps: durationUnit === "epochs" ? undefined : steps,
         num_epochs: durationUnit === "epochs" ? epochs : undefined,
         learning_rate: learningRate,
-        // Hidden fields are not reset, so send the family cap instead.
+        // Hidden fields are not reset, so send the family cap.
         train_batch_size: effectiveBatchSize,
         gradient_accumulation_steps: gradAccum,
         seed,
@@ -1445,7 +1467,7 @@ const TrainPanel = memo(function TrainPanel({
         lr_scheduler: lrScheduler,
         lr_warmup_steps: lrScheduler === "constant" ? 0 : lrWarmupSteps,
         lora_rank: rank,
-        // Hidden fields are not reset, so send 0 when the family has no checkpoints.
+        // Hidden fields are not reset, so send 0 without checkpoint support.
         save_steps: supportsCheckpoints ? Math.max(0, Math.floor(saveSteps)) : 0,
         sample_every: supportsSamples ? Math.max(0, Math.floor(sampleEvery)) : 0,
         sample_prompts:
@@ -1515,20 +1537,17 @@ const TrainPanel = memo(function TrainPanel({
     poll,
   ]);
 
-  // Re-fetched on click so `can_resume` reflects checkpoints on disk now.
   const onResume = useCallback(
     async (jobId: string) => {
       setResumingJobId(jobId);
       try {
         const detail = await getDiffusionTrainingRun(jobId);
-        // The resumed run trains the record's family and base, so the form shows them, not the page default.
         const resumed = trainingRunSelection(detail, families);
         if (resumed) applyRunSelection(resumed);
         const payload = buildDiffusionResumePayload(detail, {
           hfToken: hfApiToken(getHfToken()) || undefined,
         });
         await startDiffusionTraining(payload);
-        // Only after the start is accepted, so a refusal leaves the history view intact.
         setStopRequestedLocal(false);
         notifiedComplete.current = false;
         setViewRun(null);
@@ -1568,7 +1587,7 @@ const TrainPanel = memo(function TrainPanel({
     [poll],
   );
 
-  // The images loader refuses video bases, so their adapters deploy to the Video page instead.
+  // The images loader refuses video bases.
   const isVideoFamily = useCallback(
     (famName: string) => info?.families?.find((f) => f.name === famName)?.is_video === true,
     [info?.families],
@@ -1604,14 +1623,13 @@ const TrainPanel = memo(function TrainPanel({
       trigger: instancePrompt,
     });
 
-  // For fields no family seeds: editing one must not stop a family switch from reseeding rank / LR / resolution.
+  // Editing fields no family seeds must not stop a family switch reseeding rank/LR/resolution.
   const keepFamilyDefaults = () => {};
   const numberField = (
     label: string,
     value: number,
     set: (n: number) => void,
     fallback: number,
-    // Only Warmup steps passes markDirty, so it does not freeze rank/LR/resolution re-seeding.
     extra?: { min?: number; step?: number; hint?: ReactNode; markDirty?: () => void },
   ) => (
     <div className={fieldClass}>
@@ -1623,7 +1641,7 @@ const TrainPanel = memo(function TrainPanel({
         onChange={(e) => {
           if (extra?.markDirty) extra.markDirty();
           else settingsDirty.current = true;
-          // A real 0 is legal for Seed and warmup steps; only NaN falls back.
+          // A real 0 is legal for Seed and warmup steps.
           const parsed = Number(e.target.value);
           set(Number.isNaN(parsed) ? fallback : parsed);
         }}
@@ -1632,8 +1650,6 @@ const TrainPanel = memo(function TrainPanel({
     </div>
   );
 
-  // Only families with a measured step sweep get a per-family count, scaled to the picked set; the rest keep the
-  // generic hint.
   const familyStepGuidance = stepGuidanceText(
     family?.label ?? familyName,
     reportedFamily?.step_guidance,
@@ -1677,7 +1693,7 @@ const TrainPanel = memo(function TrainPanel({
           >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="create-menu">
             <SelectItem value="steps">Steps</SelectItem>
             <SelectItem value="epochs">Epochs</SelectItem>
           </SelectContent>
@@ -1702,7 +1718,7 @@ const TrainPanel = memo(function TrainPanel({
     return "fp8 (experimental)";
   };
 
-  // Columns key off this pane's width; a cell needs 150px, so 324px for two and 498px for three.
+  // A cell needs 150px, so 324px fits two columns and 498px three.
   const trainingSettings = (
     <div className="@container flex flex-col gap-6">
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 @min-[324px]:grid-cols-2 @min-[498px]:grid-cols-3">
@@ -1756,6 +1772,7 @@ const TrainPanel = memo(function TrainPanel({
           </FieldLabel>
           <Textarea
             value={samplePromptsText}
+            aria-label="Sample prompts"
             placeholder={instancePrompt.trim() || "a photo in mystyle"}
             onChange={(e) => setSamplePromptsText(e.target.value)}
             rows={2}
@@ -1784,7 +1801,7 @@ const TrainPanel = memo(function TrainPanel({
             <SelectTrigger className={selectClass} aria-label="LR schedule">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="create-menu">
               <SelectItem value="constant">Constant</SelectItem>
               <SelectItem value="constant_with_warmup">Constant + warmup</SelectItem>
               <SelectItem value="cosine">Cosine decay</SelectItem>
@@ -1814,7 +1831,7 @@ const TrainPanel = memo(function TrainPanel({
             <SelectTrigger className={selectClass} aria-label="Gradient checkpointing">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="create-menu">
               <SelectItem value="on">On (less VRAM)</SelectItem>
               <SelectItem value="off">Off (faster steps)</SelectItem>
             </SelectContent>
@@ -1833,7 +1850,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Aspect ratio buckets">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="on">On (keep aspect)</SelectItem>
                 <SelectItem value="off">Off (square crop)</SelectItem>
               </SelectContent>
@@ -1852,7 +1869,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Random flip">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="off">Off</SelectItem>
                 <SelectItem value="on">On (mirror images)</SelectItem>
               </SelectContent>
@@ -1884,7 +1901,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Timestep shift">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="default">Default</SelectItem>
                 <SelectItem value="custom">Custom</SelectItem>
               </SelectContent>
@@ -1916,7 +1933,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Base precision">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {precisionModes.map((m) => (
                   <SelectItem
                     key={m}
@@ -1949,7 +1966,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Precision">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="bf16">bf16 (default)</SelectItem>
                 <SelectItem value="fp16">fp16 (older GPUs)</SelectItem>
                 <SelectItem value="no">fp32 (no mixed)</SelectItem>
@@ -1971,7 +1988,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Compile transformer">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="auto">Auto</SelectItem>
                 <SelectItem value="on">On (faster after warmup)</SelectItem>
                 <SelectItem value="off">Off</SelectItem>
@@ -1991,7 +2008,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Block swap">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="off">Off</SelectItem>
                 <SelectItem value="auto">Auto (as few as fit)</SelectItem>
                 <SelectItem value="count">Fixed number of blocks</SelectItem>
@@ -2010,11 +2027,10 @@ const TrainPanel = memo(function TrainPanel({
     </div>
   );
 
-  // overflow-x-hidden: an unset overflow-x computes to auto beside overflow-y-auto, letting a wide
-  // row pan the page sideways on a phone.
+  // overflow-x-hidden: an unset overflow-x computes to auto, letting a wide row pan the page on a phone.
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-5 sm:pr-8 @[50rem]:flex-row @[50rem]:overflow-hidden">
-      <div ref={trainRailRef} className="flex w-full min-w-0 shrink-0 flex-col border-b border-border/60 pl-10 max-sm:pl-5 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width,13rem)+--spacing(8)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0">
+      <div ref={trainRailRef} className="flex w-full min-w-0 shrink-0 flex-col border-b border-border/60 pl-10 max-sm:pl-5 @[50rem]:w-[min(var(--media-rail-width,calc(336px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width,13rem)+--spacing(8)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0">
         <SettingsScroller>
           <div className="mb-1 flex items-start justify-between gap-3">
             <div className="grid min-w-0 gap-1.5">
@@ -2063,8 +2079,8 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Model family">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
-                {families.map((f) => (
+              <SelectContent className="create-menu">
+                {offered.map((f) => (
                   <SelectItem key={f.name} value={f.name}>
                     {f.label}
                   </SelectItem>
@@ -2089,7 +2105,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Base model">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {(family?.base_repos ?? []).map((repo) => (
                   <SelectItem key={repo} value={repo}>
                     {repo}
@@ -2101,6 +2117,7 @@ const TrainPanel = memo(function TrainPanel({
             {effectiveBase === CUSTOM_BASE && (
               <Input
                 value={customBase}
+                aria-label="Base model repo or folder"
                 placeholder="Repo id or local folder"
                 spellCheck={false}
                 onChange={(e) => {
@@ -2128,15 +2145,22 @@ const TrainPanel = memo(function TrainPanel({
               setDropActive(true);
             }}
             onDragLeave={(e) => {
-              // Dragging onto a child fires leave on the parent.
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                 setDropActive(false);
               }
             }}
             onDrop={(e) => void onDrop(e)}
           >
-            <FieldLabel hint="The set the LoRA learns from. 10-50 images is plenty, and captions are optional.">
-              Training images
+            <FieldLabel
+              hint={
+                isH3
+                  ? "The set the LoRA learns from. It learns the sound too, so a clip without any is refused."
+                  : page === "video"
+                    ? "The set the LoRA learns from. This model learns a look from still images, not motion: 10-50 is plenty, and captions are optional."
+                    : "The set the LoRA learns from. 10-50 images is plenty, and captions are optional."
+              }
+            >
+              Training {things}
             </FieldLabel>
             <div className="flex items-center gap-2">
               <Select
@@ -2147,21 +2171,21 @@ const TrainPanel = memo(function TrainPanel({
                     if (ex) void importExample(ex);
                     return;
                   }
-                  // any explicit pick ends a continuation; "Add to it" is the way back in.
+                  // Any explicit pick ends a continuation.
                   setContinuationDatasetName(null);
                   if (v === UPLOAD_DATASET && existingDatasetName(uploadName, occupiedDatasets)) {
                     uploadNameEdited.current = false;
-                    setUploadName(freeDatasetName(occupiedDatasets));
+                    setUploadName(freeDatasetName(occupiedDatasets, things));
                   }
                   setDataset(v);
                   setGridOpen(false);
                 }}
                 disabled={importingId !== null}
               >
-                <SelectTrigger className={cn(selectClass, "flex-1")} aria-label="Training images">
+                <SelectTrigger className={cn(selectClass, "flex-1")} aria-label={`Training ${things}`}>
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="create-menu">
                   {(info?.datasets ?? []).map((d) => (
                     <SelectItem key={d.name} value={d.name}>
                       {d.name} - {datasetItemLabel(d)}
@@ -2177,7 +2201,7 @@ const TrainPanel = memo(function TrainPanel({
                       ))}
                     </SelectGroup>
                   )}
-                  <SelectItem value={UPLOAD_DATASET}>Upload new images...</SelectItem>
+                  <SelectItem value={UPLOAD_DATASET}>{`Upload new ${things}...`}</SelectItem>
                 </SelectContent>
               </Select>
               {!uploadMode && selectedDataset && (
@@ -2232,12 +2256,12 @@ const TrainPanel = memo(function TrainPanel({
             {uploadMode ? (
               <div className={cn(fieldClass, "pb-4")}>
                 <Label className="text-xs font-normal text-muted-foreground">
-                  Name for this set of images
+                  Name for this set of {things}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
                     value={uploadName}
-                    placeholder="my-photos"
+                    placeholder={isH3 ? "my-clips" : "my-photos"}
                     spellCheck={false}
                     onChange={(e) => {
                       uploadNameEdited.current = true;
@@ -2322,8 +2346,11 @@ const TrainPanel = memo(function TrainPanel({
                 )}
                 <p className="text-ui-11 leading-snug text-muted-foreground">
                   {isTauri ? "Pick files or a folder." : "Pick files or a folder, or drop them here."}{" "}
-                  Images, or clips for the video families. A caption file beside one (cat.png and
-                  cat.txt, or cat.mp4 and cat.txt) is read as that item's caption.
+                  {isH3
+                    ? "Clips with sound. A caption file beside one (cat.mp4 and cat.txt) is read as that clip's caption."
+                    : page === "video"
+                      ? "Still images, not clips. A caption file beside one (cat.png and cat.txt) is read as that image's caption."
+                      : "A caption file beside an image (cat.png and cat.txt) is read as its caption."}
                 </p>
               </div>
             ) : (
@@ -2383,18 +2410,22 @@ const TrainPanel = memo(function TrainPanel({
               </FieldLabel>
               <Input
                 value={instancePrompt}
-                placeholder="a photo in mystyle"
+                aria-label="Trigger prompt"
+                placeholder={isH3 ? "a clip in mystyle" : "a photo in mystyle"}
                 onChange={(e) => setInstancePrompt(e.target.value)}
                 className="h-8 text-xs"
               />
             </div>
           )}
           <div className={fieldClass}>
-            <FieldLabel hint="What the finished LoRA is called in the Create tab's picker.">
+            <FieldLabel
+              hint={`What the finished LoRA is called when you pick it on the ${family?.is_video ? "Video" : "Images"} page.`}
+            >
               Adapter name
             </FieldLabel>
             <Input
               value={outputDir}
+              aria-label="Adapter name"
               placeholder="my-style"
               spellCheck={false}
               onChange={(e) => setOutputDir(e.target.value)}
@@ -2692,8 +2723,6 @@ const TrainPanel = memo(function TrainPanel({
                       Export
                     </Button>
                   )}
-                  {/* Only a run stopped short can be continued. Disabled until the run record lands, with the
-                      backend's reason as the tooltip. */}
                   {!completed && status?.job_id && (
                     <Button
                       type="button"

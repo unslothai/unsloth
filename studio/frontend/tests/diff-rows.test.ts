@@ -60,3 +60,11 @@ test("only the words that changed are marked; unlike and very long lines are lef
     assert.deepEqual(words && [cut(before, words.before), cut(after, words.after)], expected);
   }
 });
+
+test("hiding whitespace changes copes with a very long run of changed lines", () => {
+  const run = (sign: string, count: number) => `${sign}0\n`.repeat(count);
+  for (const [removed, added] of [[150_000, 150_000], [1, 200_000]] as const) {
+    const rows = diffRows(`@@ -1,${removed} +1,${added} @@\n${run("-", removed)}${run("+", added).replaceAll("0", "1")}`);
+    assert.equal(withoutWhitespaceChanges(rows).length, rows.length);
+  }
+});

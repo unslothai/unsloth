@@ -1115,6 +1115,7 @@
       "_ASKS_USER": "'(?i)\\\\byour?\\\\b|^\\\\W*(?:(?:does|do|is|are)\\\\s+)?(?:(?:that|this|these|those)(?:\\\\s+\\\\w+)?\\\\s+)?(?:look|sound|seem)s?\\\\s+(?:good|right|ok(?:ay)?|fine)\\\\b|^\\\\W*(?:are\\\\s+we\\\\s+)?(?:ready|good)\\\\s+to\\\\s+(?:go|proceed|continue|apply)\\\\b' flags=34",
       "_ATTR_FUNC_OPEN_RE": "'<function\\\\s+name=\"' flags=32",
       "_BACKTICK_RUN_RE": "'`+' flags=32",
+      "_BARE_JSON_CALL_BEGINS_RE": "'(?:\\\\A|\\\\})[\\\\s;]*(\\\\{)\\\\s*\"(?:name|function)\"\\\\s*:\\\\s*\"([^\"]+)\"' flags=32",
       "_BARE_JSON_NAME_RE": "'\"name\"\\\\s*:\\\\s*\"([^\"]+)\"' flags=32",
       "_BEFORE_LAST_SENTENCE": "'(?s).*(?:[.!?](?=\\\\s)|[。！？\\\\n](?=[^.!?。！？\\\\n]))' flags=48",
       "_BLOCKED_BODY_MASK_RUN_RE": "'\\ue000+' flags=32",
@@ -1158,6 +1159,7 @@
       "_MINIMAX_INVOKE_OPEN_RE": "'<invoke\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\">' flags=32",
       "_MISTRAL_V11_NAME_RE": "'\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*' flags=32",
       "_NARRATION": "'(?i)(?:^|[.!?\\\\n])\\\\s*(?:now\\\\s+)?[a-z]+ing\\\\b(?:[^.!?\\\\n]|[.!?](?=\\\\w))*[.!?…]*\\\\Z|(?:[:…]|\\\\.\\\\.\\\\.)\\\\Z' flags=34",
+      "_NOTICE": "\"(?:\\\\A|\\\\n\\\\n)(?:You\\\\ have\\\\ access\\\\ to\\\\ enabled\\\\ tools\\\\.\\\\ If\\\\ a\\\\ tool\\\\ is\\\\ needed\\\\ to\\\\ satisfy\\\\ the\\\\ user's\\\\ request\\\\ or\\\\ complete\\\\ the\\\\ action\\\\ you\\\\ described,\\\\ call\\\\ (?:an available tool|\\\\S+(?:(?: or|,) \\\\S+)*)\\\\ now\\\\.\\\\ If\\\\ no\\\\ tool\\\\ is\\\\ needed,\\\\ provide\\\\ the\\\\ final\\\\ answer\\\\ and\\\\ follow\\\\ the\\\\ user's\\\\ requested\\\\ format\\\\.|You\\\\ have\\\\ used\\\\ all\\\\ available\\\\ tool\\\\ calls\\\\.\\\\ Based\\\\ on\\\\ everything\\\\ you\\\\ have\\\\ found\\\\ so\\\\ far,\\\\ provide\\\\ your\\\\ final\\\\ answer\\\\ now\\\\.\\\\ Do\\\\ not\\\\ call\\\\ any\\\\ more\\\\ tools\\\\.|The\\\\ previous\\\\ turn\\\\ reached\\\\ the\\\\ context\\\\ limit\\\\ during\\\\ reasoning\\\\.\\\\ Continue\\\\ the\\\\ user's\\\\ task\\\\ from\\\\ the\\\\ progress\\\\ above\\\\.\\\\ Check\\\\ existing\\\\ results\\\\ before\\\\ repeating\\\\ any\\\\ work\\\\.)\\\\s*\\\\Z|\\\\A\\\\d+ more tool call\\\\(s\\\\) in this batch were not executed because [^\\\\n]* you did not receive\\\\.\\\\Z\" flags=32",
       "_ONE_STRING_ARG_CALL_RE": "'\\\\A\\\\s*\\\\{\\\\s*\"name\"\\\\s*:\\\\s*\"([\\\\w.\\\\-]+)\"\\\\s*,\\\\s*\"(?:arguments|parameters)\"\\\\s*:\\\\s*\\\\{\\\\s*\"([A-Za-z_][\\\\w\\\\-]*)\"\\\\s*:\\\\s*\"(.*)\"\\\\s*\\\\}\\\\s*\\\\}\\\\s*\\\\Z' flags=48",
       "_OPEN_CALL_WS_RE": "'\\\\s*' flags=32",
       "_OPEN_FUNCTION_OPENER_RE": "'<function(?:=[\\\\w\\\\.\\\\-]+|\\\\s+name=\"[\\\\w\\\\.\\\\-]+\")>' flags=32",
@@ -1212,6 +1214,7 @@
       "re.compile(\"(?im)(\\\\b(i['\\\\u2019](ll|m going to|m gonna)|i am (going to|gonna)|i will|i shall)\\\\b(?!\\\\s+(?:not|never)\\\\b)(?!\\\\s+\" + _HELP_OFFER + ')|\\\\b(?:let me|allow me)\\\\b(?!\\\\s+(?:not|never|know)\\\\b)(?!\\\\s+' + _SIGN_OFF + ')(?!\\\\s+to\\\\s+' + _HELP_OFFER + \")|(?:^|[.!?]\\\\s+)\\\\s*(?:the\\\\s+)?first\\\\s+step\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+(?:my|our)\\\\s+(?:plan|approach|step)\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+(?:i|we|let['’]?s|let us)\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+\" + _ACTION_VERB + \"\\\\b|\\\\bstep \\\\d+[ \\\\t*_]*(?::[ \\\\t*_\\\\r]*$|(?:[:,.)\\\\u2013\\\\u2014-][ \\\\t*_]*)?(?:\\\\r?\\\\n(?:[ \\\\t]*\\\\r?\\\\n)?[ \\\\t*_#>-]*(?:\\\\d+[.)][ \\\\t*_]*)?)?(?:(?:let['’]?s|let us)\\\\b|\" + _ACTION_VERB + \"\\\\b))|\\\\bhere['\\\\u2019]?s (?:my |the |a )?(?:plan|approach)|\\\\b(?:now i|next i)\\\\b(?!\\\\s+have\\\\b(?!\\\\s+to\\\\b)(?!\\\\s+(?:enough|sufficient|everything|what|all\\\\s+the|a\\\\s+(?:clear|good|full|complete|better)|the\\\\s+(?:\\\\w+\\\\s+)?(?:results?|info(?:rmation)?|data|details|contents?|context|output))\\\\b[^.!?\\\\n]*[.!:…\\\\s]*\\\\Z)))\")": 1,
       "re.compile('\"[\\\\s}\\\\]]*,\\\\s*(?:\"[A-Za-z_][\\\\w\\\\-]*\"|\\\\\\'[A-Za-z_][\\\\w\\\\-]*\\\\\\'|[A-Za-z_][\\\\w\\\\-]*)\\\\s*:')": 1,
       "re.compile('\"name\"\\\\s*:\\\\s*\"([^\"]+)\"')": 1,
+      "re.compile('(?:\\\\A|\\\\})[\\\\s;]*(\\\\{)\\\\s*\"(?:name|function)\"\\\\s*:\\\\s*\"([^\"]+)\"')": 1,
       "re.compile('(?:^|[{,\\\\[])\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:\\\\s*<\\\\|\"\\\\|>')": 1,
       "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]')": 1,
       "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]|call(?<!\\\\wcall)')": 1,
@@ -1292,6 +1295,7 @@
       "re.compile(_DEEPSEEK_OPEN_RE_SRC + '|' + re.escape(_KIMI_SECTION_BEGIN) + '|' + re.escape(_KIMI_CALL_BEGIN) + '|' + re.escape(_MINIMAX_BLOCK_OPEN) + '|' + re.escape(_LFM_CALL_START))": 1,
       "re.compile(_DEEPSEEK_OPEN_RE_SRC)": 1,
       "re.compile(_GEMMA_SLOT + '(\\\\d+)' + _GEMMA_SLOT)": 1,
+      "re.compile(f'(?:\\\\A|\\\\n\\\\n)(?:{re.escape(_ACT_OPENS)}(?:an available tool|\\\\S+(?:(?: or|,) \\\\S+)*){re.escape(_ACT_CLOSES)}|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\\\\s*\\\\Z|\\\\A\\\\d+ more tool call\\\\(s\\\\) in this batch were not executed because [^\\\\n]* you did not receive\\\\.\\\\Z')": 1,
       "re.match(\"[\\\\w'’-]*\", quoted[1:-1])": 1,
       "re.sub('(?s)<think>.*?(?:</think>|\\\\Z)', '', text)": 1
     },
@@ -1394,6 +1398,12 @@
       "_ACTION_VERB": {
         "kind": "assign"
       },
+      "_ACT_CLOSES": {
+        "kind": "assign"
+      },
+      "_ACT_OPENS": {
+        "kind": "assign"
+      },
       "_ASKS_USER": {
         "kind": "assign"
       },
@@ -1404,6 +1414,9 @@
         "kind": "assign"
       },
       "_BARE_JSON_ARGS_KEYS": {
+        "kind": "assign"
+      },
+      "_BARE_JSON_CALL_BEGINS_RE": {
         "kind": "assign"
       },
       "_BARE_JSON_CLASSIFY_KEYS": {
@@ -1751,6 +1764,12 @@
         "kind": "assign"
       },
       "_NONCALL_ARGS_OTHER": {
+        "kind": "assign"
+      },
+      "_NOTICE": {
+        "kind": "assign"
+      },
+      "_NOTICE_ENDS": {
         "kind": "assign"
       },
       "_ONE_STRING_ARG_CALL_RE": {
@@ -2222,6 +2241,11 @@
         "kind": "def",
         "signature": "text: str"
       },
+      "_once": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "pairs: list"
+      },
       "_only_a_code_fence": {
         "decorators": [],
         "kind": "def",
@@ -2478,6 +2502,11 @@
         "kind": "def",
         "signature": "conversation, reply: str | None=None"
       },
+      "bare_calls_alone": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, enabled_tool_names: Optional[set]"
+      },
       "blocked_bare_json_chain_may_continue": {
         "decorators": [],
         "kind": "def",
@@ -2533,15 +2562,30 @@
         "kind": "def",
         "signature": "stripped: str, enabled_tool_names"
       },
+      "no_answer_message": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "*, limit_reached: bool, stopped: bool"
+      },
       "parse_tool_calls_from_text": {
         "decorators": [],
         "kind": "def",
         "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names: Optional[set]=None"
       },
+      "plain_json_calls": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, *, id_offset: int=0, enabled_tool_names: Optional[set]=None"
+      },
       "promotable_gemma_call_pos": {
         "decorators": [],
         "kind": "def",
         "signature": "text: str, enabled_tool_names, start: int=0, *, floor: int=0, streaming: bool=False"
+      },
+      "reads_as_answer": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str"
       },
       "reasoning_cap_spent_message": {
         "decorators": [],
@@ -2592,6 +2636,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "reasoning: str"
+      },
+      "without_loop_notice": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str"
       }
     }
   },

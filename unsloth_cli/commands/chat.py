@@ -67,8 +67,7 @@ def _image_path(argument: str) -> str:
 
 
 def _you_prompt(colors: bool) -> str:
-    # Must go through input(): readline redraws erase text they did not draw. GNU readline wants
-    # \001/\002 around colors; libedit (macOS) prints those literally.
+    # Pass to input() or readline redraws erase it. GNU readline wants \001/\002 around colors; libedit prints them.
     try:
         import readline
     except ImportError:

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows ROCm: SDPA with a head wider than 256 (Gemma 4's global layers) must run on math there,
-since that torch's flash / efficient kernels take it and compute it wrong (Linux on gfx11:
-test_rocm_gfx11_wide_head_sdpa.py). Heads up to 256, other platforms and compiled graphs keep their stock dispatch; Studio's own guard and this one never nest."""
-
 import functools
 import sys
 import threading
@@ -23,8 +19,7 @@ FLAG = "_unsloth_windows_rocm_wide_head_guard"  # Studio's #17960 module checks 
 
 @pytest.fixture
 def stock_sdpa(monkeypatch):
-    """Restore whatever F.scaled_dot_product_attention was, whatever a test installs. On a real
-    Windows ROCm box unsloth already wrapped it at import, so peel guards carrying FLAG first."""
+    """On real Windows ROCm, unsloth already wrapped SDPA at import, so peel guards carrying FLAG."""
     stock = F.scaled_dot_product_attention
     while getattr(stock, FLAG, False) and getattr(stock, "__wrapped__", None) is not None:
         stock = stock.__wrapped__
@@ -41,7 +36,6 @@ def windows_rocm(monkeypatch):
 
 @pytest.fixture
 def cpu_counts_as_gpu(monkeypatch):
-    """Let real CPU tensors take the GPU branch, so the numerics and compile checks run anywhere."""
     monkeypatch.setattr(fixes, "_ROCM_WIDE_HEAD_DEVICE_TYPES", ("cuda", "cpu"))
 
 
@@ -91,7 +85,7 @@ def test_heads_up_to_256_keep_fused_kernels(recorder, monkeypatch, head_dim):
 
 def test_non_gpu_tensors_keep_stock_dispatch(recorder):
     entered, calls, sdpa = recorder
-    q = torch.empty(1, 2, 4, 512)  # CPU: not a guarded device type
+    q = torch.empty(1, 2, 4, 512)
     assert fixes.rocm_wide_head_sdpa(sdpa)(q, q, q) == "out"
     assert entered == [] and len(calls) == 1
 
@@ -105,7 +99,7 @@ def test_install_on_windows_rocm_only(stock_sdpa, monkeypatch):
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
-    monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")  # Windows NVIDIA
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")
     assert fixes.fix_rocm_wide_head_sdpa() is False
     assert F.scaled_dot_product_attention is stock_sdpa
 
@@ -122,7 +116,7 @@ def test_install_wraps_once(stock_sdpa, monkeypatch, hip, version):
     assert wrapped is not stock_sdpa and getattr(wrapped, FLAG) is True
     assert wrapped.__wrapped__ is stock_sdpa
     assert fixes.fix_rocm_wide_head_sdpa() is True
-    assert F.scaled_dot_product_attention is wrapped  # idempotent: no double wrap
+    assert F.scaled_dot_product_attention is wrapped
 
 
 def test_opt_out(stock_sdpa, windows_rocm, monkeypatch):
@@ -132,8 +126,6 @@ def test_opt_out(stock_sdpa, windows_rocm, monkeypatch):
 
 
 def _studio_style_guard(sdpa):
-    """Shape of Studio's core/_rocm_wide_head_sdpa.guard_sdpa: functools.wraps + the shared flag."""
-
     @functools.wraps(sdpa)
     def guarded(q, k, v, *a, **kw):
         return sdpa(q, k, v, *a, **kw)
@@ -157,12 +149,11 @@ def test_studio_guard_first_makes_core_a_noop(stock_sdpa, windows_rocm):
 def test_core_guard_first_makes_studio_a_noop(stock_sdpa, windows_rocm):
     assert fixes.fix_rocm_wide_head_sdpa() is True
     core = F.scaled_dot_product_attention
-    # Studio's guard_sdpa returns its input unchanged when the input carries the flag.
+    # Studio's guard_sdpa returns a flagged input unchanged.
     assert getattr(core, FLAG, False) is True
 
 
 def test_wide_head_matches_math_and_small_head_is_untouched(stock_sdpa, cpu_counts_as_gpu):
-    """Real CPU tensors: the guard's output is bitwise math's; under 256 it is bitwise stock."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     guarded = fixes.rocm_wide_head_sdpa(stock_sdpa)
@@ -222,9 +213,7 @@ def test_compiled_graph_has_no_break_no_extra_recompile_and_runs_math(
 ):
     seq_lens = (8, 8, 9, 16, 33)
     baseline = {d: _frames(seq_lens, d, dynamic) for d in (64, 512)}
-    assert all(
-        n > 0 for n in baseline.values()
-    ), baseline  # something compiled, so equality means something
+    assert all(n > 0 for n in baseline.values()), baseline
     stock_512 = _aten_targets(512)
     assert fixes.fix_rocm_wide_head_sdpa() is True
     # fullgraph=True raises on any graph break; frame counts equal stock = no recompile added.
@@ -234,8 +223,8 @@ def test_compiled_graph_has_no_break_no_extra_recompile_and_runs_math(
     fused = "_scaled_dot_product_flash_attention_for_cpu"
     if not any(fused in t for t in stock_512):
         pytest.skip(reason = "this torch's CPU SDPA never picks its fused kernel at head 512")
-    assert not any(fused in t for t in guarded_512), guarded_512  # traced under the math pin
-    assert any(fused in t for t in guarded_64), guarded_64  # small heads keep the fused kernel
+    assert not any(fused in t for t in guarded_512), guarded_512
+    assert any(fused in t for t in guarded_64), guarded_64
     torch._dynamo.reset()
 
 
@@ -243,13 +232,11 @@ def test_import_time_install_is_wired():
     src = (Path(fixes.__file__).resolve().parent / "_gpu_init.py").read_text(encoding = "utf-8")
     call = "\nfix_rocm_wide_head_sdpa()\n"
     assert call in src
-    # Before anything later in _gpu_init can bind SDPA by value (model modules load after it).
+    # Install before later code in _gpu_init can bind SDPA by value.
     assert src.index(call) < src.index("\nfix_triton_compiled_kernel_missing_attrs()\n")
 
 
 def test_torch_function_modes_still_match_f_sdpa(stock_sdpa, windows_rocm, cpu_counts_as_gpu):
-    """Matchers written `func is F.scaled_dot_product_attention` (diffusers layer_skip, Studio's VAE
-    chunking, tp_native) see the wrapper itself, and their fallthrough still runs on math."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
     from torch.overrides import TorchFunctionMode
 
@@ -306,7 +293,6 @@ def test_compiled_call_restores_the_callers_backends(stock_sdpa, windows_rocm, c
 def test_overlapping_wide_head_calls_restore_the_callers_backends_once(
     windows_rocm, cpu_counts_as_gpu
 ):
-    """Overlapping calls: the 2nd must not see fused kernels; backends return after the last."""
     from torch.nn.attention import _cur_sdpa_kernel_backends
 
     seen = {}
@@ -353,7 +339,6 @@ def _jagged(head_dim):
 
 @pytest.mark.parametrize("head_dim", [64, 512])
 def test_nested_jagged_tensors_keep_working(stock_sdpa, windows_rocm, cpu_counts_as_gpu, head_dim):
-    """Nested jagged tensors route only if __torch_function__ is builtin; else dense refuses."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     assert fixes.fix_rocm_wide_head_sdpa() is True
@@ -392,7 +377,6 @@ def test_nested_jagged_tensors_under_a_mode(stock_sdpa, windows_rocm, cpu_counts
 def test_a_wide_call_entering_after_another_thread_moved_the_flags_still_runs_math(
     windows_rocm, cpu_counts_as_gpu
 ):
-    """Flags are process-wide: a wide call after another thread moved them is pinned to math."""
     from torch.nn.attention import SDPBackend, _cur_sdpa_kernel_backends, _sdpa_kernel
 
     seen = {}
@@ -418,7 +402,7 @@ def test_a_wide_call_entering_after_another_thread_moved_the_flags_still_runs_ma
     held = threading.Thread(target = guarded, args = (q, q, q), kwargs = {"name": "held"})
     held.start()
     assert inside.wait(5)
-    _sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])  # another thread's choice
+    _sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])
     guarded(q, q, q, name = "late")
     release.set()
     held.join(5)

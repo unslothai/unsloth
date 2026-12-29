@@ -4,12 +4,10 @@
 import type { PageResponse } from "./api";
 import type { PageRequest } from "./frame-message";
 
-// Each one holds a connection to Studio until the site answers, and browsers keep 6 per host over
-// HTTP/1.1; shared by every page so some stay free for Studio itself. Then a bounded queue per page.
+// Browsers allow 6 HTTP/1.1 connections per host; leave some for Studio.
 const MAX_RUNNING = 3;
 const MAX_QUEUED = 256;
 let running = 0;
-// A page that starts a request goes to the back, so one busy page can't take every slot.
 const turns = new Set<() => boolean>();
 
 function schedule() {
@@ -22,7 +20,6 @@ function schedule() {
 
 type Job = { id: string; request: PageRequest; controller: AbortController };
 
-/** Each request gets one `reply`, null if it failed; a request the page aborted gets none. */
 export function pageRequests(
   send: (page: string, request: PageRequest, signal: AbortSignal) => Promise<PageResponse>,
   reply: (id: string, answer: PageResponse | null) => void,
@@ -30,7 +27,6 @@ export function pageRequests(
 ) {
   const open = new Map<string, AbortController>();
   const queue: Job[] = [];
-  /** Starts this page's next request; whether more are waiting. */
   const startOne = () => {
     while (queue.length) {
       const job = queue.shift() as Job;
@@ -55,7 +51,6 @@ export function pageRequests(
     return queue.length > 0;
   };
   return {
-    /** `request` null is one the panel won't make: it fails at once. */
     request(id: string, request: PageRequest | null) {
       if (!request || queue.length >= MAX_QUEUED) {
         reply(id, null);
@@ -72,11 +67,10 @@ export function pageRequests(
       const controller = open.get(id);
       controller?.abort();
       open.delete(id);
-      // A queued one leaves the queue, so aborted requests don't fill its bound.
+      // Aborted jobs must not fill the queue.
       const at = queue.findIndex((job) => job.controller === controller);
       if (at >= 0) queue.splice(at, 1);
     },
-    /** The page is gone: end all it asked for, queued or running. */
     stop() {
       for (const controller of open.values()) controller.abort();
       open.clear();

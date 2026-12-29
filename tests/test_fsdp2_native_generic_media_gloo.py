@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 generic media agreement (gloo world of 2): a multimodal model with trainable or
-FSDP-managed parameters outside its language model gets one agreement on its outermost forward
-over every non-text forward input, whatever the encoder is called.
-
-* Fuyu (transformers/models/fuyu/modeling_fuyu.py: FuyuModel.forward takes `image_patches` and runs
-  `vision_embed_tokens` only when it is given, :147-181) with a trainable `vision_embed_tokens`;
-* MusicFlamingo / VoxtralRealtime (transformers/models/musicflamingo/modeling_musicflamingo.py
-  get_audio_features :223-247, voxtral_realtime/modeling_voxtral_realtime.py :897-928): a frozen,
-  replicated audio tower and a sharded `multi_modal_projector` reached only inside
-  get_audio_features;
-
-a mixed batch raises on every rank, naming the inputs; uniform batches train; a text-only model
-installs nothing."""
+"""Media encoders under any name need one agreement over every non-text forward input."""
 
 import multiprocessing
 import os
@@ -53,7 +41,7 @@ class _FuyuLike(nn.Module):
         super().__init__()
         torch.manual_seed(0)
         self.embed_tokens = nn.Embedding(16, 8).requires_grad_(False)
-        self.vision_embed_tokens = nn.Linear(12, 8)  # trainable
+        self.vision_embed_tokens = nn.Linear(12, 8)
         self.language_model = _Decoder()
         self.lm_head = nn.Linear(8, 4)
 
