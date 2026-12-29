@@ -4591,6 +4591,8 @@ export function ChatPage({
   const leaveConnectedModelRef = useRef<(own: ChatModelSwitchTarget) => void>(() => undefined);
   // Layout effect: runs before the notice's passive auto-switch effect in the same commit.
   useLayoutEffect(() => {
+    // Saving a New chat does not open it, so a pick made in it stands.
+    if (noticeOpenKey && shownDraftRef.current?.threadId === noticeOpenKey) return;
     picksAtOpenRef.current = userPickCountRef.current;
   }, [noticeOpenKey]);
   useLayoutEffect(() => {

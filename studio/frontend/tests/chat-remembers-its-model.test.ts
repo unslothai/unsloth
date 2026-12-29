@@ -494,7 +494,7 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   );
   assert.match(
     page,
-    /useLayoutEffect\(\(\) => \{\s*picksAtOpenRef\.current = userPickCountRef\.current;\s*\}, \[noticeOpenKey\]\);/,
+    /useLayoutEffect\(\(\) => \{[^}]*picksAtOpenRef\.current = userPickCountRef\.current;\s*\}, \[noticeOpenKey\]\);/,
   );
   assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
   assert.match(

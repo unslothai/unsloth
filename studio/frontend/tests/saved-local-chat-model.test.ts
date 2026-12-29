@@ -285,6 +285,25 @@ test("a model that loads after its download stays selected, though its chat was 
   assert.equal(openedSince.store.params.checkpoint, CLOUD, "so does a chat opened while it loads");
 });
 
+test("a New chat that gets saved keeps the pick made in it, a chat opened after a pick has none", () => {
+  const effect = slice("useLayoutEffect(() => {\n    // Saving a New chat", "  useLayoutEffect(() => {\n    leftConnectedModelRef");
+  const picksAtOpen = (shown: { threadId: string | null } | null, noticeOpenKey: string | null) => {
+    const scope = {
+      useLayoutEffect: (run: () => void) => run(),
+      shownDraftRef: { current: shown },
+      picksAtOpenRef: { current: 0 },
+      userPickCountRef: { current: 1 },
+      noticeOpenKey,
+    };
+    new Function(...Object.keys(scope), effect)(...Object.values(scope));
+    return scope.picksAtOpenRef.current;
+  };
+  assert.equal(picksAtOpen({ threadId: "chat" }, "chat"), 0, "saved");
+  assert.equal(picksAtOpen({ threadId: "chat" }, "other"), 1);
+  assert.equal(picksAtOpen({ threadId: null }, "chat"), 1, "opened again later");
+  assert.equal(picksAtOpen({ threadId: null }, null), 1, "New chat");
+});
+
 test("opening a saved chat checks its model again when the lists arrive, and never after a pick", () => {
   const leave = slice("leaveConnectedModelRef.current = (own) => {", "[handleCheckpointChange, onDeviceListed");
   assert.match(leave, /store\.clearCheckpoint\(\{ persist: false, preserveChatRuns: true \}\);/);
