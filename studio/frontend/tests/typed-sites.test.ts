@@ -273,7 +273,10 @@ test("every way text gets in, is stored, opened again and judged is covered", ()
   assert.match(readSrc("components/assistant-ui/prompt-enhance-menu.tsx"), /noteOutsideText\(after, typedSitesIn\(before\) \?\? \[\]\)/);
   assert.match(readSrc("features/chat/utils/rich-paste.ts"), /notePastedText\(markdown, plain\)/);
   assert.match(readSrc("features/chat/utils/show-paste.ts"), /noteOutsideText\(text\)/);
-  assert.match(readSrc("features/chat/api/chat-adapter.ts"), /userTypedHost\(request\.host, survivingMessages\)/);
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /userTypedHost\(request\.host, survivingMessages\)/);
+  const save = adapter.slice(adapter.indexOf("await saveStoredChatMessage({"), adapter.indexOf("await createResearchRun({"));
+  assert.match(save, /metadata: \{ \.\.\.storedUserMessage\?\.metadata, \.\.\.userMessage\.metadata\?\.custom \}/);
 });
 
 test("Windows line ends in text from outside make no address the user's own", async () => {
