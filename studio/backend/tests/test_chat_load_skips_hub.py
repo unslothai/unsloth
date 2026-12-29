@@ -230,6 +230,44 @@ def test_a_missing_vision_file_is_fetched(hub, recorded):
     assert hub.fetched == [VISION]
 
 
+@pytest.mark.parametrize("name", [VISION, DRAFTER])
+def test_a_file_whose_download_broke_off_is_fetched_by_the_next_load(hub, monkeypatch, name):
+    hub.files[name] = _gguf()
+    (hub.snapshot / name).unlink(missing_ok = True)
+    answer = huggingface_hub.utils.get_session()._transport.handler
+    cut = True
+
+    def handler(request):
+        if request.url.host == "cdn.example":
+            if cut:
+                raise httpx.ConnectError("cut off", request = request)
+            if not request.url.query:
+                return httpx.Response(403, request = request)
+            return httpx.Response(200, content = hub.files[name], request = request)
+        response = answer(request)
+        if request.method == "HEAD" and request.url.path.endswith(name):
+            size = str(len(hub.files[name]))
+            headers = {**response.headers, "x-linked-size": size, "etag": f'"{name}"'}
+            headers["location"] = "https://cdn.example/blob?signature=1"
+            return httpx.Response(302, headers = headers, request = request)
+        return response
+
+    huggingface_hub.set_client_factory(
+        lambda: httpx.Client(transport = httpx.MockTransport(handler), timeout = 60.0)
+    )
+
+    def fetch(repo, name, *_args, cache_dir, **_kwargs):
+        return huggingface_hub.hf_hub_download(repo, name, cache_dir = cache_dir)
+
+    monkeypatch.setattr(llama_cpp, "hf_hub_download_with_xet_fallback", fetch)
+    assert name not in _pick(hub)[0]
+    cut = False
+    files, _asked = _pick(hub)
+    assert name in files
+    hub.down = httpx.ConnectError
+    assert _pick(hub) == (files, 0)
+
+
 def test_a_vision_file_that_may_be_missing_is_worth_the_longer_waits(hub):
     (hub.snapshot / VISION).unlink()
     hub.down = httpx.ReadTimeout

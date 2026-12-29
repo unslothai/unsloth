@@ -36,8 +36,8 @@ _AGENT_PATH = "/api/agent-harnesses"
 _LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)(?:/revision/([^/]+))?$")
 _TREE = re.compile(r"^/api/models/([^/]+/[^/]+)/tree/([^/]+)(?:/.+)?$")
 _PATHS_INFO = re.compile(r"^/api/models/([^/]+/[^/]+)/paths-info/([^/]+)$")
-_RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/.+$")
-_RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/.+$")
+_RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/(.+)$")
+_RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/(.+)$")
 _FIXED_REVISION = re.compile(r"[0-9a-f]{40}")
 # The body is stored decoded; the rest names a connection or a session.
 _DROPPED_HEADERS = frozenset(
@@ -360,6 +360,14 @@ def _repo_state(repo: str) -> list[dict]:
     return states
 
 
+def _on_disk(url: str, answer: dict, states: list[dict]) -> bool:
+    path = _hub_path(url)
+    _repo, revision, name = (_RESOLVE.match(path) or _RESOLVE_CACHE.match(path)).groups()
+    commit = _commit_of("HEAD", answer) or revision
+    file = os.path.join(commit, *unquote(name).split("/"))
+    return any(file in state["files"] for state in states)
+
+
 def _still_there(record: dict) -> bool:
     for repo, then in record["repos"].items():
         for old, now in zip(then, _repo_state(repo)):
@@ -392,6 +400,14 @@ def _write(session: _Session) -> None:
         repo, revision = asked = _asked_for(method, _hub_path(url))
         if repo not in repos:
             repos[repo] = _repo_state(repo)
+        if (
+            method == "HEAD"
+            and isinstance(session, _ChatSession)
+            and not _on_disk(url, answer, repos[repo])
+        ):
+            # Its download broke off, and the kept address has lost its signature.
+            del answers[key]
+            continue
         if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
             continue
         # paths-info and trees name no commit: pin the one known now, else drop it; no later check could see its update.
