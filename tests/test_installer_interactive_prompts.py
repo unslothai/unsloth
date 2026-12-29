@@ -42,6 +42,7 @@ SCANNED_SCRIPTS = ENTRY_POINTS + (
     "studio/backend/requirements/single-env/patch_metadata.py",
     "studio/systemd/install_user_service.sh",
     "studio/launchd/install_user_agent.sh",
+    "unsloth/_windows_signed_files.py",
 )
 
 # Keyed by (script, question), not line number; never add one just to pass CI.

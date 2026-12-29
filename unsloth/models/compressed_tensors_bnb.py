@@ -1030,6 +1030,16 @@ class _StackPackedExperts:
             return None
 
 
+def finish_layer_before_spill(model, name, finish) -> None:
+    hooks = model.__dict__.setdefault("_unsloth_before_spill", {})
+    if finish is None:
+        hooks.pop(name, None)
+    else:
+        hooks[name] = finish
+    if not hooks:
+        del model.__dict__["_unsloth_before_spill"]
+
+
 def finalize_packed_mxfp4_experts(model) -> int:
     count = 0
     for module in model.modules():
