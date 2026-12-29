@@ -40,7 +40,6 @@ const EDGE = 20;
 const REST = EDGE + 4;
 const OPEN = 400;
 const LIFT = 8;
-const MAX_LIFT = 160;
 const ARRIVE_MS = 1000;
 const BARS = ".create-dock > *, .aui-composer-root, [data-bottom-bar]";
 const HAS_BAR = /^\/(chat|images|video)(\/|$)/;
@@ -94,13 +93,14 @@ function useSpot(path: string) {
         };
         const bottom = beside(size + EDGE, REST) ?? REST;
         const over = beside(OPEN * scale, bottom);
+        const room = window.innerHeight - bottom - 2 * size - EDGE;
         const lift = over === null ? LIFT : over - bottom - size;
         return {
           edge,
           left,
           bottom,
           up: over !== null,
-          lift: lift > MAX_LIFT ? LIFT : Math.max(LIFT, lift),
+          lift: Math.max(LIFT, Math.min(lift, room)),
         };
       };
       let next = from(edge);
