@@ -431,7 +431,7 @@ test("a chat opened before the model arrives does not hand the text to the one b
 const { useRunSettingsStore, openCompareSettings, closeCompareSettings, threadCapturesSampling: holdsSampling, samplingPlace } = await import("../src/features/chat/stores/compare-settings-store.ts");
 
 /** The real footer, as chat-settings-sheet shows it. */
-async function footer(kept: Params | null, qwenThinking: () => Params | null = () => null) {
+async function footer(kept: Params | null, qwenThinking: () => Params | null = () => null, statusDelay?: Promise<void>) {
   const samplingMemory = await import("../src/features/chat/lib/sampling-memory.ts");
   const writes: Array<[string, Params | null]> = [];
   const errors: string[] = [];
@@ -441,7 +441,10 @@ async function footer(kept: Params | null, qwenThinking: () => Params | null = (
       react,
       "react/jsx-runtime": jsxRuntime,
       "@/components/ui/button": { Button: "Button" },
-      "@/features/auth": { authFetch: async () => Response.json({ inference: RECOMMENDED[live().params.checkpoint], supports_reasoning: true }) },
+      "@/features/auth": { authFetch: async () => {
+        await statusDelay;
+        return Response.json({ inference: RECOMMENDED[live().params.checkpoint], supports_reasoning: true });
+      } },
       "@/i18n": { translate: (key: string) => key, useT: () => (key: string) => key },
       "@/lib/format-fastapi-error": {},
       "../api/model-sampling-defaults-api": {
@@ -455,6 +458,7 @@ async function footer(kept: Params | null, qwenThinking: () => Params | null = (
   const openFooter = () => openView(SamplingFooter, () => ({
     store: Object.assign((select: (state: ReturnType<typeof useRunSettingsStore.getState>) => unknown) => select(useRunSettingsStore.getState()), {
       getState: useRunSettingsStore.getState,
+      whenIdle: useRunSettingsStore.whenIdle,
     }),
     notify: { success() {}, error: (text: string) => void errors.push(text) },
     Checkbox: "Checkbox",
@@ -567,6 +571,28 @@ test("Reset during a load changes no other chat opened before the load ends", as
   await elapse(900);
   assert.deepEqual([live().params.temperature, live().params.topP], [1, 0.95]);
 });
+
+for (const action of ["switch chats", "move a slider"]) {
+  test(`Reset does not overwrite settings when I ${action} during the final status read`, async () => {
+    useBoth();
+    openX();
+    const lease = live().beginModelLoading("loading")!;
+    pick(B);
+    let finish!: () => void;
+    const delay = new Promise<void>((resolve) => { finish = resolve; });
+    const view = await footer(null, () => ({ temperature: 0.7 }), delay);
+    await view.click("chatExtras.samplingFooter.reset");
+    arrive(B);
+    live().endModelLoading(lease);
+    await elapse(600);
+    assert.equal(live().params.temperature, 1);
+    if (action === "switch chats") openY();
+    else change({ temperature: 0.3 });
+    finish();
+    await elapse(600);
+    assert.equal(live().params.temperature, 0.3);
+  });
+}
 
 test("Save during a load, then Forget in a panel closed and opened again, saves nothing", async () => {
   useBoth();
