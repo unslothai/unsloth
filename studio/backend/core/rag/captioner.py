@@ -10,6 +10,8 @@ import contextlib
 import logging
 from collections.abc import Callable
 
+from core.inference.usage_cap import LOCAL, ModelCall, refusal
+
 from . import config
 
 logger = logging.getLogger(__name__)
@@ -65,6 +67,15 @@ _IN_PROCESS = "in-process"
 
 
 def vision_endpoint() -> tuple[str, str] | None:
+    endpoint = _loaded_vision_model()
+    return None if endpoint is None or refusal(LOCAL) else endpoint
+
+
+def out_of_tokens() -> str | None:
+    return refusal(LOCAL) if _loaded_vision_model() is not None else None
+
+
+def _loaded_vision_model() -> tuple[str, str] | None:
     try:
         from routes.inference import _peek_inference_backend, get_llama_cpp_backend
 
@@ -173,7 +184,7 @@ def _vision_complete(
         "chat_template_kwargs": _thinking_off_kwargs(),
     }
     try:
-        with _direct_llama_slot():
+        with _direct_llama_slot(), ModelCall(LOCAL, payload) as metered:
             r = httpx.post(
                 f"{base_url}/v1/chat/completions",
                 json = payload,
@@ -182,6 +193,7 @@ def _vision_complete(
                 # trust_env=False: base_url is the loopback backend; skip any HTTP(S)_PROXY.
                 trust_env = False,
             )
+            metered.read_response(r)
             r.raise_for_status()
             text = r.json()["choices"][0]["message"]["content"]
         return text.strip() or None

@@ -1149,6 +1149,7 @@ def _run_llama_phase(
                     llama._llama_update_in_progress = False
                     if runtime_replaced:
                         llama._hip_graphs_off_dirs.clear()
+                        llama._cuda_graphs_off = llama.cuda_hang_stopped = None
                         llama._ctx_checkpoints_off_keys.clear()
                 except Exception:  # pragma: no cover - defensive
                     pass

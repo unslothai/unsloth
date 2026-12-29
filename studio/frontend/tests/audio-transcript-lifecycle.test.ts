@@ -136,7 +136,7 @@ test("leaving the page lets a transcription finish into history; the input card 
   );
   assert.match(
     readSrc("features/audio/audio-page.tsx"),
-    /<AudioActiveProvider value=\{active\}>/,
+    /<AudioPageShownProvider value=\{active\}>/,
   );
   assert.match(
     source,

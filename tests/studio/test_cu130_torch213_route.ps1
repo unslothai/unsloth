@@ -24,7 +24,7 @@ function Get-FunctionAsts([string]$Path, [string[]]$Names) {
 foreach ($text in (Get-FunctionAsts $installPath @(
         "ConvertTo-TorchNumericRelease", "Test-TorchReleaseInWindow",
         "Get-PreviousTorchPin", "Get-TorchIndexLeafName", "Test-Cu130Torch213Platform",
-        "Resolve-Cu130TorchRoute", "Get-UpgradeKeptTorchPin", "Test-RequiresDistAdmitsTorch",
+        "Resolve-Cu130TorchRoute", "Get-UpgradeKeptTorchPin", "Get-TorchRequirementHere", "Test-RequiresDistAdmitsTorch",
         "Test-PypiUnslothAdmitsTorch", "Get-TorchVersionFromDisk", "Test-UvEnvFlag",
         "Get-NewerTorchIndexUrl", "Get-NewerCudaIndexSpecs"))) {
     Invoke-Expression $text
@@ -185,6 +185,10 @@ try {
         @{ r = @("torch==2.13.0"); ok = $true; n = "exact 2.13.0" }
         @{ r = @("torch<2.15", "torch<2.14; extra == 'x'"); ok = $true; n = "extras are ignored" }
         @{ r = @("torch<2.15", "torch>=2.4"); ok = $false; n = "two unconditional specs" }
+        @{ r = @('torch<2.17.0,>=2.4.0; sys_platform != "win32" or platform_machine == "ARM64"', 'torch<2.15.0,>=2.4.0; sys_platform == "win32" and platform_machine != "ARM64"'); ok = $true; n = "one range per platform, as in 2026.12.17" }
+        @{ r = @('torch<2.17.0; sys_platform != "win32"', 'torch<2.13.0; sys_platform == "win32"'); ok = $false; n = "the Windows range decides" }
+        @{ r = @('torch<2.17.0; sys_platform == "linux"'); ok = $false; n = "no range for Windows" }
+        @{ r = @('torch<2.15; python_version >= "3.9"'); ok = $true; n = "an unknown marker term counts" }
         @{ r = @("torch"); ok = $false; n = "bare torch" }
         @{ r = @("torch~=2.13"); ok = $false; n = "unparsed operator" }
         @{ r = @(); ok = $false; n = "no torch requirement" }

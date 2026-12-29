@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import type { GitState } from "../api/project-git-api";
 
 export const PULL_KINDS = ["create", "draft", "manual"] as const;
 export type PullKind = (typeof PULL_KINDS)[number];
@@ -24,6 +25,8 @@ function save(key: string, value: unknown): void {
   } catch {
   }
 }
+
+export const lastGit = new Map<string, GitState>();
 
 const savedDismissed = load(DISMISSED_KEY);
 

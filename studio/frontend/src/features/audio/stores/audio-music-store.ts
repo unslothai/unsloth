@@ -69,8 +69,14 @@ export const useAudioMusicStore = create<AudioMusicState>()(
             source: clip,
             // A new clip's old ranges point at the wrong audio.
             ranges: state.edit.source?.id === clip.id ? state.edit.ranges : [],
-            action: action ?? state.edit.action,
-            prompt: state.edit.prompt.trim() ? state.edit.prompt : clip.name,
+            action:
+              action ??
+              (state.edit.action === "extend" ? null : state.edit.action),
+            prompt:
+              state.edit.prompt.trim() &&
+              state.edit.prompt !== state.edit.source?.name
+                ? state.edit.prompt
+                : clip.name,
           },
         })),
     }),

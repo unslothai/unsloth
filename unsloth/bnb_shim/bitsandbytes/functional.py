@@ -509,7 +509,7 @@ def dequantize_4bit(
 
 # On a CPU a 4-bit step spends most of its time decoding the same frozen weights again. Decoded ones are kept in up to a
 # quarter of the RAM that is free now (counting what they hold), read again several times a second: when free RAM shrinks,
-# kept weights go first. UNSLOTH_BNB_SHIM_CPU_CACHE=0 turns that off.
+# kept weights go first. Training processes on one computer share that quarter. UNSLOTH_BNB_SHIM_CPU_CACHE=0 turns it off.
 _CPU_DENSE = {}  # key -> [reference that dies with the weight, what it was made from, a fingerprint of its packed bytes, decoded weight]
 _CPU_DENSE_USE = {"held": 0, "limit": 0, "checked": None}
 _CPU_DENSE_CHECK_SECONDS = 0.2
@@ -521,7 +521,9 @@ def _free_ram():
 
     free = psutil.virtual_memory().available
     if sys.platform != "win32":
-        return free
+        runtime = sys.modules.get("unsloth_zoo.cpu.runtime")
+        inside = getattr(runtime, "available_ram", lambda: None)()  # knows a container's own limit
+        return free if inside is None else min(free, inside)
     # Windows refuses an allocation once RAM and page file are promised, also while RAM is still free.
     import ctypes
 
@@ -530,6 +532,13 @@ def _free_ram():
     if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         free = min(free, status[4])
     return free
+
+
+def _local_processes():
+    try:
+        return max(1, int(os.environ.get("LOCAL_WORLD_SIZE", "1")))
+    except ValueError:
+        return 1
 
 
 def _out_of_ram(error):
@@ -567,7 +576,7 @@ def _cpu_dense_limit():
         if os.environ.get("UNSLOTH_BNB_SHIM_CPU_CACHE", "1") != "0":
             _forget_freed_weights("stop", None)
             try:
-                use["limit"] = (_free_ram() + use["held"]) // 4
+                use["limit"] = (_free_ram() + use["held"]) // (4 * _local_processes())
             except Exception:
                 pass
         for key in list(_CPU_DENSE):

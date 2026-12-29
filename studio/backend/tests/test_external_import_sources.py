@@ -201,7 +201,10 @@ def test_claude_files_worktrees_with_their_checkout_and_scratch_folders_together
     assert {p.name: sorted(s.stem for s in p.sessions) for p in projects} == expected
 
 
-def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_home, monkeypatch):
+@pytest.mark.parametrize("field", ["instructions", "instructionsFile"])
+def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(
+    claude_home, monkeypatch, field
+):
     cwds = {"s1": SCRATCH, "s2": SCRATCH + "x", "main": "/Users/me/app"}
     for sid, cwd in cwds.items():
         _cwd_session(claude_home, sid, cwd)
@@ -210,14 +213,14 @@ def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_
         run_import(claude.SOURCE)
     old_s1, old_s2, app = (project_id_for(claude.SOURCE, claude.dashed(c)) for c in cwds.values())
     assert studio_db.get_chat_project(app)["name"] == "Claude · app"
-    studio_db.update_chat_project(old_s2, {"instructions": "keep me"})
+    studio_db.update_chat_project(old_s2, {field: "rules.md"})
     studio_db.update_chat_thread(thread_id_for(claude.SOURCE, "main"), {"projectId": None})
     assert run_import(claude.SOURCE).new_chats == 0
     nf = project_id_for(claude.SOURCE, claude.NO_FOLDER_SLUG)
     assert [_thread(claude.SOURCE, s)["projectId"] for s in ("s1", "s2", "main")] == [nf, nf, None]
     assert studio_db.get_chat_project(nf)["name"] == "Claude · No folder"
     assert studio_db.get_chat_project(old_s1) is None
-    assert studio_db.get_chat_project(old_s2) is not None
+    assert studio_db.get_chat_project(old_s2)[field] == "rules.md"
 
 
 def test_a_reimport_that_moves_a_chat_brings_its_files(claude_home, monkeypatch):

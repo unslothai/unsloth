@@ -59,7 +59,7 @@ interface BrowserPrefsState {
   setAskBeforeProgramDownloads: (value: boolean) => void;
   setAnnotationScreenshots: (value: AnnotationScreenshots) => void;
   setChatSide: (value: ChatSide) => void;
-  setDockWidth: (percentage: number) => void;
+  setDockWidth: (percentage: number | null) => void;
   setBlockAds: (value: boolean) => void;
 }
 

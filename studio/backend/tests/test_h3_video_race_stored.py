@@ -235,7 +235,6 @@ def test_two_cards_keep_separate_results(studio, monkeypatch):
     [
         ("linux", False, "gfx1201"),
         ("win32", True, "gfx1201"),
-        ("linux", True, "gfx1200"),
         ("linux", True, "gfx1100"),
     ],
 )

@@ -49,6 +49,11 @@ def _pack(tmp_path, weights, scheme_format):
 
 
 def _load(auto_class, tmp_path):
+    loader.install_packed_expert_loading()
+    if loader._transformers_release() < (5, 13):
+        with pytest.raises(loader._ExpertsWouldBeRandom, match = "drops the scales"):
+            auto_class.from_pretrained(tmp_path, dtype = torch.bfloat16)
+        return None
     model, info = auto_class.from_pretrained(
         tmp_path, dtype = torch.bfloat16, output_loading_info = True
     )
@@ -74,6 +79,8 @@ def test_int8_experts_are_joined(tmp_path, scheme_format):
     model.save_pretrained(tmp_path)
     _pack(tmp_path, load_file(tmp_path / "model.safetensors"), scheme_format)
     got = _load(transformers.AutoModelForCausalLM, tmp_path)
+    if got is None:
+        return
     params, want = dict(got.named_parameters()), dict(model.named_parameters())
     for name in ("gate_up_proj", "down_proj"):
         name = f"model.layers.1.mlp.experts.{name}"
@@ -111,8 +118,10 @@ def test_int8_experts_are_joined_into_turned_stacks(tmp_path):
         for name in [n for n in weights if n.startswith(prefix) and n.split(".")[-1] != "weight"]:
             del weights[name]
     _pack(tmp_path, weights, None)
-    loader.install_packed_expert_loading()
-    got = dict(_load(transformers.AutoModelForImageTextToText, tmp_path).named_parameters())
+    got = _load(transformers.AutoModelForImageTextToText, tmp_path)
+    if got is None:
+        return
+    got = dict(got.named_parameters())
     for prefix, module in experts:
         for name, want in module.named_parameters():
             torch.testing.assert_close(got[f"{prefix}.{name}"], want, rtol = 0, atol = 2e-3)

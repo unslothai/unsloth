@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { isDisplacedChatSelection } from "@/features/chat/lib/displaced-chat-model";
+import "@/i18n/en/surfaces";
+import { translate } from "@/i18n";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
@@ -171,6 +173,7 @@ import {
   useChatRuntimeStore,
   type LoadingModelPick,
 } from "../stores/chat-runtime-store";
+import { endLocalPick, trackLocalPick } from "../utils/local-pick";
 import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   applyActiveModelStatusToStore,
@@ -387,8 +390,6 @@ const MODEL_LOAD_TOAST_CLASSNAMES = {
   content: "gap-0.5 flex-1 min-w-0",
   title: "leading-5",
   description: "mt-0 w-full",
-  cancelButton:
-    "!h-auto !rounded-none !border-0 !bg-transparent !px-1 !text-ui-11 !font-normal !text-muted-foreground hover:!bg-transparent hover:!text-destructive focus-visible:!text-destructive",
 } as const;
 
 const LORA_SUFFIX_RE = /_(\d{9,})$/;
@@ -945,6 +946,14 @@ function pickOf(info: {
   };
 }
 
+function endModelPick(model: { id: string; displayName: string; ggufVariant?: string | null; nativePathToken?: string | null }): void {
+  const { params, clearLoadingModelPick } = useChatRuntimeStore.getState();
+  clearLoadingModelPick(pickOf(model));
+  if (useChatRuntimeStore.getState().params !== params) {
+    toast.info(translate("chatComposer.toast.changesKept", { model: shortModelLabel(model.displayName) }));
+  }
+}
+
 export function useChatModelRuntime() {
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const models = useChatRuntimeStore((state) => state.models);
@@ -1010,7 +1019,7 @@ export function useChatModelRuntime() {
     loadToastIdRef.current = null;
     setLoadToastDismissedState(false);
     if (inFlight) {
-      useChatRuntimeStore.getState().clearLoadingModelPick(pickOf(inFlight));
+      endModelPick(inFlight);
     }
     if (!cancelUnloadPendingRef.current) {
       const lease = loadLifecycleLeaseRef.current;
@@ -1116,7 +1125,7 @@ export function useChatModelRuntime() {
       setLoadToastDismissedState(false);
       if (tid != null) toast.dismiss(tid);
       if (model) {
-        useChatRuntimeStore.getState().clearLoadingModelPick(pickOf(model));
+        endModelPick(model);
       }
       const isCachedOrLocal = model?.isDownloaded || model?.isCachedLora;
       toast.info("Stopping model load", {
@@ -1251,6 +1260,7 @@ export function useChatModelRuntime() {
 
   const invalidatePendingModelSelection = useCallback((): number => {
     modelSelectionIntentEpoch += 1;
+    endLocalPick();
     return modelSelectionIntentEpoch;
   }, []);
 
@@ -2945,8 +2955,10 @@ export function useChatModelRuntime() {
                     previousModelRequiresTrustRemoteCode || trustRemoteCode,
                   approved_remote_code_fingerprint:
                     approvedRemoteCodeFingerprints.get(previousCheckpoint) ?? null,
-                  chat_template_override:
+                  chat_template_override: templateOverrideForEngine(
+                    rollbackState.loadedEngine,
                     rollbackState.loadedChatTemplateOverride,
+                  ),
                   cache_type_kv: rollbackState.loadedKvCacheDtype,
                   mlx_kv_quant: rollbackState.loadedMlxKvQuantRequested,
                   mlx_int8_prefill: rollbackState.loadedMlxInt8PrefillRequested,
@@ -3810,6 +3822,18 @@ export function useChatModelRuntime() {
     ],
   );
 
+  const pickModel = useCallback<typeof selectModel>(
+    (selection) =>
+      trackLocalPick(typeof selection === "string" ? { id: selection } : selection, () =>
+        selectModel(selection),
+      ),
+    [selectModel],
+  );
+  const pickNpuModel = useCallback<typeof loadNpuModel>(
+    (modelPath, reload) => trackLocalPick({ id: modelPath }, () => loadNpuModel(modelPath, reload)),
+    [loadNpuModel],
+  );
+
   const ejectModel = useCallback(async (
     modelId?: string,
     confirmed?: StopRunningChatsDecision,
@@ -3960,8 +3984,8 @@ export function useChatModelRuntime() {
 
   return {
     refresh,
-    selectModel,
-    loadNpuModel,
+    selectModel: pickModel,
+    loadNpuModel: pickNpuModel,
     ejectModel,
     ejectAllModels,
     cancelLoading,

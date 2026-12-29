@@ -1295,6 +1295,27 @@ def _remote_code_tier(cfg: dict | None) -> str | None:
     return min(fits)[3] if fits else None
 
 
+def custom_code_fallback_available(configs: list[dict | None]) -> bool:
+    if not isinstance(configs[-1], dict):
+        return True
+    if not any(map(config_maps_custom_config, configs)):
+        return False
+    # A saving version isn't a minimum. LFM3's conv layers need the RoPE handling in 5.18.
+    for cfg in configs:
+        if not isinstance(cfg, dict) or cfg.get("model_type") not in (
+            "lfm3",
+            "lfm3_vl",
+            "lfm3_omni",
+            "lfm3_audio",
+        ):
+            continue
+        if _remote_code_min_version(cfg) is not None and _remote_code_tier(cfg) is None:
+            latest = None if _latest_tier_disabled() else latest_venv_pinned_version()
+            if _release_tuple(latest or TRANSFORMERS_510_VERSION) < (5, 18, 0):
+                return False
+    return True
+
+
 def _route_remote_code(
     model_name: str,
     cfg: dict | None,

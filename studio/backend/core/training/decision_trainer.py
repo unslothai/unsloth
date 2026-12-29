@@ -582,9 +582,12 @@ def run_decision_training(event_queue: Any, stop_queue: Any, config: dict) -> No
 
 def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> None:
     from core.import_guards import ensure_real_packages
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     ensure_real_packages("unsloth_zoo", "unsloth")
     from unsloth import DecisionTrainer, FastDecisionModel, is_bfloat16_supported
+
+    restore_after_unsloth_import()
 
     import torch
     from huggingface_hub.errors import LocalEntryNotFoundError

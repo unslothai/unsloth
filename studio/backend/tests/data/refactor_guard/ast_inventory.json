@@ -2241,6 +2241,11 @@
         "kind": "def",
         "signature": "text: str"
       },
+      "_once": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "pairs: list"
+      },
       "_only_a_code_fence": {
         "decorators": [],
         "kind": "def",
@@ -2566,6 +2571,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names: Optional[set]=None"
+      },
+      "plain_json_calls": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, *, id_offset: int=0, enabled_tool_names: Optional[set]=None"
       },
       "promotable_gemma_call_pos": {
         "decorators": [],

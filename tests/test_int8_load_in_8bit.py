@@ -190,6 +190,27 @@ def test_a_moe_load_says_once_that_its_experts_stay_16bit(int8_gpu, monkeypatch,
     assert "experts in 16 bit" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("first, enabled", [(True, True), (False, True), (False, False)])
+@pytest.mark.parametrize("fp8_why", [None, "no row-wise fp8"])
+def test_without_the_package_true_takes_fp8_then_llm_int8(
+    wrapped, monkeypatch, capsys, fp8_why, first, enabled
+):
+    from unsloth import bnb_shim
+
+    monkeypatch.setattr(oq, "_int8_auto_reason", lambda *a: "hidden size 1024 is below 2048")
+    monkeypatch.setattr(oq, "_fp8_fallback_reason", lambda *a: fp8_why)
+    monkeypatch.setattr(oq, "_bnb8_unavailable_reason", lambda: "it is not installed")
+    monkeypatch.setattr(oq, "_AUTO_NOTICE", [])
+    monkeypatch.setattr(bnb_shim, "is_shim", lambda module = None: True)
+    monkeypatch.setattr(bnb_shim, "int8_layers_first", lambda: first)
+    monkeypatch.setattr(bnb_shim, "int8_layers_enabled", lambda: enabled)
+    fp8 = fp8_why is None and not first
+    assert wrapped("m", load_in_8bit = True) == (False, not fp8, fp8, None)
+    said = capsys.readouterr().out
+    assert ("loads an fp8 base instead" in said) is fp8
+    assert ("no 8-bit fallback" in said) is (not fp8 and not enabled)
+
+
 def test_auto_kill_switch(wrapped, int8_gpu, monkeypatch):
     monkeypatch.setenv(oq.AUTO_8BIT_ENV, "0")
     assert wrapped("m", load_in_8bit = True, load_in_4bit = False) == (False, True, False, None)
@@ -474,6 +495,7 @@ def _gpu(
 
 @pytest.fixture
 def bnb_missing(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_BNB_SHIM_INT8", "0")
     monkeypatch.setattr(oq, "_bnb8_unavailable_reason", lambda: "it is not installed")
     monkeypatch.setattr(
         oq, "_int8_auto_config_reason", lambda arguments, extra, check_hidden = True: None

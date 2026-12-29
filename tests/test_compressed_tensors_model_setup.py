@@ -466,3 +466,16 @@ def test_an_ignored_tower_that_is_not_loaded_leaves_the_text_layers_quantized():
     ignore = [f"model.{tower}.{layer}" for tower in ("vision_tower", "audio_tower", "mtp")]
     config = _setup_config({"group_0": _FP8_GROUP}, ignore)
     assert _ct_config_for_unsloth(_tree(f"model.{layer}"), config) is config
+
+
+def test_transformers_4_with_the_stub_for_peft_is_left_alone(monkeypatch):
+    import transformers
+
+    from unsloth import import_fixes
+    from unsloth.models.packed_expert_loader import install_packed_expert_loading
+
+    if int(transformers.__version__.split(".")[0]) >= 5:
+        pytest.skip("transformers 5 has the real module")
+    stub = import_fixes._build_transformers_core_model_loading_stub()
+    monkeypatch.setitem(sys.modules, "transformers.core_model_loading", stub)
+    assert install_packed_expert_loading() is False

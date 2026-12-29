@@ -26,7 +26,7 @@ def _read(path: Path) -> str:
 
 
 TRIGGER_LABEL_CLASSES = frozenset({"font-heading", "text-ui-16", "whitespace-nowrap"})
-TRIGGER_NAME_SPAN = '<span className="min-w-0 truncate">{triggerTitle}</span>'
+TRIGGER_NAME_SPAN = '<span title={triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>'
 
 
 SIDEBAR_ACCOUNT_CLASSES = frozenset(

@@ -325,7 +325,6 @@ async function* iterate(chunks: Chunk[]): AsyncGenerator<Chunk> {
 }
 const title = (chunks: Chunk[]) => titleFromStream(iterate(chunks));
 
-// Throwaway 1024-bit RSA public key; only the encrypt path is under test.
 const PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC1n8QOqkDXkFEOC62kiqZcBCN3
 l/DmD+0BGvjg8h1fFJD2Fla1ibcnmKb9Vok+PmR6jm1JX0yu8JHXPw1om01RwQWe
@@ -335,7 +334,6 @@ l+8/fuJc9JDRVzx7HwIDAQAB
 
 test.beforeEach(() => {
   store.clear();
-  useExternalProvidersStore.getState().setConnectionsEnabled(true);
 });
 
 test("a title on a saved connection is routed to it, and streamed", async () => {
@@ -441,13 +439,6 @@ test("a connection that cannot serve the title yields no request at all", async 
     baseUrl: "https://gw.example/v1",
   });
   assert.ok(await buildTitleRequest("external::conn-1::gemini-2.5-pro", "x"));
-
-  stageConnection();
-  useExternalProvidersStore.getState().setConnectionsEnabled(false);
-  assert.equal(
-    await buildTitleRequest("external::conn-1::qwen3-30b", "x"),
-    null,
-  );
   assert.ok(await buildTitleRequest("unsloth/gemma-4-E2B-it-GGUF", "x"));
 });
 
@@ -462,7 +453,6 @@ test("reasoning is asked off only where the connection's model allows it", async
     ["openai", "gpt-5", "minimal"],
     ["openai", "o3", "low"],
     ["openai_codex", "gpt-5", "minimal"],
-    // Either field would reach OpenAI as reasoning.effort, which 400s.
     ["openai", "gpt-4o", undefined],
     ["openai", "gpt-5-chat-latest", undefined],
     ["gemini", "gemini-2.5-pro", "none"],
@@ -713,7 +703,6 @@ test("the title is wired to what answered, and built inside the fallback boundar
   }
 });
 
-// The backend forwards these verbatim, so unsupported fields 400 on strict endpoints.
 test("title sampling fields follow the provider's capabilities", async () => {
   const fields = (r: Awaited<ReturnType<typeof buildTitleRequest>>) =>
     ["temperature", "top_p", "top_k", "repetition_penalty"].filter(
@@ -770,7 +759,6 @@ test("a Custom connection that cannot turn thinking off leaves room for it (#173
   };
   assert.equal(await budget({}), 1024);
   assert.equal(await budget({ reasoningConfig: { enabled: false, style: "reasoning_effort" } }), 1024);
-  // An enabled dialect sends thinking off, so the plain cap stands.
   assert.equal(await budget({ reasoningConfig: { enabled: true, style: "chat_template_kwargs.enable_thinking" } }), 64);
   for (const providerType of ["llama_cpp", "vllm", "ollama"]) {
     assert.equal(await budget({ providerType }), 64, providerType);

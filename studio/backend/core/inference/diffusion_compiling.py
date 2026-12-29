@@ -14,6 +14,7 @@ _TLS = threading.local()
 _OPEN = [0]
 _LOCK = threading.Lock()
 _STATE: dict = {"torch": None, "installed": False, "per_thread": False}
+_WRAPPERS: dict = {}
 
 
 def _session_wrapper(orig: Any) -> Any:
@@ -74,7 +75,17 @@ def is_compiling() -> bool:
     return _STATE["per_thread"] or getattr(_TLS, "depth", 0) > 0 or _OPEN[0] == 0
 
 
+def one_wrapper(make: Any, stock: Any, *args: Any) -> Any:
+    """``make(stock, *args)``, built once: Dynamo guards on the function object, so a new one per load
+    recompiles every block and, after enough loads, passes recompile_limit and drops to eager."""
+    key = (make, stock, *args)
+    wrapper = _WRAPPERS.get(key)
+    if wrapper is None:
+        wrapper = _WRAPPERS.setdefault(key, make(stock, *args))
+    return wrapper
+
+
 if "torch" in sys.modules:
     install()  # Must precede compiles
 
-__all__ = ["install", "is_compiling", "thread_compiling"]
+__all__ = ["install", "is_compiling", "one_wrapper", "thread_compiling"]

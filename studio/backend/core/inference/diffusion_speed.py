@@ -1906,6 +1906,16 @@ def is_compile_failure(exc: BaseException) -> bool:
     return bool(kinds) and isinstance(exc, tuple(kinds))
 
 
+def recompile_limit_hit(exc: BaseException) -> bool:
+    """Dynamo's error past recompile_limit under fullgraph=True, raised before anything ran."""
+    try:
+        import torch
+        kind = getattr(torch._dynamo.exc, "FailOnRecompileLimitHit", None)
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(kind, type) and isinstance(exc, kind)
+
+
 def _drop_tracebacks(exc: BaseException) -> None:
     from .diffusion_vae_oom import drop_tracebacks  # noqa: PLC0415
     drop_tracebacks(exc)
@@ -1918,6 +1928,8 @@ class _CompileGuard:
         self.logger = logger
         self.error: Optional[str] = None
         self.restores: list = []
+        # a wrapper around the blocks handles the recompile limit itself
+        self.passes_limit = False
 
     def fail(self, exc: BaseException, owner: Any) -> None:
         if self.error is None:
@@ -1947,7 +1959,9 @@ class _CompileGuard:
                 try:
                     return compiled(*args, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - reraised unless a compile-time failure
-                    if not is_compile_failure(exc):
+                    if not is_compile_failure(exc) and (
+                        guard.passes_limit or not recompile_limit_hit(exc)
+                    ):
                         raise
                     guard.fail(exc, owner)
                     # The handled exception pins inductor's frames through the retry.

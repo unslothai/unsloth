@@ -135,6 +135,10 @@ def test_rewrite_parses_and_keeps_trl_body(source):
             "return (loss, student_outputs) if return_outputs else loss",
             "return (loss * 2, student_outputs) if return_outputs else loss * 2",
         ),
+        lambda s: s.replace(
+            "        empty_cache()\n",
+            "        loss = loss * self.accelerator.num_processes\n        empty_cache()\n",
+        ),
     ],
 )
 def test_unrecognised_layouts_are_left_to_trl(mutate):
@@ -300,6 +304,155 @@ def test_num_items_in_batch_only_where_trl_uses_it(monkeypatch):
     )
     n = int((inputs["labels"][:, 1:] != -100).sum())
     torch.testing.assert_close(scaled * 1000, local * n, rtol = 1e-5, atol = 1e-8)
+
+
+def _generated(layout_source):
+    space = dict(vars(rl), GKDTrainer = GKDTrainer, empty_cache = lambda: None)
+    exec(
+        "class _Generated(GKDTrainer):\n"
+        + rl.gkd_trainer_compute_loss("compute_loss", layout_source),
+        space,
+    )
+    return space["_Generated"]
+
+
+def _accumulating_trainer(source, student, teacher, **args):
+    trainer = _generated(source).__new__(_generated(source))
+    trainer.__dict__.update(_trainer(0.5, student, teacher).__dict__)
+    trainer.model_accepts_loss_kwargs, trainer.get_tp_size = True, lambda: 1
+    trainer._get_num_items_in_batch = lambda: trainer.get_tp_size()
+    trainer.args = types.SimpleNamespace(n_gpu = 1, **args)
+    return trainer
+
+
+@pytest.mark.parametrize("chunked", ["1", "0"])
+@pytest.mark.parametrize("source", [PROMPT_LAYOUT, SHIFT_LAYOUT])
+def test_every_answer_token_of_an_update_weighs_the_same(source, chunked, monkeypatch):
+    counted = "num_items_in_batch" in inspect.signature(GKDTrainer.generalized_jsd_loss).parameters
+    if source == SHIFT_LAYOUT and chunked == "0" and not counted:
+        pytest.skip("this TRL has no counted loss")
+    monkeypatch.setenv("UNSLOTH_GKD_CHUNKED", chunked)
+    student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
+    trainer = _accumulating_trainer(source, student, teacher)
+    batches = [_inputs(97), _inputs(97)]
+    batches[0]["labels"][:, 10:] = -100
+    # A row with a shorter prompt: its answer starts before the longest prompt of the batch ends.
+    batches[1]["labels"][0, 4:7] = batches[1]["input_ids"][0, 4:7]
+    total = sum((b["labels"] != -100).sum() for b in batches)
+    ids, labels = (torch.cat([b[k] for b in batches]) for k in ("input_ids", "labels"))
+    monkeypatch.setenv("UNSLOTH_RETURN_HIDDEN_STATES", "0")
+    want = GKDTrainer.generalized_jsd_loss(
+        student(ids, None).logits[:, :-1],
+        teacher(ids, None).logits[:, :-1].detach(),
+        labels = labels[:, 1:],
+        beta = 0.5,
+    )
+    got = sum(trainer.compute_loss(student, b, num_items_in_batch = total) for b in batches)
+    torch.testing.assert_close(got.double(), want, rtol = 1e-5, atol = 1e-7)
+    torch.testing.assert_close(
+        *(torch.autograd.grad(loss, student.mix)[0] for loss in (got, want)), rtol = 1e-4, atol = 1e-7
+    )
+
+
+@pytest.mark.parametrize("chunked", ["1", "0"])
+def test_two_ranks_give_the_loss_and_gradient_of_one_process(chunked, monkeypatch):
+    if "num_items_in_batch" not in inspect.signature(GKDTrainer.generalized_jsd_loss).parameters:
+        pytest.skip("this TRL has no counted loss")
+    monkeypatch.setenv("UNSLOTH_GKD_CHUNKED", chunked)
+    student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
+    trainer = _accumulating_trainer(
+        SHIFT_LAYOUT, student, teacher, average_tokens_across_devices = True
+    )
+    inputs = _inputs(97)
+    count = (inputs["labels"][:, 1:] != -100).sum()
+    loss = lambda batch, processes: (
+        setattr(trainer.accelerator, "num_processes", processes)
+        or trainer.compute_loss(student, batch, num_items_in_batch = count)
+    )
+    want = loss(inputs, 1)
+    ranks = [{k: v[rows] for k, v in inputs.items()} for rows in (slice(1), slice(1, 3))]
+    got = sum(loss(batch, 2) for batch in ranks) / 2
+    torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-7)
+    grads = [torch.autograd.grad(x, student.mix)[0] for x in (got, want)]
+    torch.testing.assert_close(*grads, rtol = 1e-4, atol = 1e-7)
+    trainer.args.average_tokens_across_devices = False
+    assert torch.equal(loss(inputs, 2), want)
+
+
+def _two_ranks(monkeypatch, jsd = None):
+    if "num_items_in_batch" not in inspect.signature(GKDTrainer.generalized_jsd_loss).parameters:
+        pytest.skip("this TRL has no counted loss")
+    monkeypatch.setenv("UNSLOTH_RETURN_HIDDEN_STATES", "0")
+    student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
+    trainer = _accumulating_trainer(
+        SHIFT_LAYOUT, student, teacher, average_tokens_across_devices = True
+    )
+    trainer.accelerator.num_processes = 2
+    if jsd is not None:
+        trainer.__class__ = type("Own", (type(trainer),), {"generalized_jsd_loss": jsd})
+    return trainer, student, _inputs(97)
+
+
+def _warmer(*args, **kwargs):
+    return GKDTrainer.generalized_jsd_loss(*args, **{**kwargs, "temperature": 2.0})
+
+
+def _ignores_the_count(
+    *args,
+    num_items_in_batch = None,
+    **kwargs,
+):
+    return GKDTrainer.generalized_jsd_loss(*args, **kwargs)
+
+
+@pytest.mark.parametrize("jsd, factor", [(_warmer, 2), (_ignores_the_count, 1)])
+def test_own_jsd_is_scaled_only_if_it_divides_by_the_count(jsd, factor, monkeypatch):
+    trainer, student, inputs = _two_ranks(monkeypatch, staticmethod(jsd))
+    got = trainer.compute_loss(student, inputs, num_items_in_batch = 100)
+    raw = trainer._unsloth_trl_compute_loss(student, inputs, num_items_in_batch = 100)
+    assert torch.equal(got, factor * raw)
+
+
+def test_returned_outputs_scale_in_training_and_give_the_mean_in_evaluation(monkeypatch):
+    trainer, student, inputs = _two_ranks(monkeypatch)
+    both = lambda items: trainer.compute_loss(
+        student, inputs, return_outputs = True, num_items_in_batch = items
+    )[0]
+    raw = trainer._unsloth_trl_compute_loss(student, inputs, num_items_in_batch = 100)
+    assert torch.equal(both(100), 2 * raw)
+    with torch.no_grad():
+        mean = trainer._unsloth_trl_compute_loss(student, inputs)
+        assert torch.equal(both(100), mean) and torch.equal(both(None), mean)
+        trainer.accelerator.num_processes = 1
+        assert torch.equal(both(100), raw)
+
+
+@pytest.mark.parametrize("counts_tp_once, factor", [(True, 2), (False, 4)])
+def test_tensor_parallel_ranks_follow_the_trainer_count(counts_tp_once, factor, monkeypatch):
+    trainer, _, inputs = _two_ranks(monkeypatch)
+    trainer.accelerator.num_processes, trainer.get_tp_size = 4, lambda: 2
+    if not counts_tp_once:
+        trainer._get_num_items_in_batch = lambda: None
+    layout = {"shift": "shift", "num_items_in_batch": True}
+    assert rl._unsloth_gkd_token_share(trainer, inputs, 100, layout)[1].item() == factor
+
+
+def test_token_share_only_where_the_trainer_does_not_divide():
+    student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
+    layout = {"shift": "prompt", "num_items_in_batch": False}
+    trainer, inputs = _accumulating_trainer(PROMPT_LAYOUT, student, teacher), _inputs(97)
+    n = int((inputs["labels"] != -100).sum())
+    share = lambda items = 100, batch = inputs, layout = layout: rl._unsloth_gkd_token_share(
+        trainer, batch, items, layout
+    )[1]
+    assert share().item() == pytest.approx(n / 100)
+    assert share(None) is None and share(layout = dict(layout, num_items_in_batch = True)) is None
+    assert share(batch = dict(inputs, labels = inputs["input_ids"])) is None
+    trainer.args.average_tokens_across_devices, trainer.accelerator.num_processes = True, 2
+    assert share().item() == pytest.approx(2 * n / 100)
+    assert share(layout = dict(layout, num_items_in_batch = True)).item() == 2
+    trainer.model_accepts_loss_kwargs = False
+    assert share() is None
 
 
 def test_fallbacks_return_none(monkeypatch):

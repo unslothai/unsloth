@@ -4,6 +4,7 @@
 import importlib.util
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 from real_accelerator import has_real_cuda
@@ -164,6 +165,34 @@ def test_graphs_off_region_is_the_cpp_one(monkeypatch):
         layer(x)
     assert calls and set(calls) == {"cpp"}, calls
     assert M.CPP_WRAPPER_STATS == {"regions": 1, "fallbacks": 0}
+
+
+@pytest.mark.parametrize("source", ["attention", "attention_config", "layer_config"])
+def test_softcapped_layers_neither_build_nor_reuse_cpp(monkeypatch, capsys, source):
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "1")
+    M = _load()
+    calls = []
+    monkeypatch.setattr(torch, "compile", _fake_compile(calls))
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    capped, plain = cls(), cls()
+    cap = SimpleNamespace(attn_logit_softcapping = 50.0)
+    capped.self_attn = SimpleNamespace()
+    if source == "attention":
+        capped.self_attn = cap
+    elif source == "attention_config":
+        capped.self_attn.config = cap
+    else:
+        capped.config = cap
+    plain.self_attn = SimpleNamespace(config = SimpleNamespace(attn_logit_softcapping = None))
+    x = torch.randn(2, 4, 8, requires_grad = True)
+    capped(x).sum().backward()
+    assert M.CPP_WRAPPER_STATS["regions"] == 0
+    plain(x).sum().backward()
+    capped(x).sum().backward()
+    assert calls == ["python", "cpp", "python"]
+    assert capsys.readouterr().out.count("softcapped attention") == 1
 
 
 def test_cpp_region_waits_for_a_long_run(monkeypatch, capsys):

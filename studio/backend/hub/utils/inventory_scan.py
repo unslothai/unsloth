@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
+from typing import TYPE_CHECKING, Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
 
 from loggers import get_logger
 from utils.checkpoint_config import (
@@ -61,12 +61,16 @@ from hub.utils.hf_cache_state import (
     iter_repo_cache_dirs,
     latest_snapshot_dir,
     repo_cache_dir_has_incomplete_blobs,
+    snapshot_selection_key,
 )
 from utils.paths.path_utils import (
     drop_appledouble_metadata,
     is_appledouble_metadata,
     is_network_or_device_path,
 )
+
+if TYPE_CHECKING:
+    from hub.utils.download_manifest import Manifest
 
 # App cache mutations invalidate explicitly, so the TTL only bounds staleness from outside edits.
 _HF_CACHE_SCANS_TTL_SECONDS = 15.0
@@ -695,35 +699,33 @@ def _repo_signal_applies_to_snapshot(
     )
 
 
+def _gguf_variant_manifests(
+    repo_id: str,
+    repo_cache_dir: Optional[Path],
+    variant_state = None,
+):
+    from hub.utils import download_manifest
+
+    if variant_state is not None:
+        yield from variant_state.manifests()
+        return
+    hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
+    for variant, _path in download_manifest.iter_variant_manifests(
+        "model", repo_id, hub_cache = hub_cache
+    ):
+        yield (
+            variant,
+            download_manifest.read_manifest("model", repo_id, variant, hub_cache = hub_cache),
+        )
+
+
 def _gguf_variant_manifest_blob_hashes(
     repo_id: str,
     repo_cache_dir: Optional[Path] = None,
     variant_state = None,
 ) -> frozenset[str]:
-    from hub.utils import download_manifest
-
     hashes: set[str] = set()
-    hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
-    if variant_state is not None:
-        manifests = variant_state.manifests()
-    else:
-        manifests = (
-            (
-                variant,
-                download_manifest.read_manifest(
-                    "model",
-                    repo_id,
-                    variant,
-                    hub_cache = hub_cache,
-                ),
-            )
-            for variant, _path in download_manifest.iter_variant_manifests(
-                "model",
-                repo_id,
-                hub_cache = hub_cache,
-            )
-        )
-    for _variant, manifest in manifests:
+    for _variant, manifest in _gguf_variant_manifests(repo_id, repo_cache_dir, variant_state):
         if manifest is None:
             continue
         for expected in manifest.expected_files:
@@ -1763,6 +1765,72 @@ def is_variant_partial(
     )
 
 
+def whole_recorded_copy(
+    repo_id: str,
+    variant: str,
+    repo_cache_dir: Optional[Path],
+    snapshot_dir: Optional[Path] = None,
+    variant_state = None,
+) -> Optional["Manifest"]:
+    """The newest complete copy matching its own record; partial signals only describe the latest attempt."""
+    from hub.utils import download_manifest
+
+    manifest = (
+        variant_state.manifest_for(variant)
+        if variant_state is not None
+        else download_manifest.read_manifest(
+            "model", repo_id, variant, hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
+        )
+    )
+    if manifest is None or manifest.commit_hash is None:
+        return None
+    snapshots = (
+        [snapshot_dir]
+        if snapshot_dir is not None
+        else _manifest_snapshot_dirs("model", repo_id, repo_cache_dir)
+    )
+    recorded = {**manifest.older_copies, manifest.commit_hash: manifest.expected_files}
+    for commit, files in reversed(recorded.items()):
+        own = replace(manifest, commit_hash = commit, expected_files = files)
+        for snapshot in snapshots:
+            if (
+                snapshot.name == commit
+                and download_manifest.verify_against_disk(own, snapshot).ok
+                # A revision published without all of its shards has a record that is short too.
+                and variant.lower() in map(str.lower, complete_snapshot_variants(str(snapshot)))
+            ):
+                return own
+    return None
+
+
+def kept_copy_snapshot(
+    repo_id: str,
+    repo_cache_dir: Path,
+    snapshot_dir: Path,
+    variant_state = None,
+) -> Optional[Path]:
+    """The snapshot to show and load when snapshot_dir holds only what stopped updates left there."""
+    updates = [
+        (variant, manifest)
+        for variant, manifest in _gguf_variant_manifests(repo_id, repo_cache_dir, variant_state)
+        if manifest is not None
+        and snapshot_dir.name in (manifest.commit_hash, *manifest.older_copies)
+    ]
+    if not any(manifest.older_copies for _variant, manifest in updates):
+        return None
+    kept = []
+    for variant, _manifest in updates:
+        copy = whole_recorded_copy(repo_id, variant, repo_cache_dir, variant_state = variant_state)
+        if copy is not None:
+            if copy.commit_hash == snapshot_dir.name:
+                return None
+            kept.append(snapshot_dir.with_name(copy.commit_hash))
+    served = {variant.lower() for variant in complete_snapshot_variants(str(snapshot_dir))}
+    if not kept or served - {variant.lower() for variant, _manifest in updates}:
+        return None
+    return max(kept, key = snapshot_selection_key)
+
+
 def _sibling_snapshot_has_complete_gguf(snapshot_dir: Optional[Path]) -> bool:
     if snapshot_dir is None or snapshot_dir.parent.name != "snapshots":
         return False
@@ -1800,26 +1868,7 @@ def is_gguf_repo_partial(
     complete_here = _completed_gguf_variants(snapshot_dir)
     variants: set[str] = set(complete_here)
     hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
-    if variant_state is not None:
-        manifests = variant_state.manifests()
-    else:
-        manifests = (
-            (
-                variant,
-                download_manifest.read_manifest(
-                    "model",
-                    repo_id,
-                    variant,
-                    hub_cache = hub_cache,
-                ),
-            )
-            for variant, _path in download_manifest.iter_variant_manifests(
-                "model",
-                repo_id,
-                hub_cache = hub_cache,
-            )
-        )
-    for variant, manifest in manifests:
+    for variant, manifest in _gguf_variant_manifests(repo_id, repo_cache_dir, variant_state):
         if manifest is not None:
             variants.add(variant)
     if variant_state is not None:
@@ -1853,6 +1902,8 @@ def is_gguf_repo_partial(
             # A quant whole in the pinned snapshot loads whatever a newer attempt says.
             repo_signal_applies = repo_signal_applies or variant not in complete_here,
             variant_state = variant_state,
+        ) and not whole_recorded_copy(
+            repo_id, variant, repo_cache_dir, variant_state = variant_state
         ):
             has_broken = True
         else:

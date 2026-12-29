@@ -6,15 +6,15 @@ import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "" } = {}) {
+function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "", video = false } = {}) {
+  const started: unknown[] = [];
   const offered: string[] = [];
   const linked: (string | undefined)[] = [];
   const navigations: unknown[] = [];
   const errors: unknown[] = [];
   let epoch = 0;
-  const { editLibraryImage } = loadWithStubs<{
-    editLibraryImage: (navigate: (to: unknown) => Promise<void>, item: unknown) => Promise<void>;
-  }>(new URL("../src/features/library/actions.ts", import.meta.url), {
+  type Open = (navigate: (to: unknown) => Promise<void>, item: unknown) => Promise<void>;
+  const actions = loadWithStubs<{ editLibraryImage: Open; makeVideoFromLibraryImage: Open }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate: {},
     "@/config/env": {},
     "@/features/audio/audio-page-policy": {},
@@ -36,6 +36,9 @@ function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "" } = {}
     "@/stores/image-edit-handoff": {
       useImageEditHandoffStore: { getState: () => ({ offer: (url: string, galleryId?: string) => (offered.push(url), linked.push(galleryId)) }) },
     },
+    "@/stores/video-start-handoff": {
+      useVideoStartHandoffStore: { getState: () => ({ offer: (start: unknown) => started.push(start) }) },
+    },
     "./api": {
       LibraryFileTooLarge: class extends Error {},
       errorMessage: (error: unknown) => String(error),
@@ -49,11 +52,13 @@ function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "" } = {}
     "./file-name": {},
     "./start-chat": {},
   });
-  return editLibraryImage(async (to) => void navigations.push(to), { id, name: "cat.png" }).then(() => ({
+  const open = video ? actions.makeVideoFromLibraryImage : actions.editLibraryImage;
+  return open(async (to) => void navigations.push(to), { id, name: "cat.png" }).then(() => ({
     offered,
     linked,
     navigations,
     errors,
+    started,
   }));
 }
 
@@ -62,6 +67,13 @@ test("Edit image hands the fitted image to the Images page and opens it", async 
   assert.deepEqual(offered, ["data:image/png;base64,AAAA#fit"]);
   assert.deepEqual(navigations, [{ to: "/images" }]);
   assert.deepEqual(errors, []);
+});
+
+test("Make a video hands the fitted image to the Video page instead", async () => {
+  const { offered, started, navigations } = await editLibraryImageWith({ video: true });
+  assert.deepEqual(offered, []);
+  assert.deepEqual(started, [{ dataUrl: "data:image/png;base64,AAAA#fit" }]);
+  assert.deepEqual(navigations, [{ to: "/video" }]);
 });
 
 test("Edit image links the edit to a gallery image, not to a chat's own copy", async () => {
@@ -109,6 +121,7 @@ test("Edit image keeps only the newest click when an earlier read finishes last"
     "@/stores/image-edit-handoff": {
       useImageEditHandoffStore: { getState: () => ({ offer: (url: string) => offered.push(url) }) },
     },
+    "@/stores/video-start-handoff": {},
     "./api": {
       LibraryFileTooLarge: class extends Error {},
       errorMessage: (error: unknown) => String(error),

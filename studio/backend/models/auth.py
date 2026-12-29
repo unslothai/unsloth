@@ -3,10 +3,11 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from auth.storage import (
     MIN_PASSWORD_LENGTH,
+    normalize_denied_permissions,
     normalize_model_allowlist,
     validate_account_username,
 )
@@ -31,6 +32,10 @@ class RefreshTokenRequest(BaseModel):
     refresh_token: str = Field(..., description = "Refresh token from a previous login or refresh")
 
 
+class ProxyLoginRequest(BaseModel):
+    username: str = Field(..., description = "Account shown on the sign-in button")
+
+
 class SessionResponse(BaseModel):
     id: str
     desktop: bool = Field(..., description = "The desktop app on the computer running Unsloth")
@@ -52,6 +57,7 @@ class SignOutOthersResponse(BaseModel):
 class AuthStatusResponse(BaseModel):
     """Indicate whether the seeded admin auth flow is ready."""
 
+    proxy_username: Optional[str] = Field(None, description = "Account offered by the trusted proxy")
     initialized: bool = Field(..., description = "True if the auth database contains a login user")
     default_username: str = Field(
         "unsloth",
@@ -201,6 +207,19 @@ class AccountModelAccessRequest(BaseModel):
         return normalize_model_allowlist(value)
 
 
+class AccountPermissionsRequest(BaseModel):
+    permissions: dict[str, StrictBool] = Field(
+        ...,
+        description = "Permission name -> granted (mcp, training, export); names left out are unchanged",
+    )
+
+    @field_validator("permissions")
+    @classmethod
+    def validate_permissions(cls, value: dict[str, bool]) -> dict[str, bool]:
+        normalize_denied_permissions(value)
+        return value
+
+
 class AccountResponse(BaseModel):
     account_id: str
     username: str
@@ -211,6 +230,7 @@ class AccountResponse(BaseModel):
     setup_status: Optional[Literal["pending", "expired", "password_not_set"]] = None
     model_allowlist: Optional[list[str]] = None
     login_alias: Optional[str] = None
+    permissions: dict[str, bool] = Field(default_factory = dict)
     display_name: Optional[str] = None
     avatar_url: Optional[str] = None
 

@@ -9,7 +9,7 @@ import functools
 import os
 import threading
 from typing import Any, Optional
-from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_compiling import is_compiling as _thread_compiling, one_wrapper
 
 ZIMAGE_FUSED_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_FUSED"
 _MODULE = "diffusers.models.transformers.transformer_z_image"
@@ -237,7 +237,7 @@ def _patch_ff(logger: Any = None) -> bool:
                 )
             return False
         _STATE["ff_stock"] = current
-        cls.forward = _make_ff_forward(current)
+        cls.forward = one_wrapper(_make_ff_forward, current)
     return True
 
 
@@ -436,7 +436,7 @@ def _patch_class(logger: Any = None) -> bool:
                 )
             return False
         _STATE["stock"] = current
-        cls.__call__ = _make_call(current)
+        cls.__call__ = one_wrapper(_make_call, current)
     return True
 
 

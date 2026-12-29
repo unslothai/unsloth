@@ -327,6 +327,10 @@ import {
   runningReplyTail,
   ToolCallsPausedNotice,
 } from "@/features/chat";
+import { useChatIsRefused } from "@/features/token-limit/chat-limit";
+import { LimitBanner } from "@/features/token-limit/limit-banner";
+import { offerStoppedReply } from "@/features/token-limit/stopped-reply";
+import { refreshTokenLimit } from "@/features/token-limit/store";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
 import {
@@ -405,7 +409,7 @@ import {
   PROMPT_QUEUE_STOP_EVENT,
 } from "@/features/chat/utils/prompt-queue-events";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
-import { saveMarkdownAsProjectSource } from "@/features/rag";
+import { filesOutsideProject, saveMarkdownAsProjectSource } from "@/features/rag";
 import {
   CONVERSATION_MARKDOWN_LABEL,
   CONVERSATION_HTML_LABEL,
@@ -422,6 +426,7 @@ import {
   discardQueuedChatRunSettings,
   discardQueuedChatRunSettingsForThread,
   hasPreStreamRunReservation,
+  ownsLocalPick,
   localPromptQueueModelBoundary,
   notifyPromptQueueRunFailed,
   planLocalPromptQueueStop,
@@ -536,7 +541,7 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
-import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
+import { SideChatOriginContext, sendToMainChat, threadOfChat, useThreadOfChat } from "@/features/chat/side-chat-return";
 import { useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
@@ -650,6 +655,7 @@ import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/proj
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
+import { noteSentMessage } from "@/features/chat/utils/typed-sites";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
@@ -729,6 +735,7 @@ function followUpShortcutBehavior(event: {
 // module scope and runningByThreadId let queues survive Composer remounts and advance off-screen.
 type PromptQueueTarget = {
   getDocumentThreadId: () => string | null;
+  getBesideThreadId?: () => string | null;
   getQueueProjectId: () => string | null;
   getRunningThreadIds: () => string[];
   awaitingAnswer: () => boolean;
@@ -971,13 +978,16 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
   }
   const threadId = item.target.getDocumentThreadId();
   try {
-    if (threadId && item.target.usesThreadDocuments) {
-      if (knowledgeBaseUploadCount(threadId) > 0) {
-        return true;
-      }
-      const documents = await listThreadDocuments(threadId);
-      if (documents.some(indexingDocument)) {
-        return true;
+    if (item.target.usesThreadDocuments) {
+      for (const id of [threadId, item.target.getBesideThreadId?.()]) {
+        if (!id) continue;
+        if (knowledgeBaseUploadCount(id) > 0) {
+          return true;
+        }
+        const documents = await listThreadDocuments(id);
+        if (documents.some(indexingDocument)) {
+          return true;
+        }
       }
     }
     for (const kbId of item.target.knowledgeBaseIds) {
@@ -2591,7 +2601,6 @@ export const Thread: FC<{
   );
   const activeThreadId = useShownThreadId();
   const threadId = targetThreadId ?? activeThreadId ?? null;
-  // Turn ticks would count a character chat's hidden turns.
   const inCharacterChat = useInCharacterChat();
   const aui = useAui();
   useThreadForkCounts();
@@ -2827,7 +2836,7 @@ export const Thread: FC<{
             </AuiIf>
           )}
 
-          {inCharacterChat ? null : <TurnNavigator viewportRef={viewportElRef} />}
+          <TurnNavigator viewportRef={viewportElRef} />
 
           {/* Drop-in for ThreadPrimitive.Messages that mounts only the rows near the reader; completeProgressiveMounts mounts all. One shared element per row (#9042), see thread-window.ts. */}
           <ProgressiveMessages
@@ -3507,9 +3516,11 @@ const ComposerAnimated: FC<{
   menuSide?: "top" | "bottom";
   disableQueue?: boolean;
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
+      <LimitBanner threadId={threadKey} />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
@@ -3902,6 +3913,7 @@ const Composer: FC<{
     ({ composer }) => composer.attachments.length > 0,
   );
   const failedFile = useAuiState(({ composer }) => firstFailedFile(composer.attachments));
+  const photoEditFailed = useAuiState(({ composer }) => composer.attachments.some((attachment) => "editFailed" in attachment));
   const failedImageId = useAuiState(({ composer }) =>
     composer.attachments.find(
       (attachment) =>
@@ -3930,7 +3942,7 @@ const Composer: FC<{
       ),
   );
   const composerAttachmentSignature = useAuiState(({ composer }) =>
-    composer.attachments.map((attachment) => attachment.id).join(","),
+    composer.attachments.map(({ id, file }) => `${id}:${file?.size}`).join(","),
   );
   const composerHasFiles = useAuiState(({ composer }) =>
     composer.attachments.some(({ file }) => draftPasteOf(file) === undefined),
@@ -4102,6 +4114,8 @@ const Composer: FC<{
   }, [canOpenRecording, openRecording]);
   // Read at Send time so a send materializing after a project switch is filed where made.
   const projectScope = useChatProjectScope();
+  const sideOrigin = useContext(SideChatOriginContext);
+  const besideThreadId = useThreadOfChat(sideOrigin());
   const promptQueueThreadIds = useMemo(
     () => compactIds([threadListItemId, threadListItemRemoteId, threadId]),
     [threadListItemId, threadListItemRemoteId, threadId],
@@ -4676,19 +4690,24 @@ const Composer: FC<{
       ? pickedKbIds(chatStateAtQueueStart.ragSource)
       : [];
     let deferModelResolution =
-      chatStateAtQueueStart.modelLoading &&
-      parseExternalModelId(
-        chatStateAtQueueStart.loadingModelPick &&
-        !chatStateAtQueueStart.loadingModelPick.selectionSuperseded
-          ? chatStateAtQueueStart.loadingModelPick.id
-          : chatStateAtQueueStart.params.checkpoint,
-      ) === null;
+      (chatStateAtQueueStart.localPick?.state === "loading" &&
+        ownsLocalPick(chatStateAtQueueStart.localPick, initialRunningThreadIds, chatStateAtQueueStart.activeThreadId) &&
+        parseExternalModelId(chatStateAtQueueStart.params.checkpoint) !== null) ||
+      (chatStateAtQueueStart.modelLoading &&
+        parseExternalModelId(
+          chatStateAtQueueStart.loadingModelPick &&
+          !chatStateAtQueueStart.loadingModelPick.selectionSuperseded
+            ? chatStateAtQueueStart.loadingModelPick.id
+            : chatStateAtQueueStart.params.checkpoint,
+        ) === null);
+    const chatOwned = withChatOwnedSettings(chatStateAtQueueStart);
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
       withChatMaxTokens(chatStateAtQueueStart, currentState.remoteId ?? currentState.id),
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
-        chatThinking: withChatOwnedSettings(chatStateAtQueueStart).reasoningEnabled,
+        chatThinking: chatOwned.reasoningEnabled,
+        chatOwned,
         modelIntent: persistChatModelSelection.intent(),
       },
     );
@@ -4780,6 +4799,7 @@ const Composer: FC<{
         const state = getThreadListItemState();
         return state?.remoteId ?? referenceThreadId ?? initialDocumentThreadId;
       },
+      getBesideThreadId: () => threadOfChat(sideOrigin()),
       getRunningThreadIds: () => {
         return getQueueThreadIds();
       },
@@ -4992,7 +5012,7 @@ const Composer: FC<{
       },
     };
     return target;
-  }, [aui, detached, referenceThreadId]);
+  }, [aui, detached, referenceThreadId, sideOrigin]);
   useEffect(() => {
     promptQueueCaptures.set(composerIdentity, createPromptQueueTarget);
     return () => {
@@ -5065,8 +5085,14 @@ const Composer: FC<{
       void createPromptQueueTarget()
         .then((target) => {
           const currentQueueSettings = useChatRuntimeStore.getState();
+          const pickBeingChecked =
+            currentQueueSettings.localPick?.state === "loading" &&
+            !currentQueueSettings.modelLoading &&
+            parseExternalModelId(currentQueueSettings.params.checkpoint) !== null &&
+            target && ownsLocalPick(currentQueueSettings.localPick, target.getRunningThreadIds(), currentQueueSettings.activeThreadId);
           const modelBoundaryInvalidated = target
-            ? shouldAbortPendingQueueForModelBoundary({
+            ? pickBeingChecked ||
+              shouldAbortPendingQueueForModelBoundary({
                 capturedGeneration:
                   reservation.localModelBoundaryGeneration,
                 usesLocalModel: target.usesLocalModel,
@@ -5421,8 +5447,8 @@ const Composer: FC<{
   }, [aui, cancelQueuedSend, failedImageId]);
 
   useEffect(() => {
-    if (failedFile && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
-  }, [cancelQueuedSend, failedFile]);
+    if ((failedFile || photoEditFailed) && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
+  }, [cancelQueuedSend, failedFile, photoEditFailed]);
   const failuresSeenRef = useRef({ chat: browserChat, failed: projectFilesFailed });
   useEffect(() => {
     const seen = failuresSeenRef.current;
@@ -5435,6 +5461,7 @@ const Composer: FC<{
     (
       waitingOn:
         | "files"
+        | "photo"
         | "indexing"
         | "images"
         | "audio"
@@ -5448,6 +5475,8 @@ const Composer: FC<{
       const title =
         waitingOn === "running"
           ? translate("chatComposer.toast.waitingForResponse")
+          : waitingOn === "photo"
+            ? translate("chatComposer.toast.waitingForPhoto")
           : waitingOn === "files"
             ? translate("chatComposer.waitingForDocuments")
           : waitingOn === "images"
@@ -5511,7 +5540,8 @@ const Composer: FC<{
       return;
     }
     if (hasRunningAttachments) {
-      enqueueSend("files");
+      const running = aui.composer().getState().attachments.filter(({ status }) => status.type === "running");
+      enqueueSend(running.length > 0 && running.every(({ type }) => type === "image") ? "photo" : "files");
       return;
     }
     if (
@@ -5542,6 +5572,7 @@ const Composer: FC<{
     sendWithoutFailedFiles,
     isComposingRef,
     enqueueSend,
+    aui,
   ]);
 
   const shouldBlockSend = useCallback(
@@ -5566,12 +5597,12 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
+    const chatStateAtSend = useChatRuntimeStore.getState();
+    const { localPick, activeThreadId, activeThreadEpoch } = chatStateAtSend;
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: captureUnsent(),
-      usesLocalModel:
-        parseExternalModelId(
-          useChatRuntimeStore.getState().params.checkpoint,
-        ) === null,
+      usesLocalModel: parseExternalModelId(chatStateAtSend.params.checkpoint) === null,
+      picker: { localPick, activeThreadId, activeThreadEpoch },
       cancel: (reservedThreadIds) => {
         if (preStreamRunReservationRef.current === reservationToken) {
           preStreamRunReservationRef.current = null;
@@ -5596,13 +5627,16 @@ const Composer: FC<{
       cancelAudioUpload();
       const sentText = aui.composer().getState().text;
       // Stamp before send() awaits attachments; see utils/chat-thread-creation-claim.ts.
-      const chatStateAtSend = useChatRuntimeStore.getState();
+      // Saved with the model selected before the pick, a new chat would open on that one again.
+      const pickedHere =
+        localPick?.state === "loading" &&
+        (localPick.threadId === null || preStreamThreadIds.includes(localPick.threadId));
       claimThreadCreation(preStreamThreadIds, {
         projectId: projectScope,
         incognito: chatStateAtSend.incognito,
         memoryOff: chatStateAtSend.draftMemoryOff.includes(""),
-        modelId: chatStateAtSend.params.checkpoint ?? "",
-        modelGgufVariant: chatStateAtSend.activeGgufVariant,
+        modelId: pickedHere ? localPick.id : (chatStateAtSend.params.checkpoint ?? ""),
+        modelGgufVariant: pickedHere ? localPick.ggufVariant : chatStateAtSend.activeGgufVariant,
         createdAt: Date.now(),
       });
       const form = formRef.current;
@@ -6611,10 +6645,11 @@ const Composer: FC<{
       <ThreadDocumentsBar
         threadId={referenceThreadId}
         besideProjectId={detached ? projectScope : undefined}
+        besideThreadId={besideThreadId}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, detached, projectScope, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, besideThreadId, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -7087,11 +7122,7 @@ const WebSearchToggle: FC = () => {
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null
@@ -7348,11 +7379,7 @@ const ComposerToolsMenu: FC<{
   );
   const [skillsSwitchOn] = useSkillsSwitch();
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null
@@ -7458,7 +7485,7 @@ const ComposerToolsMenu: FC<{
       const byRecent = [...rows].sort((a, b) => b.updatedAt - a.updatedAt);
       const pinnedIds = usePlusMenuPrefsStore.getState().pinnedPromptIds;
       const pinned = byRecent.filter((p) => pinnedIds.includes(p.id));
-      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.slice(0, 3));
+      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.filter((p) => !p.kind).slice(0, 3));
     } catch {
       // Clear on error: a stale list row would run its cached items.
       if (seq === recentSeqRef.current) setRecentPrompts([]);
@@ -8659,13 +8686,14 @@ function useContinuation() {
     [metadata, partial, thoughtSignature, thoughtParts, answerParts],
   );
   const stamped = readIncompleteInfo(metadata);
-  // An interrupted tool-calling turn hands its finished rounds to the sibling run; a Gemini ledger replays its own.
+  const cutShort =
+    stamped?.reason === "interrupted" || stamped?.reason === "token_limit";
   const toolTurn = useMemo(
     () =>
-      stamped?.reason === "interrupted" && geminiReplayTurns.length === 0
+      cutShort && geminiReplayTurns.length === 0
         ? splitInterruptedToolTurn(messageContent)
         : null,
-    [stamped?.reason, messageContent, geminiReplayTurns],
+    [cutShort, messageContent, geminiReplayTurns],
   );
   const resumed = useMemo(() => {
     if (!toolTurn) return { partial, reasoning };
@@ -8780,6 +8808,28 @@ function useContinuation() {
   };
 }
 
+const GoOnButton: FC<{ retry?: boolean; onClick: () => unknown }> = ({ retry, onClick }) => {
+  const t = useT();
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      className="shrink-0 gap-1.5 text-xs"
+      onClick={() => {
+        onClick();
+      }}
+    >
+      {retry ? (
+        <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
+      ) : (
+        <QueueResumeIcon className="size-3.5" />
+      )}
+      <span>{t(retry ? "messageActions.retry" : "messageActions.resume")}</span>
+    </Button>
+  );
+};
+
 const ContinueMessageBar: FC = () => {
   const isLast = useAuiState(({ message }) => message.isLast);
   if (!isLast) {
@@ -8795,6 +8845,25 @@ const ContinueMessageBarForLastMessage: FC = () => {
     useContinuation();
 
   const resumable = Boolean(reason) && canResume;
+
+  const atTokenLimit = reason === "token_limit";
+  const refused = useChatIsRefused() && atTokenLimit;
+  const chatActive = useChatActive();
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
+  const reloadUnavailable = useContext(ReplyReloadUnavailableContext) !== undefined;
+  const retryable = atTokenLimit && !resumable && !reloadUnavailable;
+  const goOn = useCallback(
+    () => (resumable ? startContinuation() : retryable ? aui.message().reload() : undefined),
+    [aui, resumable, retryable, startContinuation],
+  );
+  const offered = atTokenLimit && chatActive;
+  useEffect(
+    () => (offered ? offerStoppedReply(threadKey, goOn) : undefined),
+    [offered, threadKey, goOn],
+  );
+  useEffect(() => {
+    if (atTokenLimit) void refreshTokenLimit();
+  }, [atTokenLimit, messageId]);
 
   const remedy = reason ? incompleteRemedyKey(reason) : null;
 
@@ -8863,7 +8932,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     runThreadId,
   ]);
 
-  if (!reason || (!remedy && !resumable)) {
+  if (!reason || (!remedy && !resumable && !atTokenLimit)) {
     return null;
   }
   if (autoContinuing) {
@@ -8880,21 +8949,9 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {remedy && !(reason === "repeating" && resumable) ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="shrink-0 gap-1.5 text-xs"
-          onClick={() => {
-            startContinuation();
-          }}
-        >
-          <QueueResumeIcon className="size-3.5" />
-          {/* Label is not bare text: that left the icon as last element, losing its margin to the message's reset. */}
-          <span>{t("messageActions.resume")}</span>
-        </Button>
-      )}
+      {(resumable || retryable) && !refused && (!remedy || reason === "repeating") ? (
+        <GoOnButton retry={!resumable} onClick={goOn} />
+      ) : null}
     </div>
   );
 };
@@ -9877,17 +9934,7 @@ const AssistantActionBar: FC = () => {
               {activeProjectId && (
                 <ActionBarMorePrimitive.Item
                   onSelect={() => {
-                    // Not getCopyText, which drops reasoning, tools and citations.
-                    const text = stripSearchImageTokens(
-                      replySourceMarkdown(
-                        aui.message().getState().content,
-                        toolResultModelText,
-                      ),
-                    );
-                    if (!text.trim()) {
-                      toast.info(translate("messageActions.toast.noContent"));
-                      return;
-                    }
+                    const { content } = aui.message().getState();
                     const state = aui.threadListItem().getState();
                     const title = state.title ? `${state.title} - reply` : "reply";
                     // activeProjectId can lag a thread switch, so resolve the destination from this thread.
@@ -9902,6 +9949,17 @@ const AssistantActionBar: FC = () => {
                           : null;
                       if (!thread?.projectId) {
                         toast.info(translate("messageActions.toast.notInProject"));
+                        return;
+                      }
+                      const text = stripSearchImageTokens(
+                        replySourceMarkdown(
+                          content,
+                          toolResultModelText,
+                          await filesOutsideProject(thread.projectId, [{ content }]),
+                        ),
+                      );
+                      if (!text.trim()) {
+                        toast.info(translate("messageActions.toast.noContent"));
                         return;
                       }
                       await saveMarkdownAsProjectSource(
@@ -10200,7 +10258,13 @@ const EditComposer: FC = () => {
   const resendAfterCancelRef = useRef(false);
   const researchActive = useThreadResearchActive();
   const editEmpty = useAuiState(({ composer }) => composer.isEmpty);
+  const savingPhoto = useAuiState(({ composer }) => composer.attachments.some(({ status }) => status.type === "running"));
+  const photoEditFailed = useAuiState(({ composer }) => composer.attachments.some((attachment) => "editFailed" in attachment));
+  const [sendWhenReady, setSendWhenReady] = useState(false);
+  if (sendWhenReady && photoEditFailed) setSendWhenReady(false);
   const inCharacterChat = useInCharacterChat();
+
+  useEffect(() => noteSentMessage(aui.message().getState()), [aui]);
 
   useAuiEvent("thread.runEnd", () => {
     if (!resendAfterCancelRef.current) {
@@ -10220,6 +10284,9 @@ const EditComposer: FC = () => {
     }
     aui.composer().send({ startRun: true });
   }, [aui, isComposingRef]);
+  useEffect(() => {
+    if (sendWhenReady && !savingPhoto && !photoEditFailed) submitEdit();
+  }, [sendWhenReady, savingPhoto, photoEditFailed, submitEdit]);
 
   return (
     <MessagePrimitive.Root
@@ -10233,7 +10300,8 @@ const EditComposer: FC = () => {
         className="aui-edit-composer-root flex w-full flex-col rounded-xl bg-muted"
         onSubmit={(event) => {
           event.preventDefault();
-          submitEdit();
+          if (savingPhoto) setSendWhenReady(true);
+          else submitEdit();
         }}
       >
         <ComposerAttachments className="mb-0 px-4 pt-4" />
@@ -10259,8 +10327,9 @@ const EditComposer: FC = () => {
           <Button
             type="submit"
             variant="dark"
-            disabled={researchActive || editEmpty}
+            disabled={researchActive || editEmpty || (savingPhoto && photoEditFailed)}
           >
+            {sendWhenReady && <Spinner />}
             {t("messageActions.send")}
           </Button>
         </div>

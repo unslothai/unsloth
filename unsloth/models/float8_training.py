@@ -2057,6 +2057,7 @@ def _fp8_linear_to_16bit(module, dtype):
         block = getattr(module, "block_size", None)
         if _is_float8_tensor(module.weight):
             dense = module.weight.dequantize().to(dtype)
+            module.__dict__.pop("_unsloth_lora_add", None)
             forward = module.__dict__.get("forward")
             if getattr(forward, "__name__", None) == "_float8_tensor_linear_forward":
                 del module.__dict__["forward"]

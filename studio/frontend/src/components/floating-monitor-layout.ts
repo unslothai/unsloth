@@ -19,6 +19,7 @@ export interface FloatingMonitorDockState {
   isMobile: boolean;
   isChatRoute: boolean;
   settingsPanelOpen: boolean;
+  redundant?: boolean;
   /** Painted width; leads the stored one during a drag. */
   settingsWidth: number;
   sidebarWidth: number;
@@ -40,6 +41,7 @@ export function getFloatingMonitorLayout({
   isMobile,
   isChatRoute,
   settingsPanelOpen,
+  redundant = false,
   settingsWidth,
   sidebarWidth,
   viewportWidth,
@@ -57,7 +59,7 @@ export function getFloatingMonitorLayout({
       monitorWidth,
       uiSpaceScale,
     });
-  const suppressed = isOpen && runSettingsVisible && !dockable;
+  const suppressed = isOpen && (redundant || (runSettingsVisible && !dockable));
 
   return {
     visible: isOpen && !suppressed,

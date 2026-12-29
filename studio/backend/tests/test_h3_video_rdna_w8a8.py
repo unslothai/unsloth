@@ -111,7 +111,22 @@ def test_only_an_explicit_int8_takes_the_route(monkeypatch, requested):
     assert V._h3_video_rdna_int8_reason(H3, _target(), requested) is None
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1200", "gfx942"])
+def test_an_rx_9060_xt_takes_the_route_on_linux(monkeypatch):
+    _fake_rocm(monkeypatch, arch = "gfx1200")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is not None
+    assert R.rdna_h3_video_auto_reason(H3, _target()) is not None
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_H3_VIDEO_RDNA_GFX1200", "0")
+        assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
+    with monkeypatch.context() as m:
+        m.setenv(GFX1201_ENV, "0")  # the other chip's switch
+        assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is not None
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
+
+
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx942"])
 def test_unmeasured_archs_keep_the_old_answer(monkeypatch, arch):
     _fake_rocm(monkeypatch, arch = arch)
     assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None

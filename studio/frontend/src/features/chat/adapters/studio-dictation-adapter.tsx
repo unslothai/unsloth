@@ -52,7 +52,6 @@ type AudioClipTarget = {
   add: (file: File) => Promise<unknown> | unknown;
   attached: () => readonly { name: string; type: string; size: number }[];
 };
-// Compare registers none, so it keeps transcribing.
 let audioClipTarget: AudioClipTarget | null = null;
 
 export function setMicAudioClipTarget(target: AudioClipTarget): () => void {
@@ -78,11 +77,9 @@ function usesRecordedAudio(dictationEngine: DictationEngine): boolean {
 
 function customSttConfigured(): boolean {
   const { sttProviderId, sttProviderModel } = useVoiceSettingsStore.getState();
-  const { connectionsEnabled, providers } =
-    useExternalProvidersStore.getState();
+  const { providers } = useExternalProvidersStore.getState();
   const providerId = sttProviderId.trim();
   return Boolean(
-    connectionsEnabled &&
     providerId &&
     sttProviderModel.trim() &&
     providers.some((provider) => provider.id === providerId),
@@ -230,7 +227,6 @@ async function offerLocalDictation(): Promise<void> {
   try {
     const status = await fetchSttStatus(undefined, sttModel);
     const engine = sttEngineStatusFor(status, sttModel);
-    // Don't offer a large download the runtime cannot load.
     if (engine && !engine.available) {
       toast.error("Local transcription isn't installed on this server.", {
         description:
@@ -250,7 +246,6 @@ async function offerLocalDictation(): Promise<void> {
       return;
     }
   } catch {
-    // the download path reports status or quant lookup failures.
   }
   requestSttDownload(sttModel, { selectLocalEngine: true, ggufVariant });
 }

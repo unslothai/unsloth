@@ -189,6 +189,7 @@ def saving(monkeypatch, tmp_path):
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,
         raise_if_merging_nemochonk = lambda model, save_method: None,
+        nemochonk_merge_base = lambda model, token = None: None,
         is_inkling2_config = lambda config: False,
         is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),

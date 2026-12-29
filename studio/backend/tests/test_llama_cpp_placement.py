@@ -226,7 +226,7 @@ def _launch_auto_spec(
 
 def _launch_warns(backend, gguf, **load_kwargs):
     captured = _launch(backend, gguf, **load_kwargs)
-    assert "does not fit in GPU memory" in (backend.last_load_warning or "")
+    assert "expect slow generation" in (backend.last_load_warning or "")
     return captured
 
 
@@ -3547,6 +3547,8 @@ def _vulkan_carve_out_igpu_backend(
 ):
     """#18001: Radeon 780M, 16 GiB carve-out; Vulkan reads 23161 MiB free."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 1000))
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_unseen_pool_mib", staticmethod(lambda _free: 0.0))
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, row_free_mib, 0)])
     backend._get_gguf_size_bytes = lambda _path: int(6.24 * _GiB)
     backend._launch_host_shortfall_message = lambda *a, **k: "About 7 GB of this model ..."
@@ -3678,10 +3680,10 @@ def test_a_fit_owned_vulkan_igpu_load_credits_what_the_fitter_can_place(
     warning = backend.last_load_warning or ""
     if oversized:
         assert _modes(cmd, "--load-mode") == ["mmap"], cmd
-        assert "does not fit in GPU memory" in warning, warning
+        assert "expect slow generation" in warning, warning
     else:
         assert _modes(cmd, "--load-mode") == [], cmd
-        assert "does not fit in GPU memory" not in warning, warning
+        assert "expect slow generation" not in warning, warning
 
 
 @pytest.mark.parametrize(
@@ -3992,10 +3994,14 @@ def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
         15_360 + 55_232,
     )
     assert probes == [[0]]
-    assert lift(["--fit", "on"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = True) == (
-        ["--fit-target", "16384"],
-        15_360,
-    )
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_unseen_pool_mib", staticmethod(lambda _free: 0.0))
+    for ram_mib, usable_mib, margin in ((110_000, 100_000, 16_384), (20_000, 21_293, 8_317)):
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda _r = ram_mib: _r)
+        )
+        assert lift(
+            ["--fit", "on"], {}, [], [(0, usable_mib)], 15_360, binary = "x", is_vulkan_backend = True
+        ) == (["--fit-target", str(margin)], margin - 1024)
     assert lift(["--fit", "off"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = False) == (
         [],
         15_360,

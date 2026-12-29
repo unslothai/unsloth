@@ -783,17 +783,27 @@ def _scan_hf_cache(
         else:
             resolved = None
         scan_path = Path(resolved) if resolved else repo_dir
-        load_path = repo_dir if active_cache else scan_path
-        rows = _classify_local_path(
-            scan_path,
-            "hf_cache",
-            load_path = load_path,
-            display_name = model_id.split("/")[-1],
-            model_id = model_id,
-            updated_at = updated_at,
-            partial = False,
-            active_cache = active_cache,
+        kept = (
+            hf_cache_scan.kept_copy_snapshot(model_id, repo_dir, scan_path, variant_state)
+            if resolved and not stranded
+            else None
         )
+        for candidate in filter(None, (scan_path, kept)):
+            candidate_load_path = repo_dir if active_cache else candidate
+            rows = _classify_local_path(
+                candidate,
+                "hf_cache",
+                load_path = candidate_load_path,
+                display_name = model_id.split("/")[-1],
+                model_id = model_id,
+                updated_at = updated_at,
+                partial = False,
+                active_cache = active_cache,
+            )
+            scan_path, load_path = candidate, candidate_load_path
+            # Other weights in the newest snapshot keep their row.
+            if any(row.model_format not in ("gguf", "unknown") for row in rows):
+                break
         # External tools cache tokenizers and configs only: neither installed nor interrupted downloads.
         if (
             len(rows) == 1

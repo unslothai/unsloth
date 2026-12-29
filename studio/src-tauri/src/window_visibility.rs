@@ -103,6 +103,19 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Opens or closes a picture of the page; true if it opens a hidden page that has yet to paint.
+#[cfg(windows)]
+pub async fn picture<R: tauri::Runtime>(webview: &tauri::Webview<R>, begins: bool) -> bool {
+    let Ok(window) = webview.window().hwnd().map(|window| window.0 as isize) else {
+        return false;
+    };
+    let (sender, drawn) = tokio::sync::oneshot::channel();
+    let asked = webview.with_webview(move |_| {
+        let _ = sender.send(follower::picture(window as _, begins));
+    });
+    asked.is_ok() && drawn.await.unwrap_or(false)
+}
+
 #[cfg(windows)]
 mod follower {
     use std::{cell::Cell, sync::atomic::Ordering};
@@ -125,12 +138,12 @@ mod follower {
         },
         UI::{
             Input::KeyboardAndMouse::GetFocus,
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongW,
                 IsIconic, IsWindowVisible, IsZoomed, KillTimer, SetTimer, GWL_EXSTYLE, GWL_STYLE,
-                GW_HWNDPREV, LWA_ALPHA, LWA_COLORKEY, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY,
-                WM_SETFOCUS, WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED,
+                GW_HWNDPREV, LWA_ALPHA, LWA_COLORKEY, SIZE_MINIMIZED, WA_INACTIVE, WM_ACTIVATE,
+                WM_NCDESTROY, WM_SETFOCUS, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
                 WS_POPUP,
             },
@@ -150,6 +163,7 @@ mod follower {
     struct Follower {
         controller: ICoreWebView2Controller,
         page: Cell<Page>,
+        pictures: Cell<u32>,
         app: AppHandle,
     }
 
@@ -158,6 +172,7 @@ mod follower {
         let follower = Box::into_raw(Box::new(Follower {
             controller,
             page: Cell::new(Page::Starting),
+            pictures: Cell::new(0),
             app,
         }));
         // SAFETY: `follower` lives until WM_NCDESTROY, the last message the window gets.
@@ -169,6 +184,15 @@ mod follower {
             }
             // It may start behind other windows; the first check ends the timer if it is active.
             SetTimer(parent, COVER_TIMER, COVER_CHECK_MS, None);
+        }
+    }
+
+    pub fn picture(window: HWND, begins: bool) -> bool {
+        let mut follower = 0;
+        // SAFETY: a window that still has the subclass still has its `Follower`.
+        unsafe {
+            GetWindowSubclass(window, Some(window_proc), SUBCLASS_ID, &mut follower) != 0
+                && (*(follower as *const Follower)).picture(begins)
         }
     }
 
@@ -268,6 +292,13 @@ mod follower {
             (*(follower as *const Follower)).look_for_cover(window);
             return 0;
         }
+        let lparam = if message == WM_SIZE && wparam == SIZE_MINIMIZED as usize {
+            (*(follower as *const Follower))
+                .page_size()
+                .unwrap_or(lparam)
+        } else {
+            lparam
+        };
         let result = DefSubclassProc(window, message, wparam, lparam);
         match message {
             WM_ACTIVATE => {
@@ -287,6 +318,24 @@ mod follower {
     }
 
     impl Follower {
+        /// A minimised window's WM_SIZE is its title bar's size; pictures need the page's own.
+        unsafe fn page_size(&self) -> Option<LPARAM> {
+            let mut bounds = Default::default();
+            self.controller.Bounds(&mut bounds).ok()?;
+            let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+            Some((((height & 0xffff) << 16) | (width & 0xffff)) as LPARAM)
+        }
+
+        unsafe fn picture(&self, begins: bool) -> bool {
+            let others = self.pictures.get().saturating_sub(u32::from(!begins));
+            self.pictures.set(others + u32::from(begins));
+            let hidden = self.page.get() == Page::Hidden;
+            if hidden && others == 0 {
+                let _ = self.controller.SetIsVisible(begins);
+            }
+            hidden && begins
+        }
+
         unsafe fn activated(&self, window: HWND, active: bool) {
             if active {
                 self.tell_covered(false);
@@ -339,9 +388,10 @@ mod follower {
                 return;
             }
             let shown = page == Page::Shown;
-            if let Err(error) = self.controller.SetIsVisible(shown) {
+            let drawn = shown || self.pictures.get() > 0;
+            if let Err(error) = self.controller.SetIsVisible(drawn) {
                 self.page.set(was);
-                warn!("Could not tell the page it is shown={shown}: {error}");
+                warn!("Could not tell the page it is shown={drawn}: {error}");
                 return;
             }
             let level = if shown {

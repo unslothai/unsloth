@@ -272,10 +272,13 @@ def catalog_gpu_ranker(
     from core.inference.diffusion_device import (
         auto_cuda_ordinal_for_load,
         auto_cuda_ranking_possible,
+        rocm_card_with_torch_kernels,
     )
     from core.inference.diffusion_memory import upcoming_load_budget
 
     if pinned or not auto_cuda_ranking_possible():
+        if not pinned:
+            ordinal = rocm_card_with_torch_kernels()
         return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
