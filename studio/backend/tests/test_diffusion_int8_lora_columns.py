@@ -939,3 +939,30 @@ def test_a_raised_strength_reaches_the_columns_on_the_second_card(monkeypatch, r
                     cols.forward(getattr(replica, t), x), cols.forward(getattr(m, t), x)
                 )
     assert router.warm_replica == {1}
+
+
+@pytest.mark.parametrize("rank, targets", [(16, QKV), (6, QKV), (16, ("to_k",))])
+def test_another_lora_reaches_the_columns_on_the_second_card(rank, targets):
+    from core.inference import diffusion_lora_slot as slot
+    m, replica, other, x = _attn(), _attn(), _attn(rank = rank, own = {"style": (rank, targets)}), _x()
+    with torch.no_grad():
+        cols.install(m)
+        assert cols.rebuild_replica(m, replica) == 3
+        its = replica.to_q.__dict__[cols.REC]
+        held = [t.data_ptr() for t in (*its.args, its.scales, *its.wide)]
+        for t in targets:
+            torch.nn.init.normal_(getattr(other, t).lora_B["style"].weight, std = 0.002)
+        before = cols.forward(replica.to_k, x).clone()
+        new = _trade(m, other, rank, targets)
+        layers = {id(getattr(m, t)): getattr(m, t) for t in QKV}
+        rows = [(layers[key], a, b, (base, 1), n) for (key, _s), (a, b, base, n) in new.items()]
+        planned, weights = [("style", {"transformer": rows})], {"style": 1.0, "other": 1.0}
+        _put(m, new)
+        assert slot.write_copy(m, replica, planned, weights)
+        assert replica.to_q.__dict__[cols.REC] is its
+        assert held == [t.data_ptr() for t in (*its.args, its.scales, *its.wide)]
+        assert all(map(torch.equal, its.args, m.to_q.__dict__[cols.REC].args))
+        assert all(map(torch.equal, its.wide, m.to_q.__dict__[cols.REC].wide))
+        for t in QKV:
+            assert torch.equal(cols.forward(getattr(replica, t), x), cols.forward(getattr(m, t), x))
+        assert not torch.equal(before, cols.forward(replica.to_k, x))
