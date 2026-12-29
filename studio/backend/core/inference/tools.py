@@ -10652,6 +10652,56 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
     return env
 
 
+def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
+    """The user's git name and email for commits. HOME is repointed because their config can hold credentials."""
+    if "git" not in source or not is_owner_context():
+        return {}
+    if sys.platform == "win32":
+        git_dir, git_ext = _resolve_trusted_windows_git()
+        git = os.path.join(git_dir, "git" + git_ext) if git_dir else None
+    else:
+        git = shutil.which("git")
+    if not git:
+        return {}
+    try:
+        fields = subprocess.run(
+            [git, "config", "--list", "--show-scope", "--show-origin", "-z"],
+            cwd = workdir,
+            stdin = subprocess.DEVNULL,
+            capture_output = True,
+            check = True,
+            timeout = 5,
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout.decode("utf-8", "surrogateescape")
+        fields = fields.split("\0")
+        user, included = {}, {}
+        for scope, origin, entry in zip(fields[::3], fields[1::3], fields[2::3]):
+            key, _, value = entry.partition("\n")
+            if scope in ("system", "global") and key in ("user.name", "user.email") and value:
+                user[key[5:]] = value
+            if scope == "system" and origin.startswith("file:"):
+                included[origin[5:]] = None
+        if not user:
+            return {}
+
+        def quoted(value: str) -> str:
+            return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+        # As the system file, so the repository's own name and `git config --global` still win.
+        lines = [f"[include]\n\tpath = {quoted(path)}\n" for path in included]
+        lines += ["[user]\n", *(f"\t{key} = {quoted(value)}\n" for key, value in user.items())]
+        temp_dir = _project_tool_temp_dir(workdir)
+        fd, fresh = tempfile.mkstemp(prefix = "gitconfig-", dir = temp_dir)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write("".join(lines).encode("utf-8", "surrogateescape"))
+        # A replaced name, not a write through it: a command could have left a link there.
+        path = os.path.join(temp_dir, ".studio-gitconfig")
+        os.replace(fresh, path)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {"GIT_CONFIG_SYSTEM": path}
+
+
 def _host_gh_config_dir() -> str:
     if path := os.environ.get("GH_CONFIG_DIR"):
         return path
@@ -27767,6 +27817,8 @@ def _python_exec(
             if disable_sandbox
             else _build_safe_env(workdir, private_temp_dir = private_temp_dir)
         )
+        if disable_sandbox or chosen is not None:
+            safe_env.update(_git_identity_env(code, workdir))
         if disable_sandbox:
             safe_env = dict(safe_env)
             safe_env["PYTHONIOENCODING"] = "utf-8"
@@ -28112,6 +28164,8 @@ def _bash_exec(
                 private_temp_dir = private_temp_dir,
             )
         )
+        if disable_sandbox or chosen_folder:
+            safe_env.update(_git_identity_env(command, workdir))
         if gh_config_dir is not None:
             safe_env["GH_CONFIG_DIR"] = gh_config_dir
             if gh_shim_dir := _host_gh_shim_dir():

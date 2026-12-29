@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import platform
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -906,6 +907,64 @@ def test_bypass_scratch_is_reused_and_preserves_a_legacy_folder(env):
     assert paths[0] != paths[1] and paths[0].parent == paths[1].parent
     assert list(legacy.iterdir()) == [existing]
     assert existing.read_text() == "existing project file"
+
+
+@pytest.fixture
+def git_user(env, tmp_path, monkeypatch):
+    if not shutil.which("git"):
+        pytest.skip("requires git")
+    home = tmp_path / "users-home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        '[user]\n\tname = "Ada \\"A\\" Lovelace"\n\temail = ada@example.com\n[credential]\n\thelper = secret\n'
+    )
+    (tmp_path / "system").write_text("[core]\n\tabbrev = 11\n")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "system"))
+    _use_repo(env)
+    subprocess.run(["git", "init", "-q", str(env.repo)], check = True)
+
+
+def _model_runs(env, kind, full, *commands):
+    source = "; ".join(shlex.join(["git", *command]) for command in commands)
+    if kind == "python":
+        runs = [f"subprocess.run({['git', *command]!r})" for command in commands]
+        source = "\n".join(["import subprocess", *runs])
+    args = {"code" if kind == "python" else "command": source}
+    return env.tools.execute_tool(kind, args, session_id = "project-p1", disable_sandbox = full)
+
+
+@pytest.mark.parametrize("full", [False, True], ids = ["default", "full-access"])
+@pytest.mark.parametrize("kind", ["terminal", "python"])
+def test_the_models_commits_carry_the_users_name(env, git_user, kind, full):
+    if kind == "terminal" and sys.platform == "win32":
+        pytest.skip("the Terminal command uses a POSIX shell")
+    commit = ("commit", "-q", "--allow-empty", "-m", "x"), ("log", "-1", "--format=by %an <%ae>")
+    out = _model_runs(
+        env, kind, full, *commit, ("config", "core.abbrev"), ("config", "credential.helper")
+    )
+    assert 'by Ada "A" Lovelace <ada@example.com>\n11' in out and "secret" not in out
+    assert not list(env.repo.glob("*gitconfig*"))
+    out = _model_runs(env, kind, full, ("config", "user.name", "Repo"), *commit)
+    assert "by Repo <ada@example.com>" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "creating a link needs a privilege there")
+def test_the_git_name_is_not_written_through_a_link_nor_for_another_account(
+    env, git_user, tmp_path, monkeypatch
+):
+    path = Path(env.tools._git_identity_env("git status", str(env.repo))["GIT_CONFIG_SYSTEM"])
+    path.unlink()
+    (tmp_path / "victim").write_text("mine")
+    path.symlink_to(tmp_path / "victim")
+    assert env.tools._git_identity_env("git status", str(env.repo))
+    assert (tmp_path / "victim").read_text() == "mine" and not path.is_symlink()
+    assert env.tools._git_identity_env("ls", str(env.repo)) == {}
+    monkeypatch.setattr(env.tools, "is_owner_context", lambda: False)
+    assert env.tools._git_identity_env("git status", str(env.repo)) == {}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "AF_UNIX socket paths are POSIX only")
