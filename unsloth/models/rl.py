@@ -832,6 +832,9 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
     """
     _unsloth_accepts_adamw_flash = True
     _unsloth_accepts_muon = True
+    # TrainingArguments.to_dict() and dataclasses.replace() keep only declared fields.
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
     vllm_sampling_params: Optional[Any] = field(
         default = None,
         metadata = {{'help': 'vLLM SamplingParams'}},

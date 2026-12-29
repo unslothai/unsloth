@@ -1414,7 +1414,12 @@ _LORAPLUS_WITH_Q_GALORE = (
 )
 
 
+@dataclass(init = False, repr = False, eq = False)
 class UnslothTrainingArguments(TrainingArguments):
+    # The SFTConfig captured at import can predate the patched TRL config.
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
+
     _unsloth_accepts_adamw_flash = True
     _unsloth_accepts_muon = True
 
@@ -2141,6 +2146,12 @@ def _backwards_compatible_trainer(trainer_class, config_class):
             additional_config_kwargs.update(migrated)
             trainer_kwargs.update(unroutable)
 
+            # Moved fields may be set on an existing config without running its constructor.
+            ratio = additional_config_kwargs.get("loraplus_lr_ratio")
+            if ratio is not None and not ratio > 0:
+                raise ValueError(
+                    f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
+                )
             config_dict.update(additional_config_kwargs)
 
             # Reinitialising TrainingArguments would re-trigger the mutually-exclusive param checks.

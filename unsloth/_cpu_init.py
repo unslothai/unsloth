@@ -4,12 +4,15 @@
 # CPU backend: never imports the GPU model or kernel stack.
 
 import contextlib
+import dataclasses
 import functools
 import inspect
 import os
 import sys
 import threading
 import types
+from typing import Optional
+
 import torch
 
 from ._no_network import loads_without_network
@@ -1332,6 +1335,12 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
+@dataclasses.dataclass
+class _CpuLrGroups:
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
+
+
 def _install_cpu_lr_groups(config_cls = _SFTConfig):
     # Stock TRL configs refuse the LoRA+ / embedding lr keywords, so pop them before __init__ and set them after.
     import functools
@@ -1360,6 +1369,16 @@ def _install_cpu_lr_groups(config_cls = _SFTConfig):
 
     __init__._unsloth_lr_groups_init = True
     config_cls.__init__ = __init__
+    # Declared as fields: dataclasses.replace(), to_dict() and HfArgumentParser know nothing else.
+    declared = getattr(config_cls, "__dataclass_fields__", {})
+    fields = {k: v for k, v in _CpuLrGroups.__dataclass_fields__.items() if k not in declared}
+    config_cls.__dataclass_fields__ = {**declared, **fields}
+    config_cls.__annotations__ = {
+        **config_cls.__dict__.get("__annotations__", {}),
+        **dict.fromkeys(fields, _CpuLrGroups.__annotations__["loraplus_lr_ratio"]),
+    }
+    for key in fields:
+        setattr(config_cls, key, None)
 
 
 def _install_cpu_lr_groups_optimizer():
