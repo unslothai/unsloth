@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import ast
+import functools
 import json
 import os
 import subprocess
@@ -9,6 +10,10 @@ import sys
 from pathlib import Path
 
 import pytest
+
+torch = pytest.importorskip("torch")
+F = torch.nn.functional
+CrossEntropyLoss = torch.nn.CrossEntropyLoss
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -100,7 +105,6 @@ def _llama(transformers):
     ids = ["gemma4", "mamba", "llama"],
 )
 def test_loss_and_gradient_do_not_grow_with_the_accumulation_steps(tmp_path, needs, build, targets):
-    torch = pytest.importorskip("torch")
     pytest.importorskip("trl")
     transformers = pytest.importorskip("transformers")
     tokenizers = pytest.importorskip("tokenizers")
@@ -142,6 +146,10 @@ def test_loss_and_gradient_do_not_grow_with_the_accumulation_steps(tmp_path, nee
         assert norm == pytest.approx(whole[1], rel = 5e-3), got["out"]
 
 
+def cross_entropy(logits, labels):
+    return F.cross_entropy(logits, labels, reduction = "sum")
+
+
 class _PlainMean:
     def forward(
         self,
@@ -149,7 +157,7 @@ class _PlainMean:
         labels = None,
         **kwargs,
     ):
-        return self.loss_function(logits, labels)
+        return F.cross_entropy(logits, labels)
 
 
 class _PassesKwargs:
@@ -170,7 +178,7 @@ class _DividesItself:
         num_items_in_batch = None,
         **kwargs,
     ):
-        return cross_entropy(logits, labels) * labels.numel() / num_items_in_batch  # noqa: F821
+        return F.cross_entropy(logits, labels) * labels.numel() / num_items_in_batch
 
 
 class _PassesCountByPosition:
@@ -180,6 +188,7 @@ class _PassesCountByPosition:
         labels = None,
         **kwargs,
     ):
+        F.cross_entropy(logits, labels)
         return self.loss_function(logits, labels, kwargs.get("num_items_in_batch"))
 
 
@@ -190,7 +199,7 @@ class _Sum:
         labels = None,
         **kwargs,
     ):
-        return cross_entropy(logits, labels, reduction = "sum")  # noqa: F821
+        return F.cross_entropy(logits, labels, reduction = "sum")
 
 
 class _PositionalSum:
@@ -200,7 +209,7 @@ class _PositionalSum:
         labels = None,
         **kwargs,
     ):
-        return cross_entropy(logits, labels, None, None, -100, None, "sum")  # noqa: F821
+        return F.cross_entropy(logits, labels, None, None, -100, None, "sum")
 
 
 class _LegacySum:
@@ -210,46 +219,80 @@ class _LegacySum:
         labels = None,
         **kwargs,
     ):
-        return CrossEntropyLoss(size_average = False)(logits, labels)  # noqa: F821
+        return CrossEntropyLoss(size_average = False)(logits, labels)
+
+
+class _OwnHelper:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return cross_entropy(logits, labels)
+
+
+class _OwnLossFunction:
+    loss_function = staticmethod(cross_entropy)
+
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return self.loss_function(logits, labels)
 
 
 class _Declared(_PlainMean):
     accepts_loss_kwargs = True
 
 
+_LEFT_ALONE = (
+    _PassesKwargs,
+    _DividesItself,
+    _PassesCountByPosition,
+    _Sum,
+    _PositionalSum,
+    _LegacySum,
+    _OwnHelper,
+    _OwnLossFunction,
+    _Declared,
+)
+
+
 def _declare():
     tree = ast.parse((_ROOT / "unsloth" / "_cpu_init.py").read_text(encoding = "utf-8"))
     name = "_cpu_declare_own_mean_loss"
     node = next(n for n in tree.body if getattr(n, "name", "") == name)
-    ns = {}
+    ns = {"functools": functools, "torch": torch}
     exec(compile(ast.Module([node], []), "_cpu_init.py", "exec"), ns)
     return ns[name]
 
 
-def test_only_a_plain_mean_is_marked():
-    declare = _declare()
+def test_a_plain_mean_is_marked_as_a_guess():
     model = _PlainMean()
-    declare(model)
+    _declare()(model)
     guess = dict(accepts_loss_kwargs = False, _unsloth_guessed_accepts_loss_kwargs = False)
     assert vars(model) == guess
-    no_source = {}
+
+
+@pytest.mark.parametrize("cls", _LEFT_ALONE)
+def test_any_other_loss_is_left_alone(cls):
+    model = cls()
+    _declare()(model)
+    assert vars(model) == {}
+
+
+def test_a_forward_without_source_is_left_alone():
+    ns = {"F": F}
     exec(
-        "class NoSource:\n    def forward(self, x, **kwargs):\n        return cross_entropy(x)",
-        no_source,
+        "class NoSource:\n    def forward(self, x, **kwargs):\n        return F.cross_entropy(x, x)",
+        ns,
     )
-    others = (
-        _PassesKwargs,
-        _DividesItself,
-        _PassesCountByPosition,
-        _Sum,
-        _PositionalSum,
-        _LegacySum,
-        _Declared,
-    )
-    for cls in (*others, no_source["NoSource"]):
-        model = cls()
-        declare(model)
-        assert vars(model) == {}, cls.__name__
+    model = ns["NoSource"]()
+    _declare()(model)
+    assert vars(model) == {}
 
 
 @pytest.mark.parametrize("value", [True, False])

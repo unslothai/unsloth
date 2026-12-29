@@ -734,8 +734,18 @@ def _cpu_declare_own_mean_loss(model):
         return
     try:
         forward = ast.parse(textwrap.dedent(inspect.getsource(type(head).forward))).body[0]
+        namespace = inspect.unwrap(type(head).forward).__globals__
     except Exception:
         return
+
+    def is_known_loss(name, func):
+        if name == "loss_function":
+            module = getattr(getattr(head, name, None), "__module__", None) or ""
+            return module.startswith(("transformers.loss", "unsloth"))
+        owner, *path = ast.unparse(func).split(".")
+        found = functools.reduce(lambda o, part: getattr(o, part, None), path, namespace.get(owner))
+        return found is torch.nn.CrossEntropyLoss or found is torch.nn.functional.cross_entropy
+
     nodes = list(ast.walk(forward))
     if any(
         "num_items_in_batch" in [getattr(n, k, None) for k in ("arg", "id", "value")] for n in nodes
@@ -755,7 +765,10 @@ def _cpu_declare_own_mean_loss(model):
                 keyword.arg == "reduction" and reduction != "mean"
             ):
                 return
-        own_mean = own_mean or name in ("CrossEntropyLoss", "cross_entropy", "loss_function")
+        if name in ("CrossEntropyLoss", "cross_entropy", "loss_function"):
+            if not is_known_loss(name, call.func):
+                return  # the model's own helper can reduce as it likes
+            own_mean = True
     if own_mean:
         # Marked as a guess, so apply_accepts_loss_kwargs_fix decides again when it runs.
         head.__dict__["accepts_loss_kwargs"] = False
