@@ -108,11 +108,19 @@ _HTML_BLOCK_TAGS = frozenset(
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 _HTML_BOX_TAGS = frozenset(("button", "img", "select"))
-# a browser shows any type not listed here, even an unknown one, as a text field
+# a browser shows an unknown type as a text field, and Firefox shows month and week that way
 _HTML_OTHER_INPUT_TYPES = frozenset(
-    "button checkbox color date datetime-local file hidden image month number password radio"
-    " range reset submit time week".split()
+    "button checkbox color file hidden image password radio range reset submit".split()
 )
+_HTML_DATE = r"[0-9]{4,}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])"
+_HTML_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,3})?)?"
+# a browser leaves these fields blank when the value has another form
+_HTML_INPUT_FORMS = {
+    "number": r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",
+    "date": _HTML_DATE,
+    "time": _HTML_TIME,
+    "datetime-local": f"{_HTML_DATE}[T ]{_HTML_TIME}",
+}
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -519,7 +527,14 @@ class _Stripper(HTMLParser):
             input_type = (input_attrs.get("type") or "text").lower()
             if input_type in ("checkbox", "radio"):
                 self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
-            elif input_type not in _HTML_OTHER_INPUT_TYPES and (value := input_attrs.get("value")):
+            elif (
+                input_type not in _HTML_OTHER_INPUT_TYPES
+                and (value := input_attrs.get("value"))
+                and (
+                    input_type not in _HTML_INPUT_FORMS
+                    or re.fullmatch(_HTML_INPUT_FORMS[input_type], value)
+                )
+            ):
                 value = value.replace("\r", "").replace("\n", "")
                 self.handle_data(f" {value} ")
             elif not self._pre:
