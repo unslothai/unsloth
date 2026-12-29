@@ -21,6 +21,8 @@ const STORAGE_KEYS: Record<PinList, string> = {
 const LISTS = Object.keys(STORAGE_KEYS) as PinList[];
 // The list both sides had after the last sync. What differs from it is unsent, reloads included.
 const baseKey = (list: PinList) => `unsloth_pins_synced:${list}`;
+// A change sent without a reply, which the server may have saved, so it is replayed first.
+const sentKey = (list: PinList) => `unsloth_pins_sent:${list}`;
 
 const restorers: Partial<Record<PinList, () => void>> = {};
 let started = false;
@@ -99,16 +101,17 @@ async function runSync(): Promise<void> {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   for (let again = true; again; ) {
     again = false;
-    const sent = LISTS.map((list) => ({
-      list,
-      pins: read(STORAGE_KEYS[list]),
-      base: read(baseKey(list)),
-    }));
+    const sent = LISTS.map((list) => {
+      const base = read(baseKey(list));
+      const replay = read(sentKey(list));
+      return { list, pins: replay ?? read(STORAGE_KEYS[list]), base };
+    });
     const changes = sent.flatMap(({ list, pins, base }) =>
       pins && !samePins(pins, base ?? [])
-        ? [[list, { base: base ?? [], pins }]]
+        ? [[list, { base: base ?? [], pins }] as const]
         : [],
     );
+    for (const [list, { pins }] of changes) save(sentKey(list), pins);
     let server: Partial<Record<PinList, Pins>>;
     try {
       const res = await request(
@@ -122,6 +125,11 @@ async function runSync(): Promise<void> {
       );
       if (!res.ok) return;
       server = await res.json();
+      for (const { list, pins } of sent) {
+        if (!samePins(read(sentKey(list)), pins)) continue;
+        unsaved.delete(sentKey(list));
+        localStorage.removeItem(sentKey(list));
+      }
     } catch {
       return;
     }
