@@ -8708,7 +8708,7 @@ def _links_to_the_loaded_weights(model, folder, save_directory, cleanup):
     folder = os.path.abspath(folder)
     files, index, others = loaded_weights(model, folder)
     beside = _temporary_merge_parent(save_directory)
-    while not os.path.isdir(beside):
+    while not os.path.isdir(beside) and beside != os.path.dirname(beside):
         beside = os.path.dirname(beside)
 
     def make(parent):
