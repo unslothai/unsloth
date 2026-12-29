@@ -1436,13 +1436,18 @@ def _gc_kind(layer):
     return "kept" if state.get("_unsloth_every_n_skip", False) else None
 
 
+def _gc_peers(layer):
+    """The registered blocks of this layer's model, else every block seen so far."""
+    seen = _CUDAGRAPH_STATE["gc_kinds"]
+    seen.add(layer)
+    refs = _BLOCK_PEERS.get(layer)
+    return [m for m in (ref() for ref in refs) if m is not None] if refs else list(seen)
+
+
 def _checkpoint_keep_mixed(layer):
     """Reads every registered peer, not just the blocks seen."""
-    seen = _CUDAGRAPH_STATE["gc_kinds"]
     try:
-        seen.add(layer)
-        refs = _BLOCK_PEERS.get(layer)
-        layers = [m for m in (ref() for ref in refs) if m is not None] if refs else list(seen)
+        layers = _gc_peers(layer)
         kinds = {_gc_kind(layer)}
         for m in layers:
             kinds.add(_gc_kind(m))
@@ -2748,8 +2753,10 @@ _MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
 # MoE costs in block launches, so a slower CPU scales them alike.
 _MOE_GRAPH_LAUNCHES = 10
 _MOE_COMPILE_LAUNCHES = 4500
-# Compiling the graphed blocks, as a share of the seconds compiled so far.
+# Compiling the graphed blocks, as a share of the seconds compiled so far. On a warm cache those say little: it
+# still took 1600 to 2700 block launches.
 _GRAPH_COMPILE_SHARE = 0.6
+_COMPILE_LAUNCHES = 2000
 _SHORT_RUN_PASSES = 32  # passes a run of several shapes may watch before the verdict
 _SHORT_RUN_WHY = "this run is too short to pay for recording graphs"
 _FORWARDS_UNKNOWN = 240  # forward passes assumed left without a Trainer
@@ -3068,6 +3075,8 @@ def _run_pays_for_graphs():
     gains, costs = zip(*map(_shape_gain, uses))
     recording = sum(costs)
     compiling = _GRAPH_COMPILE_SHARE * max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
+    if compiling:
+        compiling = max(compiling, _COMPILE_LAUNCHES * auto.get("launch", 0.0))
     if auto["moe"] and "launch" in auto:
         recording *= _shapes_to_expect(uses) / len(uses)
         compiling = max(compiling, _MOE_COMPILE_LAUNCHES * auto["launch"])
@@ -3739,10 +3748,14 @@ _NONREENTRANT_WHY = "non-reentrant checkpointing"
 _KEEP_PLAN_WAIT_PASSES = 4
 
 
+def _keep_plan_unsettled():
+    pending = getattr(sys.modules.get("unsloth.models._utils"), "checkpoint_skip_pending", None)
+    return pending is not None and pending()
+
+
 def _keep_plan_pending(auto, layer, outside):
     """Non-reentrant checkpointing checkpoints every layer until the keep planner runs; wait for it."""
-    pending = getattr(sys.modules.get("unsloth.models._utils"), "checkpoint_skip_pending", None)
-    if pending is None or not pending():
+    if not _keep_plan_unsettled():
         return False
     if not outside and auto["first"] is not None and auto["first"]() is layer:
         auto["plan_waits"] = auto.get("plan_waits", 0) + 1
@@ -6677,6 +6690,47 @@ def _skip_down_eligible(layer, original):
         return False
 
 
+# Compiling a graph without the down projection next to that of the whole layer takes 2 to 6 s. Multiply-adds left out in
+# the rest of a run that repay it: 200 micro-batches of 1448 tokens with 35 recomputed layers of Qwen3-4B (RTX 3090).
+_SKIP_DOWN_PAYS = 2.5e14
+
+
+def _skip_down_wanted(layer, hidden_states, state):
+    """The verdict of the first layer of a pass holds for the pass: a layer that comes again starts the next one."""
+    own = layer.__dict__
+    if own.get("_unsloth_block_checked", 0) & 4:
+        return True
+    turn, verdict = state["skip_down"]
+    if turn == own.get("_unsloth_skip_down_turn", 0):
+        verdict = _skip_down_pays(layer, hidden_states)
+        turn += 1
+        state["skip_down"] = turn, verdict
+    own["_unsloth_skip_down_turn"] = turn
+    return verdict
+
+
+def _skip_down_pays(layer, hidden_states):
+    down = getattr(getattr(layer, "mlp", None), "down_proj", None)
+    if down is None:
+        return False
+    checked = layer.__dict__.get("_unsloth_block_checked", 0)
+    if _keep_plan_unsettled():
+        return False  # the plan may keep every layer from the next micro-batch on
+    peers = _gc_peers(layer)
+    again = sum(_gc_kind(peer) != "kept" for peer in peers)
+    if not checked & 2 and again == len(peers):
+        return True  # every layer is recomputed: the only graph a backward needs
+    left = _forwards_left()
+    dropout = any(isinstance(m, torch.nn.Dropout) and m.p > 0 for m in layer.mlp.modules())
+    if left is None:
+        return not dropout
+    down = getattr(down, "base_layer", down)
+    size = getattr(down, "in_features", 0) * getattr(down, "out_features", 0)
+    work = left * again * hidden_states.shape[:-1].numel() * size
+    # Dropout never had this graph: twice the work, so that it is a gain on faster cards too.
+    return work >= _SKIP_DOWN_PAYS * (2 if dropout else 1)
+
+
 _FORWARD_THREADS = [0]
 
 
@@ -6810,7 +6864,7 @@ def _wrap(
     except (TypeError, ValueError):
         scratch_takes_owner = False
     # Failures are kept per layer: a recompute must not switch graph.
-    state = {"reported": set(), "start": {}, "cause": {}}
+    state = {"reported": set(), "start": {}, "cause": {}, "skip_down": (0, False)}
     ran_stock = [False]  # a call ran the stock forward on purpose, so no graph says nothing
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
     if auto:
@@ -7352,9 +7406,13 @@ def _wrap(
                 _mark_batch_dynamic(hidden_states.shape[0], marked)
             _mark_packed_dynamic(kwargs, hidden_states.shape[1])
         # Bit 4 skips the MLP down projection: a checkpoint replay never reads this layer's output in backward.
-        skip_down = _skip_down_eligible(self, original)
-        if torch.is_grad_enabled():
-            skip_down = skip_down and (trial or _replays(self))
+        learns = torch.is_grad_enabled()
+        skip_down = (
+            (not learns or trial or _replays(self))
+            and _skip_down_wanted(self, hidden_states, state)
+            and _skip_down_eligible(self, original)
+        )
+        if learns:
             bit = 4 if skip_down else 2
         else:
             bit = 1

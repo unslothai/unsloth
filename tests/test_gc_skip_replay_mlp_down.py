@@ -247,10 +247,15 @@ def test_forward_hook_turns_skip_off():
     _assert_bitwise(base, head)
 
 
-def test_lora_dropout_runs_down_projection():
-    model, inner = _model("llama", lora_dropout = 0.1)
-    _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = True)
-    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == 0
+@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+def test_replay_keeps_lora_dropout_masks_but_skips_down_projection(arch):
+    model, inner = _model(arch, lora_dropout = 0.1)
+    base = _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = False)
+    rng = torch.get_rng_state()
+    head = _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = True)
+    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
+    assert torch.equal(rng, torch.get_rng_state())
+    _assert_bitwise(base, head)
 
 
 def test_no_skip_outside_a_replay():
