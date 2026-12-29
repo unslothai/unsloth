@@ -7055,7 +7055,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
         "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
-        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
+        "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
+        "PyTorch and this install has none; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,

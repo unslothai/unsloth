@@ -3340,19 +3340,20 @@ export const ja = {
       fullInstall: {
         label: "インストールの種類",
         description:
-          "チャット専用 (GGUF)。フルインストールでは、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が追加されます。",
+          "軽量インストール (GGUF)。フルインストールでは、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が追加されます。",
         descriptionMlx:
-          "チャット専用 (GGUF/MLX)。フルインストールでは、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が追加されます。",
+          "軽量インストール (GGUF/MLX)。フルインストールでは、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が追加されます。",
         descriptionCpu:
-          "チャット専用 (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
+          "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
         confirmTitle: "フルインストールにアップグレードしますか？",
         confirmDescription:
-          "このチャット専用インストールは GGUF モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "この軽量インストールは GGUF モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
         confirmDescriptionMlx:
-          "このチャット専用インストールは GGUF/MLX モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "この軽量インストールは GGUF/MLX モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
         confirmDescriptionCpu:
-          "このチャット専用インストールは GGUF モデルを実行します。このマシンには対応 GPU が見つからないため、フルインストールでは CPU 向けの PyTorch が追加され、CPU でのトレーニングが使えるようになります。CPU でのトレーニングは GPU よりも大幅に遅くなります。5 GB 以上のディスク容量が必要で、サーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "この軽量インストールは GGUF モデルを実行します。このマシンには対応 GPU が見つからないため、フルインストールでは CPU 向けの PyTorch が追加され、CPU でのトレーニングが使えるようになります。CPU でのトレーニングは GPU よりも大幅に遅くなります。5 GB 以上のディスク容量が必要で、サーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+        runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
         confirmAction: "アップグレード",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
@@ -3365,8 +3366,6 @@ export const ja = {
         confirmTitle: "このインストールを修復しますか？",
         confirmDescription:
           "サーバーを停止してインストーラーを再実行し、このマシンの GPU に合わせて PyTorch を再インストールします。チャットと設定は保持されます。数分かかる場合があります。",
-        confirmDescriptionChatOnly:
-          "サーバーを停止してインストーラーを再実行します。これはチャット専用インストールのため、インストーラーは PyTorch を含むフルインストールにもアップグレードします (合計数 GB)。チャットと設定は保持されます。数分かかる場合があります。",
         confirmAction: "今すぐ修復",
         recommendedTorch:
           "修復を推奨: このインストールの PyTorch {torch} は、RTX 50 シリーズ GPU がサポートされる管理対象の {managedTorch} より古いバージョンです。",
@@ -7822,7 +7821,7 @@ export const ja = {
     checking: "確認しています...",
     installPrompt: "Unsloth をインストールするには、「はじめる」をクリックしてください。",
     getStarted: "はじめる",
-    chatOnly: "チャットのみ: インストールサイズが小さく、トレーニングなし",
+    includeTraining: "トレーニングもインストールする（約 5 GB）。後から追加できます。",
     installLocation: "インストール先:",
     changeLocation: "変更",
     useDefaultLocation: "デフォルトを使用",
@@ -7862,6 +7861,7 @@ export const ja = {
         "このマシンの GPU 用に PyTorch とそのライブラリをダウンロードしています。数分かかる場合があります。",
       wontTakeLong: "すぐに完了します。",
       upgradeFailed: "フルインストールにアップグレードできませんでした",
+      keepCurrent: "追加せずに Unsloth を使い続ける",
       updateFailed: "更新に失敗しました",
     },
     closing: "Unsloth Desktop を終了しています...",
@@ -8118,6 +8118,7 @@ export const ja = {
       ram: "RAM {size} GB",
       chat: "チャット",
       train: "学習",
+      trainLater: "トレーニング（後から追加）",
       image: "画像生成",
       video: "動画生成",
     },
@@ -9353,6 +9354,7 @@ export const ja = {
       noModels: "モデルはありません",
       ggufMlxOnly: "このデバイスでは GGUF と MLX のモデルのみ実行できます。",
       ggufOnly: "このデバイスでは GGUF モデルのみ実行できます。",
+      needsFullInstall: "このインストールは GGUF モデルを実行します。Safetensors モデルには完全インストールが必要です。",
     },
     connections: {
       fallbackName: "プロバイダー",

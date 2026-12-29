@@ -1192,7 +1192,7 @@ export function VideoPage({
   }
 
   const refusal = offerFullInstall
-    ? "Video generation was left out of this install (Chat only). Upgrade to the full install to add it."
+    ? "Video generation was left out of this install. Upgrade to the full install to add it."
     : (hardware.videoUnsupportedMessage ?? "Video generation is not supported on this machine.");
 
   // Only an explicit false means unsupported; older backends send null.
@@ -1215,7 +1215,7 @@ export function VideoPage({
                 <FullInstallDialog
                   open={fullInstallOpen}
                   onOpenChange={setFullInstallOpen}
-                  onConfirm={() => void fullInstall.repairInstall()}
+                  onConfirm={() => void fullInstall.upgradeToFull()}
                 />
               </>
             )}
@@ -1230,7 +1230,7 @@ export function VideoPage({
             </Button>
           </div>
         ) : (
-          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />
+          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={isTauri ? fullInstall : null} />
         )
       }
       onInitialReady={onInitialReady}
@@ -4380,6 +4380,7 @@ function VideoGenerator({
     apart: {
       ...TRAIN_TOOL,
       blocked: canTrain ? undefined : "Training a video model needs the full install.",
+      needsPyTorch: nativeOnly,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
@@ -4402,6 +4403,7 @@ function VideoGenerator({
         id: "restyle",
         label: "Restyle",
         icon: MagicWand01Icon,
+        needsPyTorch: nativeOnly,
         blocked: nativeOnly
           ? "Restyling a video needs the full install."
           : localRefusal !== null

@@ -3620,19 +3620,20 @@ export const es419 = {
       fullInstall: {
         label: "Tipo de instalación",
         description:
-          "Solo chat (GGUF). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
         descriptionMlx:
-          "Solo chat (GGUF/MLX). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF/MLX). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
         descriptionCpu:
-          "Solo chat (GGUF). No se encontró una GPU compatible, así que la instalación completa agrega entrenamiento en la CPU.",
+          "Instalación ligera (GGUF). No se encontró una GPU compatible, así que la instalación completa agrega entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
         confirmTitle: "¿Actualizar a la instalación completa?",
         confirmDescription:
-          "Esta instalación de solo chat ejecuta modelos GGUF. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
         confirmDescriptionMlx:
-          "Esta instalación de solo chat ejecuta modelos GGUF/MLX. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF/MLX. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
         confirmDescriptionCpu:
-          "Esta instalación de solo chat ejecuta modelos GGUF. No se encontró una GPU compatible en esta computadora, así que la instalación completa agrega PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF. No se encontró una GPU compatible en esta computadora, así que la instalación completa agrega PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+        runCommand: "Cierra Unsloth y luego ejecuta esto en la computadora donde está instalado:",
         confirmAction: "Actualizar",
         keywords:
           "full install upgrade tipo de instalación instalación completa actualizar solo chat chat only gguf entrenamiento entrenar train training fine-tune ajuste fino pytorch torch exportar export video generación de imágenes safetensors",
@@ -3645,8 +3646,6 @@ export const es419 = {
         confirmTitle: "¿Reparar esta instalación?",
         confirmDescription:
           "Detiene el servidor y vuelve a ejecutar el instalador, que reinstala PyTorch para la GPU de esta computadora en la versión compatible más reciente. Se conservan los chats y la configuración. Puede tardar varios minutos.",
-        confirmDescriptionChatOnly:
-          "Detiene el servidor y vuelve a ejecutar el instalador. Esta es una instalación de solo chat, así que el instalador también la actualiza a la instalación completa con PyTorch, varios gigabytes en total. Se conservan los chats y la configuración. Puede tardar varios minutos.",
         confirmAction: "Reparar ahora",
         recommendedTorch:
           "Se recomienda reparar: esta instalación tiene PyTorch {torch}, anterior al {managedTorch} administrado con el que se admiten las GPU de la serie RTX 50.",
@@ -8384,7 +8383,7 @@ export const es419 = {
     checking: "Verificando...",
     installPrompt: "Para instalar Unsloth, haz clic en Empezar.",
     getStarted: "Empezar",
-    chatOnly: "Solo chat: instalación más ligera, sin entrenamiento",
+    includeTraining: "Instalar también el entrenamiento (unos 5 GB). Puedes agregarlo después.",
     installLocation: "Ubicación de instalación:",
     changeLocation: "Cambiar",
     useDefaultLocation: "Usar predeterminada",
@@ -8424,6 +8423,7 @@ export const es419 = {
         "Descargando PyTorch y sus bibliotecas para la GPU de esta computadora. Esto puede tardar varios minutos.",
       wontTakeLong: "No tardará mucho.",
       upgradeFailed: "No se pudo pasar a la instalación completa",
+      keepCurrent: "Seguir usando Unsloth sin esto",
       updateFailed: "Error en la actualización",
     },
     closing: "Cerrando Unsloth Desktop...",
@@ -8686,6 +8686,7 @@ export const es419 = {
       ram: "{size} GB de RAM",
       chat: "Chat",
       train: "Entrenamiento",
+      trainLater: "Entrenamiento (se agrega después)",
       image: "Imágenes",
       video: "Video",
     },
@@ -9958,6 +9959,7 @@ export const es419 = {
       noModels: "No hay modelos",
       ggufMlxOnly: "Este dispositivo solo ejecuta modelos GGUF y MLX.",
       ggufOnly: "Este dispositivo solo ejecuta modelos GGUF.",
+      needsFullInstall: "Esta instalación ejecuta modelos GGUF. Los modelos Safetensors necesitan la instalación completa.",
     },
     connections: {
       fallbackName: "Proveedor",

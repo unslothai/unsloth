@@ -197,6 +197,7 @@ import {
   RunArrow,
   TRAIN_TOOL,
   useTrainBlocked,
+  useTrainNeedsPyTorch,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -655,6 +656,7 @@ import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-plac
 import {
   ENGINE_HINT,
   ENGINE_HINT_CPU_ONLY,
+  ENGINE_HINT_NO_PYTORCH,
   engineOptionsFor,
   hostEngineChoice,
   type EngineChoice,
@@ -1839,6 +1841,7 @@ export function ImagesPage({
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const trainBlocked = useTrainBlocked();
+  const needsPyTorch = useTrainNeedsPyTorch();
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
@@ -6844,7 +6847,9 @@ export function ImagesPage({
           label="Engine"
           hint={
             status?.gguf_diffusers_allowed === false
-              ? ENGINE_HINT_CPU_ONLY
+              ? needsPyTorch
+                ? ENGINE_HINT_NO_PYTORCH
+                : ENGINE_HINT_CPU_ONLY
               : status?.engine_forced
                 ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
                 : ENGINE_HINT
@@ -7128,7 +7133,7 @@ export function ImagesPage({
     value: workflow,
     onPick: pickTool,
     fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
-    apart: { ...TRAIN_TOOL, blocked: trainBlocked, onOpen: () => setPageMode("train") },
+    apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, onOpen: () => setPageMode("train") },
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);
@@ -7686,6 +7691,13 @@ export function ImagesPage({
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readFile(file, workOn)}
                 onPick={pickStripItem}
+                onReorder={() => {
+                  // The stage shows the first picture until one is picked: keep it there, not the moved one.
+                  if (selected && selected.id !== selectedId) {
+                    galleryCache.selectedId = selected.id;
+                    setSelectedId(selected.id);
+                  }
+                }}
               />
             )}
             <WallViewer

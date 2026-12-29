@@ -15,3 +15,11 @@ export function nextName(existing: NodeConfig[], prefix: string): string {
   const next = counts.length > 0 ? Math.max(...counts) + 1 : 1;
   return `${prefix}_${next}`;
 }
+
+/** The recipe does not save the source block's name, so save and load must agree on it. */
+export function savedSourceName(configs: NodeConfig[]): string {
+  const others = configs.filter((config) => config.kind !== "seed");
+  return others.some((config) => config.name.trim() === "seed")
+    ? nextName(others, "seed")
+    : "seed";
+}
