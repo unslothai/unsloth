@@ -78,7 +78,7 @@ def _cards(monkeypatch, capabilities, version, hip):
     )
 
 
-# Some AMD wheels leave torch.version.hip unset.
+# Fallback: a build that names ROCm only in its version.
 @pytest.mark.parametrize("hip", ["6.4.43482", None])
 @pytest.mark.parametrize("capability", [(9, 0), (9, 4), (10, 1), (10, 3), (11, 0), (12, 0)])
 def test_no_startup_check_takes_a_radeon_for_nvidia(monkeypatch, capability, hip):
