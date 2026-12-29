@@ -47360,7 +47360,6 @@ class LlamaCppBackend:
         env: Mapping[str, str],
         child_gpu_physical_ids: Optional[tuple[int, ...]],
     ) -> tuple[dict, bool]:
-        """(id -> SM of the cards this launch may use, whether that is certain); else every card of the host."""
         caps = self._cuda_compute_caps()
         certain = (
             bool(caps)
@@ -47402,11 +47401,7 @@ class LlamaCppBackend:
         *,
         cpu_only: Optional[bool] = None,
     ) -> Optional[dict]:
-        """Keeps the attention of prompts on cards that run code older than Turing.
-
-        Since b13656 llama.cpp's q8_0 / q4_0 decode kernel accepts K/V row lists on every card. llama.cpp asks with one
-        token, but before Turing no kernel reads more tokens through a list, so every prompt went to the CPU.
-        """
+        """Since llama.cpp b13656, pre-Turing cards send prompts to the CPU via K/V row lists; those lists are turned off."""
         if not cmd or _KV_ROWS_DISABLE_ENV in env or env.get(_CUDA_FA_VEC_Q_ENV) == "0":
             return None
         if cpu_only is None:
@@ -47418,7 +47413,7 @@ class LlamaCppBackend:
                 return None
             sms = self._installed_llama_cuda_sms(cmd[0])
             cards, certain = self._launch_cuda_cards(cmd, env, child_gpu_physical_ids)
-        except Exception as exc:  # noqa: BLE001 -- an unreadable build keeps llama.cpp's choice
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Old card attention probe failed: %s", exc)
             return None
         # A card older than all of the package's code runs nothing, so it does not count.
@@ -47430,8 +47425,7 @@ class LlamaCppBackend:
         # One old card is enough, but only if the launch surely uses it.
         if not ran or (min if certain else max)(ran) >= _QSA_KV_ROWS_MIN_SM:
             return None
-        # A P100 also writes 6% slower with that kernel, and without it llama.cpp drops the lists by itself.
-        # A GTX 1080 Ti (sm_61) writes as fast with the kernel, so only the lists go there and on Volta.
+        # P100 writes 6% slower with the kernel (without it llama.cpp drops the lists itself); sm_61 and Volta write as fast with it, so only the lists go.
         if max(ran) < _CUDA_FA_VEC_Q_MIN_SM and _CUDA_FA_VEC_Q_ENV not in env:
             added = {_CUDA_FA_VEC_Q_ENV: "0"}
         else:

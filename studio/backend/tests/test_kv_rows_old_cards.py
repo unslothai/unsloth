@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Cards that run code older than Turing have no kernel that reads a prompt through K/V row lists."""
 
 import json
 import sys
@@ -41,7 +40,6 @@ def _plain_host(monkeypatch):
 
 
 def _smi(monkeypatch, sms):
-    """nvidia-smi rows, card i with uuid GPU-<i>; an SM of None is a card that reports no capability."""
     from utils.hardware import nvidia
 
     cap = {i: "[N/A]" if sm is None else f"{sm // 10}.{sm % 10}" for i, sm in sms.items()}
