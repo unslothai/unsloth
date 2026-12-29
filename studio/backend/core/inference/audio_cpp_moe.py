@@ -67,7 +67,6 @@ def default_cpu_layers(family: Optional[str]) -> Optional[int]:
 def _tensor_nbytes(shape: tuple, ggml_type: int) -> Optional[int]:
     try:
         from gguf import GGML_QUANT_SIZES, GGMLQuantizationType
-
         block, type_size = GGML_QUANT_SIZES[GGMLQuantizationType(ggml_type)]
     except Exception:  # noqa: BLE001 - an unknown type means no measured split
         return None
@@ -110,7 +109,9 @@ def _expert_bytes_in(path: str, size: int, mtime_ns: int, layers: int) -> Option
 
 
 def expert_split(
-    family: Optional[str], size_bytes: int, gguf_path: Optional[str] = None
+    family: Optional[str],
+    size_bytes: int,
+    gguf_path: Optional[str] = None,
 ) -> Optional[ExpertSplit]:
     policy = MOE_FAMILIES.get(family or "")
     if policy is None or size_bytes <= 0:

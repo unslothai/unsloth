@@ -19861,9 +19861,7 @@ def _audio_intent_gguf_refusal(config, request) -> Optional[str]:
 from core.inference.audio_cpp_failures import estimate_resident_gb as audio_cpp_resident_gb
 
 
-def _audio_cpp_moe_sizing(
-    model, request, free_gb: Optional[float]
-) -> tuple[Optional[int], float]:
+def _audio_cpp_moe_sizing(model, request, free_gb: Optional[float]) -> tuple[Optional[int], float]:
     """(expert layers in CPU RAM, GPU estimate): the request's count, else the fewest that fit free_gb."""
     from core.inference import audio_cpp_moe
 
@@ -19989,9 +19987,9 @@ async def _preflight_native_audio_placement(
         await asyncio.to_thread(_native_audio_post_handoff_free_gb) if automatic else None
     )
 
-    def _resolve() -> tuple[
-        Optional[List[int]], Optional[float], Optional[dict[int, float]], Optional[int]
-    ]:
+    def _resolve() -> (
+        tuple[Optional[List[int]], Optional[float], Optional[dict[int, float]], Optional[int]]
+    ):
         import utils.hardware as hardware
         from core.inference.native_audio import (
             native_audio_kv_memory_gb,

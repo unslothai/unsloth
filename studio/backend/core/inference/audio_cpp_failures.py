@@ -413,7 +413,9 @@ def classify_audio_cpp_failure(
         key = (
             ("placement_moe" if moe else "placement")
             if placement
-            else "capacity" if capacity else code
+            else "capacity"
+            if capacity
+            else code
         )
         if key in ("capacity", "out_of_memory"):
             if (serving or runtime_status is not None) and grows_with_script(model):
@@ -437,9 +439,7 @@ def classify_audio_cpp_failure(
         if code == "out_of_memory" and not capacity:
             # A refused MoE placement already counted every expert layer on the CPU.
             all_cpu = policy.layers if placement and moe else None
-            if variants := smaller_variants(
-                model, free_gb = free_gb, cpu_expert_layers = all_cpu
-            ):
+            if variants := smaller_variants(model, free_gb = free_gb, cpu_expert_layers = all_cpu):
                 extras["smaller_variants"] = variants
                 listed = ", ".join(
                     f"{row['label']} (~{row['estimate_gb']:.1f} GB)" for row in variants

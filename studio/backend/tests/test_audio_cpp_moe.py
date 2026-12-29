@@ -27,7 +27,12 @@ def _cuda_audio_runtime(monkeypatch):
     monkeypatch.setattr(af, "_runtime_backend", lambda: "cuda")
 
 
-def _write_drama_like_gguf(path, *, layers = 40, experts = 8) -> tuple[int, int]:
+def _write_drama_like_gguf(
+    path,
+    *,
+    layers = 40,
+    experts = 8,
+) -> tuple[int, int]:
     """A real GGUF laid out like Drama 3: per MoE layer gate, up and down banks, plus dense weights."""
     import gguf
 
