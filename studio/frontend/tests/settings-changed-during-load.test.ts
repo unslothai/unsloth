@@ -806,7 +806,7 @@ test("the composer and the adapter hand a queued question's settings over", () =
 const { useRunSettingsStore, openCompareSettings, closeCompareSettings, threadCapturesSampling: holdsSampling, samplingPlace } = await import("../src/features/chat/stores/compare-settings-store.ts");
 
 /** The real footer, as chat-settings-sheet shows it. */
-async function footer(kept: Params | null) {
+async function footer(kept: Params | null, qwenThinking: () => Params | null = () => null) {
   const samplingMemory = await import("../src/features/chat/lib/sampling-memory.ts");
   const writes: Array<[string, Params | null]> = [];
   const errors: string[] = [];
@@ -816,7 +816,7 @@ async function footer(kept: Params | null) {
       react,
       "react/jsx-runtime": jsxRuntime,
       "@/components/ui/button": { Button: "Button" },
-      "@/features/auth": { authFetch: async () => Response.json({ inference: RECOMMENDED[live().params.checkpoint] }) },
+      "@/features/auth": { authFetch: async () => Response.json({ inference: RECOMMENDED[live().params.checkpoint], supports_reasoning: true }) },
       "@/i18n": { translate: (key: string) => key, useT: () => (key: string) => key },
       "@/lib/format-fastapi-error": {},
       "../api/model-sampling-defaults-api": {
@@ -834,7 +834,7 @@ async function footer(kept: Params | null) {
     notify: { success() {}, error: (text: string) => void errors.push(text) },
     Checkbox: "Checkbox",
     defaults: DEFAULT_INFERENCE_PARAMS,
-    qwenThinking: () => null,
+    qwenThinking,
     modelOf: modelOnPage,
     chatHoldsSampling: holdsSampling,
     placeOf: samplingPlace,
@@ -908,6 +908,22 @@ for (const [name, from, to, temperature] of [
     closeCompareSettings();
     assert.deepEqual(view.writes.map(([id, values]) => [id, values?.temperature, values?.repetitionPenalty]), temperature === null ? [] : [[B, temperature, 1]]);
     assert.deepEqual(view.errors, temperature === null ? ["chatExtras.samplingFooter.saveFailed"] : []);
+  });
+}
+
+for (const order of [["reset", "saveSettings"], ["saveSettings", "reset"]]) {
+  test(`${order.join(" and ")} during a load save the values Reset ends at`, async () => {
+    useBoth();
+    const lease = live().beginModelLoading("loading")!;
+    pick(B);
+    const view = await footer({ temperature: 0.6 }, () => ({ temperature: 0.7, topP: 0.8, topK: 20, minP: 0 }));
+    for (const name of order) await view.click(`chatExtras.samplingFooter.${name}`);
+    assert.equal(live().params.temperature, 1);
+    arrive(B);
+    live().endModelLoading(lease);
+    await elapse(900);
+    assert.equal(live().params.temperature, 0.7);
+    assert.deepEqual(view.writes.map(([id, values]) => [id, values?.temperature, values?.topP]), [[B, 0.7, 0.8]]);
   });
 }
 
