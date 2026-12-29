@@ -202,7 +202,6 @@ def test_other_models_and_auto_do_not_move(plans, cell):
 
 
 def test_the_limit_switched_off_reaches_every_qwen4_launch(tmp_path):
-    # llama.cpp has the limit of 64 as its own default on CUDA: "off" has to hand over 0
     name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
     cells = [
         "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r32|auto",
