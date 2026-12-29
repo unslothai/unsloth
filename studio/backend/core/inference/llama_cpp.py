@@ -17190,9 +17190,7 @@ def _nemochonk_card24_fit_target_argv(
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
 # A K/V that starts at 32,768 cells leaves the prompt batches less room: a 27K prompt was 1.5x faster with this.
 _KV_LEND_PROMPT_ROOM_MIB = 192
-# HIP on Windows also hides its own memory and what Windows never hands out.
 _WINDOWS_RADEON_UNSEEN_MIB = 416
-# Late in a full context a batch may grow this buffer by 600 MiB; llama.cpp then takes smaller batches.
 _WINDOWS_RADEON_GROW_FLOOR_MIB = 160
 
 
@@ -18967,7 +18965,6 @@ def _windows_radeon_lends_kv(
     arch: Optional[str],
     card_free_mib: Optional[Sequence[int]],
 ) -> bool:
-    """Such a launch makes its prompt buffer anew for each batch, as the last thing on a full card."""
     low, high = _KV_LEND_FREE_MIB_16
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
