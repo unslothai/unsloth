@@ -117,6 +117,14 @@ def test_vision_lora_targets(peft_calls, requested, expected):
     assert call["finetune_mlp_modules"] is False
 
 
+def test_legacy_vision_resume_keeps_the_original_adapter_layout(peft_calls):
+    t = tmod.UnslothTrainer()
+    t.is_vlm = True
+    t.model = types.SimpleNamespace(config = types.SimpleNamespace())
+    assert t.prepare_model_for_training(auto_vision_targets = False)
+    assert peft_calls[0]["target_modules"] == list(tmod._STUDIO_DEFAULT_TARGETS)
+
+
 @pytest.mark.parametrize("checkpointing", ["none", "unsloth"])
 @pytest.mark.parametrize("language", [True, False])
 def test_vision_only_lora_keeps_a_gradient_for_chats_without_pictures(

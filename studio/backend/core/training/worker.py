@@ -5789,6 +5789,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             success = trainer.prepare_model_for_training(
                 use_lora = True,
                 target_modules = cpt_target_modules,
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 modules_to_save = _wants or None,
                 lora_r = config.get("lora_r", 128),
                 lora_alpha = config.get("lora_alpha", 32),
@@ -5809,6 +5810,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
                 target_modules = config.get("target_modules"),
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
                 lora_alpha = config.get("lora_alpha", 16),
                 lora_dropout = config.get("lora_dropout", 0.0),
