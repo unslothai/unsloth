@@ -408,8 +408,11 @@ def PatchRL(FastLanguageModel):
     def unsloth_unwrap_model_for_generation(model, *args, **kwargs):
         from unsloth.models._utils import padding_sides, put_back_padding_sides
 
-        was_training = getattr(model, "training", None)
-        sides = padding_sides(model) if was_training is False else []
+        # The evaluation of a Trainer switches the bare model to eval, its DDP wrapper stays in training.
+        wrapped = isinstance(model, torch.nn.parallel.DistributedDataParallel)
+        bare = model.module if wrapped else model
+        was_training = getattr(bare, "training", None)
+        sides = padding_sides(bare) if was_training is False else []
         # Snapshot before TRL's unwrap turns checkpointing off; keep the mode, not a bool, to restore it.
         use_gradient_checkpointing = next(
             (
