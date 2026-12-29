@@ -1227,6 +1227,65 @@ def test_gemma4_moe_cast_to_float16_still_streams_and_a_small_edit_does_not(tmp_
     assert plan is None and "router.proj.weight changed" in reason
 
 
+def test_gemma4_moe_router_lora_merges_into_the_gguf(tmp_path):
+    """`all-linear` also adapts router.proj; the router's own `ffn_gate_inp.scale` is a parameter, no weight scale."""
+    _skip_unless_packed_experts()
+    peft = pytest.importorskip("peft")
+    gguf = pytest.importorskip("gguf")
+    save = pytest.importorskip("unsloth.save")
+    from tests import test_gguf_packed_gemma4 as tg4
+
+    tg4._skip_unless_supported()
+    config, _, tensors = tg4._build("moe")
+    path = tg4._write(
+        tmp_path / "gemma4.gguf",
+        tg4._metadata(config, "moe") | {"general.file_type": ("u32", 15)},
+        tensors,
+    )
+    base = tg4._gguf_load(path)
+    model = peft.get_peft_model(base, peft.LoraConfig(r = 4, target_modules = "all-linear"))
+    save.patch_saving_functions(model)
+    gen = torch.Generator().manual_seed(5)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = gen) * 0.04)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    routers = [f"blk.{i}.ffn_gate_inp.weight" for i in range(config.num_hidden_layers)]
+    assert set(routers) <= {info["name"] for info, *_ in plan["targets"]}
+    want = {}
+    for i, name in enumerate(routers):
+        layer = model.base_model.model.model.layers[i].router.proj
+        weight = layer.get_base_layer().weight.detach().float()
+        want[name] = weight + layer.get_delta_weight("default").detach().float()
+        assert not torch.equal(want[name], weight)
+    tok = _Tokenizer([f"<t{i}>" for i in range(tg4._VOCAB)])
+    tok.bos_token_id, tok.eos_token_id = config.bos_token_id, config.eos_token_id
+    tok.pad_token_id = config.pad_token_id
+    tok.save_pretrained = lambda *_a, **_kw: ()
+    model.eval()
+    saved = model.save_pretrained_gguf(str(tmp_path / "out"), tok, quantization_method = "q4_k_m")
+    merged = os.fspath((saved["gguf_files"] if isinstance(saved, dict) else saved)[0])
+    before, after = (
+        {t.name: t for t in gguf.GGUFReader(os.fspath(file)).tensors} for file in (path, merged)
+    )
+    for name in routers:
+        kind = after[name].tensor_type
+        assert kind == before[name].tensor_type
+        got = torch.from_numpy(gguf.quants.dequantize(after[name].data, kind).copy())
+        torch.testing.assert_close(got.view_as(want[name]), want[name], rtol = 5e-3, atol = 1e-6)
+        scale = name.replace(".weight", ".scale")
+        assert after[scale].data.tobytes() == before[scale].data.tobytes()
+    ids = tg4._ids()[:1, :12]
+    with torch.no_grad():
+        got = tg4._gguf_load(merged)(input_ids = ids).logits
+        wanted = model(input_ids = ids).logits
+        with model.disable_adapter():
+            plain = model(input_ids = ids).logits
+    _assert_keeps_the_lora(got, wanted, plain)
+
+
 def test_split_source_streams_to_the_unsplit_result(tmp_path):
     (tmp_path / "single").mkdir()
     (tmp_path / "split").mkdir()
