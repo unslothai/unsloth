@@ -3601,14 +3601,18 @@ def _image_vram_cap(
     floor = sd_cpp_args_mod.GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30)
     caps: dict[int, float] = {}
     try:
+        from core.inference.diffusion_device import torchless_cuda_cards
         from utils.hardware import get_visible_gpu_utilization, gpu_query, hardware
 
         if not hardware._cuda_order_matches_smi():
             cards = ()  # a reading cannot be matched to its CUDA ordinal
         with gpu_query.fresh_reads():
-            readings = get_visible_gpu_utilization(no_context = True).get("devices", [])
+            readings = torchless_cuda_cards() or get_visible_gpu_utilization(no_context = True).get(
+                "devices", []
+            )
         for entry in readings:
-            total, used = entry.get("vram_total_gb"), entry.get("vram_used_gb")
+            total = entry.get("vram_total_gb", entry.get("memory_total_gb"))
+            used = entry.get("vram_used_gb")
             if total is None or used is None:
                 continue
             reserve = _user_budget_reserve_mib(int(float(total) * 1024), fraction) << 20
@@ -3656,6 +3660,8 @@ def _unmeasured_card_free_mib(
             # A CPU torch lists no CUDA devices; a sole unmasked card is unambiguous.
             if free is None and not ordinal and os.environ.get("CUDA_VISIBLE_DEVICES") is None:
                 free, total = _sole_nvidia_card_mib()
+            if free is None and ordinal is not None:
+                free, total = _torchless_card_mib(int(ordinal))
             return free, total
         from core.inference.video_minimax_h3 import amdgpu_vram_reading, vulkan_device_is_amd
         if klass == "vulkan" and vulkan_device_is_amd(description):
@@ -3665,6 +3671,17 @@ def _unmeasured_card_free_mib(
     except Exception:  # noqa: BLE001 -- an unreadable card keeps the offload
         pass
     return None, None
+
+
+def _torchless_card_mib(ordinal: int) -> "tuple[Optional[int], Optional[int]]":
+    from core.inference.diffusion_device import torchless_cuda_cards
+
+    cards = torchless_cuda_cards() or []
+    card = cards[ordinal] if 0 <= ordinal < len(cards) else {}
+    total, used = card.get("memory_total_gb"), card.get("vram_used_gb")
+    if total is None or used is None:
+        return None, None
+    return int(max(total - used, 0) * 1024), int(total * 1024)
 
 
 def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":

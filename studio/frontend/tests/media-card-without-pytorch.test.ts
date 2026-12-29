@@ -102,3 +102,15 @@ test("with PyTorch its own list stays", () => {
   (snapshot as { gpu: object }).gpu = { available: true, backend: "rocm", devices: [card(0, "Radeon", 32)] };
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 32);
 });
+
+test("the VRAM Budget is offered where the engine follows it", () => {
+  const offered = () => hooks.useGpuDevices(true).some(hooks.takesVramBudget);
+  pc("cuda", [RTX[1]]);
+  assert.equal(offered(), true);
+  pc("vulkan", [card(0, "AMD Radeon RX 7800 XT", 16, "vulkan")]);
+  assert.equal(offered(), false);
+  pc("cpu", [], { native: false });
+  assert.equal(offered(), false);
+  (snapshot as { gpu: object }).gpu = { available: true, backend: "rocm", devices: [card(0, "Radeon", 32)] };
+  assert.equal(offered(), true);
+});
