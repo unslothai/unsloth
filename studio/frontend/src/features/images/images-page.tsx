@@ -639,7 +639,7 @@ import {
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
 import { recipeTimeLabel } from "./lib/recipe-time";
-import { toolTakesStage } from "./lib/tool-source";
+import { stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
@@ -7127,6 +7127,17 @@ export function ImagesPage({
     const claimed = ++editRequest.current;
     void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
   };
+  const showItem = (item: LibraryItem) => {
+    const galleryId = galleryIdOf(item);
+    if (!galleryId) return readItem(item, workOn);
+    const claimed = ++editRequest.current;
+    pictureAwaited.current = false;
+    void imageRecord(galleryId).then(
+      (image) => claimed === editRequest.current && pickVersion(image),
+      () => toast.error("Could not open the image"),
+    );
+  };
+  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : readItem(item, workOn));
   const addPicture = (file: File) => readFile(file, addSource);
   useEffect(() => {
     takeDrop.current = (file, onComposer) => {
@@ -7584,7 +7595,7 @@ export function ImagesPage({
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readFile(file, workOn)}
-                onPick={(item) => readItem(item, workOn)}
+                onPick={pickStripItem}
               />
             )}
             <WallViewer
