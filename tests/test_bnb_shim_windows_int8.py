@@ -108,7 +108,7 @@ def test_a_torch_without_metadata_is_asked_itself(version, stand_in):
     assert out["got"] is stand_in
 
 
-def test_int8_layers_are_off_elsewhere_and_follow_the_switch():
+def test_int8_layers_follow_the_switch():
     body = """
         shim.install()
         import bitsandbytes as bnb
@@ -120,11 +120,16 @@ def test_int8_layers_are_off_elsewhere_and_follow_the_switch():
             got = str(error)
         print("OUT " + json.dumps(dict(got = got)))
         """
-    default = run(body)["got"]
-    if sys.platform == "win32":
-        assert default == "built"
-    else:
-        assert "load_in_8bit" in default
+    auto = {"UNSLOTH_BNB_SHIM_INT8": "auto"}
+    find = "importlib.machinery.PathFinder.find_spec"
+    spec = "importlib.machinery.ModuleSpec(name, None{})"
+    # Missing, a leftover folder without a module, installed.
+    for package in (None, spec.format(""), spec.format(", origin = '__init__.py'")):
+        seen = f"real = {find}; {find} = lambda name, path = None, target = None: {package} if path is None and name == 'bitsandbytes' else real(name, path, target)"
+        got = run(f"\n        import importlib.machinery\n        {seen}" + body, extra_env = auto)[
+            "got"
+        ]
+        assert (got == "built") is ("origin" not in str(package) or sys.platform == "win32"), got
     assert run(body, extra_env = {"UNSLOTH_BNB_SHIM_INT8": "1"})["got"] == "built"
     assert "load_in_8bit" in run(body, extra_env = {"UNSLOTH_BNB_SHIM_INT8": "0"})["got"]
 

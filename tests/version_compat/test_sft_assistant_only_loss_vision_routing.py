@@ -251,6 +251,29 @@ def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path)
     assert _first_batch(second)["labels"].tolist() == _reference_labels(repo, rows).tolist()
 
 
+def test_a_smaller_max_length_cuts_vision_rows(tmp_path):
+    from trl import SFTTrainer
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[0])
+    rows = _vision_rows()
+    collator = UnslothVisionDataCollator(model, processor)
+    whole = collator(rows)["input_ids"]
+    longest = whole.shape[1]
+    for limit, width in ((longest - 2, longest - 2), (None, longest)):
+        args = _config(tmp_path, False)
+        args.max_length = limit
+        trainer = SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = args,
+            data_collator = collator,
+            train_dataset = rows,
+        )
+        assert trainer.data_collator(rows)["input_ids"].shape[1] == width
+        assert collator(rows)["input_ids"].shape[1] == longest
+
+
 def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
     import transformers
     from datasets import Dataset

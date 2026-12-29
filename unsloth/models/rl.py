@@ -3381,7 +3381,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             elif type(v) is str:
                 # repr: a newline, quote or backslash must survive in the generated source.
                 arguments.append(f"{k} = {v!r}")
-            elif type(v) in types:
+            # optimizers = (None, None): without it, every later argument given by position moves up by one.
+            elif type(v) in types or (type(v) is tuple and v == (None, None)):
                 arguments.append(f"{k} = {v}")
             else:
                 continue
@@ -3600,6 +3601,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "        _unsloth_explicit_max_length = _unsloth_given_max_length\n"
                 "except Exception:\n"
                 "    _unsloth_explicit_max_length = None\n"
+                "_unsloth_vision_max_length = getattr(args, 'max_seq_length', None) or _unsloth_explicit_max_length\n"
             )
             model_length_default = (
                 "min(model.max_seq_length, _unsloth_explicit_max_length) "
@@ -4049,6 +4051,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    if hasattr(args, 'dataset_text_field'): args.dataset_text_field = ''\n"
             "    if hasattr(args, 'dataset_kwargs'): args.dataset_kwargs = {'skip_prepare_dataset': True}\n"
         )
+        if trainer_file == "sft_trainer":
+            # Vision rows skip TRL's preparation (it cuts text rows), so the collator cuts them.
+            data_collator_check += (
+                "    from unsloth.trainer import _collator_within\n"
+                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length)\n"
+            )
         extra_args += data_collator_check
 
         # Preference collators such as DPODataCollatorWithPadding are left alone: they handle their own columns.
@@ -4957,11 +4965,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     if trainer_file == "grpo_trainer":
         _patch_resume_from_checkpoint_memory(patched_trainer)
     elif RLTrainer_name in ("DPOTrainer", "KTOTrainer"):
+        _patch_base_reference_resume(patched_trainer)
+    if RLTrainer_name in ("DPOTrainer", "KTOTrainer", "GRPOTrainer", "RLOOTrainer"):
         from .lora_init import guard_copied_adapter_init
 
         # Also for adapters PEFT or TRL made without Unsloth's get_peft_model.
         guard_copied_adapter_init()
-        _patch_base_reference_resume(patched_trainer)
 
     exec(
         f"trl.{RLTrainer_name} = created_module.Unsloth{RLTrainer_name}",
@@ -5849,6 +5858,9 @@ def _check_peft_config(init, trainer_name):
         + " " * 8
         + f"_refuse_unused_peft_config(model, peft_config, '{trainer_name}')\n"
     )
+    if "model = model.merge_and_unload()" in init:
+        # TRL merges the LoRA to build a new one, but that part is cut: keep the LoRA the model has.
+        check += " " * 8 + "peft_config = None\n"
     return init[: header.end()] + check + init[header.end() :]
 
 
