@@ -29,12 +29,3 @@ export function parseNetworkRequest(raw: unknown): NetworkRequest | null | undef
     canAlways: event.can_always === true,
   };
 }
-
-export function userNamedHost(host: string, text: string): boolean {
-  const bare = host.toLowerCase().replace(/^www\./, "");
-  const escaped = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
-    String.raw`(?:^|https?://|[\s<("'‘“\x60\[{,;:，、：])(?:www\.)?${escaped}` +
-      String.raw`(?=\.?(?:$|[\s/>#?!"')’”\x60\]},;:，、：！？]))`,
-  ).test(text.toLowerCase().replace(/[。．｡]/g, "."));
-}

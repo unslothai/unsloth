@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from loggers import get_logger
-from utils import network_firewall
+from utils import network_firewall, web_search_settings
 
 logger = get_logger(__name__)
 
@@ -755,12 +755,12 @@ def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
 def normalize_navigation_url(
     raw: Any,
     website_policy: Optional[dict],
+    blocked_sites: tuple[str, ...] = (),
     *,
     redirect: bool = False,
 ) -> str:
     """The http(s) URL to open, or ValueError saying why it may not be opened."""
-    from .tools import _validate_and_resolve_host
-    from .web_access_policy import check_url_access
+    from .tools import _search_url_access, _validate_and_resolve_host
 
     url = str(raw or "").strip()
     if not url:
@@ -772,8 +772,8 @@ def normalize_navigation_url(
             raise ValueError("only http and https pages can be opened.")
         url = url.lstrip("/")
         url = ("http://" if _is_loopback(urlsplit("//" + url).hostname or "") else "https://") + url
-    allowed, reason, hostname = check_url_access(url, website_policy)
-    if not allowed:
+    reason, hostname = _search_url_access(url, website_policy, blocked_sites)
+    if reason:
         raise ValueError(reason.removeprefix("Blocked: "))
     # The desktop panel decides: it opens only the local origins the user typed there.
     host = urlsplit(url).hostname or ""
@@ -797,7 +797,7 @@ def normalize_navigation_url(
     # The tab opens a redirect link's target, so the target has to pass the same checks.
     target = _redirect_target(url)
     if target is not None:
-        normalize_navigation_url(target, website_policy, redirect = True)
+        normalize_navigation_url(target, website_policy, blocked_sites, redirect = True)
     return url
 
 
@@ -806,6 +806,7 @@ def _validated_request(
     arguments: dict,
     website_policy: Optional[dict],
     session_id: Optional[str] = None,
+    blocked_sites: tuple[str, ...] = (),
 ) -> dict:
     op = name.removeprefix("browser_")
     if name == "browser_navigate":
@@ -823,7 +824,8 @@ def _validated_request(
                     f"{named} is a file in the workspace, not a site. Open it as ./{named}, or give "
                     "the site's full https:// address."
                 )
-        return {"op": "navigate", "url": normalize_navigation_url(target, website_policy)}
+        url = normalize_navigation_url(target, website_policy, blocked_sites)
+        return {"op": "navigate", "url": url}
     if name == "browser_snapshot":
         request: dict = {"op": op, "full_page": arguments.get("full_page") is True}
         ref = _ref(arguments)
@@ -1002,6 +1004,7 @@ def format_result(
     result: dict,
     website_policy: Optional[dict],
     grid: bool = False,
+    blocked_sites: tuple[str, ...] = (),
 ) -> str:
     from .web_access_policy import check_url_access
 
@@ -1029,10 +1032,17 @@ def format_result(
                 "Navigate to a public site."
             )
     if url.lower().startswith(("http://", "https://")) and (
-        website_policy or network_firewall.blocked_domains() or network_firewall.confines_code()
+        website_policy
+        or blocked_sites
+        or network_firewall.blocked_domains()
+        or network_firewall.confines_code()
     ):
         allowed, _reason, host = check_url_access(url, website_policy)
-        if not allowed or network_firewall.decide(host) == "deny":
+        if (
+            not allowed
+            or web_search_settings.blocked_site_reason(url, blocked_sites)
+            or network_firewall.decide(host) == "deny"
+        ):
             return (
                 f"Error: the page went to {host or 'a site'}, which the website access policy "
                 "disallows, so its content is withheld. Navigate somewhere else."
@@ -1145,11 +1155,17 @@ def execute_browser_tool(
         )
     if not isinstance(arguments, dict):
         arguments = {}
+    from .tools import SEARCH_SETTINGS_UNREADABLE, _saved_search_settings
+
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Error: {SEARCH_SETTINGS_UNREADABLE}"
+    blocked_sites = settings.blocked_sites
     account_id = current_account_id()
     chat_id = chat_id or session_id
     grid, shot = points_of(account_id, chat_id)
     try:
-        request = _validated_request(name, arguments, website_policy, session_id)
+        request = _validated_request(name, arguments, website_policy, session_id, blocked_sites)
         if grid:
             request = _off_the_grid(request, shot)
     except ValueError as exc:
@@ -1179,6 +1195,7 @@ def execute_browser_tool(
                     ),
                     "blocked_domains": [
                         *policy["blockedDomains"],
+                        *blocked_sites,
                         *network_firewall.blocked_domains(),
                     ],
                     # The tab drops an unanswered question once this side stops waiting, so a late Allow can't run.
@@ -1197,7 +1214,7 @@ def execute_browser_tool(
             "Error: the browser panel did not answer. The chat tab may be closed or the panel "
             "hidden; ask the user to keep the chat open."
         )
-    text = format_result(name, result, website_policy, grid)
+    text = format_result(name, result, website_policy, grid, blocked_sites)
     if name == BROWSER_SCREENSHOT:
         # For pixel models too: a grid model later in this chat maps its points onto this shot.
         shown = not text.startswith("Error:")

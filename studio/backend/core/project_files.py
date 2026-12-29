@@ -558,8 +558,6 @@ def _with_renames(root: str, changes: list[dict], counts: dict, renames: dict) -
         path = change["path"]
         if path in renames:
             change = {"path": path, "status": "renamed", "oldPath": renames[path]}
-        elif change["status"] == "renamed":
-            change = {"path": path, "status": "added"}
         elif path in gone and change["status"] == "deleted":
             continue
         out.append(change)
@@ -654,7 +652,7 @@ def git_changes(
                 "--untracked-files=all",
                 "--ignore-submodules=dirty",
             ],
-            filters,
+            [*filters, "status.renames=false"] if counts else filters,
             deadline,
         )
         found = parse_porcelain(out)

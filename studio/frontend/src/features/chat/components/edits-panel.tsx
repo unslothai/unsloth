@@ -70,6 +70,7 @@ import {
   commitChoice,
   gitErrorText,
   stillUnticked,
+  untickedPlace,
 } from "../lib/git-actions";
 import { useChatEdits } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
@@ -711,7 +712,7 @@ export function EditsPanel() {
     setTickedIn(checkout);
     setTicked({});
   }
-  const place = JSON.stringify([projectId, workingFolder]);
+  const place = untickedPlace(projectId, workingFolder);
   const unticked = useUnticked((all) => all[place]);
   const listed =
     folder?.scope === "uncommitted" &&
