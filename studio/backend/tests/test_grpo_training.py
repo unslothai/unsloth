@@ -855,6 +855,8 @@ def test_numeric_match_reads_spaced_digit_groups(mode):
     assert _score(spec, shorthand, ["345", "345", "0.0005"]) == [1] * 3
     grouped = [r"\boxed{1\,234}_5", r"(1\,234)_5"]
     assert _score(spec, grouped, ["1234_5", "1234_6"]) == [1, 0]
+    assert _score(spec, [r"2\,100/2\,000", r"12\,345/67\,890"], ["1.05", "12345/67890"]) == [1, 1]
+    assert _score(spec, [r"10^2\,345", r"1_2\,345"], ["345", "345"]) == [1, 1]
 
 
 def test_numeric_match_keeps_separate_numbers_apart():

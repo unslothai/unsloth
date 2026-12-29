@@ -270,6 +270,7 @@ _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 _UNICODE_GROUP_SPACE = r"[\u2009\u202f\u00a0]"
 _GROUP_SPACE = rf"(?:\\,|{_UNICODE_GROUP_SPACE})"
 _GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
+_SCRIPT_SPACE = _re.compile(rf"([_^]\s*[+-]?\d+){_GROUP_SPACE}(?=\d)")
 # Match the entire run so a malformed group cannot leave a valid-looking suffix.
 _SPACED_INTEGER = _re.compile(
     rf"(?<![\d.])(?<!\d\\,)(?<!\d{_UNICODE_GROUP_SPACE})"
@@ -485,11 +486,15 @@ def _join_digit_groups(text: str) -> str:
         return text
     if "frac" in text:
         text = _expand_fractions(text)
-    # Protect the start of a proper numerator, even in 2\,100,000/200,000.
+    if "^" in text or "_" in text:
+        text = _SCRIPT_SPACE.sub(r"\1 ", text)
+    # Preserve existing mixed numbers; 2\,100/2\,000 groups both sides of the slash.
     mixed = set()
     if "/" in text:
         for fraction in _FRACTION.finditer(text):
             if not fraction["whole"] or not fraction[2]:
+                continue
+            if _SPACED_INTEGER.match(text, fraction.start(3)):
                 continue
             try:
                 if 0 < int(fraction[2].replace(",", "")) < int(fraction[3].replace(",", "")):
