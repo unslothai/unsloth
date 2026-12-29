@@ -70,7 +70,6 @@ const queueAfterCompare = new Function(
   "prevComparingRef",
   "isQueueRunningRef",
   "compareStepSucceededRef",
-  "prevRunningRef",
   "resetPromptQueue",
   "advanceQueue",
   "toast",
@@ -81,6 +80,16 @@ const queueAfterCompare = new Function(
       "}, [comparing]);",
     ),
   ),
+);
+
+const queueAfterPoll = new Function(
+  "running",
+  "prevRunningRef",
+  "compareQueueRef",
+  "isQueueRunningRef",
+  "comparing",
+  "advanceQueue",
+  body(slice("const wasRunning = prevRunningRef.current;", "}, [running, comparing]);")),
 );
 
 type Reply = { status: unknown; metadata?: unknown };
@@ -216,14 +225,23 @@ function queueStepAfter(succeeded: { current: boolean }) {
     { current: true },
     { current: true },
     succeeded,
-    { current: true },
     () => calls.reset++,
     () => calls.advanced++,
     recordingToast().toast,
     enText,
   );
+  const previous = { current: true };
+  for (const running of [true, false]) {
+    queueAfterPoll(running, previous, { current: true }, { current: !calls.reset }, false, () => calls.advanced++);
+  }
   return calls;
 }
+
+test("a shared composer without a two-model run still advances on an idle poll", () => {
+  let advanced = 0;
+  queueAfterPoll(false, { current: true }, { current: false }, { current: true }, false, () => advanced++);
+  assert.equal(advanced, 1);
+});
 
 test("a failed compare step stops the prompt queue; a successful one sends the next prompt", async () => {
   const failed = await compareWith(answered, errored);
@@ -231,4 +249,38 @@ test("a failed compare step stops the prompt queue; a successful one sends the n
 
   const passed = await compareWith(answered, answered, false);
   assert.deepEqual(queueStepAfter(passed.succeeded), { advanced: 1, reset: 0 });
+});
+
+test("queue timers submit the saved prompt, and stopping discards a pending send", () => {
+  const timers: (() => void)[] = [];
+  const sent: string[] = [];
+  const queue = { current: ["first", "middle", "last"] };
+  const index = { current: 0 };
+  const loading = { current: false };
+  const schedule = new Function(
+    "queueRef", "queueIndexRef", "sendRef", "historyLoadingRef", "setTimeout", "useCallback", "useEffect",
+    body(slice("const schedulePrompt = useCallback(", "function advanceQueue()")) +
+      "\nreturn schedulePrompt;",
+  )(
+    queue, index, { current: (text: string) => sent.push(text) }, loading,
+    (fn: () => void) => timers.push(fn), (fn: unknown) => fn, () => {},
+  );
+  for (const i of [0, 1, 2]) {
+    index.current = i;
+    schedule(i);
+    timers.shift()!();
+  }
+  loading.current = true;
+  schedule(2);
+  timers.shift()!();
+  timers.shift()!();
+  assert.equal(sent.length, 3, "waits while the comparison history loads");
+  loading.current = false;
+  timers.shift()!();
+  assert.deepEqual(sent, ["first", "middle", "last", "last"]);
+  schedule(2);
+  queue.current = [];
+  timers.shift()!();
+  assert.equal(timers.length, 0);
+  assert.equal(sent.length, 4);
 });

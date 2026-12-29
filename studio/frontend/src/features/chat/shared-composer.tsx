@@ -693,6 +693,7 @@ export function SharedComposer({
   model1ThreadId,
   model2ThreadId,
   sendUnavailableReason,
+  historyLoading = false,
   requireStableCheckpoint = false,
 }: {
   draftId: string;
@@ -707,6 +708,7 @@ export function SharedComposer({
   model1ThreadId?: string;
   model2ThreadId?: string;
   sendUnavailableReason?: string;
+  historyLoading?: boolean;
   requireStableCheckpoint?: boolean;
 }): ReactElement {
   const t = useT();
@@ -861,13 +863,16 @@ export function SharedComposer({
   const queueRef = useRef<string[]>([]);
   const queueIndexRef = useRef(0);
   const isQueueRunningRef = useRef(false);
+  const compareQueueRef = useRef(false);
+  const historyLoadingRef = useRef(historyLoading);
+  useEffect(() => { historyLoadingRef.current = historyLoading; }, [historyLoading]);
   const prevRunningRef = useRef(false);
   const prevComparingRef = useRef(false);
   const compareStepSucceededRef = useRef(false);
   const compareRunsRef = useRef(
     new CompareRunOwnership<{ modelPath: string; requestId: string }>(),
   );
-  const sendRef = useRef<(() => void) | null>(null);
+  const sendRef = useRef<((queuedPrompt?: string) => void) | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerSurfaceRef = useSurfaceRef(COMPOSER_INPUT_SELECTOR, textareaRef);
   const pendingFixPrompt = useChatArtifactsStore(
@@ -1131,6 +1136,18 @@ export function SharedComposer({
     setQueueProgress({ current: 0, total: 0 });
   }
 
+  const schedulePrompt = useCallback((index: number) => {
+    const queue = queueRef.current;
+    const submit = () => {
+      if (queueRef.current !== queue || queueIndexRef.current !== index) return;
+      // The pair's history reloads after each run; sending before it is back is refused.
+      if (historyLoadingRef.current) setTimeout(submit, 100);
+      else sendRef.current?.(queue[index]);
+    };
+    setTimeout(submit, 100);
+  }, []);
+  useEffect(() => () => { queueRef.current = []; }, []);
+
   function advanceQueue() {
     const nextIndex = queueIndexRef.current + 1;
     if (nextIndex >= queueRef.current.length) {
@@ -1144,8 +1161,7 @@ export function SharedComposer({
     toast(translate("chatComposer.toast.queueProgress", { current: nextIndex + 1, total: queueRef.current.length }), {
       description: next.length > 80 ? next.slice(0, 80) + "…" : next,
     });
-    setCurrentText(next);
-    setTimeout(() => { sendRef.current?.(); }, 100);
+    schedulePrompt(nextIndex);
   }
 
   // Stop on a failed step so queued prompts are not burned on incomplete results.
@@ -1160,14 +1176,14 @@ export function SharedComposer({
       });
       return;
     }
-    prevRunningRef.current = false;
     advanceQueue();
   }, [comparing]);
 
   useEffect(() => {
     const wasRunning = prevRunningRef.current;
     prevRunningRef.current = running;
-    if (!isQueueRunningRef.current || !wasRunning || running || comparing) return;
+    // A stale busy poll can fall idle after the Compare effect already advanced.
+    if (compareQueueRef.current || !isQueueRunningRef.current || !wasRunning || running || comparing) return;
     advanceQueue();
   }, [running, comparing]);
 
@@ -1441,14 +1457,16 @@ export function SharedComposer({
 
   useEffect(() => () => clearStuckImeTimer(), []);
 
-  async function send() {
+  async function send(queuedPrompt?: string) {
+    const queued = queuedPrompt !== undefined;
+    if (!queued && isQueueRunningRef.current) return;
     if (composingRef.current || convertingImages > 0 || addingFiles > 0) {
       resetPromptQueue();
       return;
     }
-    const submittedText = text;
-    const submittedImages = pendingImages;
-    const submittedAudio = pendingAudio;
+    const submittedText = queuedPrompt ?? text;
+    const submittedImages = queued ? [] : pendingImages;
+    const submittedAudio = queued ? [] : pendingAudio;
     const msg = submittedText.trim();
     if (!msg && submittedImages.length === 0 && submittedAudio.length === 0) {
       resetPromptQueue();
@@ -1542,9 +1560,11 @@ export function SharedComposer({
       }
     };
     const submittedDraftIsCurrent = () =>
-      textRef.current === submittedText &&
-      pendingImagesRef.current === submittedImages &&
-      pendingAudioRef.current === submittedAudio;
+      queued
+        ? isQueueRunningRef.current
+        : textRef.current === submittedText &&
+          pendingImagesRef.current === submittedImages &&
+          pendingAudioRef.current === submittedAudio;
     const keepChangedDraft = () => {
       releaseCompareModelLifecycle();
       resetPromptQueue();
@@ -1553,11 +1573,14 @@ export function SharedComposer({
       });
     };
     const clearSubmittedDraft = () => {
+      // A list submits the pair, but the live draft and any new uploads stay editable.
+      onPairSubmitted();
+      if (queued) return;
+      audioUpload.cancel();
       if (unsentPair) {
         unsavedDraftRef.current = null;
         if (!shareDraft) writeComposerDraft(draftKey, "");
       }
-      onPairSubmitted();
       setCurrentText("");
       setIsWritingExpanded(false);
       setPendingImages([]);
@@ -1629,7 +1652,6 @@ export function SharedComposer({
         keepChangedDraft();
         return;
       }
-      audioUpload.cancel();
       clearSubmittedDraft();
       const run = compareRunsRef.current.begin();
       const compareSignal = run.controller.signal;
@@ -2324,7 +2346,6 @@ export function SharedComposer({
           reservations.push(token);
         }
       }
-      audioUpload.cancel();
       clearSubmittedDraft();
       for (const handle of handles) {
         handle.append(content);
@@ -2549,6 +2570,7 @@ export function SharedComposer({
       }
       setPromptStorageOpen(false);
       queueRef.current = filtered;
+      compareQueueRef.current = isGeneralizedCompare;
       queueIndexRef.current = 0;
       isQueueRunningRef.current = true;
       setIsQueueRunning(true);
@@ -2557,12 +2579,9 @@ export function SharedComposer({
         description:
           filtered[0].length > 80 ? `${filtered[0].slice(0, 80)}…` : filtered[0],
       });
-      setCurrentText(filtered[0]);
-      setTimeout(() => {
-        sendRef.current?.();
-      }, 100);
+      schedulePrompt(0);
     },
-    [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, setCurrentText],
+    [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, schedulePrompt],
   );
 
   const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
@@ -3319,7 +3338,7 @@ export function SharedComposer({
                 variant="primary"
                 size="icon"
                 className="aui-composer-send ml-1.5 size-9 rounded-full"
-                onClick={send}
+                onClick={() => void send()}
                 disabled={!canSend}
                 aria-label={t("promptQueue.sendLabel")}
               >
