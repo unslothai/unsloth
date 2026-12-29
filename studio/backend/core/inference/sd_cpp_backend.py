@@ -5151,8 +5151,7 @@ class SdCppDiffusionBackend:
                 plan = _replica_plan()
                 if plan is None:
                     return None
-                # Two equal cards leave the ordinal unset. Unpinned, sd.cpp then takes the card with the most free
-                # memory: the one the second server gets, as this process holds a little of the first.
+                # Equal cards leave the ordinal unset; sd.cpp then picks the emptiest card, which the second server gets.
                 return plan.primary if plan.drop_split or _ordinal() is None else None
 
             def _split() -> Any:

@@ -228,7 +228,6 @@ def test_two_waiting_requests_render_on_both_cards_at_once(monkeypatch, tmp_path
 
 
 def test_two_servers_on_equal_cards_never_share_one_card(monkeypatch, tmp_path):
-    """Without a mask sd.cpp takes the emptier card for the first server: card 1, where the second one renders."""
     b, rig = _auto_load(monkeypatch, tmp_path, cards = {0: (T4[0] - 210, T4[1]), 1: T4})
     first = _start(b, "a")
     rig.wait(lambda: len(rig.entered) == 1)
@@ -284,7 +283,6 @@ def test_a_single_request_keeps_main_path_and_argv(monkeypatch, tmp_path):
         return {k: v for k, v in server.started.items() if k != "files"}
 
     assert _argv(rig.servers[0]) == _argv(ref_rig.servers[0])
-    # One server takes the emptier card by itself; with a second one planned it has to stay on the first card.
     assert (ref_rig.servers[0].env or {}).get("CUDA_VISIBLE_DEVICES") is None
     assert rig.servers[0].env == {**(ref_rig.servers[0].env or {}), "CUDA_VISIBLE_DEVICES": "0"}
     assert rig.servers[0].payloads == ref_rig.servers[0].payloads
