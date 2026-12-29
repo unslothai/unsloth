@@ -394,6 +394,7 @@ function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
       RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
       recommendedValuesForPick: policy.recommendedValuesForPick,
       chatOwnedSamplingKeys,
+      loadedModelParams: runtimeStore.loadedModelParams,
     },
   ) as { sampling?: Record<string, number> };
 }

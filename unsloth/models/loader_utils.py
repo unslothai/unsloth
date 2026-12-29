@@ -3,6 +3,10 @@
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
 from .. import _fp8_copies
+from .._no_network import asked_for_offline, default_cache_is, is_another_cache, lacks_a_file
+from .._no_network import force_hf_offline as _force_hf_offline
+from .._no_network import reset_hf_sessions as _reset_hf_sessions  # noqa: F401  (re-exported)
+from .._rope_buffers import keep_rope_out_of_ddp
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
@@ -2313,6 +2317,18 @@ def _resolve_with_mappers(
     )
 
 
+def repos_loaded_instead(name):
+    """Tables only: get_model_name probes the graphics card for FP8 and may import vLLM."""
+    tables = (
+        FLOAT_TO_INT_MAPPER,
+        INT_TO_FLOAT_MAPPER,
+        MAP_TO_UNSLOTH_16bit,
+        FLOAT_TO_FP8_BLOCK_MAPPER,
+        FLOAT_TO_FP8_ROW_MAPPER,
+    )
+    return [table[str(name).lower()] for table in tables if str(name).lower() in table]
+
+
 def _prefer_legacy_lowercase_cache(
     repo_id,
     local_files_only = False,
@@ -4014,7 +4030,8 @@ def _first_fp8_notice_of_this_load(model_name):
 
 def _quant_config_dict(quant):
     if isinstance(quant, dict):
-        return quant
+        from .modelopt_fp8 import _as_dict
+        return _as_dict(quant)
     to_dict = getattr(quant, "to_dict", None)
     if callable(to_dict):
         try:
@@ -4058,10 +4075,25 @@ def _is_fp8_weight_quant_config(quant):
     return False
 
 
-def _float8_tensor_linear(X, weight, bias):
-    """One torchao FP8 layer: 128 x 128 scales run in Unsloth's kernel, other layouts in torchao's."""
-    from ..kernels.utils import Float8Tensor, float8_block_linear
+def _remember_torchao_kernel_package():
+    import torchao.utils
+    for name in ("_is_mslk_available", "_is_fbgemm_gpu_genai_available"):
+        search = getattr(torchao.utils, name, None)
+        if search is None or hasattr(search, "_unsloth_answer"):
+            continue
+        answer = search()
 
+        def remembered(answer = answer):
+            return answer
+
+        remembered._unsloth_answer = answer
+        for module_name, module in list(sys.modules.items()):
+            if module_name.startswith("torchao.") and getattr(module, name, None) is search:
+                setattr(module, name, remembered)
+
+
+def _float8_tensor_linear(X, weight, bias):
+    from ..kernels.utils import Float8Tensor, float8_block_linear
     out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
     return torch.nn.functional.linear(X, weight, bias) if out is None else out
 
@@ -4089,7 +4121,13 @@ def _float8_tensor_linear_forward(self, input):
         # Falcon adds to the result in place, which autograd refuses on a view.
         return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
-        return torch.nn.functional.linear(input, self.weight, self.bias)
+        from ..kernels.utils import Float8Tensor, float8_block_linear
+
+        out = None
+        # torchao's block kernel times 48 variants for every size of prompt, up to a minute each.
+        if not torch.is_grad_enabled() and isinstance(self.weight, Float8Tensor):
+            out = float8_block_linear(input, self.weight, self.bias)
+        return torch.nn.functional.linear(input, self.weight, self.bias) if out is None else out
     return _float8_tensor_linear(input, self.weight, self.bias)
 
 
@@ -4177,6 +4215,10 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         runs_as_plain_linear,
     )
 
+    try:
+        _remember_torchao_kernel_package()
+    except Exception:
+        pass
     decode_raw_read_leaves(model)
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
@@ -4488,7 +4530,9 @@ def _load_compressed_tensors_scale_shape(module, state_dict, prefix, *args):
 
 def _unsloth_compressed_tensors_fp8_forward(self, input):
     from unsloth.kernels.fp8 import can_use_fp8_rowwise_gemv, fp8_linear, fp8_rowwise_gemv
+    from unsloth.kernels.input_rounding import round_input
 
+    input = round_input(self, input)
     if can_use_fp8_rowwise_gemv(input, self.weight, self.weight_scale):
         out = fp8_rowwise_gemv(input, self.weight, self.weight_scale)
     else:
@@ -6717,7 +6761,8 @@ def check_and_disable_bitsandbytes_loading(
     if quant_method is None:
         # Also under vLLM: it reads the file itself, but the bitsandbytes flags must still drop.
         from .modelopt_fp8 import attach_hf_quant_config
-        if attach_hf_quant_config(
+        from .modelopt_nvfp4 import name_modelopt_config
+        if name_modelopt_config(model_config) or attach_hf_quant_config(
             model_config,
             token = token,
             model_name = model_name,
@@ -7443,10 +7488,6 @@ def _get_fp8_mode_and_check_settings(
     return fp8_mode
 
 
-# Rotary inv_freq buffers stay on CPU, so DDP must skip them or NCCL crashes; redo after PEFT renames them.
-_ROTARY_INV_FREQ_BUFFER_NAMES = ("inv_freq", "short_inv_freq", "long_inv_freq")
-
-
 def _is_tensor_subclass_weight(t):
     """torchao.float8's training weights are not counted: they implement reshape and DDP trains them."""
     if type(t).__module__.startswith("torchao.float8"):
@@ -7512,13 +7553,9 @@ def _frozen_tensor_subclass_names_for_ddp(model, refuse_trainable = False):
 
 
 def _exclude_rope_inv_freq_from_ddp(model):
+    # Rotary inv_freq buffers stay on CPU, so DDP must skip them or NCCL crashes; redo after PEFT renames them.
+    keep_rope_out_of_ddp(model)
     ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
-    for module_name, module in model.named_modules():
-        for buffer_name, _ in module.named_buffers(recurse = False):
-            if buffer_name in _ROTARY_INV_FREQ_BUFFER_NAMES:
-                fqn = f"{module_name}.{buffer_name}" if module_name else buffer_name
-                if fqn not in ignored:
-                    ignored.append(fqn)
     try:
         for fqn in _frozen_tensor_subclass_names_for_ddp(model):
             if fqn not in ignored:
@@ -7737,79 +7774,6 @@ def _is_offline_related_error(exc):
 
 
 # The depth counter lets nested windows share one flip: first entrant saves originals, last exit restores.
-_force_offline_lock = _threading.RLock()
-_force_offline_depth = 0
-_force_offline_saved = []
-_force_offline_saved_env = {}
-
-
-def _reset_hf_sessions():
-    """On hub 0.x the offline adapter is baked in at Session creation, so cached Sessions must be cleared."""
-    try:
-        from huggingface_hub.utils._http import reset_sessions
-    except Exception:
-        try:
-            from huggingface_hub.utils import reset_sessions
-        except Exception:
-            return
-    try:
-        reset_sessions()
-    except Exception:
-        pass
-
-
-@contextlib.contextmanager
-def _force_hf_offline():
-    """local_files_only is not enough: transformers < 5 still pings /api/models. Process-global."""
-    global _force_offline_depth, _force_offline_saved, _force_offline_saved_env
-    with _force_offline_lock:
-        if _force_offline_depth == 0:
-            saved = []
-            saved_env = {}
-            try:
-                import huggingface_hub.constants as _hfc
-                if hasattr(_hfc, "HF_HUB_OFFLINE"):
-                    saved.append((_hfc, "HF_HUB_OFFLINE", _hfc.HF_HUB_OFFLINE))
-            except Exception:
-                pass
-            try:
-                import transformers.utils.hub as _tuh
-                for _attr in ("_is_offline_mode", "OFFLINE"):
-                    if hasattr(_tuh, _attr):
-                        saved.append((_tuh, _attr, getattr(_tuh, _attr)))
-            except Exception:
-                pass
-            for _k in _OFFLINE_ENV_KEYS:
-                saved_env[_k] = os.environ.get(_k)
-                os.environ[_k] = "1"
-            for _obj, _attr, _ in saved:
-                try:
-                    setattr(_obj, _attr, True)
-                except Exception:
-                    pass
-            _force_offline_saved = saved
-            _force_offline_saved_env = saved_env
-            _reset_hf_sessions()
-        _force_offline_depth += 1
-    try:
-        yield
-    finally:
-        with _force_offline_lock:
-            _force_offline_depth -= 1
-            if _force_offline_depth == 0:
-                for obj, attr, val in _force_offline_saved:
-                    try:
-                        setattr(obj, attr, val)
-                    except Exception:
-                        pass
-                _force_offline_saved = []
-                for _k, _v in _force_offline_saved_env.items():
-                    if _v is None:
-                        os.environ.pop(_k, None)
-                    else:
-                        os.environ[_k] = _v
-                _force_offline_saved_env = {}
-                _reset_hf_sessions()
 
 
 def _progress_bars_were_disabled():
@@ -7873,11 +7837,12 @@ def _note_offline_retry(error, retry_error):
         error._unsloth_offline_retry_error = retry_error
     except Exception:
         pass
-    add_note = getattr(error, "add_note", None)
-    if add_note is None:
-        return
+    _add_note(error, text)
+
+
+def _add_note(error, text):
     try:
-        add_note(text)
+        error.add_note(text)
     except Exception:
         pass
 
@@ -7927,6 +7892,41 @@ def _restore_load_scoped_env(fn):
     return _wrapper
 
 
+def _load_from_disk(fn, args, kwargs):
+    """Some lookups ignore `cache_dir`, so the retry makes it the default cache."""
+    cache_dir = kwargs.get("cache_dir")
+    try:
+        return fn(*args, **kwargs)
+    except Exception as error:
+        if (
+            getattr(error, "_unsloth_tried_cache_dir", False)
+            or not lacks_a_file(error)
+            or not is_another_cache(cache_dir)
+        ):
+            raise
+        first_error = error
+        _release_traceback_locals(error)
+    # Outside the except, which would keep the failed attempt's model alive.
+    gc.collect()
+    clean_gpu_cache()
+    try:
+        with default_cache_is(cache_dir):
+            result = fn(*args, **kwargs)
+    except Exception as error:
+        if not lacks_a_file(error):
+            raise
+        _release_traceback_locals(error)
+        _add_note(
+            first_error,
+            f"Unsloth: Searching only `cache_dir = {str(cache_dir)!r}` also failed: {type(error).__name__}: {error}",
+        )
+    else:
+        print(f"Unsloth: Offline, so every file was read from `cache_dir = {str(cache_dir)!r}`.")
+        return result
+    first_error._unsloth_tried_cache_dir = True
+    raise first_error
+
+
 def _offline_aware_load(fn):
     """Decide offline once and force it around the whole load; an online network error retries once offline."""
 
@@ -7938,12 +7938,14 @@ def _offline_aware_load(fn):
             )
 
         if _get_effective_local_files_only(kwargs):
+            asked = asked_for_offline(kwargs)
             kwargs["local_files_only"] = True
             with _force_hf_offline():
+                result = _load_from_disk(fn, args, kwargs)
                 # Stamp the objects: the env vars are restored on exit, so saving could not see the offline request.
-                return finish(
-                    _mark_loaded_local_files_only(fn(*args, **kwargs), kwargs.get("cache_dir"))
-                )
+                if asked:
+                    _mark_loaded_local_files_only(result, kwargs.get("cache_dir"))
+                return finish(result)
         _pb_were_disabled = _progress_bars_were_disabled()
         try:
             return finish(fn(*args, **kwargs))
@@ -7964,7 +7966,7 @@ def _offline_aware_load(fn):
         kwargs["local_files_only"] = True
         try:
             with _force_hf_offline():
-                return finish(fn(*args, **kwargs))
+                return finish(_load_from_disk(fn, args, kwargs))
         except Exception as e:
             # A real retry failure (corrupt checkpoint, OOM) goes out as itself; only the empty-cache artifact is replaced.
             if not _empty_cache_artifact(e):
@@ -7991,25 +7993,27 @@ def _offline_aware_load(fn):
     return _wrapper
 
 
-def _has_local_tokenizer_files(path):
+def _has_tokenizer_files(has):
     """BPE vocab.json needs merges.txt; special_tokens_map.json is not required."""
     return (
-        os.path.exists(os.path.join(path, "tokenizer.json"))
-        or os.path.exists(os.path.join(path, "tokenizer.model"))
-        or (
-            os.path.exists(os.path.join(path, "vocab.json"))
-            and os.path.exists(os.path.join(path, "merges.txt"))
-        )
-        or os.path.exists(os.path.join(path, "vocab.txt"))
-        or os.path.exists(os.path.join(path, "spiece.model"))
+        has("tokenizer.json")
+        or has("tokenizer.model")
+        or (has("vocab.json") and has("merges.txt"))
+        or has("vocab.txt")
+        or has("spiece.model")
     )
+
+
+def _has_local_tokenizer_files(path):
+    return _has_tokenizer_files(lambda name: os.path.exists(os.path.join(path, name)))
+
+
+_PROCESSOR_FILES = ("processor_config.json", "preprocessor_config.json")
 
 
 def _has_local_processor_files(path):
     """A VLM needs one of these configs to build AutoProcessor; tokenizer files alone are not enough."""
-    return os.path.exists(os.path.join(path, "processor_config.json")) or os.path.exists(
-        os.path.join(path, "preprocessor_config.json")
-    )
+    return any(os.path.exists(os.path.join(path, name)) for name in _PROCESSOR_FILES)
 
 
 def _resolve_hub_repo_local_dir(
@@ -8146,18 +8150,129 @@ def _load_pretrained_tokenizer_fast(
     )
 
 
+def _hub_adapter_tokenizer_name(
+    repo_id,
+    require_processor = False,
+    trust_remote_code = False,
+    **hub_kwargs,
+):
+    lfo = bool(hub_kwargs.pop("local_files_only", False)) or _env_says_offline()
+    files = None
+    if not lfo:
+        try:
+            revision, token = hub_kwargs.get("revision"), hub_kwargs.get("token")
+            siblings = _load_model_info(repo_id, revision, token).siblings
+            if siblings and len(siblings) < _LISTING_TRUST_LIMIT:
+                files = {sibling.rfilename for sibling in siblings}
+            else:
+                from huggingface_hub.hf_api import HfApi, RepoFile
+                tree = HfApi().list_repo_tree(repo_id, revision = revision, token = token)
+                files = {entry.path for entry in tree if isinstance(entry, RepoFile)}
+        except Exception:
+            pass
+    if files is None:
+        name = _resolve_hub_repo_local_dir(
+            repo_id, filenames = ("tokenizer_config.json",), **hub_kwargs
+        )
+        if not name or not _has_local_tokenizer_files(name):
+            return None
+        if require_processor and not _has_local_processor_files(name):
+            return None
+    else:
+        if "tokenizer_config.json" not in files or not _has_tokenizer_files(files.__contains__):
+            return None
+        if require_processor and files.isdisjoint(_PROCESSOR_FILES):
+            return None
+        name = repo_id
+    if transformers_version >= Version("5.0.0"):
+        return name
+    try:
+        from transformers import AutoTokenizer
+        AutoTokenizer.from_pretrained(
+            name, local_files_only = lfo, trust_remote_code = trust_remote_code is True, **hub_kwargs
+        )
+    except Exception:
+        print(
+            f"Unsloth: Transformers {transformers_version} could not read the tokenizer for "
+            f"{repo_id}. Using the base model's tokenizer."
+        )
+        return None
+    return name
+
+
+def _adapter_tokenizer_for_vllm(
+    name,
+    kwargs,
+    config,
+    hub_adapter = None,
+):
+    """Hands the engine the folder of a LoRA's tokenizer; None if it has to keep the base model's."""
+    import inspect
+    from transformers import AutoTokenizer
+    from unsloth_zoo.vllm_utils import load_vllm
+
+    folder, keep = name, "Using the base model's tokenizer."
+    reason = "is not in the cache"
+    if "tokenizer_path" not in inspect.signature(load_vllm).parameters:
+        if hub_adapter is None:
+            return name
+        print(
+            f"Unsloth: this unsloth_zoo cannot give vLLM the tokenizer of {name}: "
+            f"`pip install --upgrade unsloth_zoo`. {keep}"
+        )
+        return None
+    hub = {k: v for k, v in (hub_adapter or {}).items() if k in ("token", "revision", "cache_dir")}
+    try:
+        # As the engine reads it: False, since None asks on the terminal. A Hub repo is in the cache afterwards.
+        tokenizer = AutoTokenizer.from_pretrained(
+            name,
+            local_files_only = bool((hub_adapter or {}).get("local_files_only")),
+            trust_remote_code = False,
+            **hub,
+        )
+        if not os.path.isdir(name):
+            folder = _resolve_hub_repo_local_dir(name, filenames = ("tokenizer_config.json",), **hub)
+        largest = max(tokenizer.get_vocab().values())
+        rows = int(config.get_text_config().vocab_size)
+    except Exception as error:
+        folder, reason = None, f"could not be read ({type(error).__name__})"
+    if folder is None:
+        if hub_adapter is None:
+            return name
+        print(f"Unsloth: the tokenizer of {name} {reason} for vLLM. {keep}")
+        return None
+    if largest >= rows:
+        print(
+            f"Unsloth: the tokenizer of {name} has token ids up to {largest}, but vLLM runs the base model with "
+            f"{rows} tokens. {keep}"
+        )
+        return None
+    kwargs["tokenizer_path"] = folder
+    return name
+
+
 def _resolve_checkpoint_tokenizer_name(
     old_model_name,
     kwargs,
     require_processor = False,
+    hub_adapter = None,
+    vllm_loads = False,
+    is_peft = False,
+    config = None,
 ):
     """Always pops tokenizer_name from kwargs, since callers also pass it explicitly downstream."""
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
-    has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
-    if not (has_config and _has_local_tokenizer_files(old_model_name)):
-        return None
-    if require_processor and not _has_local_processor_files(old_model_name):
-        return None
-    return old_model_name
+    if hub_adapter is not None and not os.path.isdir(old_model_name):
+        name = _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
+    else:
+        name, hub_adapter = old_model_name, None
+        has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
+        if not (has_config and _has_local_tokenizer_files(old_model_name)):
+            return None
+        if require_processor and not _has_local_processor_files(old_model_name):
+            return None
+    if name is not None and vllm_loads and is_peft and "tokenizer_path" not in kwargs:
+        return _adapter_tokenizer_for_vllm(name, kwargs, config, hub_adapter)
+    return name

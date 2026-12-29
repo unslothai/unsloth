@@ -4111,11 +4111,12 @@ def _offload_vae_flags(
     if (klass in _GPU_VAE_CLASSES or metal) and sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(
         binary
     ):
-        limit = (
-            _offload_host_spare_mib(files)
-            if metal
-            else _offload_card_limit_mib(klass, description, ordinal)
-        )
+        row = (read or _vulkan_card_row)(binary) if off_torch_vulkan else None
+        if metal:
+            limit = _offload_host_spare_mib(files)
+        elif row is None or not row.get("is_igpu"):
+            limit = _offload_card_limit_mib(klass, description, ordinal)
+        # An integrated card reports the little it reserves, but renders from the RAM: read below.
         if limit is None and off_torch_vulkan:
             limit = _offload_card_limit_mib(
                 klass, description, ordinal, _vulkan_card_free_mib(binary, files, read)
@@ -6115,15 +6116,15 @@ class SdCppDiffusionBackend:
         if prompts is not None or seeds is not None:
             raise ValueError(
                 "Batched prompt/seed lists are not supported on the native sd.cpp engine "
-                "(it renders serially); run on a GPU (diffusers) for batched generation, "
+                f"(it renders serially); {_diffusers_way_out('batched generation')}, "
                 "or use batch_size for a serial native batch."
             )
         if controlnet is not None and controlnet[3] in (None, 0, 0.0):
             controlnet = None
         if controlnet is not None:
             raise ValueError(
-                "ControlNet is not yet supported on the native sd.cpp engine; run on a GPU "
-                "(diffusers) for ControlNet conditioning."
+                "ControlNet is not yet supported on the native sd.cpp engine; "
+                f"{_diffusers_way_out('ControlNet conditioning')}."
             )
 
         cancel = threading.Event()
@@ -7350,20 +7351,25 @@ class SdCppDiffusionBackend:
             gen.preview_seq += 1
 
     def _mid_steps(self) -> bool:
+        """False between passes too: the card decodes or reads a prompt there."""
         gen = self._gen
-        return gen is not None and 0 < gen.step < gen.total_steps
+        if gen is None:
+            return False
+        steps = gen.passes[gen.pass_index] if gen.passes else gen.total_steps
+        return 0 < gen.step - gen.pass_offset < steps
 
     def generate_progress(self) -> dict[str, Any]:
         pool = getattr(self, "_replicas", None)
         split = pool.split_progress() if pool is not None else None
         if split is not None and split[1] > 0:
-            step, steps, since = split
+            step, steps, since, preview = split
             return {
                 "active": True,
                 "step": step,
                 "total_steps": steps,
                 "fraction": min(step / steps, 1.0),
                 "eta_seconds": _estimate_eta(steps, step, since, time.time()),
+                **preview,
             }
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
@@ -7767,6 +7773,13 @@ def _native_hires_status(state: Any) -> dict[str, Any]:
         logger.debug("sd_cpp.hires: capability probe failed: %s", exc)
         hires, reason = None, None
     return {"hires": hires, "hires_unavailable_reason": reason, "upscale_models": []}
+
+
+def _diffusers_way_out(feature: str) -> str:
+    from .torch_free import torch_absent
+    if torch_absent():
+        return f"{feature} needs PyTorch, which this install does not have: upgrade to the full install"
+    return f"run on a GPU (diffusers) for {feature}"
 
 
 def _install_allowed() -> bool:

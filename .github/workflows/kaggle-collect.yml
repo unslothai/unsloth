@@ -24,6 +24,10 @@ concurrency:
   group: kaggle-collect
   cancel-in-progress: false
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   collect:
     name: Collect

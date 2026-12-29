@@ -714,7 +714,9 @@ class PipelineDriver:
             "training": self.model.training,
             "adapters": self._adapters(),
             "autocast": self._autocast(),
-            "attrs": {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
+            # Always sent: a scoring scope takes this flag back, and a serving stage would keep it.
+            "attrs": {"_unsloth_allow_packed_overlength": False}
+            | {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
             "cache": None if cache is None else (cache.number, cache.length),
             "routers": routers,
         }

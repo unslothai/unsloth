@@ -1015,6 +1015,7 @@ _unsloth_uninstall_main() {
             echo "Removing WebView caches and app data ($_bid)..."
             _remove_path "$(_xdg_dir "${XDG_DATA_HOME:-}" "$HOME/.local/share")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/$_bid"
+            _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/unsloth-studio"
             _remove_path "$(_xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_STATE_HOME:-}" "$HOME/.local/state")/$_bid"
             _remove_path "$HOME/.nv/nvidia-application-profiles-rc.d/unsloth-studio"

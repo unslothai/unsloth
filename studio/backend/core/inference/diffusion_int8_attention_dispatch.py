@@ -1040,6 +1040,7 @@ def _install(
     candidates = []
     cuda_only = set()
     family: dict = {}
+    ltx2: dict = {}
     skipped: dict = {}
     for dit in _dits(pipe):
         half = fp16_attention_wanted(dit, dev)
@@ -1073,6 +1074,8 @@ def _install(
                 )
         candidates.extend(mods)
         family.update((id(m), type(dit).__name__) for m in mods)
+        if type(dit).__name__ == LTX2_DIT:
+            ltx2.update((id(m), dit) for m in mods)
         if not forced and not rocm and type(dit).__name__ in AUTO_CUDA_ONLY:
             cuda_only.update(id(m) for m in mods)
     _log_skips(skipped, logger)
@@ -1082,6 +1085,8 @@ def _install(
     original = original_dispatch()
     env_force = setting == "force" and I8.env_forced(policy)
     cards = [index] + [c for c in _secondary_cards(index, _dits(pipe)) if c != index]
+    dits = {id(dit): dit for dit in ltx2.values()}.values() if rocm and not forced else ()
+    closed = {(id(dit), card) for dit in dits for card in cards if not _ltx2_int8(dit, card)}
     report: dict = {}
     routed = 0
     for m in candidates:
@@ -1095,6 +1100,8 @@ def _install(
         impl = None
         for card in cards:
             if rocm and not forced and family.get(id(m)) not in _rocm_dispatch_dits(card):
+                continue
+            if (id(ltx2.get(id(m))), card) in closed:
                 continue
             impl_here = I8.implementation(card, head_dim)
             if impl_here is None or (id(m) in cuda_only and impl_here != "cuda"):

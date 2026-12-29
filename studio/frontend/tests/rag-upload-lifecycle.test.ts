@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
+import * as droppedFolders from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
 import { isLinkedFolderManaged, terminalJobStatus } from "../src/features/rag/types/rag.ts";
@@ -25,6 +26,7 @@ type Hook = {
   uploading: boolean;
   hasIndexing: boolean;
   upload: (files: File[], scope?: ScopeOverride) => Promise<void>;
+  remove: (documentId: string) => Promise<boolean>;
   retry: (documentId: string) => Promise<void>;
   canRetry: (documentId: string) => boolean;
   refresh: (opts?: { quiet?: boolean }) => Promise<boolean>;
@@ -116,6 +118,7 @@ function harness(
     ),
     {
       react,
+      "@/lib/dropped-folders": droppedFolders,
       "@/features/auth": { getAuthSessionEpoch: options.session ?? (() => 0) },
       "@/features/native-intents": {},
       // No desktop update is running in these: every failure here is a real one and must report.
@@ -839,6 +842,35 @@ test("a chat reopened during its upload waits for the files still to come", asyn
     assert.equal(hook.hasIndexing, false);
   } finally {
     reopened.dispose();
+  }
+});
+
+test("a file removed in a chat leaves the side chat's list too", async () => {
+  let listed = [{ id: "doc", filename: "report.pdf", status: "completed" }] as RagDocument[];
+  let removing = 0;
+  const options = {
+    list: async () => listed,
+    api: {
+      deleteDocument: async () => void (listed = []),
+      knowledgeBaseUploadCount: () => removing,
+      noteKnowledgeBaseUpload(kbId: string, delta: number) {
+        removing += delta;
+        window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+      },
+    },
+  };
+  const chat = harness(options);
+  const side = harness(options);
+  try {
+    for (const app of [chat, side]) app.render();
+    await flush();
+    assert.equal(side.render().documents.length, 1);
+    await chat.render().remove("doc");
+    await flush();
+    const { documents, hasIndexing } = side.render();
+    assert.deepEqual([documents, hasIndexing], [[], false]);
+  } finally {
+    for (const app of [chat, side]) app.dispose();
   }
 });
 

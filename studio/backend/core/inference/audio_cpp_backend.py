@@ -28,6 +28,7 @@ from core.inference.audio_cpp_models import (
     filled_options,
     require_runnable,
     resolve,
+    runtime_spec,
     takes_seed,
     workflow_options,
 )
@@ -40,6 +41,7 @@ from core.inference.audio_cpp_server import (
 )
 from core.inference.audio_cpp_failures import attach_failure, classify_audio_cpp_failure, failure_of
 from core.inference.audio_cpp_music import music_rules
+from core.inference.audio_cpp_voices import SPEAKER_FILE_OPTION, spoken_code
 from core.inference.audio_task_outputs import task_outputs, wav_header
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -154,8 +156,12 @@ def _seed_option(value: Any) -> Optional[int]:
     return seed if 0 <= seed <= 2147483647 else None
 
 
+def slot_workflows(model: AudioCppModel) -> list[str]:
+    return [name for name in model.workflows if name != "transcribe"]
+
+
 def _primary_workflow(model: AudioCppModel) -> str:
-    workflows = list(model.workflows)
+    workflows = slot_workflows(model)
     return "speak" if "speak" in workflows or not workflows else workflows[0]
 
 
@@ -163,7 +169,7 @@ def options_by_workflow(model: AudioCppModel, primary: str) -> Optional[dict[str
     base = workflow_options(model, primary)
     out = {
         name: [dict(option) for option in options]
-        for name in model.workflows
+        for name in slot_workflows(model)
         if (options := workflow_options(model, name)) != base
         or (name == "convert" and model.convert is not None)
     }
@@ -183,6 +189,7 @@ def _reread_after_download(model: AudioCppModel, hf_token: Optional[str]) -> Aud
 _READS_TOP_LEVEL_LANGUAGE = frozenset({"voxcpm1", "audio8_tts", "supertonic"})
 # voxcpm2 takes no instruct option; it reads a leading (description) on the text.
 _DESCRIPTION_IN_TEXT = frozenset({"voxcpm2"})
+_VOICE_ID_OPTION_TOO = frozenset({"magpie_tts"})
 # session.cpp ignores both, whatever the spec accepts.
 _READS_NO_DESCRIPTION = frozenset({"pocket_tts"})
 # Supertonic's tokenizer refuses anything but a bare ISO code.
@@ -221,7 +228,9 @@ def model_info_fields(model: AudioCppModel) -> dict[str, Any]:
         "audio_family": model.family,
         "audio_options": [dict(option) for option in workflow_options(model, primary)],
         "gguf_variant": model.variant.key,
-        "audio_workflows": list(model.workflows),
+        "gguf_file": model.exact_file,
+        "audio_workflows": slot_workflows(model),
+        "audio_tools": [tool for tool in model.tools if tool != "transcribe"],
         "audio_reference_text": model.clone.reference_text if model.clone else None,
         "audio_required_inputs": list(model.required_inputs),
         "audio_clone": clone_rules(model),
@@ -452,7 +461,7 @@ class AudioCppBackend:
             )
         if (
             model_name in self.models
-            and self._model == model
+            and self._model == audio_cpp_files.with_voices_here(model)
             and self._server is not None
             and self._server.alive()
         ):
@@ -468,6 +477,7 @@ class AudioCppBackend:
         try:
             if self._ensure_downloaded(model, hf_token):
                 model = _reread_after_download(model, hf_token)
+            model = audio_cpp_files.with_voices_here(model)
             self._session_overrides = {}
             self._status_patch = None
             from core.inference.audio_device import audio_device_forces_cpu
@@ -590,7 +600,10 @@ class AudioCppBackend:
         if rebuilt:
             # refs/main now names the rebuilt commit; unchanged files link in from blobs on disk.
             missing = audio_cpp_files.missing_files(model)
-        for path, _size in missing:
+        weights = [path for path, _size in missing if not audio_cpp_files.is_voice(path)]
+        voices = [path for path, _size in missing if audio_cpp_files.is_voice(path)]
+        fetched = False
+        for path in (*weights, *voices):
             if cancel_event is not None and cancel_event.is_set():
                 raise AudioCppRequestCancelledError("Request cancelled.")
             logger.info("audio.cpp: downloading %s from %s", path, model.repo_id)
@@ -603,12 +616,19 @@ class AudioCppBackend:
                     cache_dir = cache_dir,
                 )
 
-            if cancel_event is None:
-                fetch()
-            else:
-                # Cache root in the key: a retry after the cache moved must not join the old transfer.
-                _download_or_cancel((cache_dir, model.repo_id, path), fetch, cancel_event)
-        return True
+            try:
+                if cancel_event is None:
+                    fetch()
+                else:
+                    # Cache root in the key: a retry after the cache moved must not join the old transfer.
+                    _download_or_cancel((cache_dir, model.repo_id, path), fetch, cancel_event)
+            except Exception as exc:  # noqa: BLE001 - a missing weight is raised, a voice is left out
+                if path not in voices or isinstance(exc, AudioCppRequestCancelledError):
+                    raise
+                logger.warning("audio.cpp: %s loads without all its voices: %s", model.id, exc)
+                break
+            fetched = True
+        return fetched or bool(rebuilt)
 
     def _start_server(
         self,
@@ -997,6 +1017,8 @@ class AudioCppBackend:
         voice = chosen.pop("voice", None)
         if voice:
             body["voice"] = voice
+            if model.family in _VOICE_ID_OPTION_TOO and "voice_id" in (model.request_keys or ()):
+                default_options["voice_id"] = voice
         described = bool(instructions and str(instructions).strip())
         if model.family == "ming3_tts":
             # ming3_tts/session.cpp: no voice without its template, and a description replaces it.
@@ -1005,6 +1027,11 @@ class AudioCppBackend:
                 default_options["template_name"] = "voice_design"
             elif named:
                 default_options.update(template_name = "ip", voice_id = named)
+        if (voice_file := model.voice_files.get(body.get("voice") or "")) is not None:
+            spoken = spoken_code(body.pop("voice"))
+            default_options[SPEAKER_FILE_OPTION] = str(Path(server.model_path).parent / voice_file)
+            if spoken in ((runtime_spec(model.family) or {}).get("languages") or ()):
+                default_options["language"] = spoken
         default_options.update(chosen)
         requested: dict[str, Any] = {}
         # A strict contract refuses undeclared options; the retry would then drop the description too.
