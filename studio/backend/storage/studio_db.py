@@ -6533,7 +6533,6 @@ def _message_rows_after(
     after: Optional[str],
     columns: str = "*",
 ) -> Iterator[sqlite3.Row]:
-    """The thread's rows after the id `after`, in order; none when that message is gone."""
     where, values = "thread_id = ?", [thread_id]
     if after is not None:
         last = conn.execute(
@@ -7382,10 +7381,8 @@ def chat_revision_source() -> str:
 
 class ChangedMessages(NamedTuple):
     revisions: dict[str, str]
-    # The threads that have a list, whole or in part.
     changed: list[str]
     messages: list[dict]
-    # Left for the next read: the last thread is cut after this message, the others follow it.
     rest: list[str] = []
     after: Optional[str] = None
 
@@ -7398,9 +7395,7 @@ def list_changed_chat_messages_for_threads(
     max_bytes: Optional[int] = None,
     after: Optional[str] = None,
 ) -> ChangedMessages:
-    """One read transaction keeps revisions consistent with messages.
-
-    With max_bytes it stops there, after at least one message; `after` continues in the first thread asked for."""
+    """One read transaction keeps revisions consistent with messages."""
     unique_thread_ids = list(dict.fromkeys(thread_ids))
     revisions: dict[str, str] = {}
     conn = get_connection()

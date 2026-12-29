@@ -393,7 +393,6 @@ def test_pages_hold_the_same_texts_as_one_answer(history, page_bytes):
                     "parentId": f"{name}-u",
                     "role": "assistant",
                     "content": [{"type": "text", "text": f"{i} " * 40}],
-                    # Two messages of one moment keep their order across pages.
                     "createdAt": 1_700_000_000_002 + i // 2,
                 }
             )

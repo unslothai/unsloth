@@ -55,7 +55,6 @@ class Server {
   history = 0;
   run = 1;
   sendsRevisions = true;
-  /** Messages in one answer, for a page that asks for no more than some bytes. */
   perPage: number | null = null;
   failing = new Set<string>();
   afterRead: (() => void) | null = null;
@@ -461,7 +460,7 @@ test("a chat written to between its pages is read again, not patched together", 
   const texts = (prefix: string) => [1, 2, 3, 4, 5].map((n) => message("t1", n, `${prefix}${n}`));
   server.setMessages("t1", texts("old"));
   server.afterRead = () => {
-    if (server.batches !== 2) return; // t0 fills the first page, t1 starts on the second
+    if (server.batches !== 2) return;
     server.setMessages("t1", texts("new"));
   };
   const { items, complete } = await index.buildChatSearchIndex();

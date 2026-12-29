@@ -957,7 +957,6 @@ class ChatMessagesBatchRequest(BaseModel):
     threadIds: list[str]
     view: Literal["full", "search"] = "full"
     knownRevisions: Optional[dict[str, str]] = None
-    # With knownRevisions: the answer stops here and names the threads that are left.
     pageBytes: Optional[int] = Field(default = None, ge = 1)
     after: Optional[str] = None
 
@@ -2633,8 +2632,7 @@ def batch_thread_messages(
     """One round-trip per sidebar/search rebuild instead of N. Unknown thread ids return empty lists.
 
     With knownRevisions the answer also has "revisions" (of the threads that exist), and threads still
-    at their known revision have no list. With pageBytes too, "rest" are the threads to ask for next,
-    and "after" is the message the first of them goes on from."""
+    at their known revision have no list."""
     search_view = payload.view == "search"
     thread_ids = payload.threadIds
     changed = None

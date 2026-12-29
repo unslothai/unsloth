@@ -1931,7 +1931,6 @@ export async function listChatMessages(
 type MessagesBatch = {
   messagesByThreadId: Record<string, MessageRecord[]>;
   revisions?: Record<string, string> | null;
-  /** Threads left for the next page; the first goes on after the message `after`. */
   rest?: string[];
   after?: string | null;
 };

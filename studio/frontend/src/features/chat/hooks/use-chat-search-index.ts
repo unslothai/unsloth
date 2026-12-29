@@ -223,7 +223,6 @@ async function listSearchMessages(
 
 const WORK_SLICE_MS = 8;
 
-/** Nothing to wait for until a slice of work is over; then the page gets its turn. */
 function workSlices(): () => Promise<void> | undefined {
   let start = performance.now();
   return () => {
