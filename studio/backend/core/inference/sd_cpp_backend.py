@@ -3674,7 +3674,7 @@ def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
 
 
 def _engine_card_free_mib(ordinal: Optional[int]) -> "tuple[Optional[int], Optional[int]]":
-    """Of several cards, the one the engine draws on: the pinned one, else the first."""
+    """Of several cards, the one an offloaded load draws on: the pinned one, else the first."""
     rows = [] if os.environ.get("CUDA_VISIBLE_DEVICES") is not None else _nvidia_card_rows()
     card = int(ordinal or 0)
     return rows[card] if 0 <= card < len(rows) else (None, None)
@@ -3684,7 +3684,8 @@ _CARD_TIE_MIB = 256
 
 
 def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
-    """The engine takes the first card by itself. Another one only if that lacks the room and this has more."""
+    """With its weights in RAM the engine takes the first card, not the emptiest (that is its auto-fit, off then).
+    Another one only if the first lacks the room and this has more."""
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, DENOISE_HEADROOM_MIB, file_mib
 
     if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
