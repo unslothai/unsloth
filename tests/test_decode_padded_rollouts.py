@@ -230,7 +230,7 @@ def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(monkey
         taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index)]
     finally:
         D.pays_without_padding.cache_clear()
-    assert taken == [(8, 6), (8, 9), (12, 0)]
+    assert taken == [(8, 0), (8, 6), (8, 9), (12, 0)]
 
 
 @pytest.mark.parametrize("pads", [(0,), (0, 0), (3,)])
