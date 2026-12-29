@@ -238,7 +238,6 @@ def test_the_installed_trl_passes_videos_to_generation_and_through_the_shuffle()
     assert made["_generate_single_turn"].count("_unsloth_grpo_generate_videos(self") == 1
     rollout = made["_prepare_inputs"]
     assert "= _unsloth_grpo_split_vision_by_sample(generation_batch)\n" in rollout
-    # Tensor parallel peers must still draw the same shuffle.
     assert rollout.count("_unsloth_own_rng = _unsloth_shuffle_like_peers(self)") == 1
     assert "_unsloth_grpo_unsplit_vision(batch)" in rollout
 

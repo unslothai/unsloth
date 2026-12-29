@@ -3655,7 +3655,7 @@ def grpo_trainer__prepare_inputs(function_name, function):
             "batch is being shuffled by sample index without its tiles.",
         )
     elif trl_version >= Version("1.21.0"):
-        # Images are a list per row there, videos are still whole-batch tensors; later patches match the shuffle line.
+        # 1.21 videos are whole-batch tensors: split them at the shuffle line, which later patches match.
         _shuffle = re.compile(
             r"^([ \t]+)(?=generation_batch = shuffle_sequence_dict\(generation_batch\)\n)",
             re.MULTILINE,
