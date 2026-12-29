@@ -6564,7 +6564,7 @@ def _chat_revision(conn: sqlite3.Connection, thread_id: str) -> int:
 
 
 class StoredJson(str):
-    """Valid JSON as stored, sent without decoding or re-encoding."""
+    """Valid JSON as it is stored: decoding and writing it again costs most of the time of a long chat."""
 
 
 def _chat_message_with_json_content(row: sqlite3.Row) -> dict:

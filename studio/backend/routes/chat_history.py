@@ -2479,6 +2479,7 @@ def get_thread_messages_after(
     payload: ChatMessagesAfterRequest,
     current_subject: str = Depends(get_current_subject),
 ):
+    """The pages after the first one, as GET answers with pageBytes."""
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     return _messages_page(thread_id, payload.after, payload.pageBytes)
