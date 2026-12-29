@@ -9882,22 +9882,37 @@ def _refuse_offloaded_gguf_experts(model):
         )
 
 
+def say_lora_is_not_uploaded(save_directory):
+    print(
+        f"Unsloth: the LoRA is saved in {save_directory}, but NOT uploaded: PEFT ignores push_to_hub in "
+        f"save_pretrained. Upload the saved files with: hf upload YOUR_NAME/REPO_NAME {save_directory}"
+    )
+
+
 def _tp_collective_save(method):
     """Tensor parallel: all ranks must call save (rank 0 writes, others wait); own `state_dict` passes through."""
 
     def decorate(fn):
-        @functools.wraps(fn)
-        def wrapper(self, *args, **kwargs):
+        def save(self, *args, **kwargs):
             if not isinstance(self, PeftModel):
                 whole_layers_for_export(self)  # on every rank, before the shards are gathered
             if isinstance(self, torch.nn.Module) and _is_unsloth_pipeline_parallel(self):
                 from .models import tp_replica
+
                 arguments = _fsdp2_save_arguments(fn, self, args, kwargs)
+                if method == "save_pretrained" and isinstance(self, PeftModel):
+                    from .models.pp_env import pp_copy_saved_adapter
+                    if pp_copy_saved_adapter(self, arguments.get("save_directory")):
+                        return None
                 if not tp_replica._ACTIVE and arguments.get("state_dict") is None:
-                    from .models.pp_env import pp_collective, pp_save_adapter
+                    from .models.pp_env import pp_collective, pp_push_adapter, pp_save_adapter
 
                     if method == "save_pretrained" and isinstance(self, PeftModel):
                         return pp_save_adapter(self, args, kwargs)
+                    if method == "push_to_hub" and isinstance(self, PeftModel):
+                        safe = arguments.get("safe_serialization")
+                        options = {} if safe is None else {"safe_serialization": safe}
+                        return pp_push_adapter(self, lambda: fn(self, *args, **kwargs), options)
                     if method == "save_pretrained" and not isinstance(self, PeftModel):
                         from .models.pp_env import pp_saves_whole
                         if pp_saves_whole(self):
@@ -9920,6 +9935,20 @@ def _tp_collective_save(method):
                 from .models.tp_replica import tp_world_push
                 return tp_world_push(method, lambda: fn(self, *args, **kwargs))
             return fn(self, *args, **kwargs)
+
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            result = save(self, *args, **kwargs)
+            if (
+                method == "save_pretrained"
+                and kwargs.get("push_to_hub")
+                and isinstance(self, PeftModel)
+            ):
+                if _fsdp2_rank() == 0:
+                    say_lora_is_not_uploaded(
+                        kwargs.get("save_directory", args[0] if args else None)
+                    )
+            return result
 
         return wrapper
 

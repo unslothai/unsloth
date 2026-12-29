@@ -2349,6 +2349,7 @@ app.add_middleware(
     expose_headers = [
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
+        "X-Unsloth-Chat-Source",
         "X-Unsloth-Refusal",
         "X-Unsloth-File-Changed",
         "x-typesafe-request-id",

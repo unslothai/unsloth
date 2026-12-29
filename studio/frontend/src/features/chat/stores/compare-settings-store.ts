@@ -33,8 +33,10 @@ import {
   inheritedSystemPrompt as newChatInheritedSystemPrompt,
   mergeThreadScopedSettingsIntoRow,
   reasoningDefaultVersion,
+  samplingEditVersion,
   sendThreadScopedSettingsBeacon,
   settleThreadScopedSettingsForCopy as settleChatSettingsForCopy,
+  threadCapturesSampling as chatCapturesSampling,
   threadScopedDefault,
   useChatRuntimeStore,
 } from "./chat-runtime-store";
@@ -222,6 +224,18 @@ function presetIn(
 
 function maxTokensIn(threadId: string | null | undefined): number | undefined {
   return useCompareSettingsStore.getState().maxTokensByChat[threadId ?? ""];
+}
+
+export function threadCapturesSampling(): boolean {
+  return useCompareSettingsStore.getState().openId !== null || chatCapturesSampling();
+}
+
+export function samplingPlace() {
+  const { openId } = useCompareSettingsStore.getState();
+  const { activeThreadId, params } = useChatRuntimeStore.getState();
+  if (openId !== null) return { id: openId, own: true, version: edits };
+  const own = heldSamplingKeys().length > 0 || params.repetitionPenalty !== threadScopedDefault("repetitionPenalty");
+  return { id: activeThreadId, own, version: samplingEditVersion };
 }
 
 export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
@@ -798,6 +812,14 @@ export function useRunSettingsStore<T>(selector: (state: ChatRuntime) => T): T {
   return useChatRuntimeStore((state) => selector(shownState(state)));
 }
 useRunSettingsStore.getState = () => shownState(useChatRuntimeStore.getState());
+useRunSettingsStore.whenIdle = () => new Promise<void>((resolve) => {
+  if (!useChatRuntimeStore.getState().modelLoading) return resolve();
+  const unsubscribe = useChatRuntimeStore.subscribe((state) => {
+    if (state.modelLoading) return;
+    unsubscribe();
+    resolve();
+  });
+});
 
 export function inheritedSystemPrompt(): string | undefined {
   const prompt = newChatInheritedSystemPrompt();

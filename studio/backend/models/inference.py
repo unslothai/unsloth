@@ -2739,6 +2739,7 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         False, description = "Whether the active model came from a local filesystem path"
     )
     gguf_variant: Optional[str] = Field(None, description = "GGUF quantization variant (e.g. Q4_K_M)")
+    audio_gguf_file: Optional[str] = Field(None, description = "Repo-relative audio.cpp file")
     memory_warning: Optional[str] = Field(
         None,
         description = "Non-blocking advisory about the active load, or null: the "
@@ -4277,6 +4278,7 @@ class NetworkDecisionRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: str = Field(min_length = 1, max_length = 64)
     decision: Literal["allow", "always", "deny"]
+    clicked: bool = False
 
 
 class ToolApprovalStatusRequest(BaseModel):

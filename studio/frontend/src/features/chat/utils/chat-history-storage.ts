@@ -798,6 +798,8 @@ type StoredChatMessagesRead = {
   messages: MessageRecord[];
   fromBackend: boolean;
   backendMessages?: MessageRecord[];
+  revision?: number;
+  source?: string;
 };
 
 export async function readStoredChatMessages(
@@ -810,15 +812,24 @@ export async function readStoredChatMessages(
     () => db.messages.where("threadId").equals(threadId).toArray(),
     [] as MessageRecord[],
   );
+  let revision: number | undefined;
+  let source: string | undefined;
   const [backendThread, backendMessages] = await Promise.all([
     getChatThread(threadId, { share: true }).catch(() => undefined),
-    listChatMessages(threadId).catch((error) => {
+    listChatMessages(threadId, {
+      onRevision: (value, origin) => {
+        revision = value;
+        source = origin;
+      },
+    }).catch((error) => {
       if (legacyMessages.length > 0) {
         return undefined;
       }
       throw error;
     }),
   ]);
+  // The parallel thread read can predate a fork's new source or boundary.
+  if (!backendThread || backendThread.forkBoundaryMessageId) revision = undefined;
   // No list means a failed read, not an empty thread.
   if (backendThread && backendMessages) {
     void publishForkBoundary(backendThread, backendMessages);
@@ -839,6 +850,7 @@ export async function readStoredChatMessages(
       messages: merged.messages,
       fromBackend: true,
       backendMessages,
+      ...(legacyMessages.length === 0 && revision !== undefined && { revision, source }),
     };
   }
   if (

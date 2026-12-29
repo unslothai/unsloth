@@ -526,6 +526,7 @@ export function ChatProvidersSettings({
   const [sharedDraft, setSharedDraft] = useState(false);
   const [requestUsage, setRequestUsage] = useState(false);
   const [remoteToolsOnly, setRemoteToolsOnly] = useState(false);
+  const [holdMcpTools, setHoldMcpTools] = useState(false);
   const isRemoteUnsloth = providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
   const remoteToolsRef = useRef<HTMLButtonElement | null>(null);
   const showRemoteTools = useSettingsDialogStore(
@@ -607,6 +608,8 @@ export function ChatProvidersSettings({
     (!editingProviderId || editingBackendProviderType === "custom");
   const showCustomReasoning =
     isCustomReasoningConnection && apiType === "chat_completions";
+  const showHoldMcpTools =
+    showCustomReasoning || ["vllm", "sglang", "ollama"].includes(providerType);
   const runsStudioToolsLocally =
     !decisionsOnly &&
     providerModelSupportsStudioTools(
@@ -896,6 +899,7 @@ export function ChatProvidersSettings({
     setApiType("chat_completions");
     setReasoningConfig(null);
     setRequestUsage(false);
+    setHoldMcpTools(false);
     setEditingBackendProviderType(null);
     const entry = registryByType.get(providerType);
     if (!entry) {
@@ -1025,6 +1029,7 @@ export function ChatProvidersSettings({
     setSharedDraft(false);
     setRequestUsage(false);
     setRemoteToolsOnly(false);
+    setHoldMcpTools(false);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     checkedKeyRef.current = "";
@@ -1581,6 +1586,7 @@ export function ChatProvidersSettings({
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
         ...(showCustomReasoning && requestUsage ? { requestUsage: true } : {}),
         ...(isRemoteUnsloth && remoteToolsOnly ? { remoteToolsOnly: true } : {}),
+        ...(showHoldMcpTools && holdMcpTools ? { holdMcpTools: true } : {}),
         apiKey: apiKey.trim(),
 
       });
@@ -1785,6 +1791,9 @@ export function ChatProvidersSettings({
         ...(isRemoteUnsloth && remoteToolsOnly !== (existing.remoteToolsOnly === true)
           ? { remoteToolsOnly }
           : {}),
+        ...(showHoldMcpTools && holdMcpTools !== (existing.holdMcpTools === true)
+          ? { holdMcpTools }
+          : {}),
         ...(credentialEdit.action === "replace"
           ? { apiKey: credentialEdit.apiKey }
           : credentialEdit.action === "clear"
@@ -1958,6 +1967,7 @@ export function ChatProvidersSettings({
     setSharedDraft(provider.shared === true);
     setRequestUsage(provider.requestUsage === true);
     setRemoteToolsOnly(provider.remoteToolsOnly === true);
+    setHoldMcpTools(provider.holdMcpTools === true);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     // A browser-held key prefilled into the field was not typed, so opening the form does not check it.
@@ -1971,6 +1981,7 @@ export function ChatProvidersSettings({
         provider.isReasoningModel === true ||
         provider.requestUsage === true ||
         provider.remoteToolsOnly === true ||
+        provider.holdMcpTools === true ||
         provider.autoReloadModels === true ||
         newModelCheckOf(provider) !== "daily",
     );
@@ -2700,6 +2711,31 @@ export function ChatProvidersSettings({
                 checked={requestUsage}
                 onCheckedChange={setRequestUsage}
                 aria-describedby="provider-request-usage-help"
+              />
+            </div>
+          ) : null}
+          {showHoldMcpTools ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-hold-mcp-tools"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.apiKeys.holdMcpTools.label")}
+                </Label>
+                <p
+                  id="provider-hold-mcp-tools-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.holdMcpTools.description")}
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-hold-mcp-tools"
+                checked={holdMcpTools}
+                onCheckedChange={setHoldMcpTools}
+                aria-describedby="provider-hold-mcp-tools-help"
               />
             </div>
           ) : null}

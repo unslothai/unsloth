@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import contextvars
+import difflib
 import heapq
 import os
 import re
@@ -11,9 +12,10 @@ import subprocess
 import threading
 import time
 import unicodedata
+from array import array
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from utils.account_context import is_owner_context
 from utils.paths.sensitive import is_sensitive_path_component
@@ -498,6 +500,9 @@ def parse_porcelain(data: bytes) -> list[dict]:
     return changes
 
 
+_DIFF_CONTEXT = 3
+_DIFF_STEPS_MAX = 2_000_000
+_NET_DIFF_FILE_MAX = 1024 * 1024
 _DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
@@ -712,7 +717,7 @@ def git_changes(
     }
 
 
-def _capped_text(data: bytes) -> tuple[str, bool]:
+def _capped_text(data: bytes | bytearray) -> tuple[str, bool]:
     truncated = len(data) > DIFF_MAX_BYTES
     if truncated:
         data = data[:DIFF_MAX_BYTES].rpartition(b"\n")[0]
@@ -731,6 +736,109 @@ def _added_diff(root: str, path: str) -> dict:
     return {
         "diff": f"@@ -0,0 +1,{len(lines)} @@\n{body}" if lines else "",
         "binary": False,
+        "truncated": truncated,
+    }
+
+
+def _text_lines(data: Optional[bytes]) -> list[str]:
+    text = (data or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
+    """Equal (old, new, length) index runs of a shortest diff, by Myers' algorithm; None if too slow."""
+    shared = set(old).intersection(new)
+    if not shared:
+        return []
+    left = array("q", (index for index, line in enumerate(old) if line in shared))
+    right = array("q", (index for index, line in enumerate(new) if line in shared))
+    ends, trace, steps = {1: 0}, [], 0
+    for depth in range(len(left) + len(right) + 1):
+        trace.append(array("q", (ends.get(k, -1) for k in range(-depth - 1, depth + 2))))
+        for k in range(-depth, depth + 1, 2):
+            down = k == -depth or (k != depth and ends[k - 1] < ends[k + 1])
+            x = start = ends[k + 1] if down else ends[k - 1] + 1
+            while x < len(left) and x - k < len(right) and old[left[x]] == new[right[x - k]]:
+                x += 1
+            ends[k] = x
+            steps += x - start + 1
+            if x >= len(left) and x - k >= len(right):
+                break
+        else:
+            if steps > _DIFF_STEPS_MAX:
+                return None
+            continue
+        break
+    runs: list[tuple] = []
+    x, y = len(left), len(right)
+    for depth in range(len(trace) - 1, -1, -1):
+        reached, k = trace[depth], x - y
+        before, after = reached[k + depth], reached[k + depth + 2]
+        down = k == -depth or (k != depth and before < after)
+        start = after if down else before + 1
+        for at in range(x - 1, start - 1, -1):
+            i, j = left[at], right[at - k]
+            if runs and runs[-1][:2] == (i + 1, j + 1):
+                runs[-1] = (i, j, runs[-1][2] + 1)
+            else:
+                runs.append((i, j, 1))
+        x, y = (start, start - k - 1) if down else (start - 1, start - k)
+    return runs[::-1]
+
+
+def _diff_rows(old: list[str], new: list[str], runs: list[tuple]) -> Iterator[str]:
+    matcher = difflib.SequenceMatcher()
+    matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
+    for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
+        (_, a, _, c, _), (_, _, b, _, d) = group[0], group[-1]
+        yield f"@@ -{a + (b > a)},{b - a} +{c + (d > c)},{d - c} @@\n"
+        for tag, a, b, c, d in group:
+            if tag == "equal":
+                yield from (f" {old[at]}\n" for at in range(a, b))
+            else:
+                yield from (f"-{old[at]}\n" for at in range(a, b))
+                yield from (f"+{new[at]}\n" for at in range(c, d))
+
+
+def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> Optional[dict]:
+    """Status, counts and diff of a change to a file; None if too large to compare.
+    The diff is None when nothing can be shown: binary, empty, endings only, or too much changed."""
+    if before == after:
+        return {"path": path, "status": "unchanged"}
+    status = "added" if before is None else "deleted" if after is None else "modified"
+    unclear = {"path": path, "status": status, "diff": None}
+    if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
+        return unclear
+    if max(len(data or b"") for data in (before, after)) > _NET_DIFF_FILE_MAX:
+        return None
+    old, new = _text_lines(before), _text_lines(after)
+    head = len(os.path.commonprefix([old, new]))
+    tail = 0
+    if head < min(len(old), len(new)):
+        tail = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
+    old_end, new_end = len(old) - tail, len(new) - tail
+    runs = [(0, 0, head)]
+    if head < min(old_end, new_end):
+        middle = _fewest_changes(old[head:old_end], new[head:new_end])
+        if middle is None:
+            return unclear
+        runs.extend((head + i, head + j, size) for i, j, size in middle)
+    runs.append((old_end, new_end, tail))
+    rows = bytearray()
+    for row in _diff_rows(old, new, runs):
+        rows.extend(row.encode())
+        if len(rows) > DIFF_MAX_BYTES:
+            break
+    if not rows:
+        return unclear
+    text, truncated = _capped_text(rows)
+    kept = sum(run[2] for run in runs)
+    return {
+        "path": path,
+        "status": status,
+        "added": len(new) - kept,
+        "removed": len(old) - kept,
+        "diff": text,
         "truncated": truncated,
     }
 

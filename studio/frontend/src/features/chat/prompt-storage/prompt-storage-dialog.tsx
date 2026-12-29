@@ -141,8 +141,12 @@ import {
 } from "../utils/conversation-html";
 import { renderConversationPdf } from "../api/chat-export-api";
 import { planChatItemSources } from "../utils/project-source-plan";
+import { withoutProjectPassages } from "../utils/reply-source-markdown";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
-import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
+import {
+  filesOutsideProject,
+  saveMarkdownAsProjectSource,
+} from "@/features/rag/api/save-markdown-source";
 
 const promptHaystack = createHaystackCache((entry: PromptEntry) => [entry.name, entry.text]);
 const listHaystack = createHaystackCache((entry: PromptListEntry) => [entry.name, ...entry.items]);
@@ -808,11 +812,16 @@ async function saveConversationAsProjectSource(
     includeInstructions: false,
   });
   if (!messages) return "skipped";
+  const outsideProject = await filesOutsideProject(projectId, messages);
   const markdown = buildConversationMarkdown(
     messages.map((msg) => ({
       role: String(msg.role ?? ""),
-      // Project sources are retrieved into context, so strip renderer tokens.
-      content: stripSearchImageTokens(messageToMarkdown(msg)),
+      content: stripSearchImageTokens(
+        messageToMarkdown({
+          ...msg,
+          content: withoutProjectPassages(msg.content, outsideProject),
+        }),
+      ),
     })),
   );
   if (!markdown) {

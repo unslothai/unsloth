@@ -26,6 +26,37 @@ export function turnRequiresLegacyStream(requestPayload: unknown): boolean {
   return Array.isArray(enabled) && enabled.some((name) => BROWSER_EXECUTED_TOOLS.has(String(name)));
 }
 
+type SentMessage = { tool_calls?: { function?: { arguments?: unknown } }[] };
+type SentChat = { messages?: readonly unknown[] };
+
+/** Below this the refusal is about a setting, which can change. */
+const LONG_ARGUMENTS = 1_000_000;
+
+function argumentChars(request: SentChat): number {
+  let chars = 0;
+  for (const message of (request.messages ?? []) as readonly (SentMessage | null)[]) {
+    for (const call of message?.tool_calls ?? []) {
+      if (typeof call.function?.arguments === "string") chars += call.function.arguments.length;
+    }
+  }
+  return chars;
+}
+
+const refusedChars = new Map<string, number>();
+
+export function noteRequestNotStored(threadId: string, request: SentChat): void {
+  const chars = argumentChars(request);
+  if (chars >= LONG_ARGUMENTS) refusedChars.set(threadId, chars);
+}
+
+export function requestWasNotStored(threadId: string, request: SentChat): boolean {
+  const refused = refusedChars.get(threadId);
+  if (refused === undefined) return false;
+  if (argumentChars(request) >= refused) return true;
+  refusedChars.delete(threadId);
+  return false;
+}
+
 export type DurableRunCandidate = {
   externalKeyInBrowser?: boolean;
   modelIsAudio?: boolean;

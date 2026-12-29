@@ -1436,7 +1436,7 @@ function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
   const entry = currentEntry(tab);
   if (entry.kind === "file") {
-    const blob = browserFile(entry.fileId);
+    const blob = entry.deleted ? undefined : browserFile(entry.fileId);
     return blob
       ? { blob, name: entry.name, contentType: entry.contentType, url: null }
       : undefined;

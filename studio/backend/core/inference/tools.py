@@ -238,9 +238,9 @@ _DDGS_RESET_MARKERS = (
     "forcibly closed",  # Windows WSAECONNRESET (10054)
 )
 _DDGS_HTTP1_RETRY_LOCK = threading.Lock()
-# Per-engine connect cap: a blocked tier 1 must not spend the whole tool budget (#15143).
+# Connect cap: a blocked engine or dead page must not spend the whole tool budget (#15143).
 _SEARCH_CONNECT_TIMEOUT = 10
-# Longest silence from a connected engine; a slow answer that keeps arriving is not cut (#27701).
+# Longest silence from an engine or page; a slow answer that keeps arriving is not cut (#27701).
 _SEARCH_READ_TIMEOUT = 20
 # primp's and httpx's wording for a connect timeout; a read timeout is "operation timed out".
 _DDGS_CONNECT_TIMEOUT_MARKERS = ("connection timed out", "connecttimeout")
@@ -861,11 +861,14 @@ def _network_gate(
     output_callback,
     cancel_event,
     task = None,
+    agreed_site = None,
 ):
     if not firewalled:
         return None
     from .network_gate import NetworkGate
-    return NetworkGate(tool, session_id, thread_id, output_callback, cancel_event, task)
+    return NetworkGate(
+        tool, session_id, thread_id, output_callback, cancel_event, task, agreed_site
+    )
 
 
 def _watched_network(gate, env):
@@ -16729,6 +16732,7 @@ def execute_tool(
     page_out: dict | None = None,
     request_text: str = "",
     count_text = None,
+    agreed_site: "Callable[[str], bool] | None" = None,
 ) -> str:
     """disable_sandbox skips python/terminal checks, blocklist and caps; secrets stay stripped."""
     from state.tool_policy import require_tool_access
@@ -17131,6 +17135,7 @@ def execute_tool(
                 thread_id,
                 output_callback,
                 cancel_event,
+                agreed_site = agreed_site,
             )
         )
         try:
@@ -18783,7 +18788,8 @@ def _pinned_create_connection(addresses, origin = None):
             raise OSError(f"{origin} did not resolve here and no proxy took it")
 
         port = address[1]
-        expiry = None if timeout is None else time.monotonic() + timeout
+        dial_budget = max(_SEARCH_CONNECT_TIMEOUT, 2 * _PINNED_DIAL_TIMEOUT * len(addresses))
+        expiry = None if timeout is None else time.monotonic() + min(timeout, dial_budget)
         probe_timeout = (
             None
             if timeout is None
@@ -19938,6 +19944,8 @@ def _fetch_url_raw(
                 raw_bytes, current_url
             )
             if not refresh_url:
+                if meta_out is not None:
+                    meta_out["host"] = current_host
                 break
             current_url = refresh_url
             pending_post = None
@@ -20690,7 +20698,11 @@ def _fetch_page_text(
     page_out: dict | None = None,
 ) -> str:
     page = _download_page(
-        url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
+        url,
+        timeout = timeout,
+        cancel_event = cancel_event,
+        website_policy = website_policy,
+        page_out = page_out,
     )
     if page_out is not None:
         # The text of a page can itself start like an error.
@@ -20703,6 +20715,7 @@ def _download_page(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    page_out: dict | None = None,
 ):
     from .web_access_policy import check_url_access
 
@@ -20719,7 +20732,10 @@ def _download_page(
         return reason
     if refused := _page_refusal(_hostname):
         return refused
+    if page_out is not None:
+        page_out["host"] = _hostname
     deadline = None if timeout is None else time.monotonic() + timeout
+    timeout = _search_read_timeout(timeout)
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
     if blocked_sites:
         policy_kwargs["blocked_sites"] = blocked_sites
@@ -20773,7 +20789,7 @@ def _download_page(
     if transcript:
         return ("text", url, transcript)
 
-    meta: dict = {}
+    meta = page_out if page_out is not None else {}
     err, body, content_type = fetch(
         url,
         timeout = timeout,

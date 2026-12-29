@@ -1415,6 +1415,7 @@ export const ptBR = {
     cancel: "Cancelar",
     close: "Fechar",
     delete: "Excluir",
+    discard: "Descartar",
     done: "Concluir",
     error: "Erro",
     export: "Exportar",
@@ -4944,7 +4945,7 @@ export const ptBR = {
         sectionTitle: "Backup e restauração",
         make: "Fazer backup agora",
         makeDescription: "Salva conversas, arquivos enviados, pesquisa em documentos, sua Biblioteca e configurações em um único arquivo.",
-        makeHint: "Modelos, resultados de treinamento, pastas de projetos, senhas e logins não estão incluídos.",
+        makeHint: "Modelos, resultados de treinamento, pastas de projetos, habilidades vinculadas, pacotes instalados, senhas e logins não estão incluídos.",
         makeAction: "Fazer backup",
         running: "Fazendo backup… {percent}%",
         checking: "Verificando… {percent}%",
@@ -4966,7 +4967,7 @@ export const ptBR = {
         automatic: "Automático",
         restore: "Restaurar",
         restoreTitle: "Restaurar este backup?",
-        restoreDescription: "Ele substitui suas conversas, arquivos e configurações na próxima vez que o Unsloth iniciar. Os arquivos serão restaurados nas pastas padrão. Os arquivos em pastas personalizadas permanecerão onde estão.",
+        restoreDescription: "Ele substitui suas conversas, arquivos e configurações na próxima vez que o Unsloth iniciar. Os arquivos serão restaurados nas pastas padrão. Os arquivos em pastas personalizadas permanecerão onde estão. Os limites mais rígidos deste computador, como aprovações e acesso a sites, serão mantidos.",
         pending: "Reinicie o Unsloth para restaurar {name}.",
         cancelRestore: "Cancelar restauração",
         restored: "{name} restaurado. Seus dados anteriores estão em {folder}. Os arquivos das pastas personalizadas continuam nelas.",
@@ -5101,6 +5102,11 @@ export const ptBR = {
         label: "Nunca executar ferramentas neste computador",
         description:
           "Se o Unsloth remoto não puder executar uma ferramenta, sua mensagem não será enviada.",
+      },
+      holdMcpTools: {
+        label: "Manter fixa a lista de ferramentas MCP",
+        description:
+          "Adiciona as novas ferramentas MCP encontradas depois da sua mensagem, para que o servidor não releia todo o chat. Desative se o modelo deixar de usar ferramentas ou chamar a errada.",
       },
       firstTokenWait: {
         useSettings: "Limite das configurações",
@@ -8462,6 +8468,7 @@ export const ptBR = {
         "Enquanto uma resposta está em andamento ou a fila de mensagens está ativa, só é possível enfileirar mensagens de texto e anexos já prontos.",
       modelLoading: "Um modelo está sendo carregado",
       modelLoadingDescription: "Aguarde o carregamento terminar ou cancele-o primeiro.",
+      changesKept: "Suas alterações para {model} foram mantidas e voltam quando você o carregar.",
       finishDictatingBeforeList: "Termine de ditar antes de executar uma lista",
       waitForTranscriptionBeforeList: "Aguarde a transcrição terminar antes de executar uma lista",
       removeAttachmentBeforeList: "Remova o anexo preparado antes de executar uma lista",
@@ -8514,6 +8521,9 @@ export const ptBR = {
       retrySend: "Tente enviar novamente.",
       waitingForResponse: "Aguardando a resposta atual terminar",
       waitingForImages: "Aguardando as imagens soltas",
+      waitingForPhoto: "Preparando sua foto…",
+      editedPhotoNotKept:
+        "Este navegador não consegue guardar sua foto editada. Envie a mensagem antes de recarregar a página ou anexe a foto novamente mais tarde.",
       waitingForAudio: "Aguardando o áudio solto",
       waitingForVideo: "Aguardando o vídeo solto",
       waitingForSettings: "Carregando as configurações deste chat",
@@ -9817,6 +9827,7 @@ export const ptBR = {
   chatExtras: {
     edits: {
       note: "Das chamadas de edição do chat, não lido do disco",
+      scopeNote: "Arquivos que este chat editou. Arquivos alterados apenas por comandos não aparecem.",
       filesOne: "1 arquivo",
       files: "{count} arquivos",
       added: "Criado por este chat",
@@ -9842,6 +9853,7 @@ export const ptBR = {
       filter: "Filtrar arquivos",
       noMatch: "Nenhum arquivo corresponde",
       binary: "Arquivo binário, sem texto para comparar",
+      noLines: "Esta alteração não pode ser mostrada linha por linha",
       loadFailed: "Não foi possível carregar esta alteração",
       firstFiles: "Mostrando os primeiros {count} arquivos",
       onlyRenamed: "Renomeado, nada mais mudou",
@@ -10105,6 +10117,7 @@ export const ptBR = {
         saved: "Salvo para este modelo",
         unsaved: "Alterações não salvas",
         willForget: "As configurações salvas serão esquecidas",
+        afterLoad: "Será salvo quando o modelo estiver carregado",
       },
     },
     browserUse: {
