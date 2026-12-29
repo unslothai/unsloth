@@ -43,7 +43,6 @@ export type BrowserEntry =
       openKey?: string;
       chatPage?: boolean;
       diff?: string;
-      /** There is no file, only its diff. */
       deleted?: boolean;
       pasteTitle?: string;
     }

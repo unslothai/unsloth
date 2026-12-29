@@ -1633,7 +1633,6 @@ export async function getProjectFileDiff(
   return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
-/** What the chat did to each of `files` as a whole, and what `latestReply` alone did. */
 export async function getNetChanges(
   threadId: string,
   files: readonly EditedFile[],

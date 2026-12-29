@@ -53,7 +53,6 @@ export function EditsBridge() {
   const shown = useChatActive();
   const { projects } = useChatProjects();
   const { folder, unmarkedFolder } = projects.find(({ id }) => id === projectId) ?? {};
-  // A command can change an edited file too, so ask again after every finished call.
   const finished = useAuiState(({ thread }) =>
     thread.isRunning
       ? (thread.messages.at(-1)?.content ?? []).filter(

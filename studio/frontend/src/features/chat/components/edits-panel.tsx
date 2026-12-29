@@ -349,7 +349,6 @@ const STATUS_LETTER: Partial<Record<ProjectChangeStatus, string>> = {
 
 function FileLabel({ file }: { file: ChangedFile }) {
   const t = useT();
-  // Only the folder's changes come without a diff.
   const listsEdits = file.diff !== undefined && !file.edited?.net;
   const letter = STATUS_LETTER[file.status];
   const old = file.oldPath && splitProjectPath(file.oldPath);

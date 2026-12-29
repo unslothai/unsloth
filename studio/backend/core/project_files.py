@@ -748,9 +748,8 @@ def _text_lines(data: Optional[bytes]) -> list[str]:
 
 
 def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
-    """The equal (old index, new index, length) runs of a shortest diff, by Myers' algorithm; None
-    when finding it takes too long."""
-    # A line only one side has is never in a run, so leaving it out changes nothing but the time.
+    """Equal (old, new, length) index runs of a shortest diff, by Myers' algorithm; None if too slow."""
+    # A line only one side has is in no run, so leaving it out changes only the time.
     shared = set(old).intersection(new)
     left = array("q", (index for index, line in enumerate(old) if line in shared))
     right = array("q", (index for index, line in enumerate(new) if line in shared))
@@ -789,7 +788,6 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
 
 
 def _diff_rows(old: list[str], new: list[str], runs: list[tuple]) -> Iterator[str]:
-    """The rows of a unified diff, from the equal runs of ``old`` and ``new``."""
     matcher = difflib.SequenceMatcher()
     matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
     for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
@@ -804,9 +802,8 @@ def _diff_rows(old: list[str], new: list[str], runs: list[tuple]) -> Iterator[st
 
 
 def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> Optional[dict]:
-    """Status, line counts and diff between two contents of a file, None meaning no file. The diff is
-    None when there is no line to show, as in a binary or empty file or when only line endings changed,
-    or when too much changed to count it exactly. None for a changed file too large to compare."""
+    """Status, counts and diff of a change to a file; None if too large to compare.
+    The diff is None when nothing can be shown: binary, empty, endings only, or too much changed."""
     if before == after:
         return {"path": path, "status": "unchanged"}
     status = "added" if before is None else "deleted" if after is None else "modified"

@@ -8,7 +8,6 @@ export type DiffLine = { kind: " " | "+" | "-"; text: string };
 export type FileEdit = {
   id: string;
   messageId: string;
-  /** The prompt this edit answered, which is how file history names a turn. */
   turnId: string;
   created: boolean;
   everywhere: boolean;
@@ -29,11 +28,9 @@ export type EditedFile = {
   removed: number;
   edits: FileEdit[];
   madeIn?: number;
-  /** What the edits come to together. Without it, only the edits themselves are known. */
   net?: NetChange;
 };
 
-/** A file `POST /api/chat/threads/{id}/net-changes` cannot tell about is left out of its answer. */
 export type NetChange = {
   path: string;
   status: "added" | "modified" | "deleted" | "unchanged";
@@ -368,7 +365,6 @@ export function editsOfTurn(
   });
 }
 
-/** The messages shown between a prompt and the next one. */
 export function replyIds(messages: readonly MessageLike[], turnId: string): string[] {
   const after = messages.slice(messages.findIndex(({ id }) => id === turnId) + 1);
   const next = after.findIndex(({ role }) => role === "user");
@@ -447,7 +443,6 @@ export function withNetChanges(
   });
 }
 
-/** Without the files known to be back where they started. */
 export function stillChanged(files: readonly EditedFile[]): EditedFile[] {
   return files.filter((file) => file.net?.status !== "unchanged");
 }

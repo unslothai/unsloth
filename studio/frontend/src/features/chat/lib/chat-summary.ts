@@ -134,7 +134,6 @@ export function isAttachmentCopy(file: ChatFile): boolean {
   return Boolean(file.sandbox?.name.startsWith(ATTACHMENTS_DIR));
 }
 
-/** Each file with its net diff where that is known, or no edits when it is empty. */
 export function withNetEdits(
   files: ChatFile[],
   edited: readonly EditedFile[],

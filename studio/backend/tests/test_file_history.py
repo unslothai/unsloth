@@ -2301,12 +2301,10 @@ def _net_answer(
 
 
 def _net(monkeypatch, *edits):
-    """What the chat did to each file, by path, for ``edits`` as (turn, path)."""
     return {change["path"]: change for change in _net_answer(monkeypatch, edits)["files"]}
 
 
 def _latest(monkeypatch, *edits):
-    """What the turn of the last of ``edits`` did to each file it edited."""
     answer = _net_answer(monkeypatch, edits, edits[-1][0])
     return {change["path"]: change for change in answer["latest"]}
 
@@ -2318,7 +2316,6 @@ def _drop_oldest(history):
 
 
 def _turns(path, *steps):
-    """Each (old, new) as an edit in its own turn: u1, u2, ... Returns the edits as (turn, path)."""
     for number, (old, new) in enumerate(steps, 1):
         file_history.set_turn("chat-1", f"u{number}")
         assert _edit(path, old, new).startswith("Edited"), (old, new)
@@ -2417,7 +2414,6 @@ def test_net_changes_follow_the_file_through_an_abandoned_branch_and_a_rewind(ch
     workdir, history = chat
     (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
     _turns("a.txt", ("one", "two"), ("two", "three"))
-    # u2 was edited into u3 and its files kept, so u3 starts from what u2 left.
     file_history.set_turn("chat-1", "u3")
     _edit("a.txt", "three", "four")
     change = _net(monkeypatch, ("u1", "a.txt"), ("u3", "a.txt"))["a.txt"]
@@ -2450,7 +2446,6 @@ def test_a_file_history_cannot_answer_for_is_left_out(chat, monkeypatch):
     monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
     _edit("big.txt", "one", "one and a lot more")
     names = ("trimmed.txt", "damaged.txt", "binary.txt", "endings.txt", "big.txt", "../outside.txt")
-    # One edit of trimmed.txt is no longer recorded.
     net = _net(monkeypatch, ("u1", "trimmed.txt"), *(("u1", name) for name in names))
     assert net == {
         name: {"path": name, "status": "modified", "diff": None}
@@ -2507,7 +2502,7 @@ def test_a_reply_to_a_prompt_with_others_is_left_out_as_the_history_mixes_them(c
     workdir, _history = chat
     (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
     edits = _turns("a.txt", ("A", "B"), ("B", "C"))
-    _edit("a.txt", "C", "D")  # of a second reply to u2
+    _edit("a.txt", "C", "D")
     alone = _net_answer(monkeypatch, edits, "u2")
     assert alone["latest"][0]["diff"].endswith("-B\n+D\n")
     mixed = _net_answer(monkeypatch, edits, "u2", others = True)

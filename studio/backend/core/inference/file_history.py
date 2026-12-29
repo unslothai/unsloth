@@ -201,7 +201,6 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
 
 
 def _holds(workdir: str, rel: str, data: Optional[bytes]) -> bool:
-    """Whether the folder now has exactly ``data`` at ``rel``; None means no file."""
     key = _probe(workdir, [rel]).get(rel)
     if key is None or data is None:
         return key is None and data is None
@@ -1264,10 +1263,8 @@ class FileHistory:
         edits,
         turn_id = None,
     ) -> "Iterator[tuple[str, Optional[bytes], Optional[bytes]]]":
-        """What the chat, or its turn ``turn_id`` alone, did to each file in ``edits``, the (turn, rel)
-        of every edit shown, as (rel, before, after) contents, None for no file. Equal contents: the
-        file is back where it started. A file is left out when their part in it cannot be told.
-        One file at a time, as together they can be larger than memory."""
+        """(rel, before, after) per file in ``edits`` that the chat, or its turn ``turn_id`` alone, changed;
+        None for no file. Files whose part cannot be told are left out; one at a time, to bound memory."""
         shown: dict = {}
         for turn, rel in edits:
             shown.setdefault(rel, Counter())[turn] += 1
@@ -1313,7 +1310,7 @@ class FileHistory:
             if _holds(own[0][0], rel, before):
                 after = before
             elif any(step[2] for step in own) or any(
-                # Two untracked versions look alike, whatever they hold.
+                # Untracked versions all look alike, so a step after one cannot be matched.
                 one[4] != two[3] or one[4][0] == "untracked"
                 for one, two in zip(own, own[1:])
             ):

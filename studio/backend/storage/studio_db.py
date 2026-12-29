@@ -3133,8 +3133,8 @@ def get_chat_thread(id: str) -> Optional[dict]:
 
 
 def chat_turn_had_another_reply(thread_id: str, turn_id: str, reply_ids: list[str]) -> bool:
-    """Whether the chat has, or had before it was deleted, a message answering ``turn_id`` besides
-    these. An answer can go on in further messages, each a child of the last."""
+    """Whether a reply to ``turn_id`` besides ``reply_ids`` exists, deleted ones too.
+    A reply can span messages, each a child of the last."""
     conn = get_connection()
     try:
         found = conn.execute(

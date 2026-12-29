@@ -29,7 +29,6 @@ const change = (path: string, status: string) => ({
   path, status, added: 0, removed: 0, diff: status === "unchanged" ? "" : null, truncated: false,
 });
 
-/** Enough of React's hooks to render one component again and again. */
 function hooks() {
   const slots: { deps?: unknown[]; value?: unknown }[] = [];
   let at = 0;

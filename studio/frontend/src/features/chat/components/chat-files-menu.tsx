@@ -326,9 +326,7 @@ export async function openChatFile(
   file: ChatFile,
   options: {
     view?: "preview" | "changes";
-    /** null: show its diff alone. */
     load?: () => Promise<Blob | null>;
-    /** The file as it is now, for a tab that reads it again. */
     current?: () => ChatFile;
     wanted?: () => boolean;
   } = {},
@@ -339,7 +337,7 @@ export async function openChatFile(
     : `chat-file:${file.id}`;
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
-  // null once the edits are known to come to nothing; undefined says nothing about a diff the tab has.
+  // null: the edits come to nothing; undefined: leave the tab's diff alone.
   const diff = file.edits && (file.edits.join("\n") || null);
   const place = file.sandbox;
   const read = options.load ?? (place && (() => loadSandboxFile(place.sessionId, place.name)));

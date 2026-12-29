@@ -4,7 +4,6 @@
 import { create } from "zustand";
 import { refreshChatProjects } from "../hooks/use-chat-projects";
 
-/** `turns` goes up when the side panel should read its files again. */
 export const useFilesProject = create<{
   projectId: string | null;
   turns: number;

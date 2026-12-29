@@ -3100,14 +3100,12 @@ def rewind_thread_files(
 
 
 class ChatEditRef(BaseModel):
-    # The user message whose reply made the edit.
     turn_id: str = Field(max_length = 256)
     path: str = Field(min_length = 1, max_length = 4096)
 
 
 class ChatReplyRef(BaseModel):
     turn_id: str = Field(max_length = 256)
-    # Every message shown for it.
     ids: list[str] = Field(max_length = 5000)
 
 
@@ -3140,8 +3138,6 @@ def get_thread_net_changes(
     payload: ChatNetChangesRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """What this chat's tool calls did to each edited file as a whole, from the history Rewind uses.
-    A file the history cannot answer for is left out."""
     from core.inference import file_history
     from core.project_files import net_file_diff
 
@@ -3157,7 +3153,7 @@ def get_thread_net_changes(
                 continue
             length = len(change.get("diff") or "")
             if size + length > _NET_DIFFS_MAX:
-                change["diff"] = None  # still listed, with its line counts
+                change["diff"] = None
             else:
                 size += length
             listed.append(change)

@@ -49,7 +49,6 @@ type DryRun =
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-/** A rewind of files alone changes no message, so the side panel is told to read them again. */
 const restoreFiles = (...args: Parameters<typeof rewindChatThread>) =>
   rewindChatThread(...args).finally(rereadProject);
 
