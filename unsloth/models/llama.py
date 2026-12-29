@@ -2701,6 +2701,25 @@ def PeftModel_fast_forward(
     logits_to_keep = 0,
     **kwargs,
 ):
+    adapter_names = kwargs.pop("adapter_names", None)
+    if adapter_names is not None:
+        # One adapter per row: PEFT's hooks route the rows and its checks name what is wrong.
+        with self._enable_peft_forward_hooks(adapter_names = adapter_names):
+            return PeftModel_fast_forward(
+                self,
+                input_ids = input_ids,
+                causal_mask = causal_mask,
+                attention_mask = attention_mask,
+                inputs_embeds = inputs_embeds,
+                labels = labels,
+                output_attentions = output_attentions,
+                output_hidden_states = output_hidden_states,
+                return_dict = return_dict,
+                task_ids = task_ids,
+                num_logits_to_keep = num_logits_to_keep,
+                logits_to_keep = logits_to_keep,
+                **kwargs,
+            )
     is_classification = "Classification" in str(type(self.base_model.model))
     if is_classification:
         return self.base_model(

@@ -1610,8 +1610,12 @@ def _int8_decode_masters(modules, K):
 
 
 def _adapter_state(modules):
+    from ..kernels.utils import _rows_pick_adapters
+
     items = []
     for module in modules_with(modules, ("disable_adapters", "active_adapter")):
+        if _rows_pick_adapters(module):
+            return None
         try:
             active = (
                 module.active_adapters
