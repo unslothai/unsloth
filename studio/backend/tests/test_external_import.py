@@ -592,7 +592,8 @@ def test_claude_keeps_prompts_typed_while_it_was_working(claude_home):
             c_queued(
                 "n1", "Background task finished", "q2", "task-notification", "task-notification"
             ),
-            c_queued("p1", "Message from another session", "n1", "peer", isMeta = True),
+            c_queued("p1", "Message from another session", "n1", "peer"),
+            c_queued("m1", "Internal note", "p1", isMeta = True),
         ),
     )
     messages = claude.read_transcript(path, "t", "s1").messages
@@ -1234,41 +1235,31 @@ def test_a_chat_imported_before_commands_were_kept_resumes_after_its_turns(claud
 def test_a_chat_imported_before_queued_prompts_were_kept_resumes_after_its_turns(
     claude_home, revision
 ):
-    path = _session(
-        claude_home, records = _reply_with_queued(c_queued("q1", "Use blue instead", "r1"))
-    )
-    run_import(claude.SOURCE)
+    queued = c_queued("q1", "Use blue instead", "r1")
+    path = _session(claude_home, records = _reply_with_queued({**queued, "attachment": {}}))
+    assert run_import(claude.SOURCE).messages == 3
     tid = thread_id_for(claude.SOURCE, "s1")
-    queued = next(
-        m
-        for m in _messages(claude.SOURCE, "s1")
-        if m["content"][0].get("text") == "Use blue instead"
-    )
-    conn = studio_db.get_connection()
-    conn.execute("DELETE FROM chat_messages WHERE id = ?", (queued["id"],))
-    conn.execute(
-        "UPDATE external_import_sessions SET turns_imported = 3, revision = ?", (revision,)
-    )
-    conn.commit()
-    conn.close()
-    done = next(m for m in _messages(claude.SOURCE, "s1") if m["content"][0].get("text") == "Done.")
+    studio_db.record_external_import_mark("claude", "s1", 3, revision)
+    _, call, done = _messages(claude.SOURCE, "s1")
+    _write(path, _reply_with_queued(queued))
     edited = {**done, "content": [{"type": "text", "text": "edited"}]}
     studio_db.sync_chat_messages(tid, [edited], prune_missing = False)
     _append(
         path,
         [
             c_queued("q2", "And bold", "a2", ts = "2026-08-01T10:00:04Z"),
-            c_asst("a3", [{"type": "text", "text": "Bold."}], parent = "q2"),
+            c_asst("a3", "Bold.", parent = "q2", ts = "2026-08-01T10:00:05Z"),
         ],
     )
 
     assert run_import(claude.SOURCE).messages == 2
     rows = _messages(claude.SOURCE, "s1")
-    assert sorted(m["content"][0]["text"] for m in rows if "text" in m["content"][0]) == [
-        "And bold",
-        "Bold.",
+    assert [m["parentId"] for m in rows[2:]] == [call["id"], done["id"], rows[3]["id"]]
+    assert [m["content"][0]["text"] for m in rows if "text" in m["content"][0]] == [
         "Fix the header",
         "edited",
+        "And bold",
+        "Bold.",
     ]
     assert run_import(claude.SOURCE).messages == 0
 

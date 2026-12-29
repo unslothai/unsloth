@@ -140,8 +140,7 @@ def _shell_turn(text: str) -> str:
     return clean_text(text)
 
 
-def _queued_prompt(line: dict) -> dict | None:
-    attachment = line.get("attachment")
+def _queued_prompt(attachment: Any) -> str | list | None:
     if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
         return None
     origin = attachment.get("origin")
@@ -149,11 +148,8 @@ def _queued_prompt(line: dict) -> dict | None:
         return None
     if attachment.get("commandMode") != "prompt" or attachment.get("isMeta"):
         return None
-    return {
-        **line,
-        "type": "user",
-        "message": {"role": "user", "content": attachment.get("prompt")},
-    }
+    prompt = attachment.get("prompt")
+    return prompt if isinstance(prompt, (str, list)) else None
 
 
 def _visible(parts: list[dict], record: dict) -> list[dict]:
@@ -234,7 +230,7 @@ def _parts(
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     file_created, file_updated = file_times_ms(path)
     # File order preserves the append-only import ledger.
-    records: list[tuple[dict[str, Any], int | None, int | None]] = []
+    records: list[tuple[dict[str, Any], int | None, int | None, bool]] = []
     parents: list[int | None] = []
     latest: dict[str, int] = {}
     # a line can be written before its parent; it waits for the parent's line.
@@ -267,16 +263,19 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             if parent_node is None and parent_uuid:
                 waiting.setdefault(parent_uuid, []).append(node)
             previous_node = node
-        if line.get("isMeta") and line.get("type") == "user":
+        kind = line.get("type")
+        if line.get("isMeta") and kind == "user":
             expanded.add(line.get("parentUuid"))
-        line = _queued_prompt(line) or line
-        if (
-            line.get("type") in ("user", "assistant")
-            and isinstance(line.get("message"), dict)
-            and not line.get("isSidechain")
-            and not line.get("isMeta")
-        ):
-            records.append((line, node, parent_node))
+        if line.get("isSidechain") or line.get("isMeta"):
+            continue
+        if kind == "attachment":
+            if not (prompt := _queued_prompt(line.get("attachment"))):
+                continue
+            line["type"] = "user"
+            line["message"] = {"role": "user", "content": prompt}
+        elif kind not in ("user", "assistant") or not isinstance(line.get("message"), dict):
+            continue
+        records.append((line, node, parent_node, kind == "attachment"))
     imported: dict[int, str] = {}
     # Parallel tool results hang off their own call; continue from the reply's last block.
     tail_of: dict[int, int] = {}
@@ -288,7 +287,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     command_ends = [0]
     note_ends = [0]
     first_prompt = ""
-    for index, (record, node, parent_node) in enumerate(records):
+    for index, (record, node, parent_node, queued) in enumerate(records):
         if node is not None:
             parent_node = parents[node]
         uuid = str(record.get("uuid") or "")
@@ -307,18 +306,20 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             active_blocks = []
         message_id = stable_id("claude", session_id, uuid or f"index:{index}", length = 16)
         kept, results, legacy = _parts(record, message_id, uuid in expanded)
-        # Older readers skipped queued prompts, so their turn counts do too.
-        queued = "attachment" in record
         for call_id, result in results.items():
             if call_id in open_calls:
                 open_calls.pop(call_id)["result"] = result
         if not first_prompt and record["type"] == "user":
             first_prompt = next((p["text"] for p in kept if p["type"] == "text"), "")
         parts = _visible(kept, record)
+        if kept and not queued:
+            end = len(messages) + bool(parts)
+            if legacy:
+                legacy_ends.append(end)
+            command_ends.append(end)
+            if parts:
+                note_ends.append(end)
         if not parts:
-            # Older readers kept it: their turn counts still step past it.
-            legacy_ends += [len(messages)] * (legacy and not queued)
-            command_ends += [len(messages)] * (bool(kept) and not queued)
             continue
         open_calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
         # use the nearest imported ancestor so rewinds stay on their original branch.
@@ -339,11 +340,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 "metadata": {"importedFrom": "claude", "claudeSessionId": session_id},
             }
         )
-        if not queued:
-            if legacy:
-                legacy_ends.append(len(messages))
-            command_ends.append(len(messages))
-            note_ends.append(len(messages))
         if node is not None:
             imported[node] = message_id
             if reply:
