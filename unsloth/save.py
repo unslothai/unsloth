@@ -1674,7 +1674,8 @@ def _gpt_oss_mxfp4_method(
             from unsloth_zoo.saving_utils import determine_base_model_source
             from ._no_network import cache_with_the_base_of
 
-            name = _merge_base_model_name(name, load_in_4bit = False)
+            subfolder = _subfolder_merge_base(model, token)
+            name = (subfolder or _merge_base_model_name)(name, load_in_4bit = False)
             # The merge finds the packed base beside a "-BF16" one by itself.
             with cache_with_the_base_of(model):
                 *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
@@ -4825,20 +4826,20 @@ def _base_config_dicts(model):
         for peft_config in (getattr(model, "peft_config", None) or {}).values()
     ]
     names.append(loaded)
+    subfolder = getattr(model, "_unsloth_hub_subfolder", None)
     for name in dict.fromkeys(n for n in names if isinstance(n, str) and n):
         # The loaded config's _commit_hash pins the snapshot it came from; another repo has no pin.
         revision = getattr(config, "_commit_hash", None) if name == loaded else None
+        filename = f"{subfolder}/config.json" if subfolder and name == loaded else "config.json"
         try:
             if os.path.isdir(name):
-                path = os.path.join(name, "config.json")
+                path = os.path.join(name, filename)
             else:
                 from huggingface_hub import hf_hub_download
                 try:
-                    path = hf_hub_download(
-                        name, "config.json", revision = revision, local_files_only = True
-                    )
+                    path = hf_hub_download(name, filename, revision = revision, local_files_only = True)
                 except Exception:
-                    path = hf_hub_download(name, "config.json", revision = revision)
+                    path = hf_hub_download(name, filename, revision = revision)
             with open(path, encoding = "utf-8") as f:
                 yield json.load(f)
         except Exception:
@@ -8427,7 +8428,10 @@ def _unsloth_save_lora_gguf(
             loaded_via_remote_code = _loaded_via_remote_code(model)
             # --base-model-id uses a strict AutoConfig that rejects some older configs (#13948); --base does not.
             local_base = None
-            if os.path.isdir(base_model_id):
+            if getattr(model, "_unsloth_hub_subfolder", None):
+                # The converter would read the config at the root of the repo.
+                local_base = base_config_dir = _live_base_config_dir(model)
+            elif os.path.isdir(base_model_id):
                 # The converter indexes every tensor in --base, so a bitsandbytes folder passes only its config.
                 if checkpoint_folder_quant_method(base_model_id) == "bitsandbytes":
                     local_base = base_config_dir = _local_base_config_dir(base_model_id)
@@ -8686,40 +8690,123 @@ def _modelscope_base_model_name(model_name, load_in_4bit = True):
         return name
 
 
-def _subfolder_merge_base(model, token = None):
+def _subfolder_merge_base(
+    model,
+    token = None,
+    in_place = False,
+):
     """`subfolder` names one of several checkpoints in a repo; the merge itself would read the one at the root."""
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
     if not subfolder:
         return None
-    name = model.config._name_or_path
-    root = getattr(model, "_unsloth_modelscope_snapshot", None) or name
-    if not os.path.isdir(root):
-        if _merge_base_model_name(name, load_in_4bit = False) != name:
-            return None  # another repo has the 16-bit weights
-        from huggingface_hub import snapshot_download
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
-        # The load left these files in the cache; only what is missing is downloaded.
-        root = snapshot_download(
-            name,
-            # Transformers 4.57's Qwen2-VL reads the attribute from text_config, which has no commit.
-            revision = vars(model.config).get("_commit_hash")
-            or getattr(model.config, "_commit_hash", None),
-            cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
-            token = token,
-            allow_patterns = [
-                f"{subfolder.strip('/')}/*{end}"
-                for end in (".json", ".safetensors", ".model", ".txt")
-            ],
-        )
-    folder = os.path.join(root, subfolder)
+    if not in_place and (
+        is_gguf_packed_model(model) or is_gguf_dense_load(model) or base_changed_since_load(model)
+    ):
+        return None  # merged into the loaded weights
+    name = model.config._name_or_path
+    parts = str(subfolder).replace("\\", "/").split("/")
+    outside = RuntimeError(
+        f"Unsloth: the model was loaded from `{subfolder}`, which leaves {name}, so the LoRA cannot be merged into "
+        "it. Nothing was written. Load the model from that folder itself, without `subfolder`."
+    )
+    if ".." in parts or not parts[0] or os.path.splitdrive(subfolder)[0]:
+        raise outside
+    path = "/".join(part for part in parts if part not in ("", "."))
+
+    source, root = name, getattr(model, "_unsloth_modelscope_snapshot", None) or name
+    if not in_place and _merge_base_model_name(name, load_in_4bit = False) != name:
+        # Another repo has the 16-bit weights: they are merged only if it has this checkpoint too.
+        source = root = _merge_base_resolver(False)(name, load_in_4bit = False)
     from unsloth_zoo.saving_utils import _local_snapshot_is_complete
 
-    if not _local_snapshot_is_complete(folder):
+    folder, download_error = os.path.join(root, path), None
+    if not os.path.isdir(root):
+        from huggingface_hub import snapshot_download
+
+        def snapshot(**kwargs):
+            return snapshot_download(
+                source,
+                # Transformers 4.57's Qwen2-VL reads the attribute from text_config, which has no commit.
+                revision = (
+                    vars(model.config).get("_commit_hash")
+                    or getattr(model.config, "_commit_hash", None)
+                    if source == name
+                    else None
+                ),
+                cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
+                **kwargs,
+            )
+
+        # The load left the files in the cache: no request, token or write is needed for them.
+        try:
+            root = snapshot(local_files_only = True)
+        except Exception:
+            root = None
+        if not in_place and (
+            root is None or not _local_snapshot_is_complete(os.path.join(root, path))
+        ):
+            try:
+                root = snapshot(
+                    token = token,
+                    allow_patterns = [
+                        f"{path}/*{end}" if path else f"*{end}"
+                        for end in (".json", ".safetensors", ".model", ".txt")
+                    ],
+                )
+            except Exception as error:
+                download_error = error
+        folder = os.path.join(root, path) if root else None
+    if folder and not Path(os.path.realpath(folder)).is_relative_to(os.path.realpath(root)):
+        raise outside
+    if folder is None or not _local_snapshot_is_complete(folder):
+        if in_place:
+            return None  # the loaded weights are merged; the folder would only be a reference
         raise RuntimeError(
-            f"Unsloth: the model was loaded from `{subfolder}` in {name}, but the safetensors files of that "
-            "checkpoint are not all there, so the LoRA cannot be merged into it. Nothing was written."
-        )
-    return lambda *args, **kwargs: folder
+            f"Unsloth: the model was loaded from `{subfolder}` in {name}, but `{subfolder}` in {source} does not "
+            "have all its safetensors files, so the LoRA cannot be merged into it (.bin files are not read). "
+            "Nothing was written. Save the LoRA adapter with `model.save_pretrained(...)`."
+            + (f" The download failed: {download_error}" if download_error else "")
+        ) from download_error
+
+    def resolver(*args, **kwargs):
+        return folder
+
+    # Transformers reads a repo's custom code from its root, also for a subfolder.
+    resolver.code_root = root if source == name else None
+    return resolver
+
+
+@contextmanager
+def _zoo_merges_a_subfolder(resolver):
+    """unsloth_zoo takes the folder for a whole repo: one with its own code files, or an FP8 copy of its neighbour."""
+    if not hasattr(resolver, "code_root"):
+        yield
+        return
+    from unsloth_zoo import saving_utils
+
+    def copy_code(_, save_directory, token, model):
+        name, commit = model.config._name_or_path, saving_utils._trusted_code_commit(model)
+        copy = saving_utils._copy_remote_code_files
+        if commit and not os.path.isdir(name):
+            try:
+                return copy(name, save_directory, token = token, revision = commit)
+            except Exception:
+                pass  # offline: the load cached the files it needs
+        return copy(resolver.code_root, save_directory)
+
+    replaced = {"_resolve_fp8_16bit_sibling": lambda *args, **kwargs: None}
+    if resolver.code_root:
+        replaced["_copy_export_remote_code"] = copy_code
+    originals = {name: getattr(saving_utils, name, None) for name in replaced}
+    try:
+        for name, function in replaced.items():
+            setattr(saving_utils, name, function)
+        yield
+    finally:
+        for name, function in originals.items():
+            setattr(saving_utils, name, function)
 
 
 def _prewarm_base_model_hub_cache(
@@ -9806,8 +9893,8 @@ def unsloth_generic_save(
                 )
             )
             _converted_base = None if in_place else nemochonk_merge_base(model, token)
-            if _gguf_resolver is None and _converted_base is None and not in_place:
-                _converted_base = _subfolder_merge_base(model, token)
+            if _gguf_resolver is None and _converted_base is None:
+                _converted_base = _subfolder_merge_base(model, token, in_place)
             if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
@@ -9838,7 +9925,11 @@ def unsloth_generic_save(
                 and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
             )
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
-            with relative, _unmerge_flags_on_error(streamed):
+            with (
+                relative,
+                _unmerge_flags_on_error(streamed),
+                _zoo_merges_a_subfolder(_converted_base),
+            ):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _converted_base or _merge_base_resolver(in_place),
                     model = model,

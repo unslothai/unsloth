@@ -51,6 +51,7 @@ def _load(*names, **env):
         "is_inkling2_config": lambda config: False,
         "lora_relative_to_original_base": lambda model: contextlib.nullcontext(),
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
+        "_zoo_merges_a_subfolder": lambda resolver: contextlib.nullcontext(),
         "nullcontext": contextlib.nullcontext,
         "re": re,
         # unsloth_save_model frees the training-time NF4 dequant cache first (#18285); none here.
@@ -236,6 +237,7 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_stitch_mtp_head",
         "_mtp_head_tensor_names",
         "_unmerge_flags_on_error",
+        "_zoo_merges_a_subfolder",
         "_release_layout_for_merged_save",
         "_push_lfm3_audio_release_config",
         "_left_padding_side",
