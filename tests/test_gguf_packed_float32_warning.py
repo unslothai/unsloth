@@ -10,7 +10,11 @@ import torch
 from torch import nn
 
 gp = pytest.importorskip("unsloth.models.gguf_packed")
-pytest.importorskip("transformers.integrations.gguf.utils")
+if gp.gguf_packed_supported() is not None:
+    pytest.skip(
+        f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}",
+        allow_module_level = True,
+    )
 
 Q8_0 = 8
 
