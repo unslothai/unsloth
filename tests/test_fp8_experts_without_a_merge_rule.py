@@ -224,16 +224,35 @@ def test_nvfp4_experts_in_a_renamed_layer_are_the_checkpoints(tmp_path):
     source = _mixtral()
     want = _write(source, str(tmp_path), nvfp4 = True)
     _names_of_mixtral(str(tmp_path))
+    right_without_us = loader._transformers_release() >= (5, 13)
     model, info = _load(type(source), str(tmp_path))
     assert not info["missing_keys"], info["missing_keys"]
     stacks = dict(model.named_parameters())
     for name, values in want.items():
         got = stacks[name]
-        # Packed only where transformers does not load them right.
-        assert (got.dtype == torch.uint8) != loader._transformers_scales_experts(), name
+        assert (got.dtype == torch.uint8) != right_without_us, name
         if got.dtype == torch.uint8:
             got = got.dequantize(torch.bfloat16)
         assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+
+
+def test_offloaded_nvfp4_experts_in_a_renamed_layer(tmp_path):
+    source = _mixtral()
+    want = _write(source, str(tmp_path), nvfp4 = True)
+    _names_of_mixtral(str(tmp_path))
+    offload = dict(device_map = {"": "disk"}, offload_folder = str(tmp_path / "offload"))
+    if loader._transformers_release() < (5, 13):
+        with pytest.raises(RuntimeError, match = "would be random"):
+            _load(type(source), str(tmp_path), **offload)
+        return
+    model, _ = _load(type(source), str(tmp_path), **offload)
+    ids = torch.tensor([[1, 2, 3, 4]])
+    for name, values in want.items():
+        head, _, stack = name.rpartition(".")
+        source.get_submodule(head)._parameters[stack] = torch.nn.Parameter(values)
+    with torch.no_grad():
+        got, right = model(input_ids = ids).logits, source(input_ids = ids).logits
+    assert torch.allclose(got.float(), right.float(), atol = 2e-2)
 
 
 def test_a_renamed_layer_is_matched_by_its_number_only():
@@ -242,6 +261,20 @@ def test_a_renamed_layer_is_matched_by_its_number_only():
     assert loader._match_prefix("model.layers.2.mlp.experts", files) is None
     two = ["model.layers.1.block_sparse_moe", "model.layers.1.other_moe"]
     assert loader._match_prefix("model.layers.1.mlp.experts", two) is None
+
+
+def test_a_renamed_layer_is_not_taken_from_another_tower():
+    text, vision, mtp = (f"{m}.layers.1.block_sparse_moe" for m in ("model", "visual", "mtp"))
+    match = loader._match_prefix
+    assert match("model.layers.1.mlp.experts", [text, vision, mtp]) == text
+    assert match("model.visual.layers.1.mlp.experts", [text, vision, mtp]) == vision
+    assert match("mtp.layers.1.mlp.experts", [text, vision, mtp]) == mtp
+    assert match("model.language_model.layers.1.mlp.experts", [text, mtp]) == text
+    assert match("model.language_model.layers.1.mlp.experts", [text, vision]) is None
+    assert match("model.layers.1.mlp.experts", [mtp]) is None
+    nested = ["model.layers.0.blocks.1.moe", "model.layers.1.blocks.1.moe"]
+    assert match("model.layers.1.blocks.1.mlp.experts", nested) == nested[1]
+    assert match("model.layers.1.mlp.experts", nested) is None
 
 
 @pytest.mark.skipif(loader._transformers_release() >= (5, 13), reason = "transformers scales them")

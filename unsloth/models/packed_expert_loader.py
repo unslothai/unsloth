@@ -727,6 +727,8 @@ def _refuse_unscaled_experts(entries):
 
 
 def _refuse_unscaled_layers(model, checkpoint_files):
+    if _transformers_release() >= (5, 13):
+        return
     scanned = _scan(checkpoint_files)
     layers = [p for p in scanned if "mtp" not in p.split(".")]
     for name, _ in _fused_experts(model):
@@ -743,9 +745,13 @@ def _checkpoint_formats(checkpoint_files):
         return set()
 
 
-def _transformers_joins_experts(model, stack) -> bool:
+def _transformers_joins_experts(
+    model,
+    stack,
+    since = (5, 15),
+) -> bool:
     """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
-    if not _transformers_scales_experts():
+    if _transformers_release() < since:
         return False
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
@@ -789,11 +795,15 @@ def _before_loading(
             _refuse_random_experts(_checkpoint_formats(checkpoint_files))
             _refuse_unscaled_layers(model, checkpoint_files)
         return
-    joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
+    stack = plan[0]["stacks"][0]
+    joins = _transformers_joins_experts(model, stack)
     formats = {item["fmt"] for item in plan}
-    # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
-    if joins and (formats == {"fp8_row"} or (formats == {"nvfp4"} and _renamed(plan[0]))):
+    if joins and formats == {"fp8_row"}:
         return
+    # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
+    if formats == {"nvfp4"} and _renamed(plan[0]):
+        if _transformers_joins_experts(model, stack, since = (5, 13)):
+            return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
         _refuse_random_experts({item["fmt"] for item in plan})
