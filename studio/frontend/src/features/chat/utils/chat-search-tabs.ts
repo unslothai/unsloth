@@ -35,19 +35,65 @@ export function haystackMatches(haystack: string, tokens: string[]): boolean {
   return tokens.every((token) => haystack.includes(token));
 }
 
-export function selectVisibleChats<
-  T extends { userSearchText: string; searchText: string },
->(items: T[], search: string): [userHits: T[], replyHits: T[]] {
+export function serverTerms(search: string): string[] {
+  return [...new Set(queryTokens(search))];
+}
+
+export interface UnloadedChatMatches {
+  terms: string[];
+  byTerm: { user: ReadonlySet<string>; other: ReadonlySet<string> }[];
+}
+
+export function answersSearch(
+  { terms }: UnloadedChatMatches,
+  search: string,
+): boolean {
+  return terms.join(" ") === serverTerms(search).join(" ");
+}
+
+/** Stands in for the answer while a word is typed on or deleted. */
+export function nearlyAnswersSearch(
+  { terms }: UnloadedChatMatches,
+  search: string,
+): boolean {
+  const answered = terms.join(" ");
+  const asked = serverTerms(search).join(" ");
+  return asked.startsWith(answered) || answered.startsWith(asked);
+}
+
+interface SearchableChat {
+  userSearchText: string;
+  searchText: string;
+  unloadedThreadIds?: string[];
+}
+
+export function selectVisibleChats<T extends SearchableChat>(
+  items: T[],
+  search: string,
+  unloaded?: UnloadedChatMatches,
+): [userHits: T[], replyHits: T[]] {
   const tokens = queryTokens(search);
   if (tokens.length === 0) {
     return [items, []];
   }
+  const serverMatches = (ids: string[], text: string, userOnly: boolean) =>
+    unloaded !== undefined &&
+    unloaded.byTerm.length > 0 &&
+    unloaded.byTerm.every(
+      ({ user, other }, i) =>
+        text.includes(unloaded.terms[i]) ||
+        ids.some((id) => user.has(id) || (!userOnly && other.has(id))),
+    );
+  const matches = (it: T, text: string, userOnly: boolean) =>
+    haystackMatches(text, tokens) ||
+    (it.unloadedThreadIds !== undefined &&
+      serverMatches(it.unloadedThreadIds, text, userOnly));
   const userHits: T[] = [];
   const replyHits: T[] = [];
   for (const it of items) {
-    if (haystackMatches(it.userSearchText, tokens)) {
+    if (matches(it, it.userSearchText, true)) {
       userHits.push(it);
-    } else if (haystackMatches(it.searchText, tokens)) {
+    } else if (matches(it, it.searchText, false)) {
       replyHits.push(it);
     }
   }

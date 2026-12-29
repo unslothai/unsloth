@@ -30,6 +30,7 @@ from utils.hardware import apply_gpu_ids, is_apple_silicon
 
 # Fresh spawned interpreter: re-apply the process-wide network injections and CPU thread caps.
 from utils.cpu_threads import install_openblas_runtime_cap
+from utils.code_integrity import failed_import_message
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
 
@@ -936,6 +937,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "audio_family",
                         "audio_options",
                         "gguf_variant",
+                        "gguf_file",
                         "precision_folder",
                         "audio_workflows",
                         "counts_prompts",
@@ -2831,7 +2833,7 @@ def run_inference_process(
             resp_queue,
             {
                 "type": "error",
-                "error": f"Failed to import ML libraries: {exc}",
+                "error": failed_import_message(exc, "This model"),
                 "stack": traceback.format_exc(limit = 20),
             },
         )

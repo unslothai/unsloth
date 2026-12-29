@@ -313,13 +313,11 @@ def _mark_growth(index):
 
 def _free_bytes(index):
     free, total = torch.cuda.mem_get_info(index)
-    if sys.platform == "win32":
-        try:
-            from .._windows_commit import spare_gpu_bytes
-        except ImportError:
-            return free, total
-        free = spare_gpu_bytes(free, index)
-    return free, total
+    try:
+        from .._windows_commit import spare_gpu_bytes
+    except ImportError:
+        return free, total
+    return spare_gpu_bytes(free, index), total
 
 
 def _usable(index):

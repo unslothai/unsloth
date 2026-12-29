@@ -83,3 +83,19 @@ test("an image picked during a run takes the stage from the live preview until t
   );
   assert.match(refresh, /if \(select && loaded && !pickedDuringRunRef\.current\) \{\s*setSelectedId\(select\);/);
 });
+
+test("the run in progress stays in the picture strip, and a click there opens the live preview again", () => {
+  const strip = source("../src/features/create/picture-thumbs.tsx");
+  assert.match(strip, /<UploadTile onFile=\{onFile\} \/>\s*\{lead\}/);
+  const tile = between(page, "function RunStripTile({", "function GenerateProgressStatus({");
+  assert.ok(tile.includes("useRunProgress(progress, stepPreview)"));
+  assert.ok(tile.includes("aria-pressed={current}") && tile.includes("onClick={onPick}"));
+  const lead = between(page, "lead={", "examples={IMAGE_EXAMPLES}");
+  assert.ok(lead.includes("livePreviewShown && ("));
+  assert.ok(lead.includes("current={stagePreviewShown}"));
+  assert.match(lead, /onPick=\{\(\) => \{\s*editRequest\.current \+= 1;/);
+  assert.ok(lead.includes("setPickedDuringRun(false);"));
+  assert.ok(page.includes("onExample && !stagePreviewShown"));
+  assert.ok(strip.includes("if (!lead && stacks.length === 0"));
+  assert.ok(page.includes(": stagePreviewShown || stageUpload || !selected"));
+});
