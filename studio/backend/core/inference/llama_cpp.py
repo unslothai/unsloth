@@ -16206,7 +16206,8 @@ def _qwen4_keep_env(
     if (
         not model.startswith(quant)
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
-        # An empty 12 GB card reads UD-IQ3_XXS 2048 at a time; with these an RTX 30 kept 481 MiB free, without them 261.
+        # From about 11,970 MiB free, UD-IQ3_XXS reads 2048 at a time. A T4 held to 12,050 MiB kept 481 MiB free with these,
+        # without them 255. Every RTX 3060 seen so far had less free (11,905 to 11,962) and reads 1536.
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
         not in (("1536", "2048") if reads_2048 and kv is None else ("1536",))
         or _last_flag_value(cmd, frozenset({"--cache-type-k"})) != kv
