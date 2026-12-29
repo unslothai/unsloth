@@ -76,13 +76,13 @@ def _kernel():
         BM: tl.constexpr,  # query rows per program
         BN: tl.constexpr,  # key columns per inner band step
     ):
-        pid_m = tl.program_id(0)
-        bh = tl.program_id(1)
+        pid_m = tl.program_id(0).to(tl.int64)
+        bh = tl.program_id(1).to(tl.int64)
         b = bh // H
         h = bh % H
         hk = h // G
         offs_m = pid_m * BM + tl.arange(0, BM)
-        offs_d = tl.arange(0, D)
+        offs_d = tl.arange(0, D).to(tl.int64)
         m_ok = offs_m < L
         q = tl.load(
             Q + b * sqb + h * sqh + offs_m[:, None] * sql + offs_d[None, :] * sqd,
@@ -101,7 +101,7 @@ def _kernel():
         lo = (lo // BN) * BN
         hi = tl.minimum(pid_m * BM + BM, L)
         for start_n in range(lo, hi, BN):
-            offs_n = start_n + tl.arange(0, BN)
+            offs_n = start_n + tl.arange(0, BN).to(tl.int64)
             n_ok = offs_n < L
             k = tl.load(
                 K + b * skb + hk * skh + offs_n[:, None] * skl + offs_d[None, :] * skd,
