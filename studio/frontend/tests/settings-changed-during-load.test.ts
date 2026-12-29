@@ -552,6 +552,22 @@ for (const order of [["reset", "saveSettings"], ["saveSettings", "reset"]]) {
   });
 }
 
+test("Reset during a load changes no other chat opened before the load ends", async () => {
+  useBoth();
+  open("x", { temperature: 0.55 });
+  const lease = live().beginModelLoading("loading")!;
+  pick(B);
+  const view = await footer(null, () => ({ temperature: 0.7, topP: 0.8, topK: 20, minP: 0 }));
+  await view.click("chatExtras.samplingFooter.reset");
+  const set = shown(["temperature", "topP", "topK", "minP", "presencePenalty", "repetitionPenalty"]);
+  assert.equal(set.temperature, 1);
+  open("y", set);
+  arrive(B);
+  live().endModelLoading(lease);
+  await elapse(900);
+  assert.deepEqual([live().params.temperature, live().params.topP], [1, 0.95]);
+});
+
 test("Save during a load, then Forget in a panel closed and opened again, saves nothing", async () => {
   useBoth();
   const lease = live().beginModelLoading("loading")!;

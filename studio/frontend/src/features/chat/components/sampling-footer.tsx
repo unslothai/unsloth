@@ -212,6 +212,11 @@ export default function SamplingFooter({
       state.releasePresetEditedKeys(Object.keys(recommended));
     });
 
+  const samePlace = (clicked: ReturnType<typeof samplingPlace>) => {
+    const now = placeOf();
+    return now.id === clicked.id || !(now.own || clicked.own);
+  };
+
   // What the untouched sliders will show is known only once the model is loaded.
   const saveOnceLoaded = async () => {
     const waiting = (waitingSave = {});
@@ -221,8 +226,7 @@ export default function SamplingFooter({
     await pendingReset;
     const arrived = await whenLoaded();
     if (waitingSave !== waiting) return;
-    const now = placeOf();
-    if (arrived && (now.id === clicked.id || !(now.own || clicked.own))) await save();
+    if (arrived && samePlace(clicked)) await save();
     else if (arrived) notify.error(translate("chatExtras.samplingFooter.saveFailed"));
     setSaveAfterLoad(false);
   };
@@ -234,6 +238,7 @@ export default function SamplingFooter({
   };
 
   const resetLoadingModel = async () => {
+    const clicked = placeOf();
     const set = await run(async () => {
       const { loadingModelPick, reasoningEnabled } = store.getState();
       const recommended = await readUnloadedRecommendedSampling(modelId, defaults, qwenThinking, {
@@ -241,7 +246,7 @@ export default function SamplingFooter({
         supportsReasoning: await readsThinking(modelId).catch(() => null),
         variant: loadingModelPick?.ggufVariant,
       });
-      if (!stillOn()) return null;
+      if (!(stillOn() && samePlace(clicked))) return null;
       const state = store.getState();
       state.setParams({ ...state.params, ...recommended });
       // A slider that already stood there is no edit, but the model may remember another value.
@@ -249,7 +254,7 @@ export default function SamplingFooter({
       state.releasePresetEditedKeys(Object.keys(recommended));
       return recommended;
     });
-    if (!(set && (await whenLoaded()))) return;
+    if (!(set && (await whenLoaded()) && samePlace(clicked))) return;
     // Some depend on its thinking mode, known only now. A slider moved since then stays.
     const { params: now } = store.getState();
     if (Object.entries(set).every(([key, value]) => now[key as keyof InferenceParams] === value)) await reset();
