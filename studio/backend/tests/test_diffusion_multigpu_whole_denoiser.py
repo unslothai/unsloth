@@ -228,12 +228,11 @@ def test_a_model_no_pair_has_run_whole_keeps_its_placement(monkeypatch, model, p
 SMALL_PAIRS = pytest.mark.parametrize(
     "cards",
     [
-        _pair(10240, name = "NVIDIA GeForce RTX 3080"),
         _pair(12288),
         _pair(12288, used0 = 1000),
         _pair(12282, name = "NVIDIA GeForce RTX 5070", cap = (12, 0)),
     ],
-    ids = ["2x10GB", "2x12GB", "display-on-card-0", "2x5070"],
+    ids = ["2x12GB", "display-on-card-0", "2x5070"],
 )
 NEW_MODELS = pytest.mark.parametrize(
     "model, sizes, peak",
@@ -263,11 +262,13 @@ def test_moss_image_stays_whole(monkeypatch, model, sizes, peak, cards, lora_mib
         [_card(0, 12288), _card(1, 8192)],
         [_card(0, 8192, cap = (8, 6)), _card(1, 12288)],
         [_card(0, 12288), _card(1, 12288), _card(2, 12288)],
+        _pair(10240, name = "NVIDIA GeForce RTX 3080", cap = (8, 6)),
+        _pair(8192, name = "NVIDIA GeForce RTX 3070", cap = (8, 6)),
     ],
-    ids = ["other-model", "other-size", "small-card-first", "three-cards"],
+    ids = ["other-model", "other-size", "small-card-first", "three-cards", "2x10GB", "2x8GB"],
 )
 @NEW_MODELS
-def test_cards_that_are_not_two_equal_ones_keep_their_plan(
+def test_cards_that_are_not_two_equal_ones_from_12gb_on_keep_their_plan(
     monkeypatch, model, sizes, peak, cards, policy, guided
 ):
     def place():
@@ -292,6 +293,8 @@ def test_cards_that_are_not_two_equal_ones_keep_their_plan(
     [
         (("A", "A"), (12288, 12288), True),
         (("A", "A"), (12288, 12282), True),
+        (("A", "A"), (11909, 11909), True),  # RTX 3060 12 GB, as PyTorch reads it
+        (("A", "A"), (11264, 11264), False),  # 11 GB
         (("A", "A"), (16380, 8188), False),
         (("A", "B"), (12288, 12288), False),
         ((None, None), (12288, 12288), False),
