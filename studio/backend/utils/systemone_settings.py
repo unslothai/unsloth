@@ -68,7 +68,8 @@ def runtime_unavailable_reason() -> str | None:
     try:
         from importlib.util import find_spec
         if find_spec("torch") is None:
-            return "The Decision API needs PyTorch, which this Unsloth install does not include."
+            from core.inference.torch_free import torch_required_for
+            return torch_required_for("The Decision API")
     except Exception:
         pass
     return None

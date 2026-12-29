@@ -33,6 +33,7 @@ async function openTab({ share = false, coldFiles = false, ...start }: { link?: 
   const drafts = coldFiles
     ? loadWithStubs<Drafts>(new URL("utils/composer-draft.ts", CHAT), {
         "./draft-files.ts": { ...await import("../src/features/chat/utils/draft-files.ts"), draftFiles: async () => (await reading, savedFiles) },
+        "./typed-sites.ts": await import("../src/features/chat/utils/typed-sites.ts"),
       })
     : (await import(`${CHAT}utils/composer-draft.ts?tab=${tab}`)) as Drafts;
   const { useChatRuntimeStore: chat } = (await import(`${CHAT}stores/chat-runtime-store.ts?tab=${tab}`)) as Store;
@@ -699,6 +700,7 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
     react,
     "@assistant-ui/react": { useAui: () => aui },
     "../utils/composer-draft": first,
+    "../photo-edit": { catchUpPhoto: async () => undefined },
     "../utils/draft-files": first,
     "../utils/pasted-text": { draftPasteOf: () => undefined },
   });

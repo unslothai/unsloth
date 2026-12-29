@@ -654,6 +654,7 @@ def _load(name: str):
         if _model is None or _name != name:
             device = _load_device()
             _install_torchao_stub_once()
+            import torch  # noqa: F401  without it, stop before transformers loads its native files
             from sentence_transformers import SentenceTransformer
             from utils.hf_cache_settings import active_hf_hub_cache
             from utils.torch_native_fallback import install as _keep_torch_bmm_working
@@ -1067,6 +1068,7 @@ def sentence_transformers_runtime_available() -> bool:
         _load_device()
         # Not under _lock: _get holds it across a whole model download.
         _install_torchao_stub_once()
+        import torch  # noqa: F401
         from sentence_transformers import SentenceTransformer
 
         return callable(SentenceTransformer)
@@ -1616,6 +1618,7 @@ def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
             _install_torchao_stub_once()
             if cancelled():
                 return False
+            import_module("torch")
             import_module("transformers.modeling_utils")
             if cancelled():
                 return False

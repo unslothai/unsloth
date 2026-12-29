@@ -372,7 +372,7 @@ function NetworkRequestControls({ toolCallId }: { toolCallId?: string }) {
     setPending(true);
     setFailed(false);
     try {
-      if (await resolveNetworkRequest(request.sessionId, request.id, decision)) {
+      if (await resolveNetworkRequest(request.sessionId, request.id, decision, true)) {
         setToolNetworkRequest(toolCallId, null, request.id);
       } else {
         setFailed(true);

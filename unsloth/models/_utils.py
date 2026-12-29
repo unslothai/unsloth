@@ -2215,6 +2215,8 @@ def _declares_no_sdpa(model_class):
 def _native_class_refuses_sdpa(model_class):
     # transformers raises on sdpa for its own classes without _supports_sdpa; remote code keeps the zoo's guess.
     module = getattr(model_class, "__module__", None) or ""
+    if module.startswith("unsloth_compiled_module"):
+        module = getattr(getattr(model_class, "config_class", None), "__module__", None) or ""
     if not (module == "transformers" or module.startswith("transformers.")):
         return False
     return getattr(model_class, "_supports_sdpa", None) is False
@@ -7948,6 +7950,11 @@ def patch_gradient_accumulation_fix(Trainer):
 
     # Before the early returns: a non-fla model loaded first would leave the fla patch uninstalled.
     patch_fla_autotuner_fast_path()
+    from transformers import TrainingArguments
+
+    from ..nccl_env import install_ddp_timeout
+
+    install_ddp_timeout(TrainingArguments)
     try:
         from ..optimizers.bf16_stochastic_rounding import patch_trainer_bf16_stochastic_rounding
         patch_trainer_bf16_stochastic_rounding(Trainer)
@@ -8063,7 +8070,7 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
         Trainer._unsloth_retries_oom_step = True
 
-    if sys.platform == "win32" and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
+    if on_windows_pc() and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
         _training_step_before_return = Trainer.training_step
 
         @functools.wraps(_training_step_before_return)
@@ -8135,6 +8142,11 @@ def patch_gradient_accumulation_fix(Trainer):
                     apply_accepts_loss_kwargs_fix(model)
                 except Exception:
                     pass
+            try:
+                from ._rl_scoring_length import wrap_unpatched_trl_scoring
+                wrap_unpatched_trl_scoring(type(self))
+            except Exception:
+                pass
             try:
                 from .fsdp2 import install_fsdp2_policy_provenance
                 install_fsdp2_policy_provenance()
@@ -8295,8 +8307,10 @@ def patch_gradient_accumulation_fix(Trainer):
                 from .fsdp2 import fsdp2_trainer_setup
                 keep_fused, reason = fsdp2_trainer_setup(self)
                 if not keep_fused:
-                    from .llama import _decline_fused_lora_for_fsdp
+                    from .llama import _decline_fused_lora_for_fsdp, _restore_peft_lora_forwards
                     _decline_fused_lora_for_fsdp(getattr(self, "model", None), reason)
+                    if reason is None:  # FSDP1
+                        _restore_peft_lora_forwards()
             try:
                 from ..tiling import revalidate_for_trainer
                 revalidate_for_trainer(self)
@@ -13893,7 +13907,7 @@ def _training_reserve_bytes(
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
 from .._windows_card_limit import before_load, plan_margin, warn_if_too_large
-from .._windows_commit import return_cached_memory, spare_gpu_bytes
+from .._windows_commit import on_windows_pc, return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 
@@ -14017,7 +14031,6 @@ class _AutoCheckpointSkip:
         self,
         model,
         layers,
-        probe,
         quiet = False,
     ):
         self.model = model
@@ -14032,7 +14045,6 @@ class _AutoCheckpointSkip:
         self.forwards_seen = -1
         self.forward_count = None
         self.layers = layers
-        self.probe = probe
         self.handles = []
         self.started = None
         self.no_grad_forward = False
@@ -14130,7 +14142,7 @@ class _AutoCheckpointSkip:
             return None
         import functools, weakref
 
-        self = cls(model, layers, layers[eligible[-1]], quiet = quiet)
+        self = cls(model, layers, quiet = quiet)
         if cls.LIVE is None:
             cls.LIVE = weakref.WeakSet()
         cls.LIVE.add(self)
@@ -16998,6 +17010,7 @@ def _ignore_block_swap_params_for_ddp(model):
     from torch.nn.parallel import DistributedDataParallel
 
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
+    vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
     return added
 
 

@@ -94,6 +94,7 @@ from .loader_utils import (
     fsdp_will_wrap,
     fsdp2_keeps_fused_lora,
     fsdp2_requested,
+    fsdp_version_requested,
     planner_class_mismatch_reason,
     planner_model_class,
     planner_config_overrides,
@@ -127,6 +128,7 @@ from .float8_training import (
 )
 from ..utils.packing import (
     get_packed_info_from_kwargs,
+    longest_known_row,
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
@@ -143,6 +145,7 @@ from ..utils.attention_dispatch import (
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
+from unsloth_zoo import compiler as _zoo_compiler
 from unsloth_zoo.utils import Version, _get_dtype
 from unsloth_zoo.hf_utils import (
     dtype_from_config,
@@ -191,12 +194,14 @@ from unsloth.models._attn_mask_compat import (
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
 from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
+from ..kernels.fp8 import _FP8_ADD_MIN_WIDTH
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
     fast_add_rms_layernorm_inference_ok,
 )
 from ..kernels import fast_lora as _fast_lora
+from ..kernels.input_rounding import prepare_input_rounding
 from ..kernels.fast_lora import arm_mlp_output_unread, disarm_mlp_output_unread
 from . import _decode_graphs
 from ._lora_fold_generate import lora_fold_generate as _lora_fold_generate
@@ -1187,7 +1192,9 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
     if static.drop is None:
         # A padded batch: the kernel reads the length and the padding on the GPU, one graph for every length.
         from ..kernels.decode_attention import decode_attention
-        return decode_attention(Qn, self.paged_attention, static.keep, static.slot, self.scalar)
+        return decode_attention(
+            Qn, self.paged_attention, static.keep, static.slot, self.scalar, static.split
+        )
     span = static.span
     keep = static.keep[..., :span]
     drop = static.drop[..., :span]
@@ -1217,7 +1224,15 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
 
 _decode_graphs.register_attention(LlamaAttention_fast_forward_inference)
 
-torch_nn_functional_silu = torch.nn.functional.silu
+# F.silu(inplace = True) without its Python wrapper.
+torch_silu_ = torch._C._nn.silu_
+
+
+def narrow_scratch(scratch, width):
+    """Used up contiguous scratch as [rows, 1, width], rows packed: most 4-bit kernels copy inputs with gaps."""
+    if scratch.shape[1] == 1 and scratch.shape[0] > 1 and scratch.is_contiguous():
+        return scratch.as_strided((scratch.shape[0], 1, width), (width, width, 1))
+    return scratch[:, :, :width]
 
 
 def fast_swiglu_inference(
@@ -1228,7 +1243,7 @@ def fast_swiglu_inference(
     gate_multiplier = None,
     down_multiplier = None,
 ):
-    bsz, _, hd = X.shape
+    hd = X.shape[-1]
 
     gate = fast_linear_forward(self.gate_proj, X, out = temp_gate)
 
@@ -1237,12 +1252,16 @@ def fast_swiglu_inference(
 
     up = fast_linear_forward(self.up_proj, X, out = temp_up)
 
-    gate = torch_nn_functional_silu(gate, inplace = True)
-    gate *= up
+    if _fast_lora.has_silu_activation(self) or getattr(self, "act_fn", None) is None:
+        gate = torch_silu_(gate)
+        gate *= up
+    else:
+        # Out of place: the backward of ReLU or Tanh reads the activation's output.
+        gate = (self.act_fn(gate) * up).to(up.dtype)
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
     down = fast_linear_forward(
-        self.down_proj, gate, out = up[:, :, :hd] if up.shape[-1] >= hd else None
+        self.down_proj, gate, out = narrow_scratch(up, hd) if up.shape[-1] >= hd else None
     )
 
     if down_multiplier is not None:
@@ -1694,6 +1713,18 @@ def LlamaModel_fast_forward(
         or ("packed_seq_lengths" in kwargs)
         or ("prefix_seg_info" in kwargs and kwargs["prefix_seg_info"] is not None)
     )
+    if (
+        allow_overlength
+        and seq_length > (getattr(self, "max_seq_length", None) or seq_length)
+        and getattr(self, "_unsloth_overlength_scopes", 0)
+        and not torch.compiler.is_compiling()
+        and longest_known_row(kwargs, seq_length) > self.max_seq_length
+    ):
+        logger.warning_once(
+            f"Unsloth: scoring rows longer than max_seq_length = {self.max_seq_length}. "
+            "They are scored whole, which takes more GPU memory than rows that fit. "
+            "If it runs out, lower the completion length or shorten the prompts."
+        )
     if hasattr(self, "max_seq_length") and not allow_overlength:
         if seq_length > self.max_seq_length:
             shape = input_ids.shape if input_ids is not None else inputs_embeds.shape
@@ -1761,7 +1792,8 @@ def LlamaModel_fast_forward(
         and self.training
     ):
         # In inference attention_mask is (1, kv_seq_len) while inputs_embeds is (1, 1, hidden_size).
-        attention_mask = attention_mask[:, : self.max_seq_length]
+        if not allow_overlength:
+            attention_mask = attention_mask[:, : self.max_seq_length]
         # Cast so a float mask cannot promote bf16 embeddings to fp32.
         embeds_mask = attention_mask.unsqueeze(-1).to(inputs_embeds.dtype)
         inputs_embeds = _scale_inputs_embeds(inputs_embeds, embeds_mask, embeds_from_caller)
@@ -1848,9 +1880,23 @@ def LlamaModel_fast_forward(
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
     if IS_GEMMA2:
+        static_mask_length = getattr(self, "max_seq_length", None)
+        fits_static_mask = (
+            static_mask_length is None or inputs_embeds.shape[1] <= static_mask_length
+        )
+        if (
+            attention_mask is None
+            and not fits_static_mask
+            and past_key_values_length == 0
+            and not (HAS_FLASH_ATTENTION_SOFTCAPPING and not inputs_embeds.is_cpu)
+        ):
+            attention_mask = torch.ones(
+                inputs_embeds.shape[:2], dtype = torch.long, device = inputs_embeds.device
+            )
         # An unpadded prefill shares the static [n, n] masks instead of two [bsz, 1, q, q] copies.
         unpadded_prefill = (
-            attention_mask is not None
+            fits_static_mask
+            and attention_mask is not None
             and past_key_values_length == 0
             and attention_mask.dim() == 2
             and bool(attention_mask.all())
@@ -4104,6 +4150,39 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
     return n
 
 
+def _patch_peft_lora_forwards(dtype):
+    """FastModel's PEFT forward for layers the fused kernels leave out: PEFT's own adds the LoRA to a rounded product."""
+    from peft.tuners.lora.layer import Linear
+
+    # Only bf16 adds the LoRA first; fp16 and float32 keep PEFT's result bit for bit.
+    if dtype in (torch.float16, torch.float32) or not hasattr(_zoo_compiler, "_patch_lora_first"):
+        return
+    # It reads lora_A and lora_B outside their own forward, where FSDP1 has not gathered them.
+    if fsdp_version_requested() == 1:
+        return
+    # Nothing left to patch: unsloth_zoo would print that it could not optimize PEFT.
+    flag = os.environ.get("UNSLOTH_FORCE_FLOAT32", "0")
+    if getattr(Linear.forward, "_unsloth_force_float32", None) == flag:
+        return
+    # The other layers never add the LoRA first, and bitsandbytes' 8-bit one would gain a graph break.
+    others = [
+        (cls, cls.__dict__["forward"])
+        for cls, _, name in _zoo_compiler.get_lora_layer_modules()
+        if name not in ("Linear", "Linear4bit") and "forward" in cls.__dict__
+    ]
+    _zoo_compiler.patch_lora_forwards({})
+    for cls, forward in others:
+        cls.forward = forward
+
+
+def _restore_peft_lora_forwards():
+    """PEFT's own forwards back, for FSDP that gathers lora_A and lora_B only inside their own forward."""
+    for cls, _, _ in _zoo_compiler.get_lora_layer_modules():
+        original = getattr(cls.__dict__.get("forward"), "_unsloth_original_forward", None)
+        if original is not None:
+            cls.forward = original
+
+
 def _fused_lora_layers(layers, mlp_function):
     return [
         layer
@@ -6289,10 +6368,19 @@ class FastLlamaModel:
             functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
+        base_dtype = _base_weight_dtype(model.model.model.layers[0].self_attn.q_proj)
+        _patch_peft_lora_forwards(base_dtype)
+        for module in model.modules():
+            # matmul_lora's rule: narrow FP8 layers train faster in the old order.
+            add = module.__dict__.get("_unsloth_lora_add")
+            if (
+                getattr(add, "__name__", None) == "_float8_tensor_lora_add"
+                and module.in_features < _FP8_ADD_MIN_WIDTH
+            ):
+                del module._unsloth_lora_add
+
         # float32 bases fuse only under bfloat16 autocast; float32 training keeps PEFT's own forward.
-        float32_base = (
-            _base_weight_dtype(model.model.model.layers[0].self_attn.q_proj) == torch.float32
-        )
+        float32_base = base_dtype == torch.float32
         # Fused kernels read `.weight` directly, bypassing FSDP1's unshard hook, so they would see shard views (#409).
         fused_lora_declined_for_fsdp = fsdp_will_wrap() and not fsdp2_keeps_fused_lora()
 
@@ -6309,13 +6397,16 @@ class FastLlamaModel:
                     up_proj = mlp_module.up_proj
                     down_proj = mlp_module.down_proj
 
-                    if (
-                        apply_lora_mlp is apply_lora_mlp_swiglu
-                        and not _fast_lora.has_silu_activation(mlp_module)
+                    is_swiglu = apply_lora_mlp is apply_lora_mlp_swiglu
+                    if not (
+                        _fast_lora.has_silu_activation(mlp_module)
+                        if is_swiglu
+                        else _fast_lora.has_gelu_activation(mlp_module)
                     ):
                         logger.warning_once(
                             "Unsloth: Keeping the original LoRA MLP forward because the fused "
-                            "SwiGLU kernel requires a SiLU activation."
+                            f"{'SwiGLU' if is_swiglu else 'GEGLU'} kernel requires a "
+                            f"{'SiLU' if is_swiglu else 'GELU'} activation."
                         )
                     elif (
                         hasattr(gate_proj, "lora_A")
@@ -6409,6 +6500,7 @@ class FastLlamaModel:
             f"{n_qkv} QKV layers, {n_o} O layers and {n_mlp} MLP layers.{unfused_reason}",
         )
         if n_qkv + n_o + n_mlp > 0:
+            prepare_input_rounding(model)
             # Only layers whose fused kernels were installed (the qwen2 fallback counts unfused QKV).
             set_deepspeed_fused_lora_leaf_modules(
                 _fused_lora_layers(model.model.model.layers, _apply_lora_mlp)
