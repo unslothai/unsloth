@@ -4,6 +4,8 @@
 """Keep bitsandbytes' attribute layout: transformers and PEFT rebuild from `__dict__`."""
 
 import copy
+import functools
+import importlib.machinery
 import os
 import sys
 from typing import Optional
@@ -340,12 +342,18 @@ class LinearNF4(Linear4bit):
         )
 
 
+@functools.lru_cache(maxsize = None)
+def _package_missing():
+    spec = importlib.machinery.PathFinder.find_spec("bitsandbytes")
+    return getattr(spec, "origin", None) is None  # a leftover folder without a module has none
+
+
 def int8_layers_enabled():
-    """UNSLOTH_BNB_SHIM_INT8: unset / "auto" = Windows, 1 / 0 anywhere. The same rule as unsloth.bnb_shim."""
+    """UNSLOTH_BNB_SHIM_INT8: 1 / 0, unset = Windows and wherever the package is missing, as unsloth.bnb_shim."""
     value = os.environ.get("UNSLOTH_BNB_SHIM_INT8", "auto").strip().lower()
     if value in ("0", "false", "no", "off"):
         return False
-    return value in ("1", "true", "yes", "on") or sys.platform == "win32"
+    return value in ("1", "true", "yes", "on") or sys.platform == "win32" or _package_missing()
 
 
 class Int8Params(torch.nn.Parameter):

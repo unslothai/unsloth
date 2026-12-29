@@ -353,6 +353,14 @@ def test_gemma_on_16gb_that_lends_nothing_gets_the_floor_alone(linux):
     assert L._measured_reserve(q8[:-2], {}, "gemma4", CARD16) is None
 
 
+def test_gemma_on_a_tesla_t4_gets_the_same_floor(linux):
+    q8 = [*_g16(ctx = "178176"), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    row = L._measured_reserve(q8, {}, "gemma4", (15360,))
+    assert (row.fit_target, row.grow_floor) == (512, 288)
+    assert L._measured_reserve(q8, {}, "gemma4", (14336,)) is None
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", (15360,)) is None
+
+
 def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
@@ -389,7 +397,7 @@ def _q11(kv = KV8, **kw):
     return [*_g16(**{**dict(model = Q11, ctx = "131072", ubatch = "1024", spec = ()), **kw}), *kv]
 
 
-@pytest.mark.parametrize("card", [11019, 11264, 12288])
+@pytest.mark.parametrize("card", [8188, 10240, 11019, 11264, 12288])
 def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
     row = L._measured_reserve(_q11(), LEND, "qwen4exp", (card,))
     assert (row.fit_target, row.grow_floor) == (768, 344)
@@ -402,18 +410,18 @@ def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
 @pytest.mark.parametrize(
     "cmd, env, arch, card",
     [
-        (_q11(), LEND, "qwen4exp", (10240,)),
+        (_q11(), LEND, "qwen4exp", (6144,)),
         (_q11(), LEND, "qwen4exp", (16311,)),
         (_q11(), LEND, "nemochonk", (11264,)),
-        (_q11(), {}, "qwen4exp", (11264,)),
-        (_q11(ctx = "65536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ctx = "32767"), {}, "qwen4exp", (11264,)),
+        (_q11(ctx = "32768"), LEND, "qwen4exp", (8188,)),
+        (_q11(ctx = "65535"), LEND, "qwen4exp", (8188,)),
         (_q11(ubatch = "1536"), LEND, "qwen4exp", (11264,)),
         (_q11(ft = "1024"), LEND, "qwen4exp", (12288,)),
         (_q11(spec = MTP), LEND, "qwen4exp", (12288,)),
         (_q11(spec = ("--spec-type", "draft-dflash")), LEND, "qwen4exp", (12288,)),
         (_q11(load = "mmap"), LEND, "qwen4exp", (11264,)),
-        (_q11(kv = ()), LEND, "qwen4exp", (11264,)),
-        (_q11(model = Q11.replace("Q4_K_XL", "IQ3_XXS")), LEND, "qwen4exp", (11264,)),
+        (_q11(model = Q11.replace("Q4_K_XL", "Q3_K_XL")), LEND, "qwen4exp", (11264,)),
     ],
 )
 def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
