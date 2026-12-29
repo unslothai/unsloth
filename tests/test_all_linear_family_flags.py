@@ -71,6 +71,69 @@ def test_all_linear_wraps_every_seq2seq_linear(vision, kind):
     assert wrapped == expected, sorted(expected - wrapped)[:6]
 
 
+def _speech(kind):
+    import transformers
+
+    torch.manual_seed(0)
+    small = dict(
+        vocab_size = 128,
+        d_model = 64,
+        encoder_layers = 2,
+        decoder_layers = 2,
+        encoder_attention_heads = 4,
+        decoder_attention_heads = 4,
+        encoder_ffn_dim = 128,
+        decoder_ffn_dim = 128,
+        pad_token_id = 1,
+        bos_token_id = 1,
+        eos_token_id = 1,
+        decoder_start_token_id = 1,
+    )
+    if kind == "whisper":
+        config = transformers.WhisperConfig(
+            num_mel_bins = 16, max_source_positions = 32, max_target_positions = 32, **small
+        )
+        return transformers.WhisperForConditionalGeneration(config)
+    return transformers.Speech2TextForConditionalGeneration(
+        transformers.Speech2TextConfig(input_feat_per_channel = 16, conv_channels = 64, **small)
+    )
+
+
+@pytest.mark.parametrize("kind", ["whisper", "speech2text"])
+def test_all_linear_reaches_the_feed_forward_layers_of_speech_models(vision, kind):
+    # fc1 / fc2 sit next to the attention, with no MLP parent for the regex to find.
+    model = _speech(kind)
+    model.max_seq_length = 64
+    head = model.get_output_embeddings()
+    linears = {
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and module is not head
+    }
+    assert sum(name.endswith((".fc1", ".fc2")) for name in linears) == 8
+    out = vision.FastBaseModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = "all-linear",
+        task_type = None,
+        use_gradient_checkpointing = False,
+    )
+    assert {name.split("base_model.model.", 1)[-1] for name in _wrapped(out)} == linears
+
+
+def test_an_explicit_list_still_narrows_whisper(vision):
+    model = _speech("whisper")
+    model.max_seq_length = 64
+    out = vision.FastBaseModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = ["q_proj", "v_proj"],
+        task_type = None,
+        use_gradient_checkpointing = False,
+    )
+    assert {name.rsplit(".", 1)[-1] for name in _wrapped(out)} == {"q_proj", "v_proj"}
+
+
 @pytest.mark.parametrize(
     "flags, families",
     [

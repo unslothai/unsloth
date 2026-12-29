@@ -7547,7 +7547,13 @@ class FastBaseModel:
         # Only a regex generated here may be widened to expert submodules below.
         _target_modules_auto_regex = False
         _target_modules_from_explicit_list = False
-        if target_modules is None or target_modules == "all-linear":
+        # Whisper's fc1 / fc2 sit beside the attention without an MLP parent, which the regex needs.
+        _peft_expands = (
+            target_modules == "all-linear"
+            and _is_speech_forward(model)
+            and model.get_output_embeddings() is not None
+        )
+        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
             target_modules = get_peft_regex(
                 model,
                 finetune_vision_layers = finetune_vision_layers,
