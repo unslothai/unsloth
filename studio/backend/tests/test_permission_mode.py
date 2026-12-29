@@ -4678,7 +4678,12 @@ _LIBRARY_OPENS = (
     "from datasets import load_dataset\nprint(load_dataset('csv', data_files = '{p}'))",
     "from datasets import load_dataset\nprint(load_dataset('csv', data_files = {{'train': ['{p}']}}))",
     "from datasets import load_dataset\nfiles = {{'train': '{p}'}}\nprint(load_dataset('csv', data_files = files))",
+    "from datasets import load_dataset\nfiles = {{'train': ['{p}']}}\nprint(load_dataset('csv', data_files = files))",
+    "from datasets import load_dataset\ntrain = '{p}'\nfiles = {{'train': train}}\nprint(load_dataset('csv', data_files = files))",
+    "from datasets import load_dataset\ntrain = '{p}'\nfiles = [train]\nprint(load_dataset('csv', data_files = files))",
     "from datasets import Dataset\nprint(Dataset.from_json('{p}'))",
+    "from datasets import Dataset\nprint(Dataset.from_json(['{p}']))",
+    "from datasets import Dataset\nfiles = ['{p}']\nprint(Dataset.from_json(files))",
     "import polars as pl\nprint(pl.scan_csv('{p}').collect())",
     "import pyarrow as pa\nprint(pa.ipc.open_file('{p}').read_all())",
 )
@@ -4733,6 +4738,9 @@ _LIBRARY_NAMES_WITHOUT_A_FILE = (
     "wavfile = 'music/a.wav'\nprint(wavfile.replace('/', '_'))",
     "import torch\ntorch.hub.load('pytorch/vision', 'resnet18')",
     "from datasets import load_dataset\nload_dataset('unsloth/alpaca', split = 'train')",
+    "from datasets import load_dataset\nbase = 'https://example.com/'\nfiles = {'train': [base + 'a.csv']}\nload_dataset('csv', data_files = files)",
+    "from datasets import load_dataset\nroutes = {'get': ['/api/users']}\nfiles = {'train': ['a.csv']}\nload_dataset('csv', data_files = files)",
+    "config = {'out': 'a.txt', 'routes': ['/api/users']}\nprint(open(config['out']).read())",
     "import cv2\nprint(cv2.VideoCapture(0).isOpened())",
 )
 

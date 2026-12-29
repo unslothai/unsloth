@@ -2501,7 +2501,7 @@ def _python_fileinput_readers(tree) -> "set[str]":
     return names
 
 
-def _python_literal_containers(tree) -> dict:
+def _python_container_nodes(tree) -> dict:
     containers: dict = {}
     for node in _tree_nodes(tree):
         if isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -2510,12 +2510,11 @@ def _python_literal_containers(tree) -> dict:
             targets, value = node.targets, node.value
         else:
             continue
-        paths = _literal_container_paths(value)
-        if not paths:
+        if not isinstance(value, (ast.List, ast.Tuple, ast.Dict)):
             continue
         for target in targets:
             if isinstance(target, ast.Name):
-                containers.setdefault(target.id, []).extend(paths)
+                containers.setdefault(target.id, []).append(value)
     return containers
 
 
@@ -2579,7 +2578,12 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     archive_ctors = _python_archive_ctor_names(tree)
     path_objects = _python_path_object_names(tree, ctors)
     archive_objects = _python_archive_object_names(tree, archive_aliases, archive_ctors)
-    containers = _python_literal_containers(tree)
+    container_nodes = _python_container_nodes(tree)
+    containers = {
+        name: paths
+        for name, nodes in container_nodes.items()
+        if (paths := [path for node in nodes for path in _literal_container_paths(node)])
+    }
     fileinput_readers = _python_fileinput_readers(tree)
     operands: "list[tuple[str, bool]]" = []
 
@@ -2759,7 +2763,8 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             for element in _sequence_elements(first, containers):
                 add(element, False)
         elif name in _PY_QUALIFIED_READ_CALLS.get(library, ()):
-            add(first, False)
+            for element in (first, *_sequence_elements(first, containers)):
+                add(element, False)
         elif (name in ("input", "FileInput") and is_method and receiver_name == "fileinput") or (
             not is_method and func.id in fileinput_readers
         ):
@@ -2804,8 +2809,12 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                 add(node.args[position], False)
         for keyword in _call_keywords(node):
             if keyword.arg in _PY_PATH_KWARGS_BY_CALL.get(name, ()):
-                for element in _sequence_elements(keyword.value, containers):
-                    add(element, False)
+                given = [keyword.value]
+                if name == "load_dataset":
+                    given += container_nodes.get(getattr(keyword.value, "id", ""), ())
+                for value in given:
+                    for element in _sequence_elements(value, containers):
+                        add(element, False)
             elif keyword.arg in _PY_PATH_DEST_KWARGS:
                 add(keyword.value, True)
             elif keyword.arg in _PY_PATH_KWARGS:
