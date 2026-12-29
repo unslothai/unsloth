@@ -111,6 +111,7 @@ _DDP_TIMEOUT = 1800
 # Half an NCCL limit can equal a default (600 or 1800 s); this name keeps apply_ddp_timeout off such groups.
 GLOO_BESIDE_NCCL = "unsloth_gloo_beside_nccl"
 _TORCH_DEFAULTS = ("default_pg_nccl_timeout", "default_pg_timeout")
+# Only a default group whose limit Unsloth chose follows ddp_timeout; the user's own keeps his, as in Transformers.
 _MADE = {"group": None, "timeouts": set()}
 
 
