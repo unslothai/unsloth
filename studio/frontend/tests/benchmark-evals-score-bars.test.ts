@@ -135,3 +135,12 @@ test("two owners' same-named quants stay separate bars, labelled with the owner"
   assert.notEqual(rows[0].label, rows[1].label);
   assert.equal(modelLabels(["/a/m.gguf", "/b/m.gguf"]).get("/b/m.gguf"), "b/m.gguf");
 });
+
+test("a run without the picked metric has no bar, not a similar metric's score", () => {
+  const only = {
+    ...runs[0],
+    metrics: [{ name: "acc_norm,none", score: 0.4, stderr: null }],
+  };
+  assert.equal(metricValue(only, "acc"), null);
+  assert.equal(metricValue(only, "acc_norm")?.value, 40);
+});

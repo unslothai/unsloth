@@ -147,8 +147,9 @@ export function metricValue(
     run.metrics.find((x) => x.name === name) ??
     (metric === ACCURACY
       ? undefined
-      : run.metrics.find((x) =>
-          x.name.toLowerCase().includes(metric.toLowerCase()),
+      : // "acc" is "acc,none" under any filter, never another metric such as "acc_norm,none".
+        run.metrics.find(
+          (x) => x.name.split(",")[0].toLowerCase() === metric.toLowerCase(),
         ));
   if (!m) return null;
   const ratio = m.score >= 0 && m.score <= 1;
