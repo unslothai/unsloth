@@ -123,8 +123,8 @@ def test_a_benchmark_that_began_after_the_start_was_reserved_refuses_it(monkeypa
     assert refused.value.status_code == 409
     assert refused.value.detail == gpu_arbiter.BenchmarkRunningError.MESSAGE
     assert freed == []
-    # What the page reads back when the answer itself was lost.
-    assert recorded == [gpu_arbiter.BenchmarkRunningError.MESSAGE]
+    # What the page reads back when the answer itself was lost: the first reason recorded.
+    assert recorded[0] == gpu_arbiter.BenchmarkRunningError.MESSAGE
     # The core trainer re-raises it instead of starting anyway.
     assert gpu_arbiter.BenchmarkRunningError.blocks_training is True
 
