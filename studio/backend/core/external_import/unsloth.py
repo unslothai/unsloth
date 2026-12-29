@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sqlite3
 import threading
 from contextlib import closing
@@ -105,6 +107,7 @@ def list_projects(home: Path) -> list[SourceProject]:
                 row["id"],
                 str(row["name"] or "Project"),
                 [],
+                studio_db = db,
                 instructions = row["instructions"] or "",
                 archived = bool(row["archived"]),
                 memory_mode = row["memory_mode"]
@@ -118,7 +121,7 @@ def list_projects(home: Path) -> list[SourceProject]:
         recents = SourceProject(None, "", [])
         for row in conn.execute("SELECT id, project_id FROM chat_threads ORDER BY created_at, id"):
             projects.get(row["project_id"], recents).sessions.append(db / row["id"])
-    return [p for p in (recents, *projects.values()) if p.sessions]
+    return ([recents] if recents.sessions else []) + list(projects.values())
 
 
 def count_sessions(home: Path) -> int:
@@ -300,6 +303,25 @@ def _document_here(scope: str, document: dict) -> Optional[str]:
         return None
 
 
+def _copy_memory(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
+    from core import chat_memory
+
+    try:
+        with read_only_db(db) as conn:
+            if "learned_memory" not in table_names(conn):
+                return
+            row = conn.execute(
+                "SELECT entries FROM learned_memory WHERE scope=? AND project_id=?",
+                ("project:" + slug, slug),
+            ).fetchone()
+        if row:
+            chat_memory.import_project(
+                project_id, json.loads(row["entries"]), lambda old: thread_id_for(SOURCE, old)
+            )
+    except (OSError, ValueError, TypeError, RecursionError):
+        summary.warnings.append("Could not import the saved memories of a project.")
+
+
 def copy_documents(
     project: SourceProject,
     new_project: bool,
@@ -309,7 +331,10 @@ def copy_documents(
 ) -> None:
     from core.rag import ingestion, store
 
-    rag = next(iter(chats)).parent.parent / "rag"
+    db = project.studio_db or next(iter(chats)).parent
+    if new_project and project.slug is not None:
+        _copy_memory(db, project.slug, project_id_for(SOURCE, project.slug), summary)
+    rag = db.parent / "rag"
     if not (rag / "rag.db").is_file():
         return
     threads = {path: thread_id_for(SOURCE, path.name) for path in chats}
@@ -368,6 +393,62 @@ def copy_documents(
         studio_db.remap_chat_thread_document_ids(thread_id, copies)
 
 
+def _copy_chat_extras(
+    db: Path,
+    session_id: str,
+    thread_id: str,
+    scene: Optional[dict],
+    files: set[str],
+    summary: ImportSummary,
+) -> None:
+    if scene:
+        _save_scene(db, thread_id, scene)
+    if not files:
+        return
+    from core import library
+    from core.backup import contents, restore
+    from core.inference import tools
+    from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
+    from routes.inference import _sandbox_listing_names
+
+    # Only ordinary files named by this chat's tool results. Never follow a source
+    # project folder, copy a whole environment, or overwrite a destination edit.
+    folder = db.parent.resolve() / contents.CHAT_FILES / tools._sandbox_name(session_id)
+    try:
+        if folder.resolve() != folder:
+            raise OSError("Linked chat directory")
+        names = set(_sandbox_listing_names(str(folder)))
+        include = contents.chat_file_filter(include_media = False)
+        destination = restore._chat_folder(thread_id)
+    except (OSError, RuntimeError):
+        summary.missing_documents.extend(sorted(files))
+        return
+    summary.missing_documents.extend(sorted(files - names))
+    for name in sorted(files & names):
+        if (
+            name.startswith((f"{TOOL_TEMP_DIRNAME}/", "Library/Caches/"))
+            or Path(name).name.startswith(".")
+            or not include(folder, name)
+        ):
+            continue
+        target = destination / name
+        try:
+            if target.parent.resolve() != target.parent:
+                raise OSError("Missing or linked file")
+            target.parent.mkdir(parents = True, exist_ok = True)
+            with library._open_regular(str(folder / name)) as source, target.open("xb") as output:
+                try:
+                    shutil.copyfileobj(source, output)
+                except OSError:
+                    output.close()
+                    target.unlink(missing_ok = True)
+                    raise
+        except FileExistsError:
+            continue
+        except (OSError, RuntimeError, LookupError):
+            summary.missing_documents.append(name)
+
+
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     db = path.parent
     with read_only_db(db) as conn:
@@ -380,6 +461,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         ).fetchall()
         scene = _scene(conn, session_id)
     messages = []
+    files = set()
     for row in rows:
         # A copy belongs to no run of this install, like a fork or a restored backup.
         data = dict(row)
@@ -391,6 +473,19 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             data["content_json"], data["metadata_json"]
         )
         message = studio_db._chat_message_from_row(data)
+        for part in message["content"] or []:
+            if not isinstance(part, dict) or part.get("type") != "tool-call":
+                continue
+            result = part.get("result")
+            if not isinstance(result, dict) or result.get("sessionId") != session_id:
+                continue
+            if isinstance(result.get("files"), list):
+                result["sessionId"] = thread_id
+                files.update(
+                    file["name"]
+                    for file in result["files"]
+                    if isinstance(file, dict) and isinstance(file.get("name"), str)
+                )
         messages.append(
             {
                 **message,
@@ -411,7 +506,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         messages = messages,
         thread = _thread_fields(thread, tools_off = scene is not None),
         by_time = True,
-        on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
+        on_new = partial(_copy_chat_extras, db, session_id, thread_id, scene, files),
     )
 
 
