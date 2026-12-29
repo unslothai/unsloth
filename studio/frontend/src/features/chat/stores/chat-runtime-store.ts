@@ -1307,19 +1307,15 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
 
 const explicitlyEditedThreadFields = new Set<string>();
 type BegunChat = { state: ChatRuntimeStore; typed: ThreadScopedSettings };
-/** What these took over from the screen is still the previous model's. Each with the page as it was then. */
 const chatsBegunDuringLoad = new Map<string, BegunChat>();
-/** The chat just sent from New chat; `typed` is what a stopped load took off the screen before the chat had it. */
 let sentFromDraft: { threadId: string; typed: ThreadScopedSettings } | null = null;
 
 const NEW_CHAT_PARAM_KEYS = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"] as const;
 
-/** The chat's own from the start. The sliders follow the model, as in every new chat. */
 function typedForNewChat(state: ChatRuntimeStore): ThreadScopedSettings {
   return Object.fromEntries(NEW_CHAT_PARAM_KEYS.filter((key) => loadEdits && key in loadEdits.before).map((key) => [key, state.params[key]]));
 }
 
-/** What a chat begun on this page has with the model, whatever New chat is changed to afterwards. */
 function newChatParams(page: ChatRuntimeStore | undefined, checkpoint: string): ThreadScopedSettings {
   if (!page) return {};
   const memory = modelMemory(page, checkpoint);
@@ -3002,7 +2998,6 @@ function modelMemory(state: ChatRuntimeStore, checkpoint: string): PersistedInfe
 
 export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string) => InferenceParams;
 
-/** What the open chat takes from the model that answers. A question can wait for it, so later changes don't count. */
 function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
   const page = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "")?.state ?? sent;
   return (live, checkpoint) => {
@@ -3072,7 +3067,6 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
   return next as T;
 }
 
-/** A message queued during a load takes what its chat never set from the model that answers it. */
 export function withModelMemory(
   { params, inheritedParamKeys = [], inheritedParams: inherited }: Pick<QueuedChatRunSettings, "params" | "inheritedParamKeys" | "inheritedParams">,
   checkpoint: string,
@@ -4466,7 +4460,6 @@ let loadEdits: {
   policy: Pick<ChatRuntimeStore, "activePresetSource" | "presetEditedKeys">;
 } | null = null;
 
-/** The page already names the model being loaded, so a change is for that one. */
 export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
   const pick = state.loadingModelPick;
   return pick && !pick.selectionSuperseded
@@ -4488,7 +4481,6 @@ function noteLoadEdits(state: ChatRuntimeStore, edited: PersistedInferenceParams
   loadEdits.presetPicked ||= presetPicked;
 }
 
-/** The load was stopped or failed: the loaded model shows its own values again. */
 function undoLoadEdits(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
   const edits = loadEdits;
   let undone: Partial<ChatRuntimeStore> = {};

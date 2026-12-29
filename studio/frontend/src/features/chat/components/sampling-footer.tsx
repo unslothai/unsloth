@@ -217,7 +217,6 @@ export default function SamplingFooter({
     return now.id === clicked.id || !(now.own || clicked.own);
   };
 
-  // What the untouched sliders will show is known only once the model is loaded.
   const saveOnceLoaded = async () => {
     const waiting = (waitingSave = {});
     const clicked = placeOf();
@@ -255,7 +254,7 @@ export default function SamplingFooter({
       return recommended;
     });
     if (!(set && (await whenLoaded()) && samePlace(clicked))) return;
-    // Some depend on its thinking mode, known only now. A slider moved since then stays.
+    // Some values depend on the thinking mode, known only now: reset only if none moved since.
     const { params: now } = store.getState();
     if (Object.entries(set).every(([key, value]) => now[key as keyof InferenceParams] === value)) await reset();
   };

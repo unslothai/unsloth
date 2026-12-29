@@ -54,7 +54,6 @@ function loaded(id: string) {
   );
 }
 
-/** chat-settings-sheet's set. */
 function change(values: Params) {
   for (const [key, value] of Object.entries(values)) {
     live().setActivePresetSource("modified", editedSamplingKey(key));
@@ -65,7 +64,6 @@ function change(values: Params) {
   }
 }
 
-/** chat-settings-sheet's applyPreset. */
 function pickPreset(preset: (typeof BUILTIN_PRESETS)[number]) {
   live().setParams(applyPresetForProvider(live().params, preset, null), {
     minPChoiceEdited: true,
@@ -125,7 +123,6 @@ test.beforeEach(async () => {
   settingsHttp.settings = {};
 });
 
-/** B was used first, A is loaded now. */
 function useBoth() {
   loaded(B);
   change(OF_B);
@@ -334,7 +331,6 @@ test("Reset during a load gives the new model its recommendation, also where the
   change({ temperature: 1 });
   pick(B);
   const recommended = { temperature: 1, topP: 0.95, topK: 64 };
-  // sampling-footer's resetLoadingModel, once the values are read.
   live().setParams({ ...live().params, ...recommended });
   assert.equal(threadCapturesSampling(), false);
   live().setRememberedParamsForModel(B, recommended);
@@ -434,7 +430,6 @@ test("a chat opened before the model arrives does not hand the text to the one b
   assert.deepEqual([A, B].map((id) => live().paramsByModel[id].systemPrompt), ["Review.", "Be a teacher."]);
 });
 
-/** What a chat stores when it is created; the sliders follow the model. */
 const STORED = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"];
 const only = (values: Params, keys: string[]) => Object.fromEntries(keys.map((key) => [key, values[key]]));
 const row = (id: string) => only((threadRows.rows.get(id) ?? {}) as Params, STORED);
@@ -594,7 +589,6 @@ for (const known of [true, false]) {
   });
 }
 
-/** thread.tsx's snapshot, and what the adapter makes of it when the load is over. */
 function queue() {
   const queued = snapshotQueuedChatRunSettings(live(), {
     deferModelResolution: true,
@@ -687,7 +681,6 @@ for (const [now, end] of [["other", "arrives"], [null, "arrives"], ["other", "fa
   });
 }
 
-/** One question sent from New chat, one queued in the chat it began, then New chat again while the load goes on. */
 async function askThen(id: string, act: () => void | Promise<void>, end: "arrives" | "fails" = "arrives", pickedFirst = id) {
   let first = live();
   const queued: Array<(id: string) => Params> = [];
@@ -805,7 +798,6 @@ test("the composer and the adapter hand a queued question's settings over", () =
 
 const { useRunSettingsStore, openCompareSettings, closeCompareSettings, threadCapturesSampling: holdsSampling, samplingPlace } = await import("../src/features/chat/stores/compare-settings-store.ts");
 
-/** The real footer, as chat-settings-sheet shows it. */
 async function footer(kept: Params | null, qwenThinking: () => Params | null = () => null) {
   const samplingMemory = await import("../src/features/chat/lib/sampling-memory.ts");
   const writes: Array<[string, Params | null]> = [];
