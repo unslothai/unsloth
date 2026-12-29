@@ -238,9 +238,9 @@ _DDGS_RESET_MARKERS = (
     "forcibly closed",  # Windows WSAECONNRESET (10054)
 )
 _DDGS_HTTP1_RETRY_LOCK = threading.Lock()
-# Per-engine connect cap: a blocked tier 1 must not spend the whole tool budget (#15143).
+# Connect cap: a blocked engine or dead page must not spend the whole tool budget (#15143).
 _SEARCH_CONNECT_TIMEOUT = 10
-# Longest silence from a connected engine; a slow answer that keeps arriving is not cut (#27701).
+# Longest silence from an engine or page; a slow answer that keeps arriving is not cut (#27701).
 _SEARCH_READ_TIMEOUT = 20
 # primp's and httpx's wording for a connect timeout; a read timeout is "operation timed out".
 _DDGS_CONNECT_TIMEOUT_MARKERS = ("connection timed out", "connecttimeout")
@@ -18783,7 +18783,8 @@ def _pinned_create_connection(addresses, origin = None):
             raise OSError(f"{origin} did not resolve here and no proxy took it")
 
         port = address[1]
-        expiry = None if timeout is None else time.monotonic() + timeout
+        dial_budget = max(_SEARCH_CONNECT_TIMEOUT, 2 * _PINNED_DIAL_TIMEOUT * len(addresses))
+        expiry = None if timeout is None else time.monotonic() + min(timeout, dial_budget)
         probe_timeout = (
             None
             if timeout is None
@@ -20720,6 +20721,7 @@ def _download_page(
     if refused := _page_refusal(_hostname):
         return refused
     deadline = None if timeout is None else time.monotonic() + timeout
+    timeout = _search_read_timeout(timeout)
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
     if blocked_sites:
         policy_kwargs["blocked_sites"] = blocked_sites
