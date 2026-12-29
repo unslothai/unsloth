@@ -318,6 +318,27 @@ def test_rope_rejects_per_sequence_tables(seq):
             _assert_rounding_close(got, ref, scale, torch.float32)
 
 
+@pytest.mark.parametrize("strided", [False, True], ids = ["contiguous", "strided"])
+def test_sequence_rope_tables_rotate_each_row(strided):
+    from unsloth.kernels.rope_embedding import fast_rope_embedding, sequence_rope_tables
+
+    b, h, kv, d, seq = 3, 4, 2, 64, 5
+    g = torch.Generator(device = "cuda").manual_seed(13)
+    cos, sin = _cos_sin(32, d, torch.float32)
+    pos = torch.arange(seq, device = "cuda") + torch.tensor([[5], [9], [13]], device = "cuda")
+    tables = (cos[pos], sin[pos])
+    if strided:
+        tables = tuple(
+            torch.stack((t, torch.zeros_like(t)), -1).flatten(-2)[..., ::2] for t in tables
+        )
+    Q = torch.randn(b, h, seq, d, device = "cuda", generator = g)
+    K = torch.randn(b, kv, seq, d, device = "cuda", generator = g)
+    got = fast_rope_embedding(Q.clone(), K.clone(), *sequence_rope_tables(tables, b, seq))
+    for out, x in zip(got, (Q, K)):
+        ref, scale = _oracle(x, cos, sin, pos)
+        _assert_rounding_close(out, ref, scale, torch.float32)
+
+
 def test_fused_and_decode_rope_reject_per_sequence_tables():
     from types import SimpleNamespace
 
