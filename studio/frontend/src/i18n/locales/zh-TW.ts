@@ -4883,7 +4883,7 @@ export const zhTW = {
         sectionTitle: "備份與還原",
         make: "立即備份",
         makeDescription: "將聊天、上傳的檔案、文件搜尋、檔案庫和設定儲存到一個檔案中。",
-        makeHint: "不包含模型、訓練輸出、專案資料夾、密碼和登入資訊。",
+        makeHint: "不包含模型、訓練輸出、專案資料夾、連結的技能、已安裝的套件、密碼和登入資訊。",
         makeAction: "備份",
         running: "備份中… {percent}%",
         checking: "檢查中… {percent}%",

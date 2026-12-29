@@ -5087,7 +5087,7 @@ export const tr = {
         sectionTitle: "Yedekle ve geri yükle",
         make: "Şimdi yedekle",
         makeDescription: "Sohbetleri, yüklenen dosyaları, belge aramasını, Kitaplığınızı ve ayarları tek bir dosyada saklar.",
-        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, parolalar ve oturum açma bilgileri dahil değildir.",
+        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, bağlantı olan beceriler, kurulu paketler, parolalar ve oturum açma bilgileri dahil değildir.",
         makeAction: "Yedekle",
         running: "Yedekleniyor… %{percent}",
         checking: "Denetleniyor… %{percent}",

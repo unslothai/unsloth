@@ -4833,7 +4833,7 @@ export const ptBR = {
         sectionTitle: "Backup e restauração",
         make: "Fazer backup agora",
         makeDescription: "Salva conversas, arquivos enviados, pesquisa em documentos, sua Biblioteca e configurações em um único arquivo.",
-        makeHint: "Modelos, resultados de treinamento, pastas de projetos, senhas e logins não estão incluídos.",
+        makeHint: "Modelos, resultados de treinamento, pastas de projetos, habilidades vinculadas, pacotes instalados, senhas e logins não estão incluídos.",
         makeAction: "Fazer backup",
         running: "Fazendo backup… {percent}%",
         checking: "Verificando… {percent}%",

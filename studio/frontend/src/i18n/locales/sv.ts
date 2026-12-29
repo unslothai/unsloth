@@ -4994,7 +4994,7 @@ export const sv = {
         sectionTitle: "Säkerhetskopiering och återställning",
         make: "Säkerhetskopiera nu",
         makeDescription: "Sparar chattar, uppladdade filer, dokumentsökning, ditt bibliotek och inställningar i en fil.",
-        makeHint: "Modeller, träningsutdata, projektmappar, lösenord och inloggningar ingår inte.",
+        makeHint: "Modeller, träningsutdata, projektmappar, länkade färdigheter, installerade paket, lösenord och inloggningar ingår inte.",
         makeAction: "Säkerhetskopiera",
         running: "Säkerhetskopierar… {percent}%",
         checking: "Kontrollerar… {percent}%",

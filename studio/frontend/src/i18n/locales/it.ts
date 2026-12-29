@@ -4613,7 +4613,7 @@ export const it = {
         sectionTitle: "Backup e ripristino",
         make: "Esegui il backup ora",
         makeDescription: "Salva chat, file caricati, ricerca nei documenti, la tua Libreria e le impostazioni in un unico file.",
-        makeHint: "Modelli, risultati di addestramento, cartelle dei progetti, password e accessi non sono inclusi.",
+        makeHint: "Modelli, risultati di addestramento, cartelle dei progetti, competenze collegate, pacchetti installati, password e accessi non sono inclusi.",
         makeAction: "Esegui backup",
         running: "Backup in corso… {percent}%",
         checking: "Verifica in corso… {percent}%",

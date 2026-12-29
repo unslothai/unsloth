@@ -5088,7 +5088,7 @@ export const vi = {
         sectionTitle: "Sao lưu và khôi phục",
         make: "Sao lưu ngay",
         makeDescription: "Lưu các cuộc trò chuyện, tệp đã tải lên, tìm kiếm tài liệu, Thư viện và cài đặt vào một tệp.",
-        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, mật khẩu và phiên đăng nhập.",
+        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, kỹ năng là liên kết, gói đã cài đặt, mật khẩu và phiên đăng nhập.",
         makeAction: "Sao lưu",
         running: "Đang sao lưu… {percent}%",
         checking: "Đang kiểm tra… {percent}%",

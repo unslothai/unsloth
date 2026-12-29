@@ -5133,7 +5133,7 @@ export const nl = {
         sectionTitle: "Back-up en herstel",
         make: "Nu back-up maken",
         makeDescription: "Slaat chats, geüploade bestanden, documentzoekopdrachten, je bibliotheek en instellingen op in één bestand.",
-        makeHint: "Modellen, trainingsuitvoer, projectmappen, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
+        makeHint: "Modellen, trainingsuitvoer, projectmappen, gelinkte skills, geïnstalleerde pakketten, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
         makeAction: "Back-up maken",
         running: "Back-up maken… {percent}%",
         checking: "Controleren… {percent}%",

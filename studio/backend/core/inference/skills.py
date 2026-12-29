@@ -566,6 +566,10 @@ def _owner_skills_dir() -> Optional[Path]:
     return Path(override).expanduser() if override else None
 
 
+def owner_skills_root() -> Path:
+    return _owner_skills_dir() or _owner_home() / ".agents" / "skills"
+
+
 def _agents_display() -> str:
     if not is_owner_context():
         return _MANAGED_SKILLS_DIR
@@ -581,7 +585,7 @@ def _skill_roots(home: Optional[Path] = None) -> tuple[tuple[str, Path], ...]:
         return (("agents", workspace_root() / _MANAGED_SKILLS_DIR), _BUNDLED_ROOT)
     base = _owner_home()
     return (
-        ("agents", _owner_skills_dir() or base / ".agents" / "skills"),
+        ("agents", owner_skills_root()),
         ("claude", base / ".claude" / "skills"),
         _BUNDLED_ROOT,
     )
