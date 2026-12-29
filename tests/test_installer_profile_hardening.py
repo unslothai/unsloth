@@ -1439,3 +1439,43 @@ def test_each_probed_host_gets_its_own_module_path(monkeypatch):
 
     assert seen["pwsh.exe"] == _PS7_MODULE_PATH
     assert seen["powershell.exe"].split(";")[0] == _WINDOWS_PS_MODULES
+
+
+def test_invoke_managed_unsloth_cli_tolerates_stderr_warnings():
+    fn = _extract_function("Invoke-ManagedUnslothCli")
+    save_idx = _locate(
+        fn,
+        "$previousErrorActionPreference = $ErrorActionPreference",
+        "the saved ErrorActionPreference",
+    )
+    cont_idx = _locate(
+        fn,
+        '$ErrorActionPreference = "Continue"',
+        "the Continue override",
+    )
+    try_idx = _locate(fn, "try {", "the try block")
+    reset_idx = _locate(fn, "$global:LASTEXITCODE = 0", "the LASTEXITCODE reset")
+    call_idx = _locate(fn, "& $Python @pythonArgs", "the Python invocation")
+    capture_idx = _locate(
+        fn,
+        "$script:ManagedUnslothCliExit = [int]$LASTEXITCODE",
+        "the exit-code capture",
+    )
+    finally_idx = _locate(fn, "} finally {", "the finally block")
+    restore_idx = _locate(
+        fn,
+        "$ErrorActionPreference = $previousErrorActionPreference",
+        "the ErrorActionPreference restore",
+    )
+    assert (
+        save_idx
+        < cont_idx
+        < try_idx
+        < reset_idx
+        < call_idx
+        < capture_idx
+        < finally_idx
+        < restore_idx
+    )
+    assert "$script:ManagedUnslothCliExit = $null" in fn
+    assert "if (-not (Test-ApplicationControlBlock $_)) { throw }" in fn

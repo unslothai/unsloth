@@ -4619,12 +4619,18 @@ function Install-UnslothStudio {
         # No -I, which implies -E. Matches build_managed_cli_command in the desktop app.
         $pythonArgs = @("-X", "utf8", "-c", $script:UnslothCliTrampoline) + $Arguments
         $script:ManagedUnslothCliExit = $null
+        # Under $ErrorActionPreference = "Stop", Windows PowerShell 5.1 can turn child
+        # stderr warnings (e.g. url_exists) into a terminating NativeCommandError.
+        $previousErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         try {
             $global:LASTEXITCODE = 0
             & $Python @pythonArgs
             $script:ManagedUnslothCliExit = [int]$LASTEXITCODE
         } catch {
             if (-not (Test-ApplicationControlBlock $_)) { throw }
+        } finally {
+            $ErrorActionPreference = $previousErrorActionPreference
         }
     }
 
