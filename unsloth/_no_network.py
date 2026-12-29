@@ -20,10 +20,12 @@ _PREQUANTIZED = re.compile(r"(-unsloth)?-bnb-4bit$", re.IGNORECASE)
 
 _FOUND = []  # threads that load offline without having been asked to
 _ONLINE = []  # threads whose load needs the Hub
+_LOADING = []  # threads in any load
 _lock = threading.RLock()
+_cache_is_back = threading.Condition(_lock)
 _force_offline_depth = 0
 _before = None  # what to restore, while offline
-_default_cache = None  # the same, while lookups search another folder
+_default_cache = None  # the thread whose lookups search another folder, and what to restore
 
 # connect() gives these at once with no route. Not EADDRNOTAVAIL: a busy computer, out of ports, gives it too.
 _NO_ROUTE = tuple(
@@ -228,40 +230,62 @@ def force_hf_offline():
             _set_offline()
 
 
+def _another_thread_loads():
+    return any(thread != threading.get_ident() for thread in _LOADING)
+
+
+@contextlib.contextmanager
+def _a_load():
+    """The default cache is process-global: a load that starts while another thread has changed it waits."""
+    me = threading.get_ident()
+    with _cache_is_back:
+        _cache_is_back.wait_for(lambda: _default_cache is None or _default_cache[0] == me)
+        _LOADING.append(me)
+    try:
+        yield
+    finally:
+        with _lock:
+            _LOADING.remove(me)
+
+
 @contextlib.contextmanager
 def default_cache_is(folder):
-    """Lookups that name no cache_dir search `folder`. Process-global, so a second load at the same time leaves it."""
+    """Lookups that name no cache_dir search `folder`, unless another thread loads: it needs the real one."""
     global _default_cache
     import huggingface_hub.constants as constants
     import transformers.utils.hub as hub
 
     with _lock:
-        mine = _default_cache is None
+        mine = _default_cache is None and not _another_thread_loads()
         if mine:
             # transformers < 5 keeps the path under a name of its own.
-            _default_cache = [
+            before = [
                 (owner, name, vars(owner)[name])
                 for owner in (constants, hub)
                 for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE")
                 if name in vars(owner)
             ]
-            for owner, name, _ in _default_cache:
+            _default_cache = threading.get_ident(), before
+            for owner, name, _ in before:
                 setattr(owner, name, os.fspath(folder))
     try:
         yield
     finally:
         if mine:
-            with _lock:
-                for owner, name, value in _default_cache:
+            with _cache_is_back:
+                for owner, name, value in before:
                     setattr(owner, name, value)
                 _default_cache = None
+                _cache_is_back.notify_all()
 
 
 def is_another_cache(folder):
-    """True for a Hub cache folder that is not the default one."""
+    """True for a Hub cache folder that is not the default one, if lookups can be sent there now."""
     from huggingface_hub import constants
 
-    if _default_cache is not None or not folder or not os.path.isdir(folder):
+    if _default_cache is not None or _another_thread_loads():
+        return False
+    if not folder or not os.path.isdir(folder):
         return False
     if os.path.realpath(folder) == os.path.realpath(constants.HF_HUB_CACHE):
         return False
@@ -275,9 +299,14 @@ def cache_with_the_base_of(model):
     folder = getattr(model, "_unsloth_hub_cache_dir", None)
     name = getattr(getattr(model, "config", None), "_name_or_path", None)
     if name and constants.HF_HUB_OFFLINE and is_another_cache(folder):
-        names = {name, _PREQUANTIZED.sub("", name)}
-        if not any(map(_on_disk, names)) and any(_on_disk(repo, folder) for repo in names):
-            return default_cache_is(folder)
+        from .models.loader_utils import _complete_in_cache
+
+        # Weights too: an online load with cache_dir leaves the config alone in the default cache.
+        for repo in (_PREQUANTIZED.sub("", name), name):
+            if _complete_in_cache(repo):
+                break
+            if _complete_in_cache(repo, folder):
+                return default_cache_is(folder)
     return contextlib.nullcontext()
 
 
@@ -315,6 +344,10 @@ def loads_without_network(load = None, *, also = None):
 
     @functools.wraps(load)
     def wrapper(*args, **kwargs):
+        with _a_load():
+            return decide(args, kwargs)
+
+    def decide(args, kwargs):
         me = threading.get_ident()
         if (
             os.environ.get("UNSLOTH_NO_NETWORK_CHECK", "1").strip() == "0"

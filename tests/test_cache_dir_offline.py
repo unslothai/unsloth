@@ -3,6 +3,8 @@
 """`cache_dir` filled by hand or moved from another computer: an offline load finds every file there."""
 
 import json
+import threading
+import weakref
 from types import SimpleNamespace
 
 import huggingface_hub.constants as constants
@@ -21,6 +23,7 @@ def _fill(
     folder,
     size,
     name = NAME,
+    weights = True,
 ):
     repo = folder / ("models--" + name.replace("/", "--"))
     (repo / "refs").mkdir(parents = True)
@@ -28,6 +31,8 @@ def _fill(
     (repo / "snapshots" / SHA).mkdir(parents = True)
     config = {"model_type": "llama", "architectures": ["LlamaForCausalLM"], "hidden_size": size}
     (repo / "snapshots" / SHA / "config.json").write_text(json.dumps(config))
+    if weights:
+        (repo / "snapshots" / SHA / "model.safetensors").touch()
 
 
 @pytest.fixture
@@ -147,7 +152,36 @@ def test_the_network_fails_during_the_load(caches):
     assert calls == [str(default), str(default), str(other)]
 
 
-def test_a_second_load_at_the_same_time_changes_nothing(caches):
+def test_the_first_model_is_freed_before_the_second_try(caches):
+    default, other = caches
+    _fill(default, 32)
+    _fill(other, 64)
+    seen = []
+
+    class Model:
+        pass
+
+    @_offline_aware_load
+    def load(
+        name,
+        cache_dir = None,
+        local_files_only = False,
+    ):
+        assert not any(model() for model in seen)
+        model = Model()
+        model.itself = model
+        seen.append(weakref.ref(model))
+        if len(seen) == 1:
+            try:
+                raise FileNotFoundError("tokenizer.json")
+            except OSError as error:
+                raise RuntimeError("no tokenizer") from error
+        return model
+
+    assert load(NAME, cache_dir = other, local_files_only = True) is seen[1]()
+
+
+def test_a_nested_switch_changes_nothing(caches):
     default, other = caches
     with _no_network.default_cache_is(other):
         with _no_network.default_cache_is(default / "third"):
@@ -156,10 +190,77 @@ def test_a_second_load_at_the_same_time_changes_nothing(caches):
     assert constants.HF_HUB_CACHE == str(default)
 
 
+def _start(load, *args, **kwargs):
+    results = []
+
+    def run():
+        try:
+            results.append(load(*args, local_files_only = True, **kwargs).hidden_size)
+        except Exception as error:
+            results.append(error)
+
+    thread = threading.Thread(target = run, daemon = True)
+    thread.start()
+    return thread, results
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_load_that_starts_during_a_second_try_waits_for_the_default_cache(caches, fails):
+    default, other = caches
+    _fill(default, 32, "someone/else")
+    _fill(other, 64)
+    inside, go = threading.Event(), threading.Event()
+
+    def pause():
+        inside.set()
+        assert go.wait(60)
+        if fails:
+            raise RuntimeError("out of memory")
+
+    first, a = _start(_no_network.loads_without_network(_loader([], pause)), NAME, cache_dir = other)
+    assert inside.wait(60)
+    calls = []
+    second, b = _start(_no_network.loads_without_network(_loader(calls)), "someone/else")
+    second.join(0.5)
+    assert second.is_alive() and not calls
+    go.set()
+    first.join(60), second.join(60)
+    assert b == [32] and calls == [str(default)]
+    assert str(a[0]) == ("out of memory" if fails else "64")
+    assert constants.HF_HUB_CACHE == str(default) and not _no_network._LOADING
+
+
+def test_no_second_try_while_another_thread_loads(caches):
+    default, other = caches
+    _fill(default, 32, "someone/else")
+    _fill(other, 64)
+    inside, go = threading.Event(), threading.Event()
+
+    def pause():
+        inside.set()
+        assert go.wait(60)
+
+    running, b = _start(_no_network.loads_without_network(_loader([], pause)), "someone/else")
+    assert inside.wait(60)
+    calls = []
+    load = _no_network.loads_without_network(_loader(calls))
+    with pytest.raises(OSError):
+        load(NAME, cache_dir = other, local_files_only = True)
+    assert calls == [str(default)]
+    go.set()
+    running.join(60)
+    assert b == [32]
+    assert load(NAME, cache_dir = other, local_files_only = True).hidden_size == 64
+
+
 @pytest.mark.parametrize("name", [NAME, NAME + "-unsloth-bnb-4bit"])
-def test_an_offline_merge_reads_the_base_from_cache_dir(caches, monkeypatch, name):
+@pytest.mark.parametrize("config_only", [False, True])
+def test_an_offline_merge_reads_the_base_from_cache_dir(caches, monkeypatch, name, config_only):
+    """An online load with cache_dir puts the config alone into the default cache."""
     default, other = caches
     _fill(other, 64)
+    if config_only:
+        _fill(default, 32, weights = False)
     model = SimpleNamespace(
         config = SimpleNamespace(_name_or_path = name), _unsloth_hub_cache_dir = str(other)
     )
@@ -170,6 +271,9 @@ def test_an_offline_merge_reads_the_base_from_cache_dir(caches, monkeypatch, nam
     with _no_network.cache_with_the_base_of(model):
         assert constants.HF_HUB_CACHE == str(other)
     assert constants.HF_HUB_CACHE == str(default)
-    _fill(default, 32)
+    if config_only:
+        (default / "models--someone--tiny" / "snapshots" / SHA / "model.safetensors").touch()
+    else:
+        _fill(default, 32)
     with _no_network.cache_with_the_base_of(model):
         assert constants.HF_HUB_CACHE == str(default)
