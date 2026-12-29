@@ -1088,14 +1088,8 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     for free in (15827, 20992, 23084, 31800):
         assert value(fit = "on", gpu_free_mib = [free]) == "64"
     assert value("1", fit = "on") is value(more = CACHE) is None
-    vulkan = {
-        "backend": "vulkan",
-        "more": ("-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
-    }
-    assert value(**vulkan) == value(fit = "on", **vulkan) == "64"
-    assert value("1", **vulkan) is None
-    vulkan["more"] = ("-m", "/m/Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf")
-    assert value(**vulkan) is None
+    assert value(backend = "vulkan") == value(fit = "on", backend = "vulkan") == "64"
+    assert value("1", backend = "vulkan") is value(more = CACHE, backend = "vulkan") is None
     # llama.cpp stops at 32 by itself on ROCm.
     for backend in ("rocm", "cpu"):
         assert value(backend = backend) is None
@@ -1113,6 +1107,32 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
     cmd = [binary, "-m", "m.gguf", "--parallel", "2", "--fit", "off"]
     assert backend._pin_opt_in_spawn_env(cmd, {}, (0,)) == {name: "0"}
+
+
+@pytest.mark.parametrize(
+    "file, identifier, header, radeon, want",
+    [
+        ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", None, None, True, "64"),
+        ("model.gguf", "unsloth/Qwen4-35B-A3B-GGUF", None, True, "64"),
+        ("my-finetune.gguf", None, "Qwen4 35B A3B", True, "64"),
+        ("Qwen4-35B-A3B-UD-Q4_K_XL.gguf", None, None, False, None),
+        ("Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf", None, None, True, None),
+        ("model.gguf", "unsloth/Qwen3.8-Flash-Next-GGUF", None, True, None),
+    ],
+)
+def test_the_vulkan_mask_limit_is_for_qwen4_on_radeon_cards(
+    tmp_path, file, identifier, header, radeon, want
+):
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,)})
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._model_identifier = identifier
+    backend._gguf_general_name = header
+    backend._mtp_draft_gpu_backend = lambda _binary: "vulkan"
+    backend._vulkan_card_is_radeon = lambda _binary: radeon
+    cmd = [binary, "-m", f"/m/{file}", "--parallel", "2", "--fit", "off"]
+    assert (backend._pin_opt_in_spawn_env(cmd, {}, (0,)) or {}).get(name) == want
 
 
 @pytest.mark.parametrize("free, want", [(24080, "64"), (23084, "64"), (20992, None), (15900, None)])
