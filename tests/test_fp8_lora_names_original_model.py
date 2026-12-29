@@ -471,6 +471,43 @@ def test_another_precision_keeps_the_pinned_revision(monkeypatch, tmp_path, entr
 
 
 @ENTRIES
+@pytest.mark.parametrize("revision", ["absent", None, "", "main"])
+def test_a_lora_without_a_pin_asks_for_no_revision(monkeypatch, tmp_path, entry, revision):
+    import huggingface_hub
+    from transformers import AutoConfig
+
+    base, name, asked = str(tmp_path / "base"), "org/tiny", []
+    _tiny(base)
+    adapter = _saved(tmp_path, name)
+    if revision != "absent":
+        path = tmp_path / "adapter" / "adapter_config.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "revision": revision}))
+    real = AutoConfig.from_pretrained
+
+    def config(source, *args, **kwargs):
+        if source != name:
+            return real(source, *args, **kwargs)
+        asked.append(kwargs.get("revision"))
+        return real(base)
+
+    def weights(*_a, **kwargs):
+        assert (kwargs["model_name"], kwargs["revision"]) == (name, None)
+        raise _Reached()
+
+    monkeypatch.setattr(AutoConfig, "from_pretrained", config)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(loader, "_adapter_base_is_mistral_format", lambda *_a, **_k: False)
+    for model_class in ("FastLlamaModel", "FastBaseModel"):
+        monkeypatch.setattr(getattr(loader, model_class), "from_pretrained", weights)
+    monkeypatch.setattr(loader, "get_model_name", lambda name, *_a, **_k: name)
+    with pytest.raises(_Reached):
+        getattr(loader, entry).from_pretrained(
+            adapter, fast_inference = False, use_gradient_checkpointing = False
+        )
+    assert asked and set(asked) == {None}
+
+
+@ENTRIES
 def test_another_repo_still_loads_where_the_pinned_base_is_gone(monkeypatch, tmp_path, entry):
     import huggingface_hub
     from transformers import AutoConfig
