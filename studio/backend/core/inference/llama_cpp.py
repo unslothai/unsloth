@@ -34441,6 +34441,7 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
         commit_headroom_mib = None,
+        count_pagefile_growth: bool = True,
     ) -> Optional[str]:
         """Windows only: check host bytes against available RAM and commit headroom; mapped weights charge no commit."""
         if sys.platform != "win32":
@@ -34462,6 +34463,10 @@ class LlamaCppBackend:
                 avail_mib = self._available_system_memory_mib()
             if commit_headroom_mib is None:
                 commit_headroom_mib = _windows_host_commit_headroom_mib()
+                # Windows grows the page file during the load; not counted where mapping can replace it.
+                pagefile = _windows_pagefile_state() if count_pagefile_growth else None
+                if commit_headroom_mib is not None and pagefile is not None:
+                    commit_headroom_mib += pagefile.growth_mib
             return self._windows_host_commit_refusal_message(
                 private, avail_mib, commit_headroom_mib
             )
@@ -46077,7 +46082,12 @@ class LlamaCppBackend:
             user_unmapped = True,
             cannot_finish = lambda argv: bool(
                 self._windows_host_commit_refusal(
-                    argv, (), env, child_has_no_gpu = True, avail_mib = sys.maxsize
+                    argv,
+                    (),
+                    env,
+                    child_has_no_gpu = True,
+                    avail_mib = sys.maxsize,
+                    count_pagefile_growth = False,
                 )
             ),
         )
@@ -63875,6 +63885,7 @@ class LlamaCppBackend:
                             child_has_no_gpu = _child_has_no_gpu
                             and (not _cpu_build or bool(_unusable_gpus)),
                             avail_mib = sys.maxsize,
+                            count_pagefile_growth = False,
                             auto_unmapped = auto_unmapped,
                             shared_gpu_ids = _shared_gpu_ids,
                             integrated_gpu_ids = _vulkan_igpu_ids,
