@@ -6255,6 +6255,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         for (const key of RECOMMENDED_SAMPLING_KEYS) captureThreadScopedEdit(key);
       }
       const fromPreset = options?.fromPreset === true;
+      if (fromPreset && state.modelLoading && options.persist !== false && threadCapturesSampling()) {
+        for (const key of NEW_CHAT_PARAM_KEYS) captureThreadScopedEdit(key, null, nextParams[key]);
+      }
       if (fromPreset || (!fromModelDefaults && sharedParams.maxTokens !== undefined)) {
         receivedTokenLimit = null;
       }
@@ -6401,6 +6404,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const edited = chatEditedSamplingKeys(threadId);
       for (const key of keys) {
         edited.delete(key);
+        if (get().modelLoading && isThreadScopedParamKey(key)) {
+          captureThreadScopedEdit(key, null, get().params[key]);
+        }
         if (isRecommendedSamplingKey(key) && isThreadScopedParamKey(key)) {
           captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[key], null, false);
         }

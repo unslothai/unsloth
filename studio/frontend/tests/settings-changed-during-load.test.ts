@@ -894,7 +894,7 @@ async function footer(kept: Params | null, qwenThinking: () => Params | null = (
         readSavedSampling: async () => kept,
         writeSavedSampling: async (id: string, values: Params | null) => void writes.push([id, values]),
       },
-      "../api/recommended-sampling": { readUnloadedRecommendedSampling: async () => ({ temperature: 1, topP: 0.95, topK: 64 }) },
+      "../api/recommended-sampling": { readUnloadedRecommendedSampling: async () => recommendedSampling(RECOMMENDED[B] as Params, DEFAULT_INFERENCE_PARAMS) },
       "../lib/sampling-memory": samplingMemory,
     },
   );
@@ -926,6 +926,36 @@ async function footer(kept: Params | null, qwenThinking: () => Params | null = (
     return await shownFooter();
   } };
 }
+
+test("Reset in a chat begun during a load keeps sliders already at the default", async () => {
+  useBoth();
+  loaded(B);
+  change({ repetitionPenalty: 1.3 });
+  loaded(A);
+  change({ repetitionPenalty: 1 });
+  await during(B, async () => {
+    begin("reset");
+    await elapse(600);
+    const view = await footer(null);
+    await view.click("chatExtras.samplingFooter.reset");
+    await elapse(600);
+  });
+  assert.deepEqual([live().params.repetitionPenalty, row("reset").repetitionPenalty], [1, 1]);
+});
+
+test("an explicit preset also keeps the prompt and seed that already matched", async () => {
+  useBoth();
+  loaded(B);
+  change(TYPED);
+  loaded(A);
+  pickPreset(PIRATE);
+  await during(B, async () => {
+    begin("preset");
+    pickPreset(PIRATE);
+    await elapse(600);
+  });
+  assert.deepEqual(row("preset"), only(PIRATE.params, STORED));
+});
 
 test("Reset in a Compare while a model loads leaves that model's own settings alone", async () => {
   useBoth();
