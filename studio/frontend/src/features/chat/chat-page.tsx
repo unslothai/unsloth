@@ -110,7 +110,7 @@ import {
   useNativePathLeasesSupported,
 } from "@/features/native-intents";
 import { useMarkChatCompare } from "@/features/chat-background";
-import { isNpuModelId, npuModelGone, useNpuCatalogStore } from "@/features/npu";
+import { isNpuModelId, useNpuCatalogStore } from "@/features/npu";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { isTauri } from "@/lib/api-base";
 // These barrels export only pages, so status comes from api to keep pages out of the chat chunk.
@@ -4591,7 +4591,6 @@ export function ChatPage({
   const leaveConnectedModelRef = useRef<(own: ChatModelSwitchTarget) => void>(() => undefined);
   // Layout effect: runs before the notice's passive auto-switch effect in the same commit.
   useLayoutEffect(() => {
-    // Saving a New chat does not open it, so a pick made in it stands.
     if (noticeOpenKey && shownDraftRef.current?.threadId === noticeOpenKey) return;
     picksAtOpenRef.current = userPickCountRef.current;
   }, [noticeOpenKey]);
@@ -5378,14 +5377,16 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const { checkpoint } = store.params;
       const loaded = chatModelLoadedTarget(own, store.loadedModels);
+      const npu = isNpuModelId(own.modelId);
       const next = stepConnectedModelInLocalChat({
         checkpoint,
         left: leftConnectedModelRef.current,
         onDevice:
           loaded !== null ||
-          (isNpuModelId(own.modelId) && !npuModelGone(own.modelId)) ||
-          chatModelSelectableId(own.modelId, onDeviceModelIds) !== null,
-        listed: onDeviceListed,
+          (npu
+            ? npuModels?.some((model) => model.model_path === own.modelId && model.downloaded) === true
+            : chatModelSelectableId(own.modelId, onDeviceModelIds) !== null),
+        listed: npu ? npuModels !== null : onDeviceListed,
       });
       leftConnectedModelRef.current = next.left;
       if (next.checkpoint === checkpoint) return;
@@ -5402,7 +5403,7 @@ export function ChatPage({
         ...(loaded && { adopting: servedCheckpoint(store.loadedModels, loaded.modelId, loaded.ggufVariant) }),
       });
     };
-  }, [handleCheckpointChange, onDeviceListed, onDeviceModelIds, refresh]);
+  }, [handleCheckpointChange, onDeviceListed, onDeviceModelIds, npuModels, refresh]);
   useEffect(() => {
     if (modelOperationInProgress) leftConnectedModelRef.current = "";
     if (!noticeOpenKey || modelOperationInProgress) return;

@@ -45,11 +45,6 @@ useNpuCatalogStore.subscribe((state) =>
   reportDownloadsActive("npu", Object.keys(state.progress).length > 0),
 );
 
-export function npuModelGone(modelPath: string): boolean {
-  const { models } = useNpuCatalogStore.getState();
-  return models !== null && !models.some((model) => model.model_path === modelPath && model.downloaded);
-}
-
 let latestListing = 0;
 
 export async function refreshNpuModels(): Promise<boolean> {

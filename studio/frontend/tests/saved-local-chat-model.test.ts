@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import * as zustand from "zustand";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -63,58 +62,20 @@ function slice(from: string, to: string): string {
   return page.slice(start, page.indexOf(to, start));
 }
 
-test("a chat whose NPU model is known to be deleted stays on the connected model", () => {
-  const { useNpuCatalogStore, npuModelGone } = loadWithStubs<typeof import("../src/features/npu/npu-catalog-store.ts")>(
-    new URL("../src/features/npu/npu-catalog-store.ts", import.meta.url),
-    {
-      zustand,
-      "@/features/auth/account-session": {},
-      "@/lib/downloads-activity": { reportDownloadsActive: () => undefined },
-      "@/lib/toast": {},
-      "./api": {},
-      "./display-name": {},
-      "./npu-download-mirror": {},
-    },
-  );
-  const source = slice("leaveConnectedModelRef.current = (own) => {", "\n  }, [handleCheckpointChange, onDeviceListed");
-  const open = (models: { model_path: string; downloaded: boolean }[] | null) => {
-    useNpuCatalogStore.setState({ models: models as never });
-    const store = { params: { checkpoint: CLOUD }, loadedModels: [], clearCheckpoint: () => (store.params.checkpoint = "") };
-    const scope = {
-      leaveConnectedModelRef: { current: (_own: { modelId: string }) => undefined as void },
-      leftConnectedModelRef: { current: "" },
-      useChatRuntimeStore: { getState: () => store, setState: () => undefined },
-      isExternalModelId: (id: string) => id.startsWith("external::"),
-      isNpuModelId: (id: string) => id.startsWith("lemonade:"),
-      npuModelGone,
-      chatModelLoadedTarget: () => null,
-      chatModelSelectableId: () => null,
-      stepConnectedModelInLocalChat,
-      withChatOwnedSettings: () => ({}),
-      onDeviceModelIds: new Set(),
-      onDeviceListed: true,
-      refresh: async () => undefined,
-    };
-    new Function(...Object.keys(scope), source)(...Object.values(scope));
-    scope.leaveConnectedModelRef.current({ modelId: "lemonade:own" });
-    return store.params.checkpoint;
-  };
-  assert.equal(open(null), "", "an unknown list leaves, as before");
-  assert.equal(open([{ model_path: "lemonade:own", downloaded: true }]), "");
-  assert.equal(open([{ model_path: "lemonade:own", downloaded: false }]), CLOUD);
-  assert.equal(open([]), CLOUD);
-});
+type OpenedChat = {
+  listed: boolean;
+  onDevice: string[];
+  loading: boolean;
+  npuModels?: { model_path: string; downloaded: boolean }[] | null;
+};
 
-type OpenedChat = { listed: boolean; onDevice: string[]; loading: boolean; npuModels?: string[] | null };
-
-function openedChat(first: OpenedChat, served = "", own = LOCAL) {
+function openedChat(first: OpenedChat, served = "", modelId = LOCAL) {
   const effects = slice("useEffect(() => {\n    leaveConnectedModelRef.current = (own)", "\n\n  const inventoryRefreshStartedRef");
   const store = { params: { checkpoint: CLOUD }, loadedModels: [], clearCheckpoint: () => (store.params.checkpoint = "") };
   const picks = { current: 0 };
   const seen: { deps: unknown[]; stop?: () => void }[] = [];
   let slot = 0;
   let ids = new Set<string>();
-  let npuList: string[] | null = null;
   const refs = {
     leaveConnectedModelRef: { current: () => undefined },
     leftConnectedModelRef: { current: "" },
@@ -124,7 +85,6 @@ function openedChat(first: OpenedChat, served = "", own = LOCAL) {
   };
   const render = async ({ listed, onDevice, loading, npuModels = null }: OpenedChat) => {
     if (onDevice.join() !== [...ids].join()) ids = new Set(onDevice);
-    npuList = npuModels;
     slot = 0;
     const scope = {
       ...refs,
@@ -139,7 +99,6 @@ function openedChat(first: OpenedChat, served = "", own = LOCAL) {
       useChatRuntimeStore: { getState: () => store, setState: () => undefined },
       isExternalModelId: (id: string) => id.startsWith("external::"),
       isNpuModelId: (id: string) => id.startsWith("lemonade:"),
-      npuModelGone: (id: string) => npuList !== null && !npuList.includes(id),
       npuModels,
       chatModelLoadedTarget,
       chatModelSelectableId,
@@ -147,7 +106,7 @@ function openedChat(first: OpenedChat, served = "", own = LOCAL) {
       stepConnectedModelInLocalChat,
       withChatOwnedSettings: () => ({}),
       persistChatModelSelection: { whenSettled: async () => undefined },
-      getStoredChatThread: async () => ({ modelId: own }),
+      getStoredChatThread: async () => ({ modelId }),
       onlyOwnModelsAnswer: async () => false,
       handleCheckpointChange: select,
       refresh,
@@ -170,6 +129,26 @@ function openedChat(first: OpenedChat, served = "", own = LOCAL) {
   };
   return { opened: render(first), render, pick, select: select };
 }
+
+test("a changed NPU listing alone restores the connection unless the user picked a model", async () => {
+  const id = "lemonade:own";
+  const lists = { listed: true, onDevice: [], loading: false };
+  const present = [{ model_path: id, downloaded: true }];
+  const gone = { ...lists, npuModels: [{ model_path: id, downloaded: false }] };
+  assert.equal(await openedChat(gone, "", id).opened, CLOUD);
+  assert.equal(await openedChat({ ...lists, npuModels: [] }, "", id).opened, CLOUD);
+  for (const npuModels of [null, present]) {
+    const chat = openedChat({ ...lists, npuModels }, "", id);
+    assert.equal(await chat.opened, "");
+    assert.equal(await chat.render({ ...lists, npuModels: present }), "");
+    assert.equal(await chat.render(gone), CLOUD);
+    assert.equal(await chat.render({ ...lists, npuModels: [] }), CLOUD);
+  }
+  const picked = openedChat(lists, "", id);
+  await picked.opened;
+  picked.pick(LOCAL);
+  assert.equal(await picked.render(gone), LOCAL);
+});
 
 test("a chat opened on an outdated list gets its connected model back once the new list lacks its own", async () => {
   const old = { listed: true, onDevice: [LOCAL], loading: false };
@@ -200,22 +179,6 @@ test("a chat opened on an outdated list gets its connected model back once the n
   assert.equal(await loaded.render({ ...now, loading: false }), "other/model", "a loaded model stays");
   loaded.select("");
   assert.equal(await loaded.render({ ...now, onDevice: ["other/model"] }), "", "a load ends the way back");
-});
-
-test("a chat whose NPU model turns out to be deleted gets its connected model back, unless one was picked by hand", async () => {
-  const unknown = { listed: true, onDevice: [], loading: false, npuModels: null };
-  const gone = { ...unknown, npuModels: [] };
-  const open = () => openedChat(unknown, "", "lemonade:own");
-  const chat = open();
-  assert.equal(await chat.opened, "");
-  assert.equal(await chat.render({ ...unknown, npuModels: ["lemonade:own"] }), "");
-  assert.equal(await chat.render(gone), CLOUD);
-  assert.equal(await chat.render({ ...unknown, npuModels: [] }), CLOUD, "the same list once more changes nothing");
-
-  const picked = open();
-  await picked.opened;
-  picked.pick("other/model");
-  assert.equal(await picked.render(gone), "other/model");
 });
 
 test("another local model that was running all along does not keep the connected model from coming back", async () => {
@@ -286,7 +249,7 @@ test("a model that loads after its download stays selected, though its chat was 
 });
 
 test("a New chat that gets saved keeps the pick made in it, a chat opened after a pick has none", () => {
-  const effect = slice("useLayoutEffect(() => {\n    // Saving a New chat", "  useLayoutEffect(() => {\n    leftConnectedModelRef");
+  const effect = slice("useLayoutEffect(() => {\n    if (noticeOpenKey && shownDraftRef", "  useLayoutEffect(() => {\n    leftConnectedModelRef");
   const picksAtOpen = (shown: { threadId: string | null } | null, noticeOpenKey: string | null) => {
     const scope = {
       useLayoutEffect: (run: () => void) => run(),

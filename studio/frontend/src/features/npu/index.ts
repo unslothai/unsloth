@@ -37,7 +37,7 @@ export {
   npuDisplayNameOf,
   npuRepoLabel,
 } from "./display-name";
-export { npuModelGone, refreshNpuModels, useNpuCatalogStore } from "./npu-catalog-store";
+export { refreshNpuModels, useNpuCatalogStore } from "./npu-catalog-store";
 export { NpuSetupNotice } from "./npu-setup-notice";
 export { npuEngineVersions, npuVersionTag } from "./runtime-versions";
 export {
