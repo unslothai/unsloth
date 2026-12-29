@@ -567,6 +567,13 @@ def _missing_studio_packages() -> List[str]:
         return []
 
 
+def _recorded_without_torch() -> bool:
+    try:
+        return load_install_manifest_module().recorded_no_torch() is True
+    except Exception:
+        return False
+
+
 _IMPORT_TO_DISTRIBUTION = {
     "jwt": "pyjwt",
     "docx": "python-docx",
@@ -597,6 +604,15 @@ def studio_backend_imports(feature: str = "This command", *, studio_only: bool =
         from_studio = not trigger or any(_canonical(name) == wanted for name in studio_missing)
         if studio_only and not from_studio:
             raise
+        if top == "torch" and _recorded_without_torch():
+            # pip alone would leave the install recorded as light, and updates would skip PyTorch's own steps.
+            typer.echo(
+                f"Error: {feature} needs PyTorch, which this install does not have.\n\n"
+                "  Upgrade to the full install: Settings > General > Install type in the Unsloth desktop app,\n"
+                "  or run the Unsloth installer again without --no-torch.",
+                err = True,
+            )
+            raise typer.Exit(code = 1) from None
         typer.echo(
             f"Error: {feature} needs {needed or 'a dependency'}, which is not installed.",
             err = True,

@@ -86,22 +86,19 @@ import {
   audioModelRequiresRemoteCode,
   audioTaskFor,
   ggufSiblingFor,
-  isMusicGenerationModel,
   musicGenerationRequiresCuda,
-  sttEngineForRepoId,
   sttSidecarKeyFor,
   usesNativeAudioRuntime,
 } from "../catalog";
 import { useAudioTranscribeStore } from "../stores/audio-transcribe-store";
 import { useAudioWorkspaceStore } from "../stores/audio-workspace-store";
-import { type SimpleTool, workflowOfTool } from "../simple/jobs";
+import { listingForTool } from "../audio-cpp-catalog";
+import { toolForLoaded, toolsOf } from "../model-tools";
+import { isJob, type SimpleTool, workflowOfTool } from "../simple/jobs";
 import { pauseTheStory } from "../story/story-run";
-import {
-  type AudioWorkflowId,
-  slotForWorkflow,
-  workflowForLoadedModel,
-} from "../workflows";
+import { type AudioWorkflowId, slotForWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
+import { audioCatalogNow, sttEngineOf } from "./use-audio-catalog";
 import { useRunQueueStore } from "./use-run-queue";
 import type { SttSidecar } from "./use-stt-sidecar";
 import { useSimpleMode } from "../stores/simple-mode";
@@ -538,22 +535,22 @@ export function useAudioModelSlot({
           };
           lastTtsLoadVariant.current = res.gguf_variant ?? ggufVariant ?? null;
           useSpeechModelLoadsStore.getState().record(request);
-          const loadedWorkflow = workflowForLoadedModel({
-            current: workflowOfTool(tool),
-            audioWorkflows: res.audio_workflows,
-            music: isMusicGenerationModel(repoId, res.audio_type),
-          });
+          const landed = toolForLoaded(res, tool);
+          const loadedWorkflow = workflowOfTool(landed);
           const workspace = useAudioWorkspaceStore.getState();
           workspace.rememberModel(loadedWorkflow, repoId);
-          setModel(workflowOfTool(tool) === loadedWorkflow ? tool : loadedWorkflow, {
+          setModel(landed, {
             id: repoId,
             file: ggufFilename ?? null,
             loadId,
             audioType,
             as: res.model,
           });
-          if (modeRef.current === "speak" && toolRef.current === tool)
+          if (modeRef.current === "speak" && toolRef.current === tool) {
             workspace.commitWorkflow(loadedWorkflow);
+            if (landed !== tool)
+              useSimpleMode.getState().setJob(isJob(landed) ? landed : null);
+          }
           if (res.audio_device_fallback === "cpu" && !wantsCpu) {
             toast.warning(
               "No usable GPU, so the model loaded into CPU RAM. Generation will be slower.",
@@ -1125,7 +1122,12 @@ export function useAudioModelSlot({
       tool: SimpleTool = toolRef.current,
     ) => {
       // Without pipelineTag, community ASR repos load as TTS.
-      const task = resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
+      const tools = toolsOf({ id }, audioCatalogNow());
+      const task = tools?.length
+        ? (tools.includes(tool) ? tool === "transcribe" : tools.every((one) => one === "transcribe"))
+          ? "stt"
+          : "tts"
+        : resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
       if (
         busyRef.current !== null &&
         !(busyRef.current === "generating" && task !== "stt")
@@ -1156,7 +1158,7 @@ export function useAudioModelSlot({
       if (task === "stt") {
         if (!transitionMode("transcribe")) return;
         const sidecarKey = sttSidecarKeyFor(id);
-        const engine = sttEngineForRepoId(id, meta.isGguf);
+        const engine = sttEngineOf(id, meta.isGguf);
         sttEngines.current.set(id.toLowerCase(), engine);
         if (meta.ggufVariant) {
           sttGgufVariants.current.set(id.toLowerCase(), meta.ggufVariant);
@@ -1215,9 +1217,9 @@ export function useAudioModelSlot({
         busyRef.current = "loading";
         setBusy("loading");
         try {
-          const listing = await listGgufVariants(
-            ggufSibling,
-            hfApiToken(getHfToken()),
+          const listing = listingForTool(
+            await listGgufVariants(ggufSibling, hfApiToken(getHfToken())),
+            tool,
           );
           if (selectionGeneration !== ttsPickGeneration.current) return;
           const variant = selectAutoGgufVariant(
@@ -1462,7 +1464,8 @@ export function useAudioModelSlot({
       ttsPickGeneration.current += 1;
       const pick = ++lookup.current;
       try {
-        const listing = await listGgufVariants(id, hfApiToken(getHfToken()));
+        const all = await listGgufVariants(id, hfApiToken(getHfToken()));
+        const listing = listingForTool(all, tool);
         if (
           pick !== lookup.current ||
           slotForWorkflow(workflowOfTool(tool)) !== modeRef.current
@@ -1470,7 +1473,7 @@ export function useAudioModelSlot({
           return;
         const wanted = quant?.toLowerCase();
         const exact = wanted
-          ? listing.variants.find(
+          ? all.variants.find(
               (v) => v.quant.toLowerCase() === wanted || v.filename.toLowerCase() === wanted,
             )
           : undefined;

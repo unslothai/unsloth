@@ -367,7 +367,7 @@ function Capabilities({ summary }: { summary: ReadySummary }) {
               strokeWidth={2.5}
             />
           ) : null}
-          {t(c.label)}
+          {t(c.key === "train" && summary.trainLater ? "onboarding.device.trainLater" : c.label)}
         </span>
       ))}
     </div>
