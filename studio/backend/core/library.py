@@ -1935,9 +1935,13 @@ def _decoded(mime_type: str, source: BinaryIO) -> bytes:
 
 
 def _thumbnail_tag(version: tuple) -> str:
-    """Names the account too, so one account's tag never stands for another's picture."""
+    """Names the account by its id: from its folder, an API key could confirm a guess of the path."""
+    from utils.account_context import current_account_id
+
     made = (_THUMBNAIL_WIDTH, _THUMBNAIL_MIN_RATIO, _THUMBNAIL_MAX_RATIO, _THUMBNAIL_QUALITY)
-    digest = hashlib.sha256(repr((_account_key(), made, version)).encode("utf-8", "surrogatepass"))
+    digest = hashlib.sha256(
+        repr((current_account_id(), made, version)).encode("utf-8", "surrogatepass")
+    )
     # Weak: another Pillow release can write other bytes for the same picture.
     return f'W/"{digest.hexdigest()[:32]}"'
 

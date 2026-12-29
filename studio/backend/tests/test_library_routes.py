@@ -4001,8 +4001,10 @@ def test_a_kept_thumbnail_is_confirmed_without_decoding_it_again(client, monkeyp
         for name in ("etag", "cache-control", "vary", "x-content-type-options"):
             assert kept.headers[name] == first[item_id].headers[name]
     assert calls == []
-    # Another picture's tag, or none, gets the picture.
-    for tag in (tags["attachment:m:a"], '"other"', ""):
+    monkeypatch.setattr(library, "_account_key", lambda: "/another/studio.db")
+    assert _thumbnail(client, image).headers["etag"] == tags[image]
+    # Another picture's tag, none or any ("*") gets the picture: the caller may hold nothing.
+    for tag in (tags["attachment:m:a"], '"other"', "", "*"):
         sent = _kept(client, image, tag)
         assert (sent.status_code, sent.content) == (200, first[image].content)
 
@@ -4019,9 +4021,12 @@ def test_a_kept_thumbnail_is_not_confirmed_once_its_item_is_gone(client):
     assert _kept(client, image, tag).status_code == 304
     assert _delete(client, image) == 200
     assert _kept(client, image, tag).status_code == 404
-    assert _app(None).get(
-        "/api/library/items/thumbnail", params = {"id": image}, headers = {"If-None-Match": tag}
-    ).status_code == 401
+    assert (
+        _app(None)
+        .get("/api/library/items/thumbnail", params = {"id": image}, headers = {"If-None-Match": tag})
+        .status_code
+        == 401
+    )
 
 
 def _mint(client, item_id):
