@@ -250,6 +250,21 @@ def test_only_the_shapes_of_the_load_are_timed(monkeypatch, card, timed):
     assert set(table[pre.provenance_key(CKEY)]["unchecked"]) == {SKEY2}
 
 
+@pytest.mark.parametrize("restart", [True, False])
+def test_a_picture_after_a_video_leaves_no_unchecked_point(monkeypatch, card, timed, restart):
+    """Rows no whole-step check reaches: the video load timed its own shapes only."""
+    _ship(card, _doc(OTHER_BUILD, race = {SKEY: dict(SEED_HIT), SKEY2: dict(SEED_HIT)}))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _video_load(0, [_rec()])
+    if restart:
+        _restart(monkeypatch)
+    _image_load(0, [_rec(), _rec(n = 96)])
+    assert table[CKEY][SKEY] == SEED_HIT  # timed on this card
+    assert table[CKEY][SKEY2] == {"512": None, "4224": 8, "16384": g8._CUT_UNSEEN}
+    assert table[pre.provenance_key(CKEY)]["unchecked"] == {SKEY2: ["4224"]}
+
+
 def test_a_check_that_fails_races_as_without_a_table(monkeypatch, card, timed):
     _ship(card, _doc(OTHER_BUILD))
     raced = _load(monkeypatch, {})

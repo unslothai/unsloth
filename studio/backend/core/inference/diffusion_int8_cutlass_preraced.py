@@ -300,6 +300,23 @@ def _forget(g8: Any, index: int, skeys: set) -> None:
         held.pop(kp, None)
 
 
+def _unseen_for_pictures(cached: dict, seeded: dict, unchecked: dict) -> set:
+    """Points a video load left unchecked at the rows no whole-step check reaches: raced after the first image there."""
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_gemm as g8
+
+    huge, touched = str(cut._RACE_M_HUGE), set()
+    for skey, points in list(unchecked.items()):
+        if huge not in points or huge not in _seeded_points(cached.get(skey), seeded.get(skey)):
+            continue
+        cached[skey][huge] = seeded[skey][huge] = g8._CUT_UNSEEN
+        unchecked[skey] = [m for m in points if m != huge]
+        if not unchecked[skey]:
+            unchecked.pop(skey)
+        touched.add(skey)
+    return touched
+
+
 def seed(
     index: int,
     logger: Any = None,
@@ -320,7 +337,7 @@ def seed(
             (cut.step_check_enabled() and bool(image_load))
             or (bool(video_load) and video_enabled())
         )
-        state = (ckey, on, enabled())
+        state = (ckey, on, enabled(), bool(image_load))
         if not ckey or g8._CUT_PRERACED.get(index) == state:
             return 0
         g8._CUT_PRERACED[index] = state
@@ -368,6 +385,7 @@ def seed(
         seeded_rows = dict(prov.get("rows") or {})
         unchecked = dict(prov.get("unchecked") or {})
         added = 0
+        touched = set() if video_load else _unseen_for_pictures(cached, seeded, unchecked)
         for skey, hit in doc["race"].items():
             if skey in cached:
                 continue  # this card's own entry wins, complete or not
@@ -388,7 +406,9 @@ def seed(
                 rows[skey] = list(got)
                 seeded_rows[skey] = list(got)
         pkey = provenance_key(ckey)
-        if not added:
+        if touched:
+            _forget(g8, index, touched)
+        if not added and not touched:
             order = list(table)
             if pkey in table and order.index(pkey) < len(order) - g8._CUT_CACHE_MAX // 2:
                 # keep the provenance record clear of the cache's oldest-first trim
@@ -403,7 +423,7 @@ def seed(
         if unchecked:
             table[pkey]["unchecked"] = unchecked
         g8._cut_cache_write(table)
-        if logger is not None:
+        if added and logger is not None:
             logger.info(
                 "diffusion.int8_gemm: %d weight shape(s) on cuda:%d start from the CUTLASS race verdicts pre-raced "
                 "on this card model (%s%s); %s (%s=0 races them here)",
