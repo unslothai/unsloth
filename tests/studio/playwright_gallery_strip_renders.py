@@ -189,16 +189,11 @@ class MockApi:
 # Each card's menu renders about three times as the wall scrolls past; re-rendering every card per step exceeds this.
 MENU_RENDER_BOUND = 4 * ITEMS
 TILE = "[data-wall-id]"
+WALL_VIEW = json.dumps({"state": {"single": {"image": False, "video": False}}, "version": 4})
 
 
 def open_wall(page, route: str) -> None:
     page.goto(f"{BASE}{route}", timeout = 120_000)
-    noun = "images" if route == "/images" else "videos"
-    # The first visit shows a single item. Later visits remember the wall.
-    show_all = page.get_by_role("button", name = f"Show all {noun}", exact = True)
-    show_all.or_(page.get_by_test_id("media-wall")).first.wait_for(timeout = 120_000)
-    if show_all.is_visible():
-        show_all.press("Enter")
     page.wait_for_function(
         f"() => document.querySelectorAll('{TILE} img').length >= 10", timeout = 120_000
     )
@@ -274,6 +269,8 @@ def main() -> int:
                 context.add_init_script(
                     "localStorage.setItem('unsloth_auth_token','x.eyJleHAiOjk5OTk5OTk5OTl9.y');"
                     "localStorage.setItem('unsloth_auth_refresh_token','r');"
+                    # The wall is under test; without a choice both pages open on one large picture.
+                    f"localStorage.setItem('unsloth_create_view', {json.dumps(WALL_VIEW)});"
                 )
                 context.add_init_script(RENDER_COUNTER)
                 context.route(

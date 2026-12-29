@@ -457,7 +457,7 @@ def run(page, state: Runtime) -> None:
                 dtype = "bfloat16",
                 model_kind = "pipeline",
             ),
-            "BF16 Image · flux · cuda",
+            ("BF16", "flux · cuda"),
         ),
         (
             "Apple Silicon reports mps",
@@ -469,7 +469,7 @@ def run(page, state: Runtime) -> None:
                 dtype = "bfloat16",
                 model_kind = "pipeline",
             ),
-            "BF16 Image · flux · mps",
+            ("BF16", "flux · mps"),
         ),
         (
             "Intel XPU",
@@ -481,7 +481,7 @@ def run(page, state: Runtime) -> None:
                 dtype = "float16",
                 model_kind = "pipeline",
             ),
-            "FP16 Image · flux · xpu",
+            ("FP16", "flux · xpu"),
         ),
         # sd.cpp has no model_kind key and puts "gguf" in dtype.
         (
@@ -493,7 +493,7 @@ def run(page, state: Runtime) -> None:
                 device = "cpu",
                 dtype = "gguf",
             ),
-            "flux · GGUF · cpu",
+            (None, "flux · GGUF · cpu"),
         ),
     ]
     for name, payload, expected in matrix:
@@ -502,9 +502,14 @@ def run(page, state: Runtime) -> None:
         state.diffusion = dict(NOTHING_DIFFUSION, **payload)
         boot(page, state)
         page.wait_for_selector(CARD, timeout = 30_000)
-        # Precision sits beside the model name. The subtitle identifies the runtime and device.
-        text = card_text(page)
-        check(name, expected in " ".join(text.split()), text.replace("\n", " | "))
+        # The precision stands beside the name, the family and device below it.
+        shown = card_text(page).split("\n")
+        quant, detail = expected
+        check(
+            name,
+            (quant is None or shown.count(quant) == 1) and any(detail in line for line in shown),
+            " | ".join(shown),
+        )
 
     state.diffusion = dict(NOTHING_DIFFUSION)
     state.chat = chat(active_model = "unsloth/gemma-3n-E4B-it", is_audio = True, audio_type = "audio_vlm")
