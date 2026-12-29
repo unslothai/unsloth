@@ -37,6 +37,7 @@ class _Card:
         self.fraction, self.emptied, self.spilled, self.blocks = 1.0, 0, 0, []
         monkeypatch.delenv(W.LIMIT_ENV, raising = False)
         monkeypatch.setattr(W, "_SHARE", {})
+        monkeypatch.setattr(W, "_TOO_LARGE", {})
         monkeypatch.setattr(arena, "_MAPPED", {})
         monkeypatch.setattr(arena, "_PEAK_MAPPED", {})
         monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
@@ -202,8 +203,22 @@ def test_the_whole_card_is_given_up_once(card):
     assert not W.give_up(STATE)
     W.hold(STATE)
     assert W.give_up(STATE) and card.fraction == 1.0 and not W.give_up(STATE)
-    W.hold(STATE)
-    assert card.fraction < 1  # the next picture tries the card again
+    W.hold(STATE, None, "a smaller picture")
+    assert card.fraction < 1
+
+
+def test_a_picture_that_ran_out_is_not_tried_at_the_same_limit_again(card):
+    large, small = (1472, 1632, True, 1), (1024, 1024, False, 0)
+    W.hold(STATE, None, large)
+    assert W.give_up(STATE, large)
+    W.hold(STATE, None, small)
+    assert card.fraction < 1
+    assert W.hold(STATE, None, large) is None and card.fraction == 1.0
+    card.others -= 300  # another program ended
+    assert W.hold(STATE, None, large) and card.fraction < 1
+    card.others += 300
+    W.lift()  # another model
+    assert W.hold(STATE, None, large) and card.fraction < 1
 
 
 @pytest.mark.parametrize("case", ["linux", "off", "rocm", "integrated", "cpu"])
@@ -230,8 +245,18 @@ def test_an_unreadable_card_renders_as_before(card, monkeypatch):
     assert W.hold(STATE) is None and card.fraction == 1.0
 
 
-@pytest.mark.parametrize("limited", [True, False])
-def test_the_text_encoder_keeps_no_share_of_a_limited_card(card, monkeypatch, limited):
+@pytest.mark.parametrize(
+    "limited, family, share",
+    [
+        (True, "qwen-image-2.1", False),
+        (False, "qwen-image-2.1", True),
+        (True, "z-image", True),
+        (True, None, True),
+    ],
+)
+def test_the_text_encoder_of_qwen_image_21_keeps_no_share_of_a_limited_card(
+    card, monkeypatch, limited, family, share
+):
     from core.inference import diffusion_memory as dm
 
     monkeypatch.delenv(dm.TE_RESIDENT_ROOM_ENV, raising = False)
@@ -239,8 +264,8 @@ def test_the_text_encoder_keeps_no_share_of_a_limited_card(card, monkeypatch, li
     if not limited:
         monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: False)
     memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 14_980, 16_303)
-    room = dm._resident_te_room_mib(memory, 8_917, 6_922, 2_000, 644)
-    assert (room == 0) == limited
+    room = dm._resident_te_room_mib(memory, 8_917, 6_922, 2_000, 644, family)
+    assert (room > 0) == share
 
 
 class _FullCardPipe(_CountingPipe):
@@ -262,7 +287,9 @@ def test_a_picture_that_no_step_could_fit_is_made_with_system_memory(
     fake_runtime, tmp_path, monkeypatch, fails
 ):
     asked = []
-    monkeypatch.setattr(W, "give_up", lambda state: asked.append(state) or len(asked) == 1)
+    monkeypatch.setattr(
+        W, "give_up", lambda state, picture: asked.append(picture) or len(asked) == 1
+    )
     backend, pipe = _load_zimage_backend(tmp_path), _FullCardPipe(fails)
     object.__setattr__(backend._state, "pipe", pipe)
     monkeypatch.setattr(sys.modules["torch"].cuda, "empty_cache", lambda: None, raising = False)
@@ -276,7 +303,7 @@ def test_a_picture_that_no_step_could_fit_is_made_with_system_memory(
 
 def test_load_picture_and_unload_set_and_lift_it(fake_runtime, tmp_path, monkeypatch):
     seen = []
-    monkeypatch.setattr(W, "hold", lambda state, logger = None: seen.append("hold"))
+    monkeypatch.setattr(W, "hold", lambda *_args: seen.append("hold"))
     monkeypatch.setattr(W, "lift", lambda index = None: seen.append("lift"))
     backend = _load_zimage_backend(tmp_path)
     assert "hold" in seen

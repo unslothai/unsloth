@@ -18,6 +18,9 @@ MARGIN_BYTES = 64 << 20
 _LOCK = threading.RLock()  # a finalizer may return a range while this thread holds it
 # card -> bytes that PyTorch and the stable re-pin ranges may hold together
 _SHARE: dict[int, int] = {}
+# (card, kind of picture) -> the share it ran out at: it is not tried there again
+_TOO_LARGE: dict[tuple, int] = {}
+MORE_ROOM_BYTES = 256 << 20
 
 
 def _card(device: Any) -> Optional[int]:
@@ -60,7 +63,11 @@ def _apply(index: int, share: int) -> None:
     torch.cuda.set_per_process_memory_fraction(min(1.0, limit / total), index)
 
 
-def hold(state: Any, logger: Any = None) -> Optional[int]:
+def hold(
+    state: Any,
+    logger: Any = None,
+    picture: Any = None,
+) -> Optional[int]:
     """After a load and before each picture: other programs come and go. Returns the share in bytes."""
     try:
         from .rocm_card_room import _state_device
@@ -81,6 +88,10 @@ def hold(state: Any, logger: Any = None) -> Optional[int]:
             if int(torch.cuda.memory_reserved(index)) + _mapped(index) > found:
                 torch.cuda.empty_cache()
                 found = share()
+            ran_out = _TOO_LARGE.get((index, picture))
+            if ran_out is not None and found < ran_out + MORE_ROOM_BYTES:
+                lift(index)
+                return None
             _apply(index, found)
             first, _SHARE[index] = index not in _SHARE, found
         if first and logger is not None:
@@ -122,6 +133,8 @@ def mapped_changed(index: int) -> None:
 def lift(index: Optional[int] = None) -> bool:
     """True when a limit was set. The next picture sets a new one."""
     with _LOCK:
+        if index is None:
+            _TOO_LARGE.clear()
         cards = [i for i in _SHARE if index is None or i == index]
         for card in cards:
             _SHARE.pop(card, None)
@@ -133,7 +146,7 @@ def lift(index: Optional[int] = None) -> bool:
     return bool(cards)
 
 
-def give_up(state: Any) -> bool:
+def give_up(state: Any, picture: Any = None) -> bool:
     """A picture that no smaller step could fit: once more with system memory, slow but finished."""
     if not _SHARE:
         return False
@@ -142,4 +155,9 @@ def give_up(state: Any) -> bool:
         index = _card(_state_device(state))
     except Exception:  # noqa: BLE001 - no retry
         return False
-    return index is not None and lift(index)
+    if index is None:
+        return False
+    with _LOCK:
+        if index in _SHARE:
+            _TOO_LARGE[(index, picture)] = _SHARE[index]
+        return lift(index)

@@ -5727,6 +5727,9 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
+# No such room on a card with windows_card_limit. Qwen-Image-2.1 INT8 on 16 GB: 1% faster from text with it, but edits
+# ran out at the limit. Z-Image and FLUX.2 klein do not run out and are 5 to 7% faster with it.
+_NO_TE_ROOM_AT_CARD_LIMIT = frozenset({"qwen-image-2.1"})
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
 TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
@@ -5756,7 +5759,12 @@ def _free_reading_untrusted() -> bool:
 
 
 def _resident_te_room_mib(
-    memory: Any, encoders_mib: int, dit_mib: int, headroom_mib: int, other_mib: int
+    memory: Any,
+    encoders_mib: int,
+    dit_mib: int,
+    headroom_mib: int,
+    other_mib: int,
+    family: Optional[str] = None,
 ) -> int:
     """No context reserve: free already excludes the CUDA context."""
     free = getattr(memory, "free_mib", None)
@@ -5764,8 +5772,7 @@ def _resident_te_room_mib(
         return 0
     from .windows_card_limit import applies
 
-    if applies():
-        # Measured with Qwen-Image-2.1 INT8 on 16 GB: 1% faster from text, but an edit ran out at the limit.
+    if str(family or "").lower() in _NO_TE_ROOM_AT_CARD_LIMIT and applies():
         return 0
     return min(
         int(encoders_mib),
@@ -6973,7 +6980,10 @@ def _refine_plan_from_loaded_weights(
                 cover = int(te_room)
                 if dense_mib is None and short > cover and not _env_off(EDIT_WIDE_TE_COVER_ENV):
                     cover = max(
-                        cover, _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+                        cover,
+                        _resident_te_room_mib(
+                            memory, encoders, dit, headroom, priced_other, family
+                        ),
                     )
                 reference_cut = int(te_room) if short > cover else 0
                 te_yields = int(te_room) < short <= cover
@@ -7008,7 +7018,7 @@ def _refine_plan_from_loaded_weights(
             )
             and not reference_cut
         ):
-            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other, family)
             unlend = lend > 0 and wide_te > te_room
             ref_update: dict = {}
             if unlend and reference is not None:

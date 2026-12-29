@@ -21521,7 +21521,13 @@ class DiffusionBackend:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
                 numpy_huge_pages.refresh()
-                windows_card_limit.hold(state, logger)
+                picture_kind = (
+                    width,
+                    height,
+                    init_image is not None,
+                    len(reference_images or ()),
+                )
+                windows_card_limit.hold(state, logger, picture_kind)
                 prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
                 if prebuild is not None:
                     prebuild.yield_to_render("image", logger)
@@ -23413,7 +23419,7 @@ class DiffusionBackend:
                                 oom
                                 and len(chunk) < 2
                                 and not cancel.is_set()
-                                and windows_card_limit.give_up(state)
+                                and windows_card_limit.give_up(state, picture_kind)
                             ):
                                 from .image_request_batching import _drop_tracebacks
 
