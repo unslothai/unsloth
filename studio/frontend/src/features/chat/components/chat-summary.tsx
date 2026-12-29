@@ -86,7 +86,7 @@ import { usePullRequests, useUncommittedCounts } from "../hooks/use-branch-chang
 import { useStudioDevice } from "../hooks/use-studio-device";
 import type { GitState, PullRequest } from "../api/project-git-api";
 import { canCreatePull, githubRepository, pullRequestUrl } from "../lib/git-actions";
-import { PULL_KINDS, dismissPull, setPullKind, usePullStore } from "../stores/pull-request-store";
+import { PULL_KINDS, dismissPull, lastGit, setPullKind, usePullStore } from "../stores/pull-request-store";
 import { PULL_KIND_LABEL } from "./create-pull-dialog";
 import { terminalResearchStatuses, useResearchRunStore } from "../stores/research-run-store";
 import { useInstructionsRequest } from "../stores/run-settings-dock";
@@ -599,8 +599,6 @@ type ProjectGit = {
   state: GitState | null;
 };
 
-const lastGit = new Map<string, GitState>();
-
 function useProjectGit(): ProjectGit {
   const projectId = useFilesProjectId();
   const refresh = String(useFilesProjectTurns());
@@ -642,7 +640,7 @@ function CreatePullButton({ git, onClose }: { git: ProjectGit; onClose: () => vo
   const start = () => {
     const page = state && kind === "manual" && !state.changed ? pullRequestUrl(state) : null;
     if (page) openExternalLink(page);
-    else afterClose(onClose, () => usePullStore.setState({ writing: projectId, opened: state }));
+    else afterClose(onClose, () => usePullStore.setState({ writing: projectId }));
   };
   return (
     <Tooltip>

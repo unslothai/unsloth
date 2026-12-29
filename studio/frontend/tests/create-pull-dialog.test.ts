@@ -18,6 +18,8 @@ type World = {
   gh?: boolean;
   signedIn?: boolean;
   onSwitch?: () => Promise<void>;
+  reading?: boolean;
+  commits?: boolean;
 };
 
 const names = new Proxy({}, { get: (_, name) => name });
@@ -32,6 +34,8 @@ const drafts = loadWithStubs<object>(new URL("../src/stores/window-drafts.ts", i
   "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "signed-out", AUTH_SESSION_MARK_KEY: "mark" },
 });
 
+const lastGit = new Map<string, object>();
+
 async function openWindow(world: World) {
   const { changed = [], unticked = [], git, list, project = "p", folder = "/garden", gh = true } = world;
   const commits: (string[] | null)[] = [];
@@ -42,6 +46,7 @@ async function openWindow(world: World) {
     changed: changed.length, leftOut: 0, large: [], secret: [], hidden: 0, identity: true,
     last: { subject: "Earlier commit" }, ...git,
   };
+  if (!world.reading) lastGit.set(project, { ...state });
   const { CreatePullDialog } = loadWithStubs<{ CreatePullDialog: () => unknown }>(
     new URL("../src/features/chat/components/create-pull-dialog.tsx", import.meta.url),
     {
@@ -67,9 +72,10 @@ async function openWindow(world: World) {
         getProjectChanges: list ?? (async () => ({ repo: true, changes: changed, truncated: false })),
       },
       "../api/project-git-api": {
-        getGitState: async () => ({ state }),
+        getGitState: async () => ({ state: { ...state } }),
         getPullTarget: async () => ({ defaultBranch: "main", repository: null }),
         gitCommit: async (_: string, { paths }: { paths: string[] | null }) => {
+          if (world.commits === false) throw new Error();
           commits.push(paths);
           Object.assign(state, { head: `${state.head}+`, changed: 0 });
         },
@@ -90,8 +96,9 @@ async function openWindow(world: World) {
         useChatProjects: () => ({ projects: [{ id: project, workingFolder: folder }] }),
       },
       "../stores/pull-request-store": {
+        lastGit,
         usePullStore: Object.assign(
-          (pick: (all: object) => unknown) => pick({ writing: project, kind: "create", opened: state }),
+          (pick: (all: object) => unknown) => pick({ writing: project, kind: "create" }),
           { setState() {} },
         ),
       },
@@ -99,7 +106,7 @@ async function openWindow(world: World) {
       "./git-common": {
         LoadFailed: "LoadFailed",
         useGitAction: () => ({ busy: false, act: (run: () => Promise<unknown>) => run().catch(() => {}) }),
-        useGitState: () => ({ state }),
+        useGitState: () => ({ state: world.reading ? null : state }),
         useUnticked: (pick: (all: object) => unknown) => pick({ [untickedPlace(project, folder)]: { paths: unticked } }),
       },
       "./git-dock": names,
@@ -230,6 +237,25 @@ test("GitHub's page gets the description, and the window keeps it until the bran
   const again = await openWindow({ gh: false, signedIn: false });
   await again.submit();
   assert.equal(await textIn({ git: { head: "b" } }), TEXT, "a refused push has sent nothing");
+});
+
+test("a kept description shows, and is not typed over, while Git is still being read", async () => {
+  const changed = files("one.txt");
+  const made = { git: { branch: "water-twice" } };
+  const worlds: [World, World][] = [
+    [{ changed, gh: false }, {}],
+    [{ git: MAIN, changed, gh: false }, made],
+    [{ git: MAIN, changed, signedIn: false }, made],
+    [{ git: MAIN, changed, commits: false }, made],
+  ];
+  for (const [world, after] of worlds) {
+    await (await write(world)).submit();
+    const again = await openWindow({ reading: true });
+    assert.equal(again.text(), TEXT, JSON.stringify(world));
+    await again.write(`${TEXT}!`);
+    assert.equal(await textIn(after), `${TEXT}!`);
+    await (await openWindow(after)).cancel();
+  }
 });
 
 test("GitHub's address carries the description only when there is one and it fits", () => {

@@ -26,18 +26,18 @@ function save(key: string, value: unknown): void {
   }
 }
 
+export const lastGit = new Map<string, GitState>();
+
 const savedDismissed = load(DISMISSED_KEY);
 
 export const usePullStore = create<{
   kind: PullKind;
   dismissed: string[];
   writing: string | null;
-  opened: GitState | null;
 }>(() => ({
   kind: PULL_KINDS.find((kind) => kind === load(KIND_KEY)) ?? "create",
   dismissed: Array.isArray(savedDismissed) ? savedDismissed : [],
   writing: null,
-  opened: null,
 }));
 
 export function setPullKind(kind: PullKind): void {

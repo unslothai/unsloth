@@ -33,7 +33,7 @@ import {
 } from "../api/project-git-api";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { branchNameFor, commitChoice, githubRepository, newPullUrl, untickedPlace } from "../lib/git-actions";
-import { type PullKind, usePullStore } from "../stores/pull-request-store";
+import { type PullKind, lastGit, usePullStore } from "../stores/pull-request-store";
 import { useFilesProjectTurns } from "./chat-files-menu";
 import { LoadFailed, useGitAction, useGitState, useUnticked } from "./git-common";
 import { IdentityForm } from "./git-dock";
@@ -59,6 +59,7 @@ type Draft = { title: string; body: string; branch: string; commit: boolean; pat
 async function latest(projectId: string): Promise<GitState> {
   const { state, refused } = await getGitState(projectId);
   if (!state) throw refused ?? new Error();
+  lastGit.set(projectId, state);
   return state;
 }
 
@@ -72,6 +73,7 @@ async function send(
   const { defaultBranch } = await getPullTarget(projectId);
   if (state.mainBranch || state.branch === defaultBranch) {
     await gitSwitch(projectId, { name: draft.branch, create: true });
+    lastGit.set(projectId, { ...state, branch: draft.branch, mainBranch: false });
     onBranch(draft.branch);
   }
   if (draft.commit && state.changed > state.leftOut)
@@ -124,7 +126,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const list = read?.of === turns ? read.list : undefined;
   const chat = useAuiState(({ threadListItem }) => threadListItem.title);
   const { busy, act } = useGitAction();
-  const at = usePullStore(({ opened }) => state ?? opened);
+  const at = state ?? lastGit.get(projectId);
   // Set once something is typed: the text stays in the window when the branch changes outside.
   const [on, setOn] = useState<string | null>(null);
   const draftKey = (branch?: string | null) => `pull:${JSON.stringify([projectId, folder, branch])}`;
