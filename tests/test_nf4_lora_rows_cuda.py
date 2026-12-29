@@ -380,7 +380,7 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
             range(1, 65)
         )
         assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == list(range(2, 65))
-        assert rows(1) == list(range(2, 33)) and rows(1, lora = False) == list(range(2, 65))
+        assert rows(1) == rows(1, lora = False) == list(range(2, 33))
         assert rows(1, env = "0") == rows(1, False, "0") == []
         assert rows(5) == rows(5, lora = False) == []
         assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))

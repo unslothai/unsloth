@@ -21,7 +21,7 @@ MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where whole steps were timed: (with LoRA, the base alone).
-_ROWS = {75: (32, 64), 80: (32, 64), 86: (32, 64), 89: (32, 64), 120: (32, 64)}
+_ROWS = {75: (32, 64), 80: (32, 32), 86: (32, 64), 89: (32, 64), 120: (32, 64)}
 # Fewest rows, in the same pairs: with fewer, base and LoRA one by one, or bitsandbytes, are as fast.
 _LEAST = {75: (2, 2), 80: (2, 2), 86: (1, 1), 89: (1, 3), 120: (2, 2)}
 _FAILED = []
