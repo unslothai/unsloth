@@ -970,7 +970,9 @@ export function ChatSettingsPanel({
     ];
     setCustomPresets(merged);
     // As a pick does: drop the hand edits filed under the loaded model, or Default replays them.
-    setParams(saved, { fromPreset: true, pinsSampling: true });
+    // fromPresetSave: an explicit save is a global act — its prompt must also
+    // reach the global defaults new chats read, not only this thread's copy.
+    setParams(saved, { fromPreset: true, pinsSampling: true, fromPresetSave: true });
     setActivePreset(saveName);
     setActivePresetSource("custom");
     setPresetNameInput(saveName);
