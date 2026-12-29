@@ -855,11 +855,9 @@ def test_numeric_match_reads_latex_digit_group_commas_in_plain_fractions():
 @pytest.mark.parametrize("mode", ["auto", "last_number"])
 def test_numeric_match_does_not_grade_a_base_n_answer_by_its_base(mode):
     spec = {"type": "numeric_match", "extract": mode}
-    # The six base-n answers of MATH-500.
     answers = ["4210_{5}", "204_5", "4343_6", "52_8", "40_9", "2516_8"]
     boxed = [rf"\boxed{{{answer}}}" for answer in answers]
     assert _score(spec, boxed, answers) == [1] * 6
-    # Other digits in the same base used to score 1, because only the base was compared.
     wrong = ["4211_{5}", "304_5", "1_6", "8", "41_9", "1234_8"]
     assert _score(spec, wrong, answers) == [0] * 6
     assert _score(spec, ["2516_7", "2516_{ 7 }", "3_7 = 2516", "3_7 = 2516_8"], ["2516_8"] * 4) == [

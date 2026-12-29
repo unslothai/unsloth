@@ -262,7 +262,6 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
-# "2516_8" is 2516 in base 8, so the answer is 2516 and not 8. A subscript on a name (x_1) stays.
 _BASE_SUBSCRIPT = _re.compile(
     r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)_(?:\{\s*(\d{1,2})\s*\}|(\d{1,2})(?!\w))"
 )
