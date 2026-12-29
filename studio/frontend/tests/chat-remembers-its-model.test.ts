@@ -366,8 +366,9 @@ test("the automatic switch runs once per chat open", () => {
     active: true,
     resident: false,
     writePending: false,
-    loadedTarget: modelA as typeof modelA | null,
+    loadedTarget: modelA as { modelId: string; ggufVariant: string | null } | null,
     modelLoading: false,
+    loadsEnded: 0,
   });
   let step = stepChatModelAutoSwitch({ settled: false }, open("a"));
   assert.deepEqual(step.switchTo, modelA);
@@ -407,8 +408,17 @@ test("the automatic switch runs once per chat open", () => {
 
   step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), modelLoading: true });
   assert.equal(step.switchTo, null);
-  step = stepChatModelAutoSwitch(step.state, open("a"));
+  step = stepChatModelAutoSwitch(step.state, { ...open("a"), loadsEnded: 1 });
+  assert.deepEqual(step.switchTo, modelA);
+
+  // A connected model does not displace the load, but the load takes the selection when it ends.
+  const cloud = { modelId: "external::openai::gpt", ggufVariant: null };
+  step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), loadedTarget: cloud, modelLoading: true });
+  assert.deepEqual(step.switchTo, cloud);
+  step = stepChatModelAutoSwitch(step.state, { ...open("a"), loadedTarget: cloud });
   assert.equal(step.switchTo, null);
+  step = stepChatModelAutoSwitch(step.state, { ...open("a"), loadedTarget: cloud, loadsEnded: 1 });
+  assert.deepEqual(step.switchTo, cloud);
 
   step = stepChatModelAutoSwitch({ settled: false }, open("a"));
   step = stepChatModelAutoSwitch(step.state, { ...open("a"), active: false });
@@ -458,16 +468,16 @@ test("adopting a chat's connected Kimi model keeps its restored Search and Think
 
 test("the automatic switch only adopts a slot, it never reaches /load", () => {
   const auto = slice(page, "const handleAutoSwitchToChatModel", "\n  );\n");
-  assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
+  assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,\s*stillWanted: wanted,/);
   assert.match(
     auto,
-    /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return persistChatModelSelection\.whenSettled\(openThreadId\);\s*\}\s*handleCheckpointChange\(/,
+    /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return persistChatModelSelection\.whenSettled\(openThreadId\);\s*\}\s*const wanted = /,
   );
   assert.match(
     notice,
     /if \(deferred\) \{\s*const retry = \{ threadId, settled: false \};\s*autoSwitchRef\.current = retry;\s*void deferred\.then\(\(\) => \{\s*if \(autoSwitchRef\.current === retry\) setRetryTick\(\(tick\) => tick \+ 1\);/,
   );
-  assert.match(notice, /\[active, threadId, resident, loadedTarget, onAutoSwitch, retryTick\]/);
+  assert.match(notice, /\[active, threadId, resident, loadedTarget, onAutoSwitch, retryTick, loadsEnded\]/);
   assert.match(page, /const userPick = !meta\?\.adoptOnly;\s*if \(userPick\) localPicksInFlightRef\.current \+= 1;/);
   assert.match(
     page,
@@ -475,7 +485,7 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   );
   assert.match(
     auto,
-    /stillWanted: \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*localPicksInFlightRef\.current === 0 &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\),/,
+    /const wanted = \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*\(isExternalModelId\(target\.modelId\) \|\| localPicksInFlightRef\.current === 0\) &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\);\s*const adopted = handleCheckpointChange\(/,
   );
   assert.match(auto, /const picks = picksAtOpenRef\.current;/);
   assert.match(
@@ -511,8 +521,11 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(select, /const mayReachHub =\s*!adoptOnly &&/);
   assert.match(
     page,
-    /meta\?\.adoptOnly &&\s*\(isNpuModelId\(value\) \|\|\s*\(isExternalModelId\(value\) &&\s*\(modelOperationInProgress \|\|\s*loadingModel \|\|\s*meta\.stillWanted\?\.\(\) === false\)\)\)\s*\) \{\s*return;\s*\}/,
+    /meta\?\.adoptOnly &&\s*\(isNpuModelId\(value\) \|\| \(isExternalModelId\(value\) && meta\.stillWanted\?\.\(\) === false\)\)\s*\) \{\s*return;\s*\}/,
   );
+  // An automatic switch to a connected model never cancels a load.
+  assert.match(page, /const externalIntentId = besideLoad \? null : invalidatePendingModelSelection\(\);/);
+  assert.match(page, /if \(isActiveModelLoad && externalIntentId !== null\) \{\s*void cancelLoadingForReplacement\(externalIntentId\)/);
   assert.ok(
     page.indexOf("(isNpuModelId(value) ||") < page.indexOf("void loadNpuModel(value"),
   );
