@@ -1391,6 +1391,34 @@ def _cancelled(
     download_manifest.write_cancel_marker("model", repo, key, "http")
 
 
+def test_a_chat_file_beside_audio_needs_its_projector(hub, monkeypatch):
+    from hub.services.models import gguf_variants as gv
+
+    repo = "community/Mixed-GGUF"
+    snap = _snapshot(hub, repo)
+    _put(snap, "audio-Q8_0.gguf", _gguf_bytes(family = "kokoro_tts"))
+    chat = _put(snap, "chat-Q8_0.gguf", _gguf_bytes(arch = "llama"))
+    projector = "mmproj-F16.gguf"
+    files = [*acm._cached_listing(repo, ""), RepoFile(projector, 7)]
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setattr(acm, "_hub_listing", lambda *_: files)
+    monkeypatch.setattr(acm, "read_remote_header", lambda *a, **kw: None)
+    for ready in (False, True):
+        if ready:
+            _put(snap, projector, b"x" * 7)
+        acm.forget()
+        audio = asyncio.run(gv._audio_cpp_variants_answer(repo, None, False))
+        collapsed = audio.response.variants[0].model_copy(update = {"quant": "Q8_0"})
+        listing = gv.VariantsAnswer(
+            audio.response.model_copy(update = {"variants": [collapsed]}), None
+        )
+        combined = gv._beside_audio_rows(listing, audio).response
+        row = next(r for r in combined.variants if r.filename == chat.name)
+        assert row.downloaded == ready
+        assert (row.quant in combined.loadable_variants) == ready
+        assert row.download_size_bytes == chat.stat().st_size + 7
+
+
 def _rows(repo_id, offline = False):
     from hub.services.models import gguf_variants as gv
 
