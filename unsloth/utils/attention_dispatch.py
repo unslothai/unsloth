@@ -365,7 +365,6 @@ def _cudnn_first_eager(*args, **kwargs):
 
 
 def _is_out_of_memory(error):
-    """Also CUDA's own error (torch.AcceleratorError), which a card without a free byte gives instead."""
     return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
 
 
