@@ -27,6 +27,7 @@ export type SpeakerModelRun = {
   runtime: ChatRuntime;
   meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
   chatModel?: { checkpoint: string; variant: string | null };
+  matchedAssignment?: boolean;
   /** Slot name the status check confirmed; the store's may be stale. */
   served?: string;
   status?: InferenceStatusResponse;
@@ -205,7 +206,7 @@ export async function speakerModelRun(
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
   if (route.kind === "chat") {
     await restoreChat();
-    return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+    return quiet ? { runtime } : { runtime, meta: { model: chatLabel }, matchedAssignment: chosen?.preferred === false };
   }
   if (route.kind === "external") {
     return {

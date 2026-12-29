@@ -480,7 +480,7 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(page, /const userPick = !meta\?\.adoptOnly;\s*if \(userPick\) localPicksInFlightRef\.current \+= 1;/);
   assert.match(
     page,
-    /await stageOrLoad\(selection\);\s*\}\)\(\)\.finally\(\(\) => \{\s*if \(userPick\) localPicksInFlightRef\.current -= 1;\s*\}\);/,
+    /await stageOrLoad\(selection\);\s*\}\)\(\)\.finally\(\(\) => \{\s*if \(userPick\) localPicksInFlightRef\.current -= 1;\s*endPick\(\);\s*\}\);/,
   );
   assert.match(
     auto,
