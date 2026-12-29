@@ -149,7 +149,6 @@ _QUESTION_URL = re.compile(
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
-# A longer message, or one with several lines, doesn't count as naming a website.
 _MAX_NAMING_CHARS = 300
 # Twice what the longest chat costs, so a model with an unknown window gets the answer whole.
 _MAX_CONTEXT_PROMPT_COST = 144_000
@@ -390,18 +389,6 @@ def _typed_text(message: dict) -> str:
     return content_to_text(message.get("content")).strip()
 
 
-def _naming_messages(run: dict) -> str:
-    by_id = {message["id"]: message for message in list_chat_messages(run["threadId"])}
-    texts: list[str] = []
-    message = by_id.pop(run["userMessageId"], None)
-    while message is not None:
-        text = _typed_text(message) if message.get("role") == "user" else ""
-        if len(text) <= _MAX_NAMING_CHARS and len(text.splitlines()) == 1:
-            texts.append(text)
-        message = by_id.pop(message.get("parentId"), None)
-    return "\n".join(texts)
-
-
 def _agreed_site(account_id: str, run: dict, named_in: str, refused: list[str], host: str) -> bool:
     if network_requests.granted(account_id, run["threadId"], host, "clicked"):
         return True
@@ -421,6 +408,8 @@ def _research_question_context(
     user_message_id: str,
     override: str = "",
     text_of: Callable[[dict], str] = _extract_text,
+    *,
+    naming_messages: list[str] | None = None,
 ) -> tuple[str, str, str]:
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
@@ -441,6 +430,13 @@ def _research_question_context(
         ancestors.append(parent)
         parent_id = parent.get("parentId")
     ancestors.reverse()
+
+    if naming_messages is not None:
+        for message in (*ancestors, user):
+            if message.get("role") == "user":
+                text = _typed_text(message)
+                if len(text) <= _MAX_NAMING_CHARS and len(text.splitlines()) == 1:
+                    naming_messages.append(text)
 
     remaining = _MAX_CONTEXT_CHARS
     whole = False
@@ -3142,18 +3138,15 @@ class ResearchSupervisor:
         page_notes: dict[str, int] = {}
         completed_steps = 0
         step_error = ""
+        naming_messages: list[str] = []
         question, conversation_context, user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
             str(run["config"].get("question") or ""),
+            naming_messages = None if run["config"].get("viaApiKey") else naming_messages,
         )
-        agreed_site = partial(
-            _agreed_site,
-            current_account_id(),
-            run,
-            await asyncio.to_thread(_naming_messages, run),
-        )
+        agreed_site = partial(_agreed_site, current_account_id(), run, "\n".join(naming_messages))
         not_opened: list[str] = []
         changed: dict[tuple[str, str], str] = {}
         made: dict[str, str] = {}

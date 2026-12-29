@@ -15,7 +15,6 @@ import pytest
 from core import research_runs as worker
 from core.inference import tools
 from core.inference.llama_keepwarm import unattended_activity
-from core.inference.network_gate import user_named_host
 from state import network_requests
 from storage import research_runs_db as research_db
 from storage import studio_db
@@ -427,5 +426,6 @@ def test_a_run_remembers_that_a_script_started_it(web, script, retried):
     ],
 )
 def test_a_site_counts_as_named_as_it_does_in_chat(text, named):
+    from core.inference.network_gate import user_named_host
     assert user_named_host("www.iana.org", text) is named
     assert user_named_host("iana.org", text) is named

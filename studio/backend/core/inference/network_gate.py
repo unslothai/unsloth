@@ -15,7 +15,6 @@ ASK_TIMEOUT_SECONDS = 300.0
 
 
 def user_named_host(host: str, text: str) -> bool:
-    # Keep in step with userNamedHost on the page. It can ask about bücher.example, a run cannot.
     bare = host.removeprefix("www.")
     try:
         written = bare.encode("ascii").decode("idna")
