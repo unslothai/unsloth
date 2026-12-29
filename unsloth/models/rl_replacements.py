@@ -3474,23 +3474,23 @@ def _unsloth_grpo_video_batch(
     prompts,
     images = None,
 ):
-    trainer.__dict__.pop("_unsloth_video_prompts", None)
-    held = trainer.__dict__.pop("_unsloth_video_batch", None)
-    if held is not None and held[0] is prompts and images is None:
-        return held[1]
+    made = trainer.__dict__.pop("_unsloth_video_rollout", (None, None))[1]
+    if made is not None and not any(images or ()):
+        return made
     return _unsloth_grpo_video_inputs(trainer, prompts, images)
 
 
 def _unsloth_grpo_generate_videos(trainer, input_ids):
-    prompts = getattr(trainer, "_unsloth_video_prompts", None)
-    if prompts is None:
+    rollout = getattr(trainer, "_unsloth_video_rollout", None)
+    if rollout is None:
         return {}
+    prompts = rollout[0]
     videos = _unsloth_grpo_video_inputs(trainer, prompts)
     if videos is None:
         return {}
     if len(prompts) != input_ids.shape[0]:
         raise NotImplementedError("Unsloth: GRPO does not support videos together with tools yet.")
-    trainer._unsloth_video_batch = (prompts, videos)
+    rollout[1] = videos
     made = {k: v for k, v in videos.items() if k not in ("num_videos", "video_bank_rows")}
     rows = videos.get("video_bank_rows", None)
     if rows is not None:
@@ -4620,7 +4620,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         _cleaned = "        prompts = _unsloth_grpo_clean_video_prompts(prompts, self)\n"
         function = function.replace(
             _cleaned,
-            _cleaned + "        self._unsloth_video_prompts = prompts\n",
+            _cleaned + "        self._unsloth_video_rollout = [prompts, None]\n",
         )
         function = function.replace(
             "_unsloth_video_kwargs = _unsloth_grpo_video_inputs(",
@@ -4638,7 +4638,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         )
         if (
             _scored != function.count("self._get_per_token_logps_and_entropies(")
-            or "self._unsloth_video_prompts = prompts\n" not in function
+            or "self._unsloth_video_rollout = [prompts, None]\n" not in function
             or "forward_kwargs = dict(_unsloth_video_kwargs or {})" not in function
         ):
             _warn_grpo_video_patch("the scoring call")

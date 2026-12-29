@@ -263,7 +263,7 @@ def test_the_trl_trainer_gets_the_videos_merged_into_its_forward_kwargs():
     assert "prompts = _unsloth_grpo_clean_video_prompts(prompts, self)" in patched
     if listed:
         assert "_unsloth_video_kwargs = _unsloth_grpo_video_batch(" in patched
-        assert patched.count("self._unsloth_video_prompts = prompts\n") == 1
+        assert patched.count("self._unsloth_video_rollout = [prompts, None]\n") == 1
         calls = patched.count("self._get_per_token_logps_and_entropies(")
         assert calls == patched.count("**forward_kwargs,") == 3
         assert patched.index("forward_kwargs = dict(_unsloth_video_kwargs or {})") < patched.index(

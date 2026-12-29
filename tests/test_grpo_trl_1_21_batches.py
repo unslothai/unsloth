@@ -170,7 +170,7 @@ def _video_trainer(prompts):
         processing_class = _Videos(),
         use_vllm = False,
         accelerator = types.SimpleNamespace(device = torch.device("cpu")),
-        _unsloth_video_prompts = prompts,
+        _unsloth_video_rollout = [prompts or [], None],
     )
 
 
@@ -178,20 +178,21 @@ def _video_prompts(names):
     return [[dict(role = "user", content = [dict(type = "video", video = name)])] for name in names]
 
 
-def test_generation_gets_the_videos_of_every_row_and_scoring_the_same_ones():
+@pytest.mark.parametrize("images", [None, [None, [], None, []]])
+def test_generation_gets_the_videos_of_every_row_and_scoring_the_same_ones(images):
     prompts = _video_prompts("aabb")
     trainer = _video_trainer(prompts)
     made = R._unsloth_grpo_generate_videos(trainer, torch.zeros(4, 3, dtype = torch.long))
     rows = made["pixel_values_videos"].view(4, 4).tolist()
     assert rows == [[0, 1, 2, 3]] * 2 + [[4, 5, 6, 7]] * 2 and len(made["video_grid_thw"]) == 4
     assert not {"num_videos", "video_bank_rows"} & set(made)
-    scored = R._unsloth_grpo_video_batch(trainer, prompts)
+    # TRL rebuilds the prompts of a batch with a picture column.
+    scored = R._unsloth_grpo_video_batch(trainer, [list(prompt) for prompt in prompts], images)
     assert scored["num_videos"] == [1] * 4 and trainer.processing_class.calls == 1
     assert not [name for name in vars(trainer) if name.startswith("_unsloth_video")]
-    R._unsloth_grpo_video_batch(trainer, prompts)
-    trainer._unsloth_video_batch = (prompts, scored)
+    # The next rollout never reads the last one.
     assert R._unsloth_grpo_video_batch(trainer, _video_prompts("cc"))["num_videos"] == [1, 1]
-    assert trainer.processing_class.calls == 3
+    assert trainer.processing_class.calls == 2
 
 
 @pytest.mark.parametrize(
