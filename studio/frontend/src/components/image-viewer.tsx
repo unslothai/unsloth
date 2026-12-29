@@ -47,16 +47,19 @@ type ImageViewerState = {
 
 let edits: ViewerImage[] = [];
 
-type Place = { put: NonNullable<ViewerImage["replace"]>; holds: string };
+type Place = { put: NonNullable<ViewerImage["replace"]>; holds: string; edits: number; named: number };
 const places = new Map<string, Place>();
 export const isInMessage = (key: string): boolean => places.has(key);
 
 /** Resolves to a function that takes the key of the edit in the viewer, unless no message holds the picture. */
 export async function placeEdit(from: string, edit: PictureEdit): Promise<((key: string) => void) | undefined> {
   const place = places.get(from);
-  if (!place || !(await place.put(edit))) return;
+  if (!place) return;
+  const turn = ++place.edits;
+  if (!(await place.put(edit))) return;
   return (key) => {
-    place.holds = key;
+    // An older edit can be saved after a newer one took its place.
+    if (turn > place.named) Object.assign(place, { holds: key, named: turn });
     places.set(key, place);
   };
 }
@@ -91,7 +94,7 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
     if (images.length === 0) return;
     const opened = images[Math.min(Math.max(index, 0), images.length - 1)];
     const all = withEdits(images);
-    for (const { key, replace } of images) if (replace) places.set(key, { put: replace, holds: key });
+    for (const { key, replace } of images) if (replace) places.set(key, { put: replace, holds: key, edits: 0, named: 0 });
     set({ images: all, index: all.indexOf(opened), open: true });
   },
   close: () => set({ images: [], index: 0, open: false }),

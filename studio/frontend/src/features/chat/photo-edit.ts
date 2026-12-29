@@ -53,7 +53,7 @@ export async function replacePhoto(
     if (made instanceof File) return made;
     const { type } = made;
     let edited = new File([made], name.replace(/\.[^.]*$/, "") + (type === "image/jpeg" ? ".jpg" : type.replace("image/", ".")), { type });
-    if (type !== "image/jpeg" && (asJpeg || made.size > limit)) edited = await normalizeChatImage(edited, "image/jpeg");
+    if (made.size > limit || (asJpeg && type !== "image/jpeg")) edited = await normalizeChatImage(edited, "image/jpeg");
     if (!original) editedPhotos.add(edited);
     return edited;
   });

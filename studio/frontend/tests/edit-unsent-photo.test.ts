@@ -100,8 +100,9 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}) {
   const server = { save: async (picture: Blob): Promise<Blob> => picture };
   const canvas = { encode: async (image: string, type: string): Promise<Blob> => new Blob([image], { type }) };
   const gallery = new Map<string, Blob>();
+  let saves = 0;
   const keep = async (text: string, workflow: string) => {
-    const id = `g${gallery.size + 1}`;
+    const id = `g${++saves}`;
     gallery.set(id, await server.save(new Blob([text], { type: "image/png" })));
     return { id, url: id, workflow };
   };
@@ -154,11 +155,10 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}) {
   const edit = async (at: number, image: string, workflow = "resize") => {
     const key = barKey(at);
     const onEdited = (made: object, _: boolean, from: string) => state().add(from, jobs.galleryViewerImage(made));
-    const leave = jobs.setEditHost({ key, onEdited });
+    jobs.setEditHost({ key, onEdited });
     // As `keep` in image-edit-bar.tsx.
     const placed = await viewer.placeEdit(key, { picture: (type) => canvas.encode(image, type), cutout: workflow === "cutout" });
     const done = await jobs.keepCopy(key, { image, workflow, prompt: "" }, placed);
-    leave();
     await settled();
     return done;
   };
@@ -277,6 +277,28 @@ test("deleting an edit in the viewer puts back the picture it was made from", as
   assert.equal(await remove("g3"), "photo");
 });
 
+test("deleting an older crop that was saved last leaves the newer one in the message", async (t) => {
+  const { box, open, state, server, edit, holds } = page(t);
+  const saved: (() => void)[] = [];
+  server.save = (picture) => new Promise((resolve) => saved.push(() => resolve(picture)));
+  await box.addAttachment(png("address"));
+  open();
+  const older = edit(0, "first crop");
+  await settled();
+  const newer = edit(0, "second crop");
+  await settled();
+  saved[1]!();
+  await newer;
+  saved[0]!();
+  await older;
+  state().drop("image:g1");
+  await settled();
+  assert.deepEqual(await holds(), ["second crop"]);
+  state().drop("image:g2");
+  await settled();
+  assert.deepEqual(await holds(), ["address"]);
+});
+
 test("changing a sent question sends the edit as a file of its own and leaves the first wording alone", async (t) => {
   const { box, open, state, hold, edit, holds, send, sent, questions, thread } = page(t);
   await box.addAttachment(png("table"));
@@ -317,6 +339,8 @@ test("an edited JPEG goes back as JPEG unless its background was cut out, and no
   canvas.encode = async (_, type) => new Blob([new Uint8Array(images.MAX_CHAT_IMAGE_BYTES + 1)], { type });
   await edit(1, "large", "markup");
   assert.equal(name(), "IMG_1.jpg image/jpeg");
+  await edit(1, "large again", "markup");
+  assert.ok(box.getState().attachments[0]!.file!.size <= images.MAX_CHAT_IMAGE_BYTES, "a JPEG too");
 });
 
 test("a photo for MCP tools can be edited, and a crop that can't be saved is still sent", async (t) => {
@@ -471,7 +495,11 @@ test("an edit that can't be made ready for the message is a failed edit, not a f
   const { box, open, state, canvas, edit, holds } = page(t, { mcpToolOnlyEnabled: async () => true });
   await box.addAttachment(new File(["photo"], "photo.jpg", { type: "image/jpeg" }));
   open();
-  canvas.encode = async (_, type) => new Blob([new Uint8Array(10 * 1024 * 1024 + 1)], { type });
+  const { document } = globalThis;
+  const canvasOf = document.createElement;
+  const large = async (_: string, type: string) => new Blob([new Uint8Array(10 * 1024 * 1024 + 1)], { type });
+  document.createElement = (() => ({ ...canvasOf("canvas"), toBlob: (done: (blob: Blob) => void, type: string) => void large("", type).then(done) })) as never;
+  canvas.encode = large;
   await assert.rejects(edit(0, "too large"), /10 MB/);
   canvas.encode = async (_, type) => new Blob([], { type });
   await assert.rejects(edit(0, "unreadable"), /Could not read/);
