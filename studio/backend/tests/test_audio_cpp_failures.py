@@ -196,7 +196,6 @@ MEASURED_PEAKS = [
     ("stable_audio", 2358473088, 2.8, 2.54),
     ("stable_audio", 3582601408, 5.27, 5.34),
     ("stable_audio", 5834365856, 7.3, 9.48),
-    # A 300-word script; LONG_SCRIPT_PEAKS has 600 words.
     ("vibevoice", 3224706114, 5.7, 5.67),
     ("vibevoice", 5420026434, 7.75, 7.72),
     ("vibevoice", 10581659618, 15.3, 15.76),
@@ -259,7 +258,6 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
     assert af.estimate_resident_gb(12 * gb, "vibevoice") == 31.5
 
 
-# VibeVoice package bytes, worst peak at 600 words on CUDA or Vulkan (GiB).
 LONG_SCRIPT_PEAKS = [(3224706114, 7.8), (5420026434, 9.76), (10581659618, 20.39)]
 
 
@@ -284,7 +282,6 @@ def test_vibevoice_warns_until_600_words_fit_with_and_without_cloning(size_bytes
     assert af.long_script_warning(replace(model, family = "neutts"), 1.0) is None
 
 
-# VibeVoice package bytes, words, cloning from a 30 s clip, CUDA peak (GiB).
 @pytest.mark.parametrize(
     "size_bytes, words, cloning, peak",
     [
@@ -308,7 +305,6 @@ def test_vibevoice_only_suggests_script_lengths_that_fit(size_bytes, words, clon
         return int(found[1]) if found else 0
 
     assert suggested(peak) < words
-    # The margin costs length, but a usable one must remain.
     assert suggested(peak + 1.5) >= words - 50
 
 
@@ -329,7 +325,6 @@ def test_vibevoice_out_of_memory_suggests_a_shorter_script():
     on_cpu = af.classify_audio_cpp_failure(text, backend = "cpu", model = model, runtime_status = 500)
     assert on_cpu.extras == {"device": "cpu"}
     assert "try shorter ones" in on_cpu.message and "GPU" not in on_cpu.message
-    # A load has no script yet.
     loading = af.classify_audio_cpp_failure(text, backend = "cuda", model = model)
     assert "shorter" not in loading.message
     other = af.classify_audio_cpp_failure(text, backend = "cuda", model = _model(), runtime_status = 500)

@@ -168,7 +168,6 @@ def test_with_nothing_to_unload_the_refusal_reads_the_cards_free_memory(monkeypa
         ("neutts", 3, 7.3, False),
         ("vibevoice", 3, 7.3, True),
         ("vibevoice", 3, 6.5, False),
-        # #22043: VibeVoice 7B Q8_0 on a 24 GB card with 20.3 GB free.
         ("vibevoice", 9.855, 20.3, True),
         ("vibevoice", 9.855, 16.4, False),
         ("qwen3_tts", 1.854, 7.17, True),
@@ -220,7 +219,6 @@ def test_the_long_script_warning_reads_the_memory_left_after_the_load(
 ):
     model = dataclasses.replace(_model(sizes = (3,)), family = family)
     config = SimpleNamespace(audio_cpp = model)
-    # The preflight counted 24 GB as reclaimable, but the handoff kept the other model.
     placement = ri._LoadPlacement(None, gpus, False, False, 6.6, {0: 24.0})
     entry = {"audio_type": "audiocpp_tts", "audio_cpu": on_cpu}
     backend = SimpleNamespace(active_model_name = model.id, models = {model.id: entry})

@@ -163,7 +163,6 @@ _MEASURED_PROFILES = {
     # 0.6B has its own line: one shared with 1.7B overestimates it for 8 GB cards.
     "qwen3_tts": ((0.98, 5.16, 2.35), (1.5, 4.44, 4.3)),
     "stable_audio": (1.5, 1.17, 5.5),
-    # Covers a 300-word script, on Vulkan too; long_script_warning handles longer ones and cloning.
     "vibevoice": ((1.01, 3.6, 5.1), (1.67, 0.21, 9.86)),
     # Also covers Vulkan, so voxcpm2 has no entry there.
     "voxcpm2": (2.2, 4.7, 8.9),
@@ -189,9 +188,8 @@ _VULKAN_PROFILES = {
     "voxtral_tts": (1.7, -0.64, 7.5),
     "yue2": (1.2, 4.45, 7.1),
 }
-# Covers a 600-word script on CUDA and Vulkan.
 _LONG_SCRIPT_PROFILES = {"vibevoice": ((0.97, 5.8, 5.1), (1.84, 3.2, 9.86))}
-# What a 30 s voice clip, the longest the runtime reads, adds to either script length.
+# Extra memory for cloning from a 30 s clip, the longest the runtime reads.
 _VOICE_CLIP_PROFILES = {"vibevoice": ((0.0, 1.9, 5.1), (0.0, 3.6, 9.86))}
 # Far higher peaks on pre-Ampere NVIDIA cards, so these use the generic formula there.
 _NOT_BEFORE_AMPERE = frozenset({"yue2"})
@@ -270,7 +268,6 @@ def long_script_warning(model, free_gb: Optional[float]) -> Optional[str]:
         return None
 
     def words(available_gb):
-        # The peak is linear in the script length.
         fit = 300 + 300 * (available_gb - words_300_gb) / (words_600_gb - words_300_gb)
         return int(fit // 50) * 50
 
