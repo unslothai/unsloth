@@ -874,6 +874,13 @@ def test_numeric_match_does_not_grade_a_base_n_answer_by_its_base(mode):
     assert _score(spec, ["-101_2", "1,101_2", "10.1_2"], ["-101", "1101", "10.1"]) == [1] * 3
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number", "boxed"])
+def test_numeric_match_keeps_the_base_outside_a_box(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    replies = [r"\boxed{2516 _{8}}", r"\boxed{2516} _ 8", r"\boxed{2516}_{7}", r"\boxed{2516_7}"]
+    assert _score(spec, replies, ["2516_8"] * 3 + [r"\boxed{2516}_8"]) == [1, 1, 0, 0]
+
+
 def test_numeric_match_keeps_subscripts_that_are_not_a_base():
     completions = ["x_1 = 7", r"\log_2 8 = 3", "a_{10}", "x1_2", "7 = x_2"]
     assert _score({"type": "numeric_match"}, completions, ["7", "3", "10", "2", "2"]) == [1] * 5
