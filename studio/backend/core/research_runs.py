@@ -1484,20 +1484,27 @@ def _fit_attachments(
     limit = max(room, floor)
     while True:
         fitted = _bounded_synthesis_evidence(attachments, limit)
-        cost = _prompt_cost(fitted)
-        if limit <= floor or cost <= room:
+        if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
             break
         limit = max(floor, len(fitted) * room * 99 // (cost * 100))
-    free, most = (math.inf, room) if room > floor else (floor - len(fitted), passage_room)
-    low, more = 0, max(0, min(free, _MORE_PASSAGES_CHARS))
-    high = more
+    if not any(isinstance(note, tuple) and isinstance(note[-1], _Passages) for note in attachments):
+        return fitted
+    most = room if room > floor else passage_room
+    if most <= 0:
+        return fitted
+    high = _MORE_PASSAGES_CHARS
+    if room <= floor:
+        high = min(high, floor - len(fitted))
+    low, more = 0, high
     while low < high:
-        if _prompt_cost(_bounded_synthesis_evidence(attachments, limit, more)) <= most:
+        candidate = _bounded_synthesis_evidence(attachments, limit, more)
+        if _prompt_cost(candidate) <= most:
+            fitted = candidate
             low = more
         else:
             high = more - 1
         more = (low + high + 1) // 2
-    return _bounded_synthesis_evidence(attachments, limit, more)
+    return fitted
 
 
 def _fit_synthesis_context(
