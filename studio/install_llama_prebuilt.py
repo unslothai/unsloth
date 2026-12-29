@@ -7600,11 +7600,14 @@ def load_prebuilt_metadata(install_dir: Path) -> dict[str, Any] | None:
 
 def default_managed_llama_dir() -> Path:
     """The managed llama.cpp install root, mirroring setup.sh and the updater:
-    the UNSLOTH_LLAMA_CPP_PATH override, else <custom studio home>/llama.cpp,
-    else the legacy ~/.unsloth/llama.cpp."""
+    the UNSLOTH_LLAMA_CPP_PATH override, else $UNSLOTH_HOME/llama.cpp, else
+    <custom studio home>/llama.cpp, else the legacy ~/.unsloth/llama.cpp."""
     override = (os.environ.get("UNSLOTH_LLAMA_CPP_PATH") or "").strip()
     if override:
         return Path(override).expanduser()
+    master = (os.environ.get("UNSLOTH_HOME") or "").strip()
+    if master:
+        return Path(master).expanduser() / "llama.cpp"
     home = (os.environ.get("UNSLOTH_STUDIO_HOME") or os.environ.get("STUDIO_HOME") or "").strip()
     if home:
         root = Path(home).expanduser()

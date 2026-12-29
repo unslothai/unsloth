@@ -58,14 +58,7 @@ def encryption_available() -> bool:
 
 
 def import_jwt():
-    """HS256 needs no cryptography, so a refused one is hidden while PyJWT loads and counts as missing."""
-    try:
-        import jwt
-        return jwt
-    except ModuleNotFoundError:
-        raise
-    except ImportError as error:
-        _remember(error)
+    """HS256 needs no cryptography: hidden while PyJWT loads, it is not loaded before the first saved key."""
     loaded = {
         name: sys.modules.pop(name)
         for name in list(sys.modules)

@@ -755,15 +755,16 @@ def _gap_closed() -> bool:
 
 
 def _requeue(jobs: list) -> None:
+    from utils.account_context import run_as
     with _gap:
-        kept = {
-            (job[0].account_id, job[1]): job
-            for job in jobs
-            if (job[0].account_id, job[1]) not in _noted_branches and not (job[3] and job[3]())
-        }
-        merged = {**kept, **_noted_branches}
+        newer = list(_noted_branches.values())
         _noted_branches.clear()
-        _noted_branches.update(list(merged.items())[-_NOTED_MAX:])
+        _noted_branches.update(
+            ((job[0].account_id, job[1]), job) for job in jobs if not (job[3] and job[3]())
+        )
+        # As if the worker had not taken the jobs: a later step keeps the turns removed before it.
+        for account, *note in newer:
+            run_as(account, note_branch, *note)
 
 
 def _prewarm_jobs(jobs: list) -> None:
@@ -802,16 +803,25 @@ def _prewarm_thread(
         return
     model = config.effective_embedding_model()
     try:
-        if early:
+        if early or not _loaded(model):
             _early_loading.set()
             try:
-                if not embeddings.warm_if_cheap(model, lambda: _gap_closed() or stopped()):
-                    return
+                # Turns wait for their vectors: with little free memory too, as a question would load it.
+                warm = embeddings.warm_if_cheap(
+                    model, lambda: _gap_closed() or stopped(), any_memory = not early
+                )
             finally:
                 _early_loading.clear()
+            if not warm and (early or _gap_closed()):
+                return
         _prewarm_turns(thread_id, messages, stopped, model, early, evicted)
     except embeddings.EmbedderTimeoutError as exc:
         _rest_embedder(exc, model)
+    except Exception:
+        if not _loaded(model):
+            global _UNREACHABLE
+            _UNREACHABLE = True
+        raise
 
 
 def _prewarm_turns(
@@ -946,8 +956,9 @@ def archive_turns(
     branch: Optional[list[dict]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     rest_later: bool = False,
+    load: bool = False,
 ) -> int:
-    """rest_later: many missing vectors are left to the gap worker of `note_branch`.
+    """rest_later: many vectors, or all while the embedder is unloaded (unless ``load``), go to the gap worker.
     Returns how many evicted turns were newly written; idempotent by content hash."""
     if not thread_id or not evicted or not enabled():
         return 0
@@ -956,7 +967,7 @@ def archive_turns(
         return 0
     # Stays marked busy: another slot's stream ending must not restart the gap worker under it.
     with _busy(restart = False):
-        return _archive_turns(thread_id, evicted, live, branch, cancel_check, rest_later)
+        return _archive_turns(thread_id, evicted, live, branch, cancel_check, rest_later, load = load)
 
 
 def _message_key(message: dict) -> str:
@@ -1026,6 +1037,7 @@ def _archive_turns(
     cancel_check: Optional[Callable[[], bool]],
     rest_later: bool = False,
     vectors_only: bool = False,
+    load: bool = False,
 ) -> int:
     # The branch check needs the span from before _archivable drops messages.
     superseded = []
@@ -1038,7 +1050,7 @@ def _archive_turns(
         return 0
     try:
         return _archive_groups(
-            thread_id, groups, live, branch, cancel_check, rest_later, vectors_only
+            thread_id, groups, live, branch, cancel_check, rest_later, vectors_only, load
         )
     finally:
         if superseded:
@@ -1085,6 +1097,7 @@ def _archive_groups(
     cancel_check: Optional[Callable[[], bool]],
     rest_later: bool = False,
     vectors_only: bool = False,
+    load: bool = False,
 ) -> int:
     """vectors_only: gives stored turns the ready vectors and stores nothing new."""
     model = config.effective_embedding_model()
@@ -1101,7 +1114,8 @@ def _archive_groups(
     try:
         if cancel_check is not None and cancel_check():
             return 0
-        count = embeddings.token_counter(model)
+        cold = rest_later and not load and not _loaded(model)
+        count = None if cold else embeddings.token_counter(model)
         if vectors_only:
             count = _yielding(count)
         chunk_limit = None
@@ -1173,7 +1187,7 @@ def _archive_groups(
             elif not split(*entry) and vectors_only:
                 # The worker goes through the turns in this order.
                 break
-        if rest_later and skipped:
+        if rest_later and (skipped or (cold and waiting)):
             raise _LeftToTheGap
         for entry in waiting:
             if cancel_check is not None and cancel_check():
@@ -1522,6 +1536,7 @@ def _archive_turns_lexically(
             )
         return written
     except Exception:
+        globals()["_INGEST_FAILED"] = True
         logger.warning(
             "conversation_archive.lexical_ingest_failed thread_id=%s", thread_id, exc_info = True
         )
@@ -1549,6 +1564,18 @@ _INGEST_FAILED = False
 _UNREACHABLE = False
 
 
+def _loaded(model: str) -> bool:
+    return config.is_connection_model(model) or embeddings.backend_is_loaded(model)
+
+
+def _download_pending(model: str) -> bool:
+    try:
+        from utils.embedding_model_settings import get_stored_download_pending
+        return bool(get_stored_download_pending(model))
+    except Exception:
+        return False
+
+
 def degraded() -> bool:
     return _INGEST_FAILED
 
@@ -1559,7 +1586,7 @@ def known_degraded() -> bool:
 
 
 def reachable() -> bool:
-    """Encodes a non-empty string, as empty input upsets llama; callers memoise per fit."""
+    """Asks the embedder only if it is loaded, failed before or is still to be downloaded."""
     global _UNREACHABLE
     _UNREACHABLE = not _can_encode_and_store()
     return not _UNREACHABLE
@@ -1578,9 +1605,10 @@ def _can_encode_and_store() -> bool:
             conn.execute("CREATE TABLE IF NOT EXISTS _archive_write_probe(x)")
         finally:
             conn.rollback()
-        embeddings.embedding_identity(model)
-        embeddings.token_counter(model)("")
-        embeddings.encode(["x"], model_name = model, normalize = True)
+        if _loaded(model) or _UNREACHABLE or _download_pending(model):
+            embeddings.embedding_identity(model)
+            embeddings.token_counter(model)("")
+            embeddings.encode(["x"], model_name = model, normalize = True)
         return True
     except Exception as exc:
         _rest_if_hung(exc, model)
@@ -2934,6 +2962,36 @@ def _asks_by_words(conn, scope: str, query: str, on_branch) -> bool:
         left_behind |= good
 
 
+def _has_vectors(conn, scope: str, model: str) -> bool:
+    identity = embeddings.embedding_identity(model)
+    return any(
+        name is None or config.embedding_identity_matches(name, identity)
+        for name in store.embedding_models(conn, scope)
+    )
+
+
+def _give_vectors(conn, thread_id: str, scope: str, model: str) -> bool:
+    from utils.account_context import current_account
+
+    with _gap:
+        job = _noted_branches.get((current_account().account_id, thread_id))
+    evicted = job and job[5]
+    if not evicted or _resting():
+        return False
+    many = sum(message.get("role") == "user" for message in evicted[0]) > _QUESTION_MAX_TURNS
+    if many and not _has_vectors(conn, scope, model):
+        return False
+    archive_turns(thread_id, *evicted, job[3], rest_later = True, load = True)
+    if not _loaded(model) and not known_degraded() and _has_vectors(conn, scope, model):
+        # Nothing was embedded here: the vectors from earlier are searched.
+        try:
+            embeddings.warm(model)
+        except Exception as exc:
+            _rest_if_hung(exc, model)
+            logger.debug("conversation_archive.load_failed", exc_info = True)
+    return True
+
+
 def _candidates(
     conn,
     scope: str,
@@ -2947,8 +3005,12 @@ def _candidates(
     lexical = _focused_lexical(conn, scope, query, model, fetch)[:fetch]
     dense: list = []
     more: list = []
-    # A question must not wait for the embedder to load when words found enough.
-    if len(lexical) < fetch or (not by_words and embeddings.backend_is_loaded(model)):
+    # Without a compaction a question waits for the embedder only if words miss the turn, few turns
+    # share a word, and vectors exist.
+    few = len(lexical) < fetch
+    if (_loaded(model) and (few or not by_words)) or (
+        few and not by_words and _has_vectors(conn, scope, model)
+    ):
         try:
             if not (_rest_hung and _resting()):
                 dense = retrieval.retrieve_hybrid(
@@ -3521,6 +3583,8 @@ def _recall(
         merged: list = []
         selected_rows = {} if forced else None
         seen_ids: set = set()
+        model = config.effective_embedding_model()
+        cold = not _loaded(model)
         for index, one in enumerate(reversed(queries)):
             room = limit - len(merged) if index == len(queries) - 1 else share
             if room <= 0:
@@ -3547,6 +3611,16 @@ def _recall(
             for source in fresh[:room]:
                 seen_ids.add(source["chunkId"])
                 merged.append(source)
+        if cold and _loaded(model):
+            # Turns that got vectors on the way have new ids, so one could be shown twice.
+            return _recall(
+                thread_id,
+                query,
+                top_k = top_k,
+                branch_messages = branch_messages,
+                extra_queries = extra_queries,
+                forced = forced,
+            )
         if not merged:
             return None
         if config.CONVERSATION_RECALL_ORDER == "chronological":
@@ -3581,10 +3655,13 @@ def _recall(
         by_words = known.get(asked)
         if by_words is None:
             by_words = known[asked] = _asks_by_words(conn, scope, query, on_branch)
+        most = limit * _BRANCH_FILTER_OVERFETCH
+        if not by_words and not _loaded(model) and _give_vectors(conn, thread_id, scope, model):
+            session = _active_session()
         rows: dict = {}
 
         def search(by_words: bool) -> list:
-            fetch = limit * _BRANCH_FILTER_OVERFETCH
+            fetch = most
             while True:
                 fetched = _candidates(conn, scope, query, model, fetch, thread_id, by_words)
                 if not fetched:

@@ -110,18 +110,20 @@ export function openHtmlInBrowser({
   code,
   view = "preview",
   diff,
+  deleted,
 }: {
   key: string;
   name: string;
   code: string;
   view?: FileViewMode;
   sandbox?: SandboxHtmlTarget;
-  diff?: string;
+  diff?: string | null;
+  deleted?: boolean;
 }): void {
   const store = useBrowserStore.getState();
   const blob = new Blob([code], { type: "text/html" });
   if (sandbox) sandboxHtmlOrigins.set(blob, sandbox);
-  store.openFile({ blob, name, contentType: "text/html", diff, key: `html:${key}` });
+  store.openFile({ blob, name, contentType: "text/html", diff, deleted, key: `html:${key}` });
   const tabId = useBrowserStore.getState().activeTabId;
   if (tabId) store.setFileView(tabId, { mode: view });
 }

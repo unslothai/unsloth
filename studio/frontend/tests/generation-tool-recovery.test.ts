@@ -37,6 +37,7 @@ const { contextUsageMarkers } = await import(
 const { readGenerationProgress } = await import(
   "../src/features/chat/lib/generation-progress.ts"
 );
+const { withClaudeStep } = await import("../src/features/chat/claude-steps.ts");
 
 const start = (id = "call_0") => ({
   type: "tool_start",
@@ -606,6 +607,7 @@ async function recoverRun(
     unmarkedFolder: () => undefined,
     contextUsageMarkers,
     readGenerationProgress,
+    withClaudeStep,
     orderBySelectedBranch,
     providerCompactionConnectionKey,
     RUN_CHECKPOINT_INTERVAL_MS,
@@ -777,6 +779,20 @@ test("the recovery scheduler persists provider compaction metadata", async () =>
       "chat_completions",
     ),
   );
+});
+
+test("a Claude tool step that arrives after a reload keeps its signed thinking", async () => {
+  const thinking = { type: "thinking", thinking: "Look first.", signature: "signed" };
+  const call = { type: "tool_use", id: "toolu_1", name: "edit_file", input: { path: "scene.glsl" } };
+  const { snapshots } = await recoverRun([], [
+    { choices: [{ delta: { extra_content: { anthropic: { content: [thinking, call] } } } }] },
+    start("toolu_1"),
+    end("toolu_1"),
+    { choices: [{ delta: { content: "done" } }] },
+  ]);
+  assert.deepEqual(snapshots.at(-1)?.metadata.claudeSteps, {
+    toolu_1: [thinking, { type: "tool_use", id: "toolu_1" }],
+  });
 });
 
 test("a run recovered while another chat is on screen saves without touching that chat", async () => {

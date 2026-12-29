@@ -129,6 +129,63 @@ def test_single_call_steps_split_by_tokens_and_match_one_card_bit_for_bit(hw, ca
     assert sp.STATS["swaps"] == (STEPS - 1) * 2 * ((2 * REFINERS + LAYERS) * 2 + 1)
 
 
+def _int8_model(monkeypatch):
+    from core.inference import diffusion_native_quant as nq
+
+    cls = nq.native_linear_class()
+    seen = []
+
+    def card_gemm(self, x):
+        seen.append(int(x.shape[-2]) if x.dim() > 1 else 1)
+        return self._forward_int_mm(self._rotate(x) if self.rot_group else x)
+
+    monkeypatch.setattr(
+        cls, "_int8pack_ok", lambda self, x: self._int_mm_ok(x.numel() // self.in_features)
+    )
+    monkeypatch.setattr(cls, "_forward_int8pack", card_gemm)
+    model = _model()
+    swapped = nq.apply_native_weight_quant(
+        model,
+        "int8",
+        filter_fn = lambda mod, name: (
+            isinstance(mod, torch.nn.Linear)
+            and name.startswith(("layers.", "context_refiner.", "noise_refiner."))
+            and mod.in_features % 8 == 0
+        ),
+        act_int8 = True,
+    )
+    assert swapped
+    return model, seen
+
+
+@pytest.mark.parametrize("cap", [10, 31, 33], ids = ["short", "31_tokens", "long"])
+def test_an_int8_split_matches_one_card_for_a_short_prompt(monkeypatch, cap):
+    """A prompt of up to 32 tokens leaves 16 text rows per card, one under the integer GEMM's 17."""
+    hw = (16, 16)
+    ref = _loop(_int8_model(monkeypatch)[0], hw = hw, cap = cap)
+    model, seen = _int8_model(monkeypatch)
+    router, _built = _router(model)
+    out = _loop(model, hw = hw, cap = cap)
+    assert router.stats["sequence_splits"] == STEPS - 1 and sp.STATS["failures"] == 0
+    assert min(seen) >= 17
+    _assert_split_matches(out, ref)
+
+
+def test_only_token_runs_of_a_split_are_padded(monkeypatch):
+    from core.inference import diffusion_native_quant as nq
+
+    model, _seen = _int8_model(monkeypatch)
+    layer = next(m for m in model.context_refiner.modules() if nq.is_native_linear(m))
+    run, vector = torch.zeros(1, 16, layer.in_features), torch.zeros(1, layer.in_features)
+    assert layer._short_half(run) == 0
+    with nq.token_halves():
+        assert layer._short_half(run) == 16
+        assert layer._short_half(vector) == 0
+        assert layer._short_half(run[:, :8]) == 0
+        assert layer._short_half(torch.zeros(1, 17, layer.in_features)) == 0
+    assert layer._short_half(run) == 0
+
+
 def test_the_patches_and_hooks_are_put_back_after_each_split():
     from diffusers.models.transformers import transformer_z_image
 

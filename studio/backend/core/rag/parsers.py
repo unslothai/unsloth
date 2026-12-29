@@ -6,12 +6,14 @@ deps are lazy so importing never fails on a missing one."""
 
 from __future__ import annotations
 
+import calendar
 import codecs
 import contextlib
 import functools
 import io
 import itertools
 import logging
+import math
 import os
 import posixpath
 import re
@@ -108,11 +110,18 @@ _HTML_BLOCK_TAGS = frozenset(
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 _HTML_BOX_TAGS = frozenset(("button", "img", "select"))
-# a browser shows any type not listed here, even an unknown one, as a text field
+# Firefox displays month and week as text, like unknown types.
 _HTML_OTHER_INPUT_TYPES = frozenset(
-    "button checkbox color date datetime-local file hidden image month number password radio"
-    " range reset submit time week".split()
+    "button color file hidden image password range reset submit".split()
 )
+_HTML_DATE = r"([0-9]{4,})-(0[1-9]|1[0-2])-([0-9]{2})"
+_HTML_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,3})?)?"
+_HTML_INPUT_FORMS = {
+    "number": re.compile(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"),
+    "date": re.compile(_HTML_DATE),
+    "time": re.compile(_HTML_TIME),
+    "datetime-local": re.compile(f"{_HTML_DATE}[T ]{_HTML_TIME}"),
+}
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -200,6 +209,23 @@ class _HtmlTable:
         self.nested = nested
         self.row: list[list | None] | None = None
         self.spans: list[int] = []
+
+
+def _html_input_visible(kind: str, value: str) -> bool:
+    pattern = _HTML_INPUT_FORMS.get(kind)
+    if pattern is None:
+        return kind not in _HTML_OTHER_INPUT_TYPES
+    match = pattern.fullmatch(value)
+    if not match:
+        return False
+    if kind == "number":
+        return math.isfinite(float(value))
+    if kind == "time":
+        return True
+    year, month, day = match.groups()
+    # Leap years repeat every 400 years; don't parse an unbounded integer.
+    last_day = calendar.monthrange(int(year[-4:]), int(month))[1]
+    return bool(year.strip("0")) and 1 <= int(day) <= last_day
 
 
 def _html_int(value) -> int | None:
@@ -519,7 +545,7 @@ class _Stripper(HTMLParser):
             input_type = (input_attrs.get("type") or "text").lower()
             if input_type in ("checkbox", "radio"):
                 self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
-            elif input_type not in _HTML_OTHER_INPUT_TYPES and (value := input_attrs.get("value")):
+            elif (value := input_attrs.get("value")) and _html_input_visible(input_type, value):
                 value = value.replace("\r", "").replace("\n", "")
                 self.handle_data(f" {value} ")
             elif not self._pre:
@@ -742,6 +768,15 @@ def _table_guard_enabled(pymupdf4llm) -> bool:
             and fitz.__version__ in _TABLE_GUARD_PYMUPDF
             and getattr(fitz, "_get_layout", None) is None
         )
+    except Exception:
+        return False
+
+
+def _reads_pages_apart() -> bool:
+    """Only checked releases: a page's Markdown needs the file's font sizes, but no other page's."""
+    try:
+        import pymupdf4llm
+        return pymupdf4llm.VERSION == _DRAWINGS_PYMUPDF4LLM and _table_guard_enabled(pymupdf4llm)
     except Exception:
         return False
 
@@ -1690,12 +1725,63 @@ def _pdf(
     plain: frozenset[int] = frozenset()
     while True:
         try:
-            return _read_pdf(source, want_images, max_pages, first_page, plain)
+            return _read_pdf_together(source, want_images, max_pages, first_page, plain)
         except pdf_worker.PdfStopped as exc:
             if plain is None or exc.page in plain:
                 raise
             logger.warning("read again as plain text: %s", exc)
             plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+# With fewer pages for each, starting another reader costs more than it saves.
+_PAGES_PER_READER = 10
+# A file this small has no text worth a second reader.
+_ONE_READER_BYTES = 50_000
+
+
+def _read_pdf_together(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    """_read_pdf(), with a long file's pages shared between the readers to spare."""
+    whole = (source, want_images, max_pages, first_page, plain)
+    short = 2 * _PAGES_PER_READER - 1
+    try:
+        size = len(source) if isinstance(source, bytes) else os.path.getsize(source)
+    except OSError:
+        size = 0
+    if (
+        plain is None
+        or size < _ONE_READER_BYTES
+        or (max_pages is not None and max_pages <= short)
+        or not config.PDF_MARKDOWN
+        or not pdf_worker.spare_readers()
+    ):
+        return _read_pdf(*whole)
+    with pdf_worker.place_for_file():
+        total = _read_pdf(*whole, longest = short)
+        if not isinstance(total, int):
+            return total
+        pages = len(range(total)[first_page:][:max_pages])
+        with pdf_worker.spare_places(pages // _PAGES_PER_READER - 1) as spare:
+            # Every reader takes pages from the whole file: pages with slow tables often follow each other.
+            parts = spare and pdf_worker.call_together(
+                _read_pdf_part, [(*whole, (number, 1 + spare)) for number in range(1 + spare)]
+            )
+        if not parts:
+            return _read_pdf(*whole)
+    return (
+        sorted((page for part in parts for page in part[0]), key = lambda page: page.page_number),
+        sorted((image for part in parts for image in part[1]), key = lambda image: image.page_number),
+        total,
+    )
+
+
+def _read_pdf_part(source, want_images, max_pages, first_page, plain, part):
+    return _read_pdf(source, want_images, max_pages, first_page, plain, part = part)
 
 
 @mupdf_isolated()
@@ -1706,7 +1792,13 @@ def _read_pdf(
     max_pages: int | None,
     first_page: int,
     plain: frozenset[int] | None,
-) -> tuple[list[Page], list[ParsedImage], int]:
+    *,
+    longest: int | None = None,
+    part: tuple[int, int] | None = None,
+) -> tuple[list[Page], list[ParsedImage], int] | int:
+    """Only the page count when more than ``longest`` pages are to be read and can be read in parts.
+
+    ``part`` (0, 3) is every third of these pages; it raises without Markdown: other parts have theirs."""
     import fitz
 
     pages: list[Page] = []
@@ -1719,6 +1811,10 @@ def _read_pdf(
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
         page_numbers = range(total_pages)[first_page:][:max_pages]
+        if longest is not None and len(page_numbers) > longest and _reads_pages_apart():
+            return total_pages
+        if part:
+            page_numbers = page_numbers[part[0] :: part[1]]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
@@ -1727,10 +1823,12 @@ def _read_pdf(
             md = None
         elif plain:
             md = _pdf_markdown(doc, page_numbers, plain)
-        elif max_pages is None and not first_page:
+        elif max_pages is None and not first_page and not part:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
+        if part and md is None:
+            raise ValueError("no Markdown for these pages")
         for i, page_number in enumerate(page_numbers):
             page = doc[page_number]
             drawn = plain = page.get_text("text") or ""

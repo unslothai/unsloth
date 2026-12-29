@@ -6524,6 +6524,23 @@ function Test-WinArm64Venv {
     return $false
 }
 
+function Use-SignedCopies {
+    param([string[]]$Folders, [switch]$Say)
+    $exit = $LASTEXITCODE
+    try {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        $file = Join-Path (Split-Path -Parent $PSScriptRoot) "unsloth\_windows_signed_files.py"
+        $py = Join-Path $VenvDir "Scripts\python.exe"
+        if ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1 -and (Test-Path -LiteralPath $file) -and (Test-Path -LiteralPath $py)) {
+            $all = @(Join-Path $VenvDir "Lib\site-packages") + @($Folders | Where-Object { $_ })
+            $said = & $py -I $file @all 2>$null | Select-Object -Last 1
+            if ($Say -and $said -and $said -notmatch '^0 ') { substep "Smart App Control: $said" }
+        }
+    } catch {}
+    $global:LASTEXITCODE = $exit
+}
+Use-SignedCopies -Say
+
 $installedTorchTag = $null
 $script:PinChangedForceReinstall = $false
 $script:TorchImportDefinitivelyFailed = $false
@@ -7286,10 +7303,11 @@ function Fast-Install {
         if ($UseUv) {
             $VenvPy = (Get-Command python).Source
             $result = & uv pip install --python $VenvPy @Args_ 2>&1
-            if ($LASTEXITCODE -eq 0) { return }
+            if ($LASTEXITCODE -eq 0) { Use-SignedCopies; return }
         }
         $pipArgs = Remove-UvOnlyResolverFlags -Arguments $Args_
         & python -m pip install @pipArgs 2>&1
+        if ($LASTEXITCODE -eq 0) { Use-SignedCopies }
     }
     finally {
         if ($pinned) {
@@ -8228,7 +8246,7 @@ if ($ROCmIndexUrl) {
     if ($installedTorchTag -eq "rocm" -and $rocmForce.Count -eq 0 -and $VenvPyExe -and (Test-Path -LiteralPath $VenvPyExe)) {
         # PyPI companions can satisfy pins without ROCm, so check them as well as torch.
         $_companionNames = if ($WinArm64NoAudio) { "('torchvision',)" } else { "('torchvision', 'torchaudio')" }
-        $_companionProbe = Invoke-BoundedPythonProbe -PythonExe $VenvPyExe -Code "import csv, io, re, importlib.util as u, importlib.metadata as m, os`ndef rocmver(s):`n    hit = re.search(r'rocm(\d+(?:\.\d+)*)', s.lower())`n    return hit.group(1) if hit else ''`ntry:`n    torchrocm = rocmver(m.distribution('torch').version)`nexcept m.PackageNotFoundError:`n    torchrocm = ''`nout = []`nfor n in $($_companionNames):`n    try:`n        d = m.distribution(n)`n    except m.PackageNotFoundError:`n        continue`n    v = d.version`n    if u.find_spec(n) is None:`n        out.append(n + '==' + v + ' (payload missing)')`n        continue`n    rec = d.read_text('RECORD')`n    damaged = not rec`n    for row in csv.reader(io.StringIO(rec or '')):`n        if damaged or len(row) < 3 or not row[0] or row[0].endswith('.pyc') or not row[2]:`n            continue`n        try:`n            damaged = os.stat(d.locate_file(row[0])).st_size != int(row[2])`n        except (OSError, ValueError):`n            damaged = True`n    if damaged:`n        out.append(n + '==' + v + ' (payload damaged)')`n        continue`n    t = (v.split('+', 1) + [''])[1].lower()`n    if not t or t.startswith('cpu') or t.startswith('cu') or t.startswith('xpu'):`n        out.append(n + '==' + v)`n    elif torchrocm and rocmver(t) and rocmver(t) != torchrocm:`n        out.append(n + '==' + v + ' (rocm' + rocmver(t) + ' beside torch rocm' + torchrocm + ')')`nprint(' '.join(out))"
+        $_companionProbe = Invoke-BoundedPythonProbe -PythonExe $VenvPyExe -Code "import csv, io, re, importlib.util as u, importlib.metadata as m, os`ndef rocmver(s):`n    hit = re.search(r'rocm(\d+(?:\.\d+)*)', s.lower())`n    return hit.group(1) if hit else ''`ntry:`n    torchrocm = rocmver(m.distribution('torch').version)`nexcept m.PackageNotFoundError:`n    torchrocm = ''`nout = []`nfor n in $($_companionNames):`n    try:`n        d = m.distribution(n)`n    except m.PackageNotFoundError:`n        continue`n    v = d.version`n    if u.find_spec(n) is None:`n        out.append(n + '==' + v + ' (payload missing)')`n        continue`n    rec = d.read_text('RECORD')`n    damaged = not rec`n    for row in csv.reader(io.StringIO(rec or '')):`n        if damaged or len(row) < 3 or not row[0] or row[0].endswith('.pyc') or not row[2]:`n            continue`n        try:`n            damaged = os.stat(d.locate_file(row[0])).st_size < int(row[2])`n        except (OSError, ValueError):`n            damaged = True`n    if damaged:`n        out.append(n + '==' + v + ' (payload damaged)')`n        continue`n    t = (v.split('+', 1) + [''])[1].lower()`n    if not t or t.startswith('cpu') or t.startswith('cu') or t.startswith('xpu'):`n        out.append(n + '==' + v)`n    elif torchrocm and rocmver(t) and rocmver(t) != torchrocm:`n        out.append(n + '==' + v + ' (rocm' + rocmver(t) + ' beside torch rocm' + torchrocm + ')')`nprint(' '.join(out))"
         $_companionMismatch = if ($_companionProbe.Ok) { $_companionProbe.Output.Trim() } else { "probe did not answer" }
         if ($_companionMismatch) {
             substep "torchvision/torchaudio do not match the ROCm torch ($_companionMismatch); reinstalling the trio" "Yellow"
@@ -9163,6 +9181,8 @@ if ($_NeedT5_510) {
     step "transformers" "5.15.1 sidecar current"
     Repair-SidecarTiktoken -TargetDir $VenvT5_510Dir -DirName ".venv_t5_510"
 }
+# Also when no package changed: the signed-copy list grows between releases.
+Use-SignedCopies -Say -Folders @($VenvT5_530Dir, $VenvT5_550Dir, $VenvT5_510Dir)
 $ErrorActionPreference = $script:PrevEAP_T5
 
 # PHASE 3.4: Prefer prebuilt llama.cpp; path was resolved and preflighted before phase 1.

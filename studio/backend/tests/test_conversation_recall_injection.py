@@ -2463,6 +2463,7 @@ def test_a_found_turn_names_the_later_turns_that_may_change_it():
     # Only turns that are shown, and only where turns have numbers.
     assert lines({"3": ["40"], "40": ["7"]})[0] == lines(None)[0] == []
     assert lines({"3": ["7"]}, [{**turn, "turn": None} for turn in turns])[0] == []
+    assert lines({"3": ["7"]}, [{**turn, "turn": 5} for turn in turns])[0] == []
 
 
 @pytest.mark.parametrize(
