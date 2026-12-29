@@ -8,6 +8,7 @@ import json
 import struct
 import threading
 import types
+from pathlib import Path
 
 import pytest
 
@@ -186,7 +187,7 @@ def _pick(hub, **intent):
             **intent,
         ),
     )
-    return [str(path).rsplit("/", 1)[-1] for path in backend.files if path], len(hub.asked)
+    return [Path(path).name for path in backend.files if path], len(hub.asked)
 
 
 def _later(hub, monkeypatch):
