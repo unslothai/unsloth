@@ -287,6 +287,7 @@ import {
   connectionForRestore,
   connectionOptionsField,
   findConnectedModel,
+  type ImageConnections,
   lostComputer,
   pickUnconfirmed,
   recipeForPick,
@@ -315,6 +316,8 @@ import { imageModelNote } from "./lib/model-note";
 import { ModelAbilities } from "./model-abilities";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
+import { useComputerLoad, useComputerModels } from "./computer-models-api";
+import { type ComputerLoad, isLoadPick } from "./lib/computer-models";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
@@ -355,7 +358,6 @@ import {
   engagedAttentionBackend,
   formatResolvedValue,
   isDenseQuantKind,
-  loadedTransformerPrecisionLabel,
   isPrecisionRefusal,
   denoiserPlacement,
   memoryRecipeValue,
@@ -364,6 +366,8 @@ import {
   resolvedRequestSelectValue,
   resolvedSelectValue,
 } from "@/lib/resolved-precision";
+import { loadedMediaName } from "@/lib/loaded-media-name";
+import { loadedMediaVariant } from "@/lib/loaded-media-variant";
 import {
   ATTENTION_SELECT_HINT,
   INT8_ATTENTION_HINT,
@@ -946,11 +950,7 @@ function genStepLabel(p: DiffusionGenerateProgress): string {
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
-function wallStepLabel(p: DiffusionGenerateProgress): string {
-  if ((p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return genStepLabel(p);
-  const left = p.eta_seconds ? ` · ${formatEta(p.eta_seconds)}` : "";
-  return `Step ${Math.min(p.step, p.total_steps)} of ${p.total_steps}${left}`;
-}
+const timeLeft = (p: DiffusionGenerateProgress | null) => (p?.eta_seconds ? formatEta(p.eta_seconds) : null);
 
 function wallSteps(p: DiffusionGenerateProgress | null): WallPending["steps"] {
   if (!p || (p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return undefined;
@@ -1032,14 +1032,20 @@ function RunWall({
       Array.from({ length: left }, (_, index) => ({
         id: `pending-${index}`,
         ratio,
-        label: step ? wallStepLabel(step) : "Starting…",
+        label: step ? genStepLabel(step) : "Starting…",
         progress: step && step.fraction > 0 ? step.fraction : null,
         steps: wallSteps(step),
+        left: timeLeft(step) ?? undefined,
         preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
       })),
     [left, ratio, step, preview],
   );
   return <MediaWall {...wall} pending={pending} />;
+}
+
+function RunTimeLeft({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
+  const left = useRunProgress(progress, timeLeft);
+  return left && <span data-testid="images-time-left" className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
@@ -2410,8 +2416,8 @@ export function ImagesPage({
   }, []);
   const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number } | null>(null);
   const pickExternal = useCallback(
-    (id: string | null) => {
-      const defaults = findConnectedModel(connectedImageModels, id)?.remote?.defaults;
+    (id: string | null, models = connectedImageModels) => {
+      const defaults = findConnectedModel(models, id)?.remote?.defaults;
       const { apply, kept } = recipeForPick({
         computer: defaults,
         leavesComputer: Boolean(remote || lost),
@@ -2428,16 +2434,31 @@ export function ImagesPage({
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
   }, [externalModelId]);
+  const { computers: downloadedThere, look: lookForDownloaded } = useComputerModels();
+  const computerLoads = useComputerLoad(externalModelId, (load: ComputerLoad, { models }: ImageConnections) => {
+    const ready = load.phase === "ready" && models.find((m) => m.remote && m.provider_id === load.provider_id);
+    if (!ready) return;
+    if (isLoadPick(load, externalModelId)) pickExternal(connectedModelId(ready), models);
+    else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
+  });
+  const loadsPick = isLoadPick(computerLoads.load, externalModelId);
+  const loadKnown = computerLoads.known;
+  const lostId = lost?.provider_id;
   useEffect(() => {
-    const next = busy === null ? replacedOnComputer(connectedImageModels, externalModelId) : null;
+    if (active && lostId) lookForDownloaded();
+  }, [active, lostId, lookForDownloaded]);
+  useEffect(() => {
+    const next = busy === null && loadKnown && !loadsPick ? replacedOnComputer(connectedImageModels, externalModelId) : null;
     if (!next) return;
     pickExternal(connectedModelId(next));
     toast.info(`${next.provider_name} now has ${next.label} loaded`, {
       description: "Steps, guidance and size were set to that model's defaults.",
     });
-  }, [busy, connectedImageModels, externalModelId, pickExternal]);
+  }, [busy, connectedImageModels, externalModelId, loadKnown, loadsPick, pickExternal]);
   const pickGone =
     externalModelId !== null &&
+    loadKnown &&
+    !loadsPick &&
     !external &&
     !lost &&
     !checkingPick &&
@@ -5856,9 +5877,11 @@ export function ImagesPage({
     setHeight(next.height);
   };
 
-  const computerProblem = lost
+  const computerProblem = loadsPick
+    ? `${computerLoads.load?.label} is still loading on the other computer.`
+    : lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-    : checkingPick
+    : checkingPick || (externalModelId !== null && !external && !loadKnown)
       ? "Checking the connected model…"
       : null;
   const runsHere = externalModelId === null;
@@ -7005,6 +7028,8 @@ export function ImagesPage({
         ? sourceDims.width / sourceDims.height
         : 1;
   const choosing = noModel && !pickInFlight;
+  const loadedName = useMemo(() => loadedMediaName(status), [status]);
+  const loadedVariant = loadedMediaVariant(status);
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
@@ -7020,9 +7045,8 @@ export function ImagesPage({
         externalModels={externalModels}
         value={(external && externalModelId) || selectorModelId}
         loadedModelIdOverride={selectorModelId}
-        loadedPrecisionOverride={
-          !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
-        }
+        loadedName={!external && busy !== "unloading" ? loadedName : null}
+        loadedGgufVariantOverride={loadedVariant}
         activeGgufVariant={quant}
         onValueChange={handleModelSelect}
         resolveDownloadFootprint={resolveDownloadFootprint}
@@ -7499,7 +7523,18 @@ export function ImagesPage({
       checking={checkingPick}
       hosted={hosted}
       disabled={busy !== null}
+      downloaded={downloadedThere}
+      loads={computerLoads}
+      loadPicked={loadsPick}
+      onOpen={() => {
+        computerLoads.dismiss();
+        lookForDownloaded();
+      }}
       onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
+      onLoad={(providerId, model) => {
+        handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
+        computerLoads.start(providerId, model);
+      }}
       onLocal={() => pickExternal(null)}
     />
   );
@@ -8090,6 +8125,7 @@ export function ImagesPage({
                       {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
                     </span>
                   )}
+                  {busy === "generating" && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
                     <DictateButton active={active} className={PHONE_HIDDEN} />

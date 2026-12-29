@@ -89,7 +89,10 @@ function rowSubtitle(entry: LoadedModelEntry, t: Translate): string {
       ? t("floatingPanels.loadedModels.stillInMemory")
       : entry.servingCheckpoint
         ? t("floatingPanels.loadedModels.alsoServing")
-        : entry.detail;
+        : entry.detail
+            .split(" · ")
+            .filter((part) => part !== entry.quant)
+            .join(" · ");
   return [kind, detail, formatResidentMib(entry.residentMib)]
     .filter(Boolean)
     .join(" · ");
@@ -165,8 +168,13 @@ function LoadedModelRow({
               )}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-ui-12p5 font-medium text-foreground">
-                {label}
+              <span className="flex min-w-0 items-baseline gap-1.5 text-ui-12p5 font-medium text-foreground">
+                <span className="min-w-0 truncate">{label}</span>
+                {entry.quant && (
+                  <span className="shrink-0 text-ui-11 font-normal text-muted-foreground">
+                    {entry.quant}
+                  </span>
+                )}
               </span>
               <span className="block truncate text-ui-11 text-muted-foreground">
                 {rowSubtitle(entry, t)}
@@ -175,7 +183,7 @@ function LoadedModelRow({
           </button>
         </TooltipTrigger>
         <TooltipContent side="left" sideOffset={6}>
-          <span className="block">{entry.label || entry.name}</span>
+          <span className="block whitespace-pre-line break-words">{entry.full || entry.label || entry.name}</span>
           <span className="block text-muted-foreground">
             {t("floatingPanels.loadedModels.openTarget", {
               target: target.label,
