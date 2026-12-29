@@ -9,13 +9,9 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
+from .diffusion_families import prequant_only_repo_ids
 from .diffusion_families import _FAMILIES as IMAGE_FAMILIES
-from .diffusion_families import (
-    family_selectable,
-    mirror_repo,
-    pipeline_device_refused,
-    prequant_only_repo_ids,
-)
+from .diffusion_families import family_selectable, mirror_repo, pipeline_device_refused
 from .diffusion_inference_info import family_inference_infos
 from .video_families import _FAMILIES as VIDEO_FAMILIES
 from .video_families import pipeline_available_video_families
