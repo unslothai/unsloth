@@ -1682,11 +1682,6 @@ def vulkan_radeon_chip_dedicated_mib() -> Optional[int]:
             return None
         from core.inference.diffusion_device import resolve_diffusion_device_target
         from core.inference.diffusion_engine_router import image_install_accelerator
-
-        if resolve_diffusion_device_target().backend != "cpu":
-            return None
-        if image_install_accelerator("cpu") != "vulkan":
-            return None
         from core.inference.llama_cpp import _hip_listed_row_is_integrated
         from utils.hardware.hardware import (
             _AMD_PCI_VENDOR_ID,
@@ -1702,6 +1697,10 @@ def vulkan_radeon_chip_dedicated_mib() -> Optional[int]:
             return None
         (chip,) = radeons.values()
         if _hip_listed_row_is_integrated(chip["name"], chip.get("gfx")) is not True:
+            return None
+        if resolve_diffusion_device_target().backend != "cpu":
+            return None
+        if image_install_accelerator("cpu") != "vulkan":
             return None
         return int(chip.get("dedicated_memory_bytes") or 0) >> 20
     except Exception as exc:  # noqa: BLE001 -- an unread PC keeps the plan of a larger one

@@ -88,6 +88,30 @@ def test_a_16_gb_radeon_pc_gets_the_small_text_encoder(pc, small, host):
     assert diffusion_families.sd_cpp_text_encoder_quant() == ("Q4_K_M" if small else None)
 
 
+@pytest.mark.parametrize("vulkan, last", [(True, ("Q8_0", "BF16")), (False, ("Q8_0",))])
+def test_offline_the_large_encoder_already_on_disk_still_loads(pc, monkeypatch, vulkan, last):
+    pc()
+    if not vulkan:
+        monkeypatch.setattr(dm, "small_windows_radeon_pc", lambda: True)
+        monkeypatch.setattr(dm, "vulkan_radeon_chip_dedicated_mib", lambda: None)
+    names = diffusion_families.sd_cpp_text_encoder_cached_alternatives(
+        "unsloth/Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf", "llm"
+    )
+    assert names == tuple(f"Qwen3-4B-{tag}.gguf" for tag in last)
+
+
+@pytest.mark.parametrize("host", [{"amd": ()}, {"intel": (ARC,)}, {"amd": (CHIP, CARD)}])
+def test_other_pcs_answer_from_the_adapter_list_alone(pc, monkeypatch, host):
+    pc(**host)
+    asked = []
+    monkeypatch.setattr(
+        diffusion_device, "resolve_diffusion_device_target", lambda: asked.append("torch")
+    )
+    monkeypatch.setattr(router, "image_install_accelerator", lambda _b: asked.append("cards"))
+    assert dm.small_windows_radeon_pc() is False
+    assert asked == []
+
+
 def test_a_pytorch_that_is_not_imported_yet_keeps_the_plan(pc, monkeypatch):
     pc()
     monkeypatch.delitem(sys.modules, "torch")
@@ -165,6 +189,7 @@ def test_on_linux_only_when_the_ram_is_short(load):
     [
         {"ram_gb": 31.2},
         {"row": {"is_igpu": False}},
+        {"chip": 2_600},
         {"row": {"name": "Intel(R) Iris(R) Xe Graphics"}},
         {"automatic": False},
         {"offload": ("--offload-to-cpu", "--diffusion-fa", "--vae-tiling")},
