@@ -3897,9 +3897,17 @@ def rl_trainer_row_tools_prompts(function_name, function):
         r"_unsloth_grpo_chat_template(self, prompts, len(prompt_ids))(\1conversation=[prompt],",
         function,
     )
+    function = re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
+        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
+        function,
+    )
+    # TRL 1.21: one group of all prompts, or one prompt per group.
     return re.sub(
-        r"self\.processing_class\.apply_chat_template\((\s*)conversation=(prompts|prompt_group),",
-        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=\2,",
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompt_group,",
+        r"_unsloth_grpo_chat_template("
+        r"self, prompts, len(prompt_ids) if len(prompt_group) < len(prompts) else None"
+        r")(\1conversation=prompt_group,",
         function,
     )
 

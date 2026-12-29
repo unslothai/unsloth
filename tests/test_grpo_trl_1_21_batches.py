@@ -13,6 +13,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("trl")
 
+from unsloth._row_tools import grpo_chat_template  # noqa: E402
 from unsloth.models import rl_replacements as R  # noqa: E402
 
 IDS = torch.arange(12).view(3, 4)
@@ -124,11 +125,33 @@ def test_the_batch_keeps_its_left_padding(key):
     assert source.count('output["max_left_pad"]') == 1
 
 
-@pytest.mark.parametrize("name", ["prompts", "prompt_group"])
-def test_rows_keep_their_own_tools(name):
-    call = f"tokenized = self.processing_class.apply_chat_template(\n    conversation={name},\n)"
-    made = R.rl_trainer_row_tools_prompts("_tokenize_prompts", call)
-    assert f"_unsloth_grpo_chat_template(self, prompts)(\n    conversation={name}," in made
+@pytest.mark.parametrize("size", [1, 3], ids = ["one_by_one", "all_at_once"])
+def test_rows_keep_their_own_tools(size):
+    source = f"""
+prompt_ids = []
+for prompt_group in [prompts[i : i + {size}] for i in range(0, 3, {size})]:
+    tokenized = self.processing_class.apply_chat_template(
+        conversation=prompt_group,
+        tools=None,
+    )
+    prompt_ids += tokenized["input_ids"]
+"""
+
+    def render(
+        conversation,
+        tools = None,
+        **kwargs,
+    ):
+        return {"input_ids": [tools] * len(conversation)}
+
+    prompts = [[{"role": "user", "content": "same question"}]] * 3
+    trainer = types.SimpleNamespace(
+        processing_class = types.SimpleNamespace(apply_chat_template = render),
+        _unsloth_batch_tools = [(prompt, [name], {}) for prompt, name in zip(prompts, "abc")],
+    )
+    names = {"self": trainer, "prompts": prompts, "_unsloth_grpo_chat_template": grpo_chat_template}
+    exec(R.rl_trainer_row_tools_prompts("_tokenize_prompts", source), names)
+    assert names["prompt_ids"] == [["a"], ["b"], ["c"]]
 
 
 @pytest.mark.parametrize("fields", [True, False])
