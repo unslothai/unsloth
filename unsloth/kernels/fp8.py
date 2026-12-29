@@ -2913,9 +2913,9 @@ def _fp8_rowwise_direct(
         if route == "tensorwise":
             output = _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, X.dtype)
         else:
-            bias_inside = _scaled_mm_fp16_bias(X, weight)
+            inside = None
             if torchao is not None and bias is not None and bias.dtype == X.dtype == torch.bfloat16:
-                bias_inside, bias = bias, None
+                inside, bias = bias, None
             output = torch._scaled_mm(
                 x_quantized,
                 weight.t(),
@@ -2923,7 +2923,7 @@ def _fp8_rowwise_direct(
                 scale_b = (
                     weight_scale if weight_scale.dtype == torch.float32 else weight_scale.float()
                 ).view(1, -1),
-                bias = bias_inside,
+                bias = _scaled_mm_fp16_bias(X, weight) if inside is None else inside,
                 out_dtype = _scaled_mm_out_dtype(X.dtype),
                 use_fast_accum = torchao is None or torchao[0],
             )
