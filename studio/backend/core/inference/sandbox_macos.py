@@ -356,6 +356,16 @@ def _trusted_system_dir(path: str) -> bool:
     return info.st_uid == 0 and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
 
 
+def _installed_xcode_dir(path: str) -> bool:
+    """An Xcode downloaded from Apple's site belongs to the user; only an administrator can select it."""
+    real = os.path.realpath(path)
+    return (
+        real.startswith("/Applications/")
+        and real.endswith(".app/Contents/Developer")
+        and os.path.isdir(real)
+    )
+
+
 def _developer_paths() -> tuple[str, ...]:
     global _developer_paths_cache
     with _developer_paths_lock:
@@ -376,7 +386,11 @@ def _developer_paths() -> tuple[str, ...]:
                     env = environment,
                 )
                 candidate = result.stdout.strip()
-                if result.returncode == 0 and candidate and _trusted_system_dir(candidate):
+                if (
+                    result.returncode == 0
+                    and candidate
+                    and (_trusted_system_dir(candidate) or _installed_xcode_dir(candidate))
+                ):
                     for spelling in (os.path.realpath(candidate), candidate):
                         if spelling not in found:
                             found.append(spelling)

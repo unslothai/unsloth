@@ -827,6 +827,38 @@ def test_the_developer_dir_variable_never_reaches_xcode_select(monkeypatch, tmp_
     assert "DEVELOPER_DIR" not in seen["env"]
 
 
+@pytest.mark.parametrize(
+    "selected, target, granted",
+    [
+        ("/Applications/Xcode_16.4.app/Contents/Developer", None, True),
+        ("/Applications/Xcodes/Xcode-27.app/Contents/Developer", None, True),
+        ("/Users/me/Xcode.app/Contents/Developer", None, False),
+        # A link in /Applications must not open a folder in the home.
+        ("/Applications/Xcode.app/Contents/Developer", "/Users/me/secrets", False),
+        ("/Applications/Tool.app/Contents/Resources", None, False),
+    ],
+)
+def test_an_xcode_the_user_owns_is_readable_only_in_applications(
+    monkeypatch, selected, target, granted
+):
+    """git is a shim that loads frameworks of the selected Xcode: without them it exits with 71."""
+    monkeypatch.setattr(backend.sys, "platform", "darwin")
+    monkeypatch.setattr(backend, "_trusted_system_dir", lambda path: False)
+    monkeypatch.setattr(backend, "_developer_paths_cache", None)
+    monkeypatch.setattr(
+        backend.subprocess,
+        "run",
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, stdout = selected + "\n", stderr = ""),
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(backend.os.path, "exists", lambda path: True)
+        patch.setattr(backend.os.path, "isdir", lambda path: True)
+        patch.setattr(backend.os.path, "realpath", lambda path: target or path)
+        found = backend._developer_paths()
+    bundle = selected.removesuffix("/Contents/Developer")
+    assert found == ((selected, bundle) if granted else ())
+
+
 def _profile_for(workdir, monkeypatch, prefix):
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(sys, "exec_prefix", str(prefix))
