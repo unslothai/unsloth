@@ -24,7 +24,6 @@ def resolve(request, tmp_path, monkeypatch):
         require_processor = False,
         revision = None,
         kwargs = None,
-        fast_inference = False,
         trust_remote_code = False,
     ):
         files = ("adapter_config.json", "adapter_model.safetensors", *files)
@@ -45,7 +44,7 @@ def resolve(request, tmp_path, monkeypatch):
             trust_remote_code = trust_remote_code,
         )
         name = L._resolve_checkpoint_tokenizer_name(
-            REPO, {} if kwargs is None else kwargs, require_processor, hub, fast_inference
+            REPO, {} if kwargs is None else kwargs, require_processor, hub
         )
         return "adapter" if name == (REPO if online else str(snapshot)) else name
 
@@ -88,8 +87,115 @@ def test_a_vision_adapter_with_a_processor_keeps_it(resolve):
     assert resolve((*WHOLE, "processor_config.json"), require_processor = True) == "adapter"
 
 
-def test_fast_inference_keeps_the_engine_tokenizer(resolve):
-    assert resolve(WHOLE, fast_inference = True) is None
+def _tokenizer(path, tokens):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {f"t{i}": i for i in range(tokens - 1)} | {"<unk>": tokens - 1}
+    core = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+    PreTrainedTokenizerFast(tokenizer_object = core, unk_token = "<unk>").save_pretrained(path)
+
+
+@pytest.fixture
+def for_vllm(tmp_path, monkeypatch):
+    from unsloth_zoo import vllm_utils
+    def run(
+        tokens = 32,
+        from_hub = True,
+        old_zoo = False,
+        **kwargs,
+    ):
+        if old_zoo:
+            monkeypatch.setattr(vllm_utils, "load_vllm", lambda model_name: None)
+        else:
+            monkeypatch.setattr(
+                vllm_utils, "load_vllm", lambda model_name, tokenizer_path = None: None
+            )
+        repo = tmp_path / "models--user--lora"
+        folder = repo / "snapshots" / COMMIT
+        folder.mkdir(parents = True)
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_text(COMMIT)
+        (folder / "adapter_config.json").write_text("{}")
+        _tokenizer(str(folder), tokens)
+        hub = dict(token = None, revision = None, cache_dir = str(tmp_path), local_files_only = True)
+        config = SimpleNamespace(text_config = SimpleNamespace(vocab_size = 32), vocab_size = 8)
+        name = L._resolve_checkpoint_tokenizer_name(
+            REPO if from_hub else str(folder),
+            kwargs,
+            False,
+            hub if from_hub else None,
+            True,
+            True,
+            config,
+        )
+        return name, kwargs, str(folder)
+
+    return run
+
+
+@pytest.mark.parametrize("from_hub", [True, False])
+def test_vllm_gets_the_tokenizer_of_the_adapter(for_vllm, from_hub):
+    name, kwargs, folder = for_vllm(from_hub = from_hub)
+    assert name == folder and kwargs == {"tokenizer_path": folder}
+
+
+@pytest.mark.parametrize("from_hub", [True, False])
+def test_token_ids_that_vllm_has_no_rows_for_keep_the_base_tokenizer(for_vllm, from_hub, capsys):
+    name, kwargs, _ = for_vllm(tokens = 33, from_hub = from_hub)
+    assert name is None and not kwargs
+    assert (
+        "token ids up to 32, but vLLM runs the base model with 32 tokens" in capsys.readouterr().out
+    )
+
+
+def test_an_older_unsloth_zoo_keeps_what_it_did(for_vllm, capsys):
+    name, kwargs, _ = for_vllm(old_zoo = True)
+    assert name is None and not kwargs
+    assert "pip install --upgrade unsloth_zoo" in capsys.readouterr().out
+
+
+def test_an_older_unsloth_zoo_and_a_local_adapter(for_vllm):
+    name, kwargs, folder = for_vllm(old_zoo = True, from_hub = False)
+    assert name == folder and not kwargs
+
+
+def test_an_explicit_tokenizer_name_wins_for_vllm_too(for_vllm):
+    name, kwargs, _ = for_vllm(tokenizer_name = "other/repo")
+    assert name == "other/repo" and not kwargs
+
+
+def test_a_modelscope_adapter_is_read_from_its_folder(tmp_path, monkeypatch):
+    import json
+    import sys
+    from types import ModuleType
+
+    from unsloth.models import loader
+
+    class Stop(Exception):
+        pass
+
+    def snapshot_download(repo_id, **kwargs):
+        if repo_id != REPO:
+            raise OSError(repo_id)
+        return str(tmp_path)
+
+    def resolve(name, *args):
+        raise Stop(name)
+
+    _tokenizer(str(tmp_path / "base"), 32)
+    base = dict(model_type = "llama", architectures = ["LlamaForCausalLM"], vocab_size = 32)
+    (tmp_path / "base" / "config.json").write_text(json.dumps(base))
+    adapter = dict(peft_type = "LORA", base_model_name_or_path = str(tmp_path / "base"), r = 2)
+    (tmp_path / "adapter_config.json").write_text(json.dumps(adapter))
+    modelscope = ModuleType("modelscope")
+    modelscope.snapshot_download = snapshot_download
+    monkeypatch.setitem(sys.modules, "modelscope", modelscope)
+    monkeypatch.setattr(loader, "USE_MODELSCOPE", True)
+    monkeypatch.setattr(loader, "_resolve_checkpoint_tokenizer_name", resolve)
+    for model_class in (loader.FastLanguageModel, loader.FastModel):
+        with pytest.raises(Stop, match = str(tmp_path)):
+            model_class.from_pretrained(REPO, max_seq_length = 32, load_in_4bit = False)
 
 
 def test_speech_without_architectures_needs_a_processor(resolve):

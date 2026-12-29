@@ -2845,6 +2845,9 @@ class FastLanguageModel(FastLlamaModel):
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
+        elif is_peft and modelscope_dir is not None:
+            # Weights and tokenizer of a ModelScope adapter are in its folder; the Hub may not have the repo.
+            old_model_name = modelscope_dir
         _raise_if_modeling_ignores_config(model_config, model_types)
         if len(model_types) == 1:
             model_type = model_types[0]
@@ -3034,7 +3037,13 @@ class FastLanguageModel(FastLlamaModel):
             fast_inference, model_name = fast_inference_setup(model_name, model_config)
 
         tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name, kwargs, False, hub_adapter, fast_inference
+            old_model_name,
+            kwargs,
+            False,
+            hub_adapter,
+            _vllm_will_load_weights(fast_inference, kwargs.get("num_labels")),
+            is_peft,
+            model_config,
         )
 
         # For PEFT, model_name is the base model here, while `revision` names the adapter.
@@ -3873,6 +3882,9 @@ class FastModel(FastBaseModel):
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
+        elif is_peft and modelscope_dir is not None:
+            # Weights and tokenizer of a ModelScope adapter are in its folder; the Hub may not have the repo.
+            old_model_name = modelscope_dir
         model_types_all = ",".join(model_types) + ","
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
             peft_config is not None and "glm5_next" in model_types
@@ -4557,7 +4569,9 @@ class FastModel(FastBaseModel):
             kwargs,
             _checkpoint_needs_processor(model_config, auto_model, is_vlm),
             hub_adapter,
-            fast_inference,
+            fast_inference and is_vLLM_available(),
+            is_peft,
+            model_config,
         )
 
         load_in_4bit_kwargs = load_in_4bit
