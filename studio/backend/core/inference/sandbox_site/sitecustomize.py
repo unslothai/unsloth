@@ -851,10 +851,9 @@ if os.environ.get("MPLBACKEND", "").lower() == "agg":
     sys.meta_path.insert(0, _AfterImportFinder("matplotlib.pyplot", _save_shown_charts))
 
 
-# Without a terminal pandas cuts tables to 80 characters and hides the middle columns.
 def _show_all_columns(config_init):
     options = config_init.cf
-    # Not in a notebook, which has its own limit, nor in a project's tests, which may compare tables.
+    # Skip notebooks (own limit) and pytest (tests may compare tables).
     if options.get_option("display.max_columns") == 0 and "pytest" not in sys.modules:
         options.set_option("display.width", 160, "display.max_columns", 50)
 

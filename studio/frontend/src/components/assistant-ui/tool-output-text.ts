@@ -5,7 +5,6 @@ import { createElement, memo, type ReactNode } from "react";
 
 const COLUMN_BORDER = /[|─-╿]/;
 
-/** The lines of a table stay whole and the box scrolls sideways; all other text wraps. */
 export const ToolOutputText = memo(({ text }: { text: string }) => {
   const lines = text.split("\n");
   const widths = lines.map((line) => [...line].length);
