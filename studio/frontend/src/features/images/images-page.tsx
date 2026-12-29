@@ -287,6 +287,7 @@ import {
   connectionForRestore,
   connectionOptionsField,
   findConnectedModel,
+  type ImageConnections,
   lostComputer,
   pickUnconfirmed,
   recipeForPick,
@@ -315,6 +316,8 @@ import { imageModelNote } from "./lib/model-note";
 import { ModelAbilities } from "./model-abilities";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
+import { useComputerLoad, useComputerModels } from "./computer-models-api";
+import { type ComputerLoad, isLoadPick } from "./lib/computer-models";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
@@ -2413,8 +2416,8 @@ export function ImagesPage({
   }, []);
   const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number } | null>(null);
   const pickExternal = useCallback(
-    (id: string | null) => {
-      const defaults = findConnectedModel(connectedImageModels, id)?.remote?.defaults;
+    (id: string | null, models = connectedImageModels) => {
+      const defaults = findConnectedModel(models, id)?.remote?.defaults;
       const { apply, kept } = recipeForPick({
         computer: defaults,
         leavesComputer: Boolean(remote || lost),
@@ -2431,16 +2434,31 @@ export function ImagesPage({
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
   }, [externalModelId]);
+  const { computers: downloadedThere, look: lookForDownloaded } = useComputerModels();
+  const computerLoads = useComputerLoad(externalModelId, (load: ComputerLoad, { models }: ImageConnections) => {
+    const ready = load.phase === "ready" && models.find((m) => m.remote && m.provider_id === load.provider_id);
+    if (!ready) return;
+    if (isLoadPick(load, externalModelId)) pickExternal(connectedModelId(ready), models);
+    else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
+  });
+  const loadsPick = isLoadPick(computerLoads.load, externalModelId);
+  const loadKnown = computerLoads.known;
+  const lostId = lost?.provider_id;
   useEffect(() => {
-    const next = busy === null ? replacedOnComputer(connectedImageModels, externalModelId) : null;
+    if (active && lostId) lookForDownloaded();
+  }, [active, lostId, lookForDownloaded]);
+  useEffect(() => {
+    const next = busy === null && loadKnown && !loadsPick ? replacedOnComputer(connectedImageModels, externalModelId) : null;
     if (!next) return;
     pickExternal(connectedModelId(next));
     toast.info(`${next.provider_name} now has ${next.label} loaded`, {
       description: "Steps, guidance and size were set to that model's defaults.",
     });
-  }, [busy, connectedImageModels, externalModelId, pickExternal]);
+  }, [busy, connectedImageModels, externalModelId, loadKnown, loadsPick, pickExternal]);
   const pickGone =
     externalModelId !== null &&
+    loadKnown &&
+    !loadsPick &&
     !external &&
     !lost &&
     !checkingPick &&
@@ -5859,9 +5877,11 @@ export function ImagesPage({
     setHeight(next.height);
   };
 
-  const computerProblem = lost
+  const computerProblem = loadsPick
+    ? `${computerLoads.load?.label} is still loading on the other computer.`
+    : lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-    : checkingPick
+    : checkingPick || (externalModelId !== null && !external && !loadKnown)
       ? "Checking the connected model…"
       : null;
   const runsHere = externalModelId === null;
@@ -7503,7 +7523,18 @@ export function ImagesPage({
       checking={checkingPick}
       hosted={hosted}
       disabled={busy !== null}
+      downloaded={downloadedThere}
+      loads={computerLoads}
+      loadPicked={loadsPick}
+      onOpen={() => {
+        computerLoads.dismiss();
+        lookForDownloaded();
+      }}
       onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
+      onLoad={(providerId, model) => {
+        handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
+        computerLoads.start(providerId, model);
+      }}
       onLocal={() => pickExternal(null)}
     />
   );
