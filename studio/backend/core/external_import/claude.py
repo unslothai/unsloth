@@ -353,7 +353,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 active_blocks.append(node)
     if active_blocks:
         tail_of.update((block, active_blocks[-1]) for block in active_blocks)
-    # A queued prompt can precede its parent in the file. Keep the ledger in file order.
+    # A queued prompt can precede its parent in the file.
     forward_parents = {}
     for index, node in forward:
         parent = parents[node]
