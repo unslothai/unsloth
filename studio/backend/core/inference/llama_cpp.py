@@ -9431,7 +9431,7 @@ def _server_waits_for_a_free_row(bin_path: Optional[str]) -> bool:
 
 
 _PASS_PAUSED_ENV = "LLAMA_SERVER_PASS_PAUSED"
-# A new chat without a reply limit writes this much before it waits too: it slows the one that writes.
+# A new chat with no reply limit writes this much, then waits too; more would slow the writer.
 _PASS_PAUSED_TOKENS = "512"
 _PASS_PAUSED_MODEL = "Qwen3.5-9B-UD-Q4_K_XL.gguf"
 _PASS_PAUSED_CARD_SMS = ((75,), (89,), (120,))  # one Tesla T4 / RTX 20, one RTX 40, one RTX 50
@@ -38506,7 +38506,6 @@ class LlamaCppBackend:
         )
 
     def _short_chat_pass_measured(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-        """One NVIDIA card of a generation this was timed on, with the timed file and slots."""
         return (
             Path(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").name
             == _PASS_PAUSED_MODEL
