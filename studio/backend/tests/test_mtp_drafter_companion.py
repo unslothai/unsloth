@@ -656,7 +656,6 @@ def test_a_built_head_does_not_reload_the_model_at_every_apply(tmp_path, monkeyp
     intent = dict(model_identifier = "local-gemma", n_ctx = 4096, compare_mtp_draft = True)
     assert _loaded_backend(weight, str(head)).adopt_load_intent_if_matched(GgufLoadIntent(**intent))
     assert _loaded_backend(weight, None).adopt_load_intent_if_matched(GgufLoadIntent(**intent))
-    # a drafter file of the repository is still compared
     other = tmp_path / "mtp-Qwen3.5-9B.gguf"
     other.write_bytes(b"x")
     assert not _loaded_backend(weight, str(other)).adopt_load_intent_if_matched(

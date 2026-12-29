@@ -11264,34 +11264,28 @@ _INDEXER_KV_ARCHS = frozenset({"qwen4exp", "nemochonk"})
 # Separate MTP sidecars whose draft context holds only the nextn block (attention, no recurrent state).
 _MTP_NEXTN_ONLY_DRAFT_ARCHS = frozenset({"qwen4exp", "nemochonk", "qwen35", "qwen35moe"})
 
-# Auto lends the head the model's matrices: with matrices of its own it takes context from the plan and 6 to 12% of a long prompt's speed.
-# UNSLOTH_QWEN35_MTP_HEAD=1 builds the head on every GPU, 0 never; unset, it builds only on Metal.
+# Auto shares the model's matrices: a head with its own costs context from the plan and 6-12% speed on long prompts.
 _QWEN35_MTP_HEAD_ENV = "UNSLOTH_QWEN35_MTP_HEAD"
 _QWEN35_MTP_HEAD_BACKENDS = frozenset({"metal"})
 _QWEN35_MTP_HEAD_ARCHS = frozenset({"qwen35", "qwen35moe"})
 
 
-# K/V window of the head in tokens (all slots); a long prompt: its first 256 tokens and last _MTP_PROMPT_TAIL_TOKENS.
 _MTP_KV_WINDOW_ENV = "LLAMA_MTP_KV_WINDOW"
 _MTP_KV_WINDOW_TOKENS = 8192
 _MTP_PROMPT_TAIL_ENV = "LLAMA_MTP_PROMPT_TAIL"
 _MTP_PROMPT_TAIL_TOKENS = 2048
-# Two copying chats beat the n-gram drafter alone only with 128 shared rows (RTX 4090, 4B: 0.99 of its time, 1.29 without).
-# The 9B on 10 GB gets 64 rows and no extension: each of the 16 tokens keeps 5 MiB of rollback state on the card.
+# Copying chats beat the n-gram drafter only with 128 shared rows (4B: 0.99x its time, 1.29x without); the 9B on 10 GB gets 64 and no extension.
 _SPEC_EXTEND_ENV = "LLAMA_SPEC_EXTEND"
 _SPEC_EXTEND_TOKENS = 16
 _SPEC_LONG_ROWS_ENV = "LLAMA_SPEC_LONG_ROWS"
 _SPEC_LONG_ROWS = 128
 _SPEC_LONG_ROWS_SMALL = 64
 _SPEC_LONG_ROWS_SMALL_MAX_MIB = 10752
-_SPEC_LONG_ROWS_NGRAM_MATCH = 64  # tokens; a shorter match drafts too often beside a head
+_SPEC_LONG_ROWS_NGRAM_MATCH = 64
 # Up to 8 GB keep the n-gram drafter: an 8 GB RTX 3070 keeps about 240 MiB free, and the head needs 256.
 _SHARED_MTP_HEAD_MIN_MIB = 8704
 _SHARED_MTP_HEAD_SMALL_WIDTH = 2560
-_SHARED_MTP_HEAD_AUTO_WIDTHS = frozenset(
-    {2560}
-)  # the 9B's distance from its 16-bit file is not measured yet
-# Metal: room the finished plan must leave free for the head, by width: its growth at four 13K-token chats plus 256 MiB.
+_SHARED_MTP_HEAD_AUTO_WIDTHS = frozenset({2560})
 _SHARED_MTP_HEAD_METAL_MIB = {2560: 768, 4096: 848}
 _SHARED_MTP_HEAD_PROBE_CTX = 32768
 _SHARED_MTP_HEAD_ENV = "UNSLOTH_QWEN35_SHARED_MTP_HEAD"
@@ -11334,7 +11328,7 @@ def _shared_mtp_head_env(copying: dict[str, str]) -> dict[str, str]:
         _MTP_PROMPT_TAIL_ENV: str(_MTP_PROMPT_TAIL_TOKENS),
         **copying,
         "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
-        "LLAMA_LOGITS_ONCE": "1",  # llama.cpp keeps the logits of a verify step twice by default, up to 250 MiB
+        "LLAMA_LOGITS_ONCE": "1",
     }
 
 
@@ -25984,7 +25978,6 @@ class LlamaCppBackend:
                 _small_for = getattr(self, "_dflash_small_for", None)
                 if _small_for and _loaded == _small_for[0]:
                     _loaded = _small_for[1]
-                # A built head follows from the model file; the request does not name it.
                 if is_built_mtp_head(_loaded):
                     _loaded = None
                 loaded_draft = Path(_loaded).resolve() if _loaded else None
@@ -27560,7 +27553,7 @@ class LlamaCppBackend:
         return total
 
     def _mtp_draft_card_bytes(self, path: str) -> int:
-        """Bytes of a drafter file on the card: a Qwen3.5 / 3.6 head with output rows of its own keeps token_embd on the host."""
+        """Card bytes of a drafter: a Qwen3.5/3.6 head with its own output rows keeps token_embd on the host."""
         total = self._get_gguf_size_bytes(path)
         try:
             arch, named, _experts = self._gguf_scan_tensor_bytes(
@@ -40950,7 +40943,6 @@ class LlamaCppBackend:
 
     @staticmethod
     def _shared_mtp_head_wanted(binary: Optional[str], n_parallel: int) -> bool:
-        """Whether Auto gives a plain Qwen3.5 file the head that reads the model's own matrices."""
         lib_dir = _llama_lib_dir(binary) if binary else None
         return (
             n_parallel >= _SHARED_MTP_HEAD_MIN_SLOTS
@@ -40970,7 +40962,6 @@ class LlamaCppBackend:
         binary: Optional[str] = None,
         mtp_asked: bool = False,
     ) -> bool:
-        """Whether the head will fit, asked before its download. mtp_asked: the user chose MTP, so only the GPU family counts."""
         try:
             forced = _env_switch(os.environ, _QWEN35_MTP_HEAD_ENV, False)
             if not forced and self._mtp_draft_gpu_backend(binary) not in _QWEN35_MTP_HEAD_BACKENDS:
@@ -40984,7 +40975,7 @@ class LlamaCppBackend:
             probe._model_identifier = "mtp-head-probe"
             probe._read_gguf_metadata(model_path)
             if shared:
-                # Only whether the model fits one card: the plan may move the projector or pick q8_0; a wrong yes costs one download.
+                # Only whether the model fits one card; the plan may still move the projector or pick q8_0.
                 cost = (0, 0)
                 requested_ctx = requested_ctx or _SHARED_MTP_HEAD_PROBE_CTX
                 mmproj_path = None
@@ -41049,7 +41040,6 @@ class LlamaCppBackend:
         usable_mib: float,
         cost: Optional[tuple[int, int]] = None,
     ) -> bool:
-        """Whether one card holds the model and the head at the asked context (0: native): the head takes nothing from the launch."""
         try:
             if _metal_capable_host():
                 usable_mib = max(
@@ -42881,7 +42871,6 @@ class LlamaCppBackend:
                 hf_repo,
                 near_path,
                 cancel = cancel_event,
-                # An unanswered listing: a request now would only wait and block the head for a day.
                 offline = hf_env_offline() or self._mtp_absence_unproven,
                 shared = shared_head,
                 wanted = head_pays,
@@ -49948,7 +49937,6 @@ class LlamaCppBackend:
                             else max((_gpu_usable(g) for g in _detected_gpus), default = 0),
                         )
                     ):
-                        # Before any placement: the rest of the plan is then the one without the head.
                         logger.info(
                             "Auto: no room for the MTP head beside the model and this context."
                         )

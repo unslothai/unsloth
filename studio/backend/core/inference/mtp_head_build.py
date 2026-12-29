@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MTP draft head of a Qwen3.5 file published without one: a pinned download of its MTP block, the rest copied from the model file."""
-
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +34,7 @@ class _Source:
     block_sha256: str
 
 
-# plain repository (lower case) -> where its head is. One head serves every quant of the model.
+# plain repo (lower case) -> its head; one head serves every quant.
 _SOURCES = {
     "unsloth/qwen3.5-4b-gguf": _Source(
         "unsloth/Qwen3.5-4B-MTP-GGUF",
@@ -60,9 +58,7 @@ _SOURCES = {
     ),
 }
 _DRAFT_VOCAB = 98304
-_MAX_ROW_BYTES = (
-    1.1  # per weight: a 16-bit file would put a second 16-bit output matrix on the card
-)
+_MAX_ROW_BYTES = 1.1
 _SHARED = "-shared"
 _CHUNK = 16 << 20
 _SPARE_DISK = 2 << 30
@@ -172,7 +168,6 @@ def draft_vocab(kv: dict, n_max: int) -> list[int]:
 def expected_cost(
     hf_repo: Optional[str], n_embd: int, n_vocab: int, output_bytes: int
 ) -> Optional[tuple[int, int]]:
-    """Card memory before the head exists: (weights, K/V bytes per token at 16-bit); None where _write_head would refuse the file."""
     src = _SOURCES.get((hf_repo or "").strip().lower())
     row = output_bytes // n_vocab
     if src is None or not row or row > _MAX_ROW_BYTES * n_embd:
@@ -199,7 +194,6 @@ def _write_head(
     out: BinaryIO,
     shared: bool = False,
 ) -> int:
-    """Writes the head: the MTP block, the norm, and unless shared the embedding and output rows; returns the bytes written."""
     h, t = _Header(head), _Header(target)
     arch = h.kv["general.architecture"]
     il = h.kv[f"{arch}.block_count"] - 1
@@ -277,7 +271,6 @@ def _fetch(
     cancel: Optional[threading.Event],
     deadline: float,
 ) -> bytes:
-    """One range of a public file, no token; anything but the pinned bytes raises."""
     import httpx
     from huggingface_hub import hf_hub_url
 
@@ -366,7 +359,7 @@ def prune_mtp_heads() -> None:
                         path.with_suffix(".gguf").unlink(missing_ok = True)
                         path.unlink()
             except (OSError, ValueError, KeyError, TypeError):
-                continue  # in use on Windows: the next call takes it
+                continue
     except OSError:
         pass
 
@@ -436,7 +429,6 @@ def build_mtp_head(
     wanted: Optional[Callable[[], bool]] = None,
     fetch: Callable = _fetch,
 ) -> Optional[str]:
-    """The head for a plain Qwen3.5 file, built once; None if there is none or it fails. wanted() is asked before any download."""
     src = _SOURCES.get((hf_repo or "").strip().lower())
     if src is None:
         return None

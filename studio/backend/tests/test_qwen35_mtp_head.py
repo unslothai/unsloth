@@ -82,7 +82,6 @@ def _repo(
 
 @pytest.mark.parametrize("arch", ["qwen35", "qwen35moe"])
 def test_the_head_is_priced_as_one_block(tmp_path, arch):
-    """llama.cpp gives the draft context of these archs only the MTP layer (create_memory, ctx_type MTP)."""
     main, head = _repo(tmp_path, arch)
     b = L.LlamaCppBackend()
     b._read_gguf_metadata(str(main))
@@ -494,7 +493,6 @@ def test_on_a_mac_the_head_changes_only_the_drafter(
 
 @pytest.mark.parametrize("gib, pays", [(4, False), (6, False), (9, True), (12, True)])
 def test_on_a_mac_the_head_is_only_fetched_where_it_can_join(tmp_path, monkeypatch, gib, pays):
-    """gib: Metal's budget. A model that runs now does not count: this load replaces it."""
     main, _ = _repo(tmp_path)
     b = L.LlamaCppBackend()
     monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
@@ -523,7 +521,7 @@ def test_on_a_mac_the_head_needs_room_that_the_plan_left(width):
     assert L._metal_mtp_head_copying(width, need) == LARGE
     assert L._metal_mtp_head_copying(width, need - 1) is None
     assert L._metal_mtp_head_copying(width, None) is None
-    assert L._metal_mtp_head_copying(5120, 1 << 20) is None  # not measured
+    assert L._metal_mtp_head_copying(5120, 1 << 20) is None
 
 
 def _model(
@@ -649,7 +647,6 @@ def test_the_head_is_built_from_the_plain_file_and_one_block(world):
 
 
 def test_a_shared_head_brings_no_matrix_of_its_own(world, monkeypatch):
-    """llama.cpp reads the embedding and the output rows from the running model, so a 16-bit matrix is no reason against it."""
     own = H.build_mtp_head(REPO, str(world.plain), fetch = world.fetch)
     monkeypatch.setattr(H, "_MAX_ROW_BYTES", 0)
     path = H.build_mtp_head(REPO, str(world.plain), shared = True, fetch = world.fetch)
@@ -743,7 +740,7 @@ def test_a_cut_head_is_built_again(world):
 
 
 def test_two_starts_at_once_leave_one_whole_head(world, monkeypatch):
-    class NoLock:  # two processes do not share the lock
+    class NoLock:
         def acquire(self, timeout = 0):
             return True
 
@@ -774,7 +771,6 @@ def test_two_starts_at_once_leave_one_whole_head(world, monkeypatch):
 
 
 def test_a_head_that_runs_already_is_used(world, monkeypatch):
-    """Windows refuses to replace a file that a running server has open."""
     path = H.build_mtp_head(REPO, str(world.plain), fetch = world.fetch)
     replace = os.replace
 
@@ -800,7 +796,7 @@ def test_the_head_goes_with_its_model_file(world):
     hub = world.plain.parents[3]
     hub.rename(hub.with_name("unplugged"))
     H.prune_mtp_heads()
-    assert world.files() == [".gguf", ".json"]  # the drive is away, the model is not deleted
+    assert world.files() == [".gguf", ".json"]
     hub.with_name("unplugged").rename(hub)
     shutil.rmtree(world.plain.parents[2])
     H.prune_mtp_heads()
