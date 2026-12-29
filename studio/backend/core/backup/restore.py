@@ -309,9 +309,9 @@ def _keep_left_out(
             if wanted and entry.is_dir() and not contents.is_junction(entry):
                 _keep_left_out(Path(entry.path), place, staged, in_skill = True)
             continue
+        # Recovery treats an existing destination as complete.
         if os.path.lexists(place):
             continue
-        # Recovery treats an existing destination as complete.
         copy = staged / uuid.uuid4().hex
         try:
             if entry.is_dir(follow_symlinks = False):
