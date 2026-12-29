@@ -182,13 +182,13 @@ pub async fn desktop_preflight(
     );
 
     if result.disposition != crate::preflight::DesktopPreflightDisposition::ManagedReady
-        && process::take_launch_backend(&state).is_some()
+        && process::owned_backend_snapshot(&state)?.is_some_and(|s| s.awaiting_window)
     {
         info!("Stopping the backend started at launch: the install is not ready");
         let (state, shutdown) = (state.inner().clone(), shutdown.inner().clone());
         let diagnostics = diagnostics.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            process::stop_backend(&state, &shutdown, Some(&diagnostics))
+            process::stop_launch_backend(&state, &shutdown, &diagnostics)
         })
         .await
         .map_err(|e| format!("stop backend task failed: {e}"))??;
@@ -222,7 +222,6 @@ pub async fn desktop_preflight(
     Ok(result)
 }
 
-/// Start the backend and spawn a health watchdog that emits `server-crashed` if it hangs.
 fn start_watched_backend(
     app: &AppHandle,
     state: &BackendState,
@@ -248,7 +247,11 @@ pub async fn start_backend_at_launch(app: AppHandle) {
     let state = app.state::<BackendState>();
     let shutdown = app.state::<ShutdownFlag>();
     let diagnostics = app.state::<DiagnosticsState>();
+    let update = app.state::<update::UpdateState>();
     if !crate::preflight::launch_starts_managed_backend().await
+        || install::is_install_running(&app.state::<install::InstallState>())
+        || update::is_update_running(&update)
+        || update::is_repair_running(&update)
         || shutdown.load(std::sync::atomic::Ordering::SeqCst)
     {
         info!("Backend not started at launch; left to the window's preflight");
@@ -273,7 +276,6 @@ pub async fn start_server(
     start_watched_backend(&app, &state, &shutdown, &diagnostics, port, false).map(|_| ())
 }
 
-/// Start the managed backend without reusing an existing backend.
 #[tauri::command]
 pub async fn start_managed_server(
     app: AppHandle,

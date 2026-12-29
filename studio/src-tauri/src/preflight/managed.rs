@@ -1096,9 +1096,12 @@ fn spawn_launch_cli_probe(
         return launch_cli_probe_task(bin, handle);
     };
     if read_cached_capability(&fingerprint).is_some() {
-        // One task, so awaiting the probe also waits for the backend start.
         let handle = tauri::async_runtime::spawn(async move {
-            tokio::join!(run_cli_probe(&probe_bin, &["-h"]), start_backend).0
+            let help = run_cli_probe(&probe_bin, &["-h"]).await?;
+            if help && managed_bin_fingerprint(&probe_bin).as_ref() == Some(&fingerprint) {
+                start_backend.await;
+            }
+            Ok(help)
         });
         return launch_cli_probe_task(bin, handle);
     }

@@ -682,27 +682,6 @@ fn read_metadata(path: &Path) -> Result<Option<DesktopBackendMetadata>, String> 
         .map_err(|e| e.to_string())
 }
 
-/// A backend still starting would hold the launch gate against the relaunched app.
-#[cfg(target_os = "linux")]
-pub(crate) fn stop_backend_of_dead_app(app_pid: u32) {
-    if let Some(path) = metadata_path() {
-        stop_backend_of_dead_app_at(&path, app_pid);
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn stop_backend_of_dead_app_at(path: &Path, app_pid: u32) {
-    let Ok(Some(metadata)) = read_metadata(path) else {
-        return;
-    };
-    if metadata.app_pid != app_pid || !metadata_is_well_formed(&metadata) {
-        return;
-    }
-    // SAFETY: plain kill(2) on the process group that app started its backend in.
-    unsafe { libc::kill(-(metadata.backend_pid as libc::pid_t), libc::SIGTERM) };
-    remove_metadata_file(path);
-}
-
 fn metadata_is_well_formed(metadata: &DesktopBackendMetadata) -> bool {
     metadata.schema_version == METADATA_SCHEMA_VERSION
         && metadata.kind == OWNER_KIND_TAURI
@@ -1624,31 +1603,6 @@ mod tests {
             hf_endpoint: None,
             hf_datasets_server: None,
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_relaunch_stops_only_the_backend_of_the_app_that_died() {
-        use std::os::unix::process::{CommandExt, ExitStatusExt};
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("desktop_backend.json");
-        let mut backend = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let mut record = metadata(4_000_001, None);
-        record.backend_pid = backend.id();
-        write_metadata(&path, &record).unwrap();
-
-        stop_backend_of_dead_app_at(&path, 4_000_002);
-        assert!(backend.try_wait().unwrap().is_none());
-        assert!(path.exists());
-
-        stop_backend_of_dead_app_at(&path, 4_000_001);
-        assert_eq!(backend.wait().unwrap().signal(), Some(libc::SIGTERM));
-        assert!(!path.exists());
     }
 
     fn dead_child_pid() -> u32 {

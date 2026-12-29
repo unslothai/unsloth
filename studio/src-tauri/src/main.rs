@@ -2356,11 +2356,10 @@ fn main() {
                 log(note);
             }
             let started = linux_gpu_supervisor::run_parent(
-                |app_pid| {
+                || {
                     if let Err(error) = gpu_rendering::write_unsafe_flag(&dir, &key) {
                         log(&format!("Could not save the GPU rendering fallback flag: {error}"));
                     }
-                    desktop_backend_owner::stop_backend_of_dead_app(app_pid);
                 },
                 log,
             );
@@ -2760,7 +2759,6 @@ fn main() {
             if let Err(error) = desktop_backend_owner::ensure_installed_studio_root_id() {
                 warn!("Desktop backend ownership id unavailable: {error}");
             }
-            // After the staged-update reconcile, so `-h` and the backend overlap the webview load.
             preflight::start_launch_cli_probe(commands::start_backend_at_launch(
                 app.handle().clone(),
             ));
