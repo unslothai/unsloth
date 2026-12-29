@@ -176,20 +176,22 @@ def test_a_script_field_of_the_same_name_still_parses(tmp_path):
     pytest.importorskip("trl")
     import dataclasses
 
-    import unsloth  # noqa: F401
     import trl
     from transformers import HfArgumentParser
+    from unsloth import UnslothTrainingArguments
 
     @dataclasses.dataclass
     class Script:
         loraplus_lr_ratio: float = 4.0
+        q_galore_config: str = "mine"
 
     flags = [f"--output_dir={tmp_path}", "--report_to=none", "--bf16=False"]
     flags += ["--loraplus_lr_ratio=8", "--embedding_learning_rate=1e-6"]
-    for order in ((Script, trl.SFTConfig), (trl.SFTConfig, Script)):
+    configs = (trl.SFTConfig, UnslothTrainingArguments)
+    for order in [(Script, c) for c in configs] + [(c, Script) for c in configs]:
         parsed = HfArgumentParser(order).parse_args_into_dataclasses(flags)
         script, args = parsed if order[0] is Script else parsed[::-1]
-        assert type(args) is trl.SFTConfig and script.loraplus_lr_ratio == 8.0
+        assert type(args) in order and script == Script(8.0)
         assert args.loraplus_lr_ratio is None and args.embedding_learning_rate == 1e-6
 
 

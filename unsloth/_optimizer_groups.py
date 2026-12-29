@@ -7,7 +7,7 @@ from functools import wraps
 
 # Keyword only: the positional arguments of a user's own config subclass stay where they were.
 _KW_ONLY = {"kw_only": True} if sys.version_info >= (3, 10) else {}
-_LR_FIELDS = ("loraplus_lr_ratio", "embedding_learning_rate")
+_ADDED_FIELDS = ("loraplus_lr_ratio", "embedding_learning_rate", "q_galore_config")
 
 
 def _check_loraplus_ratio(ratio):
@@ -15,14 +15,14 @@ def _check_loraplus_ratio(ratio):
         raise ValueError(f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}.")
 
 
-def _patch_parser_script_lr_fields():
-    """A script dataclass with its own loraplus_lr_ratio or embedding_learning_rate still parses beside a TRL config."""
+def _patch_parser_script_fields():
+    """A script dataclass with a field of the same name still parses beside a config."""
     try:
         from transformers import HfArgumentParser, TrainingArguments
     except ImportError:
         return
     original = getattr(HfArgumentParser, "_add_dataclass_arguments", None)
-    if original is None or getattr(original, "_unsloth_script_lr_fields", False):
+    if original is None or getattr(original, "_unsloth_script_fields", False):
         return
 
     @wraps(original)
@@ -34,7 +34,7 @@ def _patch_parser_script_lr_fields():
                 for t in types
                 if not (isinstance(t, type) and issubclass(t, TrainingArguments))
                 for f in dataclasses.fields(t)
-            }.intersection(_LR_FIELDS)
+            }.intersection(_ADDED_FIELDS)
             if taken:
                 config = dtype
                 fields = config.__dataclass_fields__
@@ -52,11 +52,11 @@ def _patch_parser_script_lr_fields():
                 types[:] = [dtype if t is config else t for t in types]
         return original(self, dtype, *args, **kwargs)
 
-    _add_dataclass_arguments._unsloth_script_lr_fields = True
+    _add_dataclass_arguments._unsloth_script_fields = True
     HfArgumentParser._add_dataclass_arguments = _add_dataclass_arguments
 
 
-_patch_parser_script_lr_fields()
+_patch_parser_script_fields()
 
 
 def _embedding_module_weight_ids(model):
