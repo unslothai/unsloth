@@ -716,10 +716,9 @@
     background-color: var(--background);
   }
 
-  /* Clear thins --background to a tint, so blur like Glass's sticky bars or rows read through. */
+  /* Clear thins --background to a tint and bans blur, so rows would read through: fill solid like the composer's footer. */
   html[data-glass-clear] .hub-page .model-defaults-config [data-pinned-footer] {
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
+    background-color: var(--glass-page-bg);
   }
 
   .hub-tag-soft,

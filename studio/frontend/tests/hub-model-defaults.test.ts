@@ -205,7 +205,7 @@ test("with per-model memory off, the panel says Chat restores none of it", () =>
   assert.match(panel, /so Chat does not\s+restore these when the model loads\. Saved sampling still applies to API\s+requests that leave it out\./);
 });
 
-test("the Hub defaults footer spans the column and blurs under Clear", () => {
+test("the Hub defaults footer spans the column and is opaque under Clear", () => {
   const css = read("features/hub/hub.css");
   const base = css.match(
     /\.hub-page \.model-defaults-config \[data-pinned-footer\] \{([^}]*)\}/,
@@ -215,6 +215,6 @@ test("the Hub defaults footer spans the column and blurs under Clear", () => {
   assert.match(base[1], /padding-inline: 0;/);
   assert.match(
     css,
-    /html\[data-glass-clear\] \.hub-page \.model-defaults-config \[data-pinned-footer\] \{[^}]*backdrop-filter: blur\(16px\);/,
+    /html\[data-glass-clear\] \.hub-page \.model-defaults-config \[data-pinned-footer\] \{[^}]*background-color: var\(--glass-page-bg\);/,
   );
 });
