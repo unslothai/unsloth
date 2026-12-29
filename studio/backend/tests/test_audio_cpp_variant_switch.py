@@ -38,8 +38,9 @@ def resident(hub, monkeypatch):  # noqa: F811
     loads = []
 
     async def load(request, *_a, **_kw):
-        loads.append((request.model_path, request.gguf_variant))
-        backend.models[FOLDER]["gguf_variant"] = request.gguf_variant
+        key = acm.resolve(request.model_path, request.gguf_variant, network = False).variant.key
+        loads.append((request.model_path, key))
+        backend.models[FOLDER]["gguf_variant"] = key
 
     for mod, name, value in [
         (inf, "_llama_cpp_backend", FakeLlama()),

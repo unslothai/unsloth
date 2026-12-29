@@ -13710,7 +13710,10 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
     if problem:
         from core.inference.audio_cpp_failures import problem_http_exception
         raise problem_http_exception(problem, model)
-    return (model.id, model.variant.key, model.id, False)
+    # A short cache-only key such as F16 can name another model in the Hub's full listing.
+    ggufs = [f.path for f in model.variant.files if f.path.lower().endswith(".gguf")]
+    file = ggufs[0] if model.repo_id and len(ggufs) == 1 else None
+    return (model.id, model.variant.key, model.id, False, file)
 
 
 def _audio_cpp_other_variant(requested: str, backend) -> bool:
@@ -14220,6 +14223,7 @@ async def _maybe_auto_switch_model(
         # Off the loop: a cold index rebuild walks model dirs and HF caches.
         reload_only = requested_model == _RELOAD_ONLY_MODEL
         resolved = None
+        audio_cpp_file = None
         repo_level_companion_resolution = False
         chat_launch = None
         stashed_gguf_companion_roots: tuple[str, ...] = ()
@@ -14303,6 +14307,7 @@ async def _maybe_auto_switch_model(
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
                 target_id, variant, override_id, repo_level_companion_resolution = resolved[:4]
+                audio_cpp_file = resolved[4] if len(resolved) > 4 else None
             else:
                 target_id, variant, override_id = resolved
                 requested_base, _requested_variant = split_model_ref(requested_model)
@@ -14843,7 +14848,10 @@ async def _maybe_auto_switch_model(
                                         param = "input",
                                     ),
                                 )
-                        load_kwargs = {"model_path": target_id, "gguf_variant": variant}
+                        load_kwargs = {
+                            "model_path": target_id,
+                            "gguf_variant": audio_cpp_file or variant,
+                        }
                         override_kwargs = model_override_load_kwargs(
                             override, is_gguf = target_is_gguf
                         )
