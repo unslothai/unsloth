@@ -36,12 +36,10 @@ ENABLED = None
 FULL = os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_FULL", "0") == "1"
 # Larger batches keep the segmented capture.
 FULL_MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_FULL_GRAPH_MAX_BSZ", "1"))
-# Attention runs inside the graph and reads cache length and padding on the GPU. UNSLOTH_DECODE_WHOLE_GRAPH=0: only
-# padded batches do; UNSLOTH_DECODE_PADDED_GRAPH=0: none.
+# Attention in the graph, reading length and padding on the GPU. UNSLOTH_DECODE_WHOLE_GRAPH=0: padded batches only.
 WHOLE_GRAPH = os.environ.get("UNSLOTH_DECODE_WHOLE_GRAPH", "1") != "0"
 PADDED_GRAPH = os.environ.get("UNSLOTH_DECODE_PADDED_GRAPH", "1") != "0"
-# Without padding a short answer never waits for the whole step: steps before the kernel is built (0.4 s, once per
-# machine), and before a call that has a segmented graph records again (about 50 ms).
+# Unpadded steps wait 256 for the kernel build (0.4 s, once per machine), 48 to leave a segmented graph (~50 ms).
 WHOLE_BUILD_STEPS, WHOLE_SWITCH_STEPS = 256, 48
 # KV-cache rows are allocated in multiples of this with graphs on.
 BUCKET = 256
@@ -946,7 +944,7 @@ class _StepStatics:
         # ~keep, so the graph does not invert it per layer; None: kernels/decode_attention.py attends.
         self.drop = drop
         self.embeds = embeds
-        self.split = None  # parts() of kernels/decode_attention.py
+        self.split = None
 
 
 def _run_now(fn):
@@ -1256,7 +1254,6 @@ class _ModelGraphs:
         # Padded batches: why their graph is off, and (generate() call, buffer, length) of the GPU padding.
         self.padded_off = None
         self.padding = None
-        # Without padding: (generate() call, its first length), and steps spent waiting for each kernel.
         self.answer = None
         self.waited = {}
 
@@ -1706,7 +1703,6 @@ def _padded_step(state, model, paged, attention_mask, kv_len):
 
 
 def _whole_step_pays(state, kernel, whole, segmented, kv_len):
-    """Whether a step without padding records its attention too, or stays on the segmented graph for now."""
     from ..kernels.decode_attention import BUILT
 
     if whole in state.graphs:

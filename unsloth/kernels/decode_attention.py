@@ -21,7 +21,7 @@ __all__ = ["decode_attention", "supported"]
 
 BLOCK = 32
 PARTS = 4
-BUILT = set()  # kernel_key() of the kernels this process has compiled
+BUILT = set()
 WARPS = 2
 
 
@@ -119,7 +119,7 @@ def _precision(dtype):
     return "tf32" if allowed else "ieee"
 
 
-# Compute capabilities with a timed card: A100, RTX 30 (A10), RTX 40 (L4), RTX 50 (RTX PRO Blackwell).
+# Compute capabilities with a timed card: A100, RTX 30, RTX 40, RTX 50.
 _TIMED = {(8, 0), (8, 6), (8, 9), (12, 0)}
 
 
@@ -130,8 +130,7 @@ def pays_without_padding(device):
 
 
 def parts(cache, padding = False):
-    """Programs per head: long caches need more to fill the card, few prompts most of all; short ones only pay for
-    joining them. Three and more prompts with padding keep PARTS: an RTX 3090 is up to 8% slower with more."""
+    """Programs per head: more past 2048 rows; PARTS for 3+ padded prompts (RTX 3090 is up to 8% slower with more)."""
     rows, _, bsz, _, _ = cache.shape
     if rows <= 2048 or (padding and bsz > 2) or not pays_without_padding(cache.device):
         return PARTS
@@ -151,7 +150,6 @@ def decode_attention(
     scale,
     split = PARTS,
 ):
-    """keep: bool [bsz, rows], False for padding; slot: device tensor, row this step wrote; split: parts()"""
     _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()
