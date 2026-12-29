@@ -20044,7 +20044,7 @@ _PROMPT_FREE_FLOORS = (
         384,
         launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
         fit_target = 1184,
-        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
     ),
     _QWEN4_Q4_K_M_RADEON_FLOOR,
     _PromptFreeFloor(
@@ -20055,7 +20055,7 @@ _PROMPT_FREE_FLOORS = (
         384,
         launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
         fit_target = 992,
-        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -20138,19 +20138,26 @@ _PROMPT_FREE_FLOORS = (
         _PromptFreeFloor(
             _QWEN4_ARCHS,
             "qwen4-35b-a3b-",
-            (0, 1 << 20),
+            free,
             floor,
             416,
             fit_target = target,
             hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
             kv = kv,
             small_ubatch = small,
-            sets = ((_LM_WHOLE_MAX_ENV, "0"), *grow),
+            no_drafter = alone,
+            # Without it a cache with room for less than 2 tokens per layer is looked up on the CPU: 0.66x.
+            sets = ((_LM_WHOLE_MAX_ENV, "0"), (_MOE_CACHE_DEVICE_ENV, "1"), *grow),
         )
-        for kv, small, target, floor, grow in (
-            ("f16", True, 960, 320, ()),
-            ("f16", False, 1024, 384, ()),
-            (None, False, 912, 240, ((_LM_GROW_ENV, "32"), (_MOE_CACHE_DEVICE_ENV, "1"))),
+        for free, kv, small, alone, target, floor, grow in (
+            # A micro-batch of 2048 takes 183 MiB once; the expert cache has 10 GB here.
+            ((13 * 1024, 1 << 20), "f16", False, False, 1152, 384, ()),
+            ((0, 13 * 1024), "f16", True, True, 864, 320, ()),
+            ((0, 13 * 1024), "f16", True, False, 960, 320, ()),
+            ((0, 13 * 1024), "f16", False, False, 1024, 384, ()),
+            # At 7,795 MiB 912 reads prompts faster; here it takes too much from the expert cache.
+            ((5632, 7 * 1024), None, False, True, 848, 240, ((_LM_GROW_ENV, "32"),)),
+            ((0, 1 << 20), None, False, False, 912, 240, ((_LM_GROW_ENV, "32"),)),
         )
     ),
 )
