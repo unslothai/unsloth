@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A batch whose rows use different LoRA adapters: model(..., adapter_names = ["__base__", "default"]) or generate().
-
-PEFT routes the rows with a forward pre-hook on each LoRA layer. Compiled blocks and recorded graphs do not look at
-hooks added later, so such a call runs without them.
-"""
+"""Mixed-adapter batches skip compiled blocks and recorded graphs: they ignore hooks added later."""
 
 import contextlib
 import functools
@@ -16,7 +12,6 @@ __all__ = ["patch_peft_mixed_batches"]
 
 
 def _uncompiled():
-    # unsloth_zoo's forwards set the torch.compile stance themselves, so they need their own switch.
     try:
         from unsloth_zoo.temporary_patches import utils
     except ImportError:
@@ -38,16 +33,14 @@ def _mixed_batch(model, hooks, names):
     from ._block_compile import graphs_quiet
     from ._decode_graphs import eager_scope
 
-    # torch.compiler.set_stance needs torch 2.6.
     stock = hasattr(torch.compiler, "set_stance")
     checks, active = [], []
     hooks.__enter__()
     try:
         for module in model.modules():
             if isinstance(module, LoraLayer):
-                # unsloth_zoo takes PEFT's check out of the LoRA forwards: too few names would give rows no adapter.
+                # unsloth_zoo drops PEFT's name-count check: too few names would leave rows with no adapter.
                 checks.append(module.register_forward_pre_hook(_check_rows, with_kwargs = True))
-                # Every fused LoRA kernel leaves a layer with several active adapters to PEFT's forward.
                 active.append((module, module._active_adapter))
                 module._active_adapter = ["__base__", *names]
         with (
@@ -61,7 +54,7 @@ def _mixed_batch(model, hooks, names):
             module._active_adapter = adapter
         for check in checks:
             check.remove()
-        # PEFT removes its hooks only when this resumes: after an error they would route every later batch.
+        # PEFT removes its hooks only on exit; after an error they would route every later batch.
         hooks.__exit__(None, None, None)
 
 

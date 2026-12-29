@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Runs in its own process, on the CPU: pre_patch(), which replaces the forwards, is process wide."""
+"""Runs in its own process: pre_patch() replaces the forwards for the whole process."""
 
 import importlib
 import json
@@ -77,7 +77,6 @@ def asked(*args, **kwargs):
 
 fast_lora._apply = counted
 out = {}
-# Transformers' own forwards first: pre_patch() replaces them, and PeftModelForCausalLM's for all families.
 stock = {}
 for family in FAMILIES:
     model = build(family)
@@ -116,7 +115,6 @@ for family, (module, _) in FAMILIES.items():
         plain_after = (scores(model) - plain).abs().max().item(),
     )
 
-# generate() runs inside the same scope: an error there must not leave PEFT's hooks on the layers.
 inner = model.base_model.model
 
 
@@ -140,7 +138,7 @@ out["hooks_after_generate"] = hooks_left(model)
 
 from unsloth.models import _decode_graphs  # noqa: E402
 
-# On a GPU, unsloth_zoo's LoRA forwards run without PEFT's own check of the number of names.
+# On GPU, unsloth_zoo's LoRA forwards run without PEFT's own name-count check.
 PeftLinear = peft.tuners.lora.Linear
 peft_forward, PeftLinear.forward = PeftLinear.forward, lambda self, x, **kwargs: self.base_layer(x)
 out["count_without_peft_check"] = error_of(
@@ -153,7 +151,6 @@ with model._enable_peft_forward_hooks(adapter_names = NAMES):
     out["recordable_mixed"] = _decode_graphs._adapter_state(modules) is not None
 out["recordable_plain"] = _decode_graphs._adapter_state(modules) is not None
 
-# Dropping finished rows would leave more names than rows.
 from unsloth.models._decode_row_compaction import call_refusal  # noqa: E402
 
 out["drops_rows_mixed"] = call_refusal(inner, dict(adapter_names = NAMES)) is None

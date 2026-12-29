@@ -2731,7 +2731,6 @@ def PeftModel_fast_forward(
 ):
     adapter_names = kwargs.pop("adapter_names", None)
     if adapter_names is not None:
-        # One adapter per row: PEFT's hooks route the rows and its checks name what is wrong.
         with self._enable_peft_forward_hooks(adapter_names = adapter_names):
             return PeftModel_fast_forward(
                 self,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""model(..., adapter_names = ["__base__", "default", ...]): each row must be scored by its own LoRA adapter."""
-
 import importlib.util
 import json
 import os
@@ -38,9 +36,9 @@ def result(tmp_path_factory):
 def test_each_row_is_scored_by_its_own_adapter(result, family):
     got = result[family]
     assert got["forward"] == "PeftModel_fast_forward"
-    assert got["in_mixed"] == ["asked"] * 2  # both layers asked for the fused kernel, none ran
+    assert got["in_mixed"] == ["asked"] * 2
     assert got["in_plain"] == ["asked", "LoRA_QKV", "LoRA_W"] * 2
-    assert min(got["apart"]) > 0.05  # the rows differ from the active adapter's
+    assert min(got["apart"]) > 0.05
     assert got["mixed"] < 1e-3
     assert got["plain"] < 1e-3 and got["plain_after"] == got["plain"]
 
