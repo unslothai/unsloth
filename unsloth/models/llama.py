@@ -27,6 +27,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import set_processor_padding_side
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -6576,6 +6577,7 @@ class FastLlamaModel:
         restore_fp8_lora_for_inference(model, keep_if_short = True)
         # Training's NF4 dequant cache (kernels/dequant_cache.py) would hold memory generation may need.
         from ..kernels.dequant_cache import clear_dequant_cache
+        from .vision import _generation_padding_side
 
         clear_dequant_cache()
         invalidate_lora_casts()
@@ -6587,6 +6589,9 @@ class FastLlamaModel:
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "left"
+                set_processor_padding_side(
+                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
+                )
             m._flag_for_generation = True
 
         m = model
@@ -6640,6 +6645,7 @@ class FastLlamaModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "right"
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.
