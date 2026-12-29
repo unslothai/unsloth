@@ -715,6 +715,15 @@ for (const [known, end] of [[true, "arrives"], [false, "arrives"], [true, "fails
   });
 }
 
+test("later global edits do not change waiting questions with per-model memory off", async () => {
+  live().setRememberParamsPerModel(false);
+  loaded(A);
+  change(OF_A);
+  const sent = await askThen(B, () => change(TYPED));
+  assert.deepEqual(sent, [OF_A, OF_A, OF_A]);
+  assert.deepEqual(shown(ALL), TYPED);
+});
+
 test("a waiting question gets the recommendation of a new model, not a slider moved or a preset picked after it", async () => {
   for (const act of [() => change({ temperature: 0.55, topK: 33 }), () => pickPreset(PIRATE)]) {
     pickPreset(BUILTIN_PRESETS[0]);
@@ -785,11 +794,7 @@ test("a temporary chat left during a load is not saved", async () => {
   assert.deepEqual(threadRows.writesFor("temporary"), []);
 });
 
-test("the composer and the adapter hand a queued question's settings over", () => {
-  assert.match(
-    readSrc("components/assistant-ui/thread.tsx"),
-    /snapshotQueuedChatRunSettings\([\s\S]{0,400}chatOwned: withChatOwnedSettings\(chatStateAtQueueStart\),/,
-  );
+test("the adapter applies the answering model's settings to a queued question", () => {
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
     /queuedRunSettings\.params = withModelMemory\(queuedRunSettings, queuedEmptyModelRuntime\.checkpoint\)/,

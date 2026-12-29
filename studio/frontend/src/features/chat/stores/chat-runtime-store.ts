@@ -3000,6 +3000,7 @@ export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string) => In
 
 function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
   const page = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "")?.state ?? sent;
+  const globalEdits = sent.rememberParamsPerModel ? null : { ...inferenceParamMutationVersions() };
   return (live, checkpoint) => {
     const own = getReplayedParams(
       sent.rememberParamsPerModel,
@@ -3012,7 +3013,8 @@ function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
     if (live.params.checkpoint !== checkpoint) return { ...own, ...newChatParams(page, checkpoint) };
     const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
     const changed = [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const].filter(
-      (key) => before[key] !== now[key] || sent.activePreset !== live.activePreset,
+      (key) => before[key] !== now[key] || sent.activePreset !== live.activePreset ||
+        (globalEdits && globalEdits[key] !== inferenceParamMutationVersions()[key]),
     );
     return {
       ...live.params,

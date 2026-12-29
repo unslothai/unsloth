@@ -4688,13 +4688,14 @@ const Composer: FC<{
           ? chatStateAtQueueStart.loadingModelPick.id
           : chatStateAtQueueStart.params.checkpoint,
       ) === null;
+    const chatOwned = withChatOwnedSettings(chatStateAtQueueStart);
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
       withChatMaxTokens(chatStateAtQueueStart, currentState.remoteId ?? currentState.id),
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
-        chatThinking: withChatOwnedSettings(chatStateAtQueueStart).reasoningEnabled,
-        chatOwned: withChatOwnedSettings(chatStateAtQueueStart),
+        chatThinking: chatOwned.reasoningEnabled,
+        chatOwned,
         modelIntent: persistChatModelSelection.intent(),
       },
     );
