@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""`cache_dir` filled by hand or moved from another computer: an offline load finds every file there."""
 
 import json
 import threading
@@ -54,7 +53,7 @@ def _loader(calls, after = None):
         local_files_only = False,
     ):
         calls.append(constants.HF_HUB_CACHE)
-        config = AutoConfig.from_pretrained(name)  # passes no cache_dir on
+        config = AutoConfig.from_pretrained(name)
         if after is not None:
             after()
         return config
@@ -78,7 +77,6 @@ def test_files_only_in_cache_dir(caches, capsys):
 
 
 def test_the_default_cache_goes_first(caches, capsys):
-    """A config in the default cache with the weights in cache_dir loaded before, and still does."""
     default, other = caches
     _fill(default, 32)
     _fill(other, 64)
@@ -256,7 +254,6 @@ def test_no_second_try_while_another_thread_loads(caches):
 @pytest.mark.parametrize("name", [NAME, NAME + "-unsloth-bnb-4bit"])
 @pytest.mark.parametrize("config_only", [False, True])
 def test_an_offline_merge_reads_the_base_from_cache_dir(caches, monkeypatch, name, config_only):
-    """An online load with cache_dir puts the config alone into the default cache."""
     default, other = caches
     _fill(other, 64)
     if config_only:

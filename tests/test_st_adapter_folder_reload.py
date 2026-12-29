@@ -442,7 +442,6 @@ def test_a_missing_hub_normalize_folder_keeps_the_module(base_dir, monkeypatch):
 
 @pytest.mark.parametrize("name", ["cache_dir", "cache_folder"])
 def test_a_decoder_loads_offline_from_its_own_cache(tmp_path, monkeypatch, name):
-    """The config that Transformer(...) reads comes from the folder too, and FastModel never sees cache_folder."""
     from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3Model
     from tokenizers import Tokenizer, models, pre_tokenizers
     from unsloth.models import sentence_transformer as module

@@ -20,12 +20,12 @@ _PREQUANTIZED = re.compile(r"(-unsloth)?-bnb-4bit$", re.IGNORECASE)
 
 _FOUND = []  # threads that load offline without having been asked to
 _ONLINE = []  # threads whose load needs the Hub
-_LOADING = []  # threads in any load
+_LOADING = []
 _lock = threading.RLock()
 _cache_is_back = threading.Condition(_lock)
 _force_offline_depth = 0
 _before = None  # what to restore, while offline
-_default_cache = None  # the thread whose lookups search another folder, and what to restore
+_default_cache = None
 
 # connect() gives these at once with no route. Not EADDRNOTAVAIL: a busy computer, out of ports, gives it too.
 _NO_ROUTE = tuple(
@@ -250,7 +250,6 @@ def _a_load():
 
 @contextlib.contextmanager
 def default_cache_is(folder):
-    """Lookups that name no cache_dir search `folder`, unless another thread loads: it needs the real one."""
     global _default_cache
     import huggingface_hub.constants as constants
     import transformers.utils.hub as hub
@@ -280,7 +279,6 @@ def default_cache_is(folder):
 
 
 def is_another_cache(folder):
-    """True for a Hub cache folder that is not the default one, if lookups can be sent there now."""
     from huggingface_hub import constants
 
     if _default_cache is not None or _another_thread_loads():
@@ -293,15 +291,12 @@ def is_another_cache(folder):
 
 
 def cache_with_the_base_of(model):
-    """An offline merge reads the base model from the default cache; if only the load's cache_dir has it, from there."""
     from huggingface_hub import constants
 
     folder = getattr(model, "_unsloth_hub_cache_dir", None)
     name = getattr(getattr(model, "config", None), "_name_or_path", None)
     if name and constants.HF_HUB_OFFLINE and is_another_cache(folder):
         from .models.loader_utils import _complete_in_cache
-
-        # Weights too: an online load with cache_dir leaves the config alone in the default cache.
         for repo in (_PREQUANTIZED.sub("", name), name):
             if _complete_in_cache(repo):
                 break

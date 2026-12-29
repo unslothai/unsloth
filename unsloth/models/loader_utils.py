@@ -7818,7 +7818,7 @@ def _note_offline_retry(error, retry_error):
 def _add_note(error, text):
     try:
         error.add_note(text)
-    except Exception:  # Python 3.10 has no notes
+    except Exception:
         pass
 
 
