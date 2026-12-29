@@ -601,8 +601,12 @@ def save_inkling2_merged_16bit(
     if os.path.exists(index_path):
         with open(index_path, encoding = "utf-8") as f:
             weight_map = json.load(f)["weight_map"]
-    # As transformers loads it: a model.safetensors that the index does not name is a newer save.
-    if "model.safetensors" not in weight_map.values() and os.path.exists(single):
+    # transformers loads a model.safetensors that the index does not name; vLLM follows the index.
+    if (
+        getattr(model, "vllm_engine", None) is None
+        and "model.safetensors" not in weight_map.values()
+        and os.path.exists(single)
+    ):
         weight_map = {}
     if not weight_map:
         with safe_open(single, "pt") as f:

@@ -336,6 +336,33 @@ def test_an_inkling2_merge_reads_the_loaded_weights(tmp_path):
     assert not list((tmp_path / "scratch").iterdir())
 
 
+@pytest.mark.parametrize("vllm", [False, True])
+def test_an_inkling2_merge_of_two_saves_follows_the_index_only_for_vllm(tmp_path, vllm):
+    pytest.importorskip("transformers.models.inkling2_loop.modeling_inkling2_loop")
+    from tests.test_inkling2_support import _tiny as tiny
+    from unsloth.models.inkling2 import save_inkling2_merged_16bit
+
+    folder, saves = tmp_path / "base", {}
+    base = tiny().to(torch.bfloat16)
+    for size in ("10KB", "5GB"):
+        base.save_pretrained(tmp_path / size, max_shard_size = size)
+        saves[size] = {}
+        for path in (tmp_path / size).glob("*.safetensors"):
+            saves[size].update(load_file(path))
+        shutil.copytree(tmp_path / size, folder, dirs_exist_ok = True)
+        for param in base.parameters():
+            param.data.mul_(2)
+    base.config._name_or_path = str(folder)
+    model = get_peft_model(base, LoraConfig(r = 2, target_modules = ["q_proj.linear"]))
+    if vllm:
+        model.vllm_engine = object()
+    save_inkling2_merged_16bit(model, None, str(tmp_path / "out"))
+    want, got = saves["10KB" if vllm else "5GB"], {}
+    for path in (tmp_path / "out").glob("*.safetensors"):
+        got.update(load_file(path))
+    assert got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in want)
+
+
 def test_a_folder_with_one_save_is_left_as_it_is(tmp_path, monkeypatch):
     import builtins
 
