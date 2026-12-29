@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -15,6 +16,7 @@ import {
   aggregate,
   SESSION_THREADS,
   SESSION_TURNS,
+  SWEEP_TITLE,
   acceptText,
   chatFeaturesText,
   drafterNote,
@@ -1247,4 +1249,16 @@ test("a row must match the first measured one in every setting it doesn't vary",
 test("a context the server clamped is held where it landed", () => {
   assert.equal(pinFromServed("kv", { max_seq_length: 131072 }, { context_length: 61440 }).max_seq_length, 61440);
   assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, { context_length: 8192 }).max_seq_length, undefined);
+});
+
+test("a sweep is named like the Run Settings field it varies", () => {
+  const en = readFileSync(
+    new URL("../src/i18n/locales/en.ts", import.meta.url),
+    "utf8",
+  );
+  assert.equal(SWEEP_TITLE.kv, "KV Cache Dtype");
+  assert.equal(SWEEP_TITLE.spec, "Speculative Decoding");
+  assert.equal(SWEEP_TITLE.parallel, "Parallel Slots");
+  for (const k of ["kv", "spec", "parallel"] as const)
+    assert.ok(en.includes(`label: "${SWEEP_TITLE[k]}"`), k);
 });

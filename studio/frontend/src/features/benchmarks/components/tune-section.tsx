@@ -99,7 +99,7 @@ export function TuneVerdictCard({
       {variant && (
         <dl className="relative grid grid-cols-2 gap-x-6 gap-y-1.5 text-ui-12 sm:grid-cols-4">
           <Row
-            label="Speculative decoding"
+            label="Speculative Decoding"
             value={String(variant.load.speculative_type ?? "auto")}
           />
           <Row
