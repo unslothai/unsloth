@@ -101,7 +101,7 @@ def parse_run_summary(
     )
 
     created_at = dir_name
-    ts_match = re.search(r"_(\d{8}_\d{6})$", dir_name)
+    ts_match = re.search(r"_(\d{8}_\d{6})(?:_[0-9a-f]{6})?$", dir_name)
     if ts_match:
         try:
             dt = time.strptime(ts_match.group(1), "%Y%m%d_%H%M%S")

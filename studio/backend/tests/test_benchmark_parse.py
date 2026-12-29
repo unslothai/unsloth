@@ -1,7 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from core.benchmark.parse import _sample_correct, extract_samples, pick_default_metric
+import pytest
+
+from core.benchmark.parse import (
+    _sample_correct,
+    extract_samples,
+    parse_run_summary,
+    pick_default_metric,
+)
 
 
 def _m(*names):
@@ -92,3 +99,10 @@ def test_samples_keep_only_the_headline_filter():
 def test_samples_with_one_filter_are_untouched():
     samples = extract_samples(_gsm8k([("strict-match", 1.0)]), "gsm8k")
     assert len(samples) == 2 and all(s["correct"] for s in samples)
+
+
+@pytest.mark.parametrize("suffix", ["", "_a1b2c3"])
+def test_a_run_is_dated_from_its_id(suffix):
+    data = {"results": {"copa": {"acc,none": 0.8}}, "configs": {"copa": {}}}
+    run = parse_run_summary(f"benchmark_copa_20261229_101112{suffix}", data)
+    assert run["created_at"] == "2026-12-29T10:11:12"
