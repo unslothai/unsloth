@@ -4313,6 +4313,7 @@ def backfill_fp8_modules_to_convert(
             cache_dir,
             variant = variant,
             index_only = True,  # runs before the guarded weight download: never fetch the weights here
+            config = config,
         )
     except Exception:
         return None
@@ -4337,6 +4338,7 @@ def _load_fp8_weight_map(
     cache_dir = None,
     variant = None,
     index_only = False,
+    config = None,
 ):
     """`index_only` never downloads a remote single file just to list its keys."""
 
@@ -4391,9 +4393,10 @@ def _load_fp8_weight_map(
         index_path = None
     if index_path is not None:
         folder = os.path.dirname(index_path)
-        file = _checkpoint_file_taken(folder, variant = variant)
-        index_path = os.path.join(folder, file)
-        if file.endswith(".safetensors"):
+        file = _checkpoint_file_taken(folder, config, variant)
+        if file not in (None, index_file):
+            index_path = os.path.join(folder, file)
+        if index_path.endswith(".safetensors"):
             from safetensors import safe_open
             try:
                 with safe_open(index_path, framework = "pt") as f:
@@ -5585,7 +5588,13 @@ def _restore_dropped_fp8_scales(
         if not any(p.dtype in _FP8_DTYPES for p in model.parameters()):
             return (0, 0)
         weight_map = _load_fp8_weight_map(
-            model_name, local_files_only, token, revision, subfolder, cache_dir
+            model_name,
+            local_files_only,
+            token,
+            revision,
+            subfolder,
+            cache_dir,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)
@@ -6366,6 +6375,7 @@ def _dequantize_leftover_fp8_params(
             subfolder,
             cache_dir,
             variant = variant,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)

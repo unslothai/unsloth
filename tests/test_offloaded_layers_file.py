@@ -102,6 +102,8 @@ def test_fp8_scales_come_from_the_same_file(checkpoint):
         config = SimpleNamespace(
             _name_or_path = name, _commit_hash = COMMIT, transformers_weights = named
         )
+        (folder / "config.json").write_text("{}")
+        assert utils._load_fp8_weight_map(name, True, None, config = config) == found
         assert [os.path.basename(f) for f in nvfp4._files_from_name(config)] == [file]
 
     check("model.safetensors")

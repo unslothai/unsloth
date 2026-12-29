@@ -6298,6 +6298,7 @@ class FastBaseModel:
                     cache_dir = kwargs.get("cache_dir"),
                     variant = kwargs.get("variant"),
                     index_only = True,
+                    config = model_config,
                 )
 
             _keep_fp8_experts = fp8_experts_stay_fp8_below_sm89(
