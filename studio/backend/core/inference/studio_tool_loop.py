@@ -1382,12 +1382,22 @@ def _web_host_is_free(host: str | None, in_flight: list[str]) -> bool:
 
 class _StartedToolStream:
     def __init__(
-        self, stream: Any, decision: Any, cancel_event: threading.Event, begun: threading.Event
+        self,
+        scoped_tool_stream: Callable,
+        invoke: Callable,
+        decision: Any,
+        cancel_event: threading.Event,
     ) -> None:
         self.decision = decision
-        self.begun = begun
+        self.begun = threading.Event()
+        self._room_ready = threading.Event()
         self.host = _web_fetch_host(decision.tool_name, decision.arguments)
-        self._stream = stream
+        self._stream = scoped_tool_stream(
+            partial(invoke, begun = self.begun, room_ready = self._room_ready),
+            tool_name = decision.tool_name,
+            tool_call_id = decision.card_id,
+            cancel_event = cancel_event,
+        )
         self._cancel_event = cancel_event
         self._events: queue.Queue = queue.Queue()
         self._stop = threading.Event()
@@ -1428,6 +1438,7 @@ class _StartedToolStream:
     def __next__(self) -> Any:
         if self._finished:
             raise StopIteration
+        self._room_ready.set()
         done, value = self._events.get()
         if done is False:
             return value
@@ -1446,9 +1457,11 @@ class _StartedToolStream:
         )
 
     def wait(self) -> None:
+        self._room_ready.set()
         self._thread.join()
 
     def close(self) -> None:
+        self._room_ready.set()
         if self._finished or self._pumped.is_set():
             return
         if self._thread.is_alive():
@@ -2384,9 +2397,12 @@ async def _stream_with_studio_tools(
                 analyses = python_analyses,
                 previous = None,
                 begun = call_begun,
+                room_ready = None,
             ) -> str:
                 if previous is not None:
                     previous.wait()
+                    if cancel_event.is_set():
+                        return _TOOL_CANCELLED
                 controller.before_tool(call)
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
@@ -2418,16 +2434,27 @@ async def _stream_with_studio_tools(
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
                     if accepts_kwarg(execute_tool, "result_reader"):
                         kwargs["result_reader"] = result_reader_for(allowed_tool_names)
-                    kwargs["result_budget_tokens"] = _result_budget_tokens(
-                        window,
-                        run.max_tokens,
-                        getattr(transport, "sent_messages", None) or conversation,
-                        controller.active_tools(include_deferred = not held),
-                        turn,
-                        calls,
-                        tool_messages,
-                        index,
-                        sent_tools,
+
+                    def result_room():
+                        # Fetch now, but price the result after earlier calls have replayed.
+                        if room_ready is not None:
+                            room_ready.wait()
+                        return _result_budget_tokens(
+                            window,
+                            run.max_tokens,
+                            getattr(transport, "sent_messages", None) or conversation,
+                            controller.active_tools(include_deferred = not held),
+                            turn,
+                            calls,
+                            tool_messages,
+                            index,
+                            sent_tools,
+                        )
+
+                    kwargs["result_budget_tokens"] = (
+                        tools_module.LaterRoom(0, result_room)
+                        if room_ready is not None
+                        else result_room()
                     )
                 if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     try:
@@ -2523,28 +2550,22 @@ async def _stream_with_studio_tools(
                         sandbox_level = sandbox_level,
                     ):
                         break
-                    begun = threading.Event()
                     started_fetches[next_index] = _StartedToolStream(
-                        scoped_tool_stream(
-                            partial(
-                                _invoke,
-                                call = spec,
-                                approved = False,
-                                strict = False,
-                                share = None,
-                                analyses = None,
-                                previous = last_begun,
-                                begun = begun,
-                            ),
-                            tool_name = spec.tool_name,
-                            tool_call_id = spec.card_id,
-                            cancel_event = cancel_event,
+                        scoped_tool_stream,
+                        partial(
+                            _invoke,
+                            call = spec,
+                            approved = False,
+                            strict = False,
+                            share = None,
+                            analyses = None,
+                            previous = last_begun,
+                            index = next_index,
                         ),
                         spec,
                         cancel_event,
-                        begun,
                     )
-                    last_begun = begun
+                    last_begun = started_fetches[next_index].begun
                     in_flight_hosts.append(host)
                     in_flight_keys.add(spec.key)
                     next_index += 1

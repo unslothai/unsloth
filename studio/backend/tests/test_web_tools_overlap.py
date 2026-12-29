@@ -133,6 +133,7 @@ def _run(
     transport,
     *,
     cancel_event = None,
+    served_window = None,
     **policy,
 ):
     fields = {
@@ -152,7 +153,10 @@ def _run(
         async for line in stream_with_studio_tools(
             transport,
             run = ToolLoopRun(
-                messages = [{"role": "user", "content": "read"}], session_id = "s1", thread_id = "t1"
+                messages = [{"role": "user", "content": "read"}],
+                session_id = "s1",
+                thread_id = "t1",
+                served_window = served_window,
             ),
             policy = ToolLoopPolicy(**fields),
             cancel_event = cancel_event,
@@ -1148,6 +1152,21 @@ class _SlowSearches:
 _LOCAL_LOOPS = pytest.mark.parametrize(
     "turn, kwargs", [(_local_turn, {}), (_in_process_turn, {"context_length": 8192})]
 )
+
+
+def test_connected_search_uses_room_left_by_previous_result(monkeypatch, fake_ddgs):
+    async def window():
+        return 2048
+
+    slow = _SlowSearches(monkeypatch)
+    calls = [_query("nothing"), _query("two")]
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 1)
+    serial = _run(Transport(calls), served_window = window)[0]
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 4)
+    together = _run(Transport(calls), served_window = window)[0]
+    assert slow.peak == 2
+    assert "two snippet" in _tool_ends(serial)[1][1]
+    assert _tool_ends(together) == _tool_ends(serial)
 
 
 @_LOCAL_LOOPS

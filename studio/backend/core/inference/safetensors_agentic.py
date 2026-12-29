@@ -1828,8 +1828,8 @@ def run_safetensors_tool_loop(
             _hosts = [_host, *(_started[1] for _started in _started_reads.values())]
             _keys = {_key, *(_started[0].key for _started in _started_reads.values())}
             _next = max(_started_reads, default = _call_index) + 1
-            for _started in _started_reads.values():
-                _begun = _started[2].begun
+            if _started_reads:
+                _begun = _started_reads[_next - 1][2].begun
             while _next < len(tool_calls) and len(_hosts) < _WEB_FETCH_CONCURRENCY:
                 _function = tool_calls[_next].get("function") or {}
                 # By raw name first: preparing an MCP call can load tools.
@@ -2089,15 +2089,18 @@ def run_safetensors_tool_loop(
                 or strict_isolation
             ):
                 _started_read = None
-            _call_begun = threading.Event()
+            _call_begun = None
             _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
             if (
                 _read_host is not None
+                and _call_index + 1 < len(tool_calls)
                 and not _forced_turn
                 and mcp_image is None
                 and not (cancel_event is not None and cancel_event.is_set())
                 and _accepts_kwarg(execute_tool, "started_read")
             ):
+                if _started_read is None:
+                    _call_begun = threading.Event()
                 _start_following_reads(
                     _call_index,
                     _read_host,
@@ -2271,7 +2274,8 @@ def run_safetensors_tool_loop(
                     kwargs["background_tasks"] = True
                 if _read is not None:
                     kwargs["started_read"] = _read
-                on_web_call(_begun.set)
+                if _begun is not None:
+                    on_web_call(_begun.set)
                 return _decision.run(execute_tool, **kwargs)
 
             try:
@@ -2285,7 +2289,8 @@ def run_safetensors_tool_loop(
                 logger.exception("Tool %s raised: %s", decision.tool_name, exc)
                 result = f"Error: tool raised an exception: {exc}"
             finally:
-                _call_begun.set()
+                if _call_begun is not None:
+                    _call_begun.set()
 
             result = rag_progress.annotate(decision.tool_name, result)
             completion = tool_controller.record_result(decision, result)
