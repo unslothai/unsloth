@@ -36,6 +36,8 @@ export function isLinkedFolderManaged(document: RagDocument): boolean {
 
 export interface UploadedDocument extends RagDocument {
   sizeBytes?: number | null;
+  /** Older servers omit it. */
+  sha256?: string | null;
   kbName?: string | null;
   projectName?: string | null;
 }

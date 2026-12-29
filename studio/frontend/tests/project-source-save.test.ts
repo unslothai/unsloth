@@ -260,20 +260,23 @@ test("the panel's list refetches once per change, and does not resurrect a row i
 });
 
 test("files outside a project are those it holds no copy of", async () => {
-  const file = (id: string, projectId: string | null, filename = `${id}.md`) => ({ id, projectId, filename, sizeBytes: 9 });
+  const file = (id: string, projectId: string | null, filename = `${id}.md`, sha256?: string) => ({ id, projectId, filename, sizeBytes: 9, sha256 });
   setAuthFetchHandler((input) =>
     input.endsWith("/api/rag/documents")
       ? json({
           documents: [
-            file("own", "p6", "lease.md"),
-            file("same-file-in-chat", null, "lease.md"),
-            file("chat-only", null),
-            file("other-project", "p7"),
+            file("own", "p6", "lease.md", "rent-950"),
+            file("same-file-in-chat", null, "lease.md", "rent-950"),
+            file("same-file-renamed", null, "lease (1).md", "rent-950"),
+            file("edited-in-chat", null, "lease.md", "rent-850"),
+            file("other-project", "p7", "notes.md", "notes"),
+            file("own-without-hash", "p6", "old.md"),
+            file("chat-without-hash", null, "old.md"),
           ],
         })
       : json({}, 404),
   );
-  assert.deepEqual([...(await filesOutsideProject("p6"))], ["chat-only", "other-project"]);
+  assert.deepEqual([...(await filesOutsideProject("p6"))], ["edited-in-chat", "other-project", "chat-without-hash"]);
 
   setAuthFetchHandler(() => json({ detail: "unavailable" }, 503));
   assert.deepEqual([...(await filesOutsideProject("p6"))], []);

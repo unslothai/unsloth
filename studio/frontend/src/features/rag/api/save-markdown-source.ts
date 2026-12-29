@@ -109,13 +109,13 @@ export async function failedIngestions(
 // A deleted file may have been the project's, so only files that still exist count.
 export async function filesOutsideProject(projectId: string): Promise<Set<string>> {
   const documents = await listAllDocuments().catch(() => []);
-  const sameFile = (file: UploadedDocument) => `${file.sizeBytes} ${file.filename}`;
+  const identity = (file: UploadedDocument) => file.sha256 ?? file.id;
   const held = new Set(
-    documents.filter((file) => file.projectId === projectId).map(sameFile),
+    documents.filter((file) => file.projectId === projectId).map(identity),
   );
   return new Set(
     documents
-      .filter((file) => file.projectId !== projectId && !held.has(sameFile(file)))
+      .filter((file) => file.projectId !== projectId && !held.has(identity(file)))
       .map((file) => file.id),
   );
 }
