@@ -20,7 +20,7 @@ const common = {
   "react/jsx-runtime": jsxRuntime,
   "@hugeicons/react": { HugeiconsIcon: () => null },
   "@hugeicons/core-free-icons": {},
-  "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
+  "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en", translate: (key: string) => key },
   "@/lib/utils": {
     cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
   },
@@ -392,6 +392,13 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual([opened.at(-1)?.text, deleted.at(-1)], ["Hi again", false], "one made again is shown");
   assert.deepEqual(views.at(-1), ["tab", { mode: "preview" }]);
+  await openChatFile({ ...picked, edits: [""] }, { load: missing });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(deleted.at(-1), true);
+  assert.deepEqual(opened.at(-1), {
+    name: "offer.md", key: "sandbox:project-shop:letters/offer.md", type: "text/plain", text: "",
+    diff: "@@ @@\n\\ chatExtras.edits.noLines",
+  });
   await assert.rejects(openChatFile(picked, { load: missing }), /404/);
   await assert.rejects(openChatFile(gone, { load: async () => { throw new Error("HTTP 500", { cause: 500 }); } }), /500/);
 

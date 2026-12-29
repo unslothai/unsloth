@@ -97,6 +97,7 @@ export type OwnChatHistoryWrite = {
 
 const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
 const CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source";
+const CHAT_AFTER_HEADER = "X-Unsloth-Chat-After";
 const ownChatHistoryWriteListeners = new Set<
   (write: OwnChatHistoryWrite) => void
 >();
@@ -738,6 +739,7 @@ export interface CachedGgufRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   umbrella_folder?: boolean;
   has_variant_state?: boolean;
   partial?: boolean;
@@ -843,6 +845,7 @@ export interface LocalModelInfo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
 }
 
 interface LocalModelListResponse {
@@ -892,6 +895,7 @@ export interface CachedModelRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   /** Incomplete: if treated as downloaded, a click re-downloads it all. */
   partial?: boolean;
   partial_resumable?: boolean;
@@ -1850,11 +1854,38 @@ async function parseMessagesPage<T extends MessagesPage>(response: Response): Pr
   return page;
 }
 
-async function fetchMessagesPage(threadId: string, query: string): Promise<MessagesPage | null> {
-  const response = await authFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages${query}`,
-  );
+async function fetchAllMessages(threadId: string): Promise<MessagesPage | null> {
+  const response = await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}/messages`);
   return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
+}
+
+/** Null: no such chat, or not on this server. */
+async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | null> {
+  const url = `/api/chat/threads/${encodeURIComponent(threadId)}/messages`;
+  const askAfter = (after: string) =>
+    authFetch(`${url}:after`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ after, pageBytes: MESSAGES_PAGE_BYTES }),
+    });
+  let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
+  for (;;) {
+    const response = await asked;
+    // 405: the page's own catch-all GET route matches the address.
+    if (response.status === 404 || response.status === 405) {
+      yield null;
+      return;
+    }
+    const after = response.headers?.get(CHAT_AFTER_HEADER);
+    const next = after ? askAfter(decodeURIComponent(after)) : undefined;
+    // This page may fail before anyone waits for the next one.
+    next?.catch(() => undefined);
+    const page = await parseMessagesPage<MessagesPage>(response);
+    yield page;
+    const last = page.messages.at(-1);
+    if (!page.more || !last) return;
+    asked = next ?? askAfter(last.id);
+  }
 }
 
 async function readChangedMessages(threadId: string, messages: HeldMessages): Promise<MessagesRead | null> {
@@ -1894,27 +1925,22 @@ async function readMessages(threadId: string): Promise<MessagesRead> {
     }
   }
   heldByThread.delete(threadId);
-  const query = `?pageBytes=${MESSAGES_PAGE_BYTES}`;
-  let page = await fetchMessagesPage(threadId, query);
-  // An older server ignores the query and sends everything, without `more`.
-  if (!page?.more) return page ?? { messages: [] };
-  const { at } = page;
   const messages: HeldMessages = new Map();
-  let last = "";
+  let first: MessagesPage | undefined;
   let same = true;
-  for (;;) {
+  for await (const page of messagePages(threadId)) {
+    if (!page) return (first && (await fetchAllMessages(threadId))) ?? { messages: [] };
+    // An older server ignores the query and sends everything, without `more`.
+    if (!first && !page.more) return page;
+    first ??= page;
     hold(messages, page);
-    last = page.messages.at(-1)?.id ?? last;
-    if (!page.more) break;
-    page = await fetchMessagesPage(threadId, `${query}&after=${encodeURIComponent(last)}`);
-    if (!page) return { messages: [] };
-    same &&= at !== undefined && page.at?.revision === at.revision;
+    same &&= first.at !== undefined && page.at?.revision === first.at.revision;
   }
   const read = same
-    ? { messages: Array.from(messages.values(), ({ message }) => message), at }
+    ? { messages: Array.from(messages.values(), ({ message }) => message), at: first?.at }
     : await readChangedMessages(threadId, messages);
   if (read) keepHeld(threadId, messages, session);
-  return read ?? (await fetchMessagesPage(threadId, "")) ?? { messages: [] };
+  return read ?? (await fetchAllMessages(threadId)) ?? { messages: [] };
 }
 
 export async function listChatMessages(
@@ -1931,11 +1957,18 @@ export async function listChatMessages(
 type MessagesBatch = {
   messagesByThreadId: Record<string, MessageRecord[]>;
   revisions?: Record<string, string> | null;
+  rest?: string[];
+  after?: string | null;
 };
 
 async function fetchMessagesBatch(
   threadIds: string[],
-  options: { view?: "search"; knownRevisions?: Record<string, string> },
+  options: {
+    view?: "search";
+    knownRevisions?: Record<string, string>;
+    pageBytes?: number;
+    after?: string | null;
+  },
 ): Promise<MessagesBatch> {
   const response = await authFetch("/api/chat/messages:batch", {
     method: "POST",
@@ -1973,6 +2006,7 @@ export interface ChatSearchMessages {
 export async function batchListChatSearchMessages(
   threadIds: string[],
   known: ReadonlyMap<string, string>,
+  obsolete = () => false,
 ): Promise<ChatSearchMessages> {
   const messages = new Map<string, MessageRecord[]>();
   const revisions = new Map<string, string>();
@@ -1982,19 +2016,42 @@ export async function batchListChatSearchMessages(
     const revision = known.get(id);
     if (revision !== undefined) knownRevisions.push([id, revision]);
   }
-  const data = await fetchMessagesBatch(threadIds, {
-    view: "search",
-    knownRevisions: Object.fromEntries(knownRevisions),
-  });
-  for (const id of threadIds) {
-    const revision = data.revisions?.[id];
-    if (typeof revision === "string") revisions.set(id, revision);
-    const list = data.messagesByThreadId[id];
-    if (!list && typeof revision === "string" && revision === known.get(id)) {
-      continue;
+  const knownThreads = Object.fromEntries(knownRevisions);
+  let asked = threadIds;
+  let after: string | null | undefined;
+  while (asked.length > 0 && !obsolete()) {
+    const data = await fetchMessagesBatch(asked, {
+      view: "search",
+      knownRevisions: knownThreads,
+      pageBytes: MESSAGES_PAGE_BYTES,
+      after,
+    });
+    const rest = data.rest ?? [];
+    for (const id of asked) {
+      const list = data.messagesByThreadId[id];
+      if (!list && rest.includes(id)) continue;
+      const revision = data.revisions?.[id];
+      const goesOn = Boolean(after) && id === asked[0];
+      const begun = goesOn ? messages.get(id) : undefined;
+      if (goesOn && revision !== revisions.get(id)) {
+        // Written to between its pages: left out, the caller reads it on its own.
+        messages.delete(id);
+        revisions.delete(id);
+        continue;
+      }
+      if (typeof revision === "string") revisions.set(id, revision);
+      if (!list && typeof revision === "string" && revision === known.get(id)) {
+        continue;
+      }
+      messages.set(id, begun ? begun.concat(list ?? []) : list ?? []);
+      confirmChatMessages(id, list ?? []);
     }
-    messages.set(id, list ?? []);
-    confirmChatMessages(id, list ?? []);
+    asked = rest;
+    after = data.after;
+    if (after && !messages.has(asked[0])) {
+      asked = asked.slice(1);
+      after = undefined;
+    }
   }
   return { messages, revisions };
 }

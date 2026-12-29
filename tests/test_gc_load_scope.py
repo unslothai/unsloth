@@ -375,8 +375,11 @@ def test_from_pretrained_runs_inside_scope(class_name):
     with open(_LOADER_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     decorators = _decorators(tree, class_name)
-    # Outermost after staticmethod, so every other load wrapper runs on the frozen heap.
-    assert decorators[:2] == ["staticmethod", "gc_freeze_during_load"], decorators
+    # Only the no-network check is further out: it may load twice and collects garbage in between, on a
+    # heap that is not frozen. Every other load wrapper runs on the frozen heap.
+    assert decorators[0] == "staticmethod", decorators
+    assert decorators[1].startswith("loads_without_network"), decorators
+    assert decorators[2] == "gc_freeze_during_load", decorators
 
 
 @pytest.mark.parametrize(

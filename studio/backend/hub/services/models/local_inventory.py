@@ -2033,6 +2033,7 @@ async def list_local_models_response(
                         update = {
                             "task": task,
                             "audio_type": audio_type,
+                            "audio_tools": catalog_classification.local_audio_tools(model, task),
                             **({"audio_workflows": workflows} if workflows else {}),
                         }
                     )

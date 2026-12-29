@@ -4055,7 +4055,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             # Vision rows skip TRL's preparation (it cuts text rows), so the collator cuts them.
             data_collator_check += (
                 "    from unsloth.trainer import _collator_within\n"
-                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length)\n"
+                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length, "
+                "getattr(args, 'completion_only_loss', None))\n"
             )
         extra_args += data_collator_check
 
@@ -8420,8 +8421,8 @@ def _patch_async_distill_head_matmul(module):
 
 
 # TRL >= 1.19 multi-teacher: a rank with no teacher-scored token has bf16 stats, so all_reduce mixes dtypes.
-_ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
-    "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
+_ASYNC_DISTILL_EMPTY_TEACHER_STATS = re.compile(
+    r"local_per_teacher_stats = (hidden_valid|hidden_states)\.new_zeros\(3 \* num_teachers\)"
 )
 # `(sum) * 0.0` is NaN once an fp16 sum overflows; an empty slice's sum is 0 and stays connected.
 _ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
@@ -8438,14 +8439,13 @@ def _patch_async_distill_teacher_stats(trainer_class):
     if not callable(compute_loss) or getattr(compute_loss, "_unsloth_teacher_stats_fp32", False):
         return
     source = textwrap.dedent(inspect.getsource(compute_loss))
-    if source.count(_ASYNC_DISTILL_EMPTY_TEACHER_STATS) != 1 or "super()" in source:
+    if len(_ASYNC_DISTILL_EMPTY_TEACHER_STATS.findall(source)) != 1 or "super()" in source:
         logger.info(
             "Unsloth: TRL's AsyncDistillation _compute_loss changed; kept its per-teacher stats."
         )
         return
-    source = source.replace(
-        _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
-        "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
+    source = _ASYNC_DISTILL_EMPTY_TEACHER_STATS.sub(
+        r"local_per_teacher_stats = \1.new_zeros(3 * num_teachers, dtype = torch.float32)", source
     )
     for old, new in _ASYNC_DISTILL_EMPTY_TEACHER_LOSS:
         if source.count(old) == 1:

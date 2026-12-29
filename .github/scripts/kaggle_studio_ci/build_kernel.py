@@ -156,6 +156,9 @@ pathlib.Path(os.environ["TMPDIR"]).mkdir(parents=True, exist_ok=True)
 # The installer otherwise ends by offering to launch Unsloth, which in a batch
 # kernel is a prompt nobody answers.
 os.environ["UNSLOTH_SKIP_AUTOSTART"] = "1"
+# A stalled git download fails after a minute instead of holding the session.
+os.environ["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
+os.environ["GIT_HTTP_LOW_SPEED_TIME"] = "60"
 os.environ["UNSLOTH_DISABLE_STATISTICS"] = "1"
 # T4 is sm_75. If the prebuilt CUDA bundle is unavailable and setup.sh falls
 # through to a source build, this stops it compiling every architecture NVIDIA
