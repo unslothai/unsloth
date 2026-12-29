@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import re
+
 import pytest
 import torch
 
@@ -124,6 +126,71 @@ def test_all_linear_reaches_the_feed_forward_layers_of_speech_models(vision, kin
         out(input_features = torch.randn(2, 16, 64), labels = labels).loss.backward()
         grads = [p.grad for n, p in out.named_parameters() if ".fc" in n and ".lora_B." in n]
         assert len(grads) == 8 and all(g is not None and g.abs().sum() > 0 for g in grads)
+
+
+def _other_speech(kind):
+    import transformers
+
+    torch.manual_seed(0)
+    if kind == "moonshine":
+        return transformers.MoonshineForConditionalGeneration(
+            transformers.MoonshineConfig(
+                vocab_size = 128,
+                hidden_size = 64,
+                intermediate_size = 128,
+                encoder_num_hidden_layers = 2,
+                decoder_num_hidden_layers = 2,
+                encoder_num_attention_heads = 4,
+                decoder_num_attention_heads = 4,
+            )
+        )
+    ffn = dict(encoder_ffn_dim = 128, decoder_ffn_dim = 128, encoder_layers = 1, decoder_layers = 1)
+    if kind == "speecht5":
+        return transformers.SpeechT5ForSpeechToText(
+            transformers.SpeechT5Config(vocab_size = 128, hidden_size = 96, **ffn)
+        )
+    return transformers.SeamlessM4Tv2ForSpeechToSpeech(
+        transformers.SeamlessM4Tv2Config(
+            vocab_size = 128,
+            t2u_vocab_size = 128,
+            hidden_size = 64,
+            speech_encoder_layers = 1,
+            speech_encoder_attention_heads = 4,
+            speech_encoder_intermediate_size = 128,
+            encoder_attention_heads = 4,
+            decoder_attention_heads = 4,
+            t2u_encoder_layers = 1,
+            t2u_decoder_layers = 1,
+            t2u_encoder_attention_heads = 4,
+            t2u_decoder_attention_heads = 4,
+            t2u_encoder_ffn_dim = 128,
+            t2u_decoder_ffn_dim = 128,
+            **ffn,
+        )
+    )
+
+
+@pytest.mark.parametrize("kind", ["moonshine", "speecht5", "seamless_m4t_v2"])
+def test_all_linear_keeps_the_layers_of_other_speech_models(vision, kind):
+    # PEFT's own expansion would adapt Seamless' inner lm_head and its vocoder.
+    model = _other_speech(kind)
+    model.max_seq_length = 64
+    assert vision._is_speech_forward(model) and model.get_output_embeddings() is not None
+    regex = vision.get_peft_regex(model, finetune_audio_layers = True)
+    expected = {
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and re.fullmatch(regex, name)
+    }
+    out = vision.FastBaseModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = "all-linear",
+        task_type = None,
+        use_gradient_checkpointing = False,
+    )
+    assert expected
+    assert {name.split("base_model.model.", 1)[-1] for name in _wrapped(out)} == expected
 
 
 def test_an_explicit_list_still_narrows_whisper(vision):

@@ -7550,6 +7550,7 @@ class FastBaseModel:
         # Whisper's fc1 / fc2 sit beside the attention without an MLP parent, which the regex needs.
         _peft_expands = (
             target_modules == "all-linear"
+            and getattr(model.config, "model_type", None) in ("whisper", "speech_to_text")
             and _is_speech_forward(model)
             and model.get_output_embeddings() is not None
         )
