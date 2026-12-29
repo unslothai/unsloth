@@ -360,7 +360,9 @@ class TestOneLoadedPackPerProcess:
         monkeypatch.setattr(dd.sys, "platform", platform)
         monkeypatch.setattr(host_pinning, "device_integrated_status", lambda ordinal: False)
         # The 6500 XT has more free VRAM.
-        monkeypatch.setattr(dd, "_rank_by_free_vram", lambda ordinals: sorted(ordinals, reverse = True))
+        monkeypatch.setattr(
+            dd, "_rank_by_free_vram", lambda ordinals: sorted(ordinals, reverse = True)
+        )
         return dd.rocm_card_with_torch_kernels()
 
     def test_an_automatic_load_skips_the_card_on_another_pack(self, monkeypatch, no_mask, tmp_path):
