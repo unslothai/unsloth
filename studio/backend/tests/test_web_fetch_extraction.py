@@ -4129,6 +4129,28 @@ def test_nested_blockquote_prose_does_not_backtrack():
     assert time.perf_counter() - start < 1.0
 
 
+@pytest.mark.parametrize(
+    "start,card",
+    [
+        (
+            "",
+            '<div aria-label="Shoe {0}, £{0}.50"><a aria-label="£{0}.50"></a><i aria-hidden="true">£{0}.50</i></div>',
+        ),
+        ('<a aria-label="Pan, £5">Pan</a>', '<i aria-hidden="true"> </i>'),
+    ],
+)
+def test_thousands_of_labels_take_no_longer_than_the_same_text(start, card):
+    labels = f"<main>£7.50 {start}" + "".join(card.format(i) for i in range(16_000))
+    text = labels.replace("aria-label", "data-label")
+
+    def seconds(html):
+        start = time.process_time()
+        assert "£7.50" in html_to_markdown(html, main_content = True)
+        return time.process_time() - start
+
+    assert any(seconds(labels) < 5 * seconds(text) for _ in range(3))
+
+
 def test_deeply_nested_tags_stay_linear():
     import time
 

@@ -5110,7 +5110,7 @@ export const vi = {
         automatic: "Tự động",
         restore: "Khôi phục",
         restoreTitle: "Khôi phục bản sao lưu này?",
-        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
+        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí. Các giới hạn chặt hơn trên máy tính này, như phê duyệt và truy cập trang web, vẫn được giữ nguyên.",
         pending: "Khởi động lại Unsloth để khôi phục {name}.",
         cancelRestore: "Hủy khôi phục",
         restored: "Đã khôi phục {name}. Dữ liệu trước đó của bạn nằm trong {folder}. Các tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
