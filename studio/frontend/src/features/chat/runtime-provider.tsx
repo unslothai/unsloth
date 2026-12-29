@@ -244,6 +244,7 @@ import {
   appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
 import { createAppliedHistory } from "./utils/applied-history";
+import { copyJson } from "./utils/json-values";
 import {
   beginSavedHistoryReconciliation,
   isSavedHistoryReconciliationSuperseded,
@@ -379,19 +380,23 @@ setContextUsageCountedElsewhere(isShownClawThread);
 
 type StoredRead = Awaited<ReturnType<typeof readStoredChatMessages>>;
 
-async function readThreadOpening(threadId: string) {
+/** The agent's long results come as previews. */
+const agentView = (threadId: string) => (isShownClawThread(threadId) ? "display" : undefined);
+
+async function readThreadOpening(threadId: string, view: "display" | undefined) {
   let read: StoredRead | undefined;
   const snapshot = await loadGenerationOverlaySnapshot(
     threadId,
     getActiveChatGenerationRuns,
     async (id) => {
-      read = await readStoredChatMessages(id, { view: "display" });
+      read = await readStoredChatMessages(id, { view });
       return read.messages;
     },
   );
   return { ...snapshot, read: read as StoredRead | undefined };
 }
-setThreadOpenReader(readThreadOpening);
+// Only the agent's page reads ahead.
+setThreadOpenReader((threadId) => readThreadOpening(threadId, "display"));
 watchPastes();
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
@@ -1343,7 +1348,7 @@ function cloneContent(
   if (typeof content === "string") {
     return content;
   }
-  return Array.isArray(content) ? JSON.parse(JSON.stringify(content)) : [];
+  return Array.isArray(content) ? copyJson(content) : [];
 }
 
 function cloneAttachments(
@@ -1352,7 +1357,7 @@ function cloneAttachments(
   if (!Array.isArray(attachments)) {
     return [];
   }
-  return JSON.parse(JSON.stringify(attachments.map((attachment) => ({ ...attachment, file: undefined }))));
+  return copyJson(attachments.map((attachment) => ({ ...attachment, file: undefined })));
 }
 
 function toThreadMessage(m: MessageRecord): ThreadMessage {
@@ -2816,7 +2821,7 @@ function useStudioRuntimeAdapters(
       const generation = beginSavedHistoryReconciliation(remoteId);
       return appliedHistory
         .isCurrent(remoteId)
-        .then((current) => (current ? null : readStoredChatMessages(remoteId, { view: "display" })))
+        .then((current) => (current ? null : readStoredChatMessages(remoteId, { view: agentView(remoteId) })))
         .then(async (read) => {
           // Before the import: a run newer than the last active-runs read would import as interrupted.
           if (read) {
@@ -3142,7 +3147,7 @@ function useStudioRuntimeAdapters(
           const started = (await (
             takeThreadOpen(remoteId) as ReturnType<typeof readThreadOpening> | null
           )?.catch(() => null)) ?? null;
-          const snapshot = started ?? (await readThreadOpening(remoteId));
+          const snapshot = started ?? (await readThreadOpening(remoteId, agentView(remoteId)));
           loaded = snapshot.read;
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;

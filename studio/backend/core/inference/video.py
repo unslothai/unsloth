@@ -669,6 +669,20 @@ CPU_GGUF_ONLY_VIDEO_REPOS = frozenset(
 _LTX23_NAME = re.compile(r"ltx[-_.]?2[-_.]?3(?!\d)", re.IGNORECASE)
 
 
+def _assert_diffusers_has(fam: VideoFamily) -> None:
+    from .diffusion_families import assert_pipeline_class_available
+
+    # Closes the dynamo window before its own import diffusers.
+    assert_pipeline_class_available(fam.pipeline_class, fam.name)
+    if fam.modular_workflow:
+        import diffusers
+        if not hasattr(diffusers, fam.transformer_class):
+            raise ValueError(
+                "MiniMax-H3 needs the Diffusers revision bundled with this Unsloth "
+                "version. Reinstall Unsloth dependencies and retry."
+            )
+
+
 def refuse_cpu_dense_video_pick(
     fam: Any,
     kind: Optional[str],
@@ -9665,16 +9679,14 @@ class VideoBackend:
                     f"load asked for {h3_task}. Pick the matching checkpoint."
                 )
         elif not video_sd_cpp.runs_natively(fam, kind):
-            # assert_pipeline_class_available closes the dynamo window before its own import diffusers.
-            from .diffusion_families import assert_pipeline_class_available
-            assert_pipeline_class_available(fam.pipeline_class, fam.name)
-            if fam.modular_workflow:
-                import diffusers
-                if not hasattr(diffusers, fam.transformer_class):
-                    raise ValueError(
-                        "MiniMax-H3 needs the Diffusers revision bundled with this Unsloth "
-                        "version. Reinstall Unsloth dependencies and retry."
-                    )
+            from .diffusion_families import _diffusers_package_has_file, family_selectable
+
+            # Importing diffusers is slow, so only a refusal imports it here.
+            h3_model = "models/transformers/transformer_minimax_h3.py"
+            if not family_selectable(fam) or (
+                fam.modular_workflow and _diffusers_package_has_file(h3_model) is False
+            ):
+                _assert_diffusers_has(fam)
         # A lone .safetensors file is trusted per file, from any repo.
         if kind != "gguf" and not single_file_load_allowed(
             _is_trusted_video_repo(repo_id), kind, gguf_filename
@@ -10442,7 +10454,7 @@ class VideoBackend:
             from utils.torch_warmup import import_beside_download, wait_for_media_imports
 
             if not local_files_only:
-                import_beside_download(self.load_progress)
+                import_beside_download(self.load_progress, cancel_event = cancel_event)
             # Outside the lock so an unload can preempt the multi-GB pull.
             checkpoint_local: Optional[Path] = None
             if kwargs.get("gguf_filename") and not Path(kwargs["repo_id"]).expanduser().exists():
@@ -10906,6 +10918,7 @@ class VideoBackend:
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
                 return  # stopped: _leave_load_assembly frees it once these frames are gone
+            exc = getattr(cancel_event, "import_error", None) or exc
             # The error's frames hold the half-loaded pipeline, which clear_gpu_cache() below must free.
             from .diffusion_failed_load_cleanup import forget_exception_frames
 
@@ -14484,9 +14497,13 @@ class VideoBackend:
             text_encoder_quant = text_encoder_quant,
             h3_task = h3_task,
         )
+        from .video_minimax_h3 import is_h3_native
+
+        kind = resolve_video_model_kind(gguf_filename, model_kind)
+        if not (is_h3_native(fam, kind) or video_sd_cpp.runs_natively(fam, kind)):
+            _assert_diffusers_has(fam)
         install_single_file_fp32_buffers(logger)
         install_diffusers_pickle_guard(logger)
-        kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
         diffusion_memory.wsl2_pins_for(video = True)
         lora_specs = video_lora.active_specs(loras)
@@ -14514,8 +14531,6 @@ class VideoBackend:
             transformer_quant = video_lora.side_branch_transformer_quant(
                 fam, transformer_quant, baked_loras
             )
-        from .video_minimax_h3 import is_h3_native
-
         if is_h3_native(fam, kind):
             self._run_load_h3_native(
                 fam = fam,

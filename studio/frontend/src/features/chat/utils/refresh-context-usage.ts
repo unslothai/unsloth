@@ -18,6 +18,7 @@ import type { MessageRecord } from "../types";
 import { savedBranchHead } from "./branch-head";
 import { contextUsageReasoningKey } from "./context-usage-reasoning";
 import { listStoredChatMessages } from "./chat-history-storage";
+import { copyJson } from "./json-values";
 import { orderBySelectedBranch } from "./message-order";
 
 const countsInFlight = new Map<string | null, {
@@ -40,7 +41,7 @@ let completedCount: {
 function storedMessageToRunMessage(record: MessageRecord): ThreadMessage {
   const content =
     Array.isArray(record.content) && record.content.length > 0
-      ? structuredClone(record.content)
+      ? copyJson(record.content)
       : [{ type: "text" as const, text: "" }];
 
   if (record.role === "user") {
@@ -50,7 +51,7 @@ function storedMessageToRunMessage(record: MessageRecord): ThreadMessage {
       role: "user",
       content: content as Extract<ThreadMessage, { role: "user" }>["content"],
       attachments: record.attachments
-        ? structuredClone(record.attachments)
+        ? copyJson(record.attachments)
         : [],
       metadata: { custom: (record.metadata as Record<string, unknown>) ?? {} },
     };

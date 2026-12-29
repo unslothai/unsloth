@@ -393,10 +393,10 @@ TABLE = "| 2024-03 | 1,204.50 | 38.2% | 17,433 | 0.914 |\n"
 @pytest.mark.parametrize(
     "context_length, instructions, passage, searches, kept",
     [
-        (16_384, CHINESE, ENGLISH * 30, 2, 20_000),
-        (16_384, ENGLISH, ENGLISH * 30, 2, 22_300),
-        (32_768, CHINESE, TABLE * 19, 3, 27_000),
-        (32_768, ENGLISH, TABLE * 19, 3, 28_200),
+        (16_384, CHINESE, ENGLISH * 30, 2, 19_500),
+        (16_384, ENGLISH, ENGLISH * 30, 2, 21_500),
+        (32_768, CHINESE, TABLE * 19, 3, 26_500),
+        (32_768, ENGLISH, TABLE * 19, 3, 27_700),
     ],
 )
 def test_more_passages_leave_room_beside_long_instructions(

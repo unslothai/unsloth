@@ -16,6 +16,7 @@ import {
   orderParentsFirst,
   resolveSavedBranchHead,
 } from "./message-order";
+import { sameJson } from "./json-values";
 import { revisionOf, withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
@@ -49,9 +50,10 @@ function savedReplyStatistics(metadata: Record<string, unknown> | undefined): Re
   );
 }
 
-function contentProjectionKey(content: unknown): string {
-  const { raw, carried } = generationRawContent(content);
-  return `${raw}\0${JSON.stringify(carried)}`;
+function sameProjection(a: unknown, b: unknown): boolean {
+  const left = generationRawContent(a);
+  const right = generationRawContent(b);
+  return left.raw === right.raw && sameJson(left.carried, right.carried);
 }
 
 function runtimeCustom(
@@ -103,10 +105,8 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
   }
 
   if (storedRevision > runtimeRevision) return true;
-  const storedKey = contentProjectionKey(stored.content);
-  const runtimeKey = contentProjectionKey(runtime.content);
   return (
-    storedKey !== runtimeKey ||
+    !sameProjection(stored.content, runtime.content) ||
     readIncompleteInfo({ custom: storedMeta })?.reason !==
       readIncompleteInfo({ custom: runtimeMeta })?.reason
   );
@@ -140,10 +140,9 @@ export function reconcileOrdinarySavedMessagesInExport(
     const imported = edited
       ? stored.content
       : recoveredContentToImport(item.message.content, stored.content);
-    const runtimeKey = contentProjectionKey(item.message.content);
     if (
       imported === item.message.content &&
-      contentProjectionKey(stored.content) !== runtimeKey
+      !sameProjection(stored.content, item.message.content)
     ) {
       // The stored snapshot is behind the view; keep the newer reply and status.
       return item;
@@ -151,7 +150,7 @@ export function reconcileOrdinarySavedMessagesInExport(
 
     const incomplete = readIncompleteInfo({ custom: stored.metadata });
     const statusChanged = incomplete?.reason !== readIncompleteInfo({ custom })?.reason;
-    if (!edited && !statusChanged && contentProjectionKey(imported) === runtimeKey) {
+    if (!edited && !statusChanged && sameProjection(imported, item.message.content)) {
       return item;
     }
 

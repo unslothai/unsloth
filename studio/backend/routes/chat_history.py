@@ -107,6 +107,8 @@ from storage.studio_db import (
     list_chat_settings,
     list_chat_messages,
     list_chat_message_changes,
+    list_chat_messages_page,
+    list_chat_messages_changed,
     list_chat_messages_for_threads,
     count_chat_messages_for_threads,
     list_chat_threads,
@@ -958,6 +960,8 @@ class ChatMessagesBatchRequest(BaseModel):
     threadIds: list[str]
     view: Literal["full", "search"] = "full"
     knownRevisions: Optional[dict[str, str]] = None
+    pageBytes: Optional[int] = Field(default = None, ge = 1)
+    after: Optional[str] = None
 
 
 class ChatMessagesBatchResponse(BaseModel):
@@ -2481,8 +2485,24 @@ def _shown_message(message: dict, agent_session: Optional[str]) -> dict:
     return chat_display.card_message(message, agent_session) if agent_session else message
 
 
+def _shown_messages(rows: list[dict], agent_session: Optional[str]) -> list[ChatMessage]:
+    return [ChatMessage(**_shown_message(row, agent_session)) for row in rows]
+
+
+def _messages_response(parts: list[bytes], source: str, revision: int) -> Response:
+    response = _json_response(parts)
+    response.headers[CHAT_REVISION_HEADER] = str(revision)
+    response.headers[CHAT_SOURCE_HEADER] = source
+    return response
+
+
 @router.get("/threads/{thread_id}/messages", response_model = ChatMessageListResponse)
-def get_thread_messages(thread_id: str, current_subject: str = Depends(get_current_subject)):
+def get_thread_messages(
+    thread_id: str,
+    page_bytes: Optional[int] = Query(default = None, alias = "pageBytes", ge = 1),
+    after: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     thread = get_chat_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
@@ -2491,14 +2511,39 @@ def get_thread_messages(thread_id: str, current_subject: str = Depends(get_curre
     source = chat_revision_source()
     revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
-    _append_messages_json(
-        parts, [ChatMessage(**_shown_message(m, session)) for m in list_chat_messages(thread_id)]
-    )
-    parts.append(b"}")
-    response = _json_response(parts)
-    response.headers[CHAT_REVISION_HEADER] = str(revision)
-    response.headers[CHAT_SOURCE_HEADER] = source
-    return response
+    if page_bytes is None:
+        _append_messages_json(parts, _shown_messages(list_chat_messages(thread_id), session))
+        parts.append(b"}")
+        return _messages_response(parts, source, revision)
+    page = list_chat_messages_page(thread_id, after, page_bytes)
+    _append_messages_json(parts, _shown_messages(page.messages, session))
+    parts.append(b"," + json.dumps({"digests": page.digests, "more": page.more}).encode()[1:])
+    return _messages_response(parts, source, page.revision)
+
+
+class ChatMessagesChangedRequest(BaseModel):
+    known: dict[str, str]
+    pageBytes: int = Field(ge = 1)
+
+
+@router.post("/threads/{thread_id}/messages:changed")
+def get_thread_messages_changed(
+    thread_id: str,
+    payload: ChatMessagesChangedRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """For a client that holds most of a long chat: only what it does not have, and the order of all."""
+    thread = get_chat_thread(thread_id)
+    if thread is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    session = _agent_session(thread)
+    source = chat_revision_source()
+    page = list_chat_messages_changed(thread_id, payload.known, payload.pageBytes)
+    parts = [b'{"messages":']
+    _append_messages_json(parts, _shown_messages(page.messages, session))
+    rest = {"digests": page.digests, "ids": page.ids, "more": page.more}
+    parts.append(b"," + json.dumps(rest).encode()[1:])
+    return _messages_response(parts, source, page.revision)
 
 
 class ChatMessageDeltaRequest(BaseModel):
@@ -2551,10 +2596,7 @@ def delta_thread_messages(
     parts = [b'{"ids":', json.dumps(ids).encode(), b',"messages":[']
     parts.append(b",".join(held[message_id] for message_id in ids if message_id in held))
     parts.extend([b'],"digests":', json.dumps(digests).encode(), b"}"])
-    response = _json_response(parts)
-    response.headers[CHAT_REVISION_HEADER] = str(revision)
-    response.headers[CHAT_SOURCE_HEADER] = source
-    return response
+    return _messages_response(parts, source, revision)
 
 
 # Must match extractText in use-chat-search-index.ts.
@@ -2722,13 +2764,18 @@ def batch_thread_messages(
     at their known revision have no list."""
     search_view = payload.view == "search"
     thread_ids = payload.threadIds
-    revisions = None
+    changed = None
     if payload.knownRevisions is None:
         messages = list_chat_messages_for_threads(thread_ids, include_metadata = not search_view)
     else:
-        revisions, thread_ids, messages = list_changed_chat_messages_for_threads(
-            thread_ids, payload.knownRevisions, include_metadata = not search_view
+        changed = list_changed_chat_messages_for_threads(
+            thread_ids,
+            payload.knownRevisions,
+            include_metadata = not search_view,
+            max_bytes = payload.pageBytes,
+            after = payload.after,
         )
+        thread_ids, messages = changed.changed, changed.messages
     by_thread: dict[str, list[ChatMessage]] = {tid: [] for tid in thread_ids}
     for m in messages:
         tid = m["threadId"]
@@ -2742,9 +2789,12 @@ def batch_thread_messages(
         parts.append(b":")
         _append_messages_json(parts, messages)
     parts.append(b"}")
-    if revisions is not None:
+    if changed is not None:
         parts.append(b',"revisions":')
-        parts.append(_REVISIONS_JSON.dump_json(revisions))
+        parts.append(_REVISIONS_JSON.dump_json(changed.revisions))
+    if changed is not None and payload.pageBytes is not None:
+        rest = {"rest": changed.rest, "after": changed.after}
+        parts.append(b"," + json.dumps(rest).encode()[1:-1])
     parts.append(b"}")
     return _json_response(parts)
 

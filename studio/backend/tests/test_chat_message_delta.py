@@ -70,7 +70,12 @@ def _ids(answer: dict) -> list[str]:
 
 
 def _full(client) -> list[dict]:
-    return client.get(CHAT).json()["messages"]
+    whole = client.get(CHAT).json()["messages"]
+    page = {"pageBytes": 10**9}
+    assert client.get(CHAT, params = page).json()["messages"] == whole
+    changed = client.post(f"{CHAT}:changed", json = {"known": {}, **page}).json()
+    assert changed["messages"] == whole
+    return whole
 
 
 def _write_sql(sql: str, *args) -> None:

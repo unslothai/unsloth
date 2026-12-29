@@ -54,7 +54,8 @@ export function ClawStage({
   const { shown: summaryShown, popup, toggle: toggleSummary } = useTogglePanel();
   const skillKey = useClawStore((state) => state.skillKey);
   const panelAvailable = useBrowserPanelAvailable();
-  useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
+  // Before the chat below loads.
+  useLayoutEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
   useEffect(() => {
     if (!usesClawEvents(useClawStore.getState().status)) void refreshClawStatus();
   }, []);

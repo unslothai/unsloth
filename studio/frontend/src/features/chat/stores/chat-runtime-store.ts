@@ -21,6 +21,7 @@ import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
 import type { PaidPicture } from "../paid-picture";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
+import type { LocalPick } from "../utils/local-pick";
 import type { NetworkRequest } from "../utils/network-request";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
@@ -3058,7 +3059,7 @@ function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
     defaults ??= chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
     if (live.params.checkpoint !== checkpoint) return { ...own, ...defaults };
     const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
-    const base = paramsUnderChatValues?.checkpoint === checkpoint ? paramsUnderChatValues : live.params;
+    const base = loadedModelParams(live.params);
     const params = { ...base, maxTokens: live.params.maxTokens };
     for (const key of [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const]) {
       const slider = editedSamplingKey(key);
@@ -3094,6 +3095,10 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T &
     }
   }
   return { ...state, ...owned, params: params as unknown as T["params"], inheritedParams: inheritedParams(state) };
+}
+
+export function loadedModelParams(params: InferenceParams): InferenceParams {
+  return paramsUnderChatValues?.checkpoint === params.checkpoint ? paramsUnderChatValues : params;
 }
 
 export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, live: T): T {
@@ -3797,6 +3802,7 @@ type ChatRuntimeStore = {
   externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
+  localPick: LocalPick | null;
   activeLoadId: string | null;
   activeNativePathToken: string | null;
   activeNativePathExpiresAtMs: number | null;
@@ -6004,6 +6010,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
+  localPick: null,
   hydratePersistedSettings: async () => {
     if (get().settingsHydrated) {
       return;

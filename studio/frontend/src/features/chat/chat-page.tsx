@@ -418,6 +418,7 @@ import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
 import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import { trackLocalPick } from "./utils/local-pick";
 import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
@@ -4383,6 +4384,7 @@ export function ChatPage({
       }
       if (wantManagerStaging) {
         const intent = readModelLoadEpochs().intent;
+        useChatRuntimeStore.setState(({ localPick }) => (localPick?.id === selection.id ? { localPick: null } : {}));
         setPendingHubAutoLoad((current) =>
           current &&
           current.intent === intent &&
@@ -4820,6 +4822,16 @@ export function ChatPage({
       if (userPick) localPicksInFlightRef.current += 1;
       const picksAtStart = userPickCountRef.current;
       const intentAtStart = readModelLoadEpochs().intent;
+      // From the click on, or a message sent during the reads below goes to the model selected before.
+      let endPick = () => {};
+      const downloadsFirst = wantsDownloadManagerStaging({ ...meta, id: value, isDownloaded: meta?.isDownloaded || isSameLoadedModel });
+      if (userPick && !downloadsFirst) {
+        void trackLocalPick(
+          { id: value, ggufVariant: meta?.ggufVariant },
+          () => new Promise((resolve) => (endPick = resolve)),
+          true,
+        );
+      }
       const pickConfig =
         meta?.config || meta?.adoptOnly
           ? null
@@ -4889,6 +4901,7 @@ export function ChatPage({
         await stageOrLoad(selection);
       })().finally(() => {
         if (userPick) localPicksInFlightRef.current -= 1;
+        endPick();
       });
     },
     [
@@ -4936,6 +4949,8 @@ export function ChatPage({
           withoutNamedQuant(value, variant),
           variant,
         );
+      } else if (value) {
+        persistChatModelSelection.noteUnsent(store.activeThreadEpoch, value);
       }
       handleCheckpointChange(value, meta);
     },

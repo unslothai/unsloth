@@ -765,7 +765,7 @@ test("mirrors Temporary Chat privacy and lets history completion retire chat she
   );
   assert.match(
     runtimeProviderSource,
-    /async load\(\) \{[\s\S]*?const completeLoad =[\s\S]*?signalReady\(\)[\s\S]*?await readThreadOpening\(remoteId\)[\s\S]*?return completeLoad/,
+    /async load\(\) \{[\s\S]*?const completeLoad =[\s\S]*?signalReady\(\)[\s\S]*?await readThreadOpening\(remoteId, agentView\(remoteId\)\)[\s\S]*?return completeLoad/,
   );
   assert.match(
     runtimeProviderSource,

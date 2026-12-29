@@ -140,8 +140,9 @@ CHAT_LIB = _source_path("studio/frontend/src/features/chat/lib")
 
 
 def _loaded_model_state_source() -> str:
-    parts = []
+    parts = ["const paramsUnderChatValues = null;"]
     for module, name in (
+        ("../stores/chat-runtime-store.ts", "loadedModelParams"),
         ("apply-inference-status-to-store.ts", "loadedModelState"),
         ("apply-inference-status-to-store.ts", "committedReasoningBudget"),
         ("apply-inference-status-to-store.ts", "engineParamsFrom"),

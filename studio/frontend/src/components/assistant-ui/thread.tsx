@@ -479,6 +479,7 @@ import {
   discardQueuedChatRunSettings,
   discardQueuedChatRunSettingsForThread,
   hasPreStreamRunReservation,
+  ownsLocalPick,
   localPromptQueueModelBoundary,
   notifyPromptQueueRunFailed,
   planLocalPromptQueueStop,
@@ -4778,13 +4779,16 @@ const Composer: FC<{
       ? pickedKbIds(chatStateAtQueueStart.ragSource)
       : [];
     let deferModelResolution =
-      chatStateAtQueueStart.modelLoading &&
-      parseExternalModelId(
-        chatStateAtQueueStart.loadingModelPick &&
-        !chatStateAtQueueStart.loadingModelPick.selectionSuperseded
-          ? chatStateAtQueueStart.loadingModelPick.id
-          : chatStateAtQueueStart.params.checkpoint,
-      ) === null;
+      (chatStateAtQueueStart.localPick?.state === "loading" &&
+        ownsLocalPick(chatStateAtQueueStart.localPick, initialRunningThreadIds, chatStateAtQueueStart.activeThreadId) &&
+        parseExternalModelId(chatStateAtQueueStart.params.checkpoint) !== null) ||
+      (chatStateAtQueueStart.modelLoading &&
+        parseExternalModelId(
+          chatStateAtQueueStart.loadingModelPick &&
+          !chatStateAtQueueStart.loadingModelPick.selectionSuperseded
+            ? chatStateAtQueueStart.loadingModelPick.id
+            : chatStateAtQueueStart.params.checkpoint,
+        ) === null);
     const chatOwned = withChatOwnedSettings(chatStateAtQueueStart);
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
       withChatMaxTokens(chatStateAtQueueStart, currentState.remoteId ?? currentState.id),
@@ -5170,8 +5174,14 @@ const Composer: FC<{
       void createPromptQueueTarget()
         .then((target) => {
           const currentQueueSettings = useChatRuntimeStore.getState();
+          const pickBeingChecked =
+            currentQueueSettings.localPick?.state === "loading" &&
+            !currentQueueSettings.modelLoading &&
+            parseExternalModelId(currentQueueSettings.params.checkpoint) !== null &&
+            target && ownsLocalPick(currentQueueSettings.localPick, target.getRunningThreadIds(), currentQueueSettings.activeThreadId);
           const modelBoundaryInvalidated = target
-            ? shouldAbortPendingQueueForModelBoundary({
+            ? pickBeingChecked ||
+              shouldAbortPendingQueueForModelBoundary({
                 capturedGeneration:
                   reservation.localModelBoundaryGeneration,
                 usesLocalModel: target.usesLocalModel,
@@ -5676,12 +5686,12 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
+    const chatStateAtSend = useChatRuntimeStore.getState();
+    const { localPick, activeThreadId, activeThreadEpoch } = chatStateAtSend;
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: captureUnsent(),
-      usesLocalModel:
-        parseExternalModelId(
-          useChatRuntimeStore.getState().params.checkpoint,
-        ) === null,
+      usesLocalModel: parseExternalModelId(chatStateAtSend.params.checkpoint) === null,
+      picker: { localPick, activeThreadId, activeThreadEpoch },
       cancel: (reservedThreadIds) => {
         if (preStreamRunReservationRef.current === reservationToken) {
           preStreamRunReservationRef.current = null;
@@ -5706,13 +5716,16 @@ const Composer: FC<{
       cancelAudioUpload();
       const sentText = aui.composer().getState().text;
       // Stamp before send() awaits attachments; see utils/chat-thread-creation-claim.ts.
-      const chatStateAtSend = useChatRuntimeStore.getState();
+      // Saved with the model selected before the pick, a new chat would open on that one again.
+      const pickedHere =
+        localPick?.state === "loading" &&
+        (localPick.threadId === null || preStreamThreadIds.includes(localPick.threadId));
       claimThreadCreation(preStreamThreadIds, {
         projectId: projectScope,
         incognito: chatStateAtSend.incognito,
         memoryOff: chatStateAtSend.draftMemoryOff.includes(""),
-        modelId: chatStateAtSend.params.checkpoint ?? "",
-        modelGgufVariant: chatStateAtSend.activeGgufVariant,
+        modelId: pickedHere ? localPick.id : (chatStateAtSend.params.checkpoint ?? ""),
+        modelGgufVariant: pickedHere ? localPick.ggufVariant : chatStateAtSend.activeGgufVariant,
         createdAt: Date.now(),
       });
       const form = formRef.current;
