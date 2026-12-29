@@ -282,7 +282,6 @@ def _collator_within(
     """Subclasses are left alone: they may cut or count rows themselves."""
     if type(collator) is not UnslothVisionDataCollator:
         return collator
-    # A completion_only_loss passed to the collator wins over SFTConfig's.
     if completion_only_loss is False and not getattr(collator, "_own_completion_only_loss", True):
         collator = copy.copy(collator)
         collator.completion_only_loss = False
