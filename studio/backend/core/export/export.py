@@ -1736,7 +1736,6 @@ class ExportBackend:
                     **_device_map_kw,
                     **_offload_kw,
                 )
-                # Match training: the language and task passed above are multilingual-only.
                 _reset_english_only_whisper_prefix(tokenizer)
 
             elif self._audio_type == "snac":

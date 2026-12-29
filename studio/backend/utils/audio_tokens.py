@@ -115,7 +115,7 @@ def _whisper_vocab_size(folder: Path) -> Optional[int]:
 
 
 def whisper_tokenizer_folder(checkpoint) -> Optional[Path]:
-    """Older full Whisper checkpoints have no tokenizer: then the folder of their run, None if it has none."""
+    """Older full checkpoints have no tokenizer: then their run's folder, or None without one there."""
     folder = Path(checkpoint).expanduser()
     vocab_size = _whisper_vocab_size(folder)
     names = ("tokenizer_config.json", "tokenizer.json", "vocab.json")

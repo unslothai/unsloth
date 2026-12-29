@@ -547,7 +547,6 @@ def _drive_whisper_branch(
 
 @pytest.mark.parametrize("full", [True, False])
 def test_a_full_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, monkeypatch, full):
-    """A LoRA checkpoint takes it from its base model, a full one has no other place."""
     audio_trainer._full_finetuning = full
     trainer = _drive_whisper_branch(audio_trainer, tmp_path, monkeypatch, eval_rows = None)
     trainer.save_model(str(tmp_path / "checkpoint-1"))

@@ -271,7 +271,6 @@ def test_load_checkpoint_omits_fixed_offload_on_balanced_map(monkeypatch, tmp_pa
 def test_whisper_checkpoint_loads_with_its_processor_like_training(
     monkeypatch, tmp_path, end, language
 ):
-    """An English-only model (end token 50256) has no language token, in training and in export."""
     mod = _export_mod(monkeypatch)
     _RecordingLoader.calls = []
     tokenizer = types.SimpleNamespace(
@@ -315,7 +314,6 @@ def test_whisper_checkpoint_loads_with_its_processor_like_training(
 def test_an_older_full_whisper_checkpoint_takes_the_tokenizer_of_its_run(
     monkeypatch, tmp_path, run_vocab, name, found
 ):
-    """They were saved without one. Without a matching one Transformers 5 would export 2 tokens."""
     mod, backend = _offload_backend(monkeypatch, _RecordingLoader)
     _RecordingLoader.calls = []
     probed = []
