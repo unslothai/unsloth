@@ -120,6 +120,23 @@ def test_the_picture_goes_to_the_card_that_has_the_room(pc, cards):
     assert _pin(flags) == "diffusion=CUDA1,te=CUDA1,vae=CUDA1"
 
 
+def test_a_load_that_keeps_its_weights_on_the_card_leaves_the_choice_to_the_engine(pc):
+    flags = pc(CHAT_12, EMPTY_12, memory_mode = "fast")
+    assert "--offload-to-cpu" not in flags and _pin(flags) is None
+    assert _pin(pc(CHAT_12, EMPTY_12, memory_mode = "fast", gpu_ordinal = 1)) is not None
+
+
+def test_with_too_little_ram_the_engine_places_the_weights_itself(pc, monkeypatch):
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (16384, 6000))
+    monkeypatch.setattr(
+        bk,
+        "_unmeasured_card_free_mib",
+        lambda _k, _d, card: (12_273, 12_288) if card == 1 else (None, None),
+    )
+    flags = pc(CHAT_12, EMPTY_12)
+    assert "--offload-to-cpu" not in flags and _pin(flags) is None
+
+
 def test_two_full_cards_decode_on_the_processor(pc):
     flags = pc((12288, 12000), (12288, 12100))
     assert _on_processor(flags) and _pin(flags) is None
