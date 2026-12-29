@@ -1309,7 +1309,7 @@ function useCompareVariant(pairId: string): {
         if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
         adoptCompareSettings(
           pairId,
-          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
+          threads.map(({ id, modelId, modelType }, index) => ({ id, modelId, pane: modelType, settings: saved[index]?.thread?.settings })),
         );
         settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
       })
@@ -1715,7 +1715,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
               <span className="text-ui-10 font-semibold uppercase tracking-wider text-muted-foreground">
                 {t("chatCompare.baseModel")}
               </span>
-              <ComparePaneThinking pane="base" modelId={checkpoint} align="start" />
+              <ComparePaneThinking pairId={pairId} pane="base" modelId={checkpoint} align="start" />
             </div>
           }
         />
@@ -1735,7 +1735,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
               <span className="text-ui-10 font-semibold uppercase tracking-wider text-primary">
                 {t("chatCompare.fineTuned")}
               </span>
-              <ComparePaneThinking pane="lora" modelId={checkpoint} align="end" />
+              <ComparePaneThinking pairId={pairId} pane="lora" modelId={checkpoint} align="end" />
             </div>
           }
         />
@@ -1754,6 +1754,7 @@ function composerModelChipShown(): boolean {
 }
 
 function GeneralCompareHeader({
+  pairId,
   models,
   loraModels,
   externalModels,
@@ -1768,6 +1769,7 @@ function GeneralCompareHeader({
   side,
   label,
 }: {
+  pairId: string;
   models: ModelOption[];
   loraModels: LoraModelOption[];
   externalModels: ExternalModelOption[];
@@ -1826,10 +1828,12 @@ function GeneralCompareHeader({
         id: value,
         ggufVariant: selectedGgufVariant ?? null,
         config: selectedConfig ?? null,
+        pairId,
         reasoningPane: side === "left" ? "model1" : "model2",
       },
     }),
     [
+      pairId,
       side,
       models,
       loraModels,
@@ -2152,6 +2156,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
           }
           header={
             <GeneralCompareHeader
+              pairId={pairId}
               side="left"
               label={model1Label}
               models={models}
@@ -2189,6 +2194,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
           borderClassName="border-t border-sidebar-border lg:border-t-0 lg:border-l"
           header={
             <GeneralCompareHeader
+              pairId={pairId}
               side="right"
               label={model2Label}
               models={models}

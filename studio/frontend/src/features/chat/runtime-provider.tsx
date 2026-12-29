@@ -331,6 +331,7 @@ import {
   attachmentsSample,
   pastedTextOf,
 } from "./utils/pasted-text";
+import { markTypedSites, watchPastes } from "./utils/typed-sites";
 import { annotationsOfFile } from "./utils/document-annotations";
 import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
@@ -363,6 +364,8 @@ import { keepDraftFiles } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
+
+watchPastes();
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
@@ -1306,6 +1309,7 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
+          ...(m.metadata?.typedSites ? { typedSites: m.metadata.typedSites } : {}),
         },
       },
     };
@@ -2080,7 +2084,7 @@ export async function ensureThreadRecord({
       ? modelGgufVariant
       : runtimeStateAtInit.activeGgufVariant;
   const createdAtInit = createdAt ?? Date.now();
-  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId) : undefined);
+  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId, modelType) : undefined);
   // `__LOCALID_` ids are permanent: callers must say a thread is new.
   const creation = {
     modelId: modelIdAtInit,
@@ -3179,6 +3183,7 @@ function useStudioRuntimeAdapters(
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {
+        markTypedSites(message);
         const localThreadId = aui.threadListItem().getState().id;
         const historyClearGeneration = chatHistoryClearBoundary.capture();
         const throwIfHistoryWasCleared = async (remoteId: string) => {

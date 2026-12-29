@@ -112,6 +112,8 @@ import {
   kimiSearchExcludesThinking,
   providerHostsCodeExecution,
   resolveExternalReasoningEffort,
+  type RuntimeReasoningFields,
+  thinkingIsOff,
 } from "../provider-capabilities";
 import {
   PERSISTED_INFERENCE_PARAM_KEYS,
@@ -2878,12 +2880,14 @@ export function resolvePreserveThinkingOnLoad(resp: {
 
 /** Without auto-compaction, an unanswered switch is left to the server. */
 export function localPreserveThinkingField(
-  state: Pick<
-    ChatRuntimeStore,
-    "supportsPreserveThinking" | "preserveThinking" | "autoCompactEnabled"
-  >,
+  state: RuntimeReasoningFields &
+    Pick<
+      ChatRuntimeStore,
+      "supportsPreserveThinking" | "preserveThinking" | "autoCompactEnabled"
+    >,
 ): { preserve_thinking?: boolean } {
-  const { supportsPreserveThinking, preserveThinking, autoCompactEnabled } = state;
+  const { supportsPreserveThinking, autoCompactEnabled } = state;
+  const preserveThinking = state.preserveThinking && !thinkingIsOff(state);
   const unanswered = storedPreserveThinking === null && preserveThinking;
   return supportsPreserveThinking && (autoCompactEnabled || !unanswered)
     ? { preserve_thinking: preserveThinking }
@@ -4027,6 +4031,11 @@ function inferenceParamMutationVersions(): Record<
 const scalarSettingMutationVersions = Object.fromEntries(
   SCALAR_SETTING_KEYS.map((key) => [key, 0]),
 ) as Record<ScalarSettingKey, number>;
+
+export function reasoningDefaultVersion(): string {
+  const { reasoningEnabled, reasoningEffort } = scalarSettingMutationVersions;
+  return `${reasoningEnabled}:${reasoningEffort}`;
+}
 
 let loadedModelReasoningMode: {
   checkpoint: string;
@@ -7168,7 +7177,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       setScalarSettingVersion(
         "preserveThinking",
         preserveThinking,
-        state.preserveThinking,
+        // The live value can be the model's default, which nobody chose yet.
+        storedPreserveThinking ?? !preserveThinking,
       );
       notePreserveThinkingPreference(preserveThinking);
       return {
