@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""RTX 50: block FP8 runs our kernel with a tile known in advance, so nothing times 48 variants per weight shape."""
+"""RTX 50 and the RTX / DGX Spark: block FP8 runs our kernel with a tile known in advance, so nothing times 48 variants per weight shape."""
 
 import contextlib
 import sys
@@ -34,9 +34,10 @@ def card(monkeypatch):
         getattr(F8, name).cache_clear()
 
 
+@pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
 @pytest.mark.parametrize("rows", [1, 16, 64, 65, 512, 8192])
-def test_rtx_50_takes_our_kernel_at_every_row_count(card, rows):
-    card((12, 0))
+def test_blackwell_takes_our_kernel_at_every_row_count(card, capability, rows):
+    card(capability)
     assert F8._prefer_triton_block_matmul_at(CUDA, rows)
     assert F8._prefer_triton_block_matmul_at(torch.device("cuda"), rows)
 
@@ -45,18 +46,21 @@ def test_kill_switch_and_other_cards_keep_their_route(card):
     card((12, 0), keep_torchao = True)
     assert not F8._prefer_triton_block_matmul_at(CUDA, 1)
     assert not F8._prefer_triton_block_matmul_at(CUDA, 2048)
+    card((12, 1), keep_torchao = True)
+    assert not F8._prefer_triton_block_matmul_at(CUDA, 1)
     card((9, 0))
     assert not F8._prefer_triton_block_matmul_at(CUDA, 2048)
     card((8, 9))
     assert F8._prefer_triton_block_matmul_at(CUDA, 1)
 
 
-def test_rtx_50_keeps_the_order_of_its_decode_kernels(card, monkeypatch):
+@pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
+def test_blackwell_keeps_the_order_of_its_decode_kernels(card, monkeypatch, capability):
     # The one-row kernels look at which function is bound here (can_use_fp8_block_small_m).
     monkeypatch.setattr(F8, "torchao_blockwise_gemm", lambda *a, **k: None)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
-    card((12, 0))
+    card(capability)
     assert F8._select_fp8_block_matmul() is F8.torchao_block_matmul
     card((8, 9))
     assert F8._select_fp8_block_matmul() is F8.w8a8_block_fp8_matmul_triton
@@ -95,6 +99,7 @@ def test_torchao_is_not_called(card, monkeypatch, rows, searched):
         ((12, 0), 2048, 32, (64, 128, {"num_warps": 8, "num_stages": 3})),
         ((12, 0), 65, 64, (64, 128, {"num_warps": 8, "num_stages": 3})),
         ((12, 0), 65, 128, (64, 64, {"num_warps": 8, "num_stages": 3})),
+        ((12, 1), 2048, 32, (64, 128, {"num_warps": 8, "num_stages": 3})),
         ((8, 9), 2048, 32, (128, 32, {"num_warps": 8})),
         ((8, 9), 40, 128, (64, 128, {"num_warps": 4})),
         ((10, 0), 1, 128, (16, 128, {"num_warps": 4})),
@@ -143,6 +148,7 @@ def test_tile_never_splits_an_odd_block(card):
     "capability, keep_torchao, routed, tile",
     [
         ((12, 0), False, True, (64, 3)),
+        ((12, 1), False, True, (64, 3)),
         ((12, 0), True, False, (128, 4)),
         ((10, 0), False, True, (128, 4)),
         ((9, 0), False, False, (128, 4)),

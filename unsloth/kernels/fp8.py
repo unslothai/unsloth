@@ -658,7 +658,7 @@ def _fp8_tma_gemm_arch_at(index):
 
 
 def _fp8_tma_tile(device):
-    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 has."""
+    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 / sm_121 have."""
     return (64, 3) if _fp8_fixed_tile_ok(device) else (128, 4)
 
 
@@ -921,7 +921,7 @@ def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
     return out.reshape(A.shape[:-1] + (N,))
 
 
-# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120, which times 48 tiles per weight shape and row bucket.
+# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120 / sm_121, which times 48 tiles per weight shape and row bucket.
 _FP8_TORCHAO_GEMM = os.environ.get("UNSLOTH_FP8_TORCHAO_GEMM", "0").strip().lower() in (
     "1",
     "true",
@@ -935,7 +935,7 @@ def _fp8_fixed_tile_at(index):
     return (
         not _FP8_TORCHAO_GEMM
         and not _is_rocm_torch(torch)
-        and tuple(torch.cuda.get_device_capability(index)) == (12, 0)
+        and tuple(torch.cuda.get_device_capability(index)) in ((12, 0), (12, 1))
     )
 
 
