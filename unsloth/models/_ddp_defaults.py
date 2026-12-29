@@ -426,6 +426,17 @@ def _exclude_towers_from_ddp(model):
         return False
     names, params = _tower_params(model)
     selector_names, selector_params = _token_selector_params(model)
+    if names:
+        ours = {
+            *names,
+            *selector_names,
+            *(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ()),
+        }
+        if not any(p.requires_grad and n not in ours for n, p in model.named_parameters()):
+            names, params = (
+                [],
+                [],
+            )  # only towers train: DDP refuses a model without a weight of its own
     n_towers = len(params)
     names, params = names + selector_names, params + selector_params
     if not params:
