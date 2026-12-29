@@ -27,6 +27,8 @@ _JUMP = 128 << 20
 _SETTLE_S = 0.2
 _GIVEN_BACK_S = 1.0
 DECODE_ROOM_MIB = 192
+_ROCBLAS_HIPBLASLT_ARCHS = frozenset({"gfx1200", "gfx1201"})  # RX 9000
+_THREAD = threading.local()  # .cards: where this thread has its library handles
 
 
 def _off() -> bool:
@@ -228,6 +230,49 @@ def card_room(
                 _leave(index)
 
 
+def _make_handles(index: int, logger: Any = None) -> None:
+    """hipBLASLt and rocBLAS each take 25 MiB at a thread's first use, and a card without them ends the process."""
+    cards = _THREAD.__dict__.setdefault("cards", set())
+    if index in cards:
+        return
+    cards.add(index)
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        if _device_gfx_arch(torch, index) not in _ROCBLAS_HIPBLASLT_ARCHS:
+            return
+        with card_room(index, logger = logger), torch.no_grad():
+            for dtype in (torch.bfloat16, torch.float64):  # hipBLASLt has no float64: rocBLAS
+                one = torch.ones((8, 8), device = f"cuda:{index}", dtype = dtype)
+                torch.mm(one, one)
+    except Exception as exc:  # noqa: BLE001 - the render makes them, as before
+        (logger or logging.getLogger(__name__)).debug("diffusion.rocm_room: no handles (%s)", exc)
+
+
+def stream_more(
+    state: Any,
+    mib: int,
+    logger: Any = None,
+) -> bool:
+    """After running out on the whole card too: some layers kept on it stream for the rest of the load."""
+    index = _state_card(state)
+    if index is None:
+        return False
+    entry = _LIMITED.get(index)
+    if entry is not None and (entry[1] or entry[2]):
+        return False
+    from .diffusion_memory import release_resident_groups, resident_group_mib
+
+    pipe = getattr(state, "pipe", None)
+    before = resident_group_mib(pipe)
+    if before <= 0:
+        return False
+    release_resident_groups(pipe, mib, logger, reason = "a picture that ran out of memory")
+    return resident_group_mib(pipe) < before
+
+
 def _done(state: Any) -> dict:
     new = {"renders": 0, "loras": (), "whole": False}
     try:
@@ -367,6 +412,7 @@ def render_room(
         with shared_ram_room(state):
             yield
         return
+    _make_handles(index, logger)
     done = _done(state)
     names = tuple(str(entry[0]) for entry in loras or ())
     new = not done["whole"] and (done["renders"] < _FIRST_RENDERS or names != done["loras"])
