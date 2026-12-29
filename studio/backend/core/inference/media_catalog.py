@@ -75,6 +75,7 @@ _IMAGE_GGUFS = (
     "unsloth/Qwen-Image-GGUF",
     "unsloth/FLUX.1-schnell-GGUF",
     "unsloth/FLUX.1-dev-GGUF",
+    "QuantStack/FLUX.1-Krea-dev-GGUF",
     "unsloth/FLUX.2-klein-4B-GGUF",
     "unsloth/FLUX.2-klein-9B-GGUF",
     "unsloth/Qwen-Image-Edit-2511-GGUF",

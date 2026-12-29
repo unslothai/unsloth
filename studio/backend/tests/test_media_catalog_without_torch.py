@@ -63,7 +63,7 @@ def test_every_listed_model_can_load(no_torch, device):
 def test_the_images_page_and_the_catalog_list_the_same_files(no_torch):
     page = PAGE.read_text(encoding = "utf-8")
     page = page[: page.index('scope: "video"')]
-    ggufs = re.findall(r'gguf\("(unsloth/[^"]+)"', page)
+    ggufs = re.findall(r'gguf\("([^"]+)"', page)
     layered = ["unsloth/Qwen-Image-Layered-GGUF"]
     assert [row.id for row in _rows() if row.kind == "image"] == ggufs + layered
 
