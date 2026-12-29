@@ -82,6 +82,11 @@ export interface SelectedModelView {
   /** A cached GGUF has task, not pipelineTag. */
   task?: string | null;
   audioType?: string | null;
+  audioTools?: readonly string[] | null;
+  audioUnsupported?: string | null;
+  audioAbout?: string | null;
+  audioStartQuant?: string | null;
+  audioStartTool?: string | null;
   libraryName?: string;
   gated?: false | "auto" | "manual";
   private?: boolean;
