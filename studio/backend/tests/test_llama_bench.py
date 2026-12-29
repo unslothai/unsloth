@@ -93,6 +93,9 @@ def bench(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     monkeypatch.setattr(gpu_arbiter, "_benchmark_running", False)
     monkeypatch.setattr(gpu_arbiter, "_benchmark_restoring", False)
+    # An earlier test file's owner would still be on the books: unload is a stub here.
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    monkeypatch.setattr(gpu_arbiter, "_residents", {})
 
     app = FastAPI()
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
