@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import "@/i18n/en/surfaces";
 import { WritingSizeIcon } from "@/components/assistant-ui/writing-size-icon";
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { Button } from "@/components/ui/button";
