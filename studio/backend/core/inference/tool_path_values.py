@@ -15,6 +15,7 @@ _MAX_LOOK_BACK = 64
 _MAX_RUNS_PER_STEP = 10
 
 _START = (0, 0)
+_OMITTED = object()
 _NEVER = (float("inf"), 0)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -361,6 +362,8 @@ class _Values:
 
     def _loop(self, node, scope, at) -> None:
         items = [item for value in self._values(node.iter, scope) for item in _items(value)]
+        if isinstance(node, ast.comprehension) and node.ifs:
+            items = list(map(_maybe, items))
         self._bind(node.target, self._kept(items), node, scope, at)
 
     def _bind(self, target, values, source, scope, at) -> None:
@@ -512,6 +515,8 @@ class _Values:
             owners = self._scopes_in(node.value, scope)
             return [v for o in owners if o.is_class for v in self._member(o, node.attr, scope)]
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            if not node.elts:
+                return [()]
             rows = _rows([self._values(e, scope) for e in node.elts])
             stars = [isinstance(e, ast.Starred) for e in node.elts]
             if any(stars):
@@ -521,6 +526,8 @@ class _Values:
                 ]
             return [(_Mixed if any(stars) or isinstance(node, ast.Set) else tuple)(r) for r in rows]
         if isinstance(node, ast.Dict):
+            if not node.keys:
+                return [_Pairs()]
             keys = [self._values(k, scope) if k else [] for k in node.keys]
             rows = _rows(keys + [self._values(v, scope) for v in node.values])
             return [_Pairs(zip(row[: len(keys)], row[len(keys) :])) for row in rows]
@@ -639,7 +646,9 @@ class _Values:
         for argument in node.args:
             if isinstance(argument, ast.Starred):
                 held = self._values(argument.value, scope)
-                args.extend(map(list, itertools.zip_longest(*map(_placed, held))))
+                args.extend(
+                    map(list, itertools.zip_longest(*map(_placed, held), fillvalue = _OMITTED))
+                )
             else:
                 args.append(self._values(argument, scope))
         for keyword in node.keywords:
@@ -647,10 +656,15 @@ class _Values:
             if keyword.arg is not None:
                 named[keyword.arg] = values
                 continue
-            if not values or not all(isinstance(v, _Pairs) for v in values):
+            mappings = [
+                dict(v) if isinstance(v, _Pairs) else {None: None} for v in values or [None]
+            ]
+            keys = dict.fromkeys(k for mapping in mappings for k in mapping)
+            if len(keys) * len(mappings) > _MAX_ITEMS:
                 named[None] = [None]
-            for key, item in (pair for v in values if isinstance(v, _Pairs) for pair in v):
-                named.setdefault(key, []).append(item)
+                continue
+            for key in keys:
+                named[key] = [mapping.get(key, _OMITTED) for mapping in mappings]
         own = self._scopes_in(node.func, scope)
         adds = isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "add")
         if adds and args and not own:
@@ -689,13 +703,23 @@ class _Values:
         fields = _parameters(callee.node)[1 if callee.takes_self else 0 :]
         given = {**callee.defaults, **dict(zip(fields, args)), **named}
         if spec.vararg is not None:
-            given[spec.vararg.arg] = _rows(args[len(fields) :])
+            given[spec.vararg.arg] = [
+                tuple(v for v in row if v is not _OMITTED) for row in _rows(args[len(fields) :])
+            ]
         names = [*fields, *(p.arg for p in (*spec.kwonlyargs, spec.vararg) if p)]
+        for name in names:
+            values = given.get(name, ())
+            if _OMITTED in values:
+                defaults = callee.defaults.get(name, ())
+                default = defaults[0] if len(defaults) == 1 else None
+                given[name] = [default if v is _OMITTED else v for v in values]
         if spec.kwarg is not None:
             explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
             extra = {key: values for key, values in named.items() if key not in explicit}
             options = _rows(extra.values()) or [(None,) * len(extra)]
-            given[spec.kwarg.arg] = [_Pairs(zip(extra, row)) for row in options]
+            given[spec.kwarg.arg] = [
+                _Pairs((k, v) for k, v in zip(extra, row) if v is not _OMITTED) for row in options
+            ]
             names.append(spec.kwarg.arg)
         sent = _rows([given.get(name, []) for name in names]) or [(None,) * len(names)]
         rows = self._kept(dict.fromkeys([*callee.rows, *sent]))
@@ -775,12 +799,8 @@ class _Values:
             func = ast.Attribute(text, func.attr)
         args = []
         for arg, raw in zip(node.args, row):
-            if (
-                isinstance(arg, ast.Starred)
-                and type(raw) is tuple
-                and all(isinstance(item, str) for item in raw)
-            ):
-                args.extend(map(_as_code, raw))
+            if isinstance(arg, ast.Starred) and type(raw) is tuple:
+                args.extend(_as_code(item, arg.value) for item in raw)
             else:
                 args.append(_as_code(raw, arg))
         keywords = []
@@ -788,9 +808,9 @@ class _Values:
             if (
                 kw.arg is None
                 and isinstance(raw, _Pairs)
-                and all(isinstance(k, str) and isinstance(v, str) for k, v in raw)
+                and all(isinstance(k, str) for k, _ in raw)
             ):
-                keywords.extend(ast.keyword(k, _as_code(v)) for k, v in raw)
+                keywords.extend(ast.keyword(k, _as_code(v, kw.value)) for k, v in raw)
             else:
                 keywords.append(ast.keyword(kw.arg, _as_code(raw, kw.value)))
         return ast.Call(func, args, keywords)

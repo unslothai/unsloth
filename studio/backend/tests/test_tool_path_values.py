@@ -208,7 +208,9 @@ def test_ambiguous_instance_paths_do_not_get_write_access():
 
 
 @pytest.mark.parametrize("options", ["opts.get('mode', 'r')", "**opts"])
-@pytest.mark.parametrize("kwargs", ["", ", mode='r'", ", **{'mode': 'rb'}"])
+@pytest.mark.parametrize(
+    "kwargs", ["", ", mode='r'", ", **{'mode': 'rb'}", ", mode='r', buffering=1"]
+)
 def test_keyword_rest_preserves_read_mode(options, kwargs):
     code = f"def read(path, **opts):\n    open(path, {options})\nread('{_A}'{kwargs})"
     assert _host_path_operands("python", code) == [(_A, False)]
@@ -245,7 +247,27 @@ def test_forwarded_positional_rows_keep_their_modes(signature):
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, True)}
 
 
-@pytest.mark.parametrize("mode, writing", [("'r'", False), ("'w'", True), ("unknown", True)])
+@pytest.mark.parametrize("signature, forwarded", [("p, mode='r'", "p, mode"), ("*args", "*args")])
+def test_omitted_mode_stays_omitted_per_row(signature, forwarded):
+    code = (
+        f"def use({signature}): open({forwarded})\n"
+        f"for args in [('{_A}',), ('{_B}', 'w')]: use(*args)"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, True)}
+
+
+@pytest.mark.parametrize("signature, forwarded", [("mode='r'", "mode"), ("**opts", "**opts")])
+def test_omitted_keyword_stays_omitted_per_row(signature, forwarded):
+    code = (
+        f"def use(p, {signature}): open(p, {forwarded})\n"
+        f"for p, opts in [('{_A}', {{}}), ('{_B}', {{'mode': 'w'}})]: use(p, **opts)"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, True)}
+
+
+@pytest.mark.parametrize(
+    "mode, writing", [("'r'", False), ("'w'", True), ("unknown", True), ("'r', 1", False)]
+)
 def test_forwarded_positional_mode(mode, writing):
     code = f"def use(*args): open(*args)\nuse('{_A}', {mode})"
     assert _host_path_operands("python", code) == [(_A, writing)]
@@ -326,6 +348,18 @@ def test_an_index_nobody_knows_asks_but_opens_none_for_writing(files, use):
 def test_every_index_opens_every_item(loop):
     code = f"def save(files):\n    for {loop}:\n        open(files[i], 'w')\nsave(['{_A}', '{_B}'])"
     assert set(_host_path_operands("python", code)) == {(_A, True), (_B, True)}
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "for p in [p for p in paths if p.endswith('b')]: open(p, 'w')",
+        "[open(p, 'w') for p in paths if p.endswith('b')]",
+    ],
+)
+def test_filtered_paths_are_not_definite_writes(use):
+    code = f"paths = ['{_A}', '{_B}']\n{use}"
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
 def test_every_item_is_written_whatever_the_order():
