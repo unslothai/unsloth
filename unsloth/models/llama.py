@@ -5117,9 +5117,13 @@ class FastLlamaModel:
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
                 model.fast_generate_batches = None
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -5231,8 +5235,8 @@ class FastLlamaModel:
             keep_fp8_scale_names_on_save(model)
 
         # Counteract saved tokenizers.
-        if tokenizer_name is None or tokenizer_name == model_name:
-            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, model_config, revision)
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, token, revision)
         _tokenizer_cache_kwargs = {}
         if kwargs.get("cache_dir") is not None:
             _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]

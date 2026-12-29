@@ -6508,9 +6508,13 @@ class FastBaseModel:
                     # A tied input embedding stays; untied per-layer tables still move.
                     offload_spare_embeddings(model, require_frozen = False)
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -6731,10 +6735,10 @@ class FastBaseModel:
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 
-        if tokenizer_name is None or tokenizer_name == model_name:
-            tokenizer_name = _checkpoint_tokenizer_dir(
-                model_name, kwargs, auto_config, _revision, is_vlm
-            )
+        # Not for a checkpoint folder in the Hub cache, whose files are shared.
+        _tokenizer_files_are_local = os.path.isdir(tokenizer_name or model_name)
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, token, _revision, is_vlm)
         # The loader normally resolves this; the fallback below covers a direct call.
         _tokenizer_revision = _tokenizer_revision_arg
         if _tokenizer_revision is None and tokenizer_name == _revision_repo:
@@ -6752,7 +6756,7 @@ class FastBaseModel:
             )
 
         # Fix the _Unsloth_Patched_ prefix in local config files from old saves (#4085).
-        if os.path.isdir(tokenizer_name):
+        if _tokenizer_files_are_local:
             import json as _json
             for _cfg_name in (
                 "processor_config.json",

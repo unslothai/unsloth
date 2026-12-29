@@ -3,41 +3,88 @@
 
 """A checkpoint in a subfolder loads with its own config and tokenizer."""
 
-import importlib.util
+import json
 import os
-import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import unsloth
+from unsloth.models import loader_utils
+
+ROOT = Path(__file__).resolve().parents[1]
+not_mlx = pytest.mark.skipif(
+    getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads models its own way"
+)
+OWN, ABOVE = "template 2.0", "template 1.0"
+TOKENIZER = ("tokenizer_config.json", "tokenizer.json")
 
 
-def test_a_checkpoint_in_a_subfolder_loads_whole():
-    for name in ("torch", "trl"):
-        if importlib.util.find_spec(name) is None:
-            pytest.skip(reason = f"needs {name}")
-    # A real load patches Trainer for the whole process, so it gets its own.
-    command = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-q",
-        "-rs",
-        "-p",
-        "no:cacheprovider",
-        "-o",
-        "addopts=",
-    ]
-    done = subprocess.run(
-        command + [os.path.join(HERE, "_subfolder_checkpoint_worker.py")],
-        cwd = os.path.dirname(HERE),
+@pytest.fixture(scope = "module")
+def loads():
+    path = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))
+    run = subprocess.run(
+        [sys.executable, str(ROOT / "tests" / "_subfolder_checkpoint_worker.py")],
+        env = {**os.environ, "PYTHONPATH": path, "CUDA_VISIBLE_DEVICES": ""},
         capture_output = True,
         text = True,
+        encoding = "utf-8",
+        errors = "replace",
         timeout = 900,
     )
-    output = done.stdout + done.stderr
-    assert done.returncode == 0, output[-6000:]
-    if not re.search(r"\b[1-9]\d* passed", output):
-        pytest.skip(reason = output[-500:])
+    found = [line for line in run.stdout.splitlines() if line.startswith("RESULT ")]
+    assert found, run.stdout[-3000:] + run.stderr[-6000:]
+    return json.loads(found[-1].removeprefix("RESULT "))
+
+
+@not_mlx
+@pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
+@pytest.mark.parametrize(
+    "case, size, template",
+    [
+        ("both", 16, OWN),
+        ("only", 16, OWN),
+        ("folder", 16, OWN),
+        ("cached", 16, OWN),
+        ("not_prefetched", 16, OWN),
+        ("lora on both", 16, OWN),
+        ("lora on only", 16, OWN),
+        ("no_tokenizer", 16, ABOVE),
+        ("passed", 16, ABOVE),
+        ("folder passed", 16, ABOVE),
+        ("root", 8, ABOVE),
+    ],
+)
+def test_the_checkpoint_brings_its_config_and_tokenizer(loads, entry, case, size, template):
+    got = loads[entry][case]
+    assert got[:2] == [size, template], got
+    assert "checkpoint-1" not in got[2] and got[3] == [], got
+
+
+@pytest.mark.parametrize(
+    "own, above, expected",
+    [
+        ([*TOKENIZER, "processor_config.json"], ["processor_config.json"], "checkpoint-1"),
+        (TOKENIZER, ["preprocessor_config.json"], None),
+        (TOKENIZER, TOKENIZER, "checkpoint-1"),
+        ([], ["preprocessor_config.json"], None),
+    ],
+)
+def test_a_vision_checkpoint_needs_its_processor(tmp_path, own, above, expected):
+    (tmp_path / "checkpoint-1").mkdir()
+    for name in above:
+        (tmp_path / name).write_text("{}")
+    for name in own:
+        (tmp_path / "checkpoint-1" / name).write_text("{}")
+    got = loader_utils._checkpoint_tokenizer_dir(
+        str(tmp_path), {"subfolder": "checkpoint-1/"}, None, None, require_processor = True
+    )
+    assert Path(got) == (tmp_path / expected if expected else tmp_path)
+
+
+def test_vllm_refuses_a_subfolder():
+    loader_utils.refuse_fast_inference_subfolder({"subfolder": None})
+    with pytest.raises(NotImplementedError, match = "checkpoint-1"):
+        loader_utils.refuse_fast_inference_subfolder({"subfolder": "checkpoint-1"})

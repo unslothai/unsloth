@@ -6686,6 +6686,15 @@ def refuse_fast_inference_use_async(use_async):
     )
 
 
+def refuse_fast_inference_subfolder(kwargs):
+    subfolder = _checkpoint_subfolder(kwargs)
+    if subfolder:
+        raise NotImplementedError(
+            f"Unsloth: vLLM reads the weights at the top of a repository, not those in `{subfolder}`. "
+            "Load that folder itself as the model_name, or set fast_inference = False."
+        )
+
+
 def warn_if_bitsandbytes_quantized_nothing(
     model,
     quantization_config,
@@ -8001,7 +8010,7 @@ def _checkpoint_subfolder(kwargs):
     parts = str(value).replace("\\", "/").split("/")
     if not parts[0] or ".." in parts or os.path.splitdrive(value)[0]:
         return None
-    return value
+    return "/".join(part for part in parts if part not in ("", ".")) or None
 
 
 def _checkpoint_config_kwargs(model_name, kwargs, token, revision):
@@ -8030,7 +8039,7 @@ def _checkpoint_config_kwargs(model_name, kwargs, token, revision):
 def _checkpoint_tokenizer_dir(
     model_name,
     kwargs,
-    config,
+    token,
     revision,
     require_processor = False,
 ):
@@ -8038,22 +8047,55 @@ def _checkpoint_tokenizer_dir(
     subfolder = _checkpoint_subfolder(kwargs)
     if not subfolder:
         return model_name
-    if os.path.isdir(model_name):
-        folder = os.path.join(model_name, subfolder)
-    else:
-        folder = _resolve_hub_repo_local_dir(
-            model_name,
-            cache_dir = kwargs.get("cache_dir"),
-            revision = getattr(config, "_commit_hash", None) or revision,
-            filenames = (f"{subfolder}/tokenizer_config.json",),
+
+    def roots():
+        if os.path.isdir(model_name):
+            yield model_name
+            return
+        from huggingface_hub import snapshot_download
+        from ._utils import _ROOT_AUX_PREFETCH_PATTERNS
+
+        cache_dir = kwargs.get("cache_dir")
+        offline = _get_effective_local_files_only(kwargs)
+        resolved = _resolved_revision(model_name, revision, token, offline, cache_dir)
+        # The weights were usually fetched with their whole folder, so the cache is asked first.
+        for local_files_only in (True,) if offline else (True, False):
+            try:
+                root = snapshot_download(
+                    model_name,
+                    token = token,
+                    revision = _pinned_commit(resolved) or revision,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    allow_patterns = [
+                        *_PROCESSOR_FILES,
+                        *(f"{subfolder}/{name}" for name in _ROOT_AUX_PREFETCH_PATTERNS),
+                    ],
+                )
+            except Exception as error:
+                if not local_files_only:
+                    print(
+                        f"Unsloth: could not look for a tokenizer in `{subfolder}` of {model_name}, "
+                        f"so the one above it is used: {error}"
+                    )
+            else:
+                yield root
+
+    folder = None
+    for root in roots():
+        folder = os.path.join(root, *subfolder.split("/"))
+        has_tokenizer = os.path.isfile(
+            os.path.join(folder, "tokenizer_config.json")
+        ) and _has_local_tokenizer_files(folder)
+        if has_tokenizer and (not require_processor or _has_local_processor_files(folder)):
+            return folder
+    if folder is not None and has_tokenizer:
+        if not _has_local_processor_files(root):
+            return folder
+        print(
+            f"Unsloth: `{subfolder}` has a tokenizer but no processor, so the processor and the chat "
+            f"template of {model_name} above it are used."
         )
-    if (
-        folder
-        and os.path.isfile(os.path.join(folder, "tokenizer_config.json"))
-        and _has_local_tokenizer_files(folder)
-        and (not require_processor or _has_local_processor_files(folder))
-    ):
-        return folder
     return model_name
 
 
@@ -8328,6 +8370,8 @@ def _resolve_checkpoint_tokenizer_name(
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
+    if not is_peft and _checkpoint_subfolder(kwargs):
+        return None  # from_pretrained looks beside the weights first
     if hub_adapter is not None and not os.path.isdir(old_model_name):
         name = _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
     else:
