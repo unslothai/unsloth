@@ -89,6 +89,7 @@ import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
+const { toolsOf } = await import("../src/features/audio/model-tools.ts");
 const {
   ENGLISH_ONLY_STT_MODELS,
   isSttModelId,
@@ -450,9 +451,9 @@ const STT_PICKER_EXCLUDED: Readonly<Record<string, string>> = {};
 
 test("Settings > Voice lists every ASR model the Transcribe page offers", () => {
   const transcribe = new Set(
-    AUDIO_CATALOG.filter((group) => group.task === "stt").map((group) =>
-      group.canonicalId.toLowerCase(),
-    ),
+    AUDIO_CATALOG.filter((group) =>
+      toolsOf({ id: group.canonicalId })?.includes("transcribe"),
+    ).map((group) => group.canonicalId.toLowerCase()),
   );
   const settings = new Set(
     STT_PICKER_MODELS.map((model) => {
@@ -480,13 +481,13 @@ test("Settings > Voice lists every ASR model the Transcribe page offers", () => 
 });
 
 test("Transcribe's other ASR folders are listed by id, after the keyed models", () => {
-  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 17);
+  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 18);
   const keyedFolders = new Set(
     AUDIO_CPP_DICTATION_MODELS.map((model) => model.id),
   );
   for (const id of AUDIO_CPP_STT_FOLDER_IDS) {
     assert.ok(isAudioCppFolderId(id), id);
-    assert.equal(audioCppModelFor(id)?.task, "asr", id);
+    assert.ok(toolsOf({ id })?.includes("transcribe"), id);
     assert.ok(!keyedFolders.has(id), `${id} is listed twice`);
     assert.equal(sttEngineForRepoId(id), "audiocpp", id);
     assert.ok(isSttModelId(id), id);

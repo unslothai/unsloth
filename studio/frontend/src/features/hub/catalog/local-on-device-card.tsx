@@ -523,6 +523,7 @@ export function LocalOnDeviceCard({
       ? {
           ggufVariant: selectedVariant.quant,
           ggufFilename: selectedVariant.filename,
+          audioTools: selectedVariant.audio_tools,
           expectedBytes:
             selectedVariant.download_size_bytes &&
             selectedVariant.download_size_bytes > 0

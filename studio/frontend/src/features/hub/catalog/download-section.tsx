@@ -23,6 +23,7 @@ export function DownloadSection({
   preferredGgufFile = null,
 
   preferredGgufFileIntent = 0,
+  startQuant = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -59,6 +60,7 @@ export function DownloadSection({
   preferredGgufFile?: string | null;
 
   preferredGgufFileIntent?: number;
+  startQuant?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -93,6 +95,7 @@ export function DownloadSection({
         activeQuant={activeQuant}
         preferredFile={preferredGgufFile}
         preferredFileIntent={preferredGgufFileIntent}
+        startQuant={startQuant}
         isLoadingThisModel={isLoadingThisModel}
         gpuGb={gpuGb}
         gpuCount={gpuCount}

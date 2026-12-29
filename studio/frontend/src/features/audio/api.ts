@@ -11,7 +11,7 @@ import {
 } from "@/lib/format-fastapi-error";
 import { readLimitedBlob } from "@/lib/read-limited-blob";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
-import type { AudioCatalogResponse } from "./audio-catalog-rows";
+import type { AudioCatalogResponse, AudioSearchResponse } from "./audio-catalog-rows";
 import type { ConnectionSpeechModel } from "./speak-connection-models";
 import {
   type AudioRunRequest,
@@ -90,6 +90,13 @@ export async function getAudioDownloadPlan(
 export async function fetchAudioCatalog(): Promise<AudioCatalogResponse> {
   const response = await authFetch("/api/inference/audio/catalog");
   return parseJson<AudioCatalogResponse>(response);
+}
+
+export async function searchAudioModels(query: string): Promise<AudioSearchResponse> {
+  const response = await authFetch(
+    `/api/inference/audio/search?${new URLSearchParams({ q: query })}`,
+  );
+  return parseJson<AudioSearchResponse>(response);
 }
 
 // The speech model kept beside the chat model; null when it is the active one.

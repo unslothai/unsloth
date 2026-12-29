@@ -2,3 +2,4 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export { AudioPage } from "./audio-page";
+export type { AudioCppTool } from "./audio-cpp-catalog";
