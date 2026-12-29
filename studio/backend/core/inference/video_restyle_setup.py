@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from loggers import get_logger
-from .torch_free import torch_absent
+from .torch_free import torch_absent, torch_required_for
 from utils.download_capacity import download_free_bytes
 
 logger = get_logger(__name__)
@@ -127,7 +127,7 @@ def hardware_plan(
         return {
             "weights": None,
             "vram_gib": None,
-            "refusal": "Setting up Restyle needs PyTorch, which this install does not have. Upgrade to the full install.",
+            "refusal": torch_required_for("Setting up Restyle"),
         }
     platform = sys.platform if platform is None else platform
     if platform == "darwin":

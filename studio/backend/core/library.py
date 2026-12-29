@@ -1221,6 +1221,56 @@ def _merge_chat_copies(items: list[dict], sessions: set[str]) -> list[dict]:
     return kept
 
 
+def _session_folder(session_id: str) -> Optional[str]:
+    from core.inference import tools
+
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+    try:
+        return os.path.realpath(tools.managed_workdir(session_id))
+    except ProjectWorkspaceUnavailableError:
+        return None
+
+
+def _sandbox_roots_version() -> object:
+    """Changes when a chat folder is made, moved or removed; never equal while a root is too new to trust."""
+    from core.inference import tools
+
+    versions = []
+    for root in (tools.sandbox_root(), tools._legacy_sandbox_root()):
+        try:
+            version = _file_version(os.stat(root))
+        except FileNotFoundError:
+            versions.append((root, None))
+            continue
+        except OSError:
+            return object()
+        if time.time() - max(version[3:]) / 1e9 < _FRESH_SECONDS:
+            return object()
+        versions.append((root, version))
+    return versions
+
+
+@in_scan_memo
+def _session_folders() -> dict[str, list[str]]:
+    """Chat folders are cached until a chat or folder changes; project folders are never cached."""
+    from core.inference import tools
+
+    sessions = [session.session_id for session in _sandbox_sessions()]
+    chats = [each for each in sessions if not each.startswith(_PROJECT_SESSION_PREFIX)]
+    folders = _CHAT_FOLDERS.get(
+        ("folders",),
+        lambda: {chat: _session_folder(chat) for chat in chats},
+        _SANDBOX_TTL_SECONDS,
+        stamp = (chats, dict(tools._workdirs), _sandbox_roots_version()),
+    )
+    directories: dict[str, list[str]] = {}
+    for session_id in sessions:
+        directory = folders[session_id] if session_id in folders else _session_folder(session_id)
+        if directory is not None:
+            directories.setdefault(directory, []).append(session_id)
+    return directories
+
+
 class _ChatCopy(NamedTuple):
     path: str
     version: tuple[int, ...]
@@ -1233,23 +1283,12 @@ def _chat_copies(
     *,
     cached: bool = False,
 ) -> list[_ChatCopy]:
-    from core.inference.tools import managed_workdir
-
-    from storage.studio_db import ProjectWorkspaceUnavailableError
-
     original = _gallery(kind).resolve(record_id)
     if original is None:
         return []
     name = chat_copy_name(kind, record_id)
-    directories: dict[str, list[str]] = {}
-    for session in _sandbox_sessions():
-        try:
-            directory = os.path.realpath(managed_workdir(session.session_id))
-        except ProjectWorkspaceUnavailableError:
-            continue
-        directories.setdefault(directory, []).append(session.session_id)
     copies = []
-    for directory, session_ids in directories.items():
+    for directory, session_ids in _session_folders().items():
         path = os.path.join(directory, name)
         try:
             version = (
@@ -1259,8 +1298,15 @@ def _chat_copies(
             )
         except FileNotFoundError:
             continue
-        if version is not None:
-            ids = [f"sandbox:{quote(s, safe = '')}:{name}" for s in session_ids]
+        if version is None:
+            continue
+        # The shared answer can predate a rewritten owner marker, so ask again before touching a file.
+        ids = [
+            f"sandbox:{quote(session_id, safe = '')}:{name}"
+            for session_id in session_ids
+            if _session_folder(session_id) == directory
+        ]
+        if ids:
             copies.append(_ChatCopy(path, version, ids))
     return copies
 
@@ -1447,6 +1493,7 @@ _LISTING = _Memo(size = 1024)
 invalidate_listing = _LISTING.forget
 # An answer counts only for the exact two file versions it compared.
 _COPIES = _Memo(size = 4096)
+_CHAT_FOLDERS = _Memo()
 # FAT stores times in steps of 2 seconds.
 _FRESH_SECONDS = 3.0
 
