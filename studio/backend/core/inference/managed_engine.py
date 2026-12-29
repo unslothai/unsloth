@@ -1941,6 +1941,8 @@ class ManagedEngine:
     def generate(
         self,
         *,
+        messages,
+        system_prompt = "",
         cancel_event = None,
         stats_holder = None,
         perf_callback = None,
@@ -1948,7 +1950,9 @@ class ManagedEngine:
     ):
         from .engine_transport import stream_chat_events
 
-        payload = self._chat_payload(perf_callback = perf_callback, **params)
+        payload = self._chat_payload(
+            messages = messages, system_prompt = system_prompt, perf_callback = perf_callback, **params
+        )
         read = self._delta_reader(payload, params, stats_holder, perf_callback)
         for event in stream_chat_events(
             self.base_url, self.headers, payload, self._cancelled(cancel_event)

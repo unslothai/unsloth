@@ -3879,7 +3879,12 @@ class InferenceOrchestrator:
         )
         yield from joined_to_partial(stream, messages, continue_final_message)
 
-    async def stream_managed_chat(self, **kwargs):
+    async def stream_managed_chat(
+        self,
+        *,
+        frequency_penalty: float = 0.0,
+        **kwargs,
+    ):
         """generate_chat_response for a server engine, without a thread per chat."""
         managed = self._managed_engine
         if managed is None:
@@ -3890,7 +3895,9 @@ class InferenceOrchestrator:
         join = partial_joiner(kwargs["messages"], kwargs.get("continue_final_message", False))
         cumulative = ""
         try:
-            async with contextlib.aclosing(managed.stream(**kwargs)) as deltas:
+            async with contextlib.aclosing(
+                managed.stream(frequency_penalty = frequency_penalty, **kwargs)
+            ) as deltas:
                 async for delta in deltas:
                     cumulative += delta
                     yield join(cumulative) if join else cumulative

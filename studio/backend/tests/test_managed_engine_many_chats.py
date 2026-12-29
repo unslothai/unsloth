@@ -282,6 +282,45 @@ def test_a_reply_that_breaks_off_is_an_error(monkeypatch, stream):
         assert failure.value.status_code == 500
 
 
+def test_legacy_stream_keeps_sampling_defaults(monkeypatch):
+    async def run():
+        async with _studio(monkeypatch, _thinks) as engine:
+            request = api.GenerateRequest(messages = [{"role": "user", "content": "Hi"}])
+            reply = await api.generate_stream(request, route_test._Request(), "u")
+            chunks = [chunk async for chunk in reply.body_iterator]
+            assert "Four." in chunks[-2]
+            assert engine.chats[0]["frequency_penalty"] == 0.0
+
+    asyncio.run(run())
+
+
+def test_cancel_keeps_generation_tracked_until_token_count_finishes(monkeypatch):
+    async def run():
+        async with _studio(monkeypatch, _thinks) as engine:
+            loop = asyncio.get_running_loop()
+            counting, release = asyncio.Event(), threading.Event()
+
+            def count(*args, **kwargs):
+                loop.call_soon_threadsafe(counting.set)
+                release.wait(10)
+                return 7, None
+
+            monkeypatch.setattr(ManagedEngine, "count_tokens", count)
+            chat = asyncio.create_task(_chat(max_tokens = 32, cancel_id = "counting"))
+            try:
+                await asyncio.wait_for(counting.wait(), 5)
+                chat.cancel()
+                await asyncio.wait([chat], timeout = 0.2)
+                assert api._account_cancel_key("counting") in api._CANCEL_REGISTRY
+            finally:
+                release.set()
+                await asyncio.gather(chat, return_exceptions = True)
+            assert chat.cancelled() and not engine.chats
+            assert api._account_cancel_key("counting") not in api._CANCEL_REGISTRY
+
+    asyncio.run(run())
+
+
 def test_each_choice_gets_its_own_seed(monkeypatch):
     async def run():
         async with _studio(monkeypatch, _thinks) as engine:
