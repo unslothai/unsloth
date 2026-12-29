@@ -4725,6 +4725,10 @@ async def artifact_preview_frame(allow_network: bool = False, live: bool = False
         "X-Content-Type-Options": "nosniff",
     }
     if live:
+        headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=(), display-capture=(), "
+            "clipboard-read=(), payment=(), usb=()"
+        )
         # frame-src keeps the page at its own address: no other local app, no networked variant.
         csp = csp.replace("object-src", "frame-src 'none'; object-src") + " allow-forms"
         if not allow_network:

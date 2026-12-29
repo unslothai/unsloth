@@ -331,10 +331,12 @@ def leading_date_turn(messages: list) -> str | None:
 
 def date_as_own_turns(messages: list, chat_template: str | None) -> list:
     """Gemma 3 answers about a date in the user turn, so give a folded date its own exchange."""
-    iso = leading_date_turn(messages) if isinstance(chat_template, str) else None
-    if iso is None:
+    if not isinstance(chat_template, str):
         return messages
-    _, guide = _leading_studio_text(messages)
+    date_line, guide = _leading_studio_text(messages) or ("", "")
+    if not date_line:
+        return messages
+    iso = date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1]
     parts = isinstance(messages[0]["content"], list)
     try:
         in_user_turn = template_system_text(chat_template, date.fromisoformat(iso))[1]

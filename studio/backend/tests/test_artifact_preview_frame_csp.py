@@ -239,8 +239,16 @@ def test_a_live_page_without_network_has_exactly_the_reviewed_headers():
         "referrer-policy": "no-referrer",
         "x-content-type-options": "nosniff",
         "document-isolation-policy": "isolate-and-require-corp",
+        "permissions-policy": (
+            "camera=(), microphone=(), geolocation=(), display-capture=(), "
+            "clipboard-read=(), payment=(), usb=()"
+        ),
         "connection-allowlist": "()",
     }
+
+
+def test_network_access_does_not_grant_device_access():
+    assert _live(True).headers["permissions-policy"] == _live(False).headers["permissions-policy"]
 
 
 def test_annotation_factory_is_served_before_the_document_can_add_a_meta_csp():

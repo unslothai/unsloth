@@ -928,12 +928,24 @@ def test_only_pages_inside_the_folder_and_up_to_8_mb_come_from_the_page_route(
     outside = os.path.relpath(tmp_path / "secret.html", workdir)
     for name in ("data.csv", "folder.html", "missing.html", outside, str(tmp_path / "secret.html")):
         assert status(name) == 404, name
+
+
+def test_page_route_does_not_follow_symlinks(tmp_path, monkeypatch):
+    tools, client = _page_client(tmp_path, monkeypatch)
+    session = "__LOCALID_pagelinks"
+    workdir = Path(tools.get_sandbox_workdir(session))
+    (tmp_path / "secret.html").write_text("outside", encoding = "utf-8")
+    (workdir / "fits.HTM").write_text("inside", encoding = "utf-8")
     try:
         (workdir / "link.html").symlink_to(tmp_path / "secret.html")
         (workdir / "inner.html").symlink_to(workdir / "fits.HTM")
-    except (OSError, NotImplementedError):
-        pytest.skip("symlinks unavailable (Windows without developer mode)")
-    assert (status("link.html"), status("inner.html")) == (403, 404)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip(reason = "Windows requires Developer Mode or permission to create symlinks")
+    for name, expected in (("link.html", 403), ("inner.html", 404)):
+        response = client.get("/sandbox-page", params = {"session_id": session, "filename": name})
+        assert response.status_code == expected
 
 
 def test_clearing_all_chats_cleans_up_their_sandboxes(tmp_path, monkeypatch):
