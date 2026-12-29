@@ -21407,21 +21407,24 @@ def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> L
     names = (*names, request._override_alias_id)
     variant = request.gguf_variant
     entry = pc_restart_guard.interrupted_load(names, variant)
-    if entry is None and variant and audio_cpp_models.looks_like_audio_cpp(request.model_path):
-        # The guard notes the file; this request, or a note from an older version, may name its key.
-        noted = pc_restart_guard.interrupted_load(names)
-        if noted is not None:
-            files = {
-                model.exact_file if model is not None else None
-                for model in (
-                    audio_cpp_models.resolve(request.model_path, name, request.hf_token)
-                    for name in (variant, noted["variant"])
-                )
-            }
-            entry = noted if len(files) == 1 and None not in files else None
+    manual = _load_warnings_reach_user.get()
+    if (not entry or manual) and audio_cpp_models.looks_like_audio_cpp(request.model_path):
+        noted = entry or pc_restart_guard.interrupted_load(names)
+        if noted and noted["variant"]:
+
+            def exact_file(name):
+                model = audio_cpp_models.resolve(request.model_path, name, request.hf_token)
+                return model.exact_file if model and not model.unsupported else None
+
+            saved = noted["variant"]
+            filename = saved if saved.lower().endswith(".gguf") else exact_file(saved)
+            if filename and (entry or filename == exact_file(variant)):
+                entry = noted
+                if manual and saved != filename:
+                    pc_restart_guard.pin_audio_file(entry, filename)
     if entry is None:
         return request
-    if not _load_warnings_reach_user.get():
+    if not manual:
         message = pc_restart_guard.blocked_message(entry)
         path = getattr(getattr(fastapi_request, "url", None), "path", None)
         if path and path.startswith("/v1/"):

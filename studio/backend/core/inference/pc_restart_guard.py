@@ -201,6 +201,12 @@ def interrupted_load(
     return None
 
 
+def pin_audio_file(entry: dict, filename: str) -> None:
+    # An older restart note used a variant key. The next note_load clears it by filename.
+    with _lock:
+        entry["variant"] = filename
+
+
 def asked_context(max_seq_length: Optional[int], from_args: Optional[int]) -> int:
     """The context a load asks for: 0 is Auto, -1 the model's full context (its own ``--ctx-size 0``)."""
     return int(max_seq_length or 0) if from_args is None else from_args or -1

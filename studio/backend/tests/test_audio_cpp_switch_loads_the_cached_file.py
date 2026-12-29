@@ -239,8 +239,13 @@ def splitter_loaded_offline(hub, monkeypatch):  # noqa: F811
     return name, sent[0], notes[0]
 
 
-def test_the_worker_loads_the_file_the_server_picked(splitter_loaded_offline):
+def test_the_worker_loads_the_file_the_server_picked(splitter_loaded_offline, monkeypatch):
     from core.inference import worker
+
+    def unexpected_header(repo, path, *_a, **_kw):
+        pytest.fail(f"Unexpected header request for {repo}/{path}")
+
+    monkeypatch.setattr(acm, "read_remote_header", unexpected_header)
     name, sent, _note = splitter_loaded_offline
     assert worker._build_model_config(sent).audio_cpp.variant.primary == name
 

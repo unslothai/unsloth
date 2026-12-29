@@ -480,4 +480,12 @@ def test_an_audio_file_named_by_path_is_still_held_back(pc, monkeypatch, tmp_pat
     assert refused.value.status_code == 409
     if online:
         load(0, by_user = False, model = model, variant = enhance, path = "/v1/audio/run")
+    load(0, model = model, variant = split)
+    owner = object()
+    run(owner, context = 0, model = model, variant = split)
+    guard.note_unload(owner)
+    load(0, by_user = False, model = model, variant = split, path = "/v1/audio/run")
+    run(owner, context = 0, model = model, variant = enhance)
+    pc.restart()
+    load(0, by_user = False, model = model, variant = split, path = "/v1/audio/run")
     acm.forget()

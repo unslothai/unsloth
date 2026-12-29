@@ -328,17 +328,12 @@ def _build_model_config(config: dict):
     from utils.models.model_config import shared_hub_model_info
 
     model_name = config["model_name"]
-    file = config.get("audio_file")
     with shared_hub_model_info():
-        for variant in (config.get("gguf_variant"), file):
-            mc = ModelConfig.from_identifier(
-                model_id = model_name,
-                hf_token = _config_hf_token(config),
-                gguf_variant = variant,
-            )
-            # A key from the cache can name another file in the Hub's listing.
-            if not file or (mc and mc.audio_cpp and mc.audio_cpp.exact_file == file):
-                break
+        mc = ModelConfig.from_identifier(
+            model_id = model_name,
+            hf_token = _config_hf_token(config),
+            gguf_variant = config.get("audio_file") or config.get("gguf_variant"),
+        )
     if not mc:
         raise ValueError(f"Invalid model identifier: {model_name}")
     return mc
