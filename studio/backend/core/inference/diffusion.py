@@ -64,6 +64,7 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
+from .diffusion_rocm_discrete import rocm_discrete_streams_int8
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
 from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
@@ -481,6 +482,7 @@ from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from . import diffusion_failed_load_cleanup as failed_load_cleanup
+from . import load_tail
 from . import diffusion_gc_settle
 from . import diffusion_q21_host_prefix as q21_host_prefix
 from . import diffusion_te_release as te_release
@@ -805,6 +807,7 @@ from .diffusion_transformer_quant import (
 from .diffusion_native_quant import (
     keep_built_layers_on_card,
     native_quant_reason,
+    drop_dense_file_pages,
     quantise_host_linears_on,
 )
 from utils.paths.path_utils import (
@@ -10155,6 +10158,7 @@ class DiffusionBackend:
     def _publish_state_locked(self, state: Any) -> None:
         """Caller holds ``_load_cancel_lock``."""
         self._state = state
+        load_tail.published(self)
         _audit_digest_gates()
         if self._loading is not None:
             self._loading.committed = True
@@ -12971,6 +12975,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @te_preload_scoped_load
     @stops_between_layers(lambda self, token: self._raise_if_load_cancelled(token))
+    @load_tail.ends_with_the_load
     def load_pipeline(
         self,
         repo_id: str,
@@ -15832,6 +15837,7 @@ class DiffusionBackend:
                         else:
                             # Re-plan against the quantised steady size; the build peak remains bf16.
                             bf16_plan = plan
+                            streams_int8 = False
                             if plan.offload_policy != OFFLOAD_NONE:
                                 preview_scheme = native_scheme or select_transformer_quant_scheme(
                                     target,
@@ -15864,10 +15870,16 @@ class DiffusionBackend:
                                         ),
                                         text_encoder_quant = text_encoder_quant,
                                     )
+                                    streams_int8 = (
+                                        rdna_explicit_int8 is not None
+                                        and not plan_keeps_transformer_resident(replanned)
+                                        and rocm_discrete_streams_int8(fam, target, replanned)
+                                    )
                                     placed = (
                                         (
                                             replanned
-                                            if plan_keeps_transformer_resident(replanned)
+                                            if streams_int8
+                                            or plan_keeps_transformer_resident(replanned)
                                             else None
                                         )
                                         if native_scheme is not None
@@ -15902,7 +15914,11 @@ class DiffusionBackend:
                                     plan.offload_policy,
                                 )
                             inplace_decline = None
-                            if rdna_explicit_int8 is not None and not keeps_resident:
+                            if (
+                                rdna_explicit_int8 is not None
+                                and not keeps_resident
+                                and not streams_int8
+                            ):
                                 # The RDNA explicit int8 path is measured resident only; offloaded int8 keeps eager weight-only.
                                 rdna_explicit_int8 = None
                             if native_resident_hit and not keeps_resident:
@@ -15918,7 +15934,11 @@ class DiffusionBackend:
                                     f"auto int8 W8A8 on RDNA is resident-only; the '{plan.offload_policy}' "
                                     "offload keeps the bf16 transformer"
                                 )
-                            elif rocm_discrete_auto_int8 is not None and not keeps_resident:
+                            elif (
+                                rocm_discrete_auto_int8 is not None
+                                and not keeps_resident
+                                and not streams_int8
+                            ):
                                 # AUTO keeps bf16 here; its pick stays set so the pinned-precision refusal below still treats it as AUTO's.
                                 native_scheme = None
                                 plan = bf16_plan
@@ -16040,6 +16060,7 @@ class DiffusionBackend:
                                     with (
                                         int8_text_stream_scope(not keeps_resident),
                                         keep_built_layers_on_card(keeps_resident),
+                                        drop_dense_file_pages(streams_int8),
                                         quantise_host_linears_on(quant_device),
                                     ):
                                         scheme = quantize_transformer(
@@ -16065,6 +16086,8 @@ class DiffusionBackend:
                                     transformer_quant_engaged = cached_scheme
                                 elif engaged and len(engaged) == len(denoisers):
                                     transformer_quant_engaged = engaged[0]
+                                    if streams_int8:
+                                        diffusion_memory.mark_host_int8(pipe)
                                     with int8_text_stream_scope(not keeps_resident):
                                         pending_cache_write = self._save_pipeline_quant_to_cache(
                                             pipe,
@@ -18757,7 +18780,20 @@ class DiffusionBackend:
                 ),
                 text_encoder_quant = text_encoder_quant,
             )
-            return rocm_discrete_auto_int8_reason(target, fam, bf16_plan = plan, int8_plan = int8_plan)
+            reason = rocm_discrete_auto_int8_reason(
+                target, fam, bf16_plan = plan, int8_plan = int8_plan
+            )
+            if reason is not None and not plan_keeps_transformer_resident(int8_plan):
+                lockable = diffusion_memory._pin_budget_mib() or 0
+                if estimate.steady_transformer_mib > lockable:
+                    logger.info(
+                        "diffusion.transformer_quant: auto keeps bf16 on this discrete ROCm GPU (streamed int8 "
+                        "takes %d MiB of RAM, %d MiB can be page-locked)",
+                        estimate.steady_transformer_mib,
+                        lockable,
+                    )
+                    return None
+            return reason
         except Exception as exc:  # noqa: BLE001 - sizing aid only: bf16 as before
             logger.info("diffusion.transformer_quant: discrete ROCm int8 check skipped (%s)", exc)
             return None
@@ -23410,8 +23446,15 @@ class DiffusionBackend:
                                 )
                                 if callable(empty_cache):
                                     empty_cache()
-                                pending[:0] = [chunk]
+                                # The system memory was priced for one picture per call.
+                                again = (
+                                    [[job] for job in chunk]
+                                    if less_kept and not oom_split_blocked()
+                                    else [chunk]
+                                )
+                                pending[:0] = again
                                 peak_probe = None
+                                gen.total_steps += steps * (len(again) - 1)
                                 gen.total_steps += max(0, gen.step - steps_done[0])
                                 steps_done[0] = max(steps_done[0], gen.step)
                                 note_rows = 0
@@ -24806,6 +24849,7 @@ class DiffusionBackend:
         batch_idle_race.disarm()
         self._state = None
         del state
+        load_tail.wait_until_over(self, logger)
         from .gpu_residency import wait_for_sizing
 
         wait_for_sizing()
