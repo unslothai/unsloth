@@ -4694,7 +4694,7 @@ const Composer: FC<{
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
         chatThinking: withChatOwnedSettings(chatStateAtQueueStart).reasoningEnabled,
-        chatOwnedParams: withChatOwnedSettings(chatStateAtQueueStart).params,
+        chatOwned: withChatOwnedSettings(chatStateAtQueueStart),
         modelIntent: persistChatModelSelection.intent(),
       },
     );

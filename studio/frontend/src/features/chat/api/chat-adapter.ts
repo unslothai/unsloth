@@ -5643,11 +5643,7 @@ export function createOpenAIStreamAdapter(
         }
         queuedEmptyModelRuntime = resolution.modelRuntime;
         if (queuedRunSettings?.inheritedParamKeys && queuedEmptyModelRuntime) {
-          queuedRunSettings.params = withModelMemory(
-            queuedRunSettings.params,
-            queuedRunSettings.inheritedParamKeys,
-            queuedEmptyModelRuntime.checkpoint,
-          );
+          queuedRunSettings.params = withModelMemory(queuedRunSettings, queuedEmptyModelRuntime.checkpoint);
         }
         if (!resolution.loaded) {
           if (!resolution.loadFailureReported) {

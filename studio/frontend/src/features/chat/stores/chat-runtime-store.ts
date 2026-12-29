@@ -182,6 +182,7 @@ import {
   type ModelLifecycleLease,
   type ModelLifecyclePhase,
 } from "../utils/model-lifecycle-gate";
+import type { QueuedChatRunSettings } from "../utils/queued-chat-run-settings";
 import { shouldAdvanceQueuedSettingsEpoch } from "../utils/queued-settings-epoch";
 import { prefillLabelShown, withPrefillFit } from "../lib/generation-progress";
 import {
@@ -1305,8 +1306,9 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
 }
 
 const explicitlyEditedThreadFields = new Set<string>();
-/** What these took over from the screen is still the previous model's. */
-const chatsBegunDuringLoad = new Set<string>();
+type BegunChat = { state: ChatRuntimeStore; typed: ThreadScopedSettings };
+/** What these took over from the screen is still the previous model's. Each with the page as it was then. */
+const chatsBegunDuringLoad = new Map<string, BegunChat>();
 /** The chat just sent from New chat; `typed` is what a stopped load took off the screen before the chat had it. */
 let sentFromDraft: { threadId: string; typed: ThreadScopedSettings } | null = null;
 
@@ -1317,13 +1319,18 @@ function typedForNewChat(state: ChatRuntimeStore): ThreadScopedSettings {
   return Object.fromEntries(NEW_CHAT_PARAM_KEYS.filter((key) => loadEdits && key in loadEdits.before).map((key) => [key, state.params[key]]));
 }
 
-async function saveChatsLeftDuringLoad(): Promise<void> {
-  const settingsDefaults = sanitizeThreadScopedSettings(
-    Object.fromEntries(NEW_CHAT_PARAM_KEYS.map((key) => [key, threadScopedDefault(key)])),
-  );
-  const left = [...chatsBegunDuringLoad].filter((id) => !keepTemporaryChatSettings(id));
+/** What a chat begun on this page has with the model, whatever New chat is changed to afterwards. */
+function newChatParams(page: ChatRuntimeStore | undefined, checkpoint: string): ThreadScopedSettings {
+  if (!page) return {};
+  const memory = modelMemory(page, checkpoint);
+  return Object.fromEntries(NEW_CHAT_PARAM_KEYS.map((key) => [key, firstSetThreadScopedValue(memory[key], page.params[key])]));
+}
+
+async function saveChatsLeftDuringLoad(checkpoint: string): Promise<void> {
+  const left = [...chatsBegunDuringLoad].filter(([id]) => !keepTemporaryChatSettings(id));
   const { updateStoredChatThread } = await import("../utils/chat-history-storage");
-  for (const id of left) {
+  for (const [id, begun] of left) {
+    const settingsDefaults = sanitizeThreadScopedSettings(newChatParams(begun.state, checkpoint));
     void updateStoredChatThread(id, { settingsPatch: {}, settingsDefaults })
       .then(() => chatsBegunDuringLoad.delete(id))
       .catch(() => undefined);
@@ -1749,10 +1756,12 @@ function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | 
 function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   paramsUnderChatValues = params;
   const kept: Record<string, unknown> = {};
+  const begun = newChatParams(chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "")?.state, params.checkpoint);
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
     const held = firstSetThreadScopedValue(
       heldThreadScopedParamValue(key),
       threadScopedOverride(key),
+      begun[key],
     );
     if (held === undefined || isSameThreadScopedValue(held, params[key])) {
       continue;
@@ -2991,7 +3000,35 @@ function modelMemory(state: ChatRuntimeStore, checkpoint: string): PersistedInfe
   return (state.rememberParamsPerModel && state.paramsByModel[checkpoint]) || {};
 }
 
-export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
+export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string) => InferenceParams;
+
+/** What the open chat takes from the model that answers. A question can wait for it, so later changes don't count. */
+function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
+  const page = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "")?.state ?? sent;
+  return (live, checkpoint) => {
+    const own = getReplayedParams(
+      sent.rememberParamsPerModel,
+      rowsForQuant(live, sent.paramsByModel, checkpoint),
+      { ...sent.params, ...recommendedValuesForPick(live.loadedSampling, sent.activePresetSource, sent.presetEditedKeys) },
+      checkpoint,
+      true,
+      loadedContextFor(checkpoint) ?? undefined,
+    );
+    if (live.params.checkpoint !== checkpoint) return { ...own, ...newChatParams(page, checkpoint) };
+    const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
+    const changed = [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const].filter(
+      (key) => before[key] !== now[key] || sent.activePreset !== live.activePreset,
+    );
+    return {
+      ...live.params,
+      ...(paramsUnderChatValues?.checkpoint === checkpoint ? { ...paramsUnderChatValues, maxTokens: live.params.maxTokens } : {}),
+      ...Object.fromEntries(changed.map((key) => [key, own[key]])),
+      ...newChatParams(page, checkpoint),
+    };
+  };
+}
+
+export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T & { inheritedParams: InheritedParams } {
   const owned: ThreadScopedSettings = {
     reasoningEnabled: state.reasoningEnabled,
     reasoningEffort: state.reasoningEffort,
@@ -3005,15 +3042,14 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
   Object.assign(owned, pausePillsForResearch(state, owned as Partial<ChatRuntimeStore>));
   // Unowned sampling stays unset so a new model's load supplies it.
   const params: Record<string, unknown> = { ...state.params };
-  const incoming = state.loadingModelPick && modelMemory(state, modelForEdits(state));
   const typed = threadScopedSettingsThreadId === null ? typedForNewChat(state) : {};
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
-    if (key in typed || (incoming && !isRecommendedSamplingKey(key) && incoming[key] === undefined)) continue;
+    if (key in typed) continue;
     if (firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) === undefined) {
       params[key] = undefined;
     }
   }
-  return { ...state, ...owned, params: params as unknown as T["params"] };
+  return { ...state, ...owned, params: params as unknown as T["params"], inheritedParams: inheritedParams(state) };
 }
 
 export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, live: T): T {
@@ -3027,15 +3063,10 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
   if (pinOwnsLiveReasoningEffort(run)) next.reasoningEffort = live.reasoningEffort;
   // Every load sets Think from the model, not the chat.
   next.reasoningEnabled = live.reasoningEnabled;
-  const loaded = (paramsUnderChatValues?.checkpoint === live.params.checkpoint
-    ? paramsUnderChatValues
-    : live.params) as unknown as Record<string, unknown>;
-  const params: Record<string, unknown> = { ...run.params };
-  const memory = modelMemory(live, live.params.checkpoint);
+  const inherited = (run as { inheritedParams?: InheritedParams }).inheritedParams?.(live, live.params.checkpoint) ?? live.params;
+  const params: Record<string, unknown> = { ...run.params, maxTokens: inherited.maxTokens };
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
-    // The loaded values can be another chat's prompt.
-    const own = isRecommendedSamplingKey(key) ? undefined : memory[key];
-    if (params[key] === undefined) params[key] = firstSetThreadScopedValue(own, loaded[key]);
+    if (params[key] === undefined) params[key] = inherited[key];
   }
   next.params = params;
   return next as T;
@@ -3043,20 +3074,11 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
 
 /** A message queued during a load takes what its chat never set from the model that answers it. */
 export function withModelMemory(
-  params: InferenceParams,
-  keys: readonly PersistedInferenceParamKey[],
+  { params, inheritedParamKeys = [], inheritedParams: inherited }: Pick<QueuedChatRunSettings, "params" | "inheritedParamKeys" | "inheritedParams">,
   checkpoint: string,
 ): InferenceParams {
-  const state = useChatRuntimeStore.getState();
-  const own = getReplayedParams(
-    state.rememberParamsPerModel,
-    rowsForQuant(state, state.paramsByModel, checkpoint),
-    params,
-    checkpoint,
-    true,
-    loadedContextFor(checkpoint) ?? undefined,
-  );
-  return { ...params, ...Object.fromEntries(keys.map((key) => [key, own[key]])) };
+  const own = inherited?.(useChatRuntimeStore.getState(), checkpoint);
+  return own ? { ...params, ...Object.fromEntries(inheritedParamKeys.map((key) => [key, own[key]])) } : params;
 }
 
 /** Read the level live: Full access survives a chat switch; codeToolsEnabled doesn't. */
@@ -6106,7 +6128,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       set({ modelLoading: false });
       const threadId = threadScopedSettingsThreadId;
       if (threadId !== null && chatsBegunDuringLoad.delete(threadId)) scheduleThreadScopedSettingsWrite(threadId);
-      if (chatsBegunDuringLoad.size > 0 && !isExternalModelId(get().params.checkpoint)) void saveChatsLeftDuringLoad();
+      const { checkpoint } = get().params;
+      if (chatsBegunDuringLoad.size > 0 && !isExternalModelId(checkpoint)) void saveChatsLeftDuringLoad(checkpoint);
     }
   },
   setLoadingModelPick: (pick) =>
@@ -6885,9 +6908,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : null;
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
       let typed: ThreadScopedSettings = {};
+      const before = chatsBegunDuringLoad.get(threadId ?? "");
+      const begun = newChatParams(before?.state, state.params.checkpoint);
       if (threadId !== null && stored === null) {
-        if (state.modelLoading) chatsBegunDuringLoad.add(threadId);
-        typed = { ...typedForNewChat(state), ...(sentFromDraft?.threadId === threadId ? sentFromDraft.typed : {}) };
+        const chat = before ?? {
+          state: { ...state, params: { ...state.params, ...globalThreadScopedDefaults } as InferenceParams },
+          typed: typedForNewChat(state),
+        };
+        if (state.modelLoading) chatsBegunDuringLoad.set(threadId, chat);
+        typed = { ...chat.typed, ...(sentFromDraft?.threadId === threadId ? sentFromDraft.typed : {}) };
         for (const key of Object.keys(typed)) explicitlyEditedThreadFields.add(key);
       }
       const begunDuringLoad = threadId !== null && !state.modelLoading && chatsBegunDuringLoad.delete(threadId);
@@ -6954,6 +6983,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         }
         const value = typed[key] !== undefined
           ? typed[key]
+          : stored?.[key] === undefined && begun[key] !== undefined
+          ? begun[key]
           : key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
             ? effortOfModel
             : firstSetThreadScopedValue(

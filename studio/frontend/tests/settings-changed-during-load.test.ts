@@ -24,6 +24,7 @@ const { withRunThreadScopedSettings } = await import("../src/features/chat/utils
 const { BUILTIN_PRESETS, applyPresetForProvider, editedSamplingKey, getPresetSource, mergeBackendRecommendedInference } =
   await import("../src/features/chat/presets/preset-policy.ts");
 const { DEFAULT_INFERENCE_PARAMS } = await import("../src/features/chat/types/runtime.ts");
+const { recommendedSampling } = await import("../src/features/chat/lib/sampling-memory.ts");
 
 type Params = Record<string, unknown>;
 const live = useChatRuntimeStore.getState;
@@ -443,6 +444,8 @@ async function during(id: string, act: () => void | Promise<void>, end: "arrives
   pick(id);
   await act();
   if (end === "arrives") loaded(id);
+  const { checkpoint } = live().params;
+  useChatRuntimeStore.setState({ loadedSampling: recommendedSampling(RECOMMENDED[checkpoint] as Params, DEFAULT_INFERENCE_PARAMS) });
   stop(id);
   live().endModelLoading(lease);
   await elapse(600);
@@ -596,9 +599,9 @@ function queue() {
   const queued = snapshotQueuedChatRunSettings(live(), {
     deferModelResolution: true,
     chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
-    chatOwnedParams: withChatOwnedSettings(live()).params,
+    chatOwned: withChatOwnedSettings(live()),
   });
-  return (id: string) => withModelMemory(queued.params, queued.inheritedParamKeys!, id) as unknown as Params;
+  return (id: string) => withModelMemory(queued, id) as unknown as Params;
 }
 
 test("questions queued during the load are sent with the new model's settings", async () => {
@@ -684,6 +687,86 @@ for (const [now, end] of [["other", "arrives"], [null, "arrives"], ["other", "fa
   });
 }
 
+/** One question sent from New chat, one queued in the chat it began, then New chat again while the load goes on. */
+async function askThen(id: string, act: () => void | Promise<void>, end: "arrives" | "fails" = "arrives", pickedFirst = id) {
+  let first = live();
+  const queued: Array<(id: string) => Params> = [];
+  await during(id, async () => {
+    pick(pickedFirst);
+    first = withChatOwnedSettings(live());
+    begin("chat");
+    queued.push(queue());
+    await elapse(600);
+    queued.push(queue());
+    openNewChat();
+    await act();
+  }, end);
+  const direct = withLoadedModelOverrides(withRunThreadScopedSettings(live(), first), live()).params as unknown as Params;
+  return [direct, ...queued.map((params) => params(live().params.checkpoint))].map((params) => only(params, ALL));
+}
+const SAMPLING = ALL.filter((key) => !STORED.includes(key));
+
+for (const [known, end] of [[true, "arrives"], [false, "arrives"], [true, "fails"], [false, "fails"]] as const) {
+  test(`a waiting question does not get what is changed on New chat after it, when the load of a ${known ? "known" : "new"} model ${end}`, async () => {
+    if (known) useBoth();
+    else {
+      loaded(A);
+      change(OF_A);
+    }
+    const own = known && end === "arrives" ? OF_B : OF_A;
+    for (const params of await askThen(B, () => change(TYPED), end)) assert.deepEqual(params, own);
+    assert.deepEqual(row("chat"), only(own, STORED));
+    assert.deepEqual(shown(ALL), end === "arrives" ? TYPED : OF_A, "New chat itself has it");
+    reopen("chat");
+    assert.deepEqual(shown(STORED), only(own, STORED));
+  });
+}
+
+test("a waiting question gets the recommendation of a new model, not a slider moved or a preset picked after it", async () => {
+  for (const act of [() => change({ temperature: 0.55, topK: 33 }), () => pickPreset(PIRATE)]) {
+    pickPreset(BUILTIN_PRESETS[0]);
+    openNewChat();
+    useChatRuntimeStore.setState({ paramsByModel: {} });
+    loaded(A);
+    for (const params of await askThen(B, act)) {
+      assert.deepEqual(only(params, ["systemPrompt", "temperature", "topP", "topK"]), { systemPrompt: "", temperature: 1, topP: 0.95, topK: 64 });
+    }
+  }
+});
+
+test("a waiting question gets the settings of the third model when that one was picked meanwhile", async () => {
+  const ofC = { ...OF_B, systemPrompt: "Of the third.", topK: 5 };
+  loaded(C);
+  change(ofC);
+  useBoth();
+  const sent = await askThen(C, () => {
+    change(TYPED);
+    pick(C);
+    change({ ...TYPED, systemPrompt: "Be a poet." });
+  }, "arrives", B);
+  for (const params of sent) assert.deepEqual(params, ofC);
+  assert.deepEqual(row("chat"), only(ofC, STORED));
+});
+
+test("a chat opened again after New chat was changed keeps its own, and so do its next questions", async () => {
+  useBoth();
+  let next!: (id: string) => Params;
+  let again = live();
+  const sent = await askThen(B, async () => {
+    change({ ...only(TYPED, STORED), temperature: 0.55 });
+    reopen("chat");
+    assert.deepEqual(shown(STORED), only(OF_A, STORED));
+    next = queue();
+    again = withChatOwnedSettings(live());
+    await elapse(600);
+  });
+  for (const params of sent) assert.deepEqual(only(params, STORED), only(OF_B, STORED));
+  assert.deepEqual(shown(STORED), only(OF_B, STORED));
+  assert.deepEqual(row("chat"), only(OF_B, STORED));
+  const later = withLoadedModelOverrides(withRunThreadScopedSettings(live(), again), live()).params as unknown as Params;
+  for (const params of [later, next(B)]) assert.deepEqual(only(params, ALL), { ...OF_B, temperature: 0.55 });
+});
+
 test("a chat left for a connected model during the load does not get that model's prompt", async () => {
   const cloud = "external::openai::gpt-4o-mini";
   useBoth();
@@ -712,11 +795,11 @@ test("a temporary chat left during a load is not saved", async () => {
 test("the composer and the adapter hand a queued question's settings over", () => {
   assert.match(
     readSrc("components/assistant-ui/thread.tsx"),
-    /snapshotQueuedChatRunSettings\([\s\S]{0,400}chatOwnedParams: withChatOwnedSettings\(chatStateAtQueueStart\)\.params/,
+    /snapshotQueuedChatRunSettings\([\s\S]{0,400}chatOwned: withChatOwnedSettings\(chatStateAtQueueStart\),/,
   );
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
-    /queuedRunSettings\.params = withModelMemory\(\s*queuedRunSettings\.params,\s*queuedRunSettings\.inheritedParamKeys,\s*queuedEmptyModelRuntime\.checkpoint,/,
+    /queuedRunSettings\.params = withModelMemory\(queuedRunSettings, queuedEmptyModelRuntime\.checkpoint\)/,
   );
 });
 
