@@ -3381,7 +3381,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             elif type(v) is str:
                 # repr: a newline, quote or backslash must survive in the generated source.
                 arguments.append(f"{k} = {v!r}")
-            elif type(v) in types:
+            # optimizers = (None, None): without it, every later argument given by position moves up by one.
+            elif type(v) in types or (type(v) is tuple and v == (None, None)):
                 arguments.append(f"{k} = {v}")
             else:
                 continue
@@ -5849,6 +5850,9 @@ def _check_peft_config(init, trainer_name):
         + " " * 8
         + f"_refuse_unused_peft_config(model, peft_config, '{trainer_name}')\n"
     )
+    if "model = model.merge_and_unload()" in init:
+        # TRL merges the LoRA to build a new one, but that part is cut: keep the LoRA the model has.
+        check += " " * 8 + "peft_config = None\n"
     return init[: header.end()] + check + init[header.end() :]
 
 
