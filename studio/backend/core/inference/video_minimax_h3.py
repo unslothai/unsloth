@@ -1416,6 +1416,8 @@ def _named_when_unreadable(what: str) -> Iterator[None]:
     from av.error import FFmpegError
     try:
         yield
+    except MemoryError:  # PyAV's is an FFmpegError too
+        raise
     except FFmpegError as exc:
         raise ValueError(
             f"That reference {what} could not be read. The file is damaged or not a supported format."

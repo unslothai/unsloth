@@ -123,6 +123,17 @@ def test_an_unreadable_file_is_named_in_plain_words(inputs, what):
     assert str(refusal.value) == f"That reference {what} {UNREADABLE}"
 
 
+def test_out_of_memory_is_not_blamed_on_the_file():
+    from av.error import FFmpegError, MemoryError as AvMemoryError
+
+    with pytest.raises(MemoryError), h3._named_when_unreadable("sound"):
+        raise AvMemoryError(12, "Cannot allocate memory")
+    with pytest.raises(ValueError, match = "could not be read") as refusal:
+        with h3._named_when_unreadable("sound"):
+            raise FFmpegError(5, "Input/output error")
+    assert isinstance(refusal.value.__cause__, FFmpegError)
+
+
 def test_the_page_renders_with_sound_and_refuses_what_it_cannot_read(engine, monkeypatch):  # noqa: F811
     from core.inference import sd_cpp_backend
     from fastapi import FastAPI
