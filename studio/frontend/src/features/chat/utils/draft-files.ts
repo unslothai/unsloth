@@ -221,7 +221,7 @@ export function draftFileNow(file: File): File | undefined {
   return [...kept].some(([key, files]) => !key.startsWith(QUEUED_FILES_PREFIX) && files.includes(file)) ? file : undefined;
 }
 
-/** Also for a chat not on screen. False: the new file was not stored, and the old one is gone too. */
+/** False: the new file was not stored, and the old one is gone too. */
 export async function replaceDraftFile(file: File, next: File): Promise<boolean> {
   if (file === next) return true;
   replaced.set(file, next);
