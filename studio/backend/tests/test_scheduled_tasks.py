@@ -5708,19 +5708,28 @@ def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
 def test_scheduled_chat_keeps_reported_usage_separate_from_active_context(monkeypatch, reported):
     _serving_llama(monkeypatch, reasoning = False)
     usage = {
-        "prompt_tokens": 95, "completion_tokens": 5, "total_tokens": 100,
-        "context_tokens": 80, "prompt_tokens_details": {"cached_tokens": 30},
+        "prompt_tokens": 95,
+        "completion_tokens": 5,
+        "total_tokens": 100,
+        "context_tokens": 80,
+        "prompt_tokens_details": {"cached_tokens": 30},
     }
     task, run = claim_manual_run()
     final = {"choices": [], "usage": usage if reported else None}
-    stream = _local_stream(_delta("Done."), "data: " + json.dumps(final) + "\n\n", "data: [DONE]\n\n")
+    stream = _local_stream(
+        _delta("Done."), "data: " + json.dumps(final) + "\n\n", "data: [DONE]\n\n"
+    )
     answer = generate(monkeypatch, FakeProducer(stream), task)
     thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
     metadata = studio_db.list_chat_messages(thread_id)[1]["metadata"]
     if reported:
         assert metadata["contextUsage"] == {
-            "promptTokens": 95, "completionTokens": 5, "totalTokens": 100,
-            "contextTokens": 80, "cachedTokens": 30, "modelId": answer.model,
+            "promptTokens": 95,
+            "completionTokens": 5,
+            "totalTokens": 100,
+            "contextTokens": 80,
+            "cachedTokens": 30,
+            "modelId": answer.model,
         }
     else:
         assert "contextUsage" not in metadata
