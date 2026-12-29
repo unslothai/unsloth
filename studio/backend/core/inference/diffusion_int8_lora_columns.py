@@ -770,7 +770,15 @@ def install(
                 held = source.copies
             try:
                 g = make_group(parts, fused, held)
+                if g is not None and held is not None:
+                    for fit, its in zip(g.fits, source.fits):
+                        fit[5] = its[5]
+                    _write(g, source.split)
             except Exception as exc:  # noqa: BLE001
+                for (
+                    p
+                ) in parts:  # half written columns hold no LoRA: these layers add it on their own
+                    p.__dict__.pop(REC, None)
                 if not _is_oom(exc):
                     raise
                 if logger is not None:
@@ -778,10 +786,6 @@ def install(
                 break
             if g is None:  # one layer that cannot: all that share its input stay as they were
                 continue
-            if held is not None:
-                for fit, its in zip(g.fits, source.fits):
-                    fit[5] = its[5]
-                _write(g, source.split)
             if g.k + g.width not in real:
                 _hold_width(g)
             count += sum("scaling" in m.__dict__ for m in g.layers)
