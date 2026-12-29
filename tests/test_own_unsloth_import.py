@@ -8,6 +8,7 @@ import pathlib
 import sys
 
 import module_identity_guard as guard
+import torch
 
 TESTS = pathlib.Path(__file__).resolve().parent
 AGAIN = "_import_checkout_unsloth"
@@ -52,3 +53,12 @@ def test_the_first_import_is_put_back():
     after = modules()
     assert after.keys() == before.keys() and all(after[n] is before[n] for n in before)
     assert unsloth.kernels is kernels
+
+
+def test_methods_patched_by_the_second_import_are_put_back():
+    linear, code = torch.nn.Linear, "def forward(self, x): return x\ndef extra(self): return 0"
+    second, before = {"__name__": "unsloth.kernels.second_copy"}, dict(vars(linear))
+    exec(code, second)
+    with guard.kept_unsloth_modules():
+        linear.forward, linear.extra = second["forward"], second["extra"]
+    assert dict(vars(linear)) == before
