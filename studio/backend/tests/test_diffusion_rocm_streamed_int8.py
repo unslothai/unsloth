@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea-2 on 16 GB RX 9000 cards: int8 streams from page-locked RAM where 16 bits cannot."""
-
 from __future__ import annotations
 
 import mmap
@@ -54,11 +52,9 @@ def pc_with_32_gb(monkeypatch):
 def test_krea_streams_int8_with_int8_products(load, card, asked, loras):  # noqa: F811
     status, build, attached = load(KREA, card, loras, transformer_quant = asked)
     assert status["transformer_quant"] == "int8"
-    assert build == [True]  # one build, and its products are int8 too
+    assert build == [True]
     assert attached == ([0] if loras else [])
-    assert (
-        status["speed_mode"] == "default"
-    )  # compiled from the first picture: eager int8 is slower
+    assert status["speed_mode"] == "default"
     assert (status["resolved"]["transformer_quant"]["source"] == "auto") is (asked is None)
 
 
@@ -134,11 +130,9 @@ def _int8_model(layers = 6, width = 1024):
 
 
 def test_int8_built_in_ram_is_page_locked_in_a_pc_with_32_gb(monkeypatch):
-    """The numbers of a load on an RX 9060 XT: the int8 weights already take the RAM their locked copy replaces."""
     _pc(monkeypatch, available = 12_240 + 4_712)
     assert dm._streamed_pin_plan(12_672, 4_128) == (False, True)
     assert dm._streamed_pin_plan(12_672, 4_128, reclaimable_mib = 12_500) == (True, True)
-    # 16 bits come from a mapped file: nothing to free, and no room.
     assert dm._streamed_pin_plan(25_081, 4_128) == (False, True)
 
 
@@ -191,4 +185,4 @@ def test_the_dense_file_leaves_the_ram_while_int8_is_built(monkeypatch, tmp_path
     left = _mincore_pages(str(path))
     assert left <= whole // 8 if dropped else left >= whole * 0.9
     assert all(torch.equal(models[0][k], models[1][k]) for k in models[1])
-    assert torch.equal(mapped, data)  # the file is only read again
+    assert torch.equal(mapped, data)

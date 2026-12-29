@@ -12,14 +12,12 @@ ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
 # Measured on RX 9060 XT.
 ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
-# Krea-2: int8 measured on an R9700 (gfx1201) and an RX 9060 XT (gfx1200).
 ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
     "krea-2": frozenset({"gfx1200", "gfx1201"})
 }
 ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
-# Int8 also where its blocks stream too: 25 GB in 16 bits cannot be page-locked in a PC with 32 GB of RAM.
 ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
-# Measured on a 16 GB card; 8 and 12 GB cards keep 16 bits until they are measured.
+# Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on 16 GB cards only.
 ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 15 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
 ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})

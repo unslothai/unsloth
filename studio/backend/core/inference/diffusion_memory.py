@@ -10518,13 +10518,12 @@ _HOST_INT8_ATTR = "_unsloth_host_int8"
 
 
 def mark_host_int8(pipe: Any) -> None:
-    """The load built this pipe's streamed int8 weights in ordinary RAM."""
     with contextlib.suppress(Exception):
         setattr(pipe, _HOST_INT8_ATTR, True)
 
 
 def _host_int8_mib(modules: Iterable[Any]) -> int:
-    """Int8 weights in ordinary RAM: each page-locked copy frees its source, so the pin needs no second share."""
+    """Int8 weights in ordinary RAM; pinning each one frees its source, so these bytes are reclaimable."""
     from .diffusion_native_quant import is_native_linear
 
     total = 0

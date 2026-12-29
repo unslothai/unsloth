@@ -18762,7 +18762,6 @@ class DiffusionBackend:
                 target, fam, bf16_plan = plan, int8_plan = int8_plan
             )
             if reason is not None and not plan_keeps_transformer_resident(int8_plan):
-                # The 16-bit file can leave the RAM at any time, streamed int8 cannot.
                 lockable = diffusion_memory._pin_budget_mib() or 0
                 if estimate.steady_transformer_mib > lockable:
                     logger.info(

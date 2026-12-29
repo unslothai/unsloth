@@ -1373,7 +1373,6 @@ def quantise_host_linears_on(device: Any):
 
 @contextlib.contextmanager
 def drop_dense_file_pages(wanted: bool):
-    """Where RAM is short, the dense file leaves it layer by layer as ``quantise_host_linears_on`` reads it."""
     token = _DROP_READ_PAGES.set(bool(wanted))
     try:
         yield
@@ -1420,7 +1419,7 @@ class _HostLinearMover:
         self._dropper: Any = None
 
     def drop_read_pages(self, transformer: Any, names: list) -> None:
-        """The dense file is read once here; kept in RAM, it makes Linux swap the new int8 weights out."""
+        """Dense-file pages left in RAM after the read make Linux swap out the new int8 weights."""
         try:
             from .diffusion_memory import _pin_budget_mib
             from .diffusion_offload_prefetch import pin_drop_pages_wanted, source_page_dropper
@@ -1429,7 +1428,7 @@ class _HostLinearMover:
             need = sum(w.numel() * w.element_size() for w in weights if w is not None)
             if pin_drop_pages_wanted(need, _pin_budget_mib()):
                 self._dropper = source_page_dropper()
-        except Exception:  # noqa: BLE001 - the pages stay, as before
+        except Exception:  # noqa: BLE001
             self._dropper = None
 
     def read_ahead(self, transformer: Any, names: list, at: int) -> None:
