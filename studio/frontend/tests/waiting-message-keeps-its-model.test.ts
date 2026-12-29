@@ -60,7 +60,7 @@ return async function send(send = {}) {
   const runModelIntentAtStart = persistChatModelSelection.intent();
   const clearSelectedImageEditReference = () => {}, queuedEmptyModelSampling = () => ({});
 ${cut("          store.clearPendingImageEditReference();\n        }\n      };\n", "      if (\n        options.pairId &&\n        (options.modelType").replace(/^.*\n.*\n.*\n/, "")}
-  return params.checkpoint;
+  return send.sampling ? [params.checkpoint, params.temperature, params.topP] : params.checkpoint;
 };`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
@@ -176,6 +176,26 @@ test("a load that works answers, also when the page has gone back to a connected
     assert.equal(await send(), NEW);
   }
   assert.equal(checkpoint(), CLOUD, "the chat on screen keeps its model");
+});
+
+test("a connected chat's overrides do not replace the waiting model's defaults", async () => {
+  const apply = store.getState().applyThreadScopedSettings as (id: string | null, settings: object | null) => void;
+  const setParams = store.getState().setParams as (params: object, options: object) => void;
+  store.setState({ settingsHydrated: true });
+  apply("chat-a", { topP: 0.7 });
+  try {
+    later(() => {
+      store.setState({ activeThreadId: "chat-b" });
+      apply("chat-b", { temperature: 1.1, topP: 0.5 });
+      setParams({ ...store.getState().params, checkpoint: NEW, temperature: 0.31, topP: 0.41 }, { fromModelDefaults: true });
+      store.setState({ ...pick("loaded"), modelLoading: false });
+      store.getState().setCheckpoint(CLOUD);
+    });
+    assert.deepEqual(await send({ sampling: true }), [NEW, 0.31, 0.7]);
+    assert.equal(checkpoint(), CLOUD);
+  } finally {
+    apply(null, null);
+  }
 });
 
 test("a message sent with no model selected stays on the model that was loaded for it", async () => {

@@ -2979,6 +2979,10 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
   return { ...state, ...owned, params: params as unknown as T["params"] };
 }
 
+export function loadedModelParams(params: InferenceParams): InferenceParams {
+  return paramsUnderChatValues?.checkpoint === params.checkpoint ? paramsUnderChatValues : params;
+}
+
 export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, live: T): T {
   if (run.deepResearchEnabled && isPillClampedOff(run, "deepResearchEnabled")) {
     run = withDeepResearchSpent(run);
@@ -2990,9 +2994,7 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
   if (pinOwnsLiveReasoningEffort(run)) next.reasoningEffort = live.reasoningEffort;
   // Every load sets Think from the model, not the chat.
   next.reasoningEnabled = live.reasoningEnabled;
-  const loaded = (paramsUnderChatValues?.checkpoint === live.params.checkpoint
-    ? paramsUnderChatValues
-    : live.params) as unknown as Record<string, unknown>;
+  const loaded = loadedModelParams(live.params) as unknown as Record<string, unknown>;
   const params: Record<string, unknown> = { ...run.params };
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
     if (params[key] === undefined) params[key] = loaded[key];

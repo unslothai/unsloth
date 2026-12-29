@@ -408,6 +408,7 @@ import {
   awaitPendingQwenDefaultsMigration,
   flushPendingChatSettings,
   codeToolsOn,
+  loadedModelParams,
   withChatOwnedSettings,
   withDeepResearchSpent,
   withLoadedModelOverrides,
@@ -3043,7 +3044,9 @@ function watchLocalRuntime() {
   let loaded: ChatRuntimeState | null = null;
   const unsubscribe = useChatRuntimeStore.subscribe((state) => {
     const { localPick, params } = state;
-    if (localPick?.state === "loaded" && params.checkpoint === localPick.id) loaded = state;
+    if (localPick?.state === "loaded" && params.checkpoint === localPick.id) {
+      loaded = { ...state, params: loadedModelParams(params) };
+    }
   });
   return { unsubscribe, forPick: (pick: LocalPick) => loaded?.localPick === pick ? loaded : null };
 }
