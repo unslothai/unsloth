@@ -2865,14 +2865,14 @@ class AudioCppModel:
 
     @property
     def tool_variants(self) -> dict[str, str]:
-        return self.tools_among(lambda _model: True)
+        return self.tools_among(lambda model: model.tools)
 
-    def tools_among(self, offered: Callable[["AudioCppModel"], bool]) -> dict[str, str]:
+    def tools_among(self, offered: Callable[["AudioCppModel"], Iterable[str]]) -> dict[str, str]:
         found: dict[str, str] = {}
         denoises = False
         for variant in self.variants:
             model = self.with_variant(variant)
-            for tool in model.tools if offered(model) else ():
+            for tool in offered(model):
                 better = tool == "clean" and not denoises and model.separation.goal == "voice"
                 denoises = denoises or better
                 if better or tool not in found:
