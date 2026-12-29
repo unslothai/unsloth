@@ -266,10 +266,24 @@ def test_load_checkpoint_omits_fixed_offload_on_balanced_map(monkeypatch, tmp_pa
     assert _RecordingLoader.calls[0]["device_map"] == "balanced"
 
 
-def test_whisper_checkpoint_loads_with_its_processor_like_training(monkeypatch, tmp_path):
+@pytest.mark.parametrize("end, language", [(50256, None), (50257, "english")])
+def test_whisper_checkpoint_loads_with_its_processor_like_training(
+    monkeypatch, tmp_path, end, language
+):
+    """An English-only model (end token 50256) has no language token, in training and in export."""
     mod = _export_mod(monkeypatch)
     _RecordingLoader.calls = []
-    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _RecordingLoader, raising = False)
+    tokenizer = types.SimpleNamespace(
+        eos_token_id = end, language = "english", task = "transcribe", set_prefix_tokens = lambda: None
+    )
+    processor = types.SimpleNamespace(tokenizer = tokenizer)
+
+    class _WhisperLoader(_RecordingLoader):
+        @classmethod
+        def from_pretrained(cls, **kwargs):
+            return super().from_pretrained(**kwargs)[0], processor
+
+    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _WhisperLoader, raising = False)
     transformers = types.ModuleType("transformers")
     transformers.WhisperForConditionalGeneration = object
     monkeypatch.setitem(sys.modules, "transformers", transformers)
@@ -288,6 +302,8 @@ def test_whisper_checkpoint_loads_with_its_processor_like_training(monkeypatch, 
     assert len(_RecordingLoader.calls) == 1
     assert _RecordingLoader.calls[0]["whisper_language"] == "English"
     assert _RecordingLoader.calls[0]["whisper_task"] == "transcribe"
+    assert backend.current_tokenizer is processor
+    assert tokenizer.language == language
 
 
 def test_load_checkpoint_repairs_legacy_cache_identity_without_rewriting_adapter(

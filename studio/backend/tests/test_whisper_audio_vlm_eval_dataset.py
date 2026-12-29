@@ -503,9 +503,20 @@ def _drive_whisper_branch(
         def forward(self, **kwargs):
             return {"loss": self.lin(torch.zeros(1, 1)).sum()}
 
-    class _FakeProcessor:
-        feature_extractor = object()
-        tokenizer = object()
+    class _Part:
+        def __init__(self, *names):
+            self.names = names
+
+        def save_pretrained(self, folder):
+            for name in self.names:
+                (Path(folder) / name).write_text("{}")
+
+    class _FakeProcessor(_Part):
+        feature_extractor = _Part("preprocessor_config.json")
+        tokenizer = _Part("tokenizer.json")
+
+        def __init__(self):
+            super().__init__("preprocessor_config.json", "tokenizer.json")
 
     audio_trainer._audio_type = "whisper"
     audio_trainer.model = _TinyModel()
@@ -532,6 +543,17 @@ def _drive_whisper_branch(
         bf16 = False,
     )
     return audio_trainer.trainer
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_a_full_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, monkeypatch, full):
+    """A LoRA checkpoint takes it from its base model, a full one has no other place."""
+    audio_trainer._full_finetuning = full
+    trainer = _drive_whisper_branch(audio_trainer, tmp_path, monkeypatch, eval_rows = None)
+    trainer.save_model(str(tmp_path / "checkpoint-1"))
+    saved = {f.name for f in (tmp_path / "checkpoint-1").iterdir()}
+    assert "preprocessor_config.json" in saved
+    assert ("tokenizer.json" in saved) is full
 
 
 def test_whisper_trainer_branch_wires_eval(audio_trainer, tmp_path, monkeypatch):
