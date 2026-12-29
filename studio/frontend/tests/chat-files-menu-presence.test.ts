@@ -89,6 +89,7 @@ test("new inventories only build file groups and rows while the popover content 
       "../lib/chat-summary": {
         summaryOutputs: outputs,
       },
+      "./task-controls": {},
       "./chat-summary": {
         ChatSummaryPage: (props: { outputs: React.ReactNode }) => props.outputs,
         SummaryRow: (props: { data?: string }) =>
@@ -152,6 +153,7 @@ test("new inventories only build file groups and rows while the popover content 
       "@assistant-ui/react": {},
       "../chat-project-scope": {},
       "../stores/chat-runtime-store": {},
+      "../stores/files-project-store": {},
       "../utils/rewind": { userPromptPreview: (text: string) => text },
       "./chat-file-icon": {
         CHAT_FILE_ICON_BUTTON: "",
@@ -201,6 +203,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   const views: unknown[] = [];
   const types: (string | undefined)[] = [];
   const origins: unknown[] = [];
+  const deleted: unknown[] = [];
   const opened: {
     name: string;
     key?: string;
@@ -211,7 +214,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   let panel = true;
   const children = (props: { children: React.ReactNode }) => props.children;
   const { openChatFile, dataUrlBlob } = loadWithStubs<{
-    openChatFile: (file: ChatFile, options?: { load: () => Promise<Blob> }) => Promise<boolean>;
+    openChatFile: (file: ChatFile, options?: { view?: "preview"; load: () => Promise<Blob | null> }) => Promise<boolean>;
     dataUrlBlob: (url: string) => Blob;
   }>(new URL("chat-files-menu.tsx", components), {
     ...common,
@@ -235,7 +238,9 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
         diff?: string;
         contentType?: string;
         sandbox?: unknown;
+        deleted?: boolean;
       }) => {
+        deleted.push(input.deleted);
         types.push(input.contentType);
         origins.push(input.sandbox);
         void input.blob.text().then((text) =>
@@ -280,6 +285,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@/components/ui/touch-click": {},
     "../lib/chat-summary": {},
     "./chat-summary": {},
+    "./task-controls": {},
     "@/components/segmented-control": {},
     "../lib/chat-edits": {},
     "../api/chat-api": {},
@@ -292,6 +298,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@assistant-ui/react": {},
     "../chat-project-scope": {},
     "../stores/chat-runtime-store": {},
+    "../stores/files-project-store": {},
     "../utils/rewind": {},
     "./chat-file-icon": {},
     "./chat-header-menu": {},
@@ -310,6 +317,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
       name: "game.html",
       code: "<p>hi</p>",
       diff: undefined,
+      deleted: false,
       view: "preview",
     },
   ]);
@@ -366,6 +374,26 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   const picked = { ...file(6), name: "offer.md", sandbox: { sessionId: "project-shop", name: "letters/offer.md" } };
   await openChatFile(picked, { load: async () => new Blob(["Dear"], { type: "text/markdown" }) });
   assert.deepEqual(origins.at(-1), { sessionId: "project-shop", file: "letters/offer.md" }, "Request edits needs its place");
+
+  const gone = { ...picked, edits: ["@@ -1 +0,0 @@\n-Dear"] };
+  const missing = async () => {
+    throw new Error("HTTP 404", { cause: 404 });
+  };
+  assert.equal(await openChatFile(gone, { view: "preview", load: missing }), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(
+    opened.at(-1),
+    { name: "offer.md", key: "sandbox:project-shop:letters/offer.md", type: "text/plain", text: "", diff: gone.edits[0] },
+    "a missing file still has its diff",
+  );
+  assert.equal(deleted.at(-1), true);
+  assert.deepEqual(views.at(-1), ["tab", { mode: "changes", wrap: true }]);
+  await openChatFile(gone, { view: "preview", load: async () => new Blob(["Hi again"]) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([opened.at(-1)?.text, deleted.at(-1)], ["Hi again", false], "one made again is shown");
+  assert.deepEqual(views.at(-1), ["tab", { mode: "preview" }]);
+  await assert.rejects(openChatFile(picked, { load: missing }), /404/);
+  await assert.rejects(openChatFile(gone, { load: async () => { throw new Error("HTTP 500", { cause: 500 }); } }), /500/);
 
   panel = false;
   assert.equal(await openChatFile(snippet), false);

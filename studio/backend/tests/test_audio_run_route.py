@@ -1385,6 +1385,21 @@ def _orchestrator(monkeypatch, reply):
     return orchestrator, sent
 
 
+def test_cpu_fallback_clears_the_gpu_script_warning(monkeypatch):
+    orch, _ = _orchestrator(
+        monkeypatch,
+        {
+            "wav_base64": base64.b64encode(_wav()).decode(),
+            "sample_rate": 24000,
+            "audio_runtime": {"audio_cpu": True, "audio_device_fallback": "cpu"},
+        },
+    )
+    entry = orch.models["m"]
+    entry.update(audio_type = "audiocpp_tts", audio_memory_warning = "Limited GPU memory")
+    orch.generate_audio_response("hello")
+    assert entry["audio_cpu"] and not entry.get("audio_memory_warning")
+
+
 _VOCALS = {
     "id": "vocals",
     "path": "/x/.separate-1/vocals.wav",

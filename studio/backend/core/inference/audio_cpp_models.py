@@ -2295,6 +2295,13 @@ class AudioCppModel:
         return not self.variant.primary
 
     @property
+    def exact_file(self) -> Optional[str]:
+        """None for a package: its variants can share a primary file, so only the key tells them apart."""
+        if self.spec_packaged or not self.repo_id:
+            return None
+        return self.variant.primary or None
+
+    @property
     def files(self) -> tuple[str, ...]:
         return tuple(f.path for f in self.variant.files)
 

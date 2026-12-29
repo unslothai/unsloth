@@ -17,6 +17,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const PROJECT_DOC = { id: "doc-1", filename: "handbook.pdf", status: "completed" };
 let extraProjectDocs: Record<string, unknown>[] = [];
+let threadDocs: Record<string, { id: string; filename: string; status: string }[]> = {};
 
 let runtime: Record<string, unknown> = {};
 const useChatRuntimeStore = (select: (s: Record<string, unknown>) => unknown) =>
@@ -164,16 +165,16 @@ const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
     "./staged-source": { EXPIRY_GRACE_MS: 0 },
     "./use-rag-documents": {
       uploadItemFromIntent: () => null,
-      useRagDocuments: (scope: { type: string } | null) => ({
+      useRagDocuments: (scope: { type: string; threadId?: string } | null) => ({
         documents:
-          scope?.type === "project" ? [PROJECT_DOC, ...extraProjectDocs] : [],
+          scope?.type === "project" ? [PROJECT_DOC, ...extraProjectDocs] : (threadDocs[scope?.threadId ?? ""] ?? []),
         uploading: false,
         hasIndexing: false,
         loading: false,
         upload: async () => undefined,
         remove: async () => undefined,
         retry: async () => undefined,
-        canRetry: () => false,
+        canRetry: (id: string) => id.startsWith("failed"),
       }),
     },
   },
@@ -183,10 +184,11 @@ function renderProjectChat(
   model: { checkpoint: string; supportsTools: boolean },
   ragEnabled = false,
   chat: Parameters<typeof ThreadDocumentsBar>[0] = { threadId: null },
+  ragSource: object = { type: "thread" },
 ) {
   runtime = {
     ragEnabled,
-    ragSource: { type: "thread" },
+    ragSource,
     activeProjectId: "project-1",
     projectAttachmentTarget: "project",
     projectAttachmentTargetByThread: {},
@@ -298,4 +300,23 @@ test("with Docs on, a model with tool calling keeps the files in effect", () => 
   assert.match(html, /handbook\.pdf/);
   assert.doesNotMatch(html, /Not used|aren&#x27;t used/);
   assert.doesNotMatch(html, /opacity-50/);
+});
+
+test("a side chat counts the main chat's files and its own, and can only remove its own", () => {
+  const doc = (id: string, filename: string, status = "completed") => ({ id, filename, status });
+  threadDocs = { main: [doc("1", "lease.pdf"), doc("failed-2", "scan.pdf", "failed")], side: [doc("3", "gym.pdf")] };
+  try {
+    const bar = (chat: object, ragSource?: object) =>
+      renderProjectChat({ checkpoint: "unsloth/Qwen3-4B-GGUF", supportsTools: true }, true, { threadId: null, besideProjectId: null, ...chat }, ragSource);
+    const beside = bar({ threadId: "side", besideThreadId: "main" });
+    assert.match(beside, /3 files/);
+    assert.match(beside, /Remove gym\.pdf/);
+    assert.match(beside, /lease\.pdf/);
+    assert.doesNotMatch(beside, /(Remove|Retry) (lease|scan)\.pdf/);
+    assert.match(bar({ besideThreadId: "main" }), /2 files/, "before its own first question");
+    assert.match(bar({ threadId: "main" }), /Remove lease\.pdf/, "the main chat itself");
+    assert.doesNotMatch(bar({ threadId: "side", besideThreadId: "main" }, { type: "kb", kbId: "kb" }), /lease\.pdf/);
+  } finally {
+    threadDocs = {};
+  }
 });
