@@ -322,7 +322,6 @@ FILES = {"style": (1, 4), "other": (2, 4), "small": (3, 2)}
 
 
 def _with_files(monkeypatch, tmp_path, two_cards):
-    """As ``_engine``, with LoRA files, so that another one can take the place of the loaded one."""
     from safetensors.torch import save_file
 
     engine, pipe, router = _engine(monkeypatch, two_cards = two_cards)
@@ -332,7 +331,7 @@ def _with_files(monkeypatch, tmp_path, two_cards):
         def build_apart():
             copy = build()
             for param in copy.parameters():
-                param.data = param.data.clone()  # one device: the copy would share them
+                param.data = param.data.clone()
             return copy
 
         router.replica_factory = build_apart
@@ -409,7 +408,6 @@ def test_a_copy_that_cannot_take_another_lora_is_built_again(monkeypatch, tmp_pa
 
 
 def test_pairs_go_on_when_the_dropped_copy_still_fills_the_card(monkeypatch):
-    # Two cards of 12 GB: 6800 MiB for a copy, and 5289 MiB free until the old one is collected.
     engine, pipe, router = _engine(monkeypatch, two_cards = True)
     _sweep(engine, GRID[:1], batch_size = 2)
     first = _hold_like_a_real_copy(router)

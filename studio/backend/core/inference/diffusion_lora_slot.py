@@ -235,7 +235,6 @@ def write(pipe: Any, planned: list, weights: dict) -> dict:
 
 
 def write_copy(source: Any, twin: Any, planned: list, weights: dict) -> bool:
-    """What ``write`` put into the denoiser, for its copy on another card; strengths follow by themselves. False: nothing written."""
     import torch
 
     from . import diffusion_int8_lora_columns as columns

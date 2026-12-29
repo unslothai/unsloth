@@ -229,7 +229,6 @@ def test_scales_held_before_the_model_starts_to_stream_stay_adjustable():
 
 
 def test_every_lora_off_and_on_again_on_a_recorded_graph(monkeypatch):
-    # The page sends an empty list for a slider at 0 and for no LoRA at all.
     backend, state, pipe, counter, resets, pinned = _load(monkeypatch, graph = True)
     assert pinned
     with torch.no_grad():
@@ -246,7 +245,6 @@ def test_every_lora_off_and_on_again_on_a_recorded_graph(monkeypatch):
         assert dict(diff._active_lora_pairs(pipe)) == {n: w for n, w in (("a", wa), ("b", wb)) if w}
         with torch.no_grad():
             torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(wa, wb))
-    # nothing may record or compile the streamed blocks again
     assert counter.frame_count == frames and resets == []
 
 

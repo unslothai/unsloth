@@ -5357,7 +5357,6 @@ class CfgParallelRouter:
                 return f"denoiser carries hooks ({hooked})"
             need = replica_need_mib(module, tokens)
             if self.dropped:
-                # The copy that this one replaces still holds its memory.
                 with contextlib.suppress(Exception):
                     if getattr(self, "automatic_idle_only", False):
                         self.util_before_free = self._other_work_pct()
@@ -7150,7 +7149,6 @@ def mirror_cfg_replica_loras(
     write: Callable,
     logger: Any = None,
 ) -> bool:
-    """``write(denoiser, copy)`` puts the denoiser's new LoRA tensors into the copy. False: the caller drops the copy."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
         module = router.module_ref() if router is not None and router.replica is not None else None
