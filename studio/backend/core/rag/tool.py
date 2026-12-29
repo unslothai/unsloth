@@ -295,7 +295,6 @@ def _prioritize_named_documents(
     for current_scope in [scope] if isinstance(scope, str) else scope:
         for document in store.list_documents(conn, current_scope):
             path = (document["filename"] or "").casefold()
-            # A file in a folder is stored by path but usually named without it.
             for filename in {path, path.rsplit("/", 1)[-1]}:
                 if not filename or filename not in folded:
                     continue

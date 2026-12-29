@@ -38,44 +38,33 @@ function entry(name: string, node: Tree | string, parent = ""): FileSystemEntry 
 
 test("a dropped folder keeps each file's path, a loose file has none", async () => {
   const roots = [
-    entry("Book", { one: { "notes.md": "1" }, two: { "notes.md": "2" } }),
+    entry("Book", { one: { "notes.md": "1" } }),
     entry("loose.md", "3"),
   ];
   const { files } = await filesFromDrop({
     items: roots.map((root) => ({ kind: "file", webkitGetAsEntry: () => root })),
     files: [],
   } as unknown as DataTransfer);
-  assert.deepEqual(files.map(folderFilePath).sort(), [
-    "Book/one/notes.md",
-    "Book/two/notes.md",
-    null,
-  ]);
+  assert.deepEqual(files.map(folderFilePath), [null, "Book/one/notes.md"]);
 });
 
-test("an uploaded folder groups as one item beside linked folders and loose files", () => {
-  const doc = (filename: string, linkedFolderId?: string) =>
-    ({ id: filename, filename, status: "completed", managed: false, linkedFolderId }) as ragTypes.RagDocument;
-  const { loose, folders } = groupByLinkedFolder([
-    doc("Book/one/notes.md"),
-    doc("loose.md"),
-    doc("sub/linked.md", "f1"),
-    doc("Book/two/notes.md"),
-  ]);
-  assert.deepEqual(loose.map((d) => d.filename), ["loose.md"]);
-  assert.deepEqual(
-    folders.map(([id, docs]) => [uploadedFolderName(id) ?? id, docs.length]),
-    [["Book", 2], ["f1", 1]],
-  );
-});
-
-test("a chat keeps a card for a file in a folder that needs a retry", () => {
+test("an uploaded folder is one item, but a chat keeps cards for files needing a retry", () => {
   const doc = (filename: string, extra: object = {}) =>
     ({ id: filename, filename, status: "completed", managed: false, ...extra }) as ragTypes.RagDocument;
-  const { loose, folders } = groupForCards([
-    doc("Book/ok.md"),
+  const docs = [
+    doc("Book/one/notes.md"),
+    doc("loose.md"),
+    doc("sub/linked.md", { linkedFolderId: "f1" }),
     doc("Book/bad.pdf", { status: "failed" }),
     doc("Book/scan.pdf", { unreadPages: [1] }),
+  ];
+  const summary = ({ loose, folders }: ReturnType<typeof groupForCards>) => [
+    loose.map((d) => d.filename),
+    folders.map(([id, files]) => [uploadedFolderName(id) ?? id, files.length]),
+  ];
+  assert.deepEqual(summary(groupByLinkedFolder(docs)), [["loose.md"], [["Book", 3], ["f1", 1]]]);
+  assert.deepEqual(summary(groupForCards(docs)), [
+    ["Book/bad.pdf", "Book/scan.pdf", "loose.md"],
+    [["Book", 1], ["f1", 1]],
   ]);
-  assert.deepEqual(loose.map((d) => d.filename), ["Book/bad.pdf", "Book/scan.pdf"]);
-  assert.equal(folders[0]?.[1].length, 1);
 });

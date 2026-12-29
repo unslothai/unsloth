@@ -30,7 +30,6 @@ function skippedFile(name: string): boolean {
   );
 }
 
-/** A file's path inside the folder it was added with, null for a loose file. */
 export function folderFilePath(file: File): string | null {
   return file.webkitRelativePath?.includes("/") ? file.webkitRelativePath : null;
 }

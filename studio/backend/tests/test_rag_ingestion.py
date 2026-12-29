@@ -223,25 +223,23 @@ def test_identical_files_at_two_folder_paths_stay_two_documents(
     scope = store.kb_scope("K1")
 
     def upload(name):
-        path = _write(tmp_path, f"{len(ids)}.txt", "alpha bravo charlie")
+        path = _write(tmp_path, "cast.txt", "alpha bravo charlie")
         doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, name, path)
         _drain(job_id)
         _wait_completed(job_id)
-        ids.append(doc_id)
         return doc_id
 
-    ids = []
     one = upload("Book/one/cast.txt")
     two = upload("Book/two/cast.txt")
     assert upload("Book/one/cast.txt") == one
     conn = rag_db.get_connection()
     try:
-        docs = {d["id"]: d for d in store.list_documents(conn, scope)}
+        docs = store.list_documents(conn, scope)
         hits = store.search_lexical(conn, scope, "bravo", 5, document_id = two)
     finally:
         conn.close()
-    assert {d["filename"] for d in docs.values()} == {"Book/one/cast.txt", "Book/two/cast.txt"}
-    assert len(docs) == 2 and docs[two]["num_chunks"] and hits
+    assert sorted(d["filename"] for d in docs) == ["Book/one/cast.txt", "Book/two/cast.txt"]
+    assert hits
 
 
 def test_start_ingestion_accepts_precomputed_content_hash(

@@ -820,7 +820,6 @@ export function useRagDocuments(
     [documents, scope],
   );
 
-  /** Stops at the first failure, which has already toasted. */
   const removeMany = useCallback(
     async (documentIds: string[]): Promise<void> => {
       for (const id of documentIds) {

@@ -36,12 +36,11 @@ function uploadedFolderOf(doc: RagDocument): string | null {
     : null;
 }
 
-/** Null for a linked folder's id. */
 export function uploadedFolderName(folderId: string): string | null {
   return folderId.startsWith(UPLOADED) ? folderId.slice(UPLOADED.length) : null;
 }
 
-/** A chat's cards: a file that needs Retry keeps its own, as a folder card has none. */
+// A folder card has no Retry, so a file needing one keeps its own card.
 export function groupForCards<T extends RagDocument>(docs: T[]) {
   const needsRetry = (doc: T) =>
     !isLinkedFolderManaged(doc) &&

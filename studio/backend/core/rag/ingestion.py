@@ -961,7 +961,6 @@ def start_ingestion(
     if content_hash is not None and not _SHA256_HEX_RE.match(content_hash):
         raise ValueError("content_hash must be a lowercase hex sha256 digest")
     sha = content_hash or _sha256_file(stored_path)
-    # Identical files at two paths of an uploaded folder stay two documents.
     folder_path = filename if dedupe and "/" in filename else None
     if folder_path:
         reuse_identical = True

@@ -21,7 +21,6 @@ const NONE = "__none__";
 const NEW = "__new__";
 const CHOOSE = "__choose__";
 
-/** A project carries the folder, so tools, sources and access rules are the project's own. */
 export function AssistantFolderSelect({
   value,
   name,

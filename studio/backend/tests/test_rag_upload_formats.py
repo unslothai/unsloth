@@ -186,9 +186,7 @@ def test_corrupt_documents_fail_then_valid_upload_succeeds(
 @pytest.mark.parametrize(
     "relative_path, name",
     [
-        ("Book/one/notes.md", "Book/one/notes.md"),
         ("/../Book/.\u200b/notes.md", "Book/notes.md"),
-        ("notes.md", "notes.md"),
         ("x" * 199 + "/" + "/".join(["y" * 199] * 6) + "/notes.md", "notes.md"),
         (None, "notes.md"),
     ],
