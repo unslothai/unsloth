@@ -56,7 +56,7 @@ export function specificity(nodes: readonly Node[]): Specificity | null {
 }
 
 function lastCompound(selector: Selector): Node[] {
-  const cut = selector.nodes.findLastIndex((node) => node.type === "combinator");
+  const cut = selector.nodes.map((node) => node.type).lastIndexOf("combinator");
   return selector.nodes.slice(cut + 1);
 }
 
@@ -117,7 +117,7 @@ function childOf(list: Node | undefined): string | null {
 function indexed(selector: Selector): string {
   const text = String(selector).trim();
   const last = lastCompound(selector);
-  if (last.some((node) => node.type === "nesting" || node.type === "comment") || hasKey(last)) return text;
+  if (last.some((node) => node.type === "nesting" || node.type === "comment" || (node.type === "universal" && String(node).includes("|"))) || hasKey(last)) return text;
   const alone = last.length === selector.nodes.length;
   const first = last[0];
   if (alone && last.length === 1 && isSelectorList(first) && first.value.toLowerCase() === ":is" && first.nodes.length === 1) {
@@ -141,7 +141,8 @@ function indexed(selector: Selector): string {
   const { at, written, nameless } = best;
   const start = selector.nodes.length - last.length;
   const before = selector.nodes.slice(0, start).map(String).join("");
-  const rest = selector.nodes.slice(start).filter((node) => selector.index(node) !== at);
+  // A `*` after a name is not valid, and adds nothing to it.
+  const rest = last.filter((node) => selector.index(node) !== at && node.type !== "universal");
   const next = written.map((name) => (before + name + rest.map(String).join("").trim()).trim()).join(",");
   // The member without a name may still find one in another list.
   return nameless > 0 ? indexSelector(next) : next;

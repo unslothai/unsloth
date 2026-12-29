@@ -17,6 +17,7 @@ test("a list at the end of a selector is written out, one selector for each name
   assert.equal(indexSelector(".x > :is(.a, .b):hover:not(.c)"), ".x > .a:hover:not(.c),.x > .b:hover:not(.c)");
   assert.equal(indexSelector(".x :is(p, li)::before"), ".x p::before,.x li::before");
   assert.equal(indexSelector(".x :where(.a, .b)"), ".x :where(.a),.x :where(.b)");
+  assert.equal(indexSelector(".x *:is(.a, .b):hover"), ".x .a:hover,.x .b:hover");
 });
 
 test("the list with a name for every member is the one written out", () => {
@@ -59,6 +60,7 @@ test("a list that cannot be written out without a change stays as it is", () => 
     ":is(.a, .b:popover-open)",
     ":is(.a, .b:has(.c))",
     ":is(.a, .b::-webkit-scrollbar)",
+    "*|*:is(.a, .b)",
   ]) {
     assert.equal(indexSelector(selector), selector);
   }
