@@ -13739,8 +13739,11 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
         return False
     if model is None:
         return False
-    loaded = (getattr(backend, "models", {}).get(active) or {}).get("gguf_variant")
-    return not same_variant(model.variant.key, loaded)
+    entry = getattr(backend, "models", {}).get(active) or {}
+    # The key of one file differs between the Hub's listing and the cache's.
+    if entry.get("audio_file"):
+        return model.variant.primary != entry["audio_file"]
+    return not same_variant(model.variant.key, entry.get("gguf_variant"))
 
 
 async def _refuse_unservable_npu_switch(

@@ -77,6 +77,57 @@ def test_the_only_downloaded_file_is_the_one_loaded(loads, hub, only, suffix):  
     assert found.primary == f"MossFormer2-GGUF/{only}"
 
 
+@pytest.mark.parametrize("online", [False, True])
+@pytest.mark.parametrize("suffix", ["/{name}", ":{name}", ":ss-16k/F16", ":ss-16k", ""])
+def test_the_loaded_file_is_reused_by_every_name(loads, hub, monkeypatch, online, suffix):  # noqa: F811
+    from core.inference.audio_cpp_backend import model_info_fields
+    from core.inference.orchestrator import _mirrored_model_entry
+    from utils.models.model_config import ModelConfig
+
+    name = "mossformer2-ss-16k-f16.gguf"
+    spec = {"tasks": ["sep", "s2s"]}
+    _put(_snapshot(hub), f"MossFormer2-GGUF/{name}", _gguf_bytes(family = "mossformer2", spec = spec))
+    if online:
+        monkeypatch.delenv("HF_HUB_OFFLINE")
+        monkeypatch.setattr(acm, "_listing_cache", {})
+        monkeypatch.setattr(acm, "_hub_listing", lambda *_a: LISTED)
+    acm.forget()
+    backend = orchestrator._inference_backend
+    loaded = []
+
+    async def load(request, *_a, **_kw):
+        config = ModelConfig._from_audio_cpp_identifier(
+            request.model_path, request.gguf_variant, None
+        )
+        loaded.append(config.audio_cpp.variant.primary)
+        backend.active_model_name = FOLDER
+        backend.models[FOLDER] = _mirrored_model_entry(model_info_fields(config.audio_cpp), FOLDER)
+
+    monkeypatch.setattr(inf, "_load_model_impl", load)
+
+    def ask(suffix):
+        switch = inf._maybe_auto_switch_model(
+            FOLDER + suffix.format(name = name),
+            None,
+            "s",
+            claim_resident = False,
+            require_audio_workflow = "separate",
+        )
+        run_as(OWNER, asyncio.run, switch)
+
+    for again in (suffix, suffix, "/{name}", ":ss-16k/F16", ""):
+        ask(again)
+    assert loaded == [f"MossFormer2-GGUF/{name}"]
+    _put(
+        _snapshot(hub),
+        "MossFormer2-GGUF/mossformer2-sr-48k-f16.gguf",
+        _gguf_bytes(family = "mossformer2", spec = spec),
+    )
+    acm.forget()
+    ask("/mossformer2-sr-48k-f16.gguf")
+    assert loaded[1:] == ["MossFormer2-GGUF/mossformer2-sr-48k-f16.gguf"]
+
+
 def test_a_package_that_shares_its_gguf_keeps_its_own_name(monkeypatch):
     from types import SimpleNamespace
 
