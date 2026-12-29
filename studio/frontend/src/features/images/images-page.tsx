@@ -7603,7 +7603,7 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  onExample
+                  onExample && !stagePreviewShown
                     ? stageExample?.id
                     : stagePreviewShown || stageUpload || !selected
                       ? null

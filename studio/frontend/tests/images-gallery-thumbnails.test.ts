@@ -94,5 +94,7 @@ test("the run in progress stays in the picture strip, and a click there opens th
   assert.ok(lead.includes("livePreviewShown && ("));
   assert.ok(lead.includes("current={stagePreviewShown}"));
   assert.ok(lead.includes("setPickedDuringRun(false);"));
+  assert.ok(page.includes("onExample && !stagePreviewShown"));
+  assert.ok(strip.includes("if (!lead && stacks.length === 0"));
   assert.ok(page.includes(": stagePreviewShown || stageUpload || !selected"));
 });
