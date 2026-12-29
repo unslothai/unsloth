@@ -11,6 +11,7 @@ from utils.datasets.format_detection import (
     detect_dataset_format,
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
+    empty_picture_chat,
     is_plain_text_dataset,
 )
 from utils.datasets.pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
@@ -60,6 +61,11 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
 
     if is_vlm:
         vlm_structure = detect_vlm_dataset_structure(dataset)
+        if vlm_structure["format"] == "unknown":
+            # The preview has only the first rows. Training looks for the pictures in all rows.
+            image_chat = empty_picture_chat(dataset)
+            if image_chat:
+                vlm_structure = {"format": "sharegpt_with_images", "image_column": image_chat[0]}
         requires_mapping = vlm_structure["format"] == "unknown"
         warning = None
         if requires_mapping:

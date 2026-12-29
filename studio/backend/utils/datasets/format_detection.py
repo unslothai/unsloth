@@ -1189,12 +1189,64 @@ def _image_column(row, columns):
     for col, images in cells.items():
         # Under any other name it can be another picture, such as a mask.
         if (
-            col.lower() in ("image", "images", "img")
+            col.lower() in _PICTURE_COLUMNS
             and len(images) == count
             and all(_holds_picture(value) for value in images)
         ):
             return col
     return columns[0]
+
+
+_PICTURE_COLUMNS = ("image", "images", "img")
+
+
+def _empty_picture_columns(rows) -> list:
+    """The picture columns that hold an empty list in these rows: chats without a picture."""
+    return [
+        col
+        for col in (rows[0] if rows else ())
+        if col.lower() in _PICTURE_COLUMNS
+        and any(row[col] == [] for row in rows)
+        and all(row[col] is None or row[col] == [] for row in rows)
+    ]
+
+
+def _rows_with_pictures_later(dataset, columns, start):
+    """The rows from `start` on whose picture column is filled, found without decoding a picture."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if not hasattr(dataset, "select_columns") or not hasattr(dataset, "__len__"):
+        return  # a stream
+    if getattr(dataset, "_format_type", None) == "custom":
+        return
+    size = 1000
+    view = dataset.select_columns(columns).with_format("arrow")
+    for index in range(start, len(dataset), size):
+        table = view[index : index + size]
+        filled = None
+        for col in columns:
+            cells = table.column(col)
+            is_list = pa.types.is_list(cells.type) or pa.types.is_large_list(cells.type)
+            has = (
+                pc.greater(pc.fill_null(pc.list_value_length(cells), 0), 0)
+                if is_list
+                else pc.is_valid(cells)
+            )
+            filled = has if filled is None else pc.or_(filled, has)
+        for offset in pc.indices_nonzero(filled).to_pylist():
+            yield dataset[index + offset]
+
+
+def empty_picture_chat(rows):
+    """(picture column, chat column) when these rows are text chats beside a picture column that is empty in all."""
+    rows = list(rows)
+    for col in _empty_picture_columns(rows):
+        for chat_col in CONVERSATION_COLUMNS:
+            chats = [row[chat_col] for row in rows if row.get(chat_col)]
+            if chats and all(is_image_chat(chat, col, chat_col) for chat in chats):
+                return col, chat_col
+    return None
 
 
 def _find_image_chat(dataset):
@@ -1203,7 +1255,17 @@ def _find_image_chat(dataset):
             return True
         return _is_image_value(value) and (named or not isinstance(value, dict))
 
-    for row in islice(dataset, 32):
+    def _rows():
+        first = []
+        for row in islice(dataset, 32):
+            first.append(row)
+            yield row
+        # Text chats can come first: go on at the first row with a picture.
+        empty = _empty_picture_columns(first)
+        if empty:
+            yield from islice(_rows_with_pictures_later(dataset, empty, len(first)), 32)
+
+    for row in _rows():
         if not any(col in row for col in CONVERSATION_COLUMNS):
             return None
         chat_col = next(
