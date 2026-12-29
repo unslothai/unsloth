@@ -835,6 +835,8 @@ def test_numeric_match_reads_spaced_digit_groups(mode):
     completions = [boxed, boxed, r"-1\,234\,567", "12\u202f345.67", "12\u00a0345", "12\u2009345"]
     answers = ["12345", "345", "-1234567", "12345.67", "12345", "12345"]
     assert _score(spec, completions, answers) == [1, 0, 1, 1, 1, 1]
+    fractions = [r"2\,100/200", "-2\u202f100/200", r"1\,000/4", r"1/2\,000"]
+    assert _score(spec, fractions, ["2.5", "-2.5", "250", "0.0005"]) == [1] * 4
 
 
 def test_numeric_match_keeps_separate_numbers_apart():
