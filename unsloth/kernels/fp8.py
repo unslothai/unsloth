@@ -947,6 +947,11 @@ def _fp8_fixed_tile_ok(device):
     )
 
 
+def _fp8_stages_that_fit(stages, tile_m, tile_n, block_k):
+    # sm_120 / sm_121 refuse a launch over 99 KB of shared memory; only blocks of 256 and up get there.
+    return max(2, min(stages, 1 + 96 * 1024 // ((tile_m + tile_n) * block_k)))
+
+
 def _fp8_block_tile(device, M, N, K, block_n, block_k):
     """(tile rows, tile columns, launch options); a tile may span or split scale blocks on N, never span them on K"""
     tile_m = 128 if M >= 128 else max(triton.next_power_of_2(M), 16)
@@ -958,12 +963,14 @@ def _fp8_block_tile(device, M, N, K, block_n, block_k):
         tile_n = 64 if block_k >= 128 else 128
         if tile_n % block_n and block_n % tile_n:
             tile_n = block_n
-        return 64, tile_n, {"num_warps": 8, "num_stages": 3}
+        stages = _fp8_stages_that_fit(3, 64, tile_n, block_k)
+        return 64, tile_n, {"num_warps": 8, "num_stages": stages}
     if block_k == 32:
         # Up to 16 rows are bound by weight reads: narrow tiles give more programs, so more reads at once.
         return tile_m, 16 if tile_m == 16 else 64, {"num_warps": 4, "num_stages": 3}
     # A short prompt or one decoded token: as few columns per tile as give every SM work.
     tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
+    stages = _fp8_stages_that_fit(stages, tile_m, tile_n, block_k)
     return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}
 
 

@@ -144,6 +144,22 @@ def test_tile_never_splits_an_odd_block(card):
     assert F8._fp8_block_tile(CUDA, 2048, 4096, 4096, 256, 256)[1] == 64  # a part of one block
 
 
+@pytest.mark.parametrize("sms", [20, 36, 48, 170])
+@pytest.mark.parametrize("block", [32, 64, 128, 256, 512])
+def test_every_tile_fits_in_99_kb_of_shared_memory(card, monkeypatch, block, sms):
+    card((12, 1))
+    monkeypatch.setattr(F8, "_sm_count", lambda device: sms)
+    shapes = [(rows, n) for rows in (1, 17, 64, 65, 3000) for n in (1024, 6143, 12288, 151936)]
+    tiles = [F8._fp8_block_tile(CUDA, rows, n, 4096, block, block) for rows, n in shapes]
+    for tile_rows, columns, options in tiles:
+        assert (options["num_stages"] - 1) * (tile_rows + columns) * block <= 96 * 1024
+    if block <= 128:  # these keep the pipeline depth they were timed with
+        monkeypatch.setattr(F8, "_fp8_stages_that_fit", lambda stages, *_: stages)
+        assert tiles == [
+            F8._fp8_block_tile(CUDA, rows, n, 4096, block, block) for rows, n in shapes
+        ]
+
+
 @pytest.mark.parametrize(
     "capability, keep_torchao, routed, tile",
     [
@@ -186,6 +202,46 @@ def test_a_launch_covers_every_row_with_the_smaller_tile(card, monkeypatch):
     assert grid == (4 * 3,)
     assert (kwargs["BLOCK_SIZE_M"], kwargs["NUM_STAGES"]) == (64, 3)
     assert [list(d.block_shape) for d in args[:3]] == [[64, 128], [128, 128], [64, 128]]
+
+
+@pytest.mark.skipif(
+    getattr(F8.triton, "__name__", "").startswith("unsloth_zoo.stubs"),
+    reason = "needs the installed Triton (a stub stands in for it here)",
+)
+@pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
+@pytest.mark.parametrize(
+    "rows, kernel", [(1, "pointer"), (60, "pointer"), (120, "tma"), (3000, "tma")]
+)
+def test_every_layer_of_a_chain_takes_our_kernel(card, monkeypatch, capability, rows, kernel):
+    card(capability)
+    seen = []
+
+    class Kernel:
+        def __init__(self, name):
+            self.name = name
+
+        def __getitem__(self, grid):
+            return lambda *args, **kwargs: seen.append(self.name)
+
+    class OnCard(torch.Tensor):
+        device = CUDA
+
+    def fp8(*shape):
+        return torch.zeros(shape, dtype = torch.float8_e4m3fn).as_subclass(OnCard)
+
+    monkeypatch.setattr(F8, "torchao_blockwise_gemm", lambda *a, **k: seen.append("torchao"))
+    monkeypatch.setattr(F8, "_w8a8_block_fp8_matmul", Kernel("pointer"))
+    monkeypatch.setattr(F8, "_w8a8_block_fp8_matmul_tma", Kernel("tma"))
+    monkeypatch.setattr(F8, "_FP8_TMA_GEMM", True)
+    monkeypatch.setattr(F8, "_FP8_TMA_SELF_CHECKED", {0: True})
+    monkeypatch.setattr(F8, "_fp8_triton_device_context", lambda *a, **k: contextlib.nullcontext())
+    layers = [(2048, 1024), (1024, 1024), (1024, 2048), (3072, 1024), (1024, 3072)] * 4
+    for n, k in layers:
+        a_s, w_s = torch.ones(rows, k // 128), torch.ones(n // 128, k // 128)
+        F8.torchao_block_matmul(
+            fp8(rows, k), fp8(n, k), a_s, w_s, [128, 128], output_dtype = torch.bfloat16
+        )
+    assert seen == [kernel if F8._TensorDescriptor is not None else "pointer"] * len(layers)
 
 
 @pytest.mark.skipif(
