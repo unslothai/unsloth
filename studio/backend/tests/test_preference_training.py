@@ -978,6 +978,9 @@ def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
             fn_kwargs = {"tokenizer": tokenizer},
             num_proc = num_proc,
             load_from_cache_file = False,
+            # In a cache file the second run would overwrite the first one's: one shard instead of
+            # two, and an error on Windows, where the first result still has the file open.
+            keep_in_memory = True,
         )
 
     with pytest.raises(RuntimeError, match = "constructor"):
@@ -985,6 +988,7 @@ def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
             wrapped = Hasher.hash(tokenizer)
             one, two = render(), render(num_proc = 2)
             raise RuntimeError("constructor")
+    assert two.data.column("text").num_chunks == 2, "one piece from each worker"
     assert one["text"][:] == two["text"][:] == [f"f{{'x': {i}}}" for i in range(4)]
     assert one._fingerprint == two._fingerprint
     # A cache written without the calls is never reused, and the next run hashes the same.
@@ -1352,6 +1356,24 @@ def test_kto_completion_and_label_columns():
     assert mapped[1]["completion"] == [{"role": "assistant", "content": "bad answer"}]
 
 
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        (
+            {"chosen_column": "chosen", "rejected_column": "rejected"},
+            [("win", True), ("lose", False)],
+        ),
+        ({"rejected_column": "rejected"}, [("win", True), ("lose", False)]),
+        ({"completion_column": "answer", "label_column": "label"}, [("metadata", True)]),
+        ({}, [("metadata", True)]),
+    ],
+)
+def test_kto_column_selection_with_both_formats(settings, expected):
+    row = dict(prompt = "q", chosen = "win", rejected = "lose", answer = "metadata", label = True)
+    mapped, _ = _pref().build_preference_dataset(_dataset([row]), "kto", settings)
+    assert [(r["completion"][0]["content"], r["label"]) for r in mapped] == expected
+
+
 def test_kto_label_values():
     pref = _pref()
     assert [pref.label_value(v) for v in (True, False, 1, 0, 1.0, "Yes", " bad ")] == [
@@ -1395,6 +1417,30 @@ def test_kto_splits_paired_rows_into_desirable_and_undesirable():
         ),
         ("dpo", [{"chosen": "a", "rejected": "b"}], {}, "set preference.prompt_column"),
         ("dpo", [{"prompt": "q", "chosen": "", "rejected": "b"}], {}, "is empty"),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "answer": "a", "label": True}],
+            {"rejected_column": "chosen"},
+            "must differ",
+        ),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "answer": "a", "label": True}],
+            {"chosen_column": "chosen"},
+            "rejected_column",
+        ),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "rejected": "lose", "label": True}],
+            {"label_column": "label"},
+            "completion_column",
+        ),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "rejected": "lose", "label": True}],
+            {"chosen_column": "chosen", "label_column": "label"},
+            "Clear either chosen_column",
+        ),
         ("kto", [{"prompt": "q", "completion": "a"}], {}, "KTO needs a completion column"),
         ("kto", [{"prompt": "q", "completion": "a", "label": "maybe"}], {}, "must be true / false"),
         (
