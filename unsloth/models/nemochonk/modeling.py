@@ -165,8 +165,8 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
-    is_linear = (False,)  # what transformers asks of each layer of a cache it continues
-    is_croppable = False  # asked by generate() on MPS and by assisted decoding
+    is_linear = (False,)
+    is_croppable = False
     visible = None
 
     def __init__(self, num_layers):
