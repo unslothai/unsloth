@@ -251,7 +251,7 @@ _TOKEN_KEYS = (
 
 
 def _has_other_token_inputs(batch, shape):
-    """An input per token that is not in _TOKEN_KEYS (remote code): cutting around it would break the forward."""
+    """Per-token inputs not in _TOKEN_KEYS (remote code) would no longer match the cut rows."""
     import torch
     return any(
         torch.is_tensor(value)
@@ -263,11 +263,11 @@ def _has_other_token_inputs(batch, shape):
 
 
 def _collator_within(collator, limit):
+    """Subclasses are left alone: they may cut or count rows themselves."""
     if (
         type(limit) is not int
         or limit <= 0
-        or type(collator)
-        is not UnslothVisionDataCollator  # a subclass may cut or count rows itself
+        or type(collator) is not UnslothVisionDataCollator
         or getattr(collator, "_own_max_seq_length", True)
         or not collator.max_seq_length
         or collator.max_seq_length <= limit
