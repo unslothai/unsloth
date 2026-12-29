@@ -426,7 +426,6 @@ def test_more_passages_leave_room_beside_long_instructions(
     prompt = "".join(prompts["synthesis"][0])
     evidence = prompt.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
     beside = worker._prompt_cost(prompt.replace(evidence, "")) * 2 // 3
-    # The tags around the blocks are not counted.
     assert worker._prompt_cost(evidence) + beside <= 3 * (context_length - 2_048) + 500
     assert len(evidence.split("### Passages found")[1]) >= kept
 

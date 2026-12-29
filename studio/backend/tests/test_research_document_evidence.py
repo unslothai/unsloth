@@ -211,7 +211,6 @@ def _search_notes(
     hits = 5,
     size = 2_300,
 ):
-    """Hit 0 of every search is its own, the others are found by all of them."""
     from core import research_runs as worker
 
     notes = []

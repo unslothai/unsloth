@@ -157,7 +157,6 @@ _CHAT_FILES_SECONDS = 5
 _MAX_STEP_RESULT_CHARS = 12_000
 _MAX_PASSAGE_CHARS = 4_000
 _MAX_SEARCH_PASSAGES_CHARS = 6_000
-# What a run's passages together may take beyond that, at most about 3,500 tokens of English.
 _MORE_PASSAGES_CHARS = 10_500
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 _LONG_EVIDENCE_ABOVE_TOKENS = 32_768
@@ -1429,7 +1428,7 @@ def _newest_evidence(text: str, limit: int) -> str:
 def _best_passages(searches: list[list[dict]], limit: int) -> str:
     text = "### Passages found, best matches first\nKnowledge base:\n"
     seen: set[str] = set()
-    # Scores are relative to their search, so every search gets its best hit in before any second one.
+    # Scores only compare within one search, so each search's best hit goes in before any second.
     for hits in zip_longest(*searches):
         found = {str(hit.get("chunkId") or hit.get("snippet")): hit for hit in filter(None, hits)}
         passages = [_passages_text([hit]) for key, hit in found.items() if key not in seen]
@@ -1552,7 +1551,7 @@ def _fit_synthesis_context(
     payload_cost = sum(map(_prompt_cost, serialized_payloads))
     evidence_budget = max(0, total_budget - payload_chars)
     room -= payload_cost
-    # Prose takes fewer tokens than its cost, so half the reserve and two thirds of the rest do.
+    # Prose costs fewer tokens than estimated: the reserve counts half, the rest two thirds.
     window = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS // 2, inference)
     beside = max(fixed_chars + payload_chars, (fixed_cost + payload_cost) * 2 // 3)
     passage_room = (math.inf if window is None else window - beside) if expand else 0
@@ -1701,7 +1700,7 @@ def _fit_document(
     sources: list[dict], text: str, room: int, catalog: str
 ) -> tuple[str, list[dict]]:
     fitted, read = "", []
-    # The second round makes room for the citations of the pages that fit in the first.
+    # Round two reserves room for the citations of the pages round one fit.
     for _ in range(2):
         fitted = _fit_attachments(
             [text], room - _prompt_cost(_unlisted_citations(read, catalog)), 0
