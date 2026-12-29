@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { freshPackage } from "@/features/monitor/sensor-energy";
-import { EnergyCard } from "@/features/monitor/electricity-ui";
 import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import {
   FLOATING_PANEL_POSITION_KEYS,
@@ -464,6 +463,12 @@ const MAX_CARD_SECTIONS = 2;
 const SWAP_WORTH_SHOWING_GB = 1;
 
 const MonitorLoadedModels = lazy(() => import("./monitor-loaded-models"));
+// The collector runs independently of the optional monitor details.
+const EnergyCard = lazy(() =>
+  import("@/features/monitor/electricity-ui").then((m) => ({
+    default: m.EnergyCard,
+  })),
+);
 
 const SECTION_CLASS =
   "flex flex-col gap-3 border-t border-border/60 pt-3 first:border-t-0 first:pt-0";
@@ -1297,7 +1302,13 @@ function FloatingMonitorPanel({
                     )}
                   </MonitorSection>
                 )}
-                {showDetails && <EnergyCard compact />}
+                {showDetails && (
+                  <LazyImportBoundary fallback={null}>
+                    <Suspense fallback={null}>
+                      <EnergyCard compact />
+                    </Suspense>
+                  </LazyImportBoundary>
+                )}
                 {ggufBuildLine && (
                   <MonitorSection title={t("settings.resources.gpu.ggufInference")}>
                     <div className="space-y-0.5 text-ui-11 leading-4 text-muted-foreground">
