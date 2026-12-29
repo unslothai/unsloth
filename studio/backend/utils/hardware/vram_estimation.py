@@ -111,6 +111,8 @@ class ModelArchConfig:
     block_auto_adjust_ff_dim: bool = False
     block_ffn_dim_multiplier: Optional[float] = None
     block_multiple_of: int = 1
+    # Whisper: the other counts describe its encoder.
+    whisper_decoder_layers: int = 0
 
 
 @dataclass
@@ -450,6 +452,11 @@ def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
         block_auto_adjust_ff_dim = bool(getattr(text_config, "block_auto_adjust_ff_dim", False)),
         block_ffn_dim_multiplier = getattr(text_config, "block_ffn_dim_multiplier", None),
         block_multiple_of = getattr(text_config, "block_multiple_of", 1),
+        whisper_decoder_layers = (
+            getattr(text_config, "decoder_layers", None) or 0
+            if getattr(text_config, "model_type", None) == "whisper"
+            else 0
+        ),
     )
 
 
@@ -624,6 +631,18 @@ def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
     if has_v:
         dims["v_proj"] = (hd, kv_size)
     return dims
+
+
+def _whisper_linears(arch: ModelArchConfig) -> Dict[str, tuple[int, int, int]]:
+    """{name: (how many, in, out)}. A decoder layer has two attentions, and the MLP has no gate."""
+    hd, mlp = arch.hidden_size, arch.intermediate_size
+    layers = arch.num_hidden_layers + arch.whisper_decoder_layers
+    attentions = layers + arch.whisper_decoder_layers
+    return {
+        **{name: (attentions, hd, hd) for name in ("q_proj", "k_proj", "v_proj", "out_proj")},
+        "fc1": (layers, hd, mlp),
+        "fc2": (layers, mlp, hd),
+    }
 
 
 def _is_lora_attention_linear(arch: ModelArchConfig, name: str) -> bool:
@@ -874,7 +893,10 @@ def _compute_layer_elements(arch: ModelArchConfig):
     n_layers = arch.num_hidden_layers
     n_experts = _get_num_experts(arch)
 
-    if _uses_structured_layer_shapes(arch):
+    if arch.whisper_decoder_layers:
+        attn_total = 0
+        mlp_total = sum(n * i * o for n, i, o in _whisper_linears(arch).values())
+    elif _uses_structured_layer_shapes(arch):
         attn_total = 0
         per_layer_dense_mlp = []
         for layer_idx in range(n_layers):
@@ -1090,6 +1112,13 @@ def compute_lora_params(arch: ModelArchConfig, lora_rank: int, target_modules: l
     r = lora_rank
     n_layers = arch.num_hidden_layers
     n_experts = _get_num_experts(arch)
+
+    if arch.whisper_decoder_layers:
+        return embedding_params + sum(
+            n * (i + o) * r
+            for name, (n, i, o) in _whisper_linears(arch).items()
+            if all_linear or name in selected_modules
+        )
 
     use_structured_shapes = _uses_structured_layer_shapes(arch)
     if use_structured_shapes:
