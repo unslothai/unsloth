@@ -178,6 +178,7 @@ export const he = {
     modelReady: "{model} מוכן לעריכה",
     failedModel: "לא ניתן להכין את {model}",
     moreModels: "עריכה עם כל המודלים וההגדרות",
+    getAnother: "הורדת מודל נוסף",
     thisComputer: "המחשב הזה",
     connected: "מחובר",
     addReference: "הוספת תמונת ייחוס",

@@ -177,6 +177,7 @@ export const ptBR = {
     modelReady: "{model} está pronto para editar",
     failedModel: "Não foi possível preparar {model}",
     moreModels: "Editar com todos os modelos e configurações",
+    getAnother: "Baixar outro modelo",
     thisComputer: "Este computador",
     connected: "Conectado",
     addReference: "Adicionar uma imagem de referência",

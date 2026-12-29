@@ -11,7 +11,6 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  type CSSProperties,
   type DragEvent,
   type MouseEvent,
   type ReactNode,
@@ -116,7 +115,7 @@ import {
   wallName,
   wallRatio,
 } from "./wall-items";
-import { RunViewer, previewBlur } from "./run-viewer";
+import { RunViewer, previewBlur, runText } from "./run-viewer";
 import {
   SingleMedia,
   SingleStage,
@@ -143,6 +142,7 @@ export interface WallPending {
   label: string;
   progress: number | null;
   steps?: readonly [done: number, total: number];
+  left?: string;
   preview?: string;
 }
 
@@ -173,10 +173,7 @@ function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
-  const { progress, steps, preview, label } = tile;
-  const count =
-    steps?.[0] ??
-    (progress !== null && progress < 1 ? Math.round(progress * 100) : null);
+  const { progress, steps, left, preview, label } = tile;
   return (
     <div
       data-testid="wall-pending"
@@ -191,26 +188,19 @@ function PendingTile({
         />
       )}
       <div
-        data-over={preview ? "" : undefined}
-        className="create-count absolute inset-0 flex items-end justify-end px-4 py-3"
+        data-testid="run-status"
+        className="absolute bottom-2 left-2 flex h-7 max-w-[calc(100%-1rem)] items-center rounded-full bg-card px-3 text-ui-12 font-medium tabular-nums text-foreground shadow-sm"
       >
-        <span className="sr-only">{label}</span>
-        <span
-          aria-hidden={true}
-          className={cn(
-            "shimmer shimmer-spread-70 min-w-0 truncate motion-reduce:animate-none",
-            count !== null ? "font-heading" : "text-ui-14 font-medium",
-          )}
-        >
-          {count !== null ? (
-            <span
-              data-count=""
-              style={{ "--count": count } as CSSProperties}
-            >
-              <small>{steps ? `/${steps[1]}` : "%"}</small>
-            </span>
+        <span className="sr-only">{runText(tile)}</span>
+        <span aria-hidden={true} className="min-w-0 truncate">
+          {steps ? (
+            <>
+              <span className="@max-[12rem]/tile:hidden">{`Step ${steps[0]} of ${steps[1]}`}</span>
+              <span className="@min-[12rem]/tile:hidden">{steps.join("/")}</span>
+              {left && ` · ${left}`}
+            </>
           ) : (
-            label.split(" • ")[0]
+            runText(tile)
           )}
         </span>
       </div>

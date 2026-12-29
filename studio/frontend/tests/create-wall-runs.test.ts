@@ -79,7 +79,7 @@ async function wall() {
     },
     "./wall-actions": { finishDeletes: () => undefined },
     "./picture-thumbs": { thumbClass: () => "", useNearThumbnail: () => ({}) },
-    "./run-viewer": { previewBlur: () => ({}) },
+    "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
   });
   stubs["./single-stage"] = load("single-stage.tsx");
   const { MediaWall } = load<{ MediaWall: (props: Props) => unknown }>(

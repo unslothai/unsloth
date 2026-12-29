@@ -177,6 +177,7 @@ export const es = {
     modelReady: "{model} está listo para editar",
     failedModel: "No se pudo preparar {model}",
     moreModels: "Editar con todos los modelos y ajustes",
+    getAnother: "Descargar otro modelo",
     thisComputer: "Este ordenador",
     connected: "Conectado",
     addReference: "Añadir una imagen de referencia",

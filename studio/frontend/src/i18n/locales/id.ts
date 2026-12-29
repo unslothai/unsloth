@@ -177,6 +177,7 @@ export const id = {
     modelReady: "{model} siap mengedit",
     failedModel: "Tidak dapat menyiapkan {model}",
     moreModels: "Edit dengan semua model dan pengaturan",
+    getAnother: "Unduh model lain",
     thisComputer: "Komputer ini",
     connected: "Terhubung",
     addReference: "Tambahkan gambar referensi",

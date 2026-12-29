@@ -177,6 +177,7 @@ export const uk = {
     modelReady: "{model} готова до редагування",
     failedModel: "Не вдалося підготувати {model}",
     moreModels: "Редагувати з усіма моделями й налаштуваннями",
+    getAnother: "Завантажити іншу модель",
     thisComputer: "Цей комп'ютер",
     connected: "Під'єднано",
     addReference: "Додати еталонне зображення",

@@ -354,7 +354,6 @@ import {
   engagedAttentionBackend,
   formatResolvedValue,
   isDenseQuantKind,
-  loadedTransformerPrecisionLabel,
   isPrecisionRefusal,
   denoiserPlacement,
   memoryRecipeValue,
@@ -363,6 +362,8 @@ import {
   resolvedRequestSelectValue,
   resolvedSelectValue,
 } from "@/lib/resolved-precision";
+import { loadedMediaName } from "@/lib/loaded-media-name";
+import { loadedMediaVariant } from "@/lib/loaded-media-variant";
 import {
   ATTENTION_SELECT_HINT,
   INT8_ATTENTION_HINT,
@@ -944,11 +945,7 @@ function genStepLabel(p: DiffusionGenerateProgress): string {
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
-function wallStepLabel(p: DiffusionGenerateProgress): string {
-  if ((p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return genStepLabel(p);
-  const left = p.eta_seconds ? ` · ${formatEta(p.eta_seconds)}` : "";
-  return `Step ${Math.min(p.step, p.total_steps)} of ${p.total_steps}${left}`;
-}
+const timeLeft = (p: DiffusionGenerateProgress | null) => (p?.eta_seconds ? formatEta(p.eta_seconds) : null);
 
 function wallSteps(p: DiffusionGenerateProgress | null): WallPending["steps"] {
   if (!p || (p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return undefined;
@@ -1030,14 +1027,20 @@ function RunWall({
       Array.from({ length: left }, (_, index) => ({
         id: `pending-${index}`,
         ratio,
-        label: step ? wallStepLabel(step) : "Starting…",
+        label: step ? genStepLabel(step) : "Starting…",
         progress: step && step.fraction > 0 ? step.fraction : null,
         steps: wallSteps(step),
+        left: timeLeft(step) ?? undefined,
         preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
       })),
     [left, ratio, step, preview],
   );
   return <MediaWall {...wall} pending={pending} />;
+}
+
+function RunTimeLeft({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
+  const left = useRunProgress(progress, timeLeft);
+  return left && <span data-testid="images-time-left" className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
@@ -7000,6 +7003,8 @@ export function ImagesPage({
         ? sourceDims.width / sourceDims.height
         : 1;
   const choosing = noModel && !pickInFlight;
+  const loadedName = useMemo(() => loadedMediaName(status), [status]);
+  const loadedVariant = loadedMediaVariant(status);
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
@@ -7015,9 +7020,8 @@ export function ImagesPage({
         externalModels={externalModels}
         value={(external && externalModelId) || selectorModelId}
         loadedModelIdOverride={selectorModelId}
-        loadedPrecisionOverride={
-          !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
-        }
+        loadedName={!external && busy !== "unloading" ? loadedName : null}
+        loadedGgufVariantOverride={loadedVariant}
         activeGgufVariant={quant}
         onValueChange={handleModelSelect}
         resolveDownloadFootprint={resolveDownloadFootprint}
@@ -8054,6 +8058,7 @@ export function ImagesPage({
                       {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
                     </span>
                   )}
+                  {busy === "generating" && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
                     <DictateButton active={active} className={PHONE_HIDDEN} />

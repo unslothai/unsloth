@@ -177,6 +177,7 @@ export const cs = {
     modelReady: "{model} je připraven k úpravám",
     failedModel: "{model} se nepodařilo připravit",
     moreModels: "Upravit se všemi modely a nastaveními",
+    getAnother: "Stáhnout další model",
     thisComputer: "Tento počítač",
     connected: "Připojeno",
     addReference: "Přidat referenční obrázek",

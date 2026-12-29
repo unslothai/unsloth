@@ -177,6 +177,7 @@ export const zhCN = {
     modelReady: "{model} 已可用于编辑",
     failedModel: "无法准备 {model}",
     moreModels: "使用所有模型和设置编辑",
+    getAnother: "下载其他模型",
     thisComputer: "此电脑",
     connected: "已连接",
     addReference: "添加参考图片",

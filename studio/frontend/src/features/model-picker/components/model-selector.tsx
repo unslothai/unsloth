@@ -80,7 +80,7 @@ import {
   resolveHubSection,
 } from "./model-selector/hub-section";
 import { PillTabs } from "./model-selector/pill-tabs";
-import { withLoadedPrecision } from "./model-selector/loaded-precision-trigger";
+import type { MediaName } from "@/lib/loaded-media-name";
 import type {
   ExternalModelOption,
   ModelDownloadFootprintResolver,
@@ -105,7 +105,8 @@ interface ModelSelectorProps {
   loadedModelIdOverride?: string;
   /** Paired with `loadedModelIdOverride`; null means none. */
   loadedGgufVariantOverride?: string | null;
-  loadedPrecisionOverride?: string | null;
+  /** What the bar calls the loaded model, in place of its list row's name. */
+  loadedName?: MediaName | null;
   externalModels?: ExternalModelOption[];
   value?: string;
   /** Omitted means a selection is a load. */
@@ -154,7 +155,7 @@ function ModelSelectorTrigger({
   placeholder = "Select model",
   onPointerDown,
 }: {
-  currentModel?: ModelOption;
+  currentModel?: ModelOption & Partial<MediaName>;
   isLoaded: boolean;
   variant?: "outline" | "ghost" | "muted";
   className?: string;
@@ -164,6 +165,7 @@ function ModelSelectorTrigger({
   onPointerDown?: (event: PointerEvent<HTMLButtonElement>) => void;
 }) {
   const triggerTitle = currentModel?.name ?? placeholder;
+  const quant = currentModel?.quant;
   const subtitle = currentModel?.description;
   return (
     <PopoverTrigger asChild={true}>
@@ -218,9 +220,23 @@ function ModelSelectorTrigger({
         ) : null}
         <span className="flex min-w-0 flex-1 items-baseline">
           <span className="flex min-w-0 items-baseline">
-            <span className="flex max-w-full shrink-0 items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
-              <span title={triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>
+            <span
+              className={cn(
+                "flex max-w-full items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground",
+                quant ? "min-w-0" : "shrink-0",
+              )}
+            >
+              <span title={currentModel?.full ?? triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>
             </span>
+            {quant && (
+              <span
+                title={currentModel?.full}
+                data-quant=""
+                className="ml-1.5 shrink-0 whitespace-nowrap text-ui-12 leading-tight text-muted-foreground"
+              >
+                {quant}
+              </span>
+            )}
             {subtitle && (
               <span
                 className={cn(
@@ -638,7 +654,7 @@ export function ModelSelector({
   additionalOnDeviceModels = [],
   loadedModelIdOverride,
   loadedGgufVariantOverride,
-  loadedPrecisionOverride,
+  loadedName,
   externalModels = [],
   value,
   activeGgufVariant,
@@ -713,7 +729,7 @@ export function ModelSelector({
         : null
       : activeGgufVariant;
   const npuName = useNpuDisplayName(selected);
-  const currentModel = useMemo(() => {
+  const currentModel = useMemo((): (ModelOption & Partial<MediaName>) | undefined => {
     if (!selected) return undefined;
     if (npuName) {
       return { ...(optionById.get(selected) ?? { id: selected }), name: npuName };
@@ -731,11 +747,8 @@ export function ModelSelector({
     const fallbackName = missingExternal?.modelName ?? modelDisplayName(selected);
     const showsLoaded =
       Boolean(loadedModelIdOverride) && selected.toLowerCase() === loadedModelIdOverride?.toLowerCase();
-    if (loadedPrecisionOverride && showsLoaded) {
-      return withLoadedPrecision(
-        found ?? { id: selected, name: fallbackName },
-        loadedPrecisionOverride,
-      );
+    if (loadedName && showsLoaded) {
+      return { id: selected, icon: found?.icon, ...loadedName };
     }
     if (triggerGgufVariant) {
       const desc = `GGUF · ${triggerGgufVariant}`;
@@ -766,7 +779,7 @@ export function ModelSelector({
     catalog,
     triggerGgufVariant,
     loadedModelIdOverride,
-    loadedPrecisionOverride,
+    loadedName,
     externalModels,
     t,
   ]);

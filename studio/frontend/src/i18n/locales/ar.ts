@@ -177,6 +177,7 @@ export const ar = {
     modelReady: "{model} جاهز للتعديل",
     failedModel: "تعذّر تجهيز {model}",
     moreModels: "التعديل بكل النماذج والإعدادات",
+    getAnother: "تنزيل نموذج آخر",
     thisComputer: "هذا الحاسوب",
     connected: "متصل",
     addReference: "إضافة صورة مرجعية",

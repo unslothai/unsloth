@@ -178,6 +178,7 @@ export const es419 = {
     modelReady: "{model} está listo para editar",
     failedModel: "No se pudo preparar {model}",
     moreModels: "Editar con todos los modelos y ajustes",
+    getAnother: "Descargar otro modelo",
     thisComputer: "Esta computadora",
     connected: "Conectado",
     addReference: "Agregar una imagen de referencia",

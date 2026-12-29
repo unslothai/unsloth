@@ -177,6 +177,7 @@ export const fa = {
     modelReady: "{model} آمادهٔ ویرایش است",
     failedModel: "آماده‌سازی {model} ممکن نشد",
     moreModels: "ویرایش با همهٔ مدل‌ها و تنظیمات",
+    getAnother: "دریافت مدلی دیگر",
     thisComputer: "این رایانه",
     connected: "متصل",
     addReference: "افزودن تصویر مرجع",

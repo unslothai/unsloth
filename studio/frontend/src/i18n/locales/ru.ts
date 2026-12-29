@@ -177,6 +177,7 @@ export const ru = {
     modelReady: "{model} готова к правке",
     failedModel: "Не удалось подготовить {model}",
     moreModels: "Изменить со всеми моделями и настройками",
+    getAnother: "Скачать другую модель",
     thisComputer: "Этот компьютер",
     connected: "Подключено",
     addReference: "Добавить эталонное изображение",

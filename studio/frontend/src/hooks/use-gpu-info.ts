@@ -546,13 +546,28 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
   return devices;
 }
 
+const cardOf = ({ index, indexKind, name, memoryTotalGb }: SystemGpuDevice) =>
+  [index, indexKind, name, memoryTotalGb].join("|");
+
+/** Free memory moves with every poll: a new array for it asks for every size in the open list again. */
+export function steadyGpuChoices(
+  held: SystemGpuDevice[],
+  devices: SystemGpuDevice[],
+): SystemGpuDevice[] {
+  const context = pinnableGpuContext(devices, true);
+  const now = (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
+  return now.length === held.length &&
+    now.every((device, at) => cardOf(device) === cardOf(held[at]))
+    ? held
+    : now;
+}
+
 export function useDiffusionGpuChoices(): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
-  // Memoized: fresh arrays re-POST GGUF download plans every poll.
-  return useMemo(() => {
-    const context = pinnableGpuContext(devices, true);
-    return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
-  }, [devices]);
+  const [held, setHeld] = useState<SystemGpuDevice[]>([]);
+  const choices = steadyGpuChoices(held, devices);
+  if (choices !== held) setHeld(choices);
+  return choices;
 }
 
 export function gpuDeviceCacheReady(): boolean {
