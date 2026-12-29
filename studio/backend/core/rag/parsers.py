@@ -772,6 +772,15 @@ def _table_guard_enabled(pymupdf4llm) -> bool:
         return False
 
 
+def _reads_pages_apart() -> bool:
+    """Only checked releases: a page's Markdown needs the file's font sizes, but no other page's."""
+    try:
+        import pymupdf4llm
+        return pymupdf4llm.VERSION == _DRAWINGS_PYMUPDF4LLM and _table_guard_enabled(pymupdf4llm)
+    except Exception:
+        return False
+
+
 def _graphics_bboxes(rects: list) -> list:
     """make_edges' clean_graphics clusters (before its has-text check), copied verbatim."""
     import fitz
@@ -1716,12 +1725,63 @@ def _pdf(
     plain: frozenset[int] = frozenset()
     while True:
         try:
-            return _read_pdf(source, want_images, max_pages, first_page, plain)
+            return _read_pdf_together(source, want_images, max_pages, first_page, plain)
         except pdf_worker.PdfStopped as exc:
             if plain is None or exc.page in plain:
                 raise
             logger.warning("read again as plain text: %s", exc)
             plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+# With fewer pages for each, starting another reader costs more than it saves.
+_PAGES_PER_READER = 10
+# A file this small has no text worth a second reader.
+_ONE_READER_BYTES = 50_000
+
+
+def _read_pdf_together(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    """_read_pdf(), with a long file's pages shared between the readers to spare."""
+    whole = (source, want_images, max_pages, first_page, plain)
+    short = 2 * _PAGES_PER_READER - 1
+    try:
+        size = len(source) if isinstance(source, bytes) else os.path.getsize(source)
+    except OSError:
+        size = 0
+    if (
+        plain is None
+        or size < _ONE_READER_BYTES
+        or (max_pages is not None and max_pages <= short)
+        or not config.PDF_MARKDOWN
+        or not pdf_worker.spare_readers()
+    ):
+        return _read_pdf(*whole)
+    with pdf_worker.place_for_file():
+        total = _read_pdf(*whole, longest = short)
+        if not isinstance(total, int):
+            return total
+        pages = len(range(total)[first_page:][:max_pages])
+        with pdf_worker.spare_places(pages // _PAGES_PER_READER - 1) as spare:
+            # Every reader takes pages from the whole file: pages with slow tables often follow each other.
+            parts = spare and pdf_worker.call_together(
+                _read_pdf_part, [(*whole, (number, 1 + spare)) for number in range(1 + spare)]
+            )
+        if not parts:
+            return _read_pdf(*whole)
+    return (
+        sorted((page for part in parts for page in part[0]), key = lambda page: page.page_number),
+        sorted((image for part in parts for image in part[1]), key = lambda image: image.page_number),
+        total,
+    )
+
+
+def _read_pdf_part(source, want_images, max_pages, first_page, plain, part):
+    return _read_pdf(source, want_images, max_pages, first_page, plain, part = part)
 
 
 @mupdf_isolated()
@@ -1732,7 +1792,13 @@ def _read_pdf(
     max_pages: int | None,
     first_page: int,
     plain: frozenset[int] | None,
-) -> tuple[list[Page], list[ParsedImage], int]:
+    *,
+    longest: int | None = None,
+    part: tuple[int, int] | None = None,
+) -> tuple[list[Page], list[ParsedImage], int] | int:
+    """Only the page count when more than ``longest`` pages are to be read and can be read in parts.
+
+    ``part`` (0, 3) is every third of these pages; it raises without Markdown: other parts have theirs."""
     import fitz
 
     pages: list[Page] = []
@@ -1745,6 +1811,10 @@ def _read_pdf(
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
         page_numbers = range(total_pages)[first_page:][:max_pages]
+        if longest is not None and len(page_numbers) > longest and _reads_pages_apart():
+            return total_pages
+        if part:
+            page_numbers = page_numbers[part[0] :: part[1]]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
@@ -1753,10 +1823,12 @@ def _read_pdf(
             md = None
         elif plain:
             md = _pdf_markdown(doc, page_numbers, plain)
-        elif max_pages is None and not first_page:
+        elif max_pages is None and not first_page and not part:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
+        if part and md is None:
+            raise ValueError("no Markdown for these pages")
         for i, page_number in enumerate(page_numbers):
             page = doc[page_number]
             drawn = plain = page.get_text("text") or ""

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { playbackSeconds } from "@/features/library/audio-playback";
-import { prefersReducedMotion } from "@/features/settings";
 import { cn } from "@/lib/utils";
 import { useEdgeFade } from "../simple/use-edge-fade";
 import {
@@ -16,42 +14,24 @@ import {
   useRef,
   useState,
 } from "react";
+import { type FollowRoom, useFollowWord, useWordNow } from "../records/follow-words";
 import { formatTimestamp } from "../transcript-model";
 import {
   type Spoken,
   type SpokenWord,
-  type Turn,
   tokensOf,
   turnsOf,
   wordAt,
 } from "./spoken-words";
 
-const HANDS_OFF_MS = 4000;
 const UNSURE = 0.6;
 
-function useSpokenAt(
-  spoken: Spoken,
-  playing: boolean,
-  loaded: boolean,
-): number | null {
-  const [at, setAt] = useState<number | null>(null);
-  useEffect(() => {
-    const read = () =>
-      setAt(
-        loaded && spoken.timing !== "none"
-          ? wordAt(spoken, playbackSeconds())
-          : null,
-      );
-    read();
-    if (!playing) return;
-    let frame = requestAnimationFrame(function tick() {
-      read();
-      frame = requestAnimationFrame(tick);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [spoken, playing, loaded]);
-  return at;
-}
+const FOLLOW: FollowRoom = {
+  word: (at) => `[data-word="${at}"]`,
+  above: 24,
+  below: (height) => height * 0.28,
+  rest: 0.3,
+};
 
 function WordField({
   text,
@@ -95,20 +75,17 @@ function WordField({
   );
 }
 
-const TurnText = memo(function TurnText({
-  words,
-  turn,
-  at,
-  started,
-  lit,
-  stop,
-  plays,
-  fixing,
-  editing,
-  onDone,
-}: {
+const TurnSpeaker = memo(function TurnSpeaker({
+  id,
+  nameOf,
+}: { id: string; nameOf: (speaker: string) => ReactNode }) {
+  return nameOf(id);
+});
+
+interface TurnTextProps {
   words: readonly SpokenWord[];
-  turn: Turn;
+  from: number;
+  to: number;
   at: number;
   started: boolean;
   lit: boolean;
@@ -117,9 +94,40 @@ const TurnText = memo(function TurnText({
   fixing: boolean;
   editing: number | null;
   onDone: (index: number, typed: string | null, step: -1 | 0 | 1) => void;
-}) {
-  return words.slice(turn.from, turn.to).map((word, i) => {
-    const index = turn.from + i;
+}
+
+/** A fixed word makes new words of all of them; the turns that read the same stay. */
+function readsTheSame(before: TurnTextProps, now: TurnTextProps): boolean {
+  for (const name of Object.keys(now) as (keyof TurnTextProps)[])
+    if (name !== "words" && !Object.is(before[name], now[name])) return false;
+  if (before.words === now.words) return true;
+  for (let index = now.from; index < now.to; index += 1) {
+    const [was, is] = [before.words[index], now.words[index]];
+    if (
+      was.text !== is.text ||
+      was.space !== is.space ||
+      was.confidence !== is.confidence
+    )
+      return false;
+  }
+  return true;
+}
+
+const TurnText = memo(function TurnText({
+  words,
+  from,
+  to,
+  at,
+  started,
+  lit,
+  stop,
+  plays,
+  fixing,
+  editing,
+  onDone,
+}: TurnTextProps) {
+  return words.slice(from, to).map((word, i) => {
+    const index = from + i;
     const now = lit && started && index === at;
     const unsure = word.confidence !== undefined && word.confidence < UNSURE;
     return (
@@ -153,7 +161,7 @@ const TurnText = memo(function TurnText({
       </span>
     );
   });
-});
+}, readsTheSame);
 
 export function TranscriptWords({
   spoken,
@@ -180,14 +188,14 @@ export function TranscriptWords({
 }) {
   const { words, timing } = spoken;
   const turns = useMemo(() => turnsOf(spoken, plainText), [spoken, plainText]);
-  const now = useSpokenAt(spoken, playing, loaded);
+  const now = useWordNow(spoken, timing === "none" ? null : wordAt, playing, loaded);
   const [editing, setEditing] = useState<number | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const fade = useEdgeFade(box, turns);
-  const touched = useRef(0);
   const focusNext = useRef<number | null>(null);
   const started = now !== null && !fixing;
   const at = started ? now : -1;
+  const followAgain = useFollowWord(box, at, playing, FOLLOW);
   const stop = Math.min(Math.max(at, 0), words.length - 1);
 
   useEffect(() => {
@@ -205,41 +213,6 @@ export function TranscriptWords({
     wordNode(Math.min(focusNext.current, words.length - 1))?.focus();
     focusNext.current = null;
   }, [editing, words, wordNode]);
-
-  useEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    const hold = () => {
-      touched.current = Date.now();
-    };
-    for (const event of ["wheel", "touchmove"] as const)
-      element.addEventListener(event, hold, { passive: true });
-    return () => {
-      for (const event of ["wheel", "touchmove"] as const)
-        element.removeEventListener(event, hold);
-    };
-  }, []);
-  useEffect(() => {
-    const element = box.current;
-    if (
-      !(element && playing) ||
-      at < 0 ||
-      Date.now() - touched.current < HANDS_OFF_MS
-    )
-      return;
-    const spot = wordNode(at)?.getBoundingClientRect();
-    if (!spot) return;
-    const frame = element.getBoundingClientRect();
-    if (
-      spot.top >= frame.top + 24 &&
-      spot.bottom <= frame.bottom - frame.height * 0.28
-    )
-      return;
-    element.scrollBy({
-      top: spot.top - frame.top - frame.height * 0.3,
-      behavior: prefersReducedMotion() ? "auto" : "smooth",
-    });
-  }, [at, playing, wordNode]);
 
   const fixRef = useRef(onFix);
   fixRef.current = onFix;
@@ -263,7 +236,7 @@ export function TranscriptWords({
   const choose = (index: number) => {
     if (fixing) setEditing(index);
     else if (canPlay && timing !== "none") {
-      touched.current = 0;
+      followAgain();
       onJump(words[index].start);
     }
   };
@@ -350,7 +323,7 @@ export function TranscriptWords({
           >
             {nameOf && (
               <div className="flex min-w-0 items-baseline gap-1.5 text-ui-14">
-                {turn.speaker && !again ? nameOf(turn.speaker) : null}
+                {turn.speaker && !again ? <TurnSpeaker id={turn.speaker} nameOf={nameOf} /> : null}
                 {stamp}
               </div>
             )}
@@ -358,7 +331,8 @@ export function TranscriptWords({
             <p dir="auto" className="min-w-0 break-words">
               <TurnText
                 words={words}
-                turn={turn}
+                from={turn.from}
+                to={turn.to}
                 at={at < turn.from ? -1 : Math.min(at, turn.to)}
                 started={started}
                 lit={timing !== "guess"}

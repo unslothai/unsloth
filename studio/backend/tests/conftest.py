@@ -136,6 +136,23 @@ def _skills_home_root(tmp_path_factory):
 _skills_home_counter = itertools.count()
 
 
+@pytest.fixture(params = [True])
+def readable_pagemap(request):
+    """tools.py clears PR_SET_DUMPABLE process-wide, which makes /proc/self/pagemap unreadable."""
+    if not sys.platform.startswith("linux"):
+        yield request.param
+        return
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno = True).prctl
+    before = prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE
+    prctl(4, int(request.param), 0, 0, 0)  # PR_SET_DUMPABLE
+    try:
+        yield request.param
+    finally:
+        prctl(4, before, 0, 0, 0)
+
+
 @pytest.fixture
 def one_plan_per_load(monkeypatch):
     """Hand-set values are not compared with Auto's."""

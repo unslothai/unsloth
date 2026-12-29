@@ -675,6 +675,30 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         """
+        CREATE TABLE IF NOT EXISTS chat_usage_history (
+            usage_id TEXT UNIQUE,
+            thread_id TEXT NOT NULL,
+            pair_id TEXT,
+            role TEXT,
+            created_at INTEGER NOT NULL,
+            usage_json TEXT,
+            attachments INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_usage_history_thread ON chat_usage_history(thread_id, created_at)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_usage_links (
+            message_id TEXT PRIMARY KEY,
+            usage_id TEXT NOT NULL
+        ) WITHOUT ROWID
+        """
+    )
+    conn.execute(
+        """
         CREATE TABLE IF NOT EXISTS chat_message_tombstones (
             thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
             message_id TEXT NOT NULL,
@@ -3686,17 +3710,43 @@ def build_chat_history_export(
         message_rows = conn.execute(
             f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
         ).fetchall()
+        clones = sources = {}
+        if any(
+            row["forked_from_thread_id"] or row["fork_boundary_message_id"] for row in thread_rows
+        ):
+            from storage.profile_stats_db import _fork_clones, _fork_origin, _restored_source
+            clones, sources = _fork_clones(conn)
+            for mid, raw in conn.execute(
+                """SELECT id, metadata_json FROM chat_messages WHERE instr(metadata_json, '"usageSourceId"') > 0"""
+            ):
+                if mid not in clones and (original := _restored_source(conn, raw, clones)):
+                    sources.setdefault(mid, original)
         conn.commit()
+        messages = [_chat_message_from_row(row) for row in message_rows]
+        if clones or sources:
+            for message in messages:
+                source = message["id"]
+                if source not in clones and source not in sources:
+                    continue
+                source = _fork_origin(source, clones)
+                metadata = message.get("metadata") or {}
+                metadata["usageSourceId"] = sources.get(source, source)
+                message["metadata"] = metadata
         return (
             [_chat_project_from_row(row) for row in project_rows],
             [_chat_thread_from_row(row) for row in thread_rows],
-            [_chat_message_from_row(row) for row in message_rows],
+            messages,
         )
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+
+
+def _archive_chat_usage(conn: sqlite3.Connection, thread_ids: set[str]) -> None:
+    from storage.profile_stats_db import archive_chat_usage
+    archive_chat_usage(conn, thread_ids)
 
 
 def _reparent_surviving_forks(conn: sqlite3.Connection, deleted_ids: set[str]) -> None:
@@ -3836,6 +3886,7 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
     thread_ids = set(ids)
     active_research_run_ids = _active_research_run_ids(conn, thread_ids)
     active_chat_run_ids = _active_chat_generation_run_ids(conn, thread_ids)
+    _archive_chat_usage(conn, thread_ids)
     _reparent_surviving_forks(conn, thread_ids)
     # Tombstone even without a row, so a late POST with the same id cannot recreate the thread.
     _tombstone_chat_threads(conn, thread_ids)
@@ -4001,6 +4052,7 @@ def clear_chat_history_with_replay_status(
         active_chat_runs = _active_chat_generation_run_ids(conn)
         # Fence pending frontend writes and legacy-only ids in the same transaction as the clear.
         _tombstone_chat_threads(conn, sorted(set(additional_thread_ids) | set(removed)))
+        _archive_chat_usage(conn, set(removed))
         conn.execute("DELETE FROM chat_attachment_tombstones")
         conn.execute("DELETE FROM chat_threads")
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
@@ -4519,6 +4571,7 @@ def delete_chat_project(id: str, delete_files: bool = False) -> Optional[dict]:
             else []
         )
         active_chat_runs = _active_chat_generation_run_ids(conn, thread_ids)
+        _archive_chat_usage(conn, thread_ids)
         _reparent_surviving_forks(conn, thread_ids)
         # Tombstone this membership so a late writer cannot recreate a member.
         _tombstone_chat_threads(conn, thread_ids)
@@ -5889,6 +5942,15 @@ def sync_chat_messages(
             )
         if prune_missing:
             missing_ids = sorted(pruned)
+            if (
+                pruned
+                and conn.execute(
+                    "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
+                    (thread_id,),
+                ).fetchone()
+            ):
+                from storage.profile_stats_db import _fork_clones
+                _fork_clones(conn, {thread_id}, pruned)
             if explicitly_deleted_ids:
                 shown_parents = _displayed_parent_ids(stored_rows)
                 conn.executemany(
@@ -6238,6 +6300,11 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
+        conn.executemany(
+            """INSERT OR REPLACE INTO chat_usage_links (message_id, usage_id)
+               VALUES (?1, COALESCE((SELECT usage_id FROM chat_usage_links WHERE message_id = ?2), ?2))""",
+            ((copy, original) for original, copy in id_map.items()),
+        )
         # Without cast and scene, hidden turns reach the model as plain text with no cards.
         conn.execute(
             "INSERT INTO chat_cast (thread_id, character_id, position, muted)"
@@ -6563,6 +6630,20 @@ def _chat_revision(conn: sqlite3.Connection, thread_id: str) -> int:
     return row[0] if row else 0
 
 
+class StoredJson(str):
+    """Valid JSON as it is stored: decoding and writing it again costs most of the time of a long chat."""
+
+
+def _chat_message_with_json_content(row: sqlite3.Row) -> dict:
+    text = row["content_json"]
+    # Mostly \u escapes (Chinese): up to twice as long as the text itself.
+    start = text[:20_000]
+    if not row["content_valid"] or start.count("\\u") > len(start) // 20:
+        return _chat_message_from_row(row)
+    message = _chat_message_from_row({**dict(row), "content_json": None})
+    return {**message, "content": StoredJson(text)}
+
+
 def list_chat_messages_page(
     thread_id: str, after: Optional[str], max_bytes: int
 ) -> ChatMessagesPage:
@@ -6574,11 +6655,16 @@ def list_chat_messages_page(
         digests: list[str] = []
         size = 0
         # A deleted `after` ends the pages early; the delete also moved the revision.
-        for row in _message_rows_after(conn, thread_id, after):
-            size += _message_bytes(row)
-            if messages and size > max_bytes:
+        for key in _message_rows_after(conn, thread_id, after, "rowid"):
+            if size >= max_bytes:
                 return ChatMessagesPage(messages, digests, True, revision)
-            messages.append(_chat_message_from_row(row))
+            # A cursor over whole rows would also load the first one of the next page.
+            row = conn.execute(
+                "SELECT *, json_valid(content_json) AS content_valid FROM chat_messages WHERE rowid = ?",
+                (key[0],),
+            ).fetchone()
+            size += _message_bytes(row)
+            messages.append(_chat_message_with_json_content(row))
             digests.append(_message_digest(row))
         return ChatMessagesPage(messages, digests, False, revision)
     finally:
