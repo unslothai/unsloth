@@ -35,6 +35,7 @@ from core.inference.decode_rate import summed_decode_rate
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
+from utils import gpu_memory_events
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
@@ -4550,23 +4551,51 @@ def _hf_offline_if_unreachable_for(model_name):
     return _hf_offline_if_unreachable()
 
 
+# A size the user sets is final, so no roomy limit (#9037).
 try:
-    _SLOT_SAVE_MAX_BYTES = int(os.environ.get("UNSLOTH_SLOT_SAVE_MAX_BYTES") or (10 << 30))
-except ValueError:
+    _SLOT_SAVE_MAX_BYTES = int(os.environ["UNSLOTH_SLOT_SAVE_MAX_BYTES"])
+    _SLOT_SAVE_ROOMY_MAX_BYTES = 0
+except (KeyError, ValueError):
     _SLOT_SAVE_MAX_BYTES = 10 << 30
+    _SLOT_SAVE_ROOMY_MAX_BYTES = 32 << 30
 
-# Seconds; bounded because the idle loop holds the lifecycle gate across a slot save.
+_SLOT_SAVE_DEFAULT_TIMEOUT = 45.0
 try:
-    _SLOT_SAVE_HTTP_TIMEOUT = float(os.environ.get("UNSLOTH_SLOT_SAVE_TIMEOUT") or 30.0)
+    _SLOT_SAVE_HTTP_TIMEOUT = float(
+        os.environ.get("UNSLOTH_SLOT_SAVE_TIMEOUT") or _SLOT_SAVE_DEFAULT_TIMEOUT
+    )
 except ValueError:
-    _SLOT_SAVE_HTTP_TIMEOUT = 30.0
+    _SLOT_SAVE_HTTP_TIMEOUT = _SLOT_SAVE_DEFAULT_TIMEOUT
 if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
-    _SLOT_SAVE_HTTP_TIMEOUT = 30.0
+    _SLOT_SAVE_HTTP_TIMEOUT = _SLOT_SAVE_DEFAULT_TIMEOUT
 
 
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
 _SLOT_SAVE_MIN_TIMEOUT = 5.0
+_SLOT_RESTORE_MIN_BYTES_PER_S = 50 << 20
+
+
+def _free_disk_bytes(path) -> Optional[int]:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def _slot_save_cap(free: Optional[int]) -> int:
+    if free is None:
+        return _SLOT_SAVE_MAX_BYTES
+    return max(_SLOT_SAVE_MAX_BYTES, min(_SLOT_SAVE_ROOMY_MAX_BYTES, free // 2))
+
+
+def _slot_restore_timeout(path: Path) -> float:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    return max(_SLOT_SAVE_HTTP_TIMEOUT, size / _SLOT_RESTORE_MIN_BYTES_PER_S)
+
 
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
 
@@ -6121,6 +6150,7 @@ def _with_gguf_load_marker(load: Callable):
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
             with hub_replay.chat_load(intent) as session:
+                hub_replay.keep_answers()
                 loaded = load(self, intent, load_cancel_event = load_cancel_event)
                 if session is not None:
                     session.complete = loaded
@@ -24046,7 +24076,9 @@ def _arm_load_probe_memo() -> None:
     if _load_probe_memo_armed():
         return
     _LOAD_PROBE_STATE.armed = True
-    _LOAD_PROBE_STATE.rows = {}
+    _LOAD_PROBE_STATE.rows_seen = gpu_memory_events.generation()
+    # Device names an earlier pass of this load listed hold no memory figures.
+    _LOAD_PROBE_STATE.rows = getattr(_LOAD_PROBE_STATE, "rows", None) or {}
 
 
 @contextlib.contextmanager
@@ -24059,6 +24091,8 @@ def _load_probe_memo_scope():
         getattr(_LOAD_PROBE_STATE, "hip_listed_arch", None),
         getattr(_LOAD_PROBE_STATE, "hip_igpu_survivors", None),
     )
+    _LOAD_PROBE_STATE.vram_settled = None
+    _LOAD_PROBE_STATE.host_links = {}
     _LOAD_PROBE_STATE.metal_transient = {}
     _LOAD_PROBE_STATE.logged = set()
     _LOAD_PROBE_STATE.companion_listings = {}
@@ -24070,7 +24104,8 @@ def _load_probe_memo_scope():
         yield
     finally:
         _LOAD_PROBE_STATE.armed = False
-        _LOAD_PROBE_STATE.rows = None
+        _LOAD_PROBE_STATE.rows = _LOAD_PROBE_STATE.vram_settled = None
+        _LOAD_PROBE_STATE.host_links = None
         (
             _LOAD_PROBE_STATE.metal_transient,
             _LOAD_PROBE_STATE.logged,
@@ -24079,6 +24114,47 @@ def _load_probe_memo_scope():
             _LOAD_PROBE_STATE.hip_listed_arch,
             _LOAD_PROBE_STATE.hip_igpu_survivors,
         ) = prev
+
+
+_VRAM_SETTLED_FOR_S = 3.0
+
+
+def _idle_stop_keeps_readings(stop: Callable):
+    """A stop with nothing to stop moves the memory generation, but not what this load has read of the cards."""
+
+    @functools.wraps(stop)
+    def wrapped(self, **kwargs):
+        idle = getattr(self, "_process", None) is None
+        # The stop's own two events: one has just passed, the other follows this return.
+        now = gpu_memory_events.generation()
+        before, after = now - 1, now + 1
+        result = stop(self, **kwargs)
+        if idle and gpu_memory_events.generation() == now:
+            at, binary, seen = getattr(_LOAD_PROBE_STATE, "vram_settled", None) or (0.0, None, None)
+            if seen == before:
+                _LOAD_PROBE_STATE.vram_settled = at, binary, after
+            if getattr(_LOAD_PROBE_STATE, "rows_seen", None) == before:
+                _LOAD_PROBE_STATE.rows_seen = after
+        return result
+
+    return wrapped
+
+
+def _begin_plan_pass() -> None:
+    """Drops the card readings of an earlier pass if anything of ours has started or ended since."""
+    if _load_probe_memo_armed() and _LOAD_PROBE_STATE.rows_seen != gpu_memory_events.generation():
+        _LOAD_PROBE_STATE.armed = False
+        _LOAD_PROBE_STATE.rows = {
+            key: names for key, names in _LOAD_PROBE_STATE.rows.items() if key[0] == "devices"
+        }
+
+
+def _vram_settled(binary: Optional[str]) -> bool:
+    at, *seen = getattr(_LOAD_PROBE_STATE, "vram_settled", None) or (0.0,)
+    return (
+        seen == [binary, gpu_memory_events.generation()]
+        and time.monotonic() - at <= _VRAM_SETTLED_FOR_S
+    )
 
 
 # Whole-lookup budget: the time a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
@@ -30658,16 +30734,25 @@ class LlamaCppBackend:
         """GB/s by nvidia-smi index: max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         from utils.hardware import nvidia
 
+        kept = getattr(_LOAD_PROBE_STATE, "host_links", None)
+        if kept:
+            return dict(kept)
         fields = "index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current"
         links: dict[int, float] = {}
+        lasting = True
         for parts in nvidia.query_rows(fields, timeout = 10) or ():
             try:
                 lanes = int(parts[2])
-                if len(parts) > 3 and parts[3].isdigit() and 0 < int(parts[3]) < lanes:
-                    lanes = int(parts[3])
+                now = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+                # Narrower: a smaller slot, or a card at rest that widens the link once it works.
+                lasting = lasting and now == lanes
+                if 0 < now < lanes:
+                    lanes = now
                 links[int(parts[0])] = _PCIE_LANE_GBPS[int(parts[1])] * lanes
             except (IndexError, KeyError, ValueError):
-                continue
+                lasting = False
+        if lasting and kept is not None:
+            kept.update(links)
         return links
 
     @staticmethod
@@ -37692,13 +37777,13 @@ class LlamaCppBackend:
         tolerance_mib: int = 256,
         since_kill: float = 0.0,
         baseline: Optional[dict[int, tuple[int, float]]] = None,
-    ) -> None:
-        """Polls until VRAM settles after a kill; with baseline, first awaits release (max _VRAM_RELEASE_WAIT_S)."""
+    ) -> bool:
+        """Polls until VRAM settles after a kill; AMD, Windows and WSL report freed memory late, so there a baseline's release must show too."""
         now = time.monotonic()
         if since_kill <= 0.0:
-            return
+            return False
         if now - since_kill > LlamaCppBackend._VRAM_SETTLE_WINDOW_S:
-            return
+            return False
         deadline = now + max_wait
 
         def _probe_or_none():
@@ -37723,7 +37808,7 @@ class LlamaCppBackend:
 
         prev = _probe_or_none()
         if prev is None or not prev:
-            return
+            return False
         # A GPU the probe no longer lists cannot be tracked.
         awaiting_release = (
             bool(baseline) and set(baseline) <= {idx for idx, _free in prev} and not _released(prev)
@@ -37739,7 +37824,7 @@ class LlamaCppBackend:
                 break
             curr = _probe_or_none()
             if curr is None or not curr or len(curr) != len(prev):
-                return
+                return False
             if awaiting_release:
                 if _released(curr):
                     awaiting_release = False
@@ -37758,7 +37843,11 @@ class LlamaCppBackend:
                     stable = False
                     break
             if stable:
-                return
+                return bool(baseline and _released(curr)) or (
+                    LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+                    and sys.platform == "linux"
+                    and not _is_wsl()
+                )
             prev = curr
         if awaiting_release:
             logger.warning(
@@ -37767,6 +37856,7 @@ class LlamaCppBackend:
                 max(max_wait, LlamaCppBackend._VRAM_RELEASE_WAIT_S),
                 sum(held for _before, held in baseline.values()),
             )
+        return False
 
     # VRAM pin fraction vs --fit (guards fragmentation); 0.90 sent 91-94% fits to CPU offload.
     _GPU_PIN_VRAM_FRACTION = 0.97
@@ -49415,6 +49505,7 @@ class LlamaCppBackend:
             with self._lock:
                 self._begin_load_warnings()
                 self._kill_process()
+                _begin_plan_pass()
                 if not _replaying_cpu_fallback:
                     self._cpu_fallback_reason = None
                     self._cleanup_cpu_fallback_runtime()
@@ -49784,10 +49875,14 @@ class LlamaCppBackend:
             self._resumes_thoughts = self.resumes_thoughts(binary)
 
             # Outside self._lock so /unload, /cancel, /status aren't blocked.
-            self._wait_for_vram_settle(
-                since_kill = self._last_kill_monotonic,
-                baseline = getattr(self, "_last_kill_vram_baseline", None),
-            )
+            if not _vram_settled(binary):
+                # Taken before the wait: a start or stop during it is waited for by the next pass.
+                _seen = gpu_memory_events.generation()
+                if self._wait_for_vram_settle(
+                    since_kill = self._last_kill_monotonic,
+                    baseline = getattr(self, "_last_kill_vram_baseline", None),
+                ):
+                    _LOAD_PROBE_STATE.vram_settled = time.monotonic(), binary, _seen
             if _AS_AUTO_PLAN.cards and not _AS_AUTO_PLAN.silent:
                 # Read while the last server's memory was still coming back.
                 _AS_AUTO_PLAN.cards.clear()
@@ -71274,6 +71369,7 @@ class LlamaCppBackend:
         return is_process_shutting_down()
 
     @_invalidates_gpu_memory("llama.cpp stop")
+    @_idle_stop_keeps_readings
     def _kill_process(self, *, teardown: bool = False):
         """A spawn must refuse at once during teardown: shutdown is already waiting on its load thread."""
         if teardown:
@@ -72593,10 +72689,12 @@ class LlamaCppBackend:
             return None
         slot_tokens = self._slot_tokens()
         skip: set[int] = set()
-        rate = held = None
+        rate = None
+        held = self._slot_checkpoint_bytes() if slot_tokens else None
+        if held and not compact_swa and not self._slot_file_keeps_checkpoints():
+            held = None
         if compact_swa and slot_tokens:
             rate = self._prompt_tokens_per_s()
-            held = self._slot_checkpoint_bytes()
             skip = self._slots_quicker_to_read_again(slot_tokens, rate)
             if skip:
                 logger.info("Not saving slots %s: reading them again is quicker", sorted(skip))
@@ -72605,6 +72703,11 @@ class LlamaCppBackend:
             if slot_tokens is None
             else sum(tokens for slot, tokens in slot_tokens.items() if slot not in skip)
         )
+        free = _free_disk_bytes(save_dir)
+        cap = _slot_save_cap(free)
+        if free is not None and cap < _SLOT_SAVE_ROOMY_MAX_BYTES:
+            from core.inference.llama_keepwarm import kept_kv_bytes
+            cap = _slot_save_cap(free + kept_kv_bytes())
         try:
             context_total = (
                 self._kv_cache_context_total
@@ -72626,18 +72729,29 @@ class LlamaCppBackend:
                 )
 
             estimate = kv_bytes(context_total if cached is None else min(cached, context_total))
-            estimate += int(sum(size for slot, size in (held or {}).items() if slot not in skip))
-            if estimate > _SLOT_SAVE_MAX_BYTES:
+            estimate += int(
+                sum(
+                    size
+                    for slot, size in (held or {}).items()
+                    if slot not in skip and slot_tokens.get(slot)
+                )
+            )
+            if estimate > cap:
                 logger.info(
                     "Skipping slot save: estimated %d bytes exceeds cap %d "
                     "(raise UNSLOTH_SLOT_SAVE_MAX_BYTES to keep long chats across a reload)",
                     estimate,
-                    _SLOT_SAVE_MAX_BYTES,
+                    cap,
                 )
                 return None
+            if estimate > _SLOT_SAVE_MAX_BYTES:
+                speed = rate or (self._prompt_tokens_per_s() if cached else None)
+                if speed and 2 * estimate / _SLOT_FILE_BYTES_PER_S > cached / speed:
+                    logger.info("Skipping slot save: reading the chat again is quicker")
+                    return None
             # The write has no size limit: need disk for the most the slots can hold, or the cap if unknown.
             most = kv_bytes(context_total, self._slot_ctx_checkpoints)
-            if shutil.disk_usage(save_dir).free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
+            if free is not None and free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
                 logger.info("Skipping slot save: insufficient free disk")
                 return None
         except Exception:
@@ -72666,7 +72780,7 @@ class LlamaCppBackend:
                     verify = _local_ssl_context(),
                 )
             except Exception as e:
-                logger.debug(f"slot {slot} save failed: {e}")
+                logger.info(f"slot {slot} save failed: {e}")
                 # The server opens the file again for the checkpoints, which would undo this unlink.
                 self._unfinished_slot_files.append(path)
                 with contextlib.suppress(OSError):
@@ -72699,15 +72813,15 @@ class LlamaCppBackend:
                 n_written = 0
             total_bytes += n_written
             entries.append({"id": slot, "filename": filename, "n_saved": n_saved})
-            if total_bytes > _SLOT_SAVE_MAX_BYTES:
+            if total_bytes > cap:
                 break
         if not entries:
             return None
-        if total_bytes > _SLOT_SAVE_MAX_BYTES:
+        if total_bytes > cap:
             logger.info(
                 "Discarding slot save: %d bytes exceeds cap %d",
                 total_bytes,
-                _SLOT_SAVE_MAX_BYTES,
+                cap,
             )
             for entry in entries:
                 with contextlib.suppress(OSError):
@@ -72725,15 +72839,17 @@ class LlamaCppBackend:
                     params = {"action": "restore"},
                     json = {"filename": str(entry["filename"])},
                     headers = self._auth_headers,
-                    timeout = _SLOT_SAVE_HTTP_TIMEOUT,
+                    timeout = _slot_restore_timeout(
+                        Path(manifest.get("dir") or "") / str(entry["filename"])
+                    ),
                     trust_env = False,
                     verify = _local_ssl_context(),
                 )
             except Exception as e:
-                logger.debug(f"slot restore failed: {e}")
+                logger.info(f"slot restore failed: {e}")
                 break
             if resp.status_code != 200:
-                logger.debug(f"slot {entry.get('id')} restore returned HTTP {resp.status_code}")
+                logger.info(f"slot {entry.get('id')} restore returned HTTP {resp.status_code}")
 
     def _maybe_recover_from_mtp_crash(
         self,

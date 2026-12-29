@@ -162,10 +162,10 @@ from models.training import (
 )
 from models.responses import TrainingStopResponse, TrainingMetricsResponse
 from pydantic import (
-    BaseModel as PydanticBaseModel,
     Field as PydanticField,
     ValidationError,
 )
+from utils.lazy_model import BaseModel as PydanticBaseModel
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
 

@@ -8,6 +8,8 @@ import torch
 
 from core.inference import diffusion_layer_split as ls
 
+import test_diffusion_layer_split as small
+
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason = "needs two CUDA cards"
 )
@@ -249,5 +251,49 @@ def test_first_block_cache_on_a_flux2_split_matches_one_card_bitwise(monkeypatch
         for a, b in zip(out, reference):
             assert torch.equal(a, b)
         assert ls.layer_split_stats(pipe.transformer)["calls"] == _FB_STEPS
+    finally:
+        ls.undo_layer_split(pipe)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        small._small_moss,
+        small._small_moss_batch,
+        small._small_chroma,
+        small._small_anima,
+        small._small_ideogram46,
+        small._small_cosmos3,
+    ],
+    ids = lambda f: f.__name__[7:],
+)
+def test_a_cut_denoiser_draws_what_one_card_draws(build):
+    from core.inference.diffusion_multigpu import move_to_device
+
+    torch.manual_seed(0)
+    dit, call = build()
+    pipe = _Pipe()
+    pipe.transformer = dit.eval().to("cuda:0")
+    call = move_to_device(call, torch.device("cuda:0"), objects = False)
+
+    def draw():
+        with torch.inference_mode():
+            out = dit(**call, return_dict = False)[0]
+        return out[0] if isinstance(out, list) else out
+
+    reference = draw()
+    blocks = [q for q, _, _ in ls.find_blocks(dit)]
+    half = len(blocks) // 2
+    ls.place_layer_split(
+        pipe,
+        primary = 0,
+        assignment = {q: "cuda:0" if i < half else "cuda:1" for i, q in enumerate(blocks)},
+    )
+    try:
+        out = draw()
+        stats = ls.layer_split_stats(dit)
+        assert {str(p.device) for p in dit.parameters()} == {"cuda:0", "cuda:1"}
+        assert stats["lazy_calls"] == 1 and stats["eager_calls"] == 0
+        assert torch.equal(out, reference)
     finally:
         ls.undo_layer_split(pipe)

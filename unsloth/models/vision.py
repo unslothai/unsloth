@@ -7567,15 +7567,39 @@ class FastBaseModel:
             and _is_speech_forward(model)
             and model.get_output_embeddings() is not None
         )
-        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
-            target_modules = get_peft_regex(
-                model,
-                finetune_vision_layers = finetune_vision_layers,
-                finetune_language_layers = finetune_language_layers,
-                finetune_attention_modules = finetune_attention_modules,
-                finetune_mlp_modules = finetune_mlp_modules,
-                **_audio_kwargs,
+        # Stacked experts are Parameters, not Linears: a request for the MLP alone then matches no layer.
+        _missing_mlp = None
+
+        def _only_stacked_experts(error):
+            from ._utils import _MOE_BROAD_MLP_TARGETS
+            return (
+                str(error).startswith("Unsloth: No layers to finetune")
+                and finetune_language_layers
+                and finetune_mlp_modules
+                and target_parameters is None
+                and is_moe_model(model)
+                and (
+                    not finetune_attention_modules
+                    or (not _auto_targets and set(target_modules) <= _MOE_BROAD_MLP_TARGETS)
+                )
             )
+
+        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
+            try:
+                target_modules = get_peft_regex(
+                    model,
+                    finetune_vision_layers = finetune_vision_layers,
+                    finetune_language_layers = finetune_language_layers,
+                    finetune_attention_modules = finetune_attention_modules,
+                    finetune_mlp_modules = finetune_mlp_modules,
+                    **_audio_kwargs,
+                )
+            except RuntimeError as error:
+                if not _only_stacked_experts(error):
+                    raise
+                _missing_mlp = str(error)
+                _expert_leaves = ["gate_proj", "up_proj", "down_proj", "w1", "w2", "w3"]
+                target_modules = native_expert_only_regex(model, _expert_leaves) or []
             _target_modules_auto_regex = True
         else:
             assert type(target_modules) in (list, tuple, str)
@@ -7612,14 +7636,18 @@ class FastBaseModel:
                         target_modules = list(target_modules),
                         **_audio_kwargs,
                     )
-                except RuntimeError:
+                except RuntimeError as error:
                     # Mixtral's [w1, w2, w3]: block_sparse_moe has no MLP tag, so Zoo matches nothing.
                     expert_regex = None
                     if finetune_language_layers and finetune_mlp_modules:
                         expert_regex = native_expert_only_regex(model, target_modules)
-                    if expert_regex is None:
+                    if expert_regex is not None:
+                        target_modules = expert_regex
+                    elif _only_stacked_experts(error):
+                        _missing_mlp = str(error)
+                        target_modules = []
+                    else:
                         raise
-                    target_modules = expert_regex
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
             else:
@@ -7766,6 +7794,8 @@ class FastBaseModel:
         target_parameters = _target_parameters_in_layers(
             model, target_parameters, layers_to_transform, layers_pattern
         )
+        if _missing_mlp and not target_parameters and not target_modules:
+            raise RuntimeError(_missing_mlp)
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them by the expert index.
             layers_to_transform = layers_pattern = None

@@ -254,6 +254,7 @@ import {
   SIMPLE_TOOLS,
   VERBS,
   pairOf,
+  pairOnTop,
   tabOf,
 } from "./simple/tools";
 import { SimpleVoices, UnsavedClip } from "./simple/voices";
@@ -380,6 +381,10 @@ const NOT_MAKING: readonly WallPending[] = [];
 const READY_MADE = STARTERS.speak[0];
 const ANY_LANGUAGE_STT = `${AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF`;
 const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
+const keepSide = (tool: SimpleTool) => {
+  if (pairOf(tool))
+    useSimpleMode.setState(({ sides }) => ({ sides: { ...sides, [tabOf(tool)]: tool } }));
+};
 const focusText = (tool: AudioWorkflowId) =>
   setTimeout(() => {
     const id = tool === "edit" ? EDIT_CHANGES_FIELD_ID : MAIN_FIELD;
@@ -423,12 +428,12 @@ export function AudioPage({
   toolRef.current = toolKey;
   const transcriptWaits = useRef(false);
   const sttFetchStopped = useRef(() => {});
+  const voicesOpen = useVoicesPage(({ open }) => open);
+  const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
-    if (pairOf(toolKey))
-      useSimpleMode.setState(({ sides }) => ({
-        sides: { ...sides, [tabOf(toolKey)]: toolKey },
-      }));
-  }, [toolKey]);
+    // The page starts on speak and Voices runs on it: neither is a side anyone picked.
+    if (chosen && !voicesOpen) keepSide(toolKey);
+  }, [toolKey, voicesOpen, chosen]);
   const { rootStyle: railRootStyle } = useMediaRailWidth("audio");
   const tourSteps = useMemo(
     () => buildAudioTourSteps(pageWorkflow === "transcribe"),
@@ -1416,7 +1421,6 @@ export function AudioPage({
   useEffect(() => {
     if (!transcribeRepo && firstHere) setLastSttRepo(firstHere);
   }, [transcribeRepo, firstHere, setLastSttRepo]);
-  const voicesOpen = useVoicesPage(({ open }) => open);
   const setVoicesOpen = showVoices;
   const [voiceLine, setVoiceLine] = useState("");
   const [asks, setAsks] = useState<Partial<Record<SimpleTool, "choose" | "run">>>({});
@@ -2457,6 +2461,7 @@ export function AudioPage({
     },
     value: wallOpen ? "" : tabOf(pageTool),
     onPick: (id: string) => {
+      if (!voicesOpen) keepSide(toolKey);
       const pair = pairOf(id as PageTool);
       openTool(pair ? (useSimpleMode.getState().sides[id] ?? pair[0].id) : id);
     },
@@ -2931,7 +2936,7 @@ export function AudioPage({
         <PickSound
           clips={clips}
           voices={slot.voices}
-          className={pairOf(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
+          className={pairOf(toolKey) && !pairOnTop(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
           onPick={(next) => slot.handle.current?.pick(next)}
         />
       )}

@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from state.tool_policy import tools_force_disabled
 from studio_mcp import profile
@@ -28,6 +28,7 @@ from studio_mcp.outputs import (
 )
 from studio_mcp.progress import with_heartbeat
 from studio_mcp.tools import READ_ONLY, WRITES, integer, number, opt_text, present, route_json
+from utils.lazy_model import BaseModel
 
 MAX_EMBED_INPUTS = 2048
 DEFAULT_TOP_K = 10
