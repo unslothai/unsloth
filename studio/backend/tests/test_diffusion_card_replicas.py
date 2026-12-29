@@ -936,12 +936,41 @@ def test_forced_copies_leave_a_layer_split_model_alone(monkeypatch):
     for t in threads:
         t.join(5)
     assert _until(lambda: pool.lanes[0].status not in ("idle", "spawning"))
-    assert primary(prompt = "c")["images"] == [
-        "c"
-    ]  # fails on the first card once the split is undone
+    assert primary(prompt = "c")["images"] == ["c"]
     assert [o["image_card"] for o in out] == ["cuda:0"] * 2 and rig.started == 0
-    assert pool.lanes[0].status == "refused" and "both cards" in pool.lanes[0].reason
+    assert pool.lanes[0].status == "refused" and "needs cuda:1" in pool.lanes[0].reason
     assert ls.is_layer_split(pipe.transformer)
+
+
+@pytest.mark.parametrize("split_on", ["pipe", "transformer", "transformer_2", None])
+def test_only_the_cards_of_a_layer_split_are_refused_a_copy(monkeypatch, split_on):
+    from core.inference import diffusion_layer_split as ls
+    from core.inference import diffusion_layer_split_plan as lsp
+    from core.inference import diffusion_multigpu as mg
+
+    cr = _cr()
+
+    class Pipe:
+        transformer, transformer_2 = torch.nn.Linear(2, 2), torch.nn.Linear(2, 2)
+
+    pipe = Pipe()
+    split = types.SimpleNamespace(cards = (0, 1))
+    if split_on == "pipe":
+        monkeypatch.setitem(lsp._APPLIED, pipe, split)
+    elif split_on:
+        denoiser = getattr(pipe, split_on)
+        denoiser.__dict__[lsp._RECORD_ATTR] = split
+        denoiser.__dict__[ls._SPLIT_ATTR + "_root"] = object()
+    else:
+        monkeypatch.setitem(
+            mg._PLACEMENTS,
+            pipe,
+            {"primary": "cuda:0", "secondary": "cuda:1", "moved": ["text_encoder", "vae"]},
+        )
+    plan = cr.ReplicaLoadPlan(0, (1, 2), "on", "forced")
+    pool = cr.ImageReplicaPool(None, types.SimpleNamespace(pipe = pipe), plan, KLEIN, 1)
+    fits = {lane.ordinal: pool._price_lane(lane, None).fits for lane in pool.lanes}
+    assert fits == {1: split_on is None, 2: True}
 
 
 def test_collapse_is_a_no_op_when_nothing_is_on_that_card():
