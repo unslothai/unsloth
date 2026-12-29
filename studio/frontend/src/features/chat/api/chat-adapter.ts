@@ -71,6 +71,7 @@ import {
 import { isTranslationHeldSlot, isTranslationOnlyRepo } from "@/lib/translation-models";
 import { isOtherCacheSnapshot } from "@/features/model-picker/inventory/local-cache-snapshot";
 import {
+  type PerModelConfig,
   isServedByLlamaCpp,
   resumesThought,
   isServedByMlx,
@@ -122,6 +123,7 @@ import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
+import { threadOfChat } from "../side-chat-return";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import { takeTemporaryChatDraft } from "../utils/temporary-chat-draft";
 import {
@@ -147,7 +149,8 @@ import {
   mcpUiReplayImages,
 } from "../mcp-apps/mcp-ui";
 import { isMcpToolName } from "../utils/mcp-tool-name";
-import { parseNetworkRequest, userNamedHost } from "../utils/network-request";
+import { parseNetworkRequest } from "../utils/network-request";
+import { userTypedHost } from "../utils/typed-sites";
 import { userMessageIdRequestField } from "../utils/rewind";
 import {
   type McpImage,
@@ -170,6 +173,7 @@ import {
   type SearchImagesToolResult,
 } from "../search-images/search-images";
 import {
+  STRATA_CATALOG_REPO,
   engineForModel,
   loadPathForEngine,
   templateOverrideForEngine,
@@ -349,6 +353,7 @@ import {
   reasoningEffortOnLoad,
   reasoningIsOn,
   researchReasoningRequested,
+  thinkingIsOff,
   externalMaxOutputTokensNeedsConnectionCap,
   externalStopWindow,
   externalRequestMaxTokens,
@@ -579,6 +584,7 @@ import {
   getInferenceStatus,
   listCachedGguf,
   listCachedModels,
+  listCachedStrataModels,
   listGgufVariants,
   LoadModelError,
   loadModel,
@@ -3051,6 +3057,7 @@ type AutoLoadCandidate = {
   maxSeqLength: number;
   successLabel: string;
   label?: string;
+  strataConfig?: PerModelConfig;
 };
 
 function autoLoadCandidateKey(
@@ -3540,6 +3547,7 @@ type AutoLoadSource = {
   sizeBytes: number;
   maxSeqLength: number;
   listVariants: (() => Promise<GgufVariantDetail[]>) | null;
+  strata?: { quant: string; config: PerModelConfig };
 };
 
 // NFC because macOS returns decomposed names.
@@ -3564,6 +3572,15 @@ function buildAutoLoadSources(
   signal?: AbortSignal,
 ): AutoLoadSource[] {
   const sources: AutoLoadSource[] = [];
+  const variantsFor = (id: string, localPath: string) => {
+    let variants: Promise<GgufVariantDetail[]> | undefined;
+    return () =>
+      (variants ??= listGgufVariants(id, undefined, {
+        preferLocalCache: true,
+        localPath,
+        signal,
+      }).then((response) => response.variants));
+  };
   for (const repo of ggufRepos) {
     sources.push({
       kind: "gguf",
@@ -3571,12 +3588,7 @@ function buildAutoLoadSources(
       loadId: repo.load_id || repo.repo_id,
       sizeBytes: repo.size_bytes,
       maxSeqLength: 0,
-      listVariants: () =>
-        listGgufVariants(repo.repo_id, undefined, {
-          preferLocalCache: true,
-          localPath: repo.load_id || repo.cache_path,
-          signal,
-        }).then((response) => response.variants),
+      listVariants: variantsFor(repo.repo_id, repo.load_id || repo.cache_path),
     });
   }
   for (const repo of modelRepos) {
@@ -3600,14 +3612,7 @@ function buildAutoLoadSources(
         row.source === "hf_cache" && row.model_id ? row.model_id : undefined,
       sizeBytes: row.size_bytes ?? 0,
       maxSeqLength: isGguf ? 0 : safetensorsMaxSeqLength,
-      listVariants: needsVariant
-        ? () =>
-            listGgufVariants(row.path, undefined, {
-              preferLocalCache: true,
-              localPath: row.path,
-              signal,
-            }).then((response) => response.variants)
-        : null,
+      listVariants: needsVariant ? variantsFor(row.path, row.path) : null,
     });
   }
   return sources;
@@ -3682,6 +3687,10 @@ async function resolveAutoLoadCandidate(
       : `Loaded ${label}`,
     label,
   });
+  if (source.strata) {
+    const candidate = { ...build(source.strata.quant), strataConfig: source.strata.config };
+    return isSkipped(candidate) ? null : candidate;
+  }
   if (!source.listVariants) {
     const variants =
       source.kind === "model" && rememberedVariant
@@ -4089,8 +4098,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   const loadFailure: {
     current: { label: string; detail: string; blamesModel: boolean } | null;
   } = { current: null };
-  // A fallback for a failed last used model must say so, not replace it (#18002).
+  // A stand-in must report the miss and preserve the last used model (#18002).
   const rememberedMiss: { current: string | null } = { current: null };
+  const unavailableNote = lastLoaded
+    ? `Your last used model ${failureLabelFor(lastLoaded)} is unavailable locally.`
+    : null;
 
   let autoLoadCancelled = false;
 
@@ -4186,6 +4198,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const readLocal = () =>
       resolveInitialConfig(candidate.id, candidate.ggufVariant).config;
     const config =
+      candidate.strataConfig ??
       (await resolvePickConfig(
         modelPath,
         candidate.id,
@@ -4326,6 +4339,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const request: LoadModelRequest = {
       model_path: requestPath,
       engine,
+      ...(engine === "strata" ? { strata_local_only: true } : {}),
       engine_precision: config.enginePrecision ?? "auto",
       engine_parallelism: config.engineParallelism ?? "tensor",
       ...engineLaunchFieldsFromParams(config),
@@ -4563,7 +4577,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       modelsSettled.status === "fulfilled" ? modelsSettled.value : [];
     const localRows =
       localSettled.status === "fulfilled" ? localSettled.value.models : [];
-    const inventoryIncomplete = inventory.some((r) => r.status === "rejected");
+    let inventoryIncomplete = inventory.some((r) => r.status === "rejected");
     // Only managed-cache lookups: /api/hub/local also reports hf_cache rows.
     const cachedInventoryFailed =
       ggufSettled.status === "rejected" || modelsSettled.status === "rejected";
@@ -4598,9 +4612,47 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       lastLoaded,
     );
 
+    if (
+      lastLoaded?.kind === "gguf" &&
+      lastLoaded.ggufVariant &&
+      normalizeTarget(lastLoaded.id) === STRATA_CATALOG_REPO
+    ) {
+      const { id, ggufVariant } = lastLoaded;
+      const readLocal = () => resolveInitialConfig(id, ggufVariant).config;
+      const config = await resolvePickConfig(id, id, ggufVariant, readLocal);
+      if (config?.engine === "strata") {
+        const cached = await listCachedStrataModels(options?.abortSignal).catch(() => {
+          inventoryIncomplete = true;
+          hadNonTrustFailure = true;
+          return [];
+        });
+        options?.abortSignal?.throwIfAborted();
+        const row = cached.find(
+          ({ repo_id, quant }) =>
+            normalizeTarget(repo_id) === STRATA_CATALOG_REPO && sameVariant(quant, ggufVariant),
+        );
+        if (row) {
+          sources.unshift({
+            id,
+            loadId: row.repo_id,
+            kind: "gguf",
+            sizeBytes: 0,
+            maxSeqLength: 0,
+            listVariants: null,
+            strata: { quant: row.quant, config },
+          });
+        }
+      }
+    }
+
     const remembered = rememberedSources(sources, lastLoaded);
+    const wantedVariant = lastLoaded?.ggufVariant ?? null;
+    const attempts = [
+      ...(wantedVariant ? [...remembered].map((source) => ({ source, exactVariant: true })) : []),
+      ...sources.map((source) => ({ source, exactVariant: false })),
+    ];
     const candidateResolvedFor = new Set<string>();
-    for (const source of sources) {
+    for (const { source, exactVariant } of attempts) {
       if (
         autoLoadCancelled ||
         loadAttempts >= MAX_AUTO_LOAD_ATTEMPTS ||
@@ -4608,10 +4660,14 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ) {
         break;
       }
-      const sourceKey = autoLoadSourceKey(source);
+      const sourceKey = `${exactVariant}:${autoLoadSourceKey(source)}`;
       if (candidateResolvedFor.has(sourceKey)) continue;
       const isRemembered = remembered.has(source);
+      const matchesVariant = (entry: AutoLoadCandidate): boolean =>
+        (entry.ggufVariant === null && entry.kind === "gguf" && !source.listVariants) ||
+        sameVariant(entry.ggufVariant, wantedVariant);
       const isTried = (entry: AutoLoadCandidate): boolean =>
+        (exactVariant && !matchesVariant(entry)) ||
         skippedAutoLoadCandidates.has(
           autoLoadCandidateKey(
             entry.kind,
@@ -4627,7 +4683,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         ) {
           const candidate = await resolveAutoLoadCandidate(
             source,
-            isRemembered ? (lastLoaded?.ggufVariant ?? null) : null,
+            isRemembered ? wantedVariant : null,
             isTried,
             isRemembered &&
               lastLoaded &&
@@ -4638,13 +4694,12 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           options?.abortSignal?.throwIfAborted();
           if (!candidate) break;
           candidateResolvedFor.add(sourceKey);
+          const isRememberedCandidate = isRemembered && (!wantedVariant || matchesVariant(candidate));
           updateAutoLoadToast(
-            isRemembered ? "Loading last used model…" : "Loading a model…",
+            isRememberedCandidate ? "Loading last used model…" : "Loading a model…",
             failureLabelFor(candidate),
           );
-          const isRememberedCandidate =
-            isRemembered &&
-            sameVariant(candidate.ggufVariant, lastLoaded?.ggufVariant ?? null);
+          if (!isRememberedCandidate) rememberedMiss.current ??= unavailableNote;
           const failuresBefore = loadFailure.current;
           const noteRememberedMiss = (): void => {
             if (!isRememberedCandidate || rememberedMiss.current !== null) {
@@ -4718,6 +4773,13 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       return { loaded: false, blockedByTrustRemoteCode: false };
     }
 
+    if (
+      lastLoaded?.kind !== "gguf" ||
+      normalizeTarget(lastLoaded.id) !== DEFAULT_CHAT_MODEL_REPO.toLowerCase() ||
+      (wantedVariant && !sameVariant(wantedVariant, DEFAULT_CHAT_MODEL_VARIANT))
+    ) {
+      rememberedMiss.current ??= unavailableNote;
+    }
     try {
       const rt = useChatRuntimeStore.getState();
       if (rt.selectedGpuIds != null) {
@@ -5206,6 +5268,7 @@ export function createOpenAIStreamAdapter(
           : undefined;
       const sideContext = options.side?.context() ?? [];
       const mainMessages = options.side?.messages() ?? [];
+      const mainThreadId = (options.side && threadOfChat(options.side.chat())) ?? undefined;
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
         : undefined;
@@ -5750,7 +5813,7 @@ export function createOpenAIStreamAdapter(
       // Single chat also runs as "base", so require pairId.
       const comparePane = options.pairId ? options.modelType : undefined;
       runtime = withComparePaneQwenSampling(
-        withComparePaneReasoning(runtime, comparePane),
+        withComparePaneReasoning(runtime, comparePane, options.pairId),
         comparePane,
       );
       if (!queuedRunSettings || options.pairId)
@@ -5856,6 +5919,38 @@ export function createOpenAIStreamAdapter(
       }
       const externalProvider =
         externalRouting.kind === "external" ? externalRouting.provider : null;
+      const externalReasoningCaps: ReturnType<
+        typeof getExternalReasoningCapabilities
+      > =
+        externalSelection && externalProvider
+          ? getExternalReasoningCapabilities(
+              externalProvider.providerType,
+              externalSelection.modelId,
+              {
+                id: externalProvider.id,
+                isReasoningProvider: externalProvider.isReasoningModel === true,
+                baseUrl: externalProvider.baseUrl ?? null,
+                apiType: externalProvider.apiType,
+                reasoningConfig: externalProvider.reasoningConfig,
+              },
+            )
+          : {
+              supportsReasoning: runtime.supportsReasoning,
+              reasoningStyle: runtime.reasoningStyle,
+              reasoningAlwaysOn: false,
+              supportsReasoningOff: false,
+              reasoningEffortLevels: ["low", "medium", "high"] as const,
+            };
+      if (
+        isExternalRequest &&
+        thinkingIsOff({
+          ...runtime,
+          ...externalReasoningCaps,
+          reasoningEffortDefault: externalReasoningCaps.fallbackEffort ?? null,
+        })
+      ) {
+        runtime = { ...runtime, preserveThinking: false };
+      }
       const providerCompactionTargetConnectionKey =
         providerCompactionConnectionKey(
           externalProvider?.id,
@@ -7251,28 +7346,6 @@ export function createOpenAIStreamAdapter(
         reasoningEffortLevels,
         reasoningEffortDefault,
       } = runtime;
-      const externalReasoningCaps: ReturnType<
-        typeof getExternalReasoningCapabilities
-      > =
-        externalSelection && externalProvider
-          ? getExternalReasoningCapabilities(
-              externalProvider.providerType,
-              externalSelection.modelId,
-              {
-                id: externalProvider.id,
-                isReasoningProvider: externalProvider.isReasoningModel === true,
-                baseUrl: externalProvider.baseUrl ?? null,
-                apiType: externalProvider.apiType,
-                reasoningConfig: externalProvider.reasoningConfig,
-              },
-            )
-          : {
-              supportsReasoning,
-              reasoningStyle,
-              reasoningAlwaysOn: false,
-              supportsReasoningOff: false,
-              reasoningEffortLevels: ["low", "medium", "high"] as const,
-            };
       const externalReasoningEnabled =
         !externalReasoningCaps.supportsReasoningOff ? true : reasoningEnabled;
       type RequestReasoningEffort = Extract<
@@ -7810,7 +7883,7 @@ export function createOpenAIStreamAdapter(
                             ...(ragEnabled && ragSource.type === "kb"
                               ? kbRagScope(ragSource)
                               : ragEnabled && resolvedThreadId
-                                ? { thread_id: resolvedThreadId }
+                                ? { thread_id: resolvedThreadId, main_thread_id: mainThreadId }
                                 : {}),
                             ...(projectRagEnabled && ragProjectId
                               ? { project_id: ragProjectId }
@@ -8017,7 +8090,7 @@ export function createOpenAIStreamAdapter(
                           ...(ragEnabled && ragSource.type === "kb"
                             ? kbRagScope(ragSource)
                             : ragEnabled && resolvedThreadId
-                              ? { thread_id: resolvedThreadId }
+                              ? { thread_id: resolvedThreadId, main_thread_id: mainThreadId }
                               : {}),
                           ...(projectRagEnabled && ragProjectId
                             ? { project_id: ragProjectId }
@@ -8708,7 +8781,7 @@ export function createOpenAIStreamAdapter(
                   const request = parseNetworkRequest(toolEvent.network_request);
                   if (
                     request?.kind === "website" &&
-                    userNamedHost(request.host, userTexts(survivingMessages).join("\n"))
+                    userTypedHost(request.host, survivingMessages)
                   ) {
                     void resolveNetworkRequest(request.sessionId, request.id, "allow").catch(
                       () => undefined,

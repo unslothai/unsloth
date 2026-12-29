@@ -5128,7 +5128,7 @@ export const cs = {
         automatic: "Automatická",
         restore: "Obnovit",
         restoreTitle: "Obnovit tuto zálohu?",
-        restoreDescription: "Při příštím spuštění Unsloth nahradí vaše chaty, soubory a nastavení. Soubory se obnoví do výchozích složek. Původní soubory ve vlastních složkách zůstanou na místě.",
+        restoreDescription: "Při příštím spuštění Unsloth nahradí vaše chaty, soubory a nastavení. Soubory se obnoví do výchozích složek. Původní soubory ve vlastních složkách zůstanou na místě. Přísnější omezení na tomto počítači, například u schvalování a webů, zůstanou.",
         pending: "Pro obnovení zálohy {name} restartujte Unsloth.",
         cancelRestore: "Zrušit obnovení",
         restored: "Záloha {name} byla obnovena. Vaše dřívější data jsou ve složce {folder}. Soubory z vlastních složek zůstaly na původním místě.",

@@ -123,6 +123,9 @@ class LoadRequest(BaseModel):
     engine_mtp: Literal["auto", "on", "off"] = Field(
         "auto", description = "Strata's draft layer (strata launch --mtp)."
     )
+    strata_local_only: bool = Field(
+        False, description = "Use only local model weights for a Strata catalog load."
+    )
     engine_parallel_requests: Optional[int] = Field(
         None,
         ge = 1,
@@ -3736,10 +3739,10 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] Hidden RAG retrieval scope for the search_knowledge_base "
-            "tool: {kb_id?, kb_ids?, thread_id?, default_top_k?, mode?, autoinject?, "
-            "autoinject_min_score?}. Candidate pools and the RRF constant come from "
-            "server config. The model never sees this; the server resolves which "
-            "documents to search."
+            "tool: {kb_id?, kb_ids?, thread_id?, main_thread_id?, default_top_k?, mode?, "
+            "autoinject?, autoinject_min_score?}. main_thread_id is the chat a side chat is "
+            "beside. Candidate pools and the RRF constant come from server config. The model "
+            "never sees this; the server resolves which documents to search."
         ),
     )
     cancel_id: Optional[str] = Field(

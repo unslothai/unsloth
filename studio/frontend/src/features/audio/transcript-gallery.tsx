@@ -37,7 +37,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SmallButton } from "./simple/look";
+import { LoadFailed, SmallButton } from "./simple/look";
 import { SimpleTranscripts } from "./simple/transcript-list";
 import { downloadTranscript } from "./transcript-download";
 import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
@@ -178,6 +178,7 @@ export function TranscriptGallery({
   const sort = useCreateView((state) => state.sorts.audio);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [copyLoad, setCopyLoad] = useState<CopyLoad | null>(null);
   const [archivedIds, setArchivedIds] = useState<readonly string[]>([]);
@@ -205,6 +206,7 @@ export function TranscriptGallery({
         if (ticket !== generation.current) return;
         setRecords(page.transcripts);
         setCursor(page.next_cursor);
+        setFailed(false);
         if (page.transcripts.length > 0) setArchivedIds([]);
         else if (!(archived || search))
           void listTranscripts(true).then(
@@ -217,6 +219,7 @@ export function TranscriptGallery({
         // Rows and cursor belong to the view just left; keeping them mislabels and mispages.
         setRecords([]);
         setCursor(null);
+        setFailed(true);
         toast.error(
           error instanceof Error ? error.message : "Could not load transcripts.",
         );
@@ -374,7 +377,17 @@ export function TranscriptGallery({
   const hasArchived = archivedIds.some((id) => !leaving.includes(id));
   const listShown =
     listed && (others.length > 0 || cursor || archived || hasArchived || query !== "");
-  const rows = listShown && (
+  const rows = listed && failed ? (
+    <LoadFailed
+      busy={loading}
+      onRetry={() => {
+        setLoading(true);
+        void refresh();
+      }}
+    >
+      Could not load your transcripts.
+    </LoadFailed>
+  ) : listShown && (
     <SimpleTranscripts
       records={others}
       query={query}
