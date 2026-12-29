@@ -153,7 +153,6 @@ def _weights_on_card_mib(owner: str, need: dict, gpu: int) -> int:
 
 
 def _streamed_encoder_mib(state: Any, need: dict) -> int:
-    """MiB of the priced text encoders that the diffusers loader keeps in RAM."""
     priced = getattr(need, "text_encoder_mib", None)
     if not priced:
         return 0
