@@ -13,11 +13,11 @@ import {
   aggregate,
   familyOf,
   fmtRate,
-  modelShort,
   ranToEnd,
   tuneVerdict,
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
+import { BENCH_CARD, HAIRLINE } from "./bench-ui";
 import { useFamilyColors } from "./family-colors";
 
 export function TuneVerdictCard({
@@ -52,15 +52,15 @@ export function TuneVerdictCard({
   const args = variant?.load.llama_extra_args ?? [];
 
   return (
-    <section className="corner-squircle relative flex flex-col gap-5 rounded-3xl bg-card p-6 ring-1 ring-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)]">
-      <div className="relative flex flex-wrap items-end justify-between gap-5">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-ui-11 font-medium tracking-nav text-muted-foreground">
+    <section className={cn(BENCH_CARD, "flex flex-col gap-4 p-5")}>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex min-w-0 flex-1 basis-72 flex-col gap-1">
+          <span className="text-ui-12 text-muted-foreground">
             {finished ? "Auto-tune picked" : "Leading so far"}
           </span>
-          <span className="flex items-center gap-2.5 font-heading text-ui-25 font-semibold tracking-[-0.02em] text-foreground">
+          <span className="flex items-center gap-2.5 font-heading text-ui-21 font-semibold leading-tight tracking-[-0.02em] text-foreground">
             <span
-              className="size-3 shrink-0 rounded-[4px]"
+              className="size-2.5 shrink-0 rounded-[3px]"
               style={{ background: color }}
               aria-hidden={true}
             />
@@ -90,64 +90,26 @@ export function TuneVerdictCard({
         <Button
           onClick={() => void applyToChat(run)}
           disabled={!finished || busy || Boolean(live)}
-          className={cn("h-10 gap-2 rounded-full px-5", busy && "opacity-80")}
+          className={cn("gap-2 px-4", busy && "opacity-80")}
         >
           <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-4" />
           {busy ? "Reloading chat…" : "Apply to chat"}
         </Button>
       </div>
-      {variant && (
-        <dl className="relative grid grid-cols-2 gap-x-6 gap-y-1.5 text-ui-12 sm:grid-cols-4">
-          <Row
-            label="Speculative Decoding"
-            value={String(variant.load.speculative_type ?? "auto")}
-          />
-          <Row
-            label="Draft Tokens"
-            value={
-              variant.load.spec_draft_n_max == null
-                ? "auto"
-                : String(variant.load.spec_draft_n_max)
-            }
-          />
-          <Row
-            label="Extra Arguments"
-            value={args.length ? args.join(" ") : "none"}
-            mono={args.length > 0}
-          />
-          <Row
-            label="Model"
-            value={modelShort(run.config.tuneModel ?? run.model)}
-          />
-        </dl>
+      {args.length > 0 && (
+        <p
+          className={cn(
+            "-mx-5 truncate border-t px-5 pt-4 text-ui-12 text-muted-foreground",
+            HAIRLINE,
+          )}
+          title={args.join(" ")}
+        >
+          Extra arguments{" "}
+          <code className="font-mono text-ui-11p5 text-foreground/90">
+            {args.join(" ")}
+          </code>
+        </p>
       )}
     </section>
-  );
-}
-
-function Row({
-  label,
-  value,
-  mono,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-}): ReactElement {
-  return (
-    <div className="flex min-w-0 flex-col">
-      <dt className="text-ui-10p5 font-medium uppercase tracking-[0.05em] text-muted-foreground/70">
-        {label}
-      </dt>
-      <dd
-        className={cn(
-          "truncate text-foreground/90",
-          mono && "font-mono text-ui-11p5",
-        )}
-        title={value}
-      >
-        {value}
-      </dd>
-    </div>
   );
 }

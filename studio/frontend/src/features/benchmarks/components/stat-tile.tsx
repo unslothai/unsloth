@@ -3,30 +3,58 @@
 
 import { cn } from "@/lib/utils";
 import type { ReactElement, ReactNode } from "react";
-import { BENCH_CARD } from "./bench-ui";
+
+/** One card, a hairline between its tiles: the API monitor's stat strip. */
+export function StatStrip({
+  children,
+}: {
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <div className="@container/stats">
+      <div className="elevated-card grid grid-cols-1 overflow-hidden bg-card @sm/stats:auto-cols-fr @sm/stats:grid-flow-col @sm/stats:grid-cols-none">
+        {children}
+      </div>
+    </div>
+  );
+}
 
 export function StatTile({
   label,
   value,
+  unit,
   detail,
+  detailTitle,
 }: {
   label: string;
   value: ReactNode;
+  unit?: string;
   detail?: ReactNode;
+  detailTitle?: string;
 }): ReactElement {
   return (
-    <div className={cn(BENCH_CARD, "flex min-w-0 flex-col gap-1.5 px-5 py-4")}>
-      <span className="text-ui-11 font-medium tracking-nav text-muted-foreground">
-        {label}
-      </span>
-      <span className="truncate font-heading text-ui-21 font-semibold leading-tight tracking-[-0.02em] tabular-nums text-foreground">
-        {value}
-      </span>
-      {detail && (
-        <span className="truncate text-ui-11 text-muted-foreground">
-          {detail}
+    <div className="flex min-w-0 flex-col gap-0.5 border-border/60 px-5 py-4 not-first:border-t @sm/stats:not-first:border-l @sm/stats:not-first:border-t-0 dark:border-background @max-lg/stats:px-4 @max-sm/stats:grid @max-sm/stats:grid-cols-[minmax(0,1fr)_auto] @max-sm/stats:gap-x-3 @max-sm/stats:py-3">
+      <span className="truncate text-ui-12 text-muted-foreground">{label}</span>
+      <span className="flex min-w-0 items-baseline gap-1 @max-sm/stats:row-span-2 @max-sm/stats:self-center">
+        <span
+          className={cn(
+            "truncate font-heading text-ui-21 font-semibold leading-tight tracking-[-0.02em] tabular-nums text-foreground",
+          )}
+        >
+          {value}
         </span>
-      )}
+        {unit && (
+          <span className="shrink-0 text-ui-12 text-muted-foreground">
+            {unit}
+          </span>
+        )}
+      </span>
+      <span
+        className="min-h-[1lh] truncate text-ui-11p5 text-muted-foreground"
+        title={detailTitle}
+      >
+        {detail}
+      </span>
     </div>
   );
 }
