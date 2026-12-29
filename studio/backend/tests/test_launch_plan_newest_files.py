@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The daily check of the model files: only a changed launch may turn it red, never the Hub."""
-
 from __future__ import annotations
 
 import http.client
@@ -106,7 +104,6 @@ def test_a_short_hiccup_is_read_again(hub, fault):
 def test_a_long_outage_warns_and_keeps_the_stored_files(hub, fault, before, capsys):
     if fault == "range_ignored" and not before:
         pytest.skip("listings are read whole")
-    # A server that ignores the range would send the whole model.
     hub.faults = [None] * before + [HICCUPS.get(fault, lambda: Answer(GGUF, 200))]
     assert hub.newest() == 0
     assert hub.saved == []

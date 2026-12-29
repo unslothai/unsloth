@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regenerate the header-only GGUF fixtures (needs network). CI runs only ``--newest``, daily."""
 
 from __future__ import annotations
 
@@ -139,8 +138,7 @@ SIDECAR_VARIANTS = {
     ),
 }
 
-# Files that were uploaded again under the same name. Users keep the older ones, so the tables hold
-# both, each in its own folder. key -> (base key, revision, folder suffix).
+# Re-uploaded files: users keep the older ones, so the tables hold both, each in its own folder.
 NEWER_FILES = {
     "qwen4_35b_a3b_iq3xxs_v35": ("qwen4_35b_a3b_iq3xxs", "b068eecc", "__v35"),
     "qwen4_35b_a3b_q4kxl_v35": ("qwen4_35b_a3b_q4kxl", "b068eecc", "__v35"),
@@ -263,7 +261,6 @@ class _HubAway(Exception):
     """The Hub did not answer properly, which says nothing about the files."""
 
 
-# Anonymous rate limits last up to 5 minutes. The workflow stops the job after 40.
 _WAITS = (5, 15, 45, 90, 180)
 _GIVE_UP_AFTER = 900
 _NOT_A_HICCUP = {400, 401, 404, 410}
@@ -274,7 +271,6 @@ def _fetch(
     headers = None,
     until = None,
 ):
-    """Read ``url``, again after a hiccup; ``until`` (time.monotonic) bounds all reads together."""
     until = until or time.monotonic() + _GIVE_UP_AFTER
     req = urllib.request.Request(url, headers = headers or {})
     tok = os.environ.get("HF_TOKEN")
@@ -410,7 +406,6 @@ def _swap_newest(manifest, blobs):
 
 
 def newest() -> int:
-    """Swap in the headers of files that changed on the Hub since; the golden table then shows what moves."""
     manifest, blobs = _committed()
     try:
         _swap_newest(manifest, blobs)
@@ -422,7 +417,6 @@ def newest() -> int:
 
 
 def main() -> int:
-    """Fetch every header; ``--add`` fetches only new entries, ``--newest`` only files that changed."""
     if "--newest" in sys.argv[1:]:
         return newest()
     from huggingface_hub import HfApi

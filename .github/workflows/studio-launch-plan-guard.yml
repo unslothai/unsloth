@@ -65,8 +65,6 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_launch_plan_guard.py -v --tb=short -p no:cacheprovider
 
-  # Red: the newest release, or model files uploaded again, start models differently from golden.txt.
-  # Release: renew with make_release.py. Files: add them to NEWER_FILES, make_fixtures.py --add. Then _launch_plan_harness.py --regen.
   newest-release:
     name: launch plans with the newest ${{ matrix.newest }}
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

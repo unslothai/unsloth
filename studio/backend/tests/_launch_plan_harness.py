@@ -604,8 +604,6 @@ PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
-# 12 GB cards with the desktop elsewhere, as nvidia-smi shows them on Linux: RTX 3060 11905 to 11962 MiB free, RTX 4070 11900.
-# No card seen so far had 12050; from about 11970 the UD-IQ3_XXS of 2026-12-28 reads 2048 at a time.
 for _free in (11905, 11962, 12050):
     for _slots in (1, 2):
         PROFILES[f"near_empty_f{_free}" + ("_np2" if _slots == 2 else "")] = {
@@ -918,7 +916,6 @@ def cells(full = None):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, f"x4_used{used}")
     for model in ("qwen4_35b_a3b_q8kxl", "qwen4_35b_a3b_q8kxl_v35"):
         add("cuda-linux", model, 40, 3, 64, "x4_np4_used1792")
-    # The files of 2026-12-28 beside the older ones, which many users keep.
     for model in ("qwen4_35b_a3b_iq3xxs_v35", "qwen4_35b_a3b_q4kxl_v35"):
         for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
             for vram in (8, 10, 12, 16, 24, 32):

@@ -172,7 +172,6 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
 
 @pytest.mark.parametrize("files", ["", "_v35"])
 def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, files):
-    # An empty RTX 3060 shows 11905 to 11962 MiB free, an RTX 4070 11900: no card seen so far reads 2048 at a time.
     card = {"total_mib": 12288, "width": 16, "avail_mib": 57 * 1024}
     profiles = {
         "empty_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 11962},
@@ -187,7 +186,6 @@ def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, 
     assert more[0]["env_added"] == empty[0]["env_added"]
     for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
         assert name in more[0]["env_added"], name
-        # Not measured there.
         assert name not in rtx40[0]["env_added"], name
 
 
