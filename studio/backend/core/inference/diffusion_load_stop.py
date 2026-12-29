@@ -62,10 +62,10 @@ def load_stop_scope(check: Callable[[], None]) -> Iterator[None]:
         yield
         return
     _stop_in_from_pretrained()
+    _stop_in_module_moves()
     scope = _Scope(check)
     token = _SCOPE.set(scope)
     try:
-        _stop_in_module_moves()
         yield
     finally:
         # a worker holding this context must not see a later unload as its cancel
