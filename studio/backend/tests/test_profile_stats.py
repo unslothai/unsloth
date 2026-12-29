@@ -2150,6 +2150,48 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         assert profile_stats_db.export_usage_csv() == csv_before
 
 
+def test_reimporting_the_external_prefix_keeps_studio_replies(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(
+            conn,
+            "external",
+            "m",
+            [(start, _metadata(100, 50)), (start + timedelta(seconds = 20), _metadata(100, 50))],
+        )
+        conn.commit()
+    thread = studio_db.get_chat_thread("external")
+    prefix = studio_db.list_chat_messages("external")[:2]
+    before = _usage_view()
+    studio_db.clear_chat_history()
+    studio_db.lift_chat_thread_tombstones(["external"])
+    studio_db.upsert_chat_thread(thread)
+    studio_db.sync_chat_messages("external", prefix)
+    assert _usage_view() == before
+    assert compute_profile_stats(days = 7)["longestChat"]["seconds"] == REPLY_DELAY.seconds
+    studio_db.clear_chat_history()
+    assert _usage_view() == before
+
+
+@pytest.mark.parametrize("clear_first", [True, False])
+def test_finalized_snapshot_supplies_missing_counters(stats_db, clear_first):
+    start = datetime.now() - timedelta(hours = 1)
+    for tid, metadata in (("a", {}), ("b", _metadata(100, 50))):
+        with closing(studio_db.get_connection()) as conn:
+            _seed_thread(conn, tid, "m", [(start, {"usageSourceId": "reply", **metadata})])
+            conn.execute(
+                "UPDATE chat_messages SET metadata_json = ? WHERE id = ?",
+                (json.dumps({"usageSourceId": "prompt"}), tid + "-u0"),
+            )
+            conn.commit()
+        if clear_first and tid == "a":
+            studio_db.clear_chat_history()
+    for _ in range(2):
+        assert _usage_view()["totals"]["totalTokens"] == 150
+        assert len(profile_stats_db.export_usage_csv().splitlines()) == 2
+        studio_db.clear_chat_history()
+
+
 def test_reparented_fork_passes_on_archived_ownership(stats_db):
     start = datetime.now() - timedelta(hours = 1)
     with closing(studio_db.get_connection()) as conn:
