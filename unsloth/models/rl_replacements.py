@@ -3446,6 +3446,43 @@ def _unsloth_grpo_video_inputs(
     return out
 
 
+def _unsloth_grpo_video_batch(
+    trainer,
+    prompts,
+    images = None,
+):
+    """One decode per rollout: generation and scoring share it."""
+    held = trainer.__dict__.pop("_unsloth_video_batch", None)
+    if held is not None and held[0] is prompts and images is None:
+        return held[1]
+    return _unsloth_grpo_video_inputs(trainer, prompts, images)
+
+
+def _unsloth_grpo_generate_videos(trainer, input_ids):
+    """TRL 1.21 generates from token ids and images only; add the videos of the prompts."""
+    prompts = getattr(trainer, "_unsloth_video_prompts", None)
+    if prompts is None:
+        return {}
+    videos = _unsloth_grpo_video_inputs(trainer, prompts)
+    if videos is None:
+        return {}
+    if len(prompts) != input_ids.shape[0]:
+        raise NotImplementedError("Unsloth: GRPO does not support videos together with tools yet.")
+    trainer._unsloth_video_batch = (prompts, videos)
+    made = {k: v for k, v in videos.items() if k not in ("num_videos", "video_bank_rows")}
+    rows = videos.get("video_bank_rows", None)
+    if rows is not None:
+        bank = videos["pixel_values_videos"]
+        made["pixel_values_videos"] = torch.cat([bank[a:b] for a, b in rows.tolist()], dim = 0)
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) >= 5:  # Transformers 4 has no such model input.
+        types = _unsloth_fix_mm_token_type_ids(trainer.processing_class, input_ids, None)
+        if types is not None:
+            made["mm_token_type_ids"] = types
+    return made
+
+
 def _unsloth_grpo_unsplit_vision(batch):
     """TRL's own unsplit merges only pixel_values before 1.1.0."""
     merged = None
@@ -3580,6 +3617,20 @@ def grpo_trainer__prepare_inputs(function_name, function):
             _unsplit_anchor,
             "_unsloth_grpo_unsplit_vision(unsplit_pixel_values_by_grid(batch)) "
             "for batch in generation_batches",
+        )
+    elif "generation_batch = shuffle_sequence_dict(generation_batch)" in function:
+        # TRL 1.21 keeps images as a list per row; videos are still tensors of the whole batch.
+        function = function.replace(
+            "generation_batch = shuffle_sequence_dict(generation_batch)",
+            "generation_batch = shuffle_sequence_dict(_unsloth_grpo_split_vision_by_sample(generation_batch))",
+        )
+        _chunks = "self._buffered_inputs = split_tensor_dict(generation_batch, self.args.steps_per_generation)"
+        function = function.replace(
+            _chunks,
+            "self._buffered_inputs = [\n"
+            "                    _unsloth_grpo_unsplit_vision(batch)\n"
+            "                    for batch in split_tensor_dict(generation_batch, self.args.steps_per_generation)\n"
+            "                ]",
         )
     elif "split_pixel_values_by_grid" in function:
         _warn_once(
@@ -3747,8 +3798,13 @@ def grpo_trainer__generate_single_turn(function_name, function):
                     generate_inputs["mm_token_type_ids"] = mm_token_type_ids"""
     )
     function = function.replace(string_to_find, replacement_string)
-
-    return function
+    # TRL 1.21
+    return re.sub(
+        r"(\n[ \t]+)(if images is not None:\s+generate_inputs\.update\("
+        r"self\._get_image_inputs\(images, generate_inputs\[\"input_ids\"\]\)\)\n)",
+        r"\1\2\1generate_inputs.update(_unsloth_grpo_generate_videos(self, generate_inputs['input_ids']))\n",
+        function,
+    )
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
@@ -4494,12 +4550,36 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             + "            forward_kwargs = {**forward_kwargs, **_unsloth_video_kwargs}\n",
             1,
         )
+    elif "images=images," in function and 'output["images"] = images' in function:
+        # TRL 1.21 passes only the images on to generation and scoring.
+        _cleaned = "        prompts = _unsloth_grpo_clean_video_prompts(prompts, self)\n"
+        function = function.replace(
+            _cleaned,
+            _cleaned
+            + "        self._unsloth_video_prompts = (\n"
+            + "            prompts if any(map(_unsloth_grpo_prompt_videos, prompts)) else None\n"
+            + "        )\n",
+        )
+        function = function.replace(
+            "_unsloth_video_kwargs = _unsloth_grpo_video_inputs(",
+            "_unsloth_video_kwargs = _unsloth_grpo_video_batch(",
+        )
+        function = function.replace(
+            "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
+            "        forward_kwargs = dict(_unsloth_video_kwargs or {})\n"
+            "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
+        )
+        function = re.sub(
+            r"\n([ \t]+)images=images,\n([ \t]+sampling_mask=)",
+            r"\n\1images=images,\n\1**forward_kwargs,\n\2",
+            function,
+        )
     elif "_unsloth_grpo_video_inputs(" in function:
         function = function.replace(
             "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
             "        if _unsloth_video_kwargs is not None:\n"
             "            raise NotImplementedError(\n"
-            "                'Unsloth: video GRPO needs TRL 0.24.0 to 1.20.0: pip install trl==1.20.0'\n"
+            "                'Unsloth: video GRPO needs TRL 1.0 or newer: pip install trl==1.20.0'\n"
             "            )\n",
         )
 
@@ -9894,6 +9974,8 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_has_video_ke
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_clean_video_prompts))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_prompt_key))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_video_inputs))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_video_batch))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_generate_videos))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_image_cell))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_reject_grpo_image_list))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_clear_stateful_mrope))
