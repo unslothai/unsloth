@@ -17,6 +17,8 @@ export interface ComputerModels {
 }
 
 export interface ComputerLoad {
+  /** null until this Unsloth has taken the order */
+  load_id: string | null;
   provider_id: string;
   model: string;
   label: string;

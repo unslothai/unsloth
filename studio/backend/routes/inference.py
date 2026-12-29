@@ -62602,12 +62602,13 @@ async def image_computer_load(
 @studio_router.delete("/images/computers/load", status_code = 204)
 async def cancel_image_computer_load(
     provider_id: str = Query(..., max_length = 200),
+    load_id: str = Query(..., max_length = 200),
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     _require_computers_owner(via_api_key)
     load = remote_unsloth_images.current_load(current_account_id(), provider_id)
-    if load is not None:
+    if load is not None and load.load_id == load_id:  # else a tab names one that is over
         load.stop()
 
 

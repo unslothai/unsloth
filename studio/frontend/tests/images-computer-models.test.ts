@@ -15,6 +15,7 @@ const { isLoadPick, loadChoice, loadingLine, mayUnloadNote, parseLoadChoice } = 
 const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
 
 const load = {
+  load_id: "a1",
   provider_id: "p3",
   model: "unsloth/Z-Image-Turbo-GGUF:z-image::Q4.gguf",
   label: "Z-Image-Turbo Q4",

@@ -800,6 +800,9 @@ def loadable(studios, monkeypatch):
     for name in ("disk", "slot", "started", "unloaded", "finish", "peer"):
         setattr(net, name, locals()[name])
     net.load = lambda **body: net.client.post(PEER_LOAD, json = {**OFFERED, **body})
+    net.cancel = lambda load_id = None: net.client.delete(
+        PEER_LOAD, params = {"provider_id": "p1", "load_id": load_id or net.state()["load_id"]}
+    )
     net.state = lambda: net.client.get(PEER_LOAD, params = {"provider_id": "p1"}).json()
     net.ended = lambda: _wait(lambda: (s := net.state())["phase"] != "loading" and s)
     yield net
@@ -849,7 +852,10 @@ def test_a_second_pick_waits_for_the_first(loadable):
 def test_cancel_stops_only_this_load(loadable):
     loadable.load()
     _wait(lambda: loadable.started)
-    assert loadable.client.delete(PEER_LOAD, params = {"provider_id": "p1"}).status_code == 204
+    assert loadable.cancel("an-older-one").status_code == 204
+    time.sleep(0.2)
+    assert loadable.state()["phase"] == "loading" and loadable.unloaded == []
+    assert loadable.cancel().status_code == 204
     assert loadable.ended()["phase"] == "cancelled"
     _wait(lambda: loadable.unloaded)
     assert loadable.unloaded == [{"expected_load_id": loadable.slot["load_id"]}]
@@ -862,7 +868,7 @@ def test_a_cancel_nobody_heard_is_sent_again(loadable, monkeypatch, unheard):
     real_sleep = asyncio.sleep
     monkeypatch.setattr(remote_unsloth_images.asyncio, "sleep", lambda s: real_sleep(0.02))
     loadable.block = loadable.off = unheard
-    loadable.client.delete(PEER_LOAD, params = {"provider_id": "p1"})
+    loadable.cancel()
     assert loadable.ended()["phase"] == "cancelled"
     loadable.block, loadable.off = None, loadable.peer
     assert _wait(lambda: loadable.unloaded) == [{"expected_load_id": loadable.slot["load_id"]}]
@@ -930,7 +936,7 @@ def test_only_the_owner_on_the_page_loads_there(loadable, monkeypatch):
         lambda: loadable.client.get(PEER_MODELS),
         loadable.load,
         lambda: loadable.client.get(PEER_LOAD, params = {"provider_id": "p1"}),
-        lambda: loadable.client.delete(PEER_LOAD, params = {"provider_id": "p1"}),
+        lambda: loadable.cancel("any"),
     )
     app.dependency_overrides[ri.authenticated_via_api_key] = lambda: True
     assert [call().status_code for call in calls] == [403] * 4

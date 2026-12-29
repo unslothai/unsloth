@@ -708,7 +708,7 @@ class RemoteImageLoad:
         self.fraction: Optional[float] = None
         self.message: Optional[str] = None
         self.error: Optional[str] = None
-        self._token = uuid.uuid4().hex
+        self.load_id = uuid.uuid4().hex
         self._http, self._base_url, self._headers = http, base_url, headers
         self._stop = asyncio.Event()
 
@@ -721,7 +721,16 @@ class RemoteImageLoad:
     def answer(self) -> dict[str, Any]:
         return {
             key: getattr(self, key)
-            for key in ("provider_id", "model", "label", "phase", "fraction", "message", "error")
+            for key in (
+                "load_id",
+                "provider_id",
+                "model",
+                "label",
+                "phase",
+                "fraction",
+                "message",
+                "error",
+            )
         }
 
     async def run(self) -> None:
@@ -783,7 +792,7 @@ class RemoteImageLoad:
                 "POST",
                 "/peer-models/load",
                 _LOAD_START_TIMEOUT,
-                json_body = {"model": self.model, "load_token": self._token},
+                json_body = {"model": self.model, "load_token": self.load_id},
             )
         )
         if response.status_code != 200:
@@ -816,9 +825,9 @@ class RemoteImageLoad:
         progress = await self._json("/load-progress")
         # Second: a load that ends in between is then seen as ended, never as gone.
         status = await self._json("/status")
-        if status.get("resident_load_id") == self._token and status.get("loaded"):
+        if status.get("resident_load_id") == self.load_id and status.get("loaded"):
             return True
-        if status.get("load_id") == self._token:
+        if status.get("load_id") == self.load_id:
             if progress.get("phase") != "error":
                 fraction = _number(progress.get("fraction"), 0.0, 1.0)
                 self.fraction = fraction if fraction and fraction < 1.0 else None
@@ -836,7 +845,7 @@ class RemoteImageLoad:
 
     async def _heard_stop(self) -> bool:
         try:
-            body = {"expected_load_id": self._token}
+            body = {"expected_load_id": self.load_id}
             if (await self._call("POST", "/unload", json_body = body)).status_code >= 500:
                 return False
         except httpx.HTTPError:

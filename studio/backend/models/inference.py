@@ -7222,6 +7222,7 @@ class ComputerImageLoadRequest(BaseModel):
 
 
 class ComputerImageLoadResponse(BaseModel):
+    load_id: str
     provider_id: str
     model: str
     label: str

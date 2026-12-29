@@ -41,7 +41,10 @@ async function answered(response: Response): Promise<ComputerLoad | null> {
   return (await response.json()) as ComputerLoad | null;
 }
 
-const stopLoad = (providerId: string) => void authFetch(loadUrl(providerId), { method: "DELETE" }).catch(() => {});
+function stopLoad({ provider_id, load_id }: ComputerLoad): void {
+  if (load_id)
+    void authFetch(`${loadUrl(provider_id)}&load_id=${encodeURIComponent(load_id)}`, { method: "DELETE" }).catch(() => {});
+}
 
 /** `null` until the first answer. Read when asked for, as the other computer looks through its disk. */
 export function useComputerModels(): { computers: ComputerModels[] | null; look: () => void } {
@@ -101,6 +104,7 @@ export function useComputerLoad(
   const start = useCallback(
     (providerId: string, model: { id: string; label: string }) => {
       const asked: ComputerLoad = {
+        load_id: null,
         provider_id: providerId,
         model: model.id,
         label: model.label,
@@ -124,7 +128,7 @@ export function useComputerLoad(
         .then(answered)
         .then((going) => {
           setLoad(going ?? asked);
-          if (cancelled.current) stopLoad(providerId);
+          if (cancelled.current && going) stopLoad(going);
         })
         .catch((error: unknown) =>
           finish({ ...asked, phase: "error", error: error instanceof Error ? error.message : String(error) }),
@@ -136,7 +140,7 @@ export function useComputerLoad(
 
   const cancel = useCallback(() => {
     cancelled.current = true;
-    if (load) stopLoad(load.provider_id);
+    if (load) stopLoad(load);
   }, [load]);
 
   // After a reload the load goes on there: follow it again.
