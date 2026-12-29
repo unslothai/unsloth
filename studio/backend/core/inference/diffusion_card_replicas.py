@@ -733,9 +733,11 @@ class ReplicaProcess:
     ) -> Any:
         from utils.account_context import current_account
 
+        from .diffusion_lora import _CACHE_ONLY
+
         account = dataclasses.asdict(current_account())
         with self._io_lock:
-            self.conn.send(("generate", dict(kwargs), account))
+            self.conn.send(("generate", dict(kwargs), account, _CACHE_ONLY.get()))
         reply = self._wait_reply(cancel, None, closed)
         kind = reply[0]
         if kind == "ok":
@@ -1074,10 +1076,12 @@ class ImageReplicaPool(ReplicaPool):
             self.started[int(ordinal)] = {"load_s": round(float(seconds), 1), **dict(info or {})}
 
     def run_request(self, kwargs: dict[str, Any]) -> Any:
-        return self.run(
-            kwargs,
-            primary_only = not replica_serves(kwargs, self._served_lora_signature()),
+        served = self._served_lora_signature()
+        # The load's own LoRAs too, while the first card holds those of one request.
+        on_copy = replica_serves(kwargs, served) or (
+            bool(served) and replica_serves(kwargs, self._default_lora_signature())
         )
+        return self.run(kwargs, primary_only = not on_copy)
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         from .diffusion_lora import LoraReloadRequiredError

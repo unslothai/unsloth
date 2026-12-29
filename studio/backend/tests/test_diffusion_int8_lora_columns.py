@@ -712,6 +712,27 @@ def test_a_copy_on_another_card_builds_its_own_columns():
     assert cols.rebuild_replica(_attn(), _attn()) == 0
 
 
+@pytest.mark.parametrize("failing", [1, 2])
+def test_a_copy_without_memory_for_its_columns_still_adds_the_lora(monkeypatch, failing):
+    m, replica, x = _attn(), _attn(), _x()
+    real, calls = cols._factors, []
+
+    def full(*args, **kw):
+        calls.append(1)
+        if len(calls) == failing:
+            raise torch.OutOfMemoryError("no memory")
+        return real(*args, **kw)
+
+    with torch.no_grad():
+        cols.install(m)
+        monkeypatch.setattr(cols, "_factors", full)
+        cols.rebuild_replica(m, replica)
+        assert len(calls) == failing
+        layers = [getattr(replica, t) for t in QKV]
+        assert _err([layer(x) for layer in layers], _exact(m, x, ("style",))) < 0.003
+        assert all(cols.REC not in layer.__dict__ for layer in layers)
+
+
 def _size_for(strength):
     for size in torch.linspace(0.002, 0.04, 39).tolist():
         need = []
