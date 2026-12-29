@@ -609,6 +609,27 @@ def test_claude_keeps_prompts_typed_while_it_was_working(claude_home):
     assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_claude_queued_prompts_written_child_first_stay_on_one_branch(claude_home, resume):
+    path = _session(claude_home)
+    if resume:
+        run_import(claude.SOURCE)
+    _append(
+        path,
+        [
+            c_queued("q2", "Second", "q1"),
+            c_queued("q1", "First", "a1"),
+            c_asst("a2", "Done.", parent = "q2", ts = "2026-08-01T10:00:03Z"),
+        ],
+    )
+    run_import(claude.SOURCE)
+    rows = {m["content"][0]["text"]: m for m in _messages(claude.SOURCE, "s1")}
+    assert rows["Done."]["parentId"] == rows["Second"]["id"]
+    assert rows["Second"]["parentId"] == rows["First"]["id"]
+    assert rows["First"]["parentId"] == rows["Fixed it."]["id"]
+    assert run_import(claude.SOURCE).messages == 0
+
+
 def test_claude_a_prompt_written_before_its_parent_stays_in_the_conversation(claude_home):
     path = _session(
         claude_home,

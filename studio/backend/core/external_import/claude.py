@@ -277,6 +277,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             continue
         records.append((line, node, parent_node, kind == "attachment"))
     imported: dict[int, str] = {}
+    forward: list[tuple[int, int]] = []
     # Parallel tool results hang off their own call; continue from the reply's last block.
     tail_of: dict[int, int] = {}
     active_reply = None
@@ -327,6 +328,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         while parent is not None and parent not in imported and parent not in seen:
             seen.add(parent)
             parent = parents[parent]
+        if seen and node is not None and parent not in seen and max(seen) > node:
+            forward.append((len(messages), node))
         parent = tail_of.get(parent, parent)
         timestamp = iso_ms(record.get("timestamp"))
         messages.append(
@@ -346,6 +349,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 active_blocks.append(node)
     if active_blocks:
         tail_of.update((block, active_blocks[-1]) for block in active_blocks)
+    # A queued prompt can precede its parent in the file. Keep the ledger in file order.
+    for index, node in forward:
+        parent = parents[node]
+        while parent is not None and parent not in imported:
+            parent = parents[parent]
+        if parent is not None and parent > node:
+            messages[index]["parentId"] = imported[parent]
     fallback = title_from(first_user_text(messages), "Claude session")
     return Transcript(
         session_id = session_id,
@@ -355,6 +365,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
         revision = _REVISION,
+        forward_parents = bool(forward),
         earlier = {"": legacy_ends, "commands": command_ends, "notes": note_ends},
         auto_titles = frozenset(
             {fallback, title_from(first_prompt, "Claude session"), *titles} - {""}

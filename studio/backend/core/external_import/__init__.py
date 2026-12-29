@@ -83,6 +83,7 @@ class Transcript:
     # {message id: what an older reader stored}; a row still holding it is upgraded.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
     on_new: Optional[Callable[[], None]] = None
+    forward_parents: bool = False
 
 
 @dataclass(frozen = True)
@@ -593,6 +594,8 @@ def _pending_messages(
         pending = transcript.messages[transcript.inherited :]
     # Hang new turns off the nearest existing ancestor (frontend refuses a missing parent).
     present = {message["id"] for message in stored}
+    if transcript.forward_parents:
+        present.update(message["id"] for message in pending)
     by_id = {message["id"]: message for message in transcript.messages}
     reseated = []
     for message in pending:
