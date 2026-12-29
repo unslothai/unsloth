@@ -25,6 +25,17 @@ export function usageQuery(filter: UsageFilter, revision: number) {
   return query;
 }
 
+export function sameUsers(a: HostUsage, b: HostUsage): boolean {
+  return (
+    a === b ||
+    (a.rows.length === b.rows.length &&
+      a.rows.every(
+        (row, i) =>
+          row.kind === b.rows[i].kind && row.label === b.rows[i].label,
+      ))
+  );
+}
+
 // An ordinary power sample should not trigger another read of the activity ledger.
 export function sameUsage(a: HostUsage | undefined, b: HostUsage | undefined) {
   return (

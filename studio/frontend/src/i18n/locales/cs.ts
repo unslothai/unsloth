@@ -45,6 +45,7 @@ export const cs = {
     archives: "Archiv nákladů",
     archiveNotice: "Po uložení se dosavadní součty archivují v původní měně. Upravte ceny pro novou měnu.",
     archiveKeep: "Odstranění se týká jen aktuálního období. Archivy zůstanou zachovány.",
+    paused: "Měření pozastaveno",
     serverTrack: "Měřit spotřebu energie, dokud běží server Studio",
     serverHint: "Server měří při aktivitě přibližně každé 3 s a v klidu v intervalech až 6 s, i když jsou všechny karty zavřené. Cena generování vyžaduje protokol API Monitor. Pokud není dostupný příkon CPU, vyberte GPU.",
     serverSchedule: "Denní rozvrh",

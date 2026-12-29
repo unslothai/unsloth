@@ -718,7 +718,8 @@ def test_gap_in_midnight_request_flags_the_quote_on_its_completion_day():
     trace = [(T + i, 40) for i in range(-1500, 1501, 100) if not -1200 < i < -400]
     tick(h, point(-1500), point(1500, gpuTrace = trace), [request(-700, 500)])
     assert h["generation"]["estimated"]
-    assert today(h)["estimated"]
+    assert today(h)["genEstimated"] == 1
+    assert not today(h).get("estimated")
     assert today(h)["pricedTokens"] == 50
 
 

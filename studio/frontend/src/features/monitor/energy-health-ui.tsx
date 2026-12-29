@@ -13,6 +13,7 @@ import {
   displayZone,
   missingDetails,
 } from "./energy-health.ts";
+import { reportReader } from "./energy-reports.ts";
 import { amount, energy } from "./energy-shares";
 
 const control =
@@ -307,29 +308,20 @@ const GapResults = memo(function GapResults({
   const t = useT();
   const [report, setReport] = useState<GapReport | null>();
   const [retry, setRetry] = useState(0);
-  const reload = useRef<(() => void) | null>(null);
+  const reload = useRef<((day: string) => void) | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
-    // Coalesce updates while a slow read is in flight. A continuing outage
-    // must not cancel every read before any of them can finish.
-    let running = false;
-    let pending = false;
-    reload.current = async () => {
-      pending = true;
-      if (running) return;
-      running = true;
-      while (pending && !controller.signal.aborted) {
-        pending = false;
-        const data = await readGaps(date, controller.signal).catch(() => null);
-        if (!controller.signal.aborted) setReport(data);
+    const reader = reportReader<string>(async (day, signal) => {
+      const data = await readGaps(day, signal).catch(() => null);
+      if (!signal.aborted) {
+        setReport(data);
       }
-      running = false;
-    };
-    return () => controller.abort();
-  }, [date]);
+    });
+    reload.current = reader.update;
+    return reader.dispose;
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: these changes signal a new report even when the previous read is still running.
   useEffect(() => {
-    reload.current?.();
+    reload.current?.(date);
   }, [date, missing, sample, estimated, retry]);
   if (report === undefined) return <output>{t("common.loading")}</output>;
   if (!report)

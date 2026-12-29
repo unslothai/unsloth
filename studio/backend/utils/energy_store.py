@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -30,6 +31,7 @@ from utils.energy_math import (
 )
 
 LIVE = "\x01live"
+_log = logging.getLogger(__name__)
 _MAX_SAFE = 2**53 - 1
 _LAST_MS = 253402300799999  # Last millisecond in calendar year 9999.
 _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
@@ -164,6 +166,8 @@ def _summary(raw) -> dict:
             result[key] = _uint(row[key])
     priced, carried = result.get("pricedTokens", 0), result.get("carriedTokens", 0)
     _check(carried <= priced <= result["tokens"] + carried)
+    if "genEstimated" in row:
+        result["genEstimated"] = _uint(row["genEstimated"], priced)
     if "crossing" in row:
         crossing = _dict(row["crossing"])
         seconds = _number(crossing.get("seconds"), result["genSeconds"])
@@ -176,6 +180,10 @@ def _summary(raw) -> dict:
             "tokens": tokens,
             "carried": _uint(crossing.get("carried"), min(tokens, carried)),
         }
+        if "genEstimated" in crossing:
+            result["crossing"]["genEstimated"] = _uint(
+                crossing["genEstimated"], min(tokens, result.get("genEstimated", 0))
+            )
     return result
 
 
@@ -345,8 +353,9 @@ def _checkpoint(source, checked, delete_range):
     left = h["last"]
     right = tail.get("at", left)
     future = source.get("_future", ())
+    usage = source.get("_host_pending", {})
     # Non-billed diagnostics can lag without any missing metered time.
-    if right <= left and not future:
+    if right <= left and not future and not usage:
         return
     tz = get_timezone(checked["timezone"])
     # Use the normal request grouping and monotonic weights on a scratch book.
@@ -396,7 +405,7 @@ def _checkpoint(source, checked, delete_range):
     # Never extend the observed time beyond the last poll.
     for q in sorted(later, key = lambda q: q["start"]):
         _unpriced(book, q, tz)
-    if not book["days"]:
+    if not book["days"] and not usage:
         return
     recovery = h["_recovery"] = {
         "through": right,
@@ -404,6 +413,12 @@ def _checkpoint(source, checked, delete_range):
             day: [row["sum"]["missing"], row["sum"]["tokens"]] for day, row in book["days"].items()
         },
     }
+    if usage:
+        # A participant may finish between the sensor and cursor reads,
+        # even when there is no pending owner request or unsettled energy.
+        recovery["usage"] = usage
+        for day in usage:
+            recovery["days"].setdefault(day, [0, 0])
     # Retain exact unsettled boundaries after deletion and midnight cuts.
     # The aggregates stay compatible with older readers and legacy archives.
     if right > left:
@@ -444,13 +459,40 @@ def _recover_inputs(row, seconds, raw):
             _lost_time(row, mode, duration)
 
 
+def _recover_usage(row, pending):
+    """Keep billing available even if a private usage delta is damaged."""
+    try:
+        counts = _dict(_dict(pending).get("usage", {}))
+        if _boolean(pending.get("usageIncomplete", False)):
+            row["usageIncomplete"] = True
+        for account, amounts in counts.items():
+            _check(
+                isinstance(account, str)
+                and account
+                and isinstance(amounts, list)
+                and len(amounts) == 2
+            )
+            tokens, seconds = _uint(amounts[0]), _number(amounts[1])
+            pair = row.setdefault("usage", {}).setdefault(account, [0, 0.0])
+            pair[0] += tokens
+            pair[1] += seconds
+    except ValueError:
+        row["usageIncomplete"] = True
+
+
 def _recover(history, recovery):
     """Merge a delta into the loading writer's copy, never into a live snapshot."""
     history["_dirty"] = set()
     history.setdefault("session", "")
     for day, (seconds, tokens) in recovery["days"].items():
         targets = _dated_rows(history, day)
-        _credit(targets, dict(tokens = tokens), partial = True)
+        usage = recovery.get("usage", {})
+        if not isinstance(usage, dict):
+            history["days"][day]["usageIncomplete"] = True
+        elif day in usage:
+            _recover_usage(history["days"][day], usage[day])
+        if seconds or tokens or not isinstance(usage, dict) or day not in usage:
+            _credit(targets, dict(tokens = tokens), partial = True)
         if seconds:
             inputs = recovery.get("inputs")
             _recover_inputs(
@@ -512,6 +554,11 @@ class EnergyStore:
     def open_ledgers(self, people):
         """Leave pre-upgrade days in place. Only copy settings to the ID-based ledger."""
         with self.batch() as db:
+            energy_archives.refresh_estimates(db)
+            existing = {
+                row[0]
+                for row in db.execute("SELECT account FROM energy_meters WHERE subject=?", (LIVE,))
+            }
             rows = db.execute(
                 "SELECT account, subject, revision, timezone, plan FROM energy_meters "
                 "WHERE subject <> ? ORDER BY revision DESC, subject",
@@ -519,13 +566,23 @@ class EnergyStore:
             ).fetchall()
             preferred = {}
             for account, subject, revision, zone, plan in rows:
-                energy_archives.register_legacy(db, (account, subject))
+                try:
+                    energy_archives.register_legacy(db, (account, subject))
+                except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                    # Preserve the original for repair. Never hide an SQLite I/O failure.
+                    _log.warning("Invalid legacy electricity archive. Original rows retained.")
+                    continue
+                if account in existing or account not in people:
+                    continue
                 if account not in preferred or subject == people.get(account, (None,))[0]:
                     preferred[account] = (revision, zone, plan)
             for account, (revision, zone, plan) in preferred.items():
-                if account not in people:
+                try:
+                    settings = validate_plan(json.loads(plan))
+                    validate_timezone(zone)
+                except (ValueError, TypeError, OverflowError):
+                    _log.warning("Invalid legacy electricity settings. Original rows retained.")
                     continue
-                settings = validate_plan(json.loads(plan))
                 settings["enabled"] &= people[account][1]
                 db.execute(
                     "INSERT OR IGNORE INTO energy_meters VALUES (?, ?, ?, ?, ?, ?, ?)",

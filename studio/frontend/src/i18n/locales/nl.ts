@@ -45,6 +45,7 @@ export const nl = {
     archives: "Kostenarchief",
     archiveNotice: "Bij het opslaan worden eerdere totalen in de oorspronkelijke valuta gearchiveerd. Pas de prijzen aan de nieuwe valuta aan.",
     archiveKeep: "Alleen gegevens uit de huidige periode worden verwijderd. Archieven blijven behouden.",
+    paused: "Meting gepauzeerd",
     serverTrack: "Energie meten zolang de Studio-server actief is",
     serverHint: "De server meet bij activiteit ongeveer elke 3 s en bij inactiviteit met tussenpozen van maximaal 6 s, ook als alle tabbladen gesloten zijn. Generatiekosten vereisen logboeken in API Monitor. Kies GPU als het CPU-vermogen ontbreekt.",
     serverSchedule: "Dagschema",

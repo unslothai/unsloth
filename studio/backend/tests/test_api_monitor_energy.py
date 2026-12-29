@@ -118,6 +118,10 @@ def test_host_snapshot_is_separate_content_free_and_not_erased_by_ui():
     monitor.record_lifecycle(event = "load", model = "private")
     run_as(ALICE, monitor.clear, subject = "alice")
     active = start(monitor, NEW_ALICE, 7, done = False)
+    public = page(monitor, NEW_ALICE)["entries"]
+    assert public and all(
+        "started_monotonic" not in row and "finished_monotonic" not in row for row in public
+    )
     data = monitor.host_energy_snapshot(cursor)
     assert tokens(data) == [3, 5, 7]
     assert [entry["account_id"] for entry in data["entries"]] == ["id-a", "id-b", "id-b"]
@@ -127,6 +131,8 @@ def test_host_snapshot_is_separate_content_free_and_not_erased_by_ui():
             "account_id",
             "started_at",
             "finished_at",
+            "started_monotonic",
+            "finished_monotonic",
             "status",
             "completion_tokens",
         }
@@ -138,6 +144,8 @@ def test_host_snapshot_is_separate_content_free_and_not_erased_by_ui():
     monitor.clear()
     next_page = monitor.host_energy_snapshot(data["cursor"])
     assert tokens(next_page) == [7]
+    finished = next_page["entries"][0]
+    assert finished["finished_monotonic"] >= finished["started_monotonic"] > 0
     assert not next_page["partial"]
     assert not monitor.host_energy_snapshot(next_page["cursor"])["entries"]
 

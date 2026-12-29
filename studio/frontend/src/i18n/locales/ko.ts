@@ -45,6 +45,7 @@ export const ko = {
     archives: "비용 보관함",
     archiveNotice: "저장하면 이전 합계가 원래 통화로 보관됩니다. 새 통화에 맞게 요금을 업데이트하세요.",
     archiveKeep: "현재 기간의 데이터만 삭제합니다. 보관된 데이터는 유지됩니다.",
+    paused: "측정 일시 중지됨",
     serverTrack: "Studio 서버가 실행되는 동안 에너지 사용량 측정",
     serverHint: "탭을 모두 닫아도 서버는 활동 중에는 약 3초 간격으로, 유휴 상태에서는 최대 6초 간격으로 측정합니다. 생성 비용을 계산하려면 API Monitor 로그가 필요합니다. CPU 전력 정보가 없으면 GPU를 선택하세요.",
     serverSchedule: "일일 일정",

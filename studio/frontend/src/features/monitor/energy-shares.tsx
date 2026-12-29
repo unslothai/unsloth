@@ -10,7 +10,8 @@ import {
   validDates,
 } from "./energy-archive.ts";
 import { guardUsage, readUsage, usePower } from "./energy-collector";
-import { type UsageFilter, usageCsv } from "./energy-usage.ts";
+import { reportReader } from "./energy-reports.ts";
+import { type UsageFilter, sameUsers, usageCsv } from "./energy-usage.ts";
 
 export const fmt = (x: number) =>
   x.toLocaleString(undefined, {
@@ -180,66 +181,49 @@ function ActivityResults({
 }: { host: HostUsage; filter: UsageFilter }) {
   const t = useT();
   const [result, setResult] = useState<{ host: HostUsage; data?: HostUsage }>();
-  const reload = useRef<(() => void) | null>(null);
+  const reload = useRef<((input: HostUsage) => void) | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   // This component remounts on period or ledger changes. Keep the table in
   // place on a normal refresh, but hide old names on rename or deletion.
   const current = result?.host === host;
-  const sameUsers =
-    current ||
-    (result?.host.rows.length === host.rows.length &&
-      result.host.rows.every(
-        (row, i) =>
-          row.kind === host.rows[i].kind && row.label === host.rows[i].label,
-      ));
   const usage =
-    filter.period === "all" ? host : sameUsers ? result?.data : undefined;
+    filter.period === "all"
+      ? host
+      : result && sameUsers(result.host, host)
+        ? result.data
+        : undefined;
   const updating = filter.period !== "all" && (loading || !current);
+  // With continuous activity a newer snapshot can arrive before every
+  // response. Keep the last completed, visible rows exportable in that case.
+  const exportBlocked = saving || (loading && current);
   useEffect(() => {
     if (filter.period === "all") {
       return;
     }
-    const request = new AbortController();
-    let running = false;
-    let hidden = document.hidden;
-    async function load() {
-      if (running || document.hidden || request.signal.aborted) {
-        return;
-      }
-      running = true;
+    // A selected range can change even when all-time totals stay equal.
+    const reader = reportReader<HostUsage>(async (snapshot, signal) => {
       setLoading(true);
-      const data = await readUsage(host, filter, request.signal).catch(
+      const data = await readUsage(snapshot, filter, signal).catch(
         () => undefined,
       );
-      running = false;
-      if (!request.signal.aborted) {
-        setResult({ host, data });
+      if (!signal.aborted) {
+        setResult({ host: snapshot, data });
         setLoading(false);
       }
+    }, true);
+    reload.current = reader.update;
+    return reader.dispose;
+  }, [filter]);
+  useEffect(() => {
+    if (filter.period !== "all") {
+      reload.current?.(host);
     }
-    function visibility() {
-      if (hidden && !document.hidden) {
-        load();
-      }
-      hidden = document.hidden;
-    }
-    // Coverage and names in a selected range can change even when all-time
-    // totals stay equal. Check occasionally and when the tab becomes visible.
-    reload.current = load;
-    load();
-    const timer = window.setInterval(load, 30_000);
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      request.abort();
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibility);
-    };
   }, [host, filter]);
 
   async function save() {
-    if (!usage || usage.rows.length === 0 || saving || updating) {
+    if (!usage || usage.rows.length === 0 || exportBlocked) {
       return;
     }
     setSaving(true);
@@ -269,7 +253,7 @@ function ActivityResults({
         <button
           type="button"
           className={button}
-          onClick={() => reload.current?.()}
+          onClick={() => reload.current?.(host)}
         >
           {t("electricity.reload")}
         </button>
@@ -281,11 +265,12 @@ function ActivityResults({
   return (
     <>
       <ActivityTable {...usage} />
+      {updating && <output>{t("common.loading")}</output>}
       {usage.rows.length > 0 && (
         <button
           type="button"
           className={button}
-          disabled={saving || updating}
+          disabled={exportBlocked}
           onClick={save}
         >
           {saving ? t("common.saving") : `${t("common.export")} CSV`}

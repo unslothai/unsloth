@@ -45,6 +45,7 @@ export const es419 = {
     archives: "Historial de costos",
     archiveNotice: "Al guardar, los totales anteriores se archivarán en su moneda original. Actualiza los precios para la nueva moneda.",
     archiveKeep: "Solo se eliminan los datos del período actual. Se conservan los archivos.",
+    paused: "Seguimiento en pausa",
     serverTrack: "Medir energía mientras el servidor de Studio esté activo",
     serverHint: "El servidor toma mediciones cada 3 s aproximadamente durante la actividad y a intervalos de hasta 6 s en reposo, incluso con las pestañas cerradas. El costo de generación requiere el registro de API Monitor. Elige GPU si la potencia de la CPU no está disponible.",
     serverSchedule: "Horario diario",

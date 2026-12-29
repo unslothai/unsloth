@@ -45,6 +45,7 @@ export const vi = {
     archives: "Lưu trữ chi phí",
     archiveNotice: "Khi lưu, các tổng cũ sẽ được lưu trữ bằng đơn vị tiền tệ ban đầu. Hãy cập nhật giá theo đơn vị tiền tệ mới.",
     archiveKeep: "Chỉ xóa dữ liệu của kỳ hiện tại. Các bản lưu trữ vẫn được giữ lại.",
+    paused: "Đã tạm dừng theo dõi",
     serverTrack: "Theo dõi điện năng khi máy chủ Studio hoạt động",
     serverHint: "Máy chủ đo khoảng 3 giây một lần khi hoạt động và cách nhau tối đa 6 giây khi nhàn rỗi, ngay cả khi đã đóng mọi thẻ. Cần bật nhật ký API Monitor để tính chi phí tạo. Chọn GPU nếu không có công suất CPU.",
     serverSchedule: "Lịch hằng ngày",

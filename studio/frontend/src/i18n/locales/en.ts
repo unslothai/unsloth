@@ -42,6 +42,7 @@ export const en = {
     archives: "Archived costs",
     archiveNotice: "Saving will archive the previous totals in their original currency. Update prices for the new currency.",
     archiveKeep: "Deletion applies only to the current period. Archives are kept.",
+    paused: "Tracking paused",
     serverTrack: "Track energy while the Studio server is running",
     serverHint: "The server takes readings about every 3 seconds during activity and up to 6 seconds apart when idle, even with no tabs open. Generation costs require API Monitor logging. Choose GPU if CPU power is unavailable.",
     serverSchedule: "Daily schedule",

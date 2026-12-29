@@ -42,6 +42,7 @@ export const it = {
     archives: "Archivio costi",
     archiveNotice: "Al salvataggio, i totali precedenti saranno archiviati nella valuta originale. Aggiorna i prezzi per la nuova valuta.",
     archiveKeep: "L’eliminazione riguarda solo il periodo corrente. Gli archivi saranno conservati.",
+    paused: "Monitoraggio in pausa",
     serverTrack: "Misura l’energia mentre il server di Studio è attivo",
     serverHint: "Il server effettua letture ogni 3 s circa durante l’attività e a intervalli fino a 6 s quando è inattivo, anche a schede chiuse. Il costo di generazione richiede il registro di API Monitor. Se la potenza della CPU non è disponibile, scegli GPU.",
     serverSchedule: "Piano giornaliero",

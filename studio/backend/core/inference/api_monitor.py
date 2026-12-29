@@ -105,6 +105,10 @@ def _energy_row(entry: ApiMonitorEntry, *, host: bool) -> dict[str, Any]:
     }
     if host:
         row["account_id"] = entry.account_id
+        # A local clock correction must not alter a user's active request time.
+        # These process-local timestamps never enter the public API or SQLite.
+        row["started_monotonic"] = entry.started_monotonic
+        row["finished_monotonic"] = entry.finished_monotonic
     return row
 
 

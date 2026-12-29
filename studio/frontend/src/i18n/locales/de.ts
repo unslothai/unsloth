@@ -45,6 +45,7 @@ export const de = {
     archives: "Kostenarchiv",
     archiveNotice: "Beim Speichern werden die bisherigen Summen in der ursprünglichen Währung archiviert. Passen Sie die Preise an die neue Währung an.",
     archiveKeep: "Gelöscht werden nur Daten des aktuellen Zeitraums. Archive bleiben erhalten.",
+    paused: "Erfassung pausiert",
     serverTrack: "Energie erfassen, solange der Studio-Server läuft",
     serverHint: "Der Server misst bei Aktivität etwa alle 3 s und im Leerlauf in Abständen von bis zu 6 s, auch bei geschlossenen Tabs. Generierungskosten erfordern das API-Monitor-Protokoll. Ohne CPU-Werte GPU wählen.",
     serverSchedule: "Tagesplan",

@@ -141,6 +141,7 @@ const out = await build({
           id === "@/i18n" ||
           id === "@/lib/native-files" ||
           id === "@/features/settings" ||
+          id === "./energy-demand.ts" ||
           id === "./energy-collector"
         )
           return "\0" + id;
@@ -153,6 +154,8 @@ const out = await build({
           return 'export const downloadBlobStreaming=()=>{throw Error("unexpected export")},isDownloadCancelled=()=>false';
         if (id === "\0@/features/settings")
           return "export const useSettingsDialogStore={}";
+        if (id === "\0./energy-demand.ts")
+          return "export const useMeterView=()=>{}";
         if (id === "\0./energy-collector")
           return 'export const usePower=f=>f({revision:window.revision||0,plan:{currency:"RUB",enabled:false,mode:"gpu",efficiency:100,extra:0,rates:["8.50"],slots:[{start:"00:00",zone:0}]}});export const removeDays=()=>{throw Error("unexpected deletion")};export const changePlan=()=>{}; export const guardArchive=removeDays,readArchive=removeDays,removeArchiveDays=removeDays,guardUsage=removeDays,readUsage=removeDays,readGaps=removeDays';
       },

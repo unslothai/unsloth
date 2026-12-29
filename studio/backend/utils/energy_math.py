@@ -12,6 +12,7 @@ session at a time. Private keys are volatile, never stored or sent to clients.
 import math
 from bisect import bisect_right
 from collections import deque
+from copy import deepcopy
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
@@ -33,6 +34,7 @@ class _Quote(NamedTuple):
     cost: float
     tokens: int
     carried: int
+    estimated: bool
 
 
 def empty_sum():
@@ -78,6 +80,14 @@ def _deleted(
     return False
 
 
+def _remove_estimates(total, count):
+    remaining = total.get("genEstimated", 0) - count
+    if remaining > 0:
+        total["genEstimated"] = remaining
+    else:
+        total.pop("genEstimated", None)
+
+
 def erase(
     book,
     first,
@@ -119,6 +129,7 @@ def erase(
                     ("carriedTokens", "carried"),
                 ):
                     s[key] = max(0, s.get(key, 0) - group[field])
+                _remove_estimates(s, group.get("genEstimated", 0))
                 s["partialTokens"] = True
                 del s["crossing"]
                 dirty.add(date)
@@ -127,6 +138,7 @@ def erase(
                 s.update(
                     pricedTokens = 0, genCost = 0, genSeconds = 0, carriedTokens = 0, partialTokens = True
                 )
+                s.pop("genEstimated", None)
                 dirty.add(date)
     start, end = _span(book)
     if _day(start, tz) <= last and _day(end, tz) >= first:
@@ -164,9 +176,19 @@ class _Curve:
         self.i = 1
         self.estimates = estimates or {}
         self.estimated = False
-        # A failed poll can follow a measured prefix retained for the
-        # slower device. Split there even when no request happens to end there.
-        self.stops = [points[i - 1][0] for i, (_, w) in enumerate(points) if i and w is None]
+        # Both billing and deferred diagnostics must split at every break and
+        # resumption. Otherwise an unrelated request edge can change host Wh.
+        self.stops = []
+        self.broken = set()
+        if points:
+            self.stops.append(points[0][0])
+            for i in range(1, len(points)):
+                a, x = points[i - 1]
+                b, y = points[i]
+                if b - a > _MAX_GAP or x is None or y is None:
+                    self.broken.add(i)
+                    self.stops.extend((a, b))
+            self.stops.append(points[-1][0])
 
     def tail(self, at):
         # Keep a sample on the left of the clipping boundary for interpolation.
@@ -202,7 +224,7 @@ class _Curve:
             if b <= left:
                 self.i += 1
                 continue
-            if left < a or b - a > _MAX_GAP or x is None or y is None:
+            if left < a or self.i in self.broken:
                 return None
             end = min(right, b)
             if self.estimates and a in self.estimates:
@@ -232,6 +254,17 @@ def _trace(data, limit):
     return points
 
 
+def _sensor_trace(book, a, z, field, flag, limit):
+    # Once history is available, a driver retry can last many polls. Remember
+    # the capability, not the samples, until the session or device changes.
+    trace = _trace(z.get(field), limit)
+    if not book.get(flag) and (
+        len(trace) >= 2 or (field in a and len(_trace(a[field], limit)) >= 2)
+    ):
+        book[flag] = True
+    return trace
+
+
 def _package_curve(points, t, x, additions, estimates):
     if points[-1][1] is None:
         # A cached GPU can still be holding measured CPU time before the
@@ -253,7 +286,7 @@ def _package_curve(points, t, x, additions, estimates):
     return _Curve(points, estimates)
 
 
-def _package(a, z, tail, finalize):
+def _package(book, a, z, tail, finalize):
     t = a.get("cpuStamp") if a.get("cpuStamp") is not None else a["t"]
     u = z.get("cpuStamp") if z.get("cpuStamp") is not None else z["t"]
     x, y = _watts(a.get("cpu")), _watts(z.get("cpu"))
@@ -263,7 +296,7 @@ def _package(a, z, tail, finalize):
         y = None
     points = list(tail.get("cpu", [])) or [(t, x)]
     estimates = dict(tail.get("cpuEstimates", {}))
-    trace = _trace(z.get("cpuTrace"), 32)
+    trace = _sensor_trace(book, a, z, "cpuTrace", "_cpuHistory", 32)
     if tail.get("cpuWait"):
         # A failed mapping read can leave the background history intact.
         # Require the same anchor and an unbroken run of LHM publications
@@ -287,7 +320,7 @@ def _package(a, z, tail, finalize):
     additions = [(ts, w) for ts, w in trace if t < ts < u]
     if u > t:
         additions.append((u, y))
-    if trace or len(_trace(a.get("cpuTrace"), 32)) >= 2:
+    if trace or book.get("_cpuHistory"):
         # A longer collection interval can contain a missing publication
         # even though both poll endpoints are valid. A provider can also
         # lose its entire history between two otherwise valid observations.
@@ -329,12 +362,12 @@ def _nvml_anchor(trace, start, end):
     return x + (y - x) * ((start - t) / (u - t))
 
 
-def _device(a, z, tail):
+def _device(book, a, z, tail):
     t, x = _gpu_sample(a)
     u, y = _gpu_sample(z)
     start = tail.get("gpuStart", a["t"])
     same = a.get("gpuSet") == z.get("gpuSet")
-    trace = _trace(z.get("gpuTrace"), 512) if same else []
+    trace = _sensor_trace(book, a, z, "gpuTrace", "_gpuHistory", 512) if same else []
     usable = same and x is not None and y is not None
     if not usable and trace and z.get("gpuSet"):
         anchor = _nvml_anchor(trace, a["t"], z["t"])
@@ -380,9 +413,7 @@ def _device(a, z, tail):
             return _Curve(joined, estimates = holes), through
     # Hold the unsettled tail while the system cache returns the same
     # publication. Only a later device sample can close the integral.
-    stalled = (
-        trace[-1][0] <= a["t"] if len(trace) >= 2 else len(_trace(a.get("gpuTrace"), 512)) >= 2
-    )
+    stalled = book.get("_gpuHistory")
     for stamp, watts in ((t, x), (u, y)):
         previous = points[-1][0]
         if stamp > previous:
@@ -413,9 +444,17 @@ def _rows(book, at, tz):
     return _dated_rows(book, _day(at, tz))
 
 
+def _writable_day(book, date):
+    row = book["days"].get(date)
+    shared = book.get("_sharedDays")
+    if row is not None and shared is not None and shared.get(date) is row:
+        row = book["days"][date] = deepcopy(row)
+    return row
+
+
 def _dated_rows(book, date):
     book["_dirty"].add(date)
-    row = book["days"].get(date)
+    row = _writable_day(book, date)
     if not row:
         row = book["days"][date] = {
             "sum": empty_sum(),
@@ -457,12 +496,14 @@ def _revoke_overlaps(book, events):
         if i == len(windows) or windows[i][0] >= quote.end:
             keep.append(quote)
             continue
-        row = book["days"][quote.date]
+        row = _writable_day(book, quote.date)
         book["_dirty"].add(quote.date)
         for s in (row["sum"], row["run"]):
             s["pricedTokens"] -= quote.tokens
             s["genSeconds"] = max(0, s["genSeconds"] - quote.seconds) if s["pricedTokens"] else 0
             s["genCost"] = max(0, s["genCost"] - quote.cost) if s["pricedTokens"] else 0
+            if quote.estimated:
+                _remove_estimates(s, 1)
             s["partialTokens"] = True
             if quote.first != quote.date:
                 s["carriedTokens"] -= quote.carried
@@ -472,6 +513,8 @@ def _revoke_overlaps(book, events):
                     crossing["cost"] = max(0, crossing["cost"] - quote.cost)
                     crossing["tokens"] -= quote.tokens
                     crossing["carried"] -= quote.carried
+                    if quote.estimated:
+                        _remove_estimates(crossing, 1)
                 else:
                     s.pop("crossing", None)
             if crossing := s.get("crossing"):
@@ -690,15 +733,28 @@ def _close(book, at, tz, date, targets):
     # No prompts, IDs or request payloads are added to the archive.
     if "_quotes" not in book:
         book["_quotes"] = deque(maxlen = 1024)
+    estimated = g.get("estimated", False)
     book["_quotes"].append(
-        _Quote(_span(book)[0], at, first, date, g["genSeconds"], g["genCost"], g["tokens"], carried)
+        _Quote(
+            _span(book)[0],
+            at,
+            first,
+            date,
+            g["genSeconds"],
+            g["genCost"],
+            g["tokens"],
+            carried,
+            estimated,
+        )
     )
     for s in targets:
         s["pricedTokens"] = s.get("pricedTokens", 0) + g["tokens"]
         s["genSeconds"] += g["genSeconds"]
         s["genCost"] += g["genCost"]
-        if g.get("estimated"):
-            s["estimated"] = True
+        # Generation prices are credited on completion, possibly on a different
+        # day from the interpolated energy. Keep their contributions reversible.
+        if estimated:
+            s["genEstimated"] = s.get("genEstimated", 0) + 1
         if first != date:
             s["carriedTokens"] = s.get("carriedTokens", 0) + carried
             # A clock rollback or a restart can repeat the same midnight.
@@ -711,6 +767,8 @@ def _close(book, at, tz, date, targets):
             crossing["cost"] += g["genCost"]
             crossing["tokens"] += g["tokens"]
             crossing["carried"] += carried
+            if estimated:
+                crossing["genEstimated"] = crossing.get("genEstimated", 0) + 1
 
 
 def _charge(s, cpu, gpu, seconds, plan, rate, signature, estimated, missing):
@@ -749,6 +807,9 @@ def _supplement(book, field, curve, left, end, weights, tz):
             index += 1
         through, scale, _ = weights[index]
         right = min(end, through, (left // 60000 + 1) * 60000)
+        stop = bisect_right(curve.stops, left)
+        if stop < len(curve.stops):
+            right = min(right, curve.stops[stop])
         if left < start_at < right:
             right = start_at
         if left < end_at < right:
@@ -950,12 +1011,16 @@ def record(
             ]
         book.pop("_tail", None)
         book.pop("_quotes", None)
+        book.pop("_cpuHistory", None)
+        book.pop("_gpuHistory", None)
         book.update(session = session, pending = False, paused = False, running = [], last = t)
     elif not finalize and t < u <= book.get("_tail", {}).get("at", book["last"]):
         # A repeated snapshot must not overwrite an unsettled sensor tail,
         # its edits or the completions held until the delayed reading arrives.
         return
     tail = book.pop("_tail", {})
+    if a.get("gpuSet") != z.get("gpuSet"):
+        book.pop("_gpuHistory", None)
     if tail.get("at") != t:
         tail = {}
     jump = dt <= 0 or elapsed <= 0 or abs(dt - elapsed) > 1000
@@ -974,6 +1039,13 @@ def record(
         if q["done"] and q["end"] > u:
             events[i] = dict(q, start = min(q["start"], u), end = u, partial = True)
     if gap:
+        # A first poll delayed by sleep or a clock change may be the only
+        # evidence of a history provider before it falls back to endpoints.
+        # Remember the capability, never integrate across the gap.
+        if not finalize and not book.get("_cpuHistory"):
+            _sensor_trace(book, a, z, "cpuTrace", "_cpuHistory", 32)
+        if not finalize and not book.get("_gpuHistory") and a.get("gpuSet") == z.get("gpuSet"):
+            _sensor_trace(book, a, z, "gpuTrace", "_gpuHistory", 512)
         if book.get("pending"):
             book["generation"]["incomplete"] = True
         for q in _requests(book, events, tz, u, True):
@@ -999,8 +1071,8 @@ def record(
         return
     edits = [*tail.get("edits", ()), *edits]
     weights = [*tail.get("weights", ()), (u, elapsed / dt, uncertain)]
-    cpu, cpu_end, cpu_wait = _package(a, z, tail, finalize)
-    gpu, gpu_end = _device(a, z, tail)
+    cpu, cpu_end, cpu_wait = _package(book, a, z, tail, finalize)
+    gpu, gpu_end = _device(book, a, z, tail)
     for field, curve, through in (("cpu", cpu, cpu_end), ("gpu", gpu, gpu_end)):
         if field in tail.get("diagnostics", {}):
             _supplement(

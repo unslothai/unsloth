@@ -45,6 +45,7 @@ export const pl = {
     archives: "Archiwum kosztów",
     archiveNotice: "Po zapisaniu poprzednie sumy trafią do archiwum w oryginalnej walucie. Zaktualizuj ceny dla nowej waluty.",
     archiveKeep: "Usuwanie dotyczy tylko bieżącego okresu. Archiwa zostaną zachowane.",
+    paused: "Pomiar wstrzymany",
     serverTrack: "Mierz zużycie energii, gdy działa serwer Studio",
     serverHint: "Serwer wykonuje pomiary co około 3 s podczas aktywności i w odstępach do 6 s w stanie bezczynności, nawet gdy wszystkie karty są zamknięte. Koszt generowania wymaga dziennika API Monitor. Jeśli moc CPU jest niedostępna, wybierz GPU.",
     serverSchedule: "Harmonogram dobowy",

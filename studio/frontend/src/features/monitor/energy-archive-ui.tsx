@@ -7,11 +7,15 @@ import {
   type Archive, type ArchivePage, allDates, archiveCsv, pageSize, validDates,
 } from "./energy-archive.ts";
 import { guardArchive, readArchive, removeArchiveDays, usePower } from "./energy-collector";
+import { reportReader } from "./energy-reports.ts";
 import { UserActivity } from "./energy-shares";
 
 const button = "min-w-0 rounded-md border bg-background px-2 py-1 text-sm hover:bg-muted disabled:opacity-40";
 const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
 const kwh = (n: number) => n < 1 ? fmt(n * 1000) + " Wh" : fmt(n) + " kWh";
+function cost(row: Pick<Archive, "cost" | "unpriced" | "estimated">) {
+  return row.unpriced && !row.cost ? "—" : (row.estimated ? "≈ " : "") + fmt(row.cost);
+}
 
 function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () => void }) {
   const t = useT();
@@ -20,6 +24,7 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
   const [range, setRange] = useState(allDates);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<ArchivePage>();
+  const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,20 +38,23 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
 
   useEffect(() => () => exporting.current?.abort(), []);
   useEffect(() => {
-    const controller = new AbortController();
     setPage(undefined);
+    setUnavailable(false);
     setError("");
     setConfirm(false);
-    readArchive(archive, range, offset, controller.signal).then(result => {
-      if (!controller.signal.aborted) setPage(result);
-    }).catch(() => {
-      if (!controller.signal.aborted) setError(t("electricity.serverError"));
-    });
-    return () => controller.abort();
-  }, [archive, range, offset, t]);
-  useEffect(() => {
     if (list.current) list.current.scrollTop = 0;
-  }, [page]);
+    // Account labels can change without altering an archive revision. Refresh
+    // the visible page, including historical users absent from the live meter.
+    const reader = reportReader<number>(async (start, signal) => {
+      const result = await readArchive(archive, range, start, signal).catch(() => undefined);
+      if (signal.aborted) return;
+      setPage(result);
+      setUnavailable(!result);
+      if (!result) setConfirm(false);
+    }, true);
+    void reader.update(offset);
+    return reader.dispose;
+  }, [archive, range, offset]);
 
   async function saveCsv() {
     const controller = new AbortController();
@@ -100,8 +108,9 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
           onClick={() => { setRange(dates); setOffset(0); }}>{t("common.search")}</button>
       </div>
       {error && <p role="alert">{error}</p>}
+      {unavailable && <p role="alert">{t("electricity.serverError")}</p>}
       {!valid && <p role="alert">{t("electricity.from")} ≤ {t("electricity.until")}</p>}
-      {(!page && !error || busy) && <p role="status">{t("common.loading")}</p>}
+      {(!page && !error && !unavailable || busy) && <p role="status">{t("common.loading")}</p>}
       {page?.count === 0 && <p role="status">{t("shell.commandPalette.noResults")}</p>}
       {page && page.count > 0 && !changed && (
         <>
@@ -111,7 +120,7 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
                 <div className="flex flex-wrap justify-between gap-1 font-medium">
                   <time>{row.day}</time>
                   <span>{kwh(row.kwh)}</span>
-                  <span>{row.unpriced && !row.cost ? "—" : fmt(row.cost) + " " + archive.currency}</span>
+                  <span>{cost(row)} {archive.currency}</span>
                 </div>
                 <p className="text-muted-foreground">
                   CPU {kwh(row.cpu)} · GPU {kwh(row.gpu)} · {t("electricity.tokens")} {fmt(row.tokens)}
@@ -175,8 +184,7 @@ export function ArchiveCosts({ onDeleted }: { onDeleted: () => void }) {
                   ? <bdi>{archive.first} – {archive.last}</bdi>
                   : "#" + (i + 1)}
               </span>
-              <span className="font-semibold">{archive.unpriced && !archive.cost
-                ? "—" : fmt(archive.cost)} {archive.currency}</span>
+              <span className="font-semibold">{cost(archive)} {archive.currency}</span>
             </span>
             <span className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground">
               <bdi>{archive.timezone}</bdi>

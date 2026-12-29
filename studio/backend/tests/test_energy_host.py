@@ -339,7 +339,9 @@ def test_short_completion_between_initial_sensor_and_subscription(tmp_path, monk
 
     hw = Rig()
     monitor = ApiMonitor()
+    # The in-process monitor and sampler share both clock domains.
     monkeypatch.setattr("core.inference.api_monitor.time.time", lambda: hw.t / 1000)
+    monkeypatch.setattr("core.inference.api_monitor.time.monotonic", lambda: hw.mono / 1000)
 
     def first_sample():
         point = hw.sample()

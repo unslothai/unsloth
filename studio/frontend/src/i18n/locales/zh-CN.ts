@@ -45,6 +45,7 @@ export const zhCN = {
     archives: "费用归档",
     archiveNotice: "保存后，之前的总额将以原货币归档。请按新货币更新价格。",
     archiveKeep: "仅删除本期数据，保留归档。",
+    paused: "已暂停计量",
     serverTrack: "在 Studio 服务器运行时记录能耗",
     serverHint: "即使关闭所有标签页，服务器也会在活动时约每 3 秒测量一次，空闲时测量间隔最长为 6 秒。计算生成费用需要启用 API Monitor 日志。无法获取 CPU 功耗时请选择 GPU。",
     serverSchedule: "每日计划",

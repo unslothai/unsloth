@@ -96,6 +96,16 @@ An older backend that returns HTTP 404 or 405 on the initial probe uses browser 
 
 Browser collection scopes its keys and locks to the account ID when available. With a server too old to identify accounts it may use a login-specific key. Only the owner can start the browser sampler. An access denial never starts local tracking. Server archives and the owner's activity table require the updated backend.
 
+## Recovery and report freshness
+
+Studio saves pending per-user corrections as daily token and time totals in the same checkpoint as the meter. If a completion arrived just after the sensor timestamp, reopening that checkpoint applies the correction once. Each active account's overlapping requests share elapsed time. The server uses monotonic timestamps when available and the local calendar for assigning totals to dates.
+
+A gap in GPU history cannot be fixed by moving the boundary of a chat request. The meter retains the valid portions of each sensor curve. If an established history source temporarily falls back to endpoint readings, the meter marks those estimates until the history returns or the device changes.
+
+An estimated energy total and an estimated generation price have separate indicators. Idle interpolation can mark the total while a measured reply keeps its regular price. Archive totals and individual days retain their estimate indicator, including in the daily CSV export. Historical records without detailed attribution retain their original energy amounts.
+
+Server collection continues when no reports are open. After the initial check, a visible meter card or its settings panel requests fresh snapshots. Closing the last view stops those reads. Only a missing endpoint on the initial check enables the older browser sampler. Temporary errors never switch billing to a second meter.
+
 ## Verification
 
 From `studio/frontend` run `node --test tests/monitor-energy-health.test.ts tests/monitor-electricity.test.ts tests/monitor-energy-collector.test.ts tests/monitor-energy-server.test.ts tests/monitor-live-history.test.ts tests/monitor-sensor-energy.test.ts`. These cover calculations, graph windows, the legacy sampler and the authenticated snapshot and migration contract using isolated storage and simulated responses.

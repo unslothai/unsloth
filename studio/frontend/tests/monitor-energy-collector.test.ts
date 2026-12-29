@@ -65,7 +65,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     export function create(init){const d=createStore(init);return Object.assign(f=>f(d.getState()),d)}`;
   const loader = `
     export function resolve(id,c,next){
-      if(c.parentURL?.endsWith("/energy-collector.ts")){
+      if(["/energy-collector.ts","/energy-demand.ts","/energy-browser.ts"].some(x=>c.parentURL?.endsWith(x))){
         if(id==="./electricity")return next(id+".ts",c);
         if(id==="zustand")return {shortCircuit:true,url:"data:text/javascript,${encodeURIComponent(store)}"};
         if(id==="react"||id.startsWith("@/"))
@@ -75,6 +75,8 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     }`;
   register("data:text/javascript,"+encodeURIComponent(loader),import.meta.url);
   const {EnergyCollector,usePower,changePlan,removeDays} = await import("../src/features/monitor/energy-collector.ts");
+  // Preload to keep the mocked scheduler deterministic on slow file systems.
+  await import("../src/features/monitor/energy-browser.ts");
   const state=usePower.getState;
   const wait=()=>new Promise<void>(resolve=>setImmediate(resolve));
   async function begin() {

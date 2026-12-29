@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Owner-only request totals. Only daily counts by immutable account ID reach disk."""
 
+from bisect import bisect_right
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from operator import itemgetter
 
 from utils.energy_math import _dated_rows, _day, _deleted
 
@@ -25,7 +27,38 @@ def _daily(left, right, tz):
         left = end
 
 
-def _duration(windows, left, right, book, tz):
+def _convert(clock, at, axis):
+    """Translate a calendar/monotonic boundary, including late corrections."""
+    last = clock[-1]
+    if at >= last[axis]:
+        return last[1 - axis] + (at - last[axis])
+    i = bisect_right(clock, at, key = itemgetter(axis))
+    a = clock[max(0, i - 1)]
+    if not i:
+        return a[1 - axis] + (at - a[axis])
+    b = clock[i]
+    fraction = (at - a[axis]) / (b[axis] - a[axis])
+    return a[1 - axis] + fraction * (b[1 - axis] - a[1 - axis])
+
+
+def _window(row, clock):
+    # Only the in-process feed shares the sampler's monotonic clock. Older
+    # monitors have calendar timestamps, corrected by the polling interval.
+    # A whole request may fit between the sensor and cursor reads. Project
+    # both ends beyond the last point even if the wall clock changed meanwhile.
+    start = row.get("started_monotonic")
+    end = row.get("finished_monotonic")
+    if start is not None and (end is not None or row["finished_at"] is None):
+        return (
+            _convert(clock, start * 1000, 1),
+            _convert(clock, end * 1000, 1) if end is not None else None,
+            True,
+        )
+    end = row["finished_at"]
+    return row["started_at"] * 1000, end * 1000 if end is not None else None, False
+
+
+def _duration(windows, left, right, book, tz, clock):
     """Union concurrent windows for each account independently, splitting at local midnight."""
     grouped = defaultdict(list)
     for account, start, end in windows:
@@ -42,7 +75,11 @@ def _duration(windows, left, right, book, tz):
                     if first <= day <= last:
                         a = max(a, until)
                 if b > a:
-                    totals[day, account] += b - a
+                    totals[day, account] += (
+                        b - a
+                        if a >= clock[-1][0]
+                        else _convert(clock, b, 0) - _convert(clock, a, 0)
+                    )
             through = max(through, end)
     return totals
 
@@ -50,6 +87,14 @@ def _duration(windows, left, right, book, tz):
 def _row(book, day):
     _dated_rows(book, day)
     return book["days"][day]
+
+
+def _tokens(day, row):
+    tokens = row["completion_tokens"]
+    if tokens is None or row["status"] != "completed":
+        day["usageIncomplete"] = True
+    if tokens:
+        _add(day.setdefault("usage", {}), row["account_id"], tokens, 0)
 
 
 class HostUsage:
@@ -64,6 +109,31 @@ class HostUsage:
         self.since = self.floor = at
         self.running = {}
         self.recent = {}
+        self.clock = []
+
+    def checkpoint(self, book, point, tz):
+        """Only aggregate the uncredited suffix, never persist the live stream."""
+        now = point["t"]
+        rows = {}
+        windows = []
+        latest = now
+        seen = set()
+        clock = self.clock or [(now, point["mono"])]
+        for row in self.future:
+            account = row.get("account_id")
+            if not account or row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            completed = row["finished_at"] * 1000
+            if _deleted(book, completed, tz, completion = True):
+                continue
+            _tokens(rows.setdefault(_day(completed, tz), {}), row)
+            start, end, _ = _window(row, clock)
+            windows.append((account, start, end))
+            latest = max(latest, end)
+        for (day, account), ms in _duration(windows, now, latest, book, tz, clock).items():
+            _add(rows.setdefault(day, {}).setdefault("usage", {}), account, 0, ms / 1000)
+        return rows
 
     def observe(self, snapshot, book, point, previous, tz):
         now = point["t"]
@@ -74,27 +144,49 @@ class HostUsage:
         if previous is None:
             self.reset(now)
             # A request can finish between the sensor read and the first cursor read.
+            clock = [(now, point["mono"])]
             self.future = [
-                r
-                for r in entries
-                if r["finished_at"] is not None and r["finished_at"] * 1000 >= now
+                r for r in entries if r["finished_at"] is not None and _window(r, clock)[1] >= now
             ]
             return
         before = previous["t"]
-        if now < before or abs(now - before - (point["mono"] - previous["mono"])) > 1000:
-            self.reset(now)
+        elapsed = point["mono"] - previous["mono"]
+        jump = now < before or (now == before and elapsed > 0) or abs(now - before - elapsed) > 1000
+        if jump:
+            # Old wall timestamps cannot be compared to the new epoch. Keep
+            # known completions and disallow replays of already settled IDs.
+            recent = self.recent
+            before = now - max(0, elapsed)
+            self.reset(before)
+            # Keep only deduplication keys, never overlap old wall-clock spans.
+            self.recent = {key: (row[0], before, before) for key, row in recent.items()}
             _row(book, _day(now, tz))["usageIncomplete"] = True
-            return
+        if not self.clock:
+            self.clock.append((before, previous["mono"]))
+        if now - before != elapsed:
+            # Store only clock corrections, not one record per three-second poll.
+            if self.clock[-1][0] < before:
+                self.clock.append((before, previous["mono"]))
+            self.clock.append((now, point["mono"]))
+            if len(self.clock) > 4096:
+                self.clock = self.clock[-2048:]
+                self.floor = max(self.floor, self.clock[0][0])
         running, finished = {}, {}
         left = before
         for row in entries:
             key, account = row["id"], row.get("account_id")
             if not account or key in self.recent or key in finished:
                 continue
-            start = row["started_at"] * 1000
-            end = row["finished_at"]
+            start, end, timed = _window(row, self.clock)
             if end is not None:
-                end *= 1000
+                completed = row["finished_at"] * 1000
+                if jump and not timed:
+                    # A legacy wall-only row cannot supply trustworthy elapsed
+                    # time across the jump. Never move a future row backwards.
+                    if end <= now and not _deleted(book, end, tz, completion = True):
+                        _tokens(_row(book, _day(end, tz)), row)
+                        finished[key] = (account, now, now)
+                    continue
                 if end > now:
                     self.future.append(row)
                     end = None
@@ -112,13 +204,8 @@ class HostUsage:
                 continue
             left = min(left, max(self.floor, end))
             finished[key] = (account, start, end)
-            if not _deleted(book, end, tz, completion = True):
-                day = _row(book, _day(end, tz))
-                tokens = row["completion_tokens"]
-                if tokens is None or row["status"] != "completed":
-                    day["usageIncomplete"] = True
-                if tokens:
-                    _add(day.setdefault("usage", {}), account, tokens, 0)
+            if not _deleted(book, completed, tz, completion = True):
+                _tokens(_row(book, _day(completed, tz)), row)
 
         # A dropped running row is known only up to the last successful observation.
         for key in self.running.keys() - running.keys() - finished.keys():
@@ -134,9 +221,11 @@ class HostUsage:
         old = {}
         windows = [*finished.values(), *running.values()]
         if left < before:
-            old = _duration([*self.recent.values(), *self.running.values()], left, before, book, tz)
+            old = _duration(
+                [*self.recent.values(), *self.running.values()], left, before, book, tz, self.clock
+            )
             windows.extend(self.recent.values())
-        current = _duration(windows, left, now, book, tz)
+        current = _duration(windows, left, now, book, tz, self.clock)
         for day, account in old.keys() | current.keys():
             delta = current[day, account] - old.get((day, account), 0)
             if delta:

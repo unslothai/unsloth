@@ -11,6 +11,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
   let delay = 0;
   let seq = 0, epoch = 0, samples = 0, reads = 0, writes = 0;
   let owner = true, desktopPort: number | null = 12345;
+  let markMissing = false;
   let multi = false;
   const calls: {path:string; method:string; body?:any}[] = [];
   const doc = Object.assign(new EventTarget(), {hidden:false});
@@ -41,7 +42,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     getApiPort:()=>desktopPort,
     isAccountOwner:()=>owner,
     fetchAuthStatus:async()=>({login_mode:multi?"multi":"single"}),
-    getAuthSessionMark:()=>String(epoch),
+    getAuthSessionMark:()=>markMissing ? null : String(epoch),
     getAuthSessionEpoch:()=>epoch,
   };
   Object.assign(globalThis,{
@@ -59,7 +60,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     export function create(init){const d=createStore(init);return Object.assign(f=>f(d.getState()),d)}`;
   const loader = `
     export function resolve(id,c,next){
-      if(c.parentURL?.endsWith("/energy-collector.ts")){
+      if(["/energy-collector.ts","/energy-demand.ts","/energy-browser.ts"].some(x=>c.parentURL?.endsWith(x))){
         if(id==="./electricity")return next(id+".ts",c);
         if(id==="zustand")return {shortCircuit:true,url:"data:text/javascript,${encodeURIComponent(store)}"};
         if(id==="react"||id.startsWith("@/"))
@@ -69,6 +70,9 @@ test("the server owns accounting, migration and revisions", async (t) => {
     }`;
   register("data:text/javascript,"+encodeURIComponent(loader),import.meta.url);
   const {EnergyCollector,usePower,changePlan,removeDays,readGaps,readArchive,removeArchiveDays} = await import("../src/features/monitor/energy-collector.ts");
+  const {retainMeterView} = await import("../src/features/monitor/energy-demand.ts");
+  let releaseView=retainMeterView();
+  t.after(()=>releaseView());
   const state=usePower.getState;
   const wait=async()=>{for(let i=0;i<3;i++)await new Promise<void>(r=>setImmediate(r));};
   const advance=async()=>{
@@ -126,6 +130,25 @@ test("the server owns accounting, migration and revisions", async (t) => {
     respond=()=>Response.json(snapshot());
     await advance();
     assert.equal(calls.filter(x=>x.method==="POST").length,1);
+    assert.equal(samples,0);
+  });
+  await t.test("server polling follows visible report consumers without double polling",async()=>{
+    const second=retainMeterView();
+    releaseView();
+    assert.equal(timers.size,1);
+    second();
+    assert.equal(timers.size,0);
+    assert.equal(state().awaitingView,true,"do not mount a form with cached prices after a pause");
+    const count=calls.length;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await wait();
+    assert.equal(calls.length,count);
+    releaseView=retainMeterView();
+    assert.equal(state().awaitingView,true);
+    await wait();
+    assert.equal(calls.length,count+1);
+    assert.equal(state().awaitingView,false);
+    assert.equal(timers.size,1);
     assert.equal(samples,0);
   });
   await t.test("stale polls and browser storage events cannot overwrite a confirmed save",async()=>{
@@ -269,6 +292,24 @@ test("the server owns accounting, migration and revisions", async (t) => {
     await assert.rejects(removeDays("0000-01-01","9999-12-31",3),/server/);
     assert.equal(state().revision,3);
     assert.equal(writes,0);
+  });
+  await t.test("a session mark created during a write does not leave polling and editing locked", async()=>{
+    markMissing=true;
+    respond=()=>Response.json(snapshot(3));
+    await advance();
+    respond=()=>{
+      markMissing=false;
+      return Response.json(snapshot(4));
+    };
+    await assert.rejects(changePlan(plan,3),/revision/);
+    assert.equal(state().revision,3);
+    await advance();
+    assert.equal(state().revision,4);
+    respond=()=>Response.json(snapshot(5));
+    await changePlan(plan,4);
+    assert.equal(state().revision,5);
+    respond=()=>Response.json(snapshot(3));
+    await changeUser();
   });
   await t.test("switching accounts discards a late save and unlocks the editor",async()=>{
     let release!:(r:Response)=>void;
@@ -434,6 +475,28 @@ test("the server owns accounting, migration and revisions", async (t) => {
     assert.deepEqual(calls.at(-1)?.body,{from:dates.first,to:dates.last,expected:8});
     assert.equal(state().revision,3);
     assert.equal(state().totals?.Today.tokens,135);
+  });
+  await t.test("a slow usage read survives changing counts but never a renamed account", async () => {
+    const { readUsage } = await import("../src/features/monitor/energy-collector.ts");
+    const snap = snapshot(3);
+    const host = (label: string, tokens: number) => ({
+      rows: [{ kind:"user", label, tokens, seconds:1 }],
+    });
+    const poll = async (label: string, tokens: number) => {
+      respond=()=>Response.json({ ...snap, host:host(label,tokens) });
+      await advance();
+    };
+    await poll("Ada",1);
+    for (const label of ["Ada", "Renamed"]) {
+      let release!:(r:Response)=>void;
+      respond=()=>new Promise<Response>(r=>{release=r;});
+      const read=readUsage(state().host!, {period:"today"}, new AbortController().signal);
+      await wait();
+      await poll(label,2);
+      release(Response.json({...host("Ada",1),today:snap.today,timezone:snap.timezone,revision:3}));
+      if(label==="Ada") assert.equal((await read).rows[0].tokens,1);
+      else await assert.rejects(read,/revision/);
+    }
   });
   await t.test("a reply waiting on sensors hides an old group, including an unsettled group", async () => {
     const prior = { ...empty(), tokens: 7, genCost: 0.02, genSeconds: 1, seconds: 1, cost: 0.02 };

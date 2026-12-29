@@ -207,6 +207,7 @@ def _add(target, part):
         "tokens",
         "genCost",
         "genSeconds",
+        "genEstimated",
         "unpriced",
         "missing",
         "carriedTokens",
@@ -587,6 +588,11 @@ class EnergyService:
             disk = {**disk, "history": {**book, "days": days}}
         if meter.future:
             disk = {**disk, "history": {**disk["history"], "_future": meter.future}}
+        if meter.host and meter.host.future:
+            usage = meter.host.checkpoint(
+                disk["history"], meter.point, get_timezone(disk["timezone"])
+            )
+            disk = {**disk, "history": {**disk["history"], "_host_pending": usage}}
         saved_at = int(self.now())
         self.store.save(
             scope,
@@ -696,7 +702,14 @@ class EnergyService:
                         self._advance(scope, meter, point, finalize)
                         book = meter.disk["history"]
                         unsettled = book.get("_tail", {}).get("at", 0) > book["last"]
-                        if meter.dirty or meter.error or finalize or unsettled or meter.future:
+                        if (
+                            meter.dirty
+                            or meter.error
+                            or finalize
+                            or unsettled
+                            or meter.future
+                            or (meter.host and meter.host.future)
+                        ):
                             batch.append((scope, meter))
                     except Exception as exc:
                         meter = self.meters.get(scope)
@@ -757,7 +770,17 @@ class EnergyService:
             old = disk["plan"]
             # Copy only for explicit edits, never on a three-second tick. Leave the live
             # checkpoint and cursor intact if committing the proposed change fails.
-            meter = _Meter(imported) if imported else deepcopy(prev)
+            if imported:
+                meter = _Meter(imported)
+            elif dates:
+                # Erasure also revises subsequent midnight groups in place.
+                meter = deepcopy(prev)
+            else:
+                # Rate edits touch only the unsettled days and late completions.
+                # Leave the live rows intact until the transaction commits.
+                days = prev.disk["history"]["days"]
+                meter = deepcopy(prev, {id(days): days.copy(), id(prev.cache): {}})
+                meter.disk["history"]["_sharedDays"] = days
             disk = meter.disk
             if old["enabled"]:
                 point = boundary if boundary is not None else self._sample()
@@ -781,6 +804,7 @@ class EnergyService:
                     meter.waiting = bool(meter.future)
                 meter.dirty.update(disk["history"]["_dirty"])
                 meter.cache.clear()
+            disk["history"].pop("_sharedDays", None)
             previous = None
             if imported and self.directory and disk["history"]["days"]:
                 previous = disk.copy()

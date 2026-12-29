@@ -27,11 +27,12 @@ _FIRST, _LAST = "0000-01-01", "9999-12-31"
 
 
 def _summary(currency, timezone, days, recovery):
-    result = dict(currency = currency, timezone = timezone, label = "")
+    result = dict(currency = currency, timezone = timezone, label = "", estimated = False)
     result.update(dict.fromkeys(_TOTALS, 0))
     first, last = min(recovery, default = _LAST), max(recovery, default = _FIRST)
     for day, row in days:
         first, last = min(day, first), max(day, last)
+        result["estimated"] |= row["sum"].get("estimated") is True
         for field in _TOTALS:
             result[field] += row["sum"][field]
     if first > last:
@@ -41,6 +42,27 @@ def _summary(currency, timezone, days, recovery):
         result["tokens"] += tokens
     result.update(first = first, last = last)
     return json.dumps(result, allow_nan = False)
+
+
+def refresh_estimates(db):
+    """Derive the missing flag once for old summaries without rewriting day rows."""
+    for key, account, subject, raw in db.execute(
+        "SELECT id,account,legacy_subject,summary FROM energy_archives "
+        "WHERE summary IS NOT NULL AND json_valid(summary) AND json_type(summary,'$.estimated') IS NULL"
+    ).fetchall():
+        if subject is None:
+            query, params = "SELECT 1 FROM energy_archive_days WHERE archive=?", (key,)
+        else:
+            query = "SELECT 1 FROM energy_days WHERE account=? AND subject=?"
+            params = (account, subject)
+        found = db.execute(
+            query + " AND json_valid(totals) AND json_extract(totals,'$.sum.estimated')=1 LIMIT 1",
+            params,
+        ).fetchone()
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            data["estimated"] = found is not None
+            db.execute("UPDATE energy_archives SET summary=? WHERE id=?", (json.dumps(data), key))
 
 
 def register_legacy(db, scope):
@@ -191,10 +213,17 @@ def page(
         values["missing"] += missing
         values["tokens"] += tokens
         item = dict(day = day, **{key: values[key] for key in _FIELDS})
+        item["estimated"] = bool(values.get("estimated"))
         if people is not None:
-            if row.get("usage"):
-                item["rows"] = public_rows(row["usage"], people)
-            if row.get("usageIncomplete") or row.get("split"):
+            restored = disk["history"].get("_recovery", {}).get("usage", {}).get(day, {})
+            usage = row.get("usage", {})
+            for uid, (tokens, seconds) in restored.get("usage", {}).items():
+                pair = usage.setdefault(uid, [0, 0])
+                pair[0] += tokens
+                pair[1] += seconds
+            if usage:
+                item["rows"] = public_rows(usage, people)
+            if row.get("usageIncomplete") or row.get("split") or restored.get("usageIncomplete"):
                 item["incomplete"] = True
         days.append(item)
     return dict(revision = revision, count = count, days = days)
@@ -219,9 +248,11 @@ def delete(db, account, archive_id, first, last, expected):
     tz = get_timezone(summary["timezone"])
     recovery = history.get("_recovery", {})
     if recovery:
-        recovery["days"] = {
-            day: row for day, row in recovery["days"].items() if not first <= day <= last
-        }
+        for field in ("days", "gaps", "inputs", "usage"):
+            if field in recovery:
+                recovery[field] = {
+                    day: row for day, row in recovery[field].items() if not first <= day <= last
+                }
         if not recovery["days"]:
             del history["_recovery"]
         elif "generation" in recovery:

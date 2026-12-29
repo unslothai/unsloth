@@ -45,6 +45,7 @@ export const id = {
     archives: "Arsip biaya",
     archiveNotice: "Saat disimpan, total sebelumnya diarsipkan dalam mata uang asal. Perbarui harga untuk mata uang baru.",
     archiveKeep: "Penghapusan hanya berlaku untuk periode ini. Arsip tetap disimpan.",
+    paused: "Pelacakan dijeda",
     serverTrack: "Ukur energi selama server Studio berjalan",
     serverHint: "Server mengukur sekitar setiap 3 detik saat aktif dan dengan jeda hingga 6 detik saat tidak aktif, bahkan saat semua tab ditutup. Biaya pembuatan memerlukan log API Monitor. Pilih GPU jika daya CPU tidak tersedia.",
     serverSchedule: "Jadwal harian",

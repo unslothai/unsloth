@@ -25,6 +25,7 @@ import {
 } from "./electricity";
 import { ArchiveCosts } from "./energy-archive-ui";
 import { changePlan, removeDays, usePower } from "./energy-collector";
+import { useMeterView } from "./energy-demand.ts";
 import { EnergyHealth } from "./energy-health-ui";
 import { UserActivity, amount, energy, fmt, symbols } from "./energy-shares";
 
@@ -42,11 +43,13 @@ function Line({ label, value }: { label: string; value: string }) {
   );
 }
 export function EnergyCard({ compact = false }: { compact?: boolean }) {
+  useMeterView();
   const t = useT();
   const s = usePower();
   const p = s.plan;
   const [selection, setPeriod] = useState<string>();
-  const period = selection ?? (s.ownerOnly ? "All time" : "Session");
+  const period =
+    selection ?? (!p.enabled || s.ownerOnly ? "All time" : "Session");
   const open = async () => {
     const { useSettingsDialogStore } = await import("@/features/settings");
     useSettingsDialogStore.getState().openDialog("resources");
@@ -54,15 +57,21 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const [mountedAt] = useState(Date.now);
   const now = s.observedAt ?? mountedAt;
   const server = s.source === "server";
-  if (s.ownerOnly && compact) return null;
+  if (s.awaitingView)
+    return compact ? null : (
+      <output className="block py-3 text-sm text-muted-foreground">
+        {s.error ? t("electricity.serverError") : t("common.loading")}
+      </output>
+    );
+  if (compact && (s.ownerOnly || !p.enabled)) return null;
   const history =
-    s.ownerOnly &&
+    !p.enabled &&
     (s.totals?.["All time"] ?? total(s.history, "All time", s.session, now));
   if (
     !p.enabled &&
     !(history && (history.seconds || history.missing || history.tokens))
   )
-    return compact ? null : (
+    return (
       <div className="flex h-full flex-wrap items-center justify-between gap-3 rounded-2xl bg-card p-5 text-sm @max-5xl/monitor:p-3 @max-5xl/monitor:text-ui-12">
         <div>
           <strong>{t("electricity.title")}</strong>
@@ -99,7 +108,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
       </div>
     );
   const waiting = period === "Generation" && s.waiting;
-  const { sum, genCost, tokenPrice } = report(
+  const { sum, genCost, tokenPrice, estimatedReply } = report(
     s.totals?.[period] ?? total(s.history, period, s.session, now),
     period,
     s.busy,
@@ -116,11 +125,10 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const money = (n: number | null) => amount(n, p.currency);
   const current = w == null ? "—" : `${w.toFixed(1)} W`;
   const cost = sum.seconds ? amount(sum.cost, p.currency, sum.estimated) : "—";
-  // A period can contain interpolated idle time unrelated to its requests.
-  const estimatedReply = period === "Generation" && sum.estimated;
+  const live = p.enabled && !s.ownerOnly;
   const warnings = [
     sum.missing > 0 && t("electricity.missing"),
-    sum.estimated && t("electricity.estimated"),
+    (sum.estimated || estimatedReply) && t("electricity.estimated"),
     sum.unpriced > 0 && t("electricity.unpriced"),
     (sum.partialTokens || sum.incomplete || s.history.legacy) &&
       t("electricity.tokenGap"),
@@ -133,20 +141,22 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
     ? t(server ? "electricity.serverError" : "electricity.storage")
     : s.ownerOnly
       ? t("electricity.ownerOnly")
-      : s.backupFailed
-        ? t("electricity.backup")
-        : s.tracking
-          ? !s.sample || waiting
-            ? t("electricity.waiting")
-            : w == null
-              ? t("electricity.sensor")
-              : rate == null
-                ? t("electricity.setup")
-                : ""
-          : t("electricity.other");
+      : !p.enabled
+        ? t("electricity.paused")
+        : s.backupFailed
+          ? t("electricity.backup")
+          : s.tracking
+            ? !s.sample || waiting
+              ? t("electricity.waiting")
+              : w == null
+                ? t("electricity.sensor")
+                : rate == null
+                  ? t("electricity.setup")
+                  : ""
+            : t("electricity.other");
   const lines = (
     <>
-      {!s.ownerOnly && <Line label={t("electricity.power")} value={current} />}
+      {live && <Line label={t("electricity.power")} value={current} />}
       <Line
         label={t("electricity.energy")}
         value={sum.seconds ? energy(sum.kwh) : "—"}
@@ -155,7 +165,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         label={t("electricity.cost") + (partial ? "*" : "")}
         value={sum.cost === 0 && sum.unpriced > 0 ? "—" : cost}
       />
-      {!s.ownerOnly && <Line label={t("electricity.hour")} value={hourly} />}
+      {live && <Line label={t("electricity.hour")} value={hourly} />}
     </>
   );
   if (compact)
@@ -227,7 +237,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
             label={`${t("electricity.energy")} · GPU`}
             value={gpu != null ? energy(gpu) : "—"}
           />
-          {!s.ownerOnly && (
+          {live && (
             <Line
               label={`${t("electricity.rate")} / kWh`}
               value={money(rate)}
@@ -280,10 +290,12 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   );
 }
 export function ElectricitySettings() {
+  useMeterView();
   const t = useT();
   const source = usePower((s) => s.source);
+  const awaitingView = usePower((s) => s.awaitingView);
   const error = usePower((s) => s.error);
-  if (source === "checking")
+  if (source === "checking" || awaitingView)
     return (
       <output className="block py-3 text-sm text-muted-foreground">
         {error === "import"

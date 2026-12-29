@@ -193,7 +193,9 @@ export type Sum = {
   // Tokens completed on an earlier date but priced when this group closed.
   carriedTokens?: number;
   // At most one connected group can span any given midnight.
-  crossing?: { first: string; seconds: number; cost: number; tokens: number; carried: number };
+  crossing?: { first: string; seconds: number; cost: number; tokens: number; carried: number; genEstimated?: number };
+  // Only priced groups. Interpolated idle time does not affect a reply.
+  genEstimated?: number;
   genCost: number;
   genSeconds: number;
   incomplete: boolean;
@@ -305,6 +307,7 @@ function accumulate(out: Sum, s: Sum) {
   }
   out.partialTokens ||= s.partialTokens;
   if (s.estimated) out.estimated = true;
+  if (s.genEstimated) out.genEstimated = (out.genEstimated ?? 0) + s.genEstimated;
   for (const k of Object.keys(empty()) as (keyof ReturnType<typeof empty>)[]) {
     if (k === "incomplete") out.incomplete ||= s.incomplete;
     else out[k] += s[k];
@@ -361,12 +364,14 @@ export function erase(b: Book, from: string, to: string) {
         s.genCost = Math.max(0, s.genCost - g.cost);
         s.pricedTokens = Math.max(0, (s.pricedTokens ?? 0) - g.tokens);
         s.carriedTokens = Math.max(0, (s.carriedTokens ?? 0) - g.carried);
+        if (g.genEstimated) s.genEstimated = Math.max(0, (s.genEstimated ?? 0) - g.genEstimated);
         s.partialTokens = true;
         delete s.crossing;
       } else if (removed && !g && s.carriedTokens) {
         // Old summaries lack a per-group breakdown. Their token price is
         // no longer reliable after removing an earlier day.
         s.pricedTokens = s.genSeconds = s.genCost = s.carriedTokens = 0;
+        delete s.genEstimated;
         s.partialTokens = true;
       }
     }
@@ -394,6 +399,7 @@ export function report(previous: Sum, period: string, busy: boolean, pending = f
   const sum: Sum = active && (waiting || !pending) ? empty() : previous;
   return {
     sum,
+    estimatedReply: period === "Generation" ? !!sum.estimated : !!sum.genEstimated,
     genCost: !active && sum.genSeconds && !sum.incomplete ? sum.genCost : null,
     tokenPrice: active ? null : perThousand(sum),
   };
@@ -756,8 +762,9 @@ export function record(
           if (day(b.start) !== day(r)) {
             target.crossing = { first: day(b.start), seconds: g.genSeconds,
               cost: g.genCost, tokens: g.tokens, carried };
+            if (g.estimated) target.crossing.genEstimated = 1;
           }
-          if (g.estimated) target.estimated = true;
+          if (g.estimated) target.genEstimated = (target.genEstimated ?? 0) + 1;
           target.genSeconds += g.genSeconds;
           target.genCost += g.genCost;
           target.pricedTokens += g.tokens;
@@ -829,7 +836,10 @@ function checkHistory(h: Book) {
     (s.meter === undefined || typeof s.meter === "string") &&
     (s.partialTokens === undefined || typeof s.partialTokens === "boolean") &&
     (s.estimated === undefined || typeof s.estimated === "boolean") &&
+    (s.genEstimated === undefined || (Number.isSafeInteger(s.genEstimated) && s.genEstimated >= 0)) &&
     (!s.crossing || (/^\d{4}-\d{2}-\d{2}$/.test(s.crossing.first) &&
+      (s.crossing.genEstimated === undefined || (Number.isSafeInteger(s.crossing.genEstimated) &&
+        s.crossing.genEstimated >= 0 && s.crossing.genEstimated <= (s.genEstimated ?? 0))) &&
       Number.isSafeInteger(s.crossing.tokens) && s.crossing.tokens >= 0 &&
       s.crossing.tokens <= (s.pricedTokens ?? 0) && Number.isSafeInteger(s.crossing.carried) &&
       s.crossing.carried >= 0 && s.crossing.carried <= (s.carriedTokens ?? 0) &&
@@ -962,6 +972,8 @@ export function energyStore(
       s.pricedTokens = crossing ? s.pricedTokens - crossing.tokens : 0;
       s.genCost = crossing ? Math.max(0, s.genCost - crossing.cost) : 0;
       s.genSeconds = crossing ? Math.max(0, s.genSeconds - crossing.seconds) : 0;
+      if (s.genEstimated)
+        s.genEstimated = crossing ? Math.max(0, s.genEstimated - (crossing.genEstimated ?? 0)) : 0;
       s.carriedTokens = 0;
       s.partialTokens = true;
       return s;

@@ -19,7 +19,7 @@ if (output) mkdirSync(output, { recursive: true });
 const activityTests = String.raw`
   const diagnosticCapture=location.search.includes("diagnostics");
   const gapCalls=[];
-  let gapHold=false, releaseGap, gapFault, estimatedReply=false, interpolated=false, dailyMissing=36, dailySeconds=3600;
+  let gapHold=false, releaseGap, gapFault, estimatedReply=false, interpolated=false, dailyMissing=36, dailySeconds=3600, paused=false;
   const measured=(kwh,cost,missing=0)=>({...empty(),meter:"gpu/0/100",seconds:3600,kwh,cost,missing});
   const healthSnapshot=()=>capture&&!diagnosticCapture?{}:{
     health:{
@@ -82,8 +82,19 @@ const activityTests = String.raw`
     check(cardText().split("≈ 0.03 $").length===3&&cardText().includes(msg("estimated"))&&
       !cardText().includes("≈ 0.40 $"),"estimated generation, not hourly price");
     if(!diagnosticCapture){
+      const period=container.querySelector("select");
+      period.value="Today";
+      period.dispatchEvent(new Event("change",{bubbles:true}));
+      await until(()=>cardText().includes("≈ 0.20 $")&&cardText().includes("2.32 $"),"period retains estimate for generation");
+      check(!cardText().includes("≈ 2.32 $"),"estimated generation need not imply estimated daily energy");
+      paused=true;revision++;tick();
+      await until(()=>cardText().includes(msg("paused")),"paused history");
+      check(period.isConnected&&cardText().includes("2.32 $")&&!cardText().includes("100.0 W"),"pause keeps dates and hides live power");
+      paused=false;revision=1;
+      period.value="Generation";
+      period.dispatchEvent(new Event("change",{bubbles:true}));
       estimatedReply=false;tick();
-      await until(()=>!cardText().includes("≈ 0.20 $"),"subsequent measured generation");
+      await until(()=>!cardText().includes("≈ 0.20 $")&&cardText().includes("100.0 W"),"subsequent measured generation");
     }
     compare.querySelector("summary").click();
     find("summary").click();
@@ -288,6 +299,18 @@ const activityTests = String.raw`
       delete document.hidden;fault=undefined;
       tick();
       await until(()=>usageCalls.length===n+2&&find("output"),"visible tab did not revalidate");
+      hold=true;mark=2;tick();
+      await until(()=>usageCalls.length===n+3,"start a slow request");
+      const slow=usageCalls.at(-1);
+      mark=3;tick();
+      await until(()=>usePower.getState().host.rows[0].tokens===738,"newer totals");
+      await frame();
+      check(!slow.signal.aborted&&usageCalls.length===n+3,"ordinary totals cancelled a slow read");
+      releaseUsage();
+      await until(()=>has("125")&&usageCalls.length===n+4,"show completed read while refreshing");
+      check(!csv().disabled,"completed rows must remain exportable during a slow refresh");
+      hold=false;releaseUsage();
+      await until(()=>has("126")&&!csv().disabled,"latest totals after coalescing");
       window.setInterval=interval;
       fault=503;
       await select("today");
@@ -413,14 +436,15 @@ if(location.search.includes("server")) {
     const latest=waiting?stats:{...empty(),tokens:150,pricedTokens:150,seconds:270,kwh:0.0075,gpu:0.0075,cost:0.03,genCost:0.03,genSeconds:270,estimated:estimatedReply};
     return Response.json({
       initialized:true,canImport:false,revision,session:"test",history:{...book(),pending:waiting},
-      plan:{...initial,enabled:true,currency:"USD",rates:["1"]},
+      plan:{...initial,enabled:!paused,currency:"USD",rates:["1"]},
       ownerOnly:member,
       host:{rows:[
         {label:capture?"alex":"example_really_long_account_name",kind:"user",tokens:735+mark,seconds:18.25},
         {label:"mira",kind:"user",tokens:1208,seconds:36.5},
         {label:"",kind:"retired",tokens:64,seconds:0.125}]},
       ...healthSnapshot(),
-      totals:{Session:stats,Today:{...measured(0.58,2.32,diagnosticCapture?0:dailyMissing),seconds:dailySeconds,estimated:interpolated},Month:measured(12,48),"All time":stats,Generation:latest},
+      totals:{Session:stats,Today:{...measured(0.58,2.32,diagnosticCapture?0:dailyMissing),seconds:dailySeconds,estimated:interpolated,
+        ...(estimatedReply?{genEstimated:1,genCost:0.03,genSeconds:270,tokens:150,pricedTokens:150}:{})},Month:measured(12,48),"All time":stats,Generation:latest},
       busy:waiting,waiting,error:false,sample:{cpu:null,gpu:100,t:1000},
       rate:4,timezone:"Europe/Moscow",today,
     });
@@ -509,7 +533,7 @@ if(location.search.includes("server")) {
 const plan=addZone({...initial,enabled:true,rates:["8.50","9.25","11.00"],slots:preset(3)});
 const init=location.search.includes("edit")?changePlan(plan,0):Promise.resolve(usePower.setState({
   source:"server",timezone:"America/Argentina/ComodRivadavia",plan,
-  archives:[{id:"b".repeat(32),revision:1,source:"legacy",currency:"EUR",timezone:"America/Argentina/ComodRivadavia",first:"2025-01-03",last:"2026-01-03",cost:6.16,kwh:0.7,tokens:19,missing:4,unpriced:0.03}],
+  archives:[{id:"b".repeat(32),revision:1,source:"legacy",currency:"EUR",timezone:"America/Argentina/ComodRivadavia",first:"2025-01-03",last:"2026-01-03",cost:6.16,kwh:0.7,tokens:19,missing:4,unpriced:0.03,estimated:true}],
 }));
 init.then(()=>{
 useSettingsDialogStore.getState().openDialog("resources");
@@ -528,7 +552,7 @@ window.fetch=async input=>{
  if(path==="/api/auth/account")return Response.json({account_id:"fixture",role:"owner",via_api_key:false});
  if(path==="/api/energy/archive/"+"b".repeat(32))return Response.json({
    revision:1,count:1,days:[{day:"2026-01-03",kwh:0.7,cpu:0.2,gpu:0.5,cost:6.16,tokens:19,missing:4,unpriced:0.03,
-     incomplete:true,rows:[{kind:"user",label:"history_test_user",tokens:161,seconds:5.25}]}]});
+     estimated:true,incomplete:true,rows:[{kind:"user",label:window.archiveName||"history_test_user",tokens:161,seconds:5.25}]}]});
  if(location.search.includes("sampler")){
    if(path==="/api/system")return Response.json({gpu:{available:true,devices:[{power_draw_w:75}]}});
    if(path==="/api/inference/monitor/energy")return Response.json({
@@ -607,6 +631,17 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
     !dayActivity.querySelector("output")||dayActivity.querySelector("button,input,select")||
     archive.querySelector("time")?.textContent!=="2026-01-03"||archive.scrollWidth>archive.clientWidth+1)
    throw Error("archive display or overflow");
+ if(archive.innerText.split("≈").length!==3)throw Error("archive lost estimated price marker");
+ if(!location.search.includes("archive")){
+   window.archiveName="updated_test_user";
+   Object.defineProperty(document,"hidden",{configurable:true,value:true});
+   document.dispatchEvent(new Event("visibilitychange"));
+   delete document.hidden;
+   document.dispatchEvent(new Event("visibilitychange"));
+   for(let i=0;i<60&&!archive.innerText.includes(window.archiveName);i++)await frame();
+   if(archive.innerText.includes("history_test_user")||!archive.innerText.includes(window.archiveName))
+     throw Error("archive retained an old label after tab activation");
+ }
  const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
  const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));
  const cuts=[...form.querySelectorAll('input,button,select,.energy-grid')].filter(x=>x.offsetWidth&&(x.scrollWidth>x.clientWidth+1||x.scrollHeight>x.clientHeight+1)).map(x=>x.outerHTML.slice(0,80));

@@ -46,6 +46,7 @@ export const ja = {
     archives: "費用アーカイブ",
     archiveNotice: "保存すると、以前の合計は元の通貨でアーカイブされます。新しい通貨に合わせて料金を更新してください。",
     archiveKeep: "現在の期間のデータのみ削除します。アーカイブは保持されます。",
+    paused: "計測を一時停止中",
     serverTrack: "Studio サーバーの稼働中に消費電力量を記録",
     serverHint: "タブをすべて閉じても、サーバーは稼働時に約 3 秒間隔、アイドル時に最大 6 秒間隔で測定します。生成コストには API Monitor のログが必要です。CPU 電力が取得できない場合は GPU を選んでください。",
     serverSchedule: "1 日のスケジュール",

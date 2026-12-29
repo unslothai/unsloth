@@ -45,6 +45,7 @@ export const ptBR = {
     archives: "Arquivo de custos",
     archiveNotice: "Ao salvar, os totais anteriores serão arquivados na moeda original. Atualize os preços para a nova moeda.",
     archiveKeep: "A exclusão afeta apenas o período atual. Os arquivos serão mantidos.",
+    paused: "Monitoramento pausado",
     serverTrack: "Medir energia enquanto o servidor do Studio estiver ativo",
     serverHint: "O servidor faz leituras a cada 3 s aproximadamente durante a atividade e em intervalos de até 6 s quando ocioso, mesmo com as abas fechadas. O custo de geração requer o registro do API Monitor. Escolha GPU se a potência da CPU não estiver disponível.",
     serverSchedule: "Programação diária",

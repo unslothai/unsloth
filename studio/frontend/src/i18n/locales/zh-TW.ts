@@ -45,6 +45,7 @@ export const zhTW = {
     archives: "費用封存",
     archiveNotice: "儲存後，先前的總額會以原幣別封存。請依新幣別更新價格。",
     archiveKeep: "只刪除本期資料，保留封存。",
+    paused: "已暫停計量",
     serverTrack: "在 Studio 伺服器執行時記錄耗電量",
     serverHint: "即使關閉所有分頁，伺服器仍會在使用中約每 3 秒測量一次，閒置時測量間隔最長為 6 秒。計算生成費用需要啟用 API Monitor 記錄。無法取得 CPU 功耗時請選擇 GPU。",
     serverSchedule: "每日排程",

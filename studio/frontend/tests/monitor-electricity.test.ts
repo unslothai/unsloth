@@ -18,6 +18,7 @@ import {
   price,
   valid,
   book,
+  empty,
   record,
   total,
   day,
@@ -856,7 +857,18 @@ test("a later NVML hole retains the measured peak held for the CPU clock", () =>
   }
 });
 
-test("a generation with a gap before midnight marks its quote on the completion day", () => {
+test("generation price flags across periods exclude estimates during idle time", () => {
+  const priced = { ...empty(), genSeconds: 1, genCost: 0.5, tokens: 50 };
+  for (const period of ["Today", "Month", "All time", "Session"]) {
+    assert.equal(report({ ...priced, estimated:true }, period, false).estimatedReply, false);
+    const r = report({ ...priced, genEstimated:1 }, period, false);
+    assert.equal(r.estimatedReply, true);
+    assert.equal(r.tokenPrice, 10);
+  }
+  assert.equal(report({ ...priced, estimated:true }, "Generation", false).estimatedReply, true);
+});
+
+test("a gap before midnight marks the quote but not the next day's measured energy", () => {
   const midnight = new Date(2026,1,1).getTime();
   const gpuTrace: [number,number][] = [];
   for (let ms = -1500; ms <= 1500; ms += 100)
@@ -866,9 +878,18 @@ test("a generation with a gap before midnight marks its quote on the completion 
     { id:"r", start:midnight-700, end:midnight+500, done:true, tokens:50 },
   ]);
   assert.equal(b.generation.estimated, true);
-  assert.equal(b.days[day(midnight)].sum.estimated, true);
-  assert.equal(b.days[day(midnight)].run.estimated, true);
+  const completed = b.days[day(midnight)];
+  for (const s of [completed.sum, completed.run]) {
+    assert.equal(s.estimated, undefined);
+    assert.equal(s.genEstimated, 1);
+    assert.equal(s.crossing?.genEstimated, 1);
+  }
+  assert.equal(total(b, "All time", "s", midnight).genEstimated, 1);
+  assert.equal(b.days[day(midnight - 1)].sum.estimated, true);
   assert.equal(b.days[day(midnight)].sum.pricedTokens, 50);
+  erase(b, day(midnight - 1), day(midnight - 1));
+  assert.equal(completed.sum.genEstimated ?? 0, 0);
+  assert.equal(completed.sum.estimated, undefined);
 });
 
 test("only overlapping charges inherit an NVML gap, and the marker survives reload", () => {

@@ -136,7 +136,10 @@ def test_truncation_survives_reload_without_affecting_totals_or_deletion(tmp_pat
     for i in range(150):
         t = i * 2000
         tick(book, point(t), point(t + 1000, gpuTrace = [(T + t, 40), (T + t + 1000, 40)]))
-        tick(book, point(t + 1000), point(t + 2000))
+        # Alternate a missing publication with an intact trace. An absent
+        # ring after a sensor has published is itself an estimated interval.
+        trace = [(T + t + ms, 40) for ms in (1000, 1500, 2000)]
+        tick(book, point(t + 1000), point(t + 2000, gpuTrace = trace))
     db = EnergyStore(tmp_path / "test.db")
     disk = dict(plan = PLAN, history = book, revision = 1, timezone = "UTC")
     assert set(validate_import(disk)["history"]["days"][DAY]) == {"sum", "run", "session"}
@@ -281,7 +284,8 @@ def test_estimated_cross_midnight_quote_does_not_invent_an_interruption_today(tm
     trace = [(T + i, 40) for i in range(-1500, 1501, 100) if not -1200 < i < -400]
     tick(book, point(-1500), point(1500, gpuTrace = trace), [request(-700, 500)])
     meter.disk["history"] = book
-    assert book["days"][DAY]["sum"]["estimated"]
+    assert not book["days"][DAY]["sum"].get("estimated")
+    assert book["days"][DAY]["sum"]["genEstimated"] == 1
     assert service.gaps(ACCOUNT, PREVIOUS, 1)["estimated"]
     report = service.gaps(ACCOUNT, DAY, 1)
     assert report["quality"]["measured"] == 1.5

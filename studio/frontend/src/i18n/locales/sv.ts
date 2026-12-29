@@ -42,6 +42,7 @@ export const sv = {
     archives: "Kostnadsarkiv",
     archiveNotice: "När du sparar arkiveras tidigare summor i den ursprungliga valutan. Uppdatera priserna för den nya valutan.",
     archiveKeep: "Bara den aktuella perioden påverkas av borttagningen. Arkiven sparas.",
+    paused: "Mätningen är pausad",
     serverTrack: "Mät energin medan Studio-servern körs",
     serverHint: "Servern mäter ungefär var tredje sekund vid aktivitet och med upp till sex sekunders mellanrum vid inaktivitet, även när alla flikar är stängda. Kostnaden för generering kräver loggning i API Monitor. Välj GPU om CPU-effekten saknas.",
     serverSchedule: "Dagligt schema",

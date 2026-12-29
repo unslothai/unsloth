@@ -38,10 +38,23 @@ test("CSV exports all selected pages once, without labels or spreadsheet formula
   const csv = await file.text();
   assert.deepEqual(calls,[0,100,200]);
   assert.equal(csv.trim().split("\r\n").length,204);
-  assert.match(csv,/2026-12-31,RUB,0.3,0.05,0.02,0.03,0,0,0\r\n/);
-  assert.ok(csv.endsWith(",202\r\n"));
+  assert.match(csv,/2026-12-31,RUB,0.3,0.05,0.02,0.03,0,0,0,\r\n/);
+  assert.ok(csv.endsWith(",202,\r\n"));
   assert.doesNotMatch(csv,/=1\+2|\+03:00|secret/);
   assert.doesNotMatch(csv,/1234/);
+});
+test("archive CSV keeps numeric costs and distinguishes estimated, measured and legacy rows", async () => {
+  const page = rows(0, 3);
+  page.days[0].estimated = true;
+  page.days[1].estimated = false;
+  const result = await archiveCsv(archive,allDates,async () => page);
+  const [header, estimate, measured, legacy] = (await result.text()).split("\r\n");
+  assert.match(header, /output_tokens,estimated$/);
+  assert.match(estimate, /,RUB,0\.3,.*true$/);
+  assert.match(measured, /,RUB,0\.3,.*false$/);
+  assert.match(legacy, /,RUB,0\.3,.*,$/);
+  Object.assign(page.days[0], { estimated: "false" });
+  await assert.rejects(archiveCsv(archive,allDates,async () => page), /server/);
 });
 test("archived activity requires output tokens and active seconds, independent of daily charges", () => {
   const page=rows(0,1);

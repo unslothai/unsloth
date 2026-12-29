@@ -26,11 +26,12 @@ export type Archive = {
   timezone: string;
   kwh: number;
   cost: number;
+  estimated?: boolean;
   unpriced: number;
   missing: number;
   tokens: number;
 };
-export type ArchiveDay = Pick<Archive, "kwh" | "cost" | "unpriced" | "missing" | "tokens"> & Partial<HostUsage> & {
+export type ArchiveDay = Pick<Archive, "kwh" | "cost" | "estimated" | "unpriced" | "missing" | "tokens"> & Partial<HostUsage> & {
   day: string;
   cpu: number;
   gpu: number;
@@ -57,6 +58,7 @@ export function checkPage(
       !Array.isArray(page.days) || page.days.length !== Math.max(0, Math.min(pageSize, page.count - offset)) ||
       !page.days.every(d => d && dateOnly(d.day) && d.day >= range.first && d.day <= range.last &&
         validUsage(d.rows === undefined ? [] : d.rows, d.incomplete) &&
+        (d.estimated === undefined || typeof d.estimated === "boolean") &&
         Number.isSafeInteger(d.tokens) && d.tokens >= 0 &&
         [d.kwh, d.cpu, d.gpu, d.cost, d.unpriced, d.missing].every(n => Number.isFinite(n) && n >= 0)))
     throw Error("server");
@@ -68,7 +70,7 @@ export async function archiveCsv(
   archive: Archive, range: ArchiveDates,
   read: (offset: number) => Promise<ArchivePage>,
 ) {
-  const chunks = ["date,currency,cost,kwh,cpu_kwh,gpu_kwh,unpriced_kwh,missing_seconds,output_tokens\r\n"];
+  const chunks = ["date,currency,cost,kwh,cpu_kwh,gpu_kwh,unpriced_kwh,missing_seconds,output_tokens,estimated\r\n"];
   const days = new Set<string>();
   let total: number | undefined;
   for (let offset = 0; ; offset += pageSize) {
@@ -80,7 +82,7 @@ export async function archiveCsv(
       if (days.has(d.day)) throw Error("revision");
       days.add(d.day);
       chunks.push([d.day, archive.currency, d.cost, d.kwh, d.cpu, d.gpu,
-        d.unpriced, d.missing, d.tokens].join(",") + "\r\n");
+        d.unpriced, d.missing, d.tokens, d.estimated ?? ""].join(",") + "\r\n");
     }
     if (days.size === total) return new Blob(chunks, { type: "text/csv;charset=utf-8" });
   }

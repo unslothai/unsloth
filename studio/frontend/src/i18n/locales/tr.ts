@@ -45,6 +45,7 @@ export const tr = {
     archives: "Maliyet arşivi",
     archiveNotice: "Kaydedildiğinde önceki toplamlar asıl para biriminde arşivlenir. Fiyatları yeni para birimine göre güncelleyin.",
     archiveKeep: "Silme işlemi yalnızca geçerli dönemi etkiler. Arşivler korunur.",
+    paused: "İzleme duraklatıldı",
     serverTrack: "Studio sunucusu çalışırken enerjiyi ölç",
     serverHint: "Sunucu, tüm sekmeler kapalıyken bile etkin durumdayken yaklaşık 3 saniyede bir, boştayken en fazla 6 saniye arayla ölçüm yapar. Üretim maliyeti için API Monitor kaydı gerekir. CPU gücü yoksa GPU seçin.",
     serverSchedule: "Günlük program",
