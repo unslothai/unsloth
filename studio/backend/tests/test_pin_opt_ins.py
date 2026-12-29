@@ -5927,7 +5927,7 @@ def test_a_rule_of_the_user_keeps_the_draft_count(monkeypatch):
     assert lc._dflash_copy_drafts_argv(cmd, env) == cmd
 
 
-IQ4_XS, Q4_K, Q5_K, Q6_K = 23, 12, 13, 14
+IQ4_XS = 23
 
 
 def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, linux, monkeypatch):
