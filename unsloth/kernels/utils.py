@@ -2841,6 +2841,10 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
+    if q_len != 1 or rounding is not None or _forward_ad_active():
+        # FP8 trains a configured lora_dropout base first; generation must sample from the same model.
+        fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
+        fused = not (fp8 and _has_lora_dropout_module(proj))
     if rounding is not None:
         flat = X.reshape(-1, in_dim)
         XA = None if lora_A is None else torch_matmul(flat, lora_A.to(X.dtype).t())
@@ -2852,7 +2856,7 @@ def fast_linear_forward(
             lora_B,
             lora_S,
             XA = XA,
-            fused = not _has_lora_dropout_module(proj),
+            fused = fused,
         )
         if bias is not None:
             result += bias
@@ -2860,9 +2864,6 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     # Forward AD: the decode kernels below drop or reject tangents.
     if q_len != 1 or _forward_ad_active():
-        # FP8 trains a configured lora_dropout base first; prefill must sample from the same model.
-        fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
-        fused = not (fp8 and _has_lora_dropout_module(proj))
         result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
         # matmul_lora is bias-free.
         if bias is not None:

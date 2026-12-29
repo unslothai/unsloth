@@ -81,8 +81,10 @@ def _dtypes():
 def everywhere(monkeypatch):
     monkeypatch.setattr(L, "_ENV", "all")
     monkeypatch.setattr(L, "_TAKES", {})
+    L._least_rows.cache_clear()  # another test file may have asked before
     before = dict(L.STATS)
     yield lambda: {k: L.STATS[k] - before[k] for k in before}
+    L._least_rows.cache_clear()
 
 
 @needs_gpu
@@ -620,6 +622,45 @@ def test_a_thread_without_a_cuda_context_makes_one_and_launches_again(monkeypatc
     with pytest.raises(RuntimeError, match = "CUDA error 700"):
         C.launch_failed(700, launch, (1, 2))
     assert len(calls) == 2
+
+
+def test_a_thread_without_a_cuda_context_makes_one_and_loads_the_kernel_again(monkeypatch):
+    made, loads = [], []
+    monkeypatch.setattr(
+        torch.cuda, "current_stream", lambda *a: SimpleNamespace(query = lambda: made.append(1))
+    )
+
+    def load(module, data):
+        loads.append(data.value)
+        return 0 if made else 201
+
+    driver = SimpleNamespace(cuModuleLoadData = load, cuModuleGetFunction = lambda *a: 0)
+    monkeypatch.setattr(C, "library", lambda kind: driver)
+    monkeypatch.setattr(C, "arch", lambda index: 75)
+    monkeypatch.setattr(C, "_build", lambda *a: b"cubin")
+    kernels = {}
+    assert C.function(kernels, "k", 0, "k", "", {}) is kernels["k"]
+    assert loads == [b"cubin", b"cubin"] and made == [1]
+
+
+@needs_gpu
+def test_a_new_thread_loads_a_kernel_as_its_first_cuda_call():
+    code = """
+import sys, threading
+import torch
+from unsloth.kernels import cuda_runtime as C, nf4_lora_rows_cuda as L
+
+config, _ = L._layout(1, 256, 256, 0, C.arch(0), C.processors(0))
+torch.zeros(1, device = "cuda")
+found = []
+work = lambda: found.append(L._function("nf4_lora_rows", 0, 0, config, 0))
+thread = threading.Thread(target = work)
+thread.start()
+thread.join()
+sys.exit(not (found and found[0].value))
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-3000:]
 
 
 @pytest.mark.parametrize("trainable", [None, "base bias", "lora_B"])

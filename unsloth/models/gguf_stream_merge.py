@@ -986,6 +986,14 @@ def _expert_lora_factors(
     return out, None
 
 
+def _has_weight_scale(stem, infos, parameter_scales):
+    """A `.scale` that is a parameter of the model (Gemma 4's router) is copied as it is and does not count."""
+    if f"{stem}.input_scale" in infos:
+        return True
+    name = f"{stem}.scale"
+    return name in infos and not (parameter_scales and parameter_scales.search(name))
+
+
 def plan_stream_merge(
     model,
     tokenizer,
@@ -1185,12 +1193,7 @@ def plan_stream_merge(
                     if info["name"].endswith(".weight")
                     else info["name"]
                 )
-                if f"{stem}.input_scale" in infos:
-                    return None, f"{info['name']} carries a weight scale"
-                scale_name = f"{stem}.scale"
-                if scale_name in infos and (
-                    parameter_scales is None or not parameter_scales.search(scale_name)
-                ):
+                if _has_weight_scale(stem, infos, parameter_scales):
                     return None, f"{info['name']} carries a weight scale"
                 if info["type"] != expected_type or info["type"] not in REQUANT_TYPES:
                     return None, f"{info['name']} type {info['type']} cannot be requantized here"
@@ -1206,7 +1209,7 @@ def plan_stream_merge(
             return None, f"{name} maps to {len(candidates)} GGUF tensors"
         info = infos[candidates[0]]
         stem = info["name"][: -len(".weight")] if info["name"].endswith(".weight") else info["name"]
-        if f"{stem}.scale" in infos or f"{stem}.input_scale" in infos:
+        if _has_weight_scale(stem, infos, parameter_scales):
             return None, f"{info['name']} carries a weight scale"
         if is_dense_linear:
             if embedding is not None and base_layer.weight is getattr(embedding, "weight", None):
