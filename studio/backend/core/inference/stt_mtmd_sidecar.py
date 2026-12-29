@@ -20,6 +20,7 @@ from typing import Iterator, Optional
 from loggers import get_logger
 
 from utils import gpu_stop
+from utils.native_parts import is_installed
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -177,9 +178,7 @@ def find_llama_server_binary() -> Optional[str]:
 def is_available() -> bool:
     if find_llama_server_binary() is None:
         return False
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         return False
     return True
 

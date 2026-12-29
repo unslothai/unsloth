@@ -15,7 +15,7 @@ if not hasattr(torch, "float8_e4m3fn"):
     pytest.skip("needs FP8 tensors", allow_module_level = True)
 
 import transformers
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 
 from unsloth.models import packed_expert_loader as loader
 
@@ -23,7 +23,14 @@ if int(transformers.__version__.split(".")[0]) < 5:
     pytest.skip("fused expert stacks are transformers 5", allow_module_level = True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _nvfp4_fixtures import _FP8_ACT, _FP8_W, fp8_channel_tensors
+from _nvfp4_fixtures import (
+    _FP4,
+    _FP8_ACT,
+    _FP8_W,
+    dequant_nvfp4_reference,
+    fp8_channel_tensors,
+    nvfp4_tensors,
+)
 
 E, H, I = 4, 64, 32
 SIZES = dict(
@@ -58,7 +65,43 @@ def _qwen3():
     return transformers.Qwen3MoeForCausalLM(config)
 
 
-def _write(model, path):
+def _mixtral():
+    sizes = {k: v for k, v in SIZES.items() if k != "moe_intermediate_size"}
+    config = transformers.MixtralConfig(
+        **{**sizes, "intermediate_size": I}, num_local_experts = E, num_experts_per_tok = 2
+    )
+    return transformers.MixtralForCausalLM(config)
+
+
+def _minimax_m2():
+    if not hasattr(transformers, "MiniMaxM2Config"):
+        pytest.skip("this transformers has no MiniMax M2")
+    sizes = {k: v for k, v in SIZES.items() if k != "moe_intermediate_size"}
+    config = transformers.MiniMaxM2Config(
+        **{**sizes, "intermediate_size": I}, num_local_experts = E, num_experts_per_tok = 2
+    )
+    return transformers.MiniMaxM2ForCausalLM(config)
+
+
+def _names_of_mixtral(path):
+    """The names in Mixtral and MiniMax M2 checkpoints, which transformers renames when it loads them."""
+    file = os.path.join(path, "model.safetensors")
+    leaves = {".gate_proj.": ".w1.", ".down_proj.": ".w2.", ".up_proj.": ".w3."}
+    state = {}
+    for name, value in load_file(file).items():
+        name = name.replace(".mlp.", ".block_sparse_moe.")
+        for ours, theirs in leaves.items() if ".experts." in name else ():
+            name = name.replace(ours, theirs)
+        state[name] = value
+    assert any(".block_sparse_moe.experts.0.w1.weight_scale" in name for name in state)
+    save_file(state, file, metadata = {"format": "pt"})
+
+
+def _write(
+    model,
+    path,
+    nvfp4 = False,
+):
     model = model.to(torch.bfloat16)
     state, want = {}, {}
     for name, value in model.state_dict().items():
@@ -71,8 +114,14 @@ def _write(model, path):
         for e in range(E):
             values = []
             for proj, w in zip(projs, value[e].chunk(len(projs))):
-                codes, scale = fp8_channel_tensors(w)
                 key = f"{head}.experts.{e}.{proj}"
+                if nvfp4:
+                    parts = nvfp4_tensors(w)
+                    for kind, part in zip(("packed", "scale", "global_scale"), parts):
+                        state[f"{key}.weight_{kind}"] = part.contiguous()
+                    values.append(dequant_nvfp4_reference(*parts))
+                    continue
+                codes, scale = fp8_channel_tensors(w)
                 state[f"{key}.weight"], state[f"{key}.weight_scale"] = codes, scale
                 values.append((codes.float() * scale.float()).to(value.dtype))
             want[name][e] = torch.cat(values)
@@ -80,16 +129,18 @@ def _write(model, path):
     save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
     config = model.config.to_dict()
     config["architectures"] = [type(model).__name__]
+    act = dict(_FP4, dynamic = "local", observer = "static_minmax")
+    kind = "nvfp4-pack-quantized" if nvfp4 else "float-quantized"
     config["quantization_config"] = {
         "config_groups": {
             "group_0": {
-                "targets": ["re:.*experts\\.\\d+\\..*_proj$"],
-                "weights": _FP8_W,
-                "input_activations": _FP8_ACT,
-                "format": "float-quantized",
+                "targets": ["re:.*experts\\.\\d+\\..*"],
+                "weights": _FP4 if nvfp4 else _FP8_W,
+                "input_activations": act if nvfp4 else _FP8_ACT,
+                "format": kind,
             }
         },
-        "format": "float-quantized",
+        "format": kind,
         "ignore": ["lm_head"],
         "quant_method": "compressed-tensors",
         "quantization_status": "compressed",
@@ -141,6 +192,100 @@ def test_experts_transformers_can_join_have_their_scales(tmp_path, monkeypatch):
         assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
     logits = model(input_ids = torch.tensor([[1, 2, 3, 4]])).logits
     assert torch.isfinite(logits).all()
+
+
+@pytest.mark.parametrize("packed", ["1", "0"])
+@pytest.mark.parametrize("build", [_mixtral, _minimax_m2])
+def test_experts_in_a_layer_that_transformers_renames_have_their_scales(
+    tmp_path, monkeypatch, build, packed
+):
+    monkeypatch.setenv(loader.PACKED_EXPERTS_ENV, packed)
+    source = build()
+    want = _write(source, str(tmp_path))
+    _names_of_mixtral(str(tmp_path))
+    model, info = _load(type(source), str(tmp_path))
+    assert not info["missing_keys"], info["missing_keys"]
+    stacks = dict(model.named_parameters())
+    for name, values in want.items():
+        got = stacks[name]
+        if got.dtype == torch.uint8:
+            got = got.dequantize(torch.bfloat16)
+        assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+    ids = torch.tensor([[1, 2, 3, 4]])
+    with torch.no_grad():
+        logits = model(input_ids = ids).logits
+        for name, values in want.items():
+            head, _, stack = name.rpartition(".")
+            source.get_submodule(head)._parameters[stack] = torch.nn.Parameter(values)
+        assert torch.allclose(logits.float(), source(input_ids = ids).logits.float(), atol = 2e-2)
+
+
+def test_nvfp4_experts_in_a_renamed_layer_are_the_checkpoints(tmp_path):
+    source = _mixtral()
+    want = _write(source, str(tmp_path), nvfp4 = True)
+    _names_of_mixtral(str(tmp_path))
+    right_without_us = loader._transformers_release() >= (5, 13)
+    model, info = _load(type(source), str(tmp_path))
+    assert not info["missing_keys"], info["missing_keys"]
+    stacks = dict(model.named_parameters())
+    for name, values in want.items():
+        got = stacks[name]
+        assert (got.dtype == torch.uint8) != right_without_us, name
+        if got.dtype == torch.uint8:
+            got = got.dequantize(torch.bfloat16)
+        assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+
+
+def test_offloaded_nvfp4_experts_in_a_renamed_layer(tmp_path):
+    source = _mixtral()
+    want = _write(source, str(tmp_path), nvfp4 = True)
+    _names_of_mixtral(str(tmp_path))
+    offload = dict(device_map = {"": "disk"}, offload_folder = str(tmp_path / "offload"))
+    if loader._transformers_release() < (5, 13):
+        with pytest.raises(RuntimeError, match = "would be random"):
+            _load(type(source), str(tmp_path), **offload)
+        return
+    model, _ = _load(type(source), str(tmp_path), **offload)
+    ids = torch.tensor([[1, 2, 3, 4]])
+    for name, values in want.items():
+        head, _, stack = name.rpartition(".")
+        source.get_submodule(head)._parameters[stack] = torch.nn.Parameter(values)
+    with torch.no_grad():
+        got, right = model(input_ids = ids).logits, source(input_ids = ids).logits
+    assert torch.allclose(got.float(), right.float(), atol = 2e-2)
+
+
+def test_a_renamed_layer_is_matched_by_its_number_only():
+    files = ["model.layers.1.block_sparse_moe", "model.layers.11.block_sparse_moe"]
+    assert loader._match_prefix("model.layers.1.mlp.experts", files) == files[0]
+    assert loader._match_prefix("model.layers.2.mlp.experts", files) is None
+    two = ["model.layers.1.block_sparse_moe", "model.layers.1.other_moe"]
+    assert loader._match_prefix("model.layers.1.mlp.experts", two) is None
+
+
+def test_a_renamed_layer_is_not_taken_from_another_tower():
+    text, vision, mtp = (f"{m}.layers.1.block_sparse_moe" for m in ("model", "visual", "mtp"))
+    match = loader._match_prefix
+    assert match("model.layers.1.mlp.experts", [text, vision, mtp]) == text
+    assert match("model.visual.layers.1.mlp.experts", [text, vision, mtp]) == vision
+    assert match("mtp.layers.1.mlp.experts", [text, vision, mtp]) == mtp
+    assert match("model.language_model.layers.1.mlp.experts", [text, mtp]) == text
+    assert match("model.language_model.layers.1.mlp.experts", [text, vision]) is None
+    assert match("model.layers.1.mlp.experts", [mtp]) is None
+    nested = ["model.layers.0.blocks.1.moe", "model.layers.1.blocks.1.moe"]
+    assert match("model.layers.1.blocks.1.mlp.experts", nested) == nested[1]
+    assert match("model.layers.1.mlp.experts", nested) is None
+
+
+@pytest.mark.skipif(loader._transformers_release() >= (5, 13), reason = "transformers scales them")
+def test_renamed_experts_that_are_not_read_here_are_refused(tmp_path, monkeypatch):
+    source = _mixtral()
+    _write(source, str(tmp_path))
+    _names_of_mixtral(str(tmp_path))
+    monkeypatch.setattr(loader, "_plan", lambda *args: None)
+    monkeypatch.setattr(loader, "_match_prefix", lambda *args: None)
+    with pytest.raises(RuntimeError, match = "drops the scales"):
+        _load(type(source), str(tmp_path))
 
 
 def test_offloaded_experts_are_refused_instead_of_random(tmp_path):

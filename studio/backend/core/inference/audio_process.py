@@ -17,6 +17,8 @@ from typing import Any, NamedTuple, Optional
 import numpy as np
 
 from core.inference.audio_inputs import (
+    DEFAULT_AMOUNT,
+    DEFAULT_BACKGROUND_LEVEL,
     MAX_RATE,
     AudioInputError,
     _av_open,
@@ -26,8 +28,6 @@ from core.inference.audio_inputs import (
 
 EFFECTS = ("phone", "radio", "room", "hall", "far", "warm")
 BACKGROUNDS = ("rain", "cafe", "hum")
-DEFAULT_AMOUNT = 0.6
-DEFAULT_BACKGROUND_LEVEL = 0.4
 TAIL_SECONDS = {"room": 0.4, "far": 0.7, "hall": 1.8}
 
 _UNREADABLE = "This clip could not be read."
