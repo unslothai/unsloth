@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 1.21 keeps the pictures of a GRPO batch as a list and drops multimodal_fields from its prompt methods."""
-
 import ast
 import functools
 import inspect
+import re
 import types
 from pathlib import Path
 
@@ -14,6 +13,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("trl")
 
+from unsloth._row_tools import grpo_chat_template  # noqa: E402
 from unsloth.models import rl_replacements as R  # noqa: E402
 
 IDS = torch.arange(12).view(3, 4)
@@ -47,7 +47,6 @@ def test_listed_pictures_become_the_tensors_the_loss_reads():
     [
         {},
         {"images": None},
-        {"images": [None, []]},
         {"images": [["a"]], "pixel_values": torch.ones(1, 3)},
     ],
 )
@@ -55,15 +54,67 @@ def test_batches_without_pictures_or_with_their_tensors_stay(source):
     assert R._unsloth_grpo_process_images(_trainer(None), source, IDS) is source
 
 
+def test_rows_without_pictures_stay_on_the_path_that_scored_them():
+    made = R._unsloth_grpo_process_images(_trainer(None), {"images": [None, []]}, IDS[:2])
+    assert made["pixel_values"].numel() == 0 and made["num_images"] == [0, 0]
+
+
+def test_tiles_are_counted_per_row():
+    tiles = {"a": 3, "b": 1, "c": 2}
+
+    def process(images, input_ids):
+        assert len(images) == len(input_ids)
+        return {"pixel_values": torch.ones(sum(tiles[p] for row in images for p in row or ()), 3)}
+
+    made = R._unsloth_grpo_process_images(
+        types.SimpleNamespace(_get_image_inputs = process),
+        {"images": [["a"], None, ["b", "c"]]},
+        IDS,
+    )
+    assert made["num_tiles"] == [3, 0, 3] and len(made["pixel_values"]) == 6
+
+
+def test_padded_pictures_keep_one_entry_per_row():
+    def process(images, input_ids):
+        rows = [row for row in images if row]
+        pixels = torch.arange(1.0, len(rows) + 1).view(-1, 1, 1, 1, 1).expand(-1, 2, 3, 4, 4)
+        return {"pixel_values": pixels, "pixel_attention_mask": pixels[:, :, 0].long()}
+
+    made = R._unsloth_grpo_process_images(
+        types.SimpleNamespace(_get_image_inputs = process),
+        {"images": [["a"], None, ["b", "c"]]},
+        IDS,
+    )
+    for key in ("pixel_values", "pixel_attention_mask"):
+        assert made[key].flatten(1).amax(1).tolist() == [1, 0, 2], key
+    assert "num_tiles" not in made
+
+
 def test_pictures_nobody_can_process_stop_the_run():
     with pytest.raises(RuntimeError, match = "train without them"):
         R._unsloth_grpo_process_images(types.SimpleNamespace(), {"images": [["a"]]}, IDS)
 
 
-def test_both_scoring_paths_process_the_pictures():
-    for build in (R.grpo_trainer_compute_loss, R.grpo_trainer__get_per_token_logps_and_entropies):
-        assert "_unsloth_grpo_process_images(" in inspect.getsource(build)
-    assert any("def _unsloth_grpo_process_images" in str(x) for x in R.RL_PRE_ITEMS["grpo_trainer"])
+@pytest.mark.parametrize("version", ["1.20.0", "1.21.0"])
+def test_only_trl_that_lists_the_pictures_gets_new_text(monkeypatch, version):
+    monkeypatch.setattr(R, "trl_version", R.Version(version))
+    for name, build in {
+        "compute_loss": R.grpo_trainer_compute_loss,
+        "_get_per_token_logps_and_entropies": R.grpo_trainer__get_per_token_logps_and_entropies,
+    }.items():
+        made = build(name, "")
+        assert made.count("_unsloth_grpo_process_images(") == (version == "1.21.0")
+        # The loss writes the old logprobs back into the batch of the trainer.
+        assert not re.search(r"^ *(inputs|kwargs) = ", made, re.MULTILINE)
+
+
+def test_the_text_only_teacher_refuses_listed_pictures():
+    from unsloth.models._on_policy_distillation import grpo_add_distillation_advantages
+    trainer = types.SimpleNamespace(
+        _unsloth_distillation_coef = 1.0, _unsloth_distillation_teacher = object()
+    )
+    with pytest.raises(NotImplementedError, match = "text models only"):
+        grpo_add_distillation_advantages(trainer, {"images": [["a"]]})
 
 
 @pytest.mark.parametrize("key", ["num_images", "images"])
@@ -74,11 +125,33 @@ def test_the_batch_keeps_its_left_padding(key):
     assert source.count('output["max_left_pad"]') == 1
 
 
-@pytest.mark.parametrize("name", ["prompts", "prompt_group"])
-def test_rows_keep_their_own_tools(name):
-    call = f"tokenized = self.processing_class.apply_chat_template(\n    conversation={name},\n)"
-    made = R.rl_trainer_row_tools_prompts("_tokenize_prompts", call)
-    assert f"_unsloth_grpo_chat_template(self, prompts)(\n    conversation={name}," in made
+@pytest.mark.parametrize("size", [1, 3], ids = ["one_by_one", "all_at_once"])
+def test_rows_keep_their_own_tools(size):
+    source = f"""
+prompt_ids = []
+for prompt_group in [prompts[i : i + {size}] for i in range(0, 3, {size})]:
+    tokenized = self.processing_class.apply_chat_template(
+        conversation=prompt_group,
+        tools=None,
+    )
+    prompt_ids += tokenized["input_ids"]
+"""
+
+    def render(
+        conversation,
+        tools = None,
+        **kwargs,
+    ):
+        return {"input_ids": [tools] * len(conversation)}
+
+    prompts = [[{"role": "user", "content": "same question"}]] * 3
+    trainer = types.SimpleNamespace(
+        processing_class = types.SimpleNamespace(apply_chat_template = render),
+        _unsloth_batch_tools = [(prompt, [name], {}) for prompt, name in zip(prompts, "abc")],
+    )
+    names = {"self": trainer, "prompts": prompts, "_unsloth_grpo_chat_template": grpo_chat_template}
+    exec(R.rl_trainer_row_tools_prompts("_tokenize_prompts", source), names)
+    assert names["prompt_ids"] == [["a"], ["b"], ["c"]]
 
 
 class _Videos:
