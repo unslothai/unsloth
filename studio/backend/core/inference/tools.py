@@ -11611,6 +11611,10 @@ def _prepare_tool_launch(
             return _software_safeguards_launch(plan, "user_working_folder")
         # The owner asked for the sandbox here, so never fall back to the host.
         plan = dataclasses.replace(plan, requested_mode = "required")
+    if git_config := plan.env.get("GIT_CONFIG_SYSTEM"):
+        plan = dataclasses.replace(
+            plan, approved_read_paths = (*plan.approved_read_paths, git_config)
+        )
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
         if folder_sandboxed:

@@ -836,22 +836,25 @@ def _keep_sandbox(env, on = True):
     return chat_history.patch_project("p1", patch, current_subject = "u")
 
 
+def _needs_isolation(kind):
+    from core.inference import os_sandbox
+    capability = os_sandbox.capability_snapshot(
+        execution_kind = kind,
+        selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
+    )
+    if not capability.available:
+        pytest.skip(capability.reason)
+
+
 @pytest.mark.parametrize("kind", ["terminal", "python"])
 @pytest.mark.parametrize("isolated", [False, True], ids = ["default", "os-sandbox"])
 def test_tool_temps_stay_outside_the_chosen_git_repo(env, kind, isolated):
-    from core.inference import os_sandbox
-
     if kind == "terminal" and sys.platform == "win32":
         pytest.skip("the Terminal command uses a POSIX shell")
     if not shutil.which("git"):
         pytest.skip("requires git")
     if isolated:
-        capability = os_sandbox.capability_snapshot(
-            execution_kind = kind,
-            selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
-        )
-        if not capability.available:
-            pytest.skip(capability.reason)
+        _needs_isolation(kind)
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(env.repo), *args], text = True)
@@ -937,16 +940,23 @@ def _model_runs(env, kind, full, *commands):
     return env.tools.execute_tool(kind, args, session_id = "project-p1", disable_sandbox = full)
 
 
-@pytest.mark.parametrize("full", [False, True], ids = ["default", "full-access"])
+@pytest.mark.parametrize("mode", ["default", "full-access", "isolated"])
 @pytest.mark.parametrize("kind", ["terminal", "python"])
-def test_the_models_commits_carry_the_users_name(env, git_user, kind, full):
+def test_the_models_commits_carry_the_users_name(env, git_user, monkeypatch, kind, mode):
     if kind == "terminal" and sys.platform == "win32":
         pytest.skip("the Terminal command uses a POSIX shell")
+    full, isolated = mode == "full-access", mode == "isolated"
+    if isolated:
+        _needs_isolation(kind)
+        # The computer's own system settings: the fixture's file lies where an isolated git cannot read.
+        monkeypatch.delenv("GIT_CONFIG_SYSTEM")
+        studio_db.update_chat_project("p1", {"sandboxWorkingFolder": True})
     commit = ("commit", "-q", "--allow-empty", "-m", "x"), ("log", "-1", "--format=by %an <%ae>")
     out = _model_runs(
         env, kind, full, *commit, ("config", "core.abbrev"), ("config", "credential.helper")
     )
-    assert 'by Ada "A" Lovelace <ada@example.com>\n11' in out and "secret" not in out
+    assert 'by Ada "A" Lovelace <ada@example.com>' in out and "secret" not in out
+    assert isolated or "\n11" in out
     assert not list(env.repo.glob("*gitconfig*"))
     out = _model_runs(env, kind, full, ("config", "user.name", "Repo"), *commit)
     assert "by Repo <ada@example.com>" in out
