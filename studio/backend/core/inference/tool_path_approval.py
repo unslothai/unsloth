@@ -20,6 +20,7 @@ _BORROWED = (
     "_GLOB_META_RE",
     "_MAX_PATH_SCAN_CHARS",
     "_PATH_CTORS",
+    "_PATH_PASSTHROUGH_ATTRS",
     "_REDIR_PREFIX_RE",
     "_SANDBOX_SITE_DIR",
     "_WIN_DRIVE_RE",
@@ -2614,8 +2615,9 @@ def _python_path_bindings(
     tree,
     ctors = None,
     joins = None,
+    known = None,
 ) -> dict:
-    bindings: dict = {}
+    bindings: dict = dict(known or {})
     extra: "dict[str, list[str]]" = {}
     for node in _tree_nodes(tree):
         if isinstance(node, ast.Assign):
@@ -2668,6 +2670,31 @@ def _python_path_bindings(
 
 # Private key inside the bindings map holding `name -> [other paths it was bound to]`.
 _REBOUND_PATHS_KEY = "\x00__rebound__"
+
+
+# Private key inside the bindings map: `.parent` of a known path folds to its folder.
+_PLAIN_PARENTS_KEY = "\x00__parents__"
+
+
+def _python_parents_are_plain(tree, bindings) -> bool:
+    """Whether every known path has one value and none is resolved, so `.parent` only cuts text."""
+    bound: set = set()
+    for node in _tree_nodes(tree):
+        if isinstance(node, ast.Attribute):
+            if node.attr in _PATH_PASSTHROUGH_ATTRS:
+                return False
+            continue
+        if isinstance(node, ast.Name):
+            names = () if isinstance(node.ctx, ast.Load) else (node.id,)
+        elif isinstance(node, ast.arg):
+            names = (node.arg,)
+        else:
+            names = tuple(getattr(node, field, None) for field in ("name", "asname", "rest"))
+        for name in names:
+            if name in _PATH_PASSTHROUGH_ATTRS or (name in bound and name in bindings):
+                return False
+            bound.add(name)
+    return True
 
 
 _MAX_REBOUND_ALTERNATES = 8
@@ -2890,11 +2917,14 @@ def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
     return any(not reached.isdisjoint(parts(node)) for node in opened)
 
 
-def _python_path_operands(tree) -> "list[tuple[str, bool]]":
+def _python_path_operands(tree, *, parents: bool = False) -> "list[tuple[str, bool]]":
+    """`parents` reads `.parent` of a literal path as its folder instead of as an escape."""
     ctors, joins = _python_path_fold_aliases(tree)
     qualified_names = _python_qualified_names(tree)
     instance_readers = _python_instance_reader_names(tree)
     bindings = _python_path_bindings(tree, ctors, joins)
+    if parents and _python_parents_are_plain(tree, bindings):
+        bindings = _python_path_bindings(tree, ctors, joins, {_PLAIN_PARENTS_KEY: "."})
     rebound = bindings.get(_REBOUND_PATHS_KEY) or {}
     module_aliases = _python_module_aliases(tree)
     function_aliases = _python_function_aliases(tree, module_aliases)
@@ -3185,11 +3215,16 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     return operands
 
 
-def _python_reaches_outside_sandbox(tree, code = None) -> bool:
+def _python_reaches_outside_sandbox(
+    tree,
+    code = None,
+    *,
+    parents: bool = False,
+) -> bool:
     if isinstance(code, str) and not _ABSOLUTE_HINT_RE.search(code):
         return False
     try:
-        operands = _python_path_operands(tree)
+        operands = _python_path_operands(tree, parents = parents)
     except Exception:  # noqa: BLE001 - an unexpected AST shape must not crash the classifier
         return False
     return any(_path_needs_approval(path, writing = writing) for path, writing in operands)

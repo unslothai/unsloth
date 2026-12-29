@@ -7,6 +7,7 @@ import asyncio
 import json
 import contextlib
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -233,6 +234,7 @@ class Gated:
     def __init__(self, script) -> None:
         self.script = script
         self.host_access = False
+        self.call = None
         self.result = None
         self.approval_id = tool_approvals.new_approval_id()
 
@@ -243,6 +245,9 @@ class Gated:
         if self.host_access:
             slot["host_access"] = True
         start = _start_frame(self.approval_id)
+        if self.call:
+            tool_approvals.note_host_access(self.approval_id, *self.call)
+            start |= {"tool_name": self.call[0], "arguments": self.call[1]}
         on_event(start)
         verdict = await asyncio.to_thread(
             tool_approvals.wait_tool_decision, slot, self.approval_id, cancel
@@ -451,6 +456,51 @@ async def test_a_host_access_call_cannot_be_allowed_from_telegram(gated):
     assert (await _edited(fake, prompt)).startswith("Allowed in Unsloth")
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert gate.result == "removed 3 folders"
+
+
+_COPIED = "<<'EOF'\nsee /news/today, ~/x and https://example.com/a\nEOF"
+_POSIX_SHELL = pytest.mark.skipif(sys.platform == "win32", reason = "a heredoc needs a POSIX shell")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, text, buttons",
+    [
+        ("terminal", 'echo hi > "{ws}/notes.txt"', ["Allow", "Deny"]),
+        ("python", "open({ws!r} + '/notes.txt', 'w').write('see /news/today')", ["Allow", "Deny"]),
+        (
+            "python",
+            "from pathlib import Path\np = Path({ws!r}) / 'out' / 'notes.txt'\n"
+            "p.parent.mkdir(exist_ok = True)\np.write_text('see /news/today')",
+            ["Allow", "Deny"],
+        ),
+        pytest.param(
+            "terminal", f'cat > "{{ws}}/notes.txt" {_COPIED}', ["Allow", "Deny"], marks = _POSIX_SHELL
+        ),
+        ("terminal", f"cat > /srv/notes.txt {_COPIED}", ["Deny"]),
+        ("terminal", 'cp "{ws}/notes.txt" /srv/notes.txt', ["Deny"]),
+        ("terminal", 'echo hi > "{ws}/../notes.txt"', ["Deny"]),
+        ("terminal", 'echo hi > "{ws}/link/notes.txt"', ["Deny"]),
+        ("python", "from pathlib import Path\nPath({ws!r}).parent.joinpath('x').touch()", ["Deny"]),
+        (
+            "python",
+            "from pathlib import Path\np = Path({ws!r}) / 'x'\n(p.parent.parent / 'x').touch()",
+            ["Deny"],
+        ),
+        ("terminal", f"bash {_COPIED}", ["Deny"]),
+    ],
+)
+async def test_telegram_can_allow_a_file_in_the_workspace(gated, tmp_path, tool, text, buttons):
+    service, gate, fake = gated
+    folder = workspace.workspace_dir()
+    if "/link/" in text:
+        (tmp_path / "elsewhere").mkdir()
+        os.symlink(tmp_path / "elsewhere", os.path.join(folder, "link"))
+    gate.call = (tool, {"code" if tool == "python" else "command": text.format(ws = folder)})
+    prompt, key = await _asked(service, fake)
+    assert _buttons(prompt) == buttons
+    assert ("outside the sandbox" in prompt["text"]) is ("Allow" not in buttons)
+    assert await service.broker.decide(key, "deny", "studio") == "done"
 
 
 @pytest.mark.asyncio

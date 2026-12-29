@@ -184,7 +184,7 @@ from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from integrations.editors import hosted_runtime
-from pathlib import Path
+from pathlib import Path, PurePath
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 from utils.windows_power import full_speed_without_window
 from utils.windows_power_children import follow_children
@@ -5874,6 +5874,13 @@ def _folded_path(
             return literals.get(node.id)
         if isinstance(node, ast.Attribute) and node.attr in ("parent", "parents"):
             # `.parent`/`.parents` escape the workdir without '..'; \x02 is the escape sentinel.
+            if node.attr == "parent" and _path_gate._PLAIN_PARENTS_KEY in literals:
+                base = fold(node.value)
+                if base and "\x00" not in base and "\x02" not in base:
+                    folder = str(PurePath(base).parent)
+                    # The folder that holds the workspaces is above this chat's own.
+                    if _path_gate._normalized_fs_text(folder) not in _path_gate._silent_roots()[1]:
+                        return folder
             return "\x02"
         if (
             isinstance(node, ast.Subscript)
@@ -11299,8 +11306,54 @@ def _software_safeguards_launch(plan, fault: str):
     )
 
 
+# None of these runs what it reads or a file it is given.
+_RUNS_NO_TEXT = frozenset("cat tee echo printf mkdir touch ls stat wc head tail pwd cd".split())
+_PLAIN_COMMAND_BREAKS = frozenset({";", "&&", "||", "|"})
+_PLAIN_REDIRECTS = frozenset({">", ">>", ">|", ">&", "&>", "&>>", "<", "<<", "<<-"})
+
+
+def _without_heredoc_text(command: str) -> str:
+    """Drops heredoc lines that are only copied: the shell expands nothing in them and no command
+    here could run them. Anything else comes back unchanged."""
+    if "<<" not in command or sys.platform == "win32":
+        return command
+    kept = []
+    lines = iter(command.split("\n"))
+    for line in lines:
+        tokens = _shell_line_tokens(line)
+        if tokens is None or line.endswith("\\") or re.search(r"[`\r\0]|\$[('\"]", line):
+            return command
+        kept.append(line)
+        heredocs, redirect, at_command = [], "", True
+        for kind, word, quoted in tokens:
+            if kind == "op":
+                if word not in _PLAIN_COMMAND_BREAKS | _PLAIN_REDIRECTS:
+                    return command
+                at_command = at_command or word in _PLAIN_COMMAND_BREAKS
+                redirect = word if word in _PLAIN_REDIRECTS else ""
+            elif redirect:
+                if redirect.startswith("<<"):
+                    heredocs.append((word, redirect == "<<-", quoted))
+                redirect = ""
+            elif kind == "word" and at_command:
+                if word not in _RUNS_NO_TEXT:
+                    return command
+                at_command = False
+        for delimiter, dash, quoted in heredocs:
+            for text in lines:
+                if (text.lstrip("\t") if dash else text) == delimiter:
+                    break
+                if not quoted and re.search(r"[$`\\]", text):
+                    return command
+            else:
+                return command
+            kept.append(delimiter)
+    return "\n".join(kept)
+
+
 def _host_path_lexings(text: str):
     """The words as the approval check reads them, the lines behind a comment too."""
+    text = _without_heredoc_text(text)
     for command, as_run in (
         (_join_escaped_newlines(text, only_what_runs = True), True),
         (text, False),
@@ -11320,7 +11373,7 @@ def _reaches_host_paths(kind: str, text: str) -> bool:
     try:
         if kind == "python":
             tree, error = _parse_python(text)
-            return error is None and _python_reaches_outside_sandbox(tree, text)
+            return error is None and _python_reaches_outside_sandbox(tree, text, parents = True)
         for variant, tokens in _host_path_lexings(text):
             if _terminal_reaches_outside_sandbox(tokens, variant):
                 return True
@@ -11345,7 +11398,7 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
         if kind == "python":
             tree, error = _parse_python(text)
             if error is None:
-                found = list(_path_gate._python_path_operands(tree))
+                found = list(_path_gate._python_path_operands(tree, parents = True))
         else:
             # Must lex exactly as _reaches_host_paths does.
             for variant, tokens in _host_path_lexings(text):
