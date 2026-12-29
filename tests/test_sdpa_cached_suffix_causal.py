@@ -139,7 +139,6 @@ def test_attention_dropout_is_training_only(cpu_kernels, arch):
         torch.manual_seed(seed)
         return forward(attn, x, position_ids = pos, position_embeddings = tables)[0]
 
-    # Checkpointing can run the training forward under no_grad.
     with torch.no_grad():
         attn.train()
         first = call(1)

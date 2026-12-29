@@ -422,7 +422,6 @@ def test_adapter_off_teacher_scores_without_dropout():
 @pytest.mark.parametrize("p", [0.5, 0.0, None])
 def test_adapter_off_teacher_turns_off_attention_dropout_without_a_module(p):
     inner = ToyCausalLM()
-    # As transformers attention: a rate read as `self.attention_dropout if self.training else 0`.
     inner.attention = torch.nn.Identity()
     inner.attention.attention_dropout = p
     student = FakeLora(inner)

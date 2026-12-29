@@ -186,5 +186,4 @@ def test_precomputed_reference_is_scored_without_attention_dropout(name, precomp
     trainer.model = torch.nn.Sequential(torch.nn.Identity()).train()
     trainer.model[0].attention_dropout = 0.1
     assert getattr(trainer, name)("batch") == "batch"
-    # Without precomputing, TRL scores the reference inside the training step, in training mode.
     assert seen == [not precompute] and trainer.model[0].training

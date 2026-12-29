@@ -1712,7 +1712,6 @@ class AttentionConfig:
     xformers_kwargs: Optional[dict[str, Any]] = None
 
     def with_dropout(self, dropout_p):
-        """Every backend drops the same rate; 0 leaves the kwargs alone, which keep the fastest kernels."""
         if dropout_p:
             self.flash_dense_kwargs = {**(self.flash_dense_kwargs or {}), "dropout_p": dropout_p}
             self.flash_varlen_kwargs = {**(self.flash_varlen_kwargs or {}), "dropout_p": dropout_p}
@@ -1722,7 +1721,6 @@ class AttentionConfig:
 
 
 def training_dropout(attention):
-    """The module's mode, not the grad mode: a checkpointed forward runs without grad."""
     return (getattr(attention, "attention_dropout", None) or 0.0) if attention.training else 0.0
 
 
@@ -1733,7 +1731,6 @@ class AttentionContext:
     kv_seq_len: int
     n_heads: int
     head_dim: int
-    # Also true with dropout: a checkpoint's no_grad pass must draw the replay's mask, so take its route.
     requires_grad: bool
     seq_info: Optional[Tuple[Tensor, Tensor, int]]
     attention_mask: Optional[Tensor]

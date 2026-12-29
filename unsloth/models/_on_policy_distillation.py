@@ -91,7 +91,6 @@ def _dropout_off(dropouts):
 
 
 def _draws_attention_dropout(module):
-    """Attention that reads its rate as a number: there is no Dropout module to switch off."""
     p = getattr(module, "attention_dropout", None)
     return isinstance(p, (int, float)) and p > 0
 
