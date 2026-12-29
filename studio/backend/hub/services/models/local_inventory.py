@@ -1655,6 +1655,69 @@ def _scan_nested_roots(
     return found
 
 
+def _holds_several_models(files: list[Path], root: Path) -> bool:
+    if gguf.should_group_local_gguf_files([path.name for path in files]):
+        return False
+    from utils.models.model_config import detect_gguf_model
+
+    # Without the companions no loader picks (a big-endian copy, a drafter).
+    files = [f for f in files if detect_gguf_model(str(f), model_root = str(root)) is not None]
+    if not files or gguf.should_group_local_gguf_files([path.name for path in files]):
+        return False
+    from core.inference.video_moe_pair import moe_expert_pair
+
+    from hub.services.models import catalog_classification
+
+    media: set[str] = set()
+    for path in files:
+        task = catalog_classification._gguf_path_task(path)
+        if task not in catalog_classification._LOADABLE_MEDIA_GGUF_TASKS:
+            continue
+        # The high and low noise files of Wan 2.2 are one model.
+        media.add((moe_expert_pair(path.name) or (path.name,))[0])
+        if not gguf.should_group_local_gguf_files(sorted(media)):
+            return True
+    # A text encoder or VAE beside one image or video model makes no second model.
+    return not media
+
+
+def _split_folders_of_several_models(
+    rows: List[LocalModelInfo], root: Path
+) -> List[LocalModelInfo]:
+    """A folder row shows one task, so a video model beside an image model would be on no page."""
+    listed = {row.path for row in rows}
+    total = len(rows)
+    out: List[LocalModelInfo] = []
+    for row in rows:
+        path = Path(row.path)
+        ggufs = (
+            model_common._main_gguf_files(path)
+            if row.model_format == "gguf"
+            and not row.partial
+            and row.source in ("models_dir", "lmstudio")
+            and _safe_is_dir(path)
+            else []
+        )
+        # Past the cap the files would be cut off; the folder row reaches them all.
+        room = _MAX_MODELS_PER_CUSTOM_FOLDER - total
+        if not 1 < len(ggufs) <= room or not _holds_several_models(ggufs, root):
+            out.append(row)
+            continue
+        files = [
+            file
+            for file in _scan_models_dir(path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
+            if file.model_format == "gguf" and file.path != row.path
+        ]
+        new = [file for file in files if file.path not in listed]
+        if not files:
+            out.append(row)
+            continue
+        total += len(new)
+        listed.update(file.path for file in new)
+        out.extend(new)
+    return out
+
+
 def _scan_custom_folder(
     folder_path: Path,
     *,
@@ -1739,7 +1802,7 @@ def _scan_custom_folder(
             if _is_listed(m)
         ]
     selectable = []
-    for model in generic:
+    for model in _split_folders_of_several_models(generic, folder_path):
         if model.model_format != "gguf" or model.partial:
             selectable.append(model)
             continue
