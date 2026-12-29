@@ -107,11 +107,10 @@ def _bind_device_id(torch):
     return _DEVICE_ID_TORCH[0] <= version < _DEVICE_ID_TORCH[1]
 
 
-_DDP_TIMEOUT = 1800  # TrainingArguments' default
-# Half of an NCCL limit can equal a default (600 or 1800 s); the name keeps apply_ddp_timeout away from it.
+_DDP_TIMEOUT = 1800
+# Half an NCCL limit can equal a default (600 or 1800 s); this name keeps apply_ddp_timeout off such groups.
 GLOO_BESIDE_NCCL = "unsloth_gloo_beside_nccl"
 _TORCH_DEFAULTS = ("default_pg_nccl_timeout", "default_pg_timeout")
-# Only a default group whose limit Unsloth chose follows ddp_timeout; the user's own keeps his, as in Transformers.
 _MADE = {"group": None, "timeouts": set()}
 
 
@@ -125,7 +124,6 @@ def process_group_timeout():
 
 
 def _group_timeout(c10d, group = None):
-    """None where torch does not tell; the default group without `group`."""
     try:
         group = group or c10d._get_default_group()
         return min(group._get_backend(device).options._timeout for device in group._device_types)
@@ -152,7 +150,6 @@ def remember_default_group():
 
 @contextlib.contextmanager
 def default_group_made_here():
-    """For a block that may create the default group on the user's behalf."""
     theirs = _initialized_c10d() is not None
     yield
     if not theirs:
@@ -160,10 +157,7 @@ def default_group_made_here():
 
 
 def share_default_group_timeout():
-    """Mesh, pipeline and expert groups start at torch's default, not at the default group's timeout.
-
-    init_device_mesh takes no timeout, and torch 2.6 to 2.9 also write the sub-group's timeout back to the group
-    it splits, so torch's defaults are raised. They are never lowered."""
+    """Raise torch's default timeouts to ours, never lower: torch 2.6-2.9 writes a split group's timeout to its parent."""
     c10d = _initialized_c10d()
     timeout = None if c10d is None else _group_timeout(c10d)
     if timeout is None:
@@ -175,15 +169,13 @@ def share_default_group_timeout():
 
 
 def gloo_group_timeout(group = None):
-    """Limit for a gloo group beside the NCCL `group`: half of it, so ranks that give up in gloo still reach the
-    NCCL vote before its watchdog ends the run. That vote may also run in the default group."""
+    """Half the shorter NCCL limit of `group` and the default group, so gloo gives up before NCCL's watchdog."""
     c10d = _initialized_c10d()
     known = [] if c10d is None else [_group_timeout(c10d, one) for one in (None, group)]
     return min(filter(None, known), default = process_group_timeout()) / 2
 
 
 def apply_ddp_timeout(seconds):
-    """The Trainer reuses the group from_pretrained made, so give a longer ddp_timeout to the groups that exist."""
     c10d = _initialized_c10d()
     if c10d is None:
         return
@@ -195,7 +187,6 @@ def apply_ddp_timeout(seconds):
         # Any other timeout was chosen for its group: a vote that must end early, a wait for rewards.
         defaults = {getattr(c10d, name, None) for name in _TORCH_DEFAULTS}
         defaults |= {process_group_timeout()} | _MADE["timeouts"]
-        # Public from torch 2.14.
         set_timeout = getattr(sys.modules["torch.distributed"], "set_timeout", None)
         set_timeout = set_timeout or getattr(c10d, "_set_pg_timeout", None)
         kept = not groups
@@ -220,7 +211,6 @@ def apply_ddp_timeout(seconds):
 
 
 def install_ddp_timeout(training_arguments):
-    """TRL prepares its dataset before Trainer.__init__, so the arguments themselves apply their ddp_timeout."""
     original = training_arguments.__post_init__
     if getattr(original, "_unsloth_ddp_timeout", False):
         return
