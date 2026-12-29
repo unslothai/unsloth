@@ -82,6 +82,9 @@ def _model(sizes = (8, 4, 3, 2, 1), current = 0) -> AudioCppModel:
         ),
         ("failed to allocate VibeVoice decoder prefill graph", "cuda", "out_of_memory"),
         ("failed to allocate VibeVoice decoder KV cache", "vulkan", "out_of_memory"),
+        ("failed to allocate Kokoro PL-BERT tensors", "cuda", "out_of_memory"),
+        ("failed to allocate IndexTTS2 GPT decode state buffer", "cuda", "out_of_memory"),
+        ("failed to allocate GGUF tensor metadata context", "cuda", None),
         (
             "cannot load model 'm': estimated 9 GiB + 512 MiB headroom exceeds available CUDA memory",
             None,

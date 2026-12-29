@@ -38,7 +38,7 @@ _PATTERNS = tuple(
             r"|cuda error: out of memory|memory allocation of size \d+ failed"
             r"|does not fit in device memory|insufficient_memory|headroom exceeds available"
             r"|no single gpu has enough free memory"
-            r"|failed to allocate (?!gguf )[^\n]*\b(?:graphs?|kv cache)\b",
+            r"|failed to allocate (?!gguf )[^\n]*\b(?:graphs?|caches?|tensors|buffer|inputs|state|weights)\b",
         ),
         (
             "file_incomplete",
@@ -383,21 +383,12 @@ def classify_audio_cpp_failure(
         )
         placement = "no single gpu" in lowered
         on_cpu = code == "out_of_memory" and backend == "cpu"
-        long_script = (
-            code == "out_of_memory"
-            and (serving or runtime_status is not None)
-            and grows_with_script(model)
-        )
-        key = (
-            "placement"
-            if placement
-            else "long_script"
-            if long_script
-            else "capacity"
-            if capacity
-            else code
-        )
-        key = f"{key}_cpu" if on_cpu and not placement else key
+        key = "placement" if placement else "capacity" if capacity else code
+        if key in ("capacity", "out_of_memory"):
+            if (serving or runtime_status is not None) and grows_with_script(model):
+                key = "long_script"
+            if on_cpu:
+                key += "_cpu"
         need = ""
         if placement and required_gb is not None:
             digits = 2 if free_gb is not None and f"{required_gb:.1f}" == f"{free_gb:.1f}" else 1
