@@ -55,6 +55,7 @@ from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
 from hub.utils.hf_errors import modelscope_missing
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
+from utils.native_parts import is_installed
 
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
 from .diffusion_int8_cutlass_preraced import video_load_scope as preraced_video_load_scope
@@ -243,6 +244,7 @@ from . import diffusion_bg_compile
 from . import media_load_ids
 from . import video_lora, video_lora_swap, video_sd_cpp
 from .torch_free import torch_absent
+from . import load_tail
 from . import diffusion_render_thread as render_thread
 from .rocm_card_room import (
     ask_again,
@@ -9672,6 +9674,7 @@ class VideoBackend:
         transformer_quant: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
         h3_task: Optional[str] = None,
+        planning: bool = False,
     ) -> VideoFamily:
         """Must stay network-free."""
         kind = resolve_video_model_kind(gguf_filename, model_kind)
@@ -9940,7 +9943,9 @@ class VideoBackend:
         if fam.name == "ltx-2.5":
             from .video_ltx25 import ltx25_te_quant_scheme
             ltx25_te_quant_scheme(text_encoder_quant)
-        _ensure_mp4_encoder_available()
+        # The page plans a download each time it opens; PyAV is 45 native files.
+        if not (planning and is_installed("av")):
+            _ensure_mp4_encoder_available()
         return fam
 
     @pauses_background_embedding
@@ -14579,6 +14584,7 @@ class VideoBackend:
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
     @stops_between_layers(lambda self, token: self._raise_if_video_load_superseded(token))
+    @load_tail.ends_with_the_load
     def load_pipeline(
         self,
         repo_id: str,
@@ -17576,6 +17582,7 @@ class VideoBackend:
                 from .diffusion_nvfp4_install import record_install_reason
 
                 record_install_reason(self, *(_nvfp4_install_outcome or (True, None)), device)
+                load_tail.published(self)
                 self._state = _VideoLoadState(
                     pipe = pipe,
                     family = fam,
@@ -19690,6 +19697,7 @@ class VideoBackend:
             from .diffusion_nvfp4_install import record_install_reason
 
             record_install_reason(self, *(_nvfp4_install_outcome or (True, None)), device)
+            load_tail.published(self)
             self._state = _VideoLoadState(
                 pipe = pipe,
                 family = fam,
@@ -23897,6 +23905,8 @@ class VideoBackend:
             from .video_minimax_h3_te import close_h3_te_read_ahead
 
             close_h3_te_read_ahead(getattr(state, "pipe", None))
+            # First: the end of the load starts the pins and cache writes dropped below.
+            load_tail.wait_until_over(self, logger)
             # A pinner still copying would hold its chunks past release_pinned_host_memory().
             stop_background_pins(getattr(state, "pipe", None))
             # Cast writes still read the components the teardown frees.

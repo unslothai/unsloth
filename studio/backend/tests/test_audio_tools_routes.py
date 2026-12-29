@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core import library
-from core.inference import audio_gallery, audio_inputs, audio_voices
+from core.inference import audio_gallery, audio_inputs, audio_process, audio_voices
 from routes import audio_tools, inference
 from storage import library_db
 from utils.account_context import OWNER, bind_account, reset_account, run_as
@@ -173,7 +173,7 @@ def test_work_nobody_waits_for_stops_and_leaves_nothing(client, monkeypatch, ask
         got = client.get(f"{AUDIO}/gallery/{clip}/download?format=mp3")
     else:
         monkeypatch.setattr(
-            audio_tools.audio_process,
+            audio_process,
             "process",
             lambda src, dst, _spec, check: forever(src, dst, check = check),
         )
@@ -659,13 +659,13 @@ def test_a_join_under_way_keeps_its_old_parts(client, monkeypatch):
     parts = [_clip(0.1, role = "part") for _ in range(2)]
     for part in parts:
         _age(part, 7.1)
-    real = audio_tools.audio_process.join
+    real = audio_process.join
 
     def join(*args):
         _clip(0.1)
         return real(*args)
 
-    monkeypatch.setattr(audio_tools.audio_process, "join", join)
+    monkeypatch.setattr(audio_process, "join", join)
     body = {"lines": [{"clip_id": p, "text": "x"} for p in parts], "prompt": "x", "kind": "story"}
     got = client.post(f"{AUDIO}/gallery/join", json = body)
     assert got.status_code == 200, got.text
