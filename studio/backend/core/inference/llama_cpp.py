@@ -5732,7 +5732,9 @@ def cached_gguf_for_load(
 
 
 def cached_gguf_files_known(
-    hf_repo: str, hf_variant: Optional[str], engram_precision: Optional[str] = None
+    hf_repo: str,
+    hf_variant: Optional[str],
+    engram_precision: Optional[str] = None,
 ) -> Optional[bool]:
     """None unless the whole quant is cached; False if its vision file could be missing unnoticed."""
     from hub.utils.download_manifest import read_manifest
