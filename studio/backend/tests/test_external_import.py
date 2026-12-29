@@ -1244,7 +1244,6 @@ def test_a_chat_imported_before_queued_prompts_were_kept_resumes_after_its_turns
         for m in _messages(claude.SOURCE, "s1")
         if m["content"][0].get("text") == "Use blue instead"
     )
-    # What an earlier parser left: no queued prompt, 3 turns.
     conn = studio_db.get_connection()
     conn.execute("DELETE FROM chat_messages WHERE id = ?", (queued["id"],))
     conn.execute(

@@ -40,7 +40,6 @@ _INJECTED = re.compile(
 _BASH_INPUT = re.compile(r"<bash-input>(.*?)</bash-input>", re.DOTALL)
 _BASH_OUTPUT = re.compile(r"<bash-(?:stdout|stderr)>(.*?)</bash-(?:stdout|stderr)>", re.DOTALL)
 _TASK_NOTIFICATION = re.compile(r"^\s*<task-notification>")
-# Ledger revision; older values are "", "commands" and "notes".
 _REVISION = "queued"
 NO_FOLDER_SLUG = "no-folder"
 
@@ -142,7 +141,6 @@ def _shell_turn(text: str) -> str:
 
 
 def _queued_prompt(line: dict) -> dict | None:
-    """A prompt typed while Claude was working, stored only as an attachment, as a user record."""
     attachment = line.get("attachment")
     if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
         return None
