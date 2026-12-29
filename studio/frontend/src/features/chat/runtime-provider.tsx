@@ -273,6 +273,7 @@ import { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
 import { useBranchHeadRecorder } from "./hooks/use-branch-head-recorder";
 import { unmarkedFolder } from "./hooks/use-chat-projects";
 import { savedBranchHead } from "./utils/branch-head";
+import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import {
   createParentResolver,
   orderBySelectedBranch,
@@ -2173,6 +2174,7 @@ export async function persistTemporaryThread({
       .map(({ message }) => message.createdAt?.getTime?.())
       .filter((time): time is number => typeof time === "number");
     const creation = temporaryThreadCreation.get(threadId);
+    const lastUsed = persistChatModelSelection.supersededBy(threadId, 0);
     const character = temporaryCharacterChatRecord(threadId);
     await ensureThreadRecord({
       threadId,
@@ -2184,6 +2186,7 @@ export async function persistTemporaryThread({
         modelGgufVariant: creation.modelGgufVariant,
         memoryOff: creation.memoryOff,
       }),
+      ...lastUsed,
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
       ...(character
