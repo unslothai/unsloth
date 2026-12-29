@@ -9440,7 +9440,6 @@ _PASS_PAUSED_CARD_SMS = ((75,), (89,), (120,))  # one Tesla T4 / RTX 20, one RTX
 def _lets_a_short_chat_pass(
     cmd: Sequence[str], env: Mapping[str, str], slots: int, measured: Callable[[], bool]
 ) -> bool:
-    """A third slot is what a new chat takes while one writes and one is paused."""
     switch = _moe_switch("UNSLOTH_PASS_PAUSED", env)
     if (
         slots < 3
@@ -38537,7 +38536,6 @@ class LlamaCppBackend:
             self._preempt_ram_studio = None
             budget = _preempt.extra_args_preempt_ram(cmd, env)
             parking = budget is not None and budget != 0
-        # llama-server holds new chats back behind a parked one whatever the switch says.
         if not parking and _lets_a_short_chat_pass(
             cmd, env, slots, lambda: self._short_chat_pass_measured(cmd, env)
         ):
