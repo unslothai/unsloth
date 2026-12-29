@@ -166,6 +166,24 @@ def test_top_k_default_is_trls(name):
     assert cls(output_dir = "unused").top_k == _trl_config(cls).top_k
 
 
+@pytest.mark.parametrize("name", ["GRPOConfig", "RLOOConfig"])
+def test_generation_overrides_belong_to_one_config(name):
+    cls = _config_cls(name)
+    if cls is None or _pristine(cls) is cls or not hasattr(_pristine(cls), "generation_kwargs"):
+        pytest.skip(f"no patched {name}.generation_kwargs on this TRL")
+    first = cls(output_dir = "unused")
+    if first.generation_kwargs is None:
+        first.generation_kwargs = {}
+    first.generation_kwargs["max_new_tokens"] = 1
+    try:
+        assert not cls(output_dir = "unused").generation_kwargs
+        explicit = cls(output_dir = "unused", generation_kwargs = {"max_new_tokens": 7})
+        assert explicit.generation_kwargs == {"max_new_tokens": 7}
+        assert first.generation_kwargs == {"max_new_tokens": 1}
+    finally:
+        first.generation_kwargs.pop("max_new_tokens", None)
+
+
 def test_seed_default_does_not_leak_into_data_seed():
     cls = _config_cls("SFTConfig")
     assert cls(output_dir = "unused").data_seed is None

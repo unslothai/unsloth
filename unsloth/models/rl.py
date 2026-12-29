@@ -4271,7 +4271,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         "max_seq_length": None,
         "num_generations": 8,
         "vllm_mode": "colocate",
-        "generation_kwargs": {},
+        "generation_kwargs": None,
         "bf16": False,
         "fp16": False,
         "report_to": "none",
@@ -4332,6 +4332,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
 
     arguments, route_checkpointing = _route_default_gradient_checkpointing(arguments, call_args)
     extra_args += route_checkpointing
+
+    # A {} default in the signature would be one dict for every config.
+    if "generation_kwargs = generation_kwargs" in call_args:
+        extra_args += "if generation_kwargs is None: generation_kwargs = {}\n"
 
     if "learning_rate" in call_args:
         learning_rate_check = (
