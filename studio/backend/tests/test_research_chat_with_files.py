@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from bisect import bisect_left
 from types import SimpleNamespace
 
 import httpx
@@ -197,12 +198,14 @@ def test_a_file_reaches_the_report_whole_but_not_the_searches(
         {"thread_id": "thread-1", "kb_ids": ["kb-1", "kb-2"]},
         {"thread_id": "thread-1", "autoinject": "off"},
         {"thread_id": "thread-1", "whole_doc": False},
+        {"thread_id": "other-thread"},
     ],
 )
 def test_files_that_are_only_searched_on_purpose_stay_so(research_home, monkeypatch, scope):
     _add_file()
     _add_file("handbook.pdf", scope = store.kb_scope("kb-1"))
     _add_file("policy.pdf", scope = store.project_scope("project-1"))
+    _add_file("other.pdf", scope = store.thread_scope("other-thread"))
     prompts, run, _ = _run(monkeypatch, 131_072, scope)
 
     assert WHOLE not in _text(prompts, "synthesis")
@@ -272,6 +275,35 @@ def test_a_file_whose_passages_were_all_found_is_not_named(research_home, monkey
 CONNECTED = {"providerType": "openai", "providerId": "c1", "externalModel": "big"}
 
 
+@pytest.mark.parametrize("limit, reads", [(900, 0), (6000, 1)])
+def test_connected_document_budget_precedes_reading_chunks(
+    research_home, monkeypatch, limit, reads
+):
+    from core.rag import tool
+
+    _add_file()
+    loaded = []
+    original = tool.all_chunks_for_scope
+
+    def load(conn, scope):
+        loaded.append(scope)
+        return original(conn, scope)
+
+    monkeypatch.setattr(config, "WHOLE_DOC_MAX_TOKENS", limit)
+    monkeypatch.setattr(tool, "all_chunks_for_scope", load)
+    prompts, run, _ = _run(monkeypatch, None, inference = CONNECTED)
+    assert loaded == [store.thread_scope("thread-1")] * reads
+    assert (WHOLE in _text(prompts, "synthesis")) == bool(reads)
+    assert run["report"].endswith(LINE.format("`lease.pdf`")) == (not reads)
+
+
+def test_repeated_text_does_not_hide_unread_pages(research_home, monkeypatch):
+    clauses = [CLAUSES[0]] * 100
+    _add_file(clauses = clauses)
+    _, run, _ = _run(monkeypatch, 8192, found = _found(clauses = clauses))
+    assert run["report"].endswith(LINE.format("`lease.pdf`"))
+
+
 @pytest.mark.parametrize("listed", [None, 1_000_000])
 def test_a_connected_model_is_billed_for_no_more_than_in_chat(tmp_path, monkeypatch, listed):
     asked = []
@@ -293,7 +325,8 @@ def test_a_connected_model_reads_a_file_whole_up_to_the_limit_of_chat(
 ):
     clauses = [f"{clause} Part {part}." for part in range(4) for clause in CLAUSES]
     _add_file(clauses = clauses)
-    needed = next(n for n in range(1, 99_999) if _in_chat(n))
+    needed = bisect_left(range(100_000), True, key = lambda n: bool(_in_chat(n)))
+    assert _in_chat(needed) and not _in_chat(needed - 1)
     monkeypatch.setattr(config, "WHOLE_DOC_MAX_TOKENS", needed - over)
     found = _found(clauses = clauses)
     prompts, run, _ = _run(monkeypatch, None, found = found, inference = CONNECTED, listed = listed)
