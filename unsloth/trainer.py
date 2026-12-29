@@ -167,7 +167,6 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         return self._collate_unpacked(examples)
 
     def _follow(self):
-        """Take over what was set on the user's collator since the last batch."""
         collator, seen = self._followed
         settings = _collator_settings(collator)
         for name, value in settings.items():
@@ -288,7 +287,6 @@ def _has_other_token_inputs(batch, shape):
 
 
 def _collator_settings(collator):
-    """Without the mask and the private state, which belong to one trainer."""
     return {
         name: getattr(collator, name)
         for name in copyreg._slotnames(type(collator))
@@ -297,8 +295,7 @@ def _collator_settings(collator):
 
 
 def _own_collator(collator):
-    """A copy for one trainer that still follows what the user sets on the original later."""
-    # Not copy.copy: a subclass may leave attributes out in __copy__ or __getstate__.
+    # Not copy.copy: a subclass may drop attributes in __copy__ or __getstate__.
     own = object.__new__(type(collator))
     for name in copyreg._slotnames(type(collator)):
         if hasattr(collator, name):
@@ -949,7 +946,6 @@ def _route_vision_assistant_only_loss(
                 "instruction_part = ..., response_part = ...) as data_collator."
             )
             return user_collator
-        # The caller may share the collator with another trainer that trains on the full chat.
         if user_collator is None:
             data_collator = UnslothVisionDataCollator(model, processing_class)
         else:
