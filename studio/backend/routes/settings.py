@@ -2698,7 +2698,6 @@ def _apply_pin_edits(
 
 def _pinned_models_response() -> PinnedModelsResponse:
     from storage.studio_db import get_app_settings
-
     stored = get_app_settings(
         [
             PINNED_MODELS_SETTING_KEY,
