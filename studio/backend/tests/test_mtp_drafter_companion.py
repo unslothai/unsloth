@@ -645,7 +645,6 @@ def test_already_in_target_state_bounces_on_new_drafter(tmp_path):
 
 
 def test_a_built_head_does_not_reload_the_model_at_every_apply(tmp_path, monkeypatch):
-    """The request cannot name a head Studio built (mtp_head_build): it follows from the model file."""
     from core.inference.llama_cpp import GgufLoadIntent
 
     monkeypatch.setattr("utils.paths.storage_roots.cache_root", lambda: tmp_path / "cache")

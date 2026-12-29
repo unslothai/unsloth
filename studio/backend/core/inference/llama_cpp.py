@@ -11264,54 +11264,43 @@ _INDEXER_KV_ARCHS = frozenset({"qwen4exp", "nemochonk"})
 # Separate MTP sidecars whose draft context holds only the nextn block (attention, no recurrent state).
 _MTP_NEXTN_ONLY_DRAFT_ARCHS = frozenset({"qwen4exp", "nemochonk", "qwen35", "qwen35moe"})
 
-# Studio builds the MTP head of Qwen3.5-4B / 9B files published without one (mtp_head_build). Auto does so on the GPU
-# families and models it was measured on (Apple M5 Max), with a llama.cpp that can lend it the model's matrices
-# (_shared_mtp_head_wanted): with matrices of its own it takes context from the plan and 6 to 12% of a long prompt's speed.
-# UNSLOTH_QWEN35_MTP_HEAD=1 builds it on every GPU, build and model, 0 never.
+# Auto lends the head the model's matrices: with matrices of its own it takes context from the plan and 6 to 12% of a long prompt's speed.
+# UNSLOTH_QWEN35_MTP_HEAD=1 builds the head on every GPU, 0 never; unset, it builds only on Metal.
 _QWEN35_MTP_HEAD_ENV = "UNSLOTH_QWEN35_MTP_HEAD"
 _QWEN35_MTP_HEAD_BACKENDS = frozenset({"metal"})
 _QWEN35_MTP_HEAD_ARCHS = frozenset({"qwen35", "qwen35moe"})
 
 
-# A llama.cpp with this switch lends the head the model's own matrices and bounds its K/V cache (tokens, all slots together).
-# Such a head costs 150 to 330 MiB, so the launch is planned as without it, and the head joins the finished plan on cards on which
-# at least 256 MiB stay free with the context full: from 10 GB for the 4B and the 9B. On 8 GB an RTX 3070 would keep about 240.
-# The first 256 tokens of a chat stay in the cache; of a long prompt the head reads only those and the last _MTP_PROMPT_TAIL_TOKENS.
-# UNSLOTH_QWEN35_SHARED_MTP_HEAD=0 builds the head with matrices of its own, which the plan has to find room for.
+# K/V window of the head in tokens (all slots); a long prompt: its first 256 tokens and last _MTP_PROMPT_TAIL_TOKENS.
 _MTP_KV_WINDOW_ENV = "LLAMA_MTP_KV_WINDOW"
 _MTP_KV_WINDOW_TOKENS = 8192
 _MTP_PROMPT_TAIL_ENV = "LLAMA_MTP_PROMPT_TAIL"
 _MTP_PROMPT_TAIL_TOKENS = 2048
-# The head writes 2 tokens a step, so by itself it copies a file 1.8 (4B) to 2.4 times (9B) as slowly as the n-gram drafter it
-# replaces. So the n-gram drafter goes first, and the long drafts of all chats share 128 rows of a verify step, a full draft for two
-# chats at once. A head's draft that was taken in full grows by up to 16 tokens from the chat. RTX 4090, 4B, time against the n-gram
-# drafter alone: one chat 0.66, two chats that copy at once 0.99 (without the shared rows 1.29).
-# The 9B on 10 GB has room for 64 rows and no longer drafts: each of the 16 tokens keeps 5 MiB of rollback state on the card.
+# Two copying chats beat the n-gram drafter alone only with 128 shared rows (RTX 4090, 4B: 0.99 of its time, 1.29 without).
+# The 9B on 10 GB gets 64 rows and no extension: each of the 16 tokens keeps 5 MiB of rollback state on the card.
 _SPEC_EXTEND_ENV = "LLAMA_SPEC_EXTEND"
 _SPEC_EXTEND_TOKENS = 16
 _SPEC_LONG_ROWS_ENV = "LLAMA_SPEC_LONG_ROWS"
 _SPEC_LONG_ROWS = 128
 _SPEC_LONG_ROWS_SMALL = 64
-_SPEC_LONG_ROWS_SMALL_MAX_MIB = 10752  # 9B: cards up to 10 GB
+_SPEC_LONG_ROWS_SMALL_MAX_MIB = 10752
 _SPEC_LONG_ROWS_NGRAM_MATCH = 64  # tokens; a shorter match drafts too often beside a head
-_SHARED_MTP_HEAD_MIN_MIB = 8704  # cards up to 8 GB keep the n-gram drafter
-_SHARED_MTP_HEAD_SMALL_WIDTH = 2560  # the 4B; the 9B has 4096
+# Up to 8 GB keep the n-gram drafter: an 8 GB RTX 3070 keeps about 240 MiB free, and the head needs 256.
+_SHARED_MTP_HEAD_MIN_MIB = 8704
+_SHARED_MTP_HEAD_SMALL_WIDTH = 2560
 _SHARED_MTP_HEAD_AUTO_WIDTHS = frozenset(
     {2560}
 )  # the 9B's distance from its 16-bit file is not measured yet
-# On a Mac the head joins when the finished plan leaves this much of Metal's budget free, by width of the model: what the
-# process grows by with the head (four chats of 13K tokens on an M5 Max: 502 and 592 MiB), and 256 MiB. Context, slots and
-# K/V type stay as planned.
+# Metal: room the finished plan must leave free for the head, by width: its growth at four 13K-token chats plus 256 MiB.
 _SHARED_MTP_HEAD_METAL_MIB = {2560: 768, 4096: 848}
 _SHARED_MTP_HEAD_PROBE_CTX = 32768
 _SHARED_MTP_HEAD_ENV = "UNSLOTH_QWEN35_SHARED_MTP_HEAD"
-_SHARED_MTP_HEAD_MIN_SLOTS = 3  # fewer: the n-gram drafter takes less than the head
+_SHARED_MTP_HEAD_MIN_SLOTS = 3
 
 
 def _shared_mtp_head_copying(
     width: Optional[int], total_mib: Optional[float]
 ) -> Optional[dict[str, str]]:
-    """The switches with which a head copies text from the chat, by model and card; None: the head stays out."""
     if width not in _SHARED_MTP_HEAD_AUTO_WIDTHS and not _env_switch(
         os.environ, _QWEN35_MTP_HEAD_ENV, False
     ):
@@ -11330,7 +11319,6 @@ def _shared_mtp_head_copying(
 def _metal_mtp_head_copying(
     width: Optional[int], room_mib: Optional[float]
 ) -> Optional[dict[str, str]]:
-    """_shared_mtp_head_copying for a Mac. room_mib: what the finished plan leaves of Metal's budget, None when unknown."""
     need = _SHARED_MTP_HEAD_METAL_MIB.get(width or 0)
     if need is None or room_mib is None or room_mib < need:
         return None
@@ -11341,7 +11329,6 @@ def _metal_mtp_head_copying(
 
 
 def _shared_mtp_head_env(copying: dict[str, str]) -> dict[str, str]:
-    """The settings of a head that joins a finished launch."""
     return {
         _MTP_KV_WINDOW_ENV: str(_MTP_KV_WINDOW_TOKENS),
         _MTP_PROMPT_TAIL_ENV: str(_MTP_PROMPT_TAIL_TOKENS),
@@ -27573,8 +27560,7 @@ class LlamaCppBackend:
         return total
 
     def _mtp_draft_card_bytes(self, path: str) -> int:
-        """Bytes of a drafter file that go to the card. A Qwen3.5 / 3.6 head has output rows of its own, so llama.cpp keeps
-        its token_embd (more than half of the file) on the host; every other drafter counts whole."""
+        """Bytes of a drafter file on the card: a Qwen3.5 / 3.6 head with output rows of its own keeps token_embd on the host."""
         total = self._get_gguf_size_bytes(path)
         try:
             arch, named, _experts = self._gguf_scan_tensor_bytes(
@@ -40984,9 +40970,7 @@ class LlamaCppBackend:
         binary: Optional[str] = None,
         mtp_asked: bool = False,
     ) -> bool:
-        """Whether _built_mtp_head_fits will keep the head, asked before it is downloaded: on the memory that is free now
-        plus what the running model gives back, with the most the head can take. mtp_asked: the user chose MTP, so only the
-        GPU family counts."""
+        """Whether the head will fit, asked before its download. mtp_asked: the user chose MTP, so only the GPU family counts."""
         try:
             forced = _env_switch(os.environ, _QWEN35_MTP_HEAD_ENV, False)
             if not forced and self._mtp_draft_gpu_backend(binary) not in _QWEN35_MTP_HEAD_BACKENDS:
@@ -41000,8 +40984,7 @@ class LlamaCppBackend:
             probe._model_identifier = "mtp-head-probe"
             probe._read_gguf_metadata(model_path)
             if shared:
-                # Takes nothing from the plan. Asked is only whether the plan can keep the model on one card at all, which may
-                # move the projector to the CPU and choose q8_0 for it. A wrong yes costs one download of 0.1 to 0.2 GB.
+                # Only whether the model fits one card: the plan may move the projector or pick q8_0; a wrong yes costs one download.
                 cost = (0, 0)
                 requested_ctx = requested_ctx or _SHARED_MTP_HEAD_PROBE_CTX
                 mmproj_path = None
@@ -41029,7 +41012,7 @@ class LlamaCppBackend:
                 return False
             usable = 0.0
             if _metal_capable_host():
-                if shared:  # the model that runs now gives its memory back
+                if shared:
                     usable = self._apple_metal_memory_budget_bytes(ignore_available = True) / 2**20
             else:
                 held = self.gpu_footprint_gb() or {}
@@ -41066,9 +41049,7 @@ class LlamaCppBackend:
         usable_mib: float,
         cost: Optional[tuple[int, int]] = None,
     ) -> bool:
-        """Whether one card holds the model, its projector, all slots and the built head at the asked context, so the head
-        changes nothing else of the launch: no context, layer, projector, slot or K/V type gives way to it. An automatic
-        context (0) is the native one: a card that has to shorten it has no room to spare. cost: of a head not built yet."""
+        """Whether one card holds the model and the head at the asked context (0: native): the head takes nothing from the launch."""
         try:
             if _metal_capable_host():
                 usable_mib = max(
@@ -48310,7 +48291,7 @@ class LlamaCppBackend:
             _joining_mtp_head = mtp_draft_path if is_shared_mtp_head(mtp_draft_path) else None
             if _joining_mtp_head:
                 mtp_draft_path = None
-            _joining_head_room_mib: Optional[float] = None  # Macs only
+            _joining_head_room_mib: Optional[float] = None
 
             # Drop before the fit prices it, unless extras name their own drafter (last wins).
             if (
@@ -51179,7 +51160,6 @@ class LlamaCppBackend:
 
                         _mm_df_mode = _mmproj_drafter_floor_mode()
                         _mm_df_kind = _mmproj_drafter_kind(
-                            # A built head joins a launch that stays as it is: the projector does not give way to it.
                             studio_drafter = bool(_mm_mtp_on_gpu and _auto_studio_mtp)
                             and not is_built_mtp_head(mtp_draft_path),
                             effective = _mtp_effective,
@@ -51838,7 +51818,6 @@ class LlamaCppBackend:
                             elif _mtp_effective == "dflash":
                                 _drafter_pays_ctx_kind = "DFlash drafter"
                             elif mtp_draft_path:
-                                # No context gives way to a head Studio added itself.
                                 if not is_built_mtp_head(mtp_draft_path):
                                     _drafter_pays_ctx_kind = "MTP drafter"
                             elif (
@@ -55050,7 +55029,6 @@ class LlamaCppBackend:
                                     _metal_ub_held
                                 )
 
-                        # Context and micro-batch are final: what is left may hold a draft head that joins the launch.
                         if (
                             _joining_mtp_head
                             and self._can_estimate_kv()

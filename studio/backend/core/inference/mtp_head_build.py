@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MTP draft head of a Qwen3.5 file published without one, built on the user's machine.
-
-The head is one block of the model and exists in the -MTP-GGUF repository of the same model. Only that block and the header
-are downloaded (0.17 GB for the 9B, 0.09 GB for the 4B, pinned by revision and SHA-256); the embedding and the output rows are
-copied from the model file on disk. Nothing is quantized again. llama.cpp loads the result with --model-draft.
-A shared head leaves both matrices out: a llama.cpp that knows it reads them from the running model, on the card already.
-Whatever goes wrong, build_mtp_head returns None and the load goes on without a drafter, as before.
-"""
+"""The MTP draft head of a Qwen3.5 file published without one: a pinned download of its MTP block, the rest copied from the model file."""
 
 from __future__ import annotations
 
@@ -36,9 +29,9 @@ class _Source:
     repo: str
     file: str
     revision: str
-    head_sha256: str  # bytes 0 .. data: metadata and tensor table
-    data: int  # start of the tensor data
-    block: int  # the MTP block, one range of the file
+    head_sha256: str
+    data: int
+    block: int
     block_size: int
     block_sha256: str
 
@@ -66,19 +59,17 @@ _SOURCES = {
         "6c5299eeecb53fbcee09833893689d691379e157ab110d922ba002ab8b88d3fe",
     ),
 }
-_DRAFT_VOCAB = (
-    98304  # the output rows llama.cpp drafts with when the head is inside the model file, too
-)
+_DRAFT_VOCAB = 98304
 _MAX_ROW_BYTES = (
     1.1  # per weight: a 16-bit file would put a second 16-bit output matrix on the card
 )
-_SHARED = "-shared"  # end of the file name of a head without matrices of its own
+_SHARED = "-shared"
 _CHUNK = 16 << 20
 _SPARE_DISK = 2 << 30
-_DEADLINE_S = 600.0  # a download slower than this is given up
-_RETRY_AFTER_S = 24 * 3600.0  # so a machine that cannot build it does not try at every start
+_DEADLINE_S = 600.0
+_RETRY_AFTER_S = 24 * 3600.0
 _BUILD_LOCK = threading.Lock()
-_failed_here: dict[str, float] = {}  # for a cache folder that takes no note
+_failed_here: dict[str, float] = {}
 
 _SCALAR = {
     0: "B",
@@ -94,13 +85,11 @@ _SCALAR = {
     12: "d",
 }
 _STRING, _ARRAY = 8, 9
-_I64 = 27  # ggml_type
-_NORMAL, _CONTROL, _USER_DEFINED = 1, 3, 4  # tokenizer.ggml.token_type
+_I64 = 27
+_NORMAL, _CONTROL, _USER_DEFINED = 1, 3, 4
 
 
 class _Header:
-    """The key/value section (kept as bytes) and the tensor table of a GGUF file."""
-
     def __init__(self, f: BinaryIO):
         self.f = f
         if self._get("I") != 0x46554747:
@@ -114,7 +103,7 @@ class _Header:
         end = f.tell()
         f.seek(start)
         self.kv_bytes = f.read(end - start)
-        self.tensors = {}  # name -> (dims, type, offset in the data)
+        self.tensors = {}
         for _ in range(n_tensors):
             name = self._str()
             dims = [self._get("Q") for _ in range(self._get("I"))]
@@ -142,7 +131,6 @@ class _Header:
         return np.frombuffer(self.f.read(n * dtype.itemsize), dtype = dtype, count = n)
 
     def size(self, name: str, file_size: int) -> int:
-        """Bytes up to the next tensor, with the padding."""
         off = self.tensors[name][2]
         after = [o for o in self._offsets if o > off]
         return (after[0] if after else file_size - self.data) - off
@@ -153,7 +141,7 @@ def _padded(n: int, align: int) -> int:
 
 
 def draft_vocab(kv: dict, n_max: int) -> list[int]:
-    """The ids of llama_draft_vocab() in llama-model.cpp: control and user defined tokens, the byte alphabet, then BPE merge rank."""
+    """The ids of llama_draft_vocab() in llama-model.cpp: control and user defined tokens, short normal tokens, then BPE merge rank."""
     tokens, types = kv["tokenizer.ggml.tokens"], kv["tokenizer.ggml.token_type"]
     index: dict[str, int] = {}
     for i, t in enumerate(tokens):
@@ -184,8 +172,7 @@ def draft_vocab(kv: dict, n_max: int) -> list[int]:
 def expected_cost(
     hf_repo: Optional[str], n_embd: int, n_vocab: int, output_bytes: int
 ) -> Optional[tuple[int, int]]:
-    """Card memory of the head before it exists, from the output matrix of the model file: bytes of its weights, and K/V
-    bytes per token (one attention layer, 16-bit). None: _write_head would refuse the file."""
+    """Card memory before the head exists: (weights, K/V bytes per token at 16-bit); None where _write_head would refuse the file."""
     src = _SOURCES.get((hf_repo or "").strip().lower())
     row = output_bytes // n_vocab
     if src is None or not row or row > _MAX_ROW_BYTES * n_embd:
@@ -212,8 +199,7 @@ def _write_head(
     out: BinaryIO,
     shared: bool = False,
 ) -> int:
-    """Joins the MTP block with the norm and, unless shared, the embedding and output rows of the model file; returns the
-    bytes written."""
+    """Writes the head: the MTP block, the norm, and unless shared the embedding and output rows; returns the bytes written."""
     h, t = _Header(head), _Header(target)
     arch = h.kv["general.architecture"]
     il = h.kv[f"{arch}.block_count"] - 1
@@ -229,7 +215,7 @@ def _write_head(
         raise ValueError("the model file has other layers")
     rows_of = "output.weight" if "output.weight" in t.tensors else "token_embd.weight"
     (n_embd, n_vocab), rows_type, rows_off = t.tensors[rows_of]
-    row = t.size(rows_of, target_size) // n_vocab  # whole rows; the padding is less than one row
+    row = t.size(rows_of, target_size) // n_vocab
     if row > _MAX_ROW_BYTES * n_embd and not shared:
         raise ValueError("the output matrix of the model file is 16-bit")
     ids = [] if shared else draft_vocab(h.kv, _DRAFT_VOCAB)
@@ -335,7 +321,6 @@ def _heads_dir() -> Path:
 
 
 def _head_path(target: str, shared: bool = False) -> Path:
-    """One file per model file: a Hub blob is named by its hash; any other file is known by size and time."""
     real = Path(target).resolve()
     st = real.stat()
     key = real.name[:16] if real.parent.name == "blobs" else f"{st.st_size:x}-{st.st_mtime_ns:x}"
@@ -347,7 +332,6 @@ def _note(path: Path) -> Path:
 
 
 def built_mtp_head(target: str, shared: bool = False) -> Optional[str]:
-    """The head built for this model file earlier, or None."""
     try:
         path = _head_path(target, shared)
         size = path.stat().st_size
@@ -365,7 +349,6 @@ def is_shared_mtp_head(path: Optional[str]) -> bool:
 
 
 def prune_mtp_heads() -> None:
-    """Drops the heads whose model file was deleted, and what a killed build left."""
     try:
         for path in _heads_dir().iterdir():
             try:
@@ -412,7 +395,7 @@ def _build(
         with (
             open(part, "wb") as out,
             open(model, "rb") as f,
-        ):  # a folder that takes no file fails here, before the download
+        ):
             free = shutil.disk_usage(path.parent).free
             if free < _SPARE_DISK:
                 raise OSError(f"only {free / 1e9:.1f} GB of disk space left")
@@ -453,8 +436,7 @@ def build_mtp_head(
     wanted: Optional[Callable[[], bool]] = None,
     fetch: Callable = _fetch,
 ) -> Optional[str]:
-    """The head for a plain Qwen3.5 file, built once; None when there is none to build or anything fails. wanted: asked
-    only for a model that has one, before anything is downloaded."""
+    """The head for a plain Qwen3.5 file, built once; None if there is none or it fails. wanted() is asked before any download."""
     src = _SOURCES.get((hf_repo or "").strip().lower())
     if src is None:
         return None
@@ -480,7 +462,7 @@ def build_mtp_head(
             _BUILD_LOCK.release()
     except InterruptedError:
         return None
-    except Exception as e:  # noqa: BLE001 -- no head: the load goes on without a drafter, as before
+    except Exception as e:  # noqa: BLE001
         logger.warning("No MTP head for %s, loading without a drafter: %s", hf_repo, e)
         if path is not None:
             _failed_here[path.name] = time.monotonic()

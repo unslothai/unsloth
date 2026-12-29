@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Qwen3.5 / 3.6 file without its MTP head takes one from the repo's MTP/ folder or builds it, priced as one block."""
-
 import errno
 import hashlib
 import os
@@ -35,7 +33,6 @@ def _write(
     tensors,
     nextn = 0,
 ):
-    """Header plus zeroed F32 tensors; dims of Qwen3.5-9B so the K/V price is the real one."""
     path.parent.mkdir(parents = True, exist_ok = True)
     s = lambda v: struct.pack("<Q", len(v)) + v.encode()
     u32 = lambda k, v: s(f"{arch}.{k}") + struct.pack("<II", 4, v)
@@ -90,7 +87,7 @@ def test_the_head_is_priced_as_one_block(tmp_path, arch):
     b = L.LlamaCppBackend()
     b._read_gguf_metadata(str(main))
     n_ctx = 65536
-    one_layer = n_ctx * 2 * 4 * 256 * 2  # K and V, 4 heads of 256, F16
+    one_layer = n_ctx * 2 * 4 * 256 * 2
     assert b._mtp_draft_kv_bytes(n_ctx, drafter_path = str(head)) == one_layer
 
 
@@ -98,7 +95,6 @@ def test_the_embedding_of_the_head_stays_on_the_host(tmp_path):
     embd = 16 * VOCAB * 4
     _, head = _repo(tmp_path)
     assert L.LlamaCppBackend()._mtp_draft_card_bytes(str(head)) == head.stat().st_size - embd
-    # a head without output rows of its own uses the embedding as its output matrix, on the card
     _, tied = _repo(tmp_path / "tied", head_output = False)
     assert L.LlamaCppBackend()._mtp_draft_card_bytes(str(tied)) == tied.stat().st_size
 
@@ -107,14 +103,14 @@ def test_the_embedding_of_the_head_stays_on_the_host(tmp_path):
     "gib, ctx, kv, slots, projector, metal, fits",
     [
         (24, 0, None, 4, True, False, True),
-        (16, 0, None, 4, True, False, False),  # the native context does not fit beside it
+        (16, 0, None, 4, True, False, False),
         (12, 0, None, 4, True, False, False),
         (12, 32768, None, 4, True, False, True),
         (12, 131072, None, 4, True, False, False),
         (12, 131072, "q8_0", 4, False, False, True),
         (9, 32768, None, 4, False, False, True),
-        (9, 32768, None, 4, True, False, False),  # the projector would have to move to the CPU
-        (0, 32768, None, 4, True, False, False),  # no card, or a placement of the user's own
+        (9, 32768, None, 4, True, False, False),
+        (0, 32768, None, 4, True, False, False),
         (0, 32768, None, 4, True, True, True),
     ],
 )
@@ -127,7 +123,7 @@ def test_the_head_joins_only_where_nothing_gives_way(
     sizes = {str(main): 5689 << 20, "mmproj": 875 << 20}
     monkeypatch.setattr(b, "_get_gguf_size_bytes", sizes.get)
     monkeypatch.setattr(b, "_mtp_draft_card_bytes", lambda _p: 473 << 20)
-    per_token = {"f16": 32768, "q8_0": 17408}  # K/V of the 9B: 8 attention layers of 32
+    per_token = {"f16": 32768, "q8_0": 17408}
     monkeypatch.setattr(b, "_estimate_kv_cache_bytes", lambda n, t, **_k: per_token[t] * n)
     monkeypatch.setattr(L, "_metal_capable_host", lambda: metal)
     monkeypatch.setattr(b, "_apple_metal_memory_budget_bytes", lambda: 24 << 30)
@@ -151,13 +147,11 @@ def test_only_a_head_from_the_cache_counts_as_built(world):
 
 
 def test_the_expected_cost_is_the_real_one():
-    """The check before the download and the plan agree on what the head takes."""
     n_embd, n_vocab = 4096, 248320
     q6 = n_embd * n_vocab * 25 // 32
     weights, per_token = H.expected_cost(REPO, n_embd, n_vocab, q6)
     src = H._SOURCES[REPO.lower()]
     assert weights == src.block_size + H._DRAFT_VOCAB * n_embd * 25 // 32 and per_token == 4096
-    # a 16-bit output matrix: _write_head would refuse the file, so nothing is downloaded
     assert H.expected_cost(REPO, n_embd, n_vocab, n_embd * n_vocab * 2) is None
     assert H.expected_cost("unsloth/Qwen3.8-27B-GGUF", n_embd, n_vocab, q6) is None
 
@@ -171,9 +165,7 @@ def test_the_load_and_the_estimate_find_the_built_head(world, monkeypatch):
         hf_repo = repo, near_path = str(world.plain), allow_nested = False, head_pays = pays
     )
     assert load(lambda: False) is None and world.fetch.calls == 0
-    assert (
-        load(pytest.fail, "unsloth/Qwen3.8-27B-GGUF") is None
-    )  # no other model asks for the memory of the card
+    assert load(pytest.fail, "unsloth/Qwen3.8-27B-GGUF") is None
     monkeypatch.setenv(L._QWEN35_MTP_HEAD_ENV, "0")
     assert load(lambda: True) is None and world.fetch.calls == 0
     assert models_routes._resolve_mtp_drafter(str(world.plain)) == (None, 0)
@@ -189,23 +181,16 @@ def test_the_load_and_the_estimate_find_the_built_head(world, monkeypatch):
     "gib, ctx, family, marker, switch, pays",
     [
         (24, 0, "cuda", True, "1", True),
-        (24, 0, "cuda", True, None, False),  # a llama.cpp that cannot lend it the model's matrices
+        (24, 0, "cuda", True, None, False),
         (24, 0, "cuda", False, None, False),
         (24, 0, "cuda", False, "1", True),
         (16, 0, "cuda", True, None, False),
-        (12, 0, "cuda", True, None, False),  # the plan would refuse the head: nothing is downloaded
-        (
-            12,
-            32768,
-            "cuda",
-            True,
-            "1",
-            True,
-        ),  # a shorter context of the user's own leaves room for it
+        (12, 0, "cuda", True, None, False),
+        (12, 32768, "cuda", True, "1", True),
         (12, 262144, "cuda", True, None, False),
-        (0, 0, "cuda", True, None, False),  # no card
+        (0, 0, "cuda", True, None, False),
         (0, 32768, "cuda", True, "1", False),
-        (24, 0, "rocm", True, None, False),  # not measured there yet
+        (24, 0, "rocm", True, None, False),
         (24, 0, "rocm", True, "1", True),
         (24, 0, "metal", True, None, False),
         (24, 0, "metal", True, "1", True),
@@ -235,7 +220,6 @@ def test_the_head_is_only_fetched_where_the_plan_can_keep_it(
     gpus = [(0, gib * 1000, gib * 1019)] if gib else []
     monkeypatch.setattr(b, "_get_gpu_memory", lambda *_a, **_k: gpus)
     monkeypatch.setattr(L, "expected_mtp_head_cost", lambda *_a: (473 << 20, 4096))
-    # the real sizes: 5.7 GiB of weights, 8 GiB of f16 K/V at the native 262,144 tokens
     monkeypatch.setattr(
         L.LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(lambda _p: 5700 << 20)
     )
@@ -245,7 +229,6 @@ def test_the_head_is_only_fetched_where_the_plan_can_keep_it(
     asked = lambda: b._qwen35_head_can_pay(REPO, str(main), None, ctx, None, 4, str(binary))
     assert asked() is pays
     if family == "cuda" and pays:
-        # most of the card is in use: by the model that this load replaces, or by another program
         gpus[0] = (0, 3000, gib * 1019)
         assert asked() is False
         monkeypatch.setattr(b, "gpu_footprint_gb", lambda: {0: gib - 3.0})
@@ -256,7 +239,6 @@ def test_the_head_is_only_fetched_where_the_plan_can_keep_it(
 @pytest.mark.parametrize("mode", ["auto", "mtp", "mtp+ngram"])
 @pytest.mark.parametrize("switch", [None, "0", "1"])
 def test_no_choice_of_the_user_fetches_the_head_off_a_mac(world, monkeypatch, family, mode, switch):
-    """Through load_model: without the switch only a Mac downloads, also when MTP is chosen by hand."""
     import test_llama_cpp_remote_non_chat_gguf_preflight as remote
 
     monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
@@ -348,22 +330,14 @@ def test_a_host_that_cannot_be_reached_is_asked_once(world, monkeypatch, fault):
 @pytest.mark.parametrize(
     "gib, ctx, slots, reads, switch, wanted, pays",
     [
-        (12, 0, 4, True, None, True, True),  # with matrices of its own it stays out here
-        (12, 0, 4, "LLAMA_SPEC_LONG_ROWS", None, False, False),  # a llama.cpp that cannot lend them
-        (
-            12,
-            0,
-            4,
-            "LLAMA_MTP_KV_WINDOW",
-            None,
-            False,
-            False,
-        ),  # or not share the rows of long drafts
+        (12, 0, 4, True, None, True, True),
+        (12, 0, 4, "LLAMA_SPEC_LONG_ROWS", None, False, False),
+        (12, 0, 4, "LLAMA_MTP_KV_WINDOW", None, False, False),
         (12, 0, 4, True, "0", False, False),
-        (12, 0, 2, True, None, False, False),  # the n-gram drafter of two slots is the cheaper one
+        (12, 0, 2, True, None, False, False),
         (10, 0, 4, True, None, True, True),
-        (8, 0, 4, True, None, True, False),  # the model fits, but 256 MiB would not stay free
-        (6, 0, 4, True, None, True, False),  # the model spills: the plan keeps the n-gram drafter
+        (8, 0, 4, True, None, True, False),
+        (6, 0, 4, True, None, True, False),
         (10, 262144, 4, True, None, True, False),
         (0, 0, 4, True, None, True, False),
     ],
@@ -404,7 +378,7 @@ def test_a_shared_head_needs_only_a_card_that_holds_the_model(
         L.LlamaCppBackend, "_estimate_kv_cache_bytes", lambda _s, ctx, *_a, **_k: 17408 * ctx
     )
     assert L.LlamaCppBackend._shared_mtp_head_wanted(str(binary), slots) is wanted
-    assert pay() is False  # the file is a 9B, for which Auto keeps the n-gram drafter
+    assert pay() is False
     monkeypatch.setattr(L, "_SHARED_MTP_HEAD_AUTO_WIDTHS", frozenset({4096}))
     assert pay() is pays
 
@@ -459,7 +433,7 @@ def _without_drafter(cmd):
         (24, {}, None, True),
         (128, {}, None, True),
         (24, {"n_ctx": 131072}, None, True),
-        (16, {"n_ctx": 90112}, None, False),  # the context the user asked for needs the room
+        (16, {"n_ctx": 90112}, None, False),
         (24, {}, "0", False),
         (24, {"n_parallel": 1, "n_parallel_from_default": False}, None, False),
         (24, {"speculative_type": "off"}, None, False),
@@ -468,7 +442,6 @@ def _without_drafter(cmd):
 def test_on_a_mac_the_head_changes_only_the_drafter(
     mac_models, tmp_path, monkeypatch, ram_gb, load, switch, joins
 ):
-    """Context, slots, K/V type and micro-batch are those of the launch without it."""
     monkeypatch.setitem(mac.WORKING_SET, 16, 10922)
     monkeypatch.setattr(H, "_heads_dir", lambda: tmp_path / "heads")
     monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
@@ -549,7 +522,7 @@ def test_on_a_mac_the_head_needs_room_that_the_plan_left(width):
     need = L._SHARED_MTP_HEAD_METAL_MIB[width]
     assert L._metal_mtp_head_copying(width, need) == LARGE
     assert L._metal_mtp_head_copying(width, need - 1) is None
-    assert L._metal_mtp_head_copying(width, None) is None  # no estimate of the memory
+    assert L._metal_mtp_head_copying(width, None) is None
     assert L._metal_mtp_head_copying(5120, 1 << 20) is None  # not measured
 
 
@@ -560,7 +533,6 @@ def _model(
     vocab = 40,
     n_embd = 8,
 ):
-    """A tiny F32 model with a BPE tokenizer; every tensor is filled with its own value."""
     s = lambda v: struct.pack("<Q", len(v.encode())) + v.encode()
     arr = lambda t, items: struct.pack("<IIQ", 9, t, len(items)) + b"".join(items)
     base = [chr(ord("a") + i) for i in range(20)]
@@ -613,7 +585,6 @@ REPO = "unsloth/Qwen3.5-9B-GGUF"
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """A plain model file, the file with the head, and its pinned source; fetch counts its calls."""
     monkeypatch.setattr("utils.paths.storage_roots.cache_root", lambda: tmp_path / "cache")
     monkeypatch.setattr(H, "_DRAFT_VOCAB", 30)
     monkeypatch.setattr(H, "_MAX_ROW_BYTES", 4)
@@ -665,15 +636,13 @@ def test_the_head_is_built_from_the_plain_file_and_one_block(world):
         "blk.1.nextn.eh_proj.weight",
     }
     assert head.kv["qwen35.nextn_predict_layers"] == 1 and head.kv["qwen35.block_count"] == 2
-    # the MTP block comes from the file with the head, everything else from the user's own file
     for name in ("blk.1.attn_norm.weight", "blk.1.nextn.eh_proj.weight"):
         assert (_tensor(path, name) == _tensor(world.full, name)).all()
     for name in ("token_embd.weight", "output_norm.weight"):
         assert (_tensor(path, name) == _tensor(world.plain, name)).all()
-    assert len(set(ids)) == 30 and 39 in ids  # the control token is always kept
+    assert len(set(ids)) == 30 and 39 in ids
     assert (_tensor(path, "output.weight") == _tensor(world.plain, "output.weight")[ids]).all()
 
-    # built once; also found offline, and by the estimate
     assert H.build_mtp_head(REPO, str(world.plain), offline = True, fetch = pytest.fail) == path
     assert H.built_mtp_head(str(world.plain)) == path
     assert world.fetch.calls == 2 and world.files() == [".gguf", ".json"]
@@ -721,11 +690,11 @@ def test_a_failed_download_is_not_repeated_at_every_start(world, monkeypatch):
     broken.calls = 0
     for _ in range(2):
         assert H.build_mtp_head(REPO, str(world.plain), fetch = broken) is None
-    monkeypatch.setattr(H, "_failed_here", {})  # another start of Studio
+    monkeypatch.setattr(H, "_failed_here", {})
     assert H.build_mtp_head(REPO, str(world.plain), fetch = broken) is None
     assert broken.calls == 1 and world.files() == [".failed"]
     (note,) = world.cache.iterdir()
-    os.utime(note, (1, 1))  # a day later
+    os.utime(note, (1, 1))
     assert H.build_mtp_head(REPO, str(world.plain), fetch = world.fetch)
 
 
@@ -733,7 +702,7 @@ def test_a_failed_download_is_not_repeated_at_every_start(world, monkeypatch):
     "fault", ["full disk before", "full disk while writing", "no folder", "16-bit"]
 )
 def test_a_machine_that_cannot_hold_the_head_loads_without_it(world, monkeypatch, fault):
-    fetch = pytest.fail  # nothing is downloaded for a head that cannot be written
+    fetch = pytest.fail
     if fault == "full disk before":
         usage = SimpleNamespace(free = 1 << 30)
         monkeypatch.setattr(H.shutil, "disk_usage", lambda _p: usage)
@@ -858,7 +827,6 @@ def test_a_cancelled_load_stops_the_build_and_may_try_again(world):
     "fault", [None, "cut once", "no ranges", "other bytes", "gone", "cancelled", "slow"]
 )
 def test_only_the_pinned_bytes_are_taken(world, monkeypatch, fault):
-    """The real download against a server on this machine."""
     asked = []
 
     class Handler(BaseHTTPRequestHandler):
