@@ -1199,43 +1199,62 @@ def _image_column(row, columns):
 
 def only_empty_image_lists(rows) -> bool:
     """TRL's `messages` and `images` columns with text chats alone: each list of images is empty."""
-    return any(row.get("images") == [] for row in rows) and all(
-        row.get("images") in (None, []) and is_image_chat(row.get("messages"), "images", "messages")
-        for row in rows
+    cells = [row.get("images") for row in rows]
+    return any(isinstance(cell, list) for cell in cells) and all(
+        (cell is None or isinstance(cell, list) and not cell)
+        and is_image_chat(row.get("messages"), "images", "messages")
+        for cell, row in zip(cells, rows)
     )
 
 
-def _rows_with_images(dataset, start):
-    """The rows from `start` on whose list of images is not empty, found without decoding an image."""
+def rows_with_images(dataset, start):
+    """The rows from `start` on whose `images` cell is not empty, found without decoding an image."""
+    import pyarrow as pa
     import pyarrow.compute as pc
 
     # A stream or a transform has no table to look into.
-    if not hasattr(dataset, "select_columns") or getattr(dataset, "_format_type", "") == "custom":
+    if (
+        not hasattr(dataset, "select_columns")
+        or not hasattr(dataset, "__len__")
+        or dataset.format["type"] == "custom"
+    ):
         return
     size = 1000
     view = dataset.select_columns(["images"]).with_format("arrow")
     for index in range(start, len(dataset), size):
-        lengths = pc.list_value_length(view[index : index + size].column("images"))
-        for offset in pc.indices_nonzero(pc.fill_null(lengths, 0)).to_pylist():
+        cells = view[index : index + size].column("images")
+        if isinstance(cells.type, pa.BaseExtensionType):
+            # Lists of mixed kinds are stored as JSON text.
+            texts = pc.fill_null(pa.chunked_array([c.storage for c in cells.chunks]), "null")
+            found = pc.invert(pc.is_in(texts, pa.array(["[]", "null", '""'], texts.type)))
+        else:
+            found = pc.fill_null(pc.list_value_length(cells), 0)
+        for offset in pc.indices_nonzero(found).to_pylist():
             yield dataset[index + offset]
 
 
-def _find_image_chat(dataset):
+def _picture_row_after_text_chats(dataset):
+    """The first row with pictures of a dataset that starts with text chats, else None."""
+    first = []
+    for row in islice(dataset, 32):
+        if "images" not in row:
+            return None
+        cell = row["images"]
+        if cell is not None and not (isinstance(cell, list) and not cell):
+            return row if only_empty_image_lists(first) else None
+        first.append(row)
+    return (
+        next(rows_with_images(dataset, len(first)), None) if only_empty_image_lists(first) else None
+    )
+
+
+def _find_image_chat(rows):
     def _is_picture(value, named):
         if named and isinstance(value, str) and value.startswith(("http://", "https://")):
             return True
         return _is_image_value(value) and (named or not isinstance(value, dict))
 
-    def _rows():
-        first = []
-        for row in islice(dataset, 32):
-            first.append(row)
-            yield row
-        # Text chats can come first: go on at the first row with a picture.
-        if only_empty_image_lists(first):
-            yield from islice(_rows_with_images(dataset, len(first)), 32)
-
-    for row in _rows():
+    for row in rows:
         if not any(col in row for col in CONVERSATION_COLUMNS):
             return None
         chat_col = next(
@@ -1279,6 +1298,10 @@ def detect_vlm_dataset_structure(dataset):
     video_structure = detect_video_structure(video_sample(dataset, sample))
     if video_structure is not None:
         return video_structure
+
+    picture_row = _picture_row_after_text_chats(dataset)
+    if picture_row is not None:
+        sample = picture_row
 
     column_names = set(sample.keys())
     is_text = text_cell_check(dataset)
@@ -1358,7 +1381,10 @@ def detect_vlm_dataset_structure(dataset):
                 "messages_column": chat_col,
             }
 
-    image_chat = _find_image_chat(dataset)
+    image_chat = _find_image_chat(islice(dataset, 32))
+    if not image_chat and picture_row is not None:
+        # Conversion reports the pictures it cannot read.
+        image_chat = ("images", "messages")
     if image_chat:
         return {
             "format": "sharegpt_with_images",
