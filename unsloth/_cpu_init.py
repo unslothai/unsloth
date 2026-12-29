@@ -731,9 +731,12 @@ def _cpu_declare_own_mean_loss(model):
     import textwrap
 
     head = model.get_base_model() if hasattr(model, "get_base_model") else model
+    state, guess = getattr(head, "__dict__", {}), "_unsloth_guessed_accepts_loss_kwargs"
+    if guess in state and state.get("accepts_loss_kwargs") == state[guess]:
+        del state["accepts_loss_kwargs"], state[guess]  # the forward may have changed since
     if hasattr(head, "accepts_loss_kwargs"):
         return
-    used = getattr(head, "__dict__", {}).get("forward")
+    used = state.get("forward")
     if used is None or (getattr(used, "__module__", None) or "").startswith("unsloth"):
         used = type(head).forward  # our chunked loss wraps the class forward and runs only in SFT
     try:
@@ -761,6 +764,8 @@ def _cpu_declare_own_mean_loss(model):
         name = getattr(call.func, "attr", getattr(call.func, "id", ""))
         if "loss" not in name.lower() and name != "cross_entropy":
             continue
+        if any(isinstance(arg, ast.Starred) for arg in call.args):
+            return
         if len(call.args) > {"CrossEntropyLoss": 1, "cross_entropy": 3}.get(name, len(call.args)):
             return
         for keyword in call.keywords:
@@ -774,8 +779,7 @@ def _cpu_declare_own_mean_loss(model):
                 return
             own_mean = True
     if own_mean:
-        head.__dict__["accepts_loss_kwargs"] = False
-        head.__dict__["_unsloth_guessed_accepts_loss_kwargs"] = False
+        state["accepts_loss_kwargs"] = state[guess] = False
 
 
 @loads_without_network

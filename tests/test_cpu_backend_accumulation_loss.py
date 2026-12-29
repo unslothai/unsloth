@@ -223,6 +223,17 @@ class _LegacySum:
         return CrossEntropyLoss(size_average = False)(logits, labels)
 
 
+class _StarredSum:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        loss_args = (None, None, -100, None, "sum")
+        return CrossEntropyLoss(*loss_args)(logits, labels)
+
+
 class _OwnHelper:
     def forward(
         self,
@@ -256,6 +267,7 @@ _LEFT_ALONE = (
     _Sum,
     _PositionalSum,
     _LegacySum,
+    _StarredSum,
     _OwnHelper,
     _OwnLossFunction,
     _Declared,
@@ -287,6 +299,7 @@ def test_any_other_loss_is_left_alone(cls):
 
 def test_a_forward_set_on_the_instance_is_the_one_read():
     model = _PlainMean()
+    _declare()(model)
     model.forward = types.MethodType(_DividesItself.forward, model)
     _declare()(model)
     assert "accepts_loss_kwargs" not in vars(model)
