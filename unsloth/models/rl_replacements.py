@@ -3124,18 +3124,54 @@ def _unsloth_grpo_vision_inputs(source):
     }
 
 
+def _grpo_process_listed_images(function, input_ids):
+    """Only TRL 1.21 and newer list the pictures: the trainers of earlier versions keep their text."""
+    if trl_version < Version("1.21.0"):
+        return function
+    return re.sub(
+        r"^( *)((\w+) = _unsloth_grpo_vision_inputs\((\w+)\))$",
+        rf"\1\2\n\1\3 = _unsloth_grpo_vision_inputs(_unsloth_grpo_process_images(self, \4, {input_ids}))",
+        function,
+        flags = re.MULTILINE,
+    )
+
+
 def _unsloth_grpo_process_images(trainer, source, input_ids):
+    """TRL 1.21 hands the pictures of each row on; make the tensors that earlier versions kept in the batch."""
     images = source.get("images", None)
-    if images is None or source.get("pixel_values", None) is not None or not any(images):
+    if images is None or source.get("pixel_values", None) is not None:
         return source
+    num_images = [len(row) if row else 0 for row in images]
+    if not any(num_images):
+        # Its old and reference logprobs come from the picture path, whose window the text path misreads.
+        empty = torch.zeros(0, device = input_ids.device)
+        return {**source, "pixel_values": empty, "num_images": num_images}
     process = getattr(trainer, "_get_image_inputs", None)
-    made = process(images, input_ids) if process is not None else {}
-    if made.get("pixel_values", None) is None:
+    made = dict(process(images, input_ids)) if process is not None else {}
+    pixel_values = made.get("pixel_values", None)
+    if pixel_values is None:
         raise RuntimeError(
             "Unsloth: this TRL version passes pictures to GRPO in a new way, so the model would train without them. "
             "Use the TRL version that Unsloth installs."
         )
-    return {**source, **made, "num_images": [len(row) if row else 0 for row in images]}
+    rows = [index for index, count in enumerate(num_images) if count]
+    mask = made.get("pixel_attention_mask", None)
+    if made.get("image_grid_thw", None) is not None:
+        pass
+    elif mask is not None and made.get("spatial_shapes", None) is None and len(mask) == len(rows):
+        # Idefics, SmolVLM: one padded entry per row with pictures, but the chunker counts every row.
+        if len(rows) != len(images):
+            for key in ("pixel_values", "pixel_attention_mask"):
+                padded = made[key].new_zeros(len(images), *made[key].shape[1:])
+                padded[rows] = made[key]
+                made[key] = padded
+    elif len(pixel_values) != sum(num_images):
+        # InternVL, LFM2-VL: pixel_values counts tiles.
+        made["num_tiles"] = [
+            len(process([row], input_ids[index : index + 1])["pixel_values"]) if row else 0
+            for index, row in enumerate(images)
+        ]
+    return {**source, **made, "num_images": num_images}
 
 
 def _unsloth_grpo_split_vision_by_sample(batch):
@@ -6953,10 +6989,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 pass
             # Collected even without the zoo: an older one must cost only image slicing.
             vision_inputs = _unsloth_grpo_vision_inputs(kwargs)
-            if kwargs.get("images", None) is not None:
-                vision_inputs = _unsloth_grpo_vision_inputs(
-                    _unsloth_grpo_process_images(self, kwargs, input_ids)
-                )
             if _grpo_vision_chunks is None and vision_inputs.get("pixel_values", None) is not None:
                 raise RuntimeError(
                     "Unsloth: vision GRPO needs an unsloth_zoo build that exports "
@@ -8078,6 +8110,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
     function = _unsloth_wrap_hidden_states_section(
         inspect.getsource(_get_per_token_logps_and_entropies)
     )
+    function = _grpo_process_listed_images(function, "input_ids")
     if trl_version < Version("1.7.0"):
         # TRL < 1.7.0 unpacks (logps, entropies), so drop aux_loss; fail loudly if the return line changed.
         new_function, n = re.subn(
@@ -9882,7 +9915,8 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_record))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_sampler))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_truncation_warn))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_vision_inputs))
-RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_process_images))
+if trl_version >= Version("1.21.0"):
+    RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_process_images))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_vision_by_sample))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_unsplit_vision))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_videos_by_sample))
@@ -10000,12 +10034,6 @@ def grpo_trainer_compute_loss(function_name, function):
             inputs["completion_mask"],
         )
         _vision_inputs = _unsloth_grpo_vision_inputs(inputs)
-        if inputs.get("images", None) is not None:
-            _vision_inputs = _unsloth_grpo_vision_inputs(
-                _unsloth_grpo_process_images(
-                    self, inputs, torch.cat([prompt_ids, completion_ids], dim = 1)
-                )
-            )
         pixel_values = _vision_inputs.get("pixel_values", None)
         image_grid_thw = _vision_inputs.get("image_grid_thw", None)
         pixel_attention_mask = _vision_inputs.get("pixel_attention_mask", None)
@@ -10518,7 +10546,7 @@ def grpo_trainer_compute_loss(function_name, function):
         return loss
 
     function = inspect.getsource(compute_loss)
-    return function
+    return _grpo_process_listed_images(function, "torch.cat([prompt_ids, completion_ids], dim = 1)")
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_compute_loss)
