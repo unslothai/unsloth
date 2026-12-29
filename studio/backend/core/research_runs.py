@@ -441,41 +441,34 @@ def _research_question_context(
     return question, json.dumps(turns, ensure_ascii = False), user_text
 
 
-def _language_prompt(run: dict, question: str, output: str) -> str:
+def _language_prompt(
+    run: dict,
+    question: str,
+    output: str,
+    *,
+    report: bool = False,
+) -> str:
     # A small model ignores "answer in English" when it plans a request in another language.
-    if names_english(str(run["config"].get("instructions") or "")):
+    english = names_english(str(run["config"].get("instructions") or ""))
+    wishes = report and not run["config"].get("pastedText")
+    if english and not wishes:
         return ""
-    _, earlier, typed = _research_question_context(
+    _, context, typed = _research_question_context(
         run["threadId"], run["userMessageId"], "", _typed_text
     )
-    words = own_words(typed, question, json.loads(earlier)) if typed else ""
-    return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
-
-
-def _unanswered_turns(typed: str, earlier: list[dict[str, str]]) -> list[dict[str, str]]:
-    if "?" in typed:
-        return []
-    answers = [
-        index
-        for index, turn in enumerate(earlier, 1)
-        if turn["role"] == "assistant" and not _asks_back(turn["content"])
-    ]
-    return earlier[answers[-1] :] if answers else earlier
-
-
-def _wishes_prompt(run: dict, question: str, language_prompt: str) -> str:
-    # Instructions inside pasted text are not the user's wish.
-    if run["config"].get("pastedText"):
+    if not typed:
         return ""
-    _, earlier, typed = _research_question_context(
-        run["threadId"], run["userMessageId"], "", _typed_text
-    )
-    turns = request_turns(typed, _unanswered_turns(typed, json.loads(earlier)))
+    earlier = json.loads(context)
+    words = "" if english else own_words(typed, question, earlier)
+    prompt = _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
+    if not wishes:
+        return prompt
+    turns = request_turns(typed, [] if "?" in typed else earlier, _asks_back)
     asked = [own_request(turn) for turn in turns]
-    if not typed or not all(asked):
-        return ""
-    if language_prompt or typed == question:
-        return _WISHES_PROMPT if asked == turns else ""
+    if not all(asked):
+        return prompt
+    if words or typed == question:
+        return prompt + _WISHES_PROMPT if asked == turns else prompt
     said = "\n".join(asked)
     if not is_all_english(said, question):
         return ""
@@ -4039,9 +4032,8 @@ class ResearchSupervisor:
             except (ValueError, json.JSONDecodeError):
                 continue
         language_prompt = await asyncio.to_thread(
-            _language_prompt, run, question, "the whole report"
+            _language_prompt, run, question, "the whole report", report = True
         )
-        language_prompt += await asyncio.to_thread(_wishes_prompt, run, question, language_prompt)
         report_scaffold_chars = (
             len(report_system)
             + len(language_prompt)

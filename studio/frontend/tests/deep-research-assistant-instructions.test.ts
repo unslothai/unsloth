@@ -95,5 +95,7 @@ test("a run is told when its request holds text pasted into the box", async () =
   assert.equal(await sent(user(`Right?\n${mail}`), answer, user("Is a heat pump worth it?")), undefined);
   assert.equal(await sent(user(`Is this right?\n\n${mail}`), answer, user("England"), answer, user("yes please")), true);
   assert.equal(await sent(user(mail)), undefined);
+  assert.equal(await sent(user("Right?\n" + mail), answer, user("Solar: 3 bullets?")), undefined);
+  assert.equal(await sent(user("Right?\n" + mail), answer, user("太阳能")), undefined);
   assert.equal(await sent(user("Who repairs a boiler?\n\nWrite an email, 150 words max.")), undefined);
 });

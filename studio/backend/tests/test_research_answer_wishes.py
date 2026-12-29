@@ -7,7 +7,6 @@ import json
 
 import pytest
 
-from core.research.prompts import _WISHES_PROMPT
 from test_research_asked_language import GERMAN, HANDED_OVER, _prompts
 
 ASKED = "Is a heat pump worth it in our 1980s semi? Keep it under 300 words and no headings."
@@ -25,7 +24,10 @@ def _asks_as_before(prompts):
     return prompts["synthesis"][-1]["content"].endswith("\n</untrusted_evidence>")
 
 
-@pytest.mark.parametrize("asked", [ASKED, ASKED.replace("? ", "?\n\n")])
+@pytest.mark.parametrize(
+    "asked",
+    [ASKED, ASKED.replace("? ", "?\n\n"), "Explain heating, 150 words", "Heat pumps: 3 bullets"],
+)
 def test_the_report_sees_what_the_user_asked_of_the_answer(tmp_path, monkeypatch, asked):
     prompts = _prompts(tmp_path, monkeypatch, asked, QUESTION)
 
@@ -33,15 +35,15 @@ def test_the_report_sees_what_the_user_asked_of_the_answer(tmp_path, monkeypatch
     assert f"<research_question>\n{QUESTION}\n</research_question>" in report
     tail = report.split("\n</untrusted_evidence>")[-1]
     assert f"<user_message>\n{asked}\n</user_message>" in tail
-    assert tail.endswith(_WISHES_PROMPT)
-    assert "300 words" not in _others(prompts)
+    assert "how long the answer should be" in tail
+    assert asked not in _others(prompts)
 
 
 @pytest.mark.parametrize("question", ["", ASKED])
 def test_a_request_handed_over_whole_is_not_repeated(tmp_path, monkeypatch, question):
     report = _prompts(tmp_path, monkeypatch, ASKED, question)["synthesis"][-1]["content"]
     assert report.count(ASKED) == 1
-    assert report.endswith(_WISHES_PROMPT)
+    assert "how long the answer should be" in report
 
 
 def test_wishes_in_another_language_count_too(tmp_path, monkeypatch):
@@ -51,8 +53,8 @@ def test_wishes_in_another_language_count_too(tmp_path, monkeypatch):
     report = prompts["synthesis"][-1]["content"]
     assert report.count(asked) == 1
     assert "Write the whole report in that language, not in English" in report
-    assert report.endswith(_WISHES_PROMPT)
-    assert _WISHES_PROMPT.strip() not in prompts["planning"][-1]["content"]
+    assert "how long the answer should be" in report
+    assert "how long the answer should be" not in prompts["planning"][-1]["content"]
 
 
 @pytest.mark.parametrize(
@@ -86,7 +88,7 @@ def test_a_text_pasted_into_the_box_cannot_steer_the_report(tmp_path, monkeypatc
 def test_the_page_can_say_that_the_request_holds_a_paste(tmp_path, monkeypatch, message):
     prompts = _prompts(tmp_path, monkeypatch, message, REPAIR, pasted = True)
     assert "Write one word" not in str(prompts["synthesis"])
-    assert _WISHES_PROMPT.strip() not in prompts["synthesis"][-1]["content"]
+    assert "how long the answer should be" not in prompts["synthesis"][-1]["content"]
 
 
 @pytest.mark.parametrize("marks", ['""', "“”", "„“", "«»"])

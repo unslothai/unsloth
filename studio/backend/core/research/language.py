@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 
 _MAX_OWN_WORDS_CHARS = 600
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -152,13 +153,19 @@ def _is_own_english_request(message: str, question: str) -> bool:
     )
 
 
-def request_turns(message: str, earlier: list[dict[str, str]]) -> list[str]:
+def request_turns(
+    message: str,
+    earlier: list[dict[str, str]],
+    asks_back: Callable[[str], bool] | None = None,
+) -> list[str]:
     said = [message]
     for turn in reversed(earlier):
-        if len(_words("\n".join(said))) >= 4 or not "".join(said).isascii():
+        if not said[0].isascii() or len(_words("\n".join(said))) >= 4:
             break
         if turn["role"] == "user":
             said.insert(0, turn["content"])
+        elif asks_back and not asks_back(turn["content"]):
+            break
     return said
 
 
@@ -171,10 +178,15 @@ def own_request(message: str) -> str:
 
 
 def is_all_english(message: str, question: str) -> bool:
+    words = _words(message)
+    if len(words) < 4 and not re.search(
+        r"\b(?:words?|sentences?|paragraphs?|bullets?|lines?|headings?|email|table|list|briefly)\b",
+        message,
+        re.IGNORECASE,
+    ):
+        return False
     sentences = _SENTENCE_END.split(_URL.sub(" ", message))
-    return len(_words(message)) >= 4 and all(
-        _is_english(part, question) for part in sentences if _WORD.search(part)
-    )
+    return all(_is_english(part, question) for part in sentences if _WORD.search(part))
 
 
 def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:

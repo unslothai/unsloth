@@ -433,15 +433,13 @@ export function pasteLongTextAsFile(
 /** Same 4-word limit as request_turns in language.py; keep them in step. */
 export function requestHoldsPaste(userTexts: readonly string[]): boolean {
   let words = 0;
-  for (const text of [...userTexts].reverse()) {
-    if (holdsInlinePaste(text)) return true;
+  for (let i = userTexts.length - 1; i >= 0; i--) {
+    const text = userTexts[i];
+    const parts = splitInlinePastes(text);
+    if (parts.some((part) => part.pasted) && parts.some(isTypedPart)) return true;
+    if ((i === userTexts.length - 1 && text.includes("?")) || /[^\x00-\x7f]/.test(text)) return false;
     words += text.match(/\p{L}+/gu)?.length ?? 0;
     if (words >= 4) return false;
   }
   return false;
-}
-
-export function holdsInlinePaste(text: string): boolean {
-  const parts = splitInlinePastes(text);
-  return parts.some((part) => part.pasted) && parts.some(isTypedPart);
 }
