@@ -5,10 +5,22 @@
 
 import contextlib
 import functools
+import os
 
 import torch
 
 __all__ = ["patch_peft_mixed_batches"]
+
+# A mixed decode step costs PEFT's per-row routing in every LoRA layer, a split one a fast step per adapter.
+MAX_SPLIT = 4
+STATS = {"split": 0, "mixed": 0}
+_ROW_INPUTS = ("input_ids", "inputs", "attention_mask", "token_type_ids")
+_OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits_to_keep")
+# Settings whose output or stopping looks at the whole batch.
+_WHOLE_BATCH = (
+    "output_scores", "output_logits", "output_attentions", "output_hidden_states", "return_dict_in_generate",
+    "synced_gpus", "prompt_lookup_num_tokens", "max_time", "stop_strings",
+)  # fmt: skip
 
 
 def _uncompiled():
@@ -59,6 +71,158 @@ def _mixed_batch(model, hooks, names):
         hooks.__exit__(None, None, None)
 
 
+def _settings(kwargs, model, name):
+    configs = (kwargs.get("generation_config"), getattr(model, "generation_config", None))
+    return [kwargs.get(name), *(getattr(config, name, None) for config in configs)]
+
+
+def _rows_per_adapter(model, args, kwargs):
+    """{adapter: its rows} if one generate() per adapter gives what the mixed batch would, else None."""
+    from peft import PeftModel
+    from peft.tuners.lora import LoraLayer
+    from peft.tuners.tuners_utils import BaseTunerLayer
+    from transformers import GenerationConfig
+
+    names = kwargs["adapter_names"]
+    ids = args[0] if args else kwargs.get("input_ids", kwargs.get("inputs"))
+    if (
+        os.environ.get("UNSLOTH_SPLIT_ADAPTER_ROWS", "1") == "0"
+        or model.training  # PEFT refuses it
+        or len(args) > 1
+        or not isinstance(model, PeftModel)
+        or not isinstance(names, (list, tuple))
+        or not isinstance(ids, torch.Tensor)
+        or ids.dim() != 2
+        or len(names) != len(ids)
+        or getattr(model.config, "is_encoder_decoder", False)
+        or (torch.distributed.is_available() and torch.distributed.is_initialized())
+    ):
+        return None
+    settings = GenerationConfig().to_dict()
+    for name, value in kwargs.items():
+        if value is None or name in ("adapter_names", *_OTHER_INPUTS):
+            continue
+        if name in _ROW_INPUTS:
+            if not isinstance(value, torch.Tensor) or len(value) != len(ids):
+                return None
+        elif name not in settings:
+            return None
+    if any(value for name in _WHOLE_BATCH for value in _settings(kwargs, model, name)):
+        return None
+
+    rows = {}
+    for row, name in enumerate(names):
+        rows.setdefault(name, []).append(row)
+    for name in rows.keys() - {"__base__"}:
+        config = model.peft_config.get(name)
+        kind = getattr(config, "peft_type", None)
+        if getattr(kind, "value", kind) != "LORA" or getattr(
+            config, "alora_invocation_tokens", None
+        ):
+            return None
+    bnb_int8 = False
+    for module in model.modules():
+        if isinstance(module, BaseTunerLayer):
+            # Merged or disabled layers: PEFT decides what such a call means.
+            if not isinstance(module, LoraLayer) or module.merged or module.disable_adapters:
+                return None
+            bnb_int8 |= type(module.get_base_layer()).__name__ == "Linear8bitLt"
+    # bitsandbytes LLM.int8 has no fast step, and its own time per call outweighs the routing.
+    return rows if len(rows) <= (1 if bnb_int8 else MAX_SPLIT) else None
+
+
+@contextlib.contextmanager
+def _adapters_restored(model):
+    """set_adapter() and disable_adapter() also change requires_grad."""
+    active = model.active_adapter
+    flags = [(weight, weight.requires_grad) for weight in model.parameters()]
+    states = [
+        (module, name, module.__dict__[name])
+        for module in model.modules()
+        for name in ("active_adapter", "_active_adapter", "_disable_adapters")
+        if name in module.__dict__
+    ]
+    try:
+        yield
+    finally:
+        model.set_adapter(active)
+        for module, name, value in states:
+            setattr(module, name, value)
+        for weight, flag in flags:
+            if weight.requires_grad != flag:
+                weight.requires_grad_(flag)
+
+
+def _filler(model, kwargs):
+    """What transformers writes behind a row that ended before the longest one."""
+    from ._utils import _own_pad_token_id
+
+    def setting(name, sources = 3):
+        value = next((v for v in _settings(kwargs, model, name)[:sources] if v is not None), None)
+        return value[0] if isinstance(value, (list, tuple)) else value
+
+    pad, eos = setting("pad_token_id", 2), setting("eos_token_id")
+    if pad is None:
+        own = getattr(model.config, "eos_token_id", None)
+        pad = _own_pad_token_id(model, own[0] if isinstance(own, (list, tuple)) else own)
+    beams = setting("num_beams") or 1
+    return (pad or eos) if beams > 1 else pad  # beam search takes pad 0 for none
+
+
+def _generate_split(generate, model, rows, args, kwargs):
+    kwargs = {name: value for name, value in kwargs.items() if name != "adapter_names"}
+    if args:
+        kwargs["input_ids"] = args[0]
+    if len(rows) == 1:
+        order = None
+    else:
+        order = [row for group in rows.values() for row in group]
+    outputs = []
+    with _adapters_restored(model):
+        for name, group in rows.items():
+            mine = dict(kwargs)
+            if order is not None:
+                for key in _ROW_INPUTS:
+                    if mine.get(key) is not None:
+                        mine[key] = mine[key][torch.tensor(group, device = mine[key].device)]
+            if name == "__base__":
+                with model.disable_adapter():
+                    outputs.append(generate(model, **mine))
+            else:
+                model.set_adapter(name)
+                outputs.append(generate(model, **mine))
+    if order is None:
+        return outputs[0]
+    # num_return_sequences: each row answers `per_row` times, side by side.
+    per_row = outputs[0].shape[0] // len(next(iter(rows.values())))
+    longest = max(output.shape[1] for output in outputs)
+    if any(output.shape[1] != longest for output in outputs):
+        pad = _filler(model, kwargs)
+        outputs = [
+            torch.nn.functional.pad(output, (0, longest - output.shape[1]), value = pad)
+            for output in outputs
+        ]
+    joined = torch.cat(outputs)
+    back = torch.tensor(order, device = joined.device).argsort()
+    return joined.unflatten(0, (-1, per_row))[back].flatten(0, 1)
+
+
+def _generate_per_adapter(generate):
+    """generate(adapter_names = [...]): one fast call per adapter where that gives the same rows sooner."""
+
+    @functools.wraps(generate)
+    def wrapped(self, *args, **kwargs):
+        if kwargs.get("adapter_names") is None:
+            return generate(self, *args, **kwargs)
+        rows = _rows_per_adapter(self, args, kwargs)
+        STATS["mixed" if rows is None else "split"] += 1
+        if rows is None:
+            return generate(self, *args, **kwargs)
+        return _generate_split(generate, self, rows, args, kwargs)
+
+    return wrapped
+
+
 def patch_peft_mixed_batches():
     from peft.tuners.lora import LoraModel
 
@@ -74,3 +238,8 @@ def patch_peft_mixed_batches():
 
     enable_hooks._unsloth_mixed_batches = True
     LoraModel._enable_peft_forward_hooks = enable_hooks
+
+    import peft
+
+    for cls in (peft.PeftModel, peft.PeftModelForCausalLM):
+        cls.generate = _generate_per_adapter(cls.generate)
