@@ -1822,6 +1822,7 @@ let heldInSession = 0;
 // An export reads every chat, which would otherwise all stay in memory.
 const MAX_HELD_CHATS = 4;
 
+/** Read in pages, so its server is not an older one. */
 export function isLongChat(threadId: string): boolean {
   return heldByThread.has(threadId);
 }
@@ -1895,6 +1896,7 @@ async function readMessages(threadId: string): Promise<MessagesRead> {
   heldByThread.delete(threadId);
   const query = `?pageBytes=${MESSAGES_PAGE_BYTES}`;
   let page = await fetchMessagesPage(threadId, query);
+  // An older server ignores the query and sends everything, without `more`.
   if (!page?.more) return page ?? { messages: [] };
   const { at } = page;
   const messages: HeldMessages = new Map();
