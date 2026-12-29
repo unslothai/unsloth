@@ -4553,8 +4553,7 @@ except (KeyError, ValueError):
     _SLOT_SAVE_MAX_BYTES = 10 << 30
     _SLOT_SAVE_ROOMY_MAX_BYTES = 32 << 30
 
-# Seconds; bounded because the idle loop holds the lifecycle gate across a slot save. The default is the
-# whole budget of the other callers (SWAP_KV_SAVE_BUDGET_S): a restored slot does not report its size.
+# Seconds; bounded because the idle loop holds the lifecycle gate across a save. Equals SWAP_KV_SAVE_BUDGET_S.
 _SLOT_SAVE_DEFAULT_TIMEOUT = 45.0
 try:
     _SLOT_SAVE_HTTP_TIMEOUT = float(

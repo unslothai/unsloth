@@ -1142,7 +1142,6 @@ def test_long_chat_with_many_checkpoints_is_saved_when_the_disk_has_room(
     _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 105000}])
     posts = _record_posts(monkeypatch, n_saved = 105000)
     assert (backend.save_slots_for_resume() is not None) is saves
-    # Over the cap is known before anything is written.
     assert bool(posts) is saves
 
 
