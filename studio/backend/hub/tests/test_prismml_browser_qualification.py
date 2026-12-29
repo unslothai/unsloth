@@ -150,7 +150,12 @@ def test_qualified_projector_does_not_adopt_unrelated_nested_model_projector():
     assert plans["pq2_0"].target_filenames == (PQ, q8.rfilename)
     assert other_proj.rfilename not in plans["pq2_0"].mmproj_filenames
     ordinary = next(plan for plan in plans.values() if other.rfilename in plan.main_filenames)
-    # Upstream may allow a shared root projector, but must preserve the
-    # ordinary preferred projector belonging to the nested model.
+    # Root projectors may be shared under upstream's folder policy. Named
+    # qualification must not change the ordinary variant's companion choice.
+    ordinary_reference = next(
+        plan for plan in build_gguf_variant_plans([packed, q8, other, other_proj], "other/Bonsai").values()
+        if other.rfilename in plan.main_filenames
+    )
     assert other_proj.rfilename in ordinary.mmproj_filenames
-    assert ordinary.target_filenames == (other.rfilename, other_proj.rfilename)
+    assert ordinary.target_filenames == ordinary_reference.target_filenames
+    assert ordinary.mmproj_filenames == ordinary_reference.mmproj_filenames
