@@ -35,6 +35,7 @@ from core.inference.decode_rate import summed_decode_rate
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
+from utils import gpu_memory_events
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
@@ -23545,7 +23546,9 @@ def _arm_load_probe_memo() -> None:
     if _load_probe_memo_armed():
         return
     _LOAD_PROBE_STATE.armed = True
-    _LOAD_PROBE_STATE.rows = {}
+    _LOAD_PROBE_STATE.rows_seen = gpu_memory_events.generation()
+    # Device names an earlier pass of this load listed hold no memory figures.
+    _LOAD_PROBE_STATE.rows = getattr(_LOAD_PROBE_STATE, "rows", None) or {}
 
 
 @contextlib.contextmanager
@@ -23587,19 +23590,35 @@ def _load_probe_memo_scope():
 _VRAM_SETTLED_FOR_S = 3.0
 
 
-def _note_vram_settled(binary: Optional[str], at: float) -> None:
-    from utils import gpu_memory_events
-    _LOAD_PROBE_STATE.vram_settled = at, binary, gpu_memory_events.generation()
+def _begin_plan_pass(idle_at: Optional[int]) -> None:
+    """Drops what an earlier pass of this load read of the cards once anything of ours has started or ended since.
+
+    idle_at: the memory generation before a stop that found nothing to stop, else None."""
+    now = gpu_memory_events.generation()
+    # Such a stop counts as two events itself; any more came from elsewhere.
+    if idle_at is not None and now - idle_at > 2:
+        idle_at = None
+    at, binary, seen = getattr(_LOAD_PROBE_STATE, "vram_settled", None) or (0.0, None, None)
+    _LOAD_PROBE_STATE.vram_settled = (
+        (at, binary, now) if seen is not None and seen == idle_at else None
+    )
+    if not _load_probe_memo_armed():
+        return
+    if _LOAD_PROBE_STATE.rows_seen == idle_at:
+        _LOAD_PROBE_STATE.rows_seen = now
+    else:
+        _LOAD_PROBE_STATE.armed = False
+        _LOAD_PROBE_STATE.rows = {
+            key: names for key, names in _LOAD_PROBE_STATE.rows.items() if key[0] == "devices"
+        }
 
 
-def _vram_settled_at(binary: Optional[str]) -> Optional[float]:
-    """When an earlier pass of this load saw the cards settle; None once anything of ours has started or ended."""
-    from utils import gpu_memory_events
-
+def _vram_settled(binary: Optional[str]) -> bool:
     at, *seen = getattr(_LOAD_PROBE_STATE, "vram_settled", None) or (0.0,)
-    if seen != [binary, gpu_memory_events.generation()]:
-        return None
-    return at if time.monotonic() - at <= _VRAM_SETTLED_FOR_S else None
+    return (
+        seen == [binary, gpu_memory_events.generation()]
+        and time.monotonic() - at <= _VRAM_SETTLED_FOR_S
+    )
 
 
 # Whole-lookup budget: the time a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
@@ -30153,22 +30172,23 @@ class LlamaCppBackend:
         """GB/s by nvidia-smi index: max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         from utils.hardware import nvidia
 
-        # A slot does not change while a model loads, and one load asks up to 24 times.
+        # One load asks up to 24 times.
         kept = getattr(_LOAD_PROBE_STATE, "host_links", None)
         if kept:
             return dict(kept)
         fields = "index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current"
         links: dict[int, float] = {}
-        complete = True
+        lasting = True
         for parts in nvidia.query_rows(fields, timeout = 10) or ():
             try:
                 lanes = int(parts[2])
                 if len(parts) > 3 and parts[3].isdigit() and 0 < int(parts[3]) < lanes:
-                    lanes = int(parts[3])
+                    # A smaller slot, or a card at rest that widens the link once it works: ask again.
+                    lanes, lasting = int(parts[3]), False
                 links[int(parts[0])] = _PCIE_LANE_GBPS[int(parts[1])] * lanes
             except (IndexError, KeyError, ValueError):
-                complete = False
-        if complete and kept is not None:
+                lasting = False
+        if lasting and kept is not None:
             kept.update(links)
         return links
 
@@ -37119,7 +37139,7 @@ class LlamaCppBackend:
     ) -> bool:
         """Polls until VRAM settles after a kill; with baseline, first awaits release (max _VRAM_RELEASE_WAIT_S).
 
-        True if two readings agreed."""
+        True if two readings agreed and the memory is known to be back: AMD and Windows report it late."""
         now = time.monotonic()
         if since_kill <= 0.0:
             return False
@@ -37184,7 +37204,11 @@ class LlamaCppBackend:
                     stable = False
                     break
             if stable:
-                return True
+                return bool(baseline and _released(curr)) or (
+                    LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+                    and sys.platform == "linux"
+                    and not _is_wsl()
+                )
             prev = curr
         if awaiting_release:
             logger.warning(
@@ -48591,12 +48615,9 @@ class LlamaCppBackend:
             _replaying_cpu_fallback = intent.cpu_fallback
             with self._lock:
                 self._begin_load_warnings()
-                # Planning again: the pass before waited for the last server's memory. The cards are still read anew.
-                _settled_at = _vram_settled_at(binary) if self._process is None else None
+                _idle_at = gpu_memory_events.generation() if self._process is None else None
                 self._kill_process()
-                if _settled_at is not None:
-                    # Nothing ran, so nothing was stopped here.
-                    _note_vram_settled(binary, _settled_at)
+                _begin_plan_pass(_idle_at)
                 if not _replaying_cpu_fallback:
                     self._cpu_fallback_reason = None
                     self._cleanup_cpu_fallback_runtime()
@@ -48966,11 +48987,14 @@ class LlamaCppBackend:
             self._resumes_thoughts = self.resumes_thoughts(binary)
 
             # Outside self._lock so /unload, /cancel, /status aren't blocked.
-            if _settled_at is None and self._wait_for_vram_settle(
-                since_kill = self._last_kill_monotonic,
-                baseline = getattr(self, "_last_kill_vram_baseline", None),
-            ):
-                _note_vram_settled(binary, time.monotonic())
+            if not _vram_settled(binary):
+                # Taken before the wait: a start or stop during it is waited for by the next pass.
+                _seen = gpu_memory_events.generation()
+                if self._wait_for_vram_settle(
+                    since_kill = self._last_kill_monotonic,
+                    baseline = getattr(self, "_last_kill_vram_baseline", None),
+                ):
+                    _LOAD_PROBE_STATE.vram_settled = time.monotonic(), binary, _seen
             if _AS_AUTO_PLAN.cards and not _AS_AUTO_PLAN.silent:
                 # Read while the last server's memory was still coming back.
                 _AS_AUTO_PLAN.cards.clear()
