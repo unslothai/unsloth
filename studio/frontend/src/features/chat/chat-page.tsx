@@ -873,6 +873,13 @@ const SingleContent = memo(function SingleContent({
         ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
         : `${dockWidth}%`;
   });
+  const resetArtifactPanelWidth = () => {
+    artifactPanelWidthRef.current = null;
+    useBrowserPrefsStore.getState().setDockWidth(null);
+    artifactPanelRef.current?.resize(
+      browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split")),
+    );
+  };
   const showContextPanel = browserDocked;
   const [settingsDockSlot, setSettingsDockSlot] = useState<HTMLDivElement | null>(null);
   const settingsDockable = browserDocked && !browserFullView && chatActive;
@@ -1163,6 +1170,7 @@ const SingleContent = memo(function SingleContent({
             window.addEventListener("pointermove", moved);
           }}
           onKeyUp={rememberArtifactPanelWidth}
+          onDoubleClick={resetArtifactPanelWidth}
           className={cn(
             "relative z-30 w-5 bg-transparent transition-[width,margin] duration-[260ms] ease-[var(--ease-out-cubic)] hover:bg-transparent hover:shadow-none active:bg-transparent active:shadow-none focus-visible:bg-transparent focus-visible:shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:outline-none",
             chatOnRight ? "-ml-4 -mr-1" : "-ml-1 -mr-4",

@@ -948,7 +948,6 @@ export function CreatePanel({
           clamp={(px) => Math.min(rail.clamp(px), max)}
           setWidth={(px) => rail.setWidth(Math.min(px, max))}
           resetWidth={rail.resetWidth}
-          doubleClickResets={true}
           onToggle={() => {}}
           target={() =>
             ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`) ??

@@ -17,12 +17,14 @@ import { acquireDragOverlay, releaseDragOverlay } from "@/components/ui/panel-dr
 
 const DRAG_SLOP = 4
 const CLICK_COMPAT_WINDOW_MS = 300
+const DOUBLE_CLICK_MS = 250
 const RESIZE_STEP = 16
 
 type DragState = {
   startX: number
   startWidth: number
   moved: boolean
+  second: boolean
 }
 
 export type PanelResizeHandleProps = {
@@ -35,7 +37,6 @@ export type PanelResizeHandleProps = {
   clamp: (px: number) => number
   setWidth: (px: number) => void
   resetWidth: () => void
-  doubleClickResets?: boolean
   onToggle: () => void
   target: () => HTMLElement | null
   cssVar: string
@@ -68,7 +69,6 @@ export function PanelResizeHandle({
   clamp,
   setWidth,
   resetWidth,
-  doubleClickResets = false,
   onToggle,
   target,
   cssVar,
@@ -110,6 +110,18 @@ export function PanelResizeHandle({
   React.useEffect(() => {
     scaleRef.current = scale
   }, [scale])
+
+  const toggleRef = React.useRef(onToggle)
+  React.useEffect(() => {
+    toggleRef.current = onToggle
+  }, [onToggle])
+  const clickRef = React.useRef(0)
+  const takeClick = React.useCallback(() => {
+    const waiting = clickRef.current !== 0
+    window.clearTimeout(clickRef.current)
+    clickRef.current = 0
+    return waiting
+  }, [])
 
   const rootTargetsRef = React.useRef<HTMLElement[]>([])
   const overlayHeldRef = React.useRef(false)
@@ -171,7 +183,7 @@ export function PanelResizeHandle({
         ? (rootVarTargets?.() ?? [])
         : [document.documentElement]
     const start = open ? width : measure()
-    dragRef.current = { startX: event.clientX, startWidth: start, moved: false }
+    dragRef.current = { startX: event.clientX, startWidth: start, moved: false, second: takeClick() }
     pendingRef.current = start
     rawRef.current = start
     targetRef.current?.setAttribute("data-resizing", "true")
@@ -208,7 +220,13 @@ export function PanelResizeHandle({
     endDrag()
 
     if (!drag.moved) {
-      onToggle()
+      if (drag.second) resetWidth()
+      else if (!open) onToggle()
+      else
+        clickRef.current = window.setTimeout(() => {
+          clickRef.current = 0
+          toggleRef.current()
+        }, DOUBLE_CLICK_MS)
       return
     }
     if (!open) return
@@ -244,6 +262,7 @@ export function PanelResizeHandle({
   }
 
   React.useEffect(() => endDrag, [endDrag])
+  React.useEffect(() => () => void takeClick(), [takeClick])
 
   const handle = (
     <button
@@ -270,7 +289,6 @@ export function PanelResizeHandle({
             if (Date.now() - handledAtRef.current < CLICK_COMPAT_WINDOW_MS) return
             onToggle()
           }}
-          onDoubleClick={doubleClickResets ? resetWidth : undefined}
           onPointerEnter={() => {
             setHovered(true)
             onHoverChange?.(true)
