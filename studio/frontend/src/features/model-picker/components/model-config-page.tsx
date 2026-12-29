@@ -168,6 +168,7 @@ import {
   selectResidentEstimateSettings,
 } from "../model-config/resident-memory-request";
 import { useMemoryEstimate } from "../hooks/use-memory-estimate";
+import { ModelGenerationDefaults } from "./model-generation-defaults";
 import { usePrefillOptionAvailable } from "../hooks/use-int8-prefill-available";
 import {
   fetchLoadModelOverride,
@@ -1335,9 +1336,13 @@ function MlxOffloadSettings({
 function AdvancedSettingsToggle({
   checked,
   onCheckedChange,
+  label,
+  hint,
 }: {
   checked: boolean;
   onCheckedChange: (next: boolean) => void;
+  label?: string;
+  hint?: string;
 }) {
   const t = useT();
   return (
@@ -1350,14 +1355,14 @@ function AdvancedSettingsToggle({
           data-advanced-settings-toggle=""
           className="flex min-w-0 items-center gap-1 rounded-sm text-start text-ui-13 font-medium leading-[1.25] tracking-nav text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
-          {t("modelConfigPage.advanced.label")}
+          {label ?? t("modelConfigPage.advanced.label")}
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             className={checked ? "size-3.5 shrink-0 transition-transform" : "size-3.5 shrink-0 -rotate-90 transition-transform rtl:rotate-90"}
           />
         </button>
         <InfoHint>
-          {t("modelConfigPage.advanced.hint")}
+          {hint ?? t("modelConfigPage.advanced.hint")}
         </InfoHint>
       </div>
     </div>
@@ -3525,6 +3530,12 @@ export function ModelConfigPage({
         autoOpenForMlxOffload ||
         autoOpenForNpuFlm));
   const showAdvanced = advancedExpanded && !onManagedEngine;
+  // Open where the page only saves (the Hub's model defaults), closed in the picker.
+  const [samplingExpanded, setSamplingExpanded] = useState(saveOnly);
+  const samplingCheckpointIds = useMemo(
+    () => [...new Set([target.configId ?? target.id, target.id])],
+    [target.configId, target.id],
+  );
   const toggleAdvanced = (open: boolean) => {
     setRevealForFocus(false);
     saveAdvancedSettingsOpen(open);
@@ -5171,6 +5182,23 @@ export function ModelConfigPage({
         )}
         {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
           <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} mtp={config.engineMtp ?? "auto"} onMtpChange={engineMtp => update({ engineMtp })} parallelRequests={config.engineParallelRequests ?? null} onParallelRequestsChange={engineParallelRequests => update({ engineParallelRequests })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
+        )}
+        {!classifiedIsDiffusion && !target.meta.audioType && (
+          <>
+            <AdvancedSettingsToggle
+              checked={samplingExpanded}
+              onCheckedChange={setSamplingExpanded}
+              label={t("runSettings.sections.sampling")}
+              hint={t("modelConfigPage.samplingDefaults.hint")}
+            />
+            {samplingExpanded && (
+              <ModelGenerationDefaults
+                modelId={target.configId ?? target.id}
+                checkpointIds={samplingCheckpointIds}
+                variant={target.ggufVariant}
+              />
+            )}
+          </>
         )}
       </div>
 

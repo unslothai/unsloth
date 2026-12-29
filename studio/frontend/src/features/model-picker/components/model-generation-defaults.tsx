@@ -272,7 +272,7 @@ export function ModelGenerationDefaults({
         setRememberedParamsForModel(id, patch);
       }
       discard();
-      toast.success("Saved generation defaults for this model");
+      toast.success(t("modelConfigPage.samplingDefaults.savedToast"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -313,7 +313,7 @@ export function ModelGenerationDefaults({
       }
       setSaved(null);
       samplingEdits.clear();
-      toast.success("Sampling follows the model's recommendation again");
+      toast.success(t("modelConfigPage.samplingDefaults.resetToast"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -324,42 +324,34 @@ export function ModelGenerationDefaults({
   return (
     <section
       data-model-generation-defaults=""
-      aria-label="Prompt and generation"
+      aria-label={t("runSettings.sections.sampling")}
       onFocus={(event) => {
         if (event.target instanceof HTMLInputElement) setEditing(true);
       }}
       onBlur={() => setEditing(false)}
       className="flex flex-col gap-5"
     >
-      <div>
-        <h3 className="text-ui-20 font-semibold leading-tight tracking-tight text-foreground">
-          Prompt and generation
-        </h3>
-        <p className="mt-1.5 text-ui-13 leading-snug text-muted-foreground">
-          Applies to every quantization of this model. A chat with its own
-          system prompt keeps it.
-        </p>
-      </div>
+      <p className="text-ui-12 leading-snug text-muted-foreground">
+        {t("modelConfigPage.samplingDefaults.description")}
+      </p>
 
       {readFailed ? (
         <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted px-3 py-2 text-ui-12 text-muted-foreground">
-          <span>Couldn't read this model's saved settings.</span>
+          <span>{t("modelConfigPage.samplingDefaults.readFailed")}</span>
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={() => setReadAttempt((attempt) => attempt + 1)}
           >
-            Retry
+            {t("modelConfigPage.samplingDefaults.retry")}
           </Button>
         </div>
       ) : null}
 
       {rememberParamsPerModel ? null : (
         <p className="rounded-md border border-border bg-muted px-3 py-2 text-ui-12 leading-relaxed text-muted-foreground">
-          "Remember settings per model" is off in Settings, so Chat does not
-          restore these when the model loads. Saved sampling still applies to API
-          requests that leave it out.
+          {t("modelConfigPage.samplingDefaults.rememberOff", { setting: t("settings.chat.rememberParamsPerModel") })}
         </p>
       )}
 
@@ -368,14 +360,14 @@ export function ModelGenerationDefaults({
           htmlFor={promptId}
           className={`${SLIDER_LABEL} shrink-0 pt-3 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg`}
         >
-          System prompt
+          {t("runSettings.systemPrompt.label")}
         </label>
         <Textarea
           id={promptId}
           rows={2}
           value={shownPrompt}
           disabled={!loaded || busy}
-          placeholder="Example: You are a concise, friendly assistant. Answer in plain language and say when you are unsure."
+          placeholder={t("runSettings.systemPrompt.placeholder")}
           className="max-h-48 min-h-[calc(3em+1.25rem)] flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
           onChange={(event) => {
             setPrompt(event.target.value);
@@ -387,8 +379,8 @@ export function ModelGenerationDefaults({
           variant="ghost"
           size="icon"
           disabled={!loaded || busy}
-          aria-label="Edit system prompt"
-          title="Edit system prompt"
+          aria-label={t("runSettings.systemPrompt.edit")}
+          title={t("runSettings.systemPrompt.edit")}
           className="mt-0.5 size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
           onClick={() => setPromptEditorOpen(true)}
         >
@@ -451,7 +443,7 @@ export function ModelGenerationDefaults({
           max={1}
           step={0.01}
           disabled={!loaded || busy}
-          format={customMinP ? undefined : () => "Auto"}
+          format={customMinP ? undefined : () => t("modelConfigPage.common.auto")}
           onChange={(next) => {
             setMinPMode("custom");
             touch("minP")(next);
@@ -468,7 +460,7 @@ export function ModelGenerationDefaults({
               samplingEdits.field("minP")[1](undefined);
             }}
           >
-            Back to Auto
+            {t("modelConfigPage.samplingDefaults.backToAuto")}
           </button>
         ) : null}
       </div>
@@ -527,7 +519,7 @@ export function ModelGenerationDefaults({
           id={seedId}
           inputMode="numeric"
           value={shownSeed}
-          placeholder="Random"
+          placeholder={t("runSettings.sampling.seedPlaceholder")}
           disabled={!loaded || busy}
           aria-invalid={typedSeed === "invalid" || undefined}
           className="h-8 w-32 text-right tabular-nums"
@@ -546,9 +538,9 @@ export function ModelGenerationDefaults({
           setPrompt(value.systemPrompt);
           otherEdits.field("variables")[1](value.systemVariables);
         }}
-        title="Edit System Prompt"
-        description="This model's default prompt. Press Save in the panel to keep it."
-        helperText="Insert variables with {{ env }}."
+        title={t("runSettings.systemPrompt.editorTitle")}
+        description={t("modelConfigPage.samplingDefaults.editorDescription")}
+        helperText={t("modelConfigPage.samplingDefaults.editorHelper")}
       />
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
@@ -573,7 +565,7 @@ export function ModelGenerationDefaults({
           }
           onClick={() => track(resetSampling())}
         >
-          Reset sampling
+          {t("modelConfigPage.samplingDefaults.reset")}
         </Button>
         <div className="ml-auto flex items-center gap-2">
           <p
@@ -582,10 +574,10 @@ export function ModelGenerationDefaults({
             data-state={dirty ? "dirty" : undefined}
           >
             {dirty
-              ? "Unsaved changes"
+              ? t("modelConfigPage.saveStatus.unsaved")
               : hasSaved
-                ? "Saved for this model"
-                : "Using the model's recommended settings"}
+                ? t("modelConfigPage.saveStatus.savedForModel")
+                : t("modelConfigPage.samplingDefaults.usingRecommended")}
           </p>
           {dirty ? (
             <Button

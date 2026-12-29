@@ -81,8 +81,9 @@ test("the gear sits beside Run for chat models only", () => {
 });
 
 test("the panel's Prompt and generation section writes Chat's own per-model memories", () => {
+  // The Hub panel and the picker share Run settings' Sampling section.
   const panel = read(
-    "features/model-picker/components/model-defaults-panel.tsx",
+    "features/model-picker/components/model-config-page.tsx",
   );
   const generation = read(
     "features/model-picker/components/model-generation-defaults.tsx",
@@ -91,7 +92,7 @@ test("the panel's Prompt and generation section writes Chat's own per-model memo
 
   assert.match(
     panel,
-    /modelId=\{target\.configId \?\? target\.id\}\s*checkpointIds=\{checkpointIds\}/,
+    /modelId=\{target\.configId \?\? target\.id\}\s*checkpointIds=\{samplingCheckpointIds\}/,
   );
   assert.match(generation, /await writeSavedSampling\(modelId, nextSampling\)/);
   assert.match(footer, /from "\.\.\/api\/model-sampling-defaults-api"/);
@@ -187,7 +188,7 @@ test("the panel shows each model's own defaults and leaves Chat's live Min P num
   assert.match(api, /if \(model\.variant\) query\.set\("variant", model\.variant\);/);
   assert.match(panel, /fetchTemplateReasoningSupport\(modelId, null, controller\.signal\)/);
   assert.match(panel, /\{ reasoningEnabled, supportsReasoning, variant \}/);
-  assert.match(read("features/model-picker/components/model-defaults-panel.tsx"), /checkpointIds=\{checkpointIds\}\s*variant=\{quant\}/);
+  assert.match(read("features/model-picker/components/model-config-page.tsx"), /checkpointIds=\{samplingCheckpointIds\}\s*variant=\{target\.ggufVariant\}/);
   assert.match(panel, /delete patch\.minP;\s*patch\.minPMode = "server-default";/);
   assert.doesNotMatch(panel, /patch\.minP = undefined/);
 });
@@ -202,5 +203,20 @@ test("a row's Edit default config reaches the precision card of a folders-only M
 test("with per-model memory off, the panel says Chat restores none of it", () => {
   const panel = read("features/model-picker/components/model-generation-defaults.tsx");
   assert.doesNotMatch(panel, /Sampling\s+still applies\./);
-  assert.match(panel, /so Chat does not\s+restore these when the model loads\. Saved sampling still applies to API\s+requests that leave it out\./);
+  assert.match(panel, /t\("modelConfigPage\.samplingDefaults\.rememberOff", \{ setting: t\("settings\.chat\.rememberParamsPerModel"\) \}\)/);
+  assert.match(
+    read("i18n/locales/en.ts"),
+    /rememberOff: "\{setting\} is off in Settings, so Chat does not restore these when the model loads\. Saved sampling still applies to API requests that leave it out\.",/,
+  );
+});
+
+test("Run settings shows the model's Sampling defaults, open in the Hub and closed in the picker", () => {
+  const page = read("features/model-picker/components/model-config-page.tsx");
+  assert.match(page, /const \[samplingExpanded, setSamplingExpanded\] = useState\(saveOnly\);/);
+  assert.match(
+    page,
+    /\{!classifiedIsDiffusion && !target\.meta\.audioType && \([\s\S]*?label=\{t\("runSettings\.sections\.sampling"\)\}[\s\S]*?\{samplingExpanded && \(\s*<ModelGenerationDefaults/,
+  );
+  // One copy: the Hub shows the page's section instead of its own.
+  assert.doesNotMatch(read("features/model-picker/components/model-defaults-panel.tsx"), /ModelGenerationDefaults/);
 });

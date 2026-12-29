@@ -241,7 +241,7 @@ async function show(component: any, props: (close: () => void) => Props, label: 
 }
 const press = (label: string) => (view: any) => view.click(label);
 const edit = async (view: any) => {
-  view.find("Button", { "aria-label": "Edit system prompt" })[0].props.onClick();
+  view.find("Button", { "aria-label": "edit" })[0].props.onClick();
   await view.settle();
 };
 
@@ -443,7 +443,7 @@ for (const [what, saveElsewhere] of Object.entries(SAVE_ELSEWHERE)) {
 const defaultsPage = (id = "a") =>
   show(world.ModelGenerationDefaults, () => ({ modelId: id, checkpointIds: MODEL_IDS[id] }), "save");
 const slider = (view: View, label: string) => view.find("ParamSlider", { label })[0].props;
-const isUnsaved = (view: View) => view.find("p").some(({ props }) => props.children === "Unsaved changes");
+const isUnsaved = (view: View) => view.find("p").some(({ props }) => props.children === "unsaved");
 const SLIDERS = ["temperature", "topP", "topK", "minP", "repetitionPenalty", "presencePenalty", "maxTokens"];
 const shownDefaults = async (view: View) => {
   const all: Props = Object.fromEntries(SLIDERS.map((label) => [label, slider(view, label).value]));
@@ -654,7 +654,7 @@ test("turning per-model memory off or on leaves a change on a model's default co
   }
 });
 
-for (const [button, fails] of [["save", false], ["save", true], ["Reset sampling", false]] as const) {
+for (const [button, fails] of [["save", false], ["save", true], ["reset", false]] as const) {
   test(`a default config page opened again while "${button}" is ${fails ? "failing" : "running"} loses nothing typed there`, async () => {
     world.sampling.a = SAVED_SAMPLING;
     world.chat.setState({
@@ -680,7 +680,7 @@ for (const [button, fails] of [["save", false], ["save", true], ["Reset sampling
     finish();
     await view.settle();
     world.failures.sampling = false;
-    if (fails && view.has("Retry")) await view.click("Retry");
+    if (fails && view.has("retry")) await view.click("retry");
     if (button === "save") assert.equal(isUnsaved(view), fails);
     await typeMore();
 
@@ -701,7 +701,7 @@ test("a model's default config page that could not read the saved settings still
   assert.deepEqual([view.text(), isUnsaved(view)], ["typed", true]);
   view = await defaultsPage();
   world.failures.sampling = false;
-  await view.click("Retry");
+  await view.click("retry");
   assert.deepEqual(await shownDefaults(view), TYPED);
 });
 
