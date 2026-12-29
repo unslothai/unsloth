@@ -262,6 +262,26 @@ class TestRealRequirementsFiltering:
             if pkg in EXTRAS_TXT.read_text(encoding = "utf-8").lower():
                 assert pkg in filtered_text, f"{pkg} should survive NO_TORCH filtering"
 
+    def test_nothing_only_torch_uses_is_left(self):
+        left = []
+        for source in (EXTRAS_TXT, EXTRAS_NO_DEPS_TXT):
+            filtered = self._filter(source, ips.NO_TORCH_SKIP_PACKAGES)
+            left += [l.lower() for l in self._non_blank_non_comment(Path(filtered))]
+        for pkg in (
+            "descript-audio",
+            "snac",
+            "julius",
+            "mecab",
+            "uroman",
+            "argbind",
+            "tensorboard",
+            "spandrel",
+        ):
+            assert not any(l.startswith(pkg) for l in left), f"{pkg} runs only with PyTorch"
+        # Dictation, audio attachments and Data Recipes run without it.
+        for pkg in ("av", "soundfile", "soxr", "tiktoken"):
+            assert any(l.startswith(pkg) for l in left), f"{pkg} is needed without PyTorch"
+
     def test_extras_no_deps_txt_trl_preserved(self):
         result = self._filter(EXTRAS_NO_DEPS_TXT, ips.NO_TORCH_SKIP_PACKAGES)
         filtered_text = Path(result).read_text(encoding = "utf-8").lower()

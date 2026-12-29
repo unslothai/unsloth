@@ -6630,6 +6630,7 @@ def _windows_arm64_skip_packages(req: "Path | None" = None) -> set[str]:
     return keep_skipping
 
 
+# Lowercase, matched as prefixes of the requirement lines. The full install brings them back.
 # librosa is skipped without torch: its numba chain fails (#5046).
 NO_TORCH_SKIP_PACKAGES = {
     "torchaudio",
@@ -6637,6 +6638,19 @@ NO_TORCH_SKIP_PACKAGES = {
     "torchcodec",
     "openai-whisper",
     "librosa",
+    # Speech codecs and text tools of the PyTorch voices; argbind and randomname are built from source.
+    "descript-audio",
+    "snac",
+    "julius",
+    "pyloudnorm",
+    "argbind",
+    "randomname",
+    "einx",
+    "uroman",
+    "mecab",
+    # Upscaler checkpoints and training logs.
+    "spandrel",
+    "tensorboard",
 }
 
 # No PyPI wheel at any version, except claude-agent-sdk, whose wheels bundle a ~150 MB CLI Studio never runs.
@@ -10755,8 +10769,8 @@ def install_python_stack() -> int:
     base_total = 14 if IS_WINDOWS else 15
     if IS_WINDOWS:
         base_total += 1
-    if IS_MACOS:
-        base_total -= 1
+    if IS_MACOS or (NO_TORCH and not IS_WINDOWS):
+        base_total -= 1  # no Triton kernels
     if not IS_MACOS and not NO_TORCH:
         base_total += 1
         base_total += 1  # flash-attn, Linux and Windows
@@ -11080,10 +11094,9 @@ def install_python_stack() -> int:
         _progress("dependency overrides")
         _install_torchao_for_torch(_probe_installed_torch_version())
 
-    if not IS_WINDOWS and not IS_MACOS:
+    if not IS_WINDOWS and not IS_MACOS and not NO_TORCH:
         _triton_kernels_step()
-        if not NO_TORCH:
-            _ensure_user_c_compiler()
+        _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")
