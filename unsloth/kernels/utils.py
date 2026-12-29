@@ -475,7 +475,7 @@ _FP8_WEIGHT_DTYPES = tuple(
 
 def _rows_pick_adapters(proj):
     """A batch with adapter_names: PEFT's pre-hook on `proj` gives each row its adapter."""
-    hooks = proj._forward_pre_hooks
+    hooks = getattr(proj, "_forward_pre_hooks", None)
     if hooks:  # torch 2.4 Dynamo cannot iterate an empty hook dict
         for hook in hooks.values():
             name = getattr(getattr(hook, "func", None), "__name__", "")
