@@ -767,6 +767,30 @@ test("a dropped picture never comes back, whatever the sizes", () => {
   }
 });
 
+test("a dropped picture never comes back from a result with spare pictures", () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const chat = Array.from({ length: 60 }, (_, i) =>
+    Array.from({ length: i % 3 === 0 ? 5 + Math.floor(random() * 5) : 1 }, (_, k) => ({
+      data: `${i}.${k}|`.padEnd(50_000 + Math.floor(random() * 900_000), "A"),
+      mimeType: "image/png",
+    })),
+  );
+  for (const uncapped of [true, false]) {
+    const dropped = new Set<string>();
+    let before: string[] = [];
+    chat.forEach((_, i) => {
+      const plan = planMcpImageBound(chat.slice(0, i + 1).map((images) => [images]), { uncapped }).flat(2);
+      const ids = plan.map((image) => image.data.split("|")[0]);
+      assert.deepEqual(ids.filter((id) => dropped.has(id)), [], `after result ${i}`);
+      assert.ok(plan.reduce((n, image) => n + image.data.length, 0) <= MAX_TOTAL_MCP_IMAGE_CHARS);
+      for (const id of before) if (!ids.includes(id)) dropped.add(id);
+      before = ids;
+    });
+    assert.ok(dropped.size > 0);
+  }
+});
+
 test("large pictures keep at least the newest few that fit", () => {
   for (const ids of sentAsChatGrows(Array(20).fill(2_000_000), true).slice(6)) assert.ok(ids.length >= MCP_IMAGE_TRIM_STEP);
   for (const ids of sentAsChatGrows(Array(20).fill(4_000_000), true).slice(3)) assert.equal(ids.length, 3);

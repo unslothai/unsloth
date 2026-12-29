@@ -30,6 +30,7 @@ export const BROWSER_HISTORY_TOOL = "browser_history";
 export const BROWSER_SCRIPT_TOOL = "browser_evaluate";
 
 // These chats keep the tools off the chat page: a changed tool list makes the model read the whole chat again.
+// Without native pages an action there fails and tells the model to ask the user to come back to the chat.
 const offeredChats = new Set<string>();
 
 export function noteBrowserToolsOffered(threadId: string): void {
