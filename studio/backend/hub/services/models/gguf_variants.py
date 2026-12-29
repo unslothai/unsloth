@@ -2224,7 +2224,34 @@ def _in_active_cache(repo_id: str, local_path: str) -> bool:
     )
 
 
+def _mark_task_defaults(repo_id: str, variants) -> None:
+    from core.inference.video_gguf_default import h3_default_file
+
+    names = [v.filename for v in variants]
+    ready = [v.filename for v in variants if v.downloaded and not v.partial]
+    picks = {h3_default_file(names, task, repo_id, ready) for task in ("fl2va", "ref2va")}
+    for v in variants:
+        v.task_default = v.filename in picks
+
+
 async def get_gguf_variants_answer(
+    repo_id: str,
+    prefer_local_cache: bool = False,
+    offline: bool = False,
+    local_path: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    include_cache_locations: bool = False,
+) -> VariantsAnswer:
+    answer = await _gguf_variants_answer(
+        repo_id, prefer_local_cache, offline, local_path, hf_token, include_cache_locations
+    )
+    rows = answer.response.variants
+    if any("minimax_h3_" in str(v.filename).lower() for v in rows):
+        await listing_thread(True, _mark_task_defaults, repo_id, rows)
+    return answer
+
+
+async def _gguf_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
     offline: bool = False,

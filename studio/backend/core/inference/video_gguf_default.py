@@ -45,8 +45,11 @@ _COMPANION_TOKENS = (
 )
 
 
-_H3_DEFAULT_FILE = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
-_H3_LARGER_FILE = "minimax_h3_fl2va_pruned-Q4_K.gguf"
+# Per task (H3_TASK_KEYFRAMES, H3_TASK_REFERENCES): the default file, then the larger one for a PC with room.
+_H3_DEFAULT_FILES = {
+    "fl2va": ("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", "minimax_h3_fl2va_pruned-Q4_K.gguf"),
+    "ref2va": ("minimax_h3_ref2va_pruned-Q3_K.gguf", "minimax_h3_ref2va_pruned-Q4_K.gguf"),
+}
 H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
 # Whole-PC RAM: 33 GiB of files with Q4_K, 3 for the render, 6 for the system.
 _H3_LARGER_RAM_GIB = 42.0
@@ -117,21 +120,46 @@ def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
     )
 
 
+def _h3_task_of(name: str) -> Optional[str]:
+    leaf = str(name).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return next((task for task in _H3_DEFAULT_FILES if leaf.startswith(f"minimax_h3_{task}")), None)
+
+
+def h3_default_file(
+    names: Iterable[str],
+    h3_task: Optional[str] = None,
+    repo_id: Optional[str] = None,
+    on_disk: Iterable[str] = (),
+) -> Optional[str]:
+    """The MiniMax-H3 file every caller starts ``h3_task`` with: one on disk, else the one this PC has room for."""
+    from hub.utils.gguf import pick_best_gguf
+
+    task = (h3_task or "").strip().lower() or "fl2va"
+    names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
+    if not names:
+        return None
+    held = {n.lower() for n in (*on_disk, *(_cached_names(repo_id) if repo_id else ()))}
+    pool = [n for n in names if n.replace("\\", "/").lower() in held] or names
+    smaller, larger = (_h3_file(pool, wanted) for wanted in _H3_DEFAULT_FILES[task])
+    if smaller and larger:
+        return larger if _h3_larger_file_allowed() and _h3_larger_file_fits() else smaller
+    return smaller or larger or pick_best_gguf(pool)
+
+
 def default_for_this_pc(
     pick: Optional[str],
     names: Iterable[str],
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    if not pick or not _h3_file((pick,), _H3_DEFAULT_FILE):
+    """``pick`` unless it is a MiniMax-H3 file; a list with reference files only defaults to one of those."""
+    if not pick or not _h3_task_of(pick):
         return pick
-    larger = _h3_file(names, _H3_LARGER_FILE)
-    if not larger or not _h3_larger_file_allowed():
-        return pick
-    held = _cached_names(repo_id) if repo_id else []
-    holds_larger = _h3_file(held, _H3_LARGER_FILE) is not None
-    if holds_larger != (_h3_file(held, _H3_DEFAULT_FILE) is not None):
-        return larger if holds_larger else pick
-    return larger if _h3_larger_file_fits() else pick
+    names = list(names)
+    return (
+        h3_default_file(names, "fl2va", repo_id)
+        or h3_default_file(names, "ref2va", repo_id)
+        or pick
+    )
 
 
 def bare_gguf_repo(repo_id: Optional[str]) -> bool:
@@ -146,13 +174,7 @@ def _is_denoiser_name(path: str, h3_task: Optional[str]) -> bool:
         return False
     name = parts[-1].lower()
     if name.startswith("minimax_h3_"):
-        from .video_minimax_h3 import H3_TASK_REFERENCES
-        want = (
-            "minimax_h3_ref2va"
-            if (h3_task or "").strip().lower() == H3_TASK_REFERENCES
-            else "minimax_h3_fl2va"
-        )
-        return name.startswith(want)
+        return _h3_task_of(name) == ((h3_task or "").strip().lower() or "fl2va")
     if any(p.lower() in _COMPANION_DIRS for p in parts[:-1]):
         return False
     return not any(token in name for token in _COMPANION_TOKENS)
@@ -184,9 +206,10 @@ def pick_default_denoiser(
     )
     if not names:
         return None
+    if h3 := h3_default_file(names, h3_task, repo_id):
+        return h3
     scope = default_gguf_scope(names, repo_id)
-    pick = pick_best_gguf(list(scope)) or pick_best_gguf(names)
-    return default_for_this_pc(pick, names, repo_id)
+    return pick_best_gguf(list(scope)) or pick_best_gguf(names)
 
 
 def _local_names(root: Path) -> list[str]:
