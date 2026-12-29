@@ -8,11 +8,14 @@ import os
 import re
 import stat
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 from typing import Iterator, Optional
 
 from core.backup import BackupError
 from loggers import get_logger
+from utils.account_context import OWNER, AccountContext, run_as
 
 logger = get_logger(__name__)
 
@@ -30,6 +33,8 @@ FOLDERS = (
     "assets/datasets",
 )
 MEDIA_FOLDERS = ("images", "videos", "audio")
+# A restore adds files here and never swaps the folder.
+CHAT_FILES = "sandbox"
 DATABASES = ("studio.db", "rag/rag.db", "file_history/index.sqlite")
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 _SIDECARS = {db + suffix for db in DATABASES for suffix in SQLITE_SIDECARS}
@@ -58,16 +63,17 @@ class Source:
     mtime_ns: int
     database: bool = False
     executable: bool = False
+    fingerprint: Optional[str] = None
 
 
 def is_skill(name: str) -> bool:
     return split_account(name)[1].startswith("skills/")
 
 
-def executable_skill(inner: str, mode: int) -> bool:
+def is_executable(inner: str, mode: int) -> bool:
     return (
         bool(mode & stat.S_IXUSR)
-        and inner.startswith("skills/")
+        and inner.startswith(("skills/", f"{CHAT_FILES}/"))
         and not inner.endswith("/SKILL.md")
     )
 
@@ -80,17 +86,21 @@ def account_prefix(account_id: Optional[str]) -> str:
     return f"{ACCOUNTS}/{account_id}/" if account_id else ""
 
 
+def account_context(account_id: Optional[str]) -> AccountContext:
+    return AccountContext(account_id, account_id) if account_id else OWNER
+
+
 def is_account_id(value: object) -> bool:
     return isinstance(value, str) and _ACCOUNT_ID.fullmatch(value) is not None and value != "owner"
 
 
-def is_plain_name(name: str) -> bool:
+def is_plain_name(name: str, *, elsewhere: bool = False) -> bool:
     if not name or "\\" in name or "\x00" in name:
         return False
     parts = name.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return False
-    if os.name == "nt" and any(_WINDOWS_RESERVED.search(part) for part in parts):
+    if not elsewhere and os.name == "nt" and any(_WINDOWS_RESERVED.search(p) for p in parts):
         return False
     try:
         name.encode("utf-8")
@@ -106,8 +116,12 @@ def split_account(name: str) -> tuple[Optional[str], str]:
     return None, name
 
 
+def is_chat_file(name: str) -> bool:
+    return split_account(name)[1].startswith(f"{CHAT_FILES}/")
+
+
 def is_allowed(name: str, include_media: bool) -> bool:
-    if not is_plain_name(name):
+    if not is_plain_name(name, elsewhere = is_chat_file(name)):
         return False
     account_id, inner = split_account(name)
     if account_id is not None and not is_account_id(account_id):
@@ -116,7 +130,7 @@ def is_allowed(name: str, include_media: bool) -> bool:
         return False
     if inner in FILES:
         return True
-    folders = FOLDERS + (MEDIA_FOLDERS if include_media else ())
+    folders = (*FOLDERS, CHAT_FILES, *(MEDIA_FOLDERS if include_media else ()))
     return any(inner.startswith(f"{folder}/") for folder in folders)
 
 
@@ -126,7 +140,6 @@ def managed_account_ids() -> list[str]:
 
 
 def owner_folders(include_media: bool) -> dict[str, Path]:
-    from utils.account_context import OWNER, run_as
     from utils.paths import relocations
     from utils.paths.storage_roots import studio_root
 
@@ -233,13 +246,66 @@ def _walk(
                 info.st_size,
                 info.st_mtime_ns,
                 inner in DATABASES,
-                executable_skill(inner, info.st_mode),
+                is_executable(inner, info.st_mode),
             )
 
 
 def is_junction(entry: os.DirEntry) -> bool:
     check = getattr(entry, "is_junction", None)
     return bool(check and check())
+
+
+def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
+    from core import library
+    from core.backup.archive import is_generated_name
+    from core.inference.tools import _snapshot_skips_dir, managed_workdir
+
+    @cache
+    def installed(root: Path, folder: Path) -> bool:
+        return folder != root and (
+            folder.name == "site-packages"
+            or _snapshot_skips_dir(str(folder.parent), folder.name)
+            or installed(root, folder.parent)
+        )
+
+    folders = {}
+    left_out = ["studio_exec_????????.py"]
+    if not include_media:
+        left_out += [library.chat_copy_name(kind, "?" * 8) for kind in ("image", "video")]
+    for item in library._sandbox_items():
+        _, chat, relative = item["id"].split(":", 2)
+        if item["threadId"] is None or is_generated_name(os.path.basename(relative)):
+            continue
+        if any(fnmatchcase(relative, name) for name in left_out):
+            continue
+        inner = f"{CHAT_FILES}/{chat}/{relative}"
+        if not is_plain_name(inner):
+            continue
+        try:
+            if chat not in folders:
+                folders[chat] = Path(os.path.realpath(managed_workdir(item["threadId"])))
+            path = folders[chat] / relative
+            if installed(folders[chat], path.parent):
+                continue
+            info = path.lstat()
+        except OSError:
+            continue
+        yield Source(
+            prefix + inner,
+            path,
+            info.st_size,
+            info.st_mtime_ns,
+            executable = is_executable(inner, info.st_mode),
+            fingerprint = library._fingerprint(info),
+        )
+
+
+def chat_files(root: Path, account_ids: list[str], include_media: bool) -> Iterator[Source]:
+    for account_id in (None, *account_ids):
+        prefix = account_prefix(account_id)
+        if (root / prefix / "studio.db").is_file():
+            found = _chat_files(prefix, include_media)
+            yield from run_as(account_context(account_id), list, found)
 
 
 def sources(
