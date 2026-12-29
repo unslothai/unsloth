@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video queue's waiting prompts are read in the running MiniMax-H3 clip's pass over the text encoder. The queue, the
-routes, the engine, diffusers' leaf offloading and a tiny random MiniMax-H3 are real; the copy stream is a stand-in."""
-
 from __future__ import annotations
 
 import asyncio
@@ -42,8 +39,6 @@ CLIP = dict(width = 480, height = 864, num_frames = 124, steps = 1, live_preview
 
 
 class _Encoder:
-    """The tiny pipe with its encoder streamed leaf by leaf, as on every card that cannot hold it."""
-
     def __init__(self, pipe, groups) -> None:
         self.pipe, self.groups, self.uploaded = pipe, groups, 0
 
@@ -88,9 +83,7 @@ def encoder(tiny_pipe, monkeypatch):  # noqa: F811
     monkeypatch.setattr(go.ModuleGroup, "_pinned_memory_tensors", upload)
     stream = _FakeStream()
     monkeypatch.setattr(go, "TorchDeviceBackend", lambda _device: _FakeBackend(stream))
-    h3_trim_read_layers_(
-        tiny_pipe.text_encoder
-    )  # 50 layers and an empty one, as the hosted INT8 encoder
+    h3_trim_read_layers_(tiny_pipe.text_encoder)
     tiny_pipe.text_encoder.requires_grad_(False)
     go._apply_group_offloading(
         model,
@@ -240,7 +233,7 @@ def test_a_clip_removed_during_the_pass_is_not_kept_and_no_prompt_is_logged(
     encoder.forget()
 
     def refuse(_ids):
-        raise ValueError(PROMPTS[1])  # a message that quotes the prompt
+        raise ValueError(PROMPTS[1])
 
     monkeypatch.setattr(shared, "_queued", lambda: PROMPTS[1:])
     real = shared._QueuedPrompts.__init__
@@ -257,7 +250,7 @@ def test_a_clip_removed_during_the_pass_is_not_kept_and_no_prompt_is_logged(
 
 @pytest.fixture
 def studio(client, encoder, monkeypatch):  # noqa: F811
-    """``run(bodies, drop)``: queue the clips while the first one renders, before its encode; how many finished."""
+    """``run(bodies, drop)``: queue the clips behind the first, cancel index ``drop``, assert the rest complete."""
     engine = video_module.VideoBackend()
     engine._state = video_module._VideoLoadState(
         pipe = encoder.pipe,
@@ -270,7 +263,6 @@ def studio(client, encoder, monkeypatch):  # noqa: F811
         h3_task = "fl2va",
     )
     monkeypatch.setattr(video_module, "get_video_backend", lambda: engine)
-    # The pictures are not looked at: black frames decode and export fast.
     monkeypatch.setattr(
         encoder.pipe.vae,
         "decode",
@@ -335,8 +327,7 @@ def test_queued_clips_share_one_pass_over_the_encoder(studio, encoder, monkeypat
 
     together = kept()
     encoder.forget()
-    # Against each clip's own encode in a render, not one made here: a render can run with more CPU threads than this
-    # thread (4 against 2 on GitHub's Ubuntu runner), which changes the last bit of a matrix product.
+    # Reference: each clip's own encode in a render, not one made here (its CPU threads change matmul rounding).
     monkeypatch.setenv(shared.ENV, "0")
     studio(clips[:-1])
     assert encoder.uploaded > one_pass * 2.5, "every clip encodes for itself"

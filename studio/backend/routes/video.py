@@ -3527,8 +3527,7 @@ def _own_queued_videos() -> list[VideoJob]:
 
 
 def _queued_h3_prompts() -> list[str]:
-    """Prompts of the waiting text-only clips the loaded MiniMax-H3 will render, next first. Called on the render's
-    thread, for its pass over the text encoder."""
+    """Prompts of the waiting text-only clips for the loaded MiniMax-H3, next first; called on the render's thread."""
     from core.inference.video import get_video_backend
 
     status, state = get_video_backend().generation_snapshot()

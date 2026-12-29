@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video: one pass over the streamed text encoder also reads the prompts of the clips that wait in the queue.
-
-Each new prompt copies (or reads from disk) the whole 27 GB encoder. Here a decoder layer stays on the card until the
-waiting prompts ran through it too, each as its own batch-1 call, so their embeddings are those of their own encode; the
-prompt cache keeps them for their own clip. ``UNSLOTH_H3_VIDEO_SHARED_ENCODE=0`` turns it off.
-"""
+"""Waiting queue prompts ride the streamed text-encoder pass as batch-1 calls, so each matches its solo encode."""
 
 from __future__ import annotations
 
@@ -27,12 +22,10 @@ logger = get_logger(__name__)
 
 ENV = "UNSLOTH_H3_VIDEO_SHARED_ENCODE"
 
-# The video queue's waiting text-only prompts for the loaded model, next first.
 _queued: Callable[[], Sequence[str]] = tuple
 
 
 def read_queue(prompts: Callable[[], Sequence[str]]) -> None:
-    """``prompts`` is called on the render's thread."""
     global _queued
     _queued = prompts
 
@@ -48,15 +41,12 @@ def encode_beside_queue(
     known: Callable[[list], bool],
     put: Callable[[list, Any], bool],
 ) -> Any:
-    """``run()``, the encode diffusers called with ``arguments``. The queued prompts' token ids and embeddings go to
-    ``put`` unless ``known``."""
     import torch
 
     encoder = arguments["text_encoder"]
     language = getattr(getattr(encoder, "model", None), "language_model", None)
     layers = getattr(language, "layers", None)
-    # Kept on the card, or moved another way: nothing is copied per prompt that could be shared.
-    # Only the layers count: the vision tower streams even where every layer is resident.
+    # Only streamed decoder layers are worth sharing: the vision tower streams even where every layer is resident.
     if tokenizer is None or not enabled() or layers is None or not _streamed_groups(layers):
         return run()
     together = _QueuedPrompts(tokenizer, known)
@@ -83,10 +73,8 @@ def encode_beside_queue(
 
 
 def _streamed_groups(module: Any) -> list:
-    """The offload groups under ``module`` that leave the card after each use."""
     from .diffusion_memory import _offload_groups
     from .video_minimax_h3_te import _TE_DEVICE_ATTR
-
     return [g for g in _offload_groups(module) if not g.__dict__.get(_TE_DEVICE_ATTR)]
 
 
@@ -98,8 +86,6 @@ def _trace(encoder: Any) -> list:
 
 
 class _HeldLayer:
-    """A decoder layer whose streamed weights stay on the card after their first use, until ``release``."""
-
     def __init__(self, layer: Any) -> None:
         from .video_minimax_h3_te import _te_noop
         self._saved = []
@@ -132,8 +118,6 @@ class _HeldLayer:
 
 
 class _QueuedPrompts(SharedEncode):
-    """The waiting prompts read beside one encode. ``known(ids)``: in the prompt cache already, or this encode's own."""
-
     def __init__(self, tokenizer: Any, known: Callable[[list], bool]) -> None:
         self.peers: list = []
         self.dropped = False
@@ -198,7 +182,6 @@ class _QueuedPrompts(SharedEncode):
                 self._release()
 
     def keep(self, device: Any, dtype: Any, put: Callable[[list, Any], bool]) -> None:
-        """The embeddings to the prompt cache; not those of a clip that was removed meanwhile."""
         stored = 0
         try:
             wanted = set(_queued()) if self.peers else ()

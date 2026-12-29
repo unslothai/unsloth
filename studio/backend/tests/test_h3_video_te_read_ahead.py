@@ -635,7 +635,6 @@ def test_the_load_installs_it_last_and_the_unload_closes_it():
 
 
 def test_waiting_prompts_share_the_pass_that_reads_from_the_file(env, monkeypatch):
-    """The queue's prompts beside the read-ahead: every mapped weight is read once, and all states stay those of the RAM copy."""
     from core.inference import diffusion_minimax_h3_image as image
     from core.inference import video_minimax_h3_shared_encode as shared
 
