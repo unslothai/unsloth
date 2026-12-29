@@ -2671,11 +2671,22 @@ def test_strata_reports_a_build_in_an_older_install(strata_library, monkeypatch,
     assert scan() == [_STRATA_ROW]
 
 
-def test_strata_reports_only_the_library_launch_would_use(strata_library):
+def test_strata_reload_skips_a_library_missing_the_shared_table(strata_library, tmp_path):
     scan, env, library = strata_library
-    _strata_shards(library)
+    first = _strata_shards(library)
     _strata_shards(env / "share/strata", table = False)
-    assert scan() == []
+    assert scan() == [_STRATA_ROW]
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        model_path = None,
+        hub_cache = library.parent,
+        served_name = _STRATA_ROW["repo_id"],
+        options = {"gguf_file": f"UD-IQ4_XS/{first.name}", "strata_local_only": True},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+    assert argv[argv.index("--model-path") + 1] == first.parent
 
 
 def test_strata_cached_models_route_returns_only_repo_and_quant(strata_library):

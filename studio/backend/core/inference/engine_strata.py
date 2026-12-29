@@ -256,14 +256,21 @@ def _finished_shard(path: Path, size: int) -> bool:
         return False
 
 
-def _cached_catalog_folder(data: Path, env_path: Path, build: str) -> Path | None:
-    folder = data / "models" / _FAMILY
-    first = folder / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
-    if _finished_shard(first, _QWEN4_BUILDS[build]) and _finished_shard(
-        folder / _TABLE, _TABLE_BYTES
-    ):
-        return folder
-    return _prepared_model_dir(data, env_path, build, complete = True)
+def _local_catalog_copy(
+    roots: list[tuple[Path, Path]], env_path: Path, build: str
+) -> tuple[Path, Path] | None:
+    # Manual launches can resume a partial download. Auto-load must keep looking.
+    for data in dict.fromkeys(d for d, _ in roots):
+        folder = data / "models" / _FAMILY
+        first = folder / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+        if _finished_shard(first, _QWEN4_BUILDS[build]) and _finished_shard(
+            folder / _TABLE, _TABLE_BYTES
+        ):
+            return data, folder
+        prepared = _prepared_model_dir(data, env_path, build, complete = True)
+        if prepared is not None:
+            return data, prepared
+    return None
 
 
 def cached_catalog_models() -> list[dict[str, str]]:
@@ -279,7 +286,7 @@ def cached_catalog_models() -> list[dict[str, str]]:
     return [
         {"repo_id": QWEN4_REPO, "quant": build}
         for build in _QWEN4_BUILDS
-        if _cached_catalog_folder(_preferred_data_dir(roots, build) or library, env_path, build)
+        if _local_catalog_copy(roots, env_path, build)
     ]
 
 
@@ -671,23 +678,24 @@ class Strata(ServerEngine):
             windows,
             catalog = bool(catalog),
         )
-        keep = _preferred_data_dir(roots, build if catalog else None)
+        local_only = catalog and launch.options.get("strata_local_only")
+        keep = None if local_only else _preferred_data_dir(roots, build if catalog else None)
         data = keep or launch.model_data_dir or legacy
         mtp = launch.options.get("mtp")
-        local_only = catalog and launch.options.get("strata_local_only")
         if catalog:
             model_args = ["--family", _FAMILY, "--model", build]
-            folder = _cached_catalog_folder(data, launch.env_path, build) if local_only else None
+            local = _local_catalog_copy(roots, launch.env_path, build) if local_only else None
             shard = Path("models") / _FAMILY / Path(gguf_file).name
             has_build = not local_only and any(
                 (d / shard).is_file() or (d / f"{shard}.part").is_file() for d, _ in roots
             )
             cached = (
                 None
-                if folder or linked is None or has_build
+                if local or linked is None or has_build
                 else _cached_build(launch, gguf_file, build)
             )
-            if folder is not None:
+            if local is not None:
+                data, folder = local
                 model_args += ["--model-path", folder]
             elif local_only and cached is None:
                 raise ValueError("The cached Strata model files are no longer available.")
