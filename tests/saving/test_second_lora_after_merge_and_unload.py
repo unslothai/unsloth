@@ -107,12 +107,29 @@ def test_the_first_lora_is_in_the_merged_model(bits, second, tmp_path):
 
 @pytest.mark.parametrize("bits", [16, 4])
 @pytest.mark.parametrize("second", [{}, {"use_dora": True}], ids = ["lora", "dora"])
-def test_a_merged_second_lora_is_added_once_and_the_live_model_stays(bits, second, tmp_path):
+def test_a_merged_second_lora_is_added_once_and_the_live_model_stays(
+    bits, second, tmp_path, monkeypatch
+):
+    import weakref
+
     model = _lora(_lora(_load(tmp_path / "base", bits), 1).merge_and_unload(), 2, **second)
     model.merge_adapter()
     want = _logits(model)
+    copies, live = [], []
+    layer = type(model.get_base_model().model.layers[0].self_attn.q_proj)
+    unmerge = layer.unmerge
+
+    def track(self):
+        unmerge(self)
+        copies.append(weakref.ref(self.get_base_layer()))
+        live.append(sum(ref() is not None for ref in copies))
+
+    with monkeypatch.context() as m:
+        m.setattr(layer, "unmerge", track)
+        got = _saved(model, str(tmp_path / "out"))
+    assert len(live) >= 6 and max(live) == 1, live
     # The 4-bit merge rounds the live weights, the file does not.
-    assert _error(_saved(model, str(tmp_path / "out")), want) < (0.03 if bits == 16 else 0.25)
+    assert _error(got, want) < (0.03 if bits == 16 else 0.25)
     assert torch.equal(_logits(model), want)
     model.unmerge_adapter()
 

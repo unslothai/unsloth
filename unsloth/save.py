@@ -962,11 +962,25 @@ def base_changed_since_load(model):
     )
 
 
+def _unmerged_copy(layer):
+    # Unmerging in place would round the live weights a second time.
+    layer = copy.deepcopy(layer)
+    while isinstance(layer, BaseTunerLayer):
+        if layer.merged:
+            layer.unmerge()
+        layer = layer.base_layer
+    return layer
+
+
 @contextmanager
 def _without_adapters(model):
-    base, swapped = model.get_base_model(), []
+    from .models.quantized_base_export import _method, _quantization_config
+
+    base, swapped, merged = model.get_base_model(), [], {}
+    quant = _quantization_config(base)
+    stream = quant is None or _method(quant) == "bitsandbytes"
     try:
-        for parent in base.modules():
+        for prefix, parent in base.named_modules():
             for name, child in parent._modules.items():
                 plain = child
                 while isinstance(plain, (AuxiliaryTrainingWrapper, BaseTunerLayer)):
@@ -974,14 +988,15 @@ def _without_adapters(model):
                         plain = plain.original_module
                         continue
                     if plain.merged:
-                        # Unmerge a copy: unmerging in place would round the live weights a second time.
-                        plain = copy.deepcopy(plain)
-                        plain.unmerge()
+                        if not stream:
+                            plain = _unmerged_copy(plain).cpu()
+                            break
+                        merged.setdefault(f"{prefix}.{name}" if prefix else name, plain)
                     plain = plain.base_layer
                 if plain is not child:
                     parent._modules[name] = plain
                     swapped.append((parent, name, child))
-        yield base
+        yield base, merged
     finally:
         for parent, name, child in swapped:
             parent._modules[name] = child
@@ -992,9 +1007,9 @@ def write_changed_base(
     directory,
     dtype = None,
 ):
-    from .models.quantized_base_export import write_bnb_merge_base
-    with torch.inference_mode(False), torch.no_grad(), _without_adapters(model) as base:
-        if write_bnb_merge_base(base, directory, dtype):
+    from .models.quantized_base_export import write_streamed_merge_base
+    with torch.inference_mode(False), torch.no_grad(), _without_adapters(model) as (base, merged):
+        if write_streamed_merge_base(base, directory, dtype, merged):
             return
         unsloth_generic_save(base, None, directory, save_method = "merged_16bit", dtype = dtype)
 
