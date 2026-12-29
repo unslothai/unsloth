@@ -1776,16 +1776,10 @@ def _audio_cpp_repo_audio_type(
     except Exception:  # noqa: BLE001 - no audio.cpp support
         return None
     name = model_name.strip()
-    lowered = name.lower()
-    if not (
-        audio_cpp_models.is_umbrella_id(name)
-        or lowered.startswith("audio-cpp/")
-        or "gguf" in lowered.rsplit("/", 1)[-1]
-        or "audiocpp" in lowered
-        or "audio.cpp" in lowered
-    ):
-        return None
     if audio_cpp_models.parse_identifier(name) is None:
+        return None
+    named_gguf = "gguf" in name.lower().rsplit("/", 1)[-1]
+    if not named_gguf and not audio_cpp_models.is_audio_cpp_repo(name):
         return None
     try:
         model = audio_cpp_models.resolve(name, None, hf_token, network = not offline)

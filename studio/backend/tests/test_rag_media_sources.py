@@ -329,6 +329,7 @@ def test_chat_rag_upload_indexes_media_in_the_thread(rag_home, stub_media, tmp_p
             "T1",
             file = UploadFile(file = handle, filename = path.name),
             native_path_lease = None,
+            relative_path = None,
             ocr = None,
             caption = None,
             subject = "test",

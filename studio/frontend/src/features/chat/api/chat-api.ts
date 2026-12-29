@@ -97,6 +97,7 @@ export type OwnChatHistoryWrite = {
 
 const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
 const CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source";
+const CHAT_AFTER_HEADER = "X-Unsloth-Chat-After";
 const ownChatHistoryWriteListeners = new Set<
   (write: OwnChatHistoryWrite) => void
 >();
@@ -1850,11 +1851,38 @@ async function parseMessagesPage<T extends MessagesPage>(response: Response): Pr
   return page;
 }
 
-async function fetchMessagesPage(threadId: string, query: string): Promise<MessagesPage | null> {
-  const response = await authFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages${query}`,
-  );
+async function fetchAllMessages(threadId: string): Promise<MessagesPage | null> {
+  const response = await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}/messages`);
   return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
+}
+
+/** Null: no such chat, or not on this server. */
+async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | null> {
+  const url = `/api/chat/threads/${encodeURIComponent(threadId)}/messages`;
+  const askAfter = (after: string) =>
+    authFetch(`${url}:after`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ after, pageBytes: MESSAGES_PAGE_BYTES }),
+    });
+  let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
+  for (;;) {
+    const response = await asked;
+    // 405: the page's own catch-all GET route matches the address.
+    if (response.status === 404 || response.status === 405) {
+      yield null;
+      return;
+    }
+    const after = response.headers?.get(CHAT_AFTER_HEADER);
+    const next = after ? askAfter(decodeURIComponent(after)) : undefined;
+    // This page may fail before anyone waits for the next one.
+    next?.catch(() => undefined);
+    const page = await parseMessagesPage<MessagesPage>(response);
+    yield page;
+    const last = page.messages.at(-1);
+    if (!page.more || !last) return;
+    asked = next ?? askAfter(last.id);
+  }
 }
 
 async function readChangedMessages(threadId: string, messages: HeldMessages): Promise<MessagesRead | null> {
@@ -1894,27 +1922,22 @@ async function readMessages(threadId: string): Promise<MessagesRead> {
     }
   }
   heldByThread.delete(threadId);
-  const query = `?pageBytes=${MESSAGES_PAGE_BYTES}`;
-  let page = await fetchMessagesPage(threadId, query);
-  // An older server ignores the query and sends everything, without `more`.
-  if (!page?.more) return page ?? { messages: [] };
-  const { at } = page;
   const messages: HeldMessages = new Map();
-  let last = "";
+  let first: MessagesPage | undefined;
   let same = true;
-  for (;;) {
+  for await (const page of messagePages(threadId)) {
+    if (!page) return (first && (await fetchAllMessages(threadId))) ?? { messages: [] };
+    // An older server ignores the query and sends everything, without `more`.
+    if (!first && !page.more) return page;
+    first ??= page;
     hold(messages, page);
-    last = page.messages.at(-1)?.id ?? last;
-    if (!page.more) break;
-    page = await fetchMessagesPage(threadId, `${query}&after=${encodeURIComponent(last)}`);
-    if (!page) return { messages: [] };
-    same &&= at !== undefined && page.at?.revision === at.revision;
+    same &&= first.at !== undefined && page.at?.revision === first.at.revision;
   }
   const read = same
-    ? { messages: Array.from(messages.values(), ({ message }) => message), at }
+    ? { messages: Array.from(messages.values(), ({ message }) => message), at: first?.at }
     : await readChangedMessages(threadId, messages);
   if (read) keepHeld(threadId, messages, session);
-  return read ?? (await fetchMessagesPage(threadId, "")) ?? { messages: [] };
+  return read ?? (await fetchAllMessages(threadId)) ?? { messages: [] };
 }
 
 export async function listChatMessages(
