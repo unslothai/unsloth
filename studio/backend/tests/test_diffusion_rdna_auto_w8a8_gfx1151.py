@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO picks the int8 W8A8 transformer for FLUX.3 Klein (also gfx1200) and Z-Image on gfx1151 (rdna_auto_w8a8);
-Krea-2's row also needs the resident build cache (test_diffusion_rdna_auto_w8a8_krea2_cached.py).
-
-AMD CI measured the explicit int8 W8A8 build faster than AUTO's bf16 transformer on gfx1151 Linux and Windows for both
-families; FLUX.3 Klein also takes it on the RX 9060 XT. Every other arch, every other family and every non-ROCm host
-must resolve exactly as before. CPU only: ROCm, the card's gfx arch and the kernel readiness are monkeypatched."""
-
 from __future__ import annotations
 
 import types
@@ -21,7 +14,6 @@ import core.inference.diffusion_transformer_quant as tq
 import core.inference.rocm_bf16 as rocm_bf16
 
 NEW = ("flux.3-klein", "moss-image", "moss-image-base", "z-image")
-# families whose AUTO answer must not move anywhere
 UNCHANGED_NONE = (
     "flux.3-klein-base",
     "ltx-2.5",
@@ -60,7 +52,7 @@ def test_gfx1151_auto_picks_w8a8_for_klein(monkeypatch, platform, family):
     _rocm(monkeypatch, platform = platform)
     reason = tq.rdna_auto_w8a8_reason(_target(), family)
     assert reason is not None and "gfx1151" in reason
-    # Auto = the explicit int8 build (W8A8, compiled); MOSS-Image has no explicit row, its hosted file reads through it.
+    # MOSS-Image has no explicit int8 row; its hosted file reads through AUTO.
     assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) == (
         not family.startswith("moss-image")
     )
@@ -76,10 +68,9 @@ def test_family_names_are_normalised(monkeypatch, family):
 @pytest.mark.parametrize("family", NEW)
 def test_other_rocm_archs_keep_bf16_for_the_new_rows(monkeypatch, arch, family):
     _rocm(monkeypatch, arch = arch)
-    # FLUX.3 Klein takes it on the RX 9060 XT too, on the compiled tier.
     takes = family == "flux.3-klein" and arch == "gfx1200"
     assert (tq.rdna_auto_w8a8_reason(_target(), family) is not None) is takes
-    # an int8 picked by hand reads Klein's hosted file on the R9700 too; its AUTO keeps bf16
+    # Hand-picked int8 reads Klein's hosted file on gfx1201 too; AUTO keeps bf16.
     picked = takes or (family == "flux.3-klein" and arch == "gfx1201")
     assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is picked
     monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda _t: True)
@@ -126,7 +117,6 @@ def test_arch_is_read_from_the_target_card(monkeypatch):
 
 @pytest.mark.parametrize("arch", ("gfx1151",) + OTHER_ARCHS)
 def test_qwen_rows_resolve_as_before_on_every_arch(monkeypatch, arch):
-    # the shipped Qwen rows carry no arch gate; this change must not add one
     _rocm(monkeypatch, arch = arch)
     for family in QWEN:
         assert tq.rdna_auto_w8a8_reason(_target(), family) is not None
@@ -184,19 +174,17 @@ def test_auto_table_is_the_measured_set():
 
 
 def test_eager_tier_answers_do_not_move(monkeypatch):
-    # rdna_eager_w8a8_reason keys on table membership: Klein was already in the explicit table, Krea-2 is compiled only
+    # The eager tier keys on explicit-table membership; Krea-2 is compiled only.
     _rocm(monkeypatch, platform = "win32")
     monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda _t: True)
     assert tq.rdna_eager_w8a8_reason(_target(), "flux.3-klein") is not None
     assert tq.rdna_eager_w8a8_reason(_target(), "krea-2") is None
-    # Z-Image's explicit W8A8 is compiled only, so its new AUTO row adds no eager W8A8 tier
     assert tq.rdna_eager_w8a8_reason(_target(), "z-image") is None
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
 def test_krea2_auto_keeps_bf16_without_the_resident_build_cache(monkeypatch, platform):
-    # no hosted int8 file: the W8A8 build quantises at load, which lost the cold start (AMD CI Dec 13) on every load
-    # while no cache served it back, so a disabled resident cache keeps bf16
+    # No hosted int8 file: without the resident cache every load re-quantises.
     _rocm(monkeypatch, platform = platform)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_RESIDENT", "0")
     assert tq.rdna_auto_w8a8_reason(_target(), "krea-2") is None
@@ -204,8 +192,7 @@ def test_krea2_auto_keeps_bf16_without_the_resident_build_cache(monkeypatch, pla
 
 
 def test_unseeded_klein_auto_keeps_bf16_at_load():
-    # Klein gets W8A8 under AUTO only from the hosted seed; without it (kill switch, refused or uncached file) the
-    # loader's runtime AUTO row must not quantise the dense shards at load
+    # Without the hosted seed, the loader's AUTO row must not quantise Klein.
     import ast
     import inspect
 

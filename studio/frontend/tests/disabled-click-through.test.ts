@@ -16,9 +16,7 @@ const CANCELS_WHEN_DISABLED =
 test("shared controls stop a click on themselves when disabled instead of passing it to the text behind", () => {
   for (const file of [
     "components/ui/button.tsx",
-    "components/ui/accordion.tsx",
     "components/ui/input.tsx",
-    "components/ui/navigation-menu.tsx",
     "components/ui/tabs.tsx",
     "components/ui/toggle.tsx",
   ]) {

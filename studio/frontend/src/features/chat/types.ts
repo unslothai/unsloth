@@ -22,8 +22,10 @@ export interface ProjectRecord {
   id: string;
   name: string;
   instructions?: string;
+  /** Relative to the project folder; when it reads, chats get it instead of `instructions`. */
+  instructionsFile?: string | null;
   mcpServerIds?: string[] | null;
-  /** name -> on. A skill that is not listed follows its global switch. */
+  /** A skill not listed follows its global switch. */
   skillChoices?: Record<string, boolean>;
   folderSkills?: boolean;
   rootPath?: string | null;
@@ -32,6 +34,8 @@ export interface ProjectRecord {
   workingFolderStatus?: "ok" | "missing" | "replaced" | null;
   workingFolderDisplay?: string | null;
   workingFolderBranch?: string | null;
+  folder?: number;
+  unmarkedFolder?: number;
   sandboxWorkingFolder?: boolean;
   memoryMode?: ProjectMemoryMode;
   archived: boolean;
@@ -40,11 +44,11 @@ export interface ProjectRecord {
   lastActivityAt?: number | null;
 }
 
-/** A skill's null puts it back to its switch in Settings; the names left out stay as they are. */
+/** null resets a skill to its Settings switch; omitted stay unchanged. */
 export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
   skillChoices?: Record<string, boolean | null>;
-  /** The folder a `folderSkills` yes was given for. */
   folderSkillsFor?: string | null;
+  instructionsFileFor?: string | null;
 };
 
 export interface MovedFiles {
@@ -64,21 +68,17 @@ export interface ThreadRecord {
   archived: boolean;
   createdAt: number;
   updatedAt?: number;
-  /** OpenAI shell container from a prior response; cleared on `container_invalidated`. */
   openaiCodeExecContainerId?: string | null;
-  /** Anthropic code_execution container from a prior response; cleared on `container_invalidated`. */
   anthropicCodeExecContainerId?: string | null;
   forkedFromThreadId?: string | null;
   forkedFromMessageId?: string | null;
-  /** Null on forks made before the column existed, which show no divider. */
   forkBoundaryMessageId?: string | null;
   forkTitleBase?: string | null;
   modifiedAt?: number | null;
-  /** The scheduled task whose run made this chat (server-set). */
   scheduledTaskId?: string | null;
   sleepUntil?: number | null;
   sleepEvent?: "run" | null;
-  /** this chat's own settings, applied when it is opened; absent means the global ones. */
+  memoryOff?: boolean;
   settings?:
     | import("./utils/thread-scoped-settings").ThreadScopedSettings
     | null;

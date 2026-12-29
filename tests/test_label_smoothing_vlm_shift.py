@@ -111,7 +111,6 @@ def test_custom_smoother_callable_is_passed_through(monkeypatch):
 
     trainer.label_smoother = custom
     _loss(trainer, model, _inputs())
-    # Unsloth adds no keyword (no shift_labels); recent transformers (5.27.1, not 5.3.0 or 4.x) pass num_items_in_batch.
     assert len(seen) == 1 and set(seen[0]) <= {"num_items_in_batch"}, seen
     assert trainer.label_smoother is custom
 
@@ -151,7 +150,6 @@ def test_causal_lm_and_encoder_decoder_are_left_alone(monkeypatch):
 
 
 def test_agrees_with_the_native_fsdp2_rename(monkeypatch):
-    # Mirrors fsdp2_native._native_causal_label_smoothing (instance renamed back): Trainer shifts itself, never both.
     import functools
 
     from transformers import LlamaConfig, LlamaForCausalLM
@@ -175,7 +173,6 @@ def test_agrees_with_the_native_fsdp2_rename(monkeypatch):
 
 
 def _plain_loss(trainer, model, inputs):
-    # What models/_utils._unsloth_pre_compute_loss runs for plain Trainer / Seq2SeqTrainer / native FSDP2.
     return fls.shift_missed_label_smoothing(
         trainer, model, lambda: Trainer.compute_loss(trainer, model, dict(inputs))
     ).item()
@@ -202,7 +199,7 @@ def test_plain_trainer_vlm_scores_next_tokens(monkeypatch, seq2seq):
 
 
 def test_plain_trainer_fsdp_renamed_vlm_scores_next_tokens(monkeypatch):
-    # fully_shard renames the class to FSDP<Original>; _native_causal_label_smoothing only renames causal LMs back.
+    # _native_causal_label_smoothing only renames causal LMs back from FSDP<Original>.
     monkeypatch.delenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", raising = False)
     model = _qwen25vl()
     model.__class__ = type("FSDPQwen2_5_VLForConditionalGeneration", (type(model),), {})
@@ -235,10 +232,9 @@ def test_plain_trainer_leaves_encoder_decoder_and_kill_switch(monkeypatch):
 
 
 def test_unsloth_trainer_compute_loss_shifts_vlm_targets(monkeypatch):
-    # Through the patched Trainer.compute_loss itself, so reverting the models/_utils hook fails here.
     try:
         from unsloth.models import _utils
-    except Exception as e:  # no GPU / no unsloth_zoo: importing unsloth raises
+    except Exception as e:
         pytest.skip(f"unsloth.models._utils does not import here: {e!r}"[:200])
     monkeypatch.delenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", raising = False)
     model = _qwen25vl()

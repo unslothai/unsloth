@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows CPU affinity reaches the thread pools (#14313); sys.platform and kernel32 are faked."""
-
 import ctypes
 import os
 import sys
@@ -40,7 +38,6 @@ def _kernel32(
 
 @pytest.fixture
 def windows_mask(monkeypatch):
-    """Set the faked (process, system) affinity masks: a 32-CPU host, unrestricted until told otherwise."""
     masks = {"process": (1 << 32) - 1, "system": (1 << 32) - 1, "ok": True}
 
     def fake_windll(name, use_last_error = False):
@@ -129,7 +126,6 @@ def dll_calls(windows_mask, monkeypatch):
             os.environ[key] = value
 
 
-# Task Manager narrows a running backend, then widens it again.
 def test_fit_follows_affinity_narrowed_and_widened_at_runtime(windows_mask, dll_calls, monkeypatch):
     torch = _Torch(16)
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -201,7 +197,6 @@ def test_a_failing_torch_never_breaks_the_batch(windows_mask, dll_calls, monkeyp
     assert dll_calls == []
 
 
-# A process launched already narrowed gets fitted pools right after torch imports.
 def test_torch_import_fits_an_inherited_affinity(windows_mask, dll_calls, monkeypatch):
     torch = _Torch(16)
     monkeypatch.setitem(sys.modules, "torch", torch)

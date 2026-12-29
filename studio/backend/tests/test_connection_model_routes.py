@@ -24,6 +24,9 @@ class FakeExternalClient:
     def __init__(self, **kwargs):
         FakeExternalClient.calls.append({"ctor": kwargs})
 
+    async def ask_ahead(self, model, **questions):
+        return None
+
     def stream_chat_completion(self, **kwargs):
         FakeExternalClient.calls[-1]["stream"] = kwargs
 

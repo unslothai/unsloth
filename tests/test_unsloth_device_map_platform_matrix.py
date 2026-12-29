@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Across hosts and accelerators, the sentinel never escapes and other device maps are untouched."""
-
 import ast
 from pathlib import Path
 import importlib.util
@@ -15,7 +13,7 @@ import pytest
 
 
 def _load_source_segments():
-    """tests/_shared/source_segments.py, by path: collects without tests/conftest.py too."""
+    """Loaded by path so collection works without tests/conftest.py."""
     name = "unsloth_tests_shared_source_segments"
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(
@@ -46,8 +44,6 @@ def _restore_stubbed_planner():
 
 
 def _segments(source, select):
-    """Source text of the top-level nodes of `source` that select(node) picks, in source order.
-    Parsed per call and exec'd afresh by the caller; only the slicing is memoised."""
     for node in ast.parse(source).body:
         if select(node):
             yield cached_source_segment(source, node)
@@ -84,7 +80,7 @@ HOSTS = [
     ("macos", "darwin", "posix", None),
 ]
 
-# (label, DEVICE_TYPE_TORCH). ROCm torch reports "cuda"; listed so a new branch is noticed.
+# (label, DEVICE_TYPE_TORCH); ROCm torch reports "cuda".
 ACCELERATORS = [
     ("nvidia", "cuda"),
     ("amd", "cuda"),
@@ -137,8 +133,6 @@ class _FakeCuda:
 
 
 class _Recorder:
-    """Stands in for unsloth_zoo's planner and records whether it was consulted."""
-
     def __init__(
         self,
         plan = None,
@@ -172,7 +166,6 @@ def _build(
     count_raises = None,
     mem_raises = None,
 ):
-    """Rebuild the resolver over a fabricated torch, unsloth_zoo and host."""
     ns = {
         "os": os,
         "torch": types.SimpleNamespace(
@@ -194,7 +187,6 @@ def _build(
 
 @pytest.fixture
 def host(request, monkeypatch):
-    """Spoof the operating system around a case, so a platform branch cannot hide."""
     label, platform_name, os_name, proc_version = request.param
     monkeypatch.setattr(sys, "platform", platform_name, raising = False)
     monkeypatch.setattr(os, "name", os_name, raising = False)
@@ -214,8 +206,6 @@ _HOST_IDS = [h[0] for h in HOSTS]
 def test_an_existing_device_map_is_identical_on_every_host(
     host, accelerator, device_type, devices, device_map, monkeypatch
 ):
-    """Property 1. 4 hosts x 5 accelerators x 4 GPU counts x 14 placements = 1120 cases,
-    none of which may differ by so much as an object identity from what main returns."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
     planner = _Recorder(plan = _Plan())
     ns = _build(device_type = device_type, devices = devices, distributed = False, planner = planner)
@@ -244,7 +234,6 @@ def test_the_sentinel_never_reaches_transformers(
     planner_available,
     monkeypatch,
 ):
-    """Whatever the host or accelerator, the resolved value is never the unsloth sentinel."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
     planner = _Recorder(plan = _Plan())
     ns = _build(
@@ -271,7 +260,6 @@ def test_the_sentinel_never_reaches_transformers(
 def test_the_planner_runs_exactly_where_a_plan_can_apply(
     host, accelerator, device_type, devices, distributed, monkeypatch
 ):
-    """Property 3, stated as the whole truth table rather than one path at a time."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
     planner = _Recorder(plan = _Plan())
     ns = _build(
@@ -297,9 +285,6 @@ def test_the_planner_runs_exactly_where_a_plan_can_apply(
 def test_the_env_var_opts_in_on_1_and_nothing_else(
     host, accelerator, device_type, devices, value, monkeypatch
 ):
-    """`UNSLOTH_AUTO_DEVICE_MAP` is an operator switch, so a half-set one must be off, not
-    ambiguous. Only the literal "1" upgrades, on every host -- and only the default, never
-    the same string handed over by a caller who meant it."""
     monkeypatch.setenv("UNSLOTH_AUTO_DEVICE_MAP", value)
     planner = _Recorder(plan = _Plan())
     ns = _build(device_type = device_type, devices = devices, distributed = False, planner = planner)
@@ -311,7 +296,6 @@ def test_the_env_var_opts_in_on_1_and_nothing_else(
 
 @pytest.mark.parametrize("host", HOSTS, ids = _HOST_IDS, indirect = True)
 def test_an_old_unsloth_zoo_without_a_planner_still_loads(host, monkeypatch):
-    """An unsloth_zoo without the planner must fall back to the old placement rather than fail the load."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
 
     ns = _build(
@@ -361,7 +345,6 @@ def test_an_old_unsloth_zoo_without_a_planner_still_loads(host, monkeypatch):
     ids = ["runtime", "value", "os", "key"],
 )
 def test_a_planner_that_raises_anything_but_infeasible_falls_back(host, error, monkeypatch):
-    """Everything except the deliberate refusal degrades to the old placement."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
     planner = _Recorder(raises = error)
     ns = _build(device_type = "cuda", devices = 2, distributed = False, planner = planner)
@@ -370,9 +353,7 @@ def test_a_planner_that_raises_anything_but_infeasible_falls_back(host, error, m
 
 @pytest.mark.parametrize("host", HOSTS, ids = _HOST_IDS, indirect = True)
 def test_the_deliberate_refusal_is_not_swallowed(host, monkeypatch):
-    """`DeviceMapInfeasible` is the planner declining to place a model that would OOM.
-    Turning it into "sequential" would hand the user the OOM instead of the diagnosis.
-    Matched by name, because an old unsloth_zoo may not export the class."""
+    """Matched by name, because an old unsloth_zoo may not export DeviceMapInfeasible."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
 
     class DeviceMapInfeasible(RuntimeError):
@@ -395,7 +376,6 @@ def test_the_deliberate_refusal_is_not_swallowed(host, monkeypatch):
     ids = ["ecc", "exclusive-process", "driver"],
 )
 def test_a_card_that_refuses_to_report_memory_does_not_fail_the_load(host, error, monkeypatch):
-    """A card that cannot report free memory degrades to the caller's usual placement, not a failed load."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
     planner = _Recorder(plan = _Plan())
     ns = _build(
@@ -411,9 +391,6 @@ def test_a_card_that_refuses_to_report_memory_does_not_fail_the_load(host, error
 
 @pytest.mark.parametrize("host", HOSTS, ids = _HOST_IDS, indirect = True)
 def test_a_device_count_that_raises_does_not_fail_the_load(host, monkeypatch):
-    """Same reasoning one call earlier. `device_count()` swallows most driver faults and
-    answers 0, but not all of them, and a load with a working `sequential` placement should
-    not die because the count could not be taken."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
     planner = _Recorder(plan = _Plan())
     ns = _build(
@@ -437,7 +414,6 @@ def _planner_quantization_kwargs():
 @pytest.mark.parametrize("host", HOSTS, ids = _HOST_IDS, indirect = True)
 @pytest.mark.parametrize("four_bit,eight_bit", [(True, False), (False, True)], ids = ["4bit", "8bit"])
 def test_a_zoo_without_the_shared_skip_list_still_loads_in_4bit(host, four_bit, eight_bit):
-    """An unsloth_zoo lacking the shared skip list must degrade to no skip list, not fail a 4bit load."""
     build = _planner_quantization_kwargs()
 
     peft_utils = types.ModuleType("unsloth_zoo.peft_utils")
@@ -455,7 +431,5 @@ def test_a_zoo_without_the_shared_skip_list_still_loads_in_4bit(host, four_bit, 
 
 
 def test_the_matrix_is_actually_the_product_we_claim():
-    """A guard on the guard: if someone trims a list above, the coverage claim in the
-    docstrings should stop being true loudly rather than quietly."""
     assert len(list(itertools.product(HOSTS, ACCELERATORS, DEVICE_COUNTS))) == 80
     assert len(UNTOUCHED_DEVICE_MAPS) == 14

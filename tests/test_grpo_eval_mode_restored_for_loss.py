@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Asserts model.training is still False at compute_loss, since generation flips eval batches."""
-
 from __future__ import annotations
 
 import ast
@@ -46,17 +44,21 @@ def _load_generate_wrapper():
 
 
 class _Model:
-    """Only the surface `_wrap_grpo_generate_and_score` touches."""
-
     def __init__(self, training):
         self.training = training
         self.calls = []
+        self.gradient_checkpointing = True
 
     def for_training(self, use_gradient_checkpointing = True):
         self.calls.append("for_training")
         self.training = True
 
+    def eval(self):
+        self.calls.append("eval")
+        self.training = False
+
     def for_inference(self):
+        self.gradient_checkpointing = False
         self.calls.append("for_inference")
         self.training = False
 
@@ -87,7 +89,6 @@ def _wrapped_trainer_cls(**kwargs):
 
 
 def test_eval_mode_survives_generation_so_the_divisor_is_one():
-    """The property the fix rests on, asserted end to end."""
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert trainer.model.training is False, "generation left the model in training mode"
@@ -102,11 +103,11 @@ def test_training_mode_survives_generation_so_the_window_is_kept():
 
 
 def test_generation_really_does_flip_the_flag_midway():
-    """Guard the guard: if the injection ever stops firing, this file proves nothing."""
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert "for_training" in trainer.model.calls
-    assert trainer.model.calls[-1] == "for_inference"
+    assert trainer.model.training is False
+    assert trainer.model.gradient_checkpointing is True
 
 
 def test_eval_mode_is_restored_even_when_generation_raises():
@@ -131,3 +132,30 @@ def test_a_trainer_without_the_method_is_left_alone():
     cls = type("Bare", (), {})
     _load_generate_wrapper()(cls)
     assert not hasattr(cls, "_generate_and_score_completions")
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+def test_the_old_scores_of_an_evaluation_run_without_dropout(mode):
+    # The old scores are computed right after this switch and compared with a loss in eval mode.
+    tree = ast.parse(RL_REPLACEMENTS_PATH.read_text(encoding = "utf-8"))
+    texts = [
+        node.value.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        and "self.model.for_training(" in node.value.value
+    ]
+    assert len(texts) == 1
+    (switch,) = [
+        node
+        for node in ast.parse("if True:" + texts[0]).body[0].body
+        if isinstance(node, ast.If) and "for_training" in ast.unparse(node.test)
+    ]
+    trainer = _Trainer(training = mode == "train")
+    trainer.args = None
+    trainer.model._unsloth_gradient_checkpointing = "unsloth"
+    exec(ast.unparse(switch), {"self": trainer, "mode": mode})
+    assert "for_training" in trainer.model.calls
+    assert trainer.model.training is (mode == "train")
+    assert trainer.model.gradient_checkpointing is True

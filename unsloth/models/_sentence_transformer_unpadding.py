@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Training-only: BERT/RoBERTa encoder runs on valid tokens, output re-padded before mean pooling;
-embeddings and pooling stay stock; checkpoints unchanged."""
-
 import os
 from types import MethodType
 
@@ -184,9 +181,7 @@ def disable_sentence_transformer_unpadding(model):
 
 
 def enable_sentence_transformer_unpadding(model, auto = False):
-    """Packs valid tokens for FlashAttention varlen or xFormers in training; returns False (model
-    untouched) unless transformers 5, stock Bert or Roberta with absolute positions and SDPA,
-    mean-only pooling, bidirectional varlen backend"""
+    """Returns False with the model untouched when the model or backend is unsupported."""
     import transformers
 
     if getattr(model, "_unsloth_unpadding_installed", False):
@@ -231,7 +226,6 @@ def enable_sentence_transformer_unpadding(model, auto = False):
 
     AttentionInterface.register(_ATTENTION, _sentence_attention)
     # Without a registered mask builder the padded fallback would silently lose its padding mask.
-    # The registry entry, which carries the fully masked row fix (import_fixes).
     AttentionMaskInterface.register(_ATTENTION, ALL_MASK_ATTENTION_FUNCTIONS["sdpa"])
     config._attn_implementation = _ATTENTION
     # None means ST forwards every feature key unfiltered.

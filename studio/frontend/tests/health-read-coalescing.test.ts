@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// main.tsx fires an unforced fetchDeviceType at startup while __root.tsx's beforeLoad awaits its
-// own, so both read /api/health side by side (and both poll a still-detecting backend).
+// Startup and beforeLoad both read /api/health side by side.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

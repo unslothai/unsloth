@@ -77,38 +77,37 @@ def _windows(
     monkeypatch.delenv(mxc_runtime.PIN_ENV, raising = False)
     monkeypatch.setattr(mxc_runtime.sys, "platform", "win32")
     monkeypatch.setattr(mxc_runtime, "_windows_release", lambda: release)
-    # The built-in container API set: None = it could not be asked, so the documented floors decide.
+    # None means the API set could not be asked, so the documented floors decide.
     monkeypatch.setattr(mxc_runtime, "builtin_container_api_present", lambda: api)
     monkeypatch.setattr(
         mxc_runtime,
         "demoted_versions",
         lambda _release = None: frozenset({_PRIMARY.version} if demoted else ()),
     )
-    # Nothing installed unless a test puts files there: no runtime of the test host's own is seen.
     monkeypatch.setattr(mxc_runtime, "_installed_pin", lambda: None)
 
 
 @pytest.mark.parametrize(
     ("release", "pin"),
     [
-        ((1, 26100, 9278), _PRIMARY),  # Windows 11 24H2 at the first update with the container
+        ((1, 26100, 9278), _PRIMARY),
         ((1, 26100, 9277), _LEGACY),
-        ((1, 26200, 9457), _PRIMARY),  # 25H2
+        ((1, 26200, 9457), _PRIMARY),
         ((1, 26200, 100), _LEGACY),
         ((1, 26300, 9549), _LEGACY),
         ((1, 26300, 9550), _PRIMARY),
         ((1, 28000, 2804), _PRIMARY),
         ((1, 28000, 2803), _LEGACY),
-        ((1, 29000, 1), _PRIMARY),  # newer than the table
-        ((1, 26150, 1), _PRIMARY),  # Insider build between rows: the installer's probe decides
-        ((1, 22631, 4000), _LEGACY),  # Windows 11 23H2
+        ((1, 29000, 1), _PRIMARY),
+        ((1, 26150, 1), _PRIMARY),
+        ((1, 22631, 4000), _LEGACY),
         ((3, 26100, 9999), _LEGACY),  # Windows Server 2025
         ((2, 26100, 9999), _LEGACY),  # domain controller
-        ((3, 20348, 2000), _LEGACY),  # Windows Server 2022
-        (None, _PRIMARY),  # unreadable: the installer's probe decides
-        ((1, 26100, -1), _PRIMARY),  # only the update revision unreadable: the probe decides
-        ((3, 26100, -1), _LEGACY),  # ...but Windows Server is still known
-        ((1, 22631, -1), _LEGACY),  # ...and so is a release older than the table
+        ((3, 20348, 2000), _LEGACY),
+        (None, _PRIMARY),
+        ((1, 26100, -1), _PRIMARY),
+        ((3, 26100, -1), _LEGACY),
+        ((1, 22631, -1), _LEGACY),
     ],
 )
 def test_without_the_api_set_the_documented_floors_pick_the_pin(monkeypatch, release, pin):
@@ -119,29 +118,28 @@ def test_without_the_api_set_the_documented_floors_pick_the_pin(monkeypatch, rel
 _X64_ARM64 = pytest.mark.parametrize("architecture", ["x86_64", "arm64"])
 
 
-# (product type, build, UBR), what IsApiSetImplemented answers, the pin. The API set is what every MXC
-# release checks before it reports the base-container tier, so it wins over the build table both ways.
+# (product type, build, UBR), IsApiSetImplemented answer, expected pin.
 _MATRIX = [
-    ((3, 20348, 6019), False, _LEGACY),  # Windows Server 2022: below build 26100
-    ((3, 20348, 6019), True, _LEGACY),  # ...below the floor whatever it reports
-    ((1, 22631, 4000), False, _LEGACY),  # Windows 11 23H2
-    ((1, 26100, 9277), False, _LEGACY),  # 24H2 one update below the documented floor
-    ((1, 26100, 9278), True, _PRIMARY),  # 24H2 at the floor
-    ((1, 26100, 9278), False, _LEGACY),  # ...but Windows has not enabled the API set
-    ((1, 26100, 4000), True, _PRIMARY),  # ...or has it below the documented floor
-    ((3, 26100, 34034), False, _LEGACY),  # Windows Server 2025 (windows-latest)
-    ((1, 26200, 9168), False, _LEGACY),  # the RTX 5090 desktop
+    ((3, 20348, 6019), False, _LEGACY),
+    ((3, 20348, 6019), True, _LEGACY),
+    ((1, 22631, 4000), False, _LEGACY),
+    ((1, 26100, 9277), False, _LEGACY),
+    ((1, 26100, 9278), True, _PRIMARY),
+    ((1, 26100, 9278), False, _LEGACY),
+    ((1, 26100, 4000), True, _PRIMARY),
+    ((3, 26100, 34034), False, _LEGACY),
+    ((1, 26200, 9168), False, _LEGACY),
     ((1, 26200, 9278), True, _PRIMARY),
-    ((1, 26200, 10251), True, _PRIMARY),  # windows-11-arm, AMD CI Windows 11
-    ((1, 26200, 10251), False, _LEGACY),  # a missing feature beats the build
-    ((1, 26300, 9549), False, _LEGACY),  # 26H2 / Insider below its floor
+    ((1, 26200, 10251), True, _PRIMARY),
+    ((1, 26200, 10251), False, _LEGACY),
+    ((1, 26300, 9549), False, _LEGACY),
     ((1, 26300, 9550), True, _PRIMARY),
-    ((1, 26300, 8000), True, _PRIMARY),  # an Insider flight that already has it
-    ((1, 28000, 3086), True, _PRIMARY),  # 26H1, the RTX Spark laptop
+    ((1, 26300, 8000), True, _PRIMARY),
+    ((1, 28000, 3086), True, _PRIMARY),
     ((1, 28000, 2803), False, _LEGACY),
-    ((1, 29000, 1), True, _PRIMARY),  # newer than the table
+    ((1, 29000, 1), True, _PRIMARY),
     ((1, 29000, 1), False, _LEGACY),
-    (None, True, _PRIMARY),  # an unreadable release: the API set still answers
+    (None, True, _PRIMARY),
     (None, False, _LEGACY),
 ]
 
@@ -153,7 +151,6 @@ def test_the_selector_picks_one_pin_from_the_os_facts(monkeypatch, release, api,
     chosen, reason = mxc_runtime.choose_pin(release, api)
     assert chosen is pin
     assert reason
-    # The pick ships for this architecture, so the installer downloads exactly one package.
     assert (architecture, "exec") in chosen.artifacts
     _windows(monkeypatch, release, api = api)
     assert mxc_runtime.target_pin() is pin
@@ -192,7 +189,7 @@ def test_the_api_set_is_asked_only_on_windows(monkeypatch):
 
 
 def test_the_api_set_name_is_the_one_mxc_checks():
-    # secenv.rs SECURITY_ENVIRONMENT_API_SET, identical in MXC 1.0.1, 1.1.0, 1.2.0 and 1.3.0.
+    # From MXC's secenv.rs SECURITY_ENVIRONMENT_API_SET.
     assert (
         mxc_runtime.SECURITY_ENVIRONMENT_API_SET
         == "api-win-appmodel-processmodel~securityenvironment"
@@ -213,7 +210,6 @@ def _managed_files(
     prep = True,
     architecture = "x86_64",
 ):
-    """Files of ``pin``'s sizes (sparse, never hashed) in a fresh managed folder."""
     monkeypatch.setattr(mxc_runtime, "_expected_architecture", lambda: architecture)
     monkeypatch.setattr(mxc_runtime, "_installed_package_root", lambda: tmp_path)
     monkeypatch.setattr(mxc_runtime, "_installed_pin", _INSTALLED_PIN)
@@ -227,11 +223,10 @@ def _managed_files(
 def test_mxc_1_0_1_keeps_running_after_windows_gains_the_container(
     monkeypatch, tmp_path, architecture
 ):
-    # A Windows update moved this PC across the floor; its runtime is still 1.0.1 until the next install.
     _windows(monkeypatch, (1, 26200, 9999))
     _managed_files(monkeypatch, tmp_path, _LEGACY, architecture = architecture)
-    assert mxc_runtime.target_pin() is _PRIMARY  # what the installer puts here next
-    assert mxc_runtime.selected_pin() is _LEGACY  # what Studio runs meanwhile
+    assert mxc_runtime.target_pin() is _PRIMARY
+    assert mxc_runtime.selected_pin() is _LEGACY
 
 
 @pytest.mark.parametrize(
@@ -254,7 +249,6 @@ def test_only_a_complete_mxc_1_0_1_install_is_kept(monkeypatch, tmp_path, instal
 def test_an_installed_older_rung_keeps_running_until_the_installer_replaces_it(
     monkeypatch, tmp_path, architecture
 ):
-    # Studio updated to a newer primary pin: the 1.1.0 already in place keeps working meanwhile.
     _windows(monkeypatch, (1, 26200, 9999))
     _managed_files(monkeypatch, tmp_path, _PREVIOUS, architecture = architecture, prep = False)
     assert mxc_runtime.target_pin() is _PRIMARY
@@ -349,7 +343,6 @@ def test_the_demotion_marker_is_keyed_on_the_windows_release(monkeypatch, tmp_pa
     assert mxc_runtime.demoted_by_probe()
     monkeypatch.setattr(mxc_runtime, "_windows_release", lambda: (1, 26150, 8))
     assert not mxc_runtime.demoted_by_probe()
-    # A marker left by an older primary pin never demotes a newer one.
     marker = tmp_path / "mxc-runtime" / "pin-demoted.json"
     marker.write_text(json.dumps({"windows": "1:26150.8", "from": "1.0.9"}), encoding = "utf-8")
     assert not mxc_runtime.demoted_by_probe()
@@ -431,7 +424,7 @@ def test_probe_tier_reads_the_tier_wxc_reports(monkeypatch, tmp_path, stdout, co
 
     monkeypatch.setattr(mxc_runtime, "_run_wxc_probe", run)
     assert mxc_runtime.probe_tier(tmp_path, pin = _PRIMARY) == tier
-    # The tier needs no journal, and the installer may be elevated: Studio's is never replayed here.
+    # The installer may be elevated, so Studio's journal is never replayed here.
     assert calls[0]["replay_journal"] is False and calls[0]["pin"] is _PRIMARY
 
 

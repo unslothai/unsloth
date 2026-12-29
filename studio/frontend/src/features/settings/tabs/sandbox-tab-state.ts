@@ -12,7 +12,7 @@ import type {
 
 export const HOST_PREP_POLL_MS = 2000;
 
-// wxc-host-prep undoes this step on every restart; missing alone, the PC was prepared before.
+// wxc-host-prep undoes this step on every restart.
 const REPEATING_STEP = "prepare-null-device";
 
 const BACKEND_LABELS: Record<string, string> = {
@@ -65,7 +65,7 @@ export type WindowsView = {
   prep: HostPrepStatus;
   showPrepareButton: boolean;
   prepareDisabled: boolean;
-  /** A Windows update adds the built-in container, which needs no administrator step. */
+  /** A Windows update adds the built-in container, needing no administrator step. */
   builtinUpdate: { current: string; required: string } | null;
 };
 
@@ -106,7 +106,7 @@ export function windowsView(
     grantsDisabled: windows.grantsLockedByEnvironment || saving || running,
     grantsLocked: windows.grantsLockedByEnvironment,
     prep,
-    // A running job keeps the button so its progress stays where the owner clicked.
+    // A running job keeps the button so progress stays where the owner clicked.
     showPrepareButton:
       running ||
       prep === "needsPreparing" ||
@@ -125,7 +125,6 @@ export function windowsView(
   };
 }
 
-/** A section below already explains; the Python and Terminal rows keep only their badge. */
 export function toolRowsQuiet(
   setupRowShown: boolean,
   windows: WindowsView | null,
@@ -170,7 +169,6 @@ export function isOlderJob(
   return (loaded.startedAt ?? 0) <= (current.startedAt ?? 0);
 }
 
-// Only failures show output; the last lines name the cause.
 export function jobOutputLines(job: HostPrepJob | null, max = 6): string[] {
   if (!job || job.state !== "failed") return [];
   return job.outputTail.filter((line) => line.trim() !== "").slice(-max);

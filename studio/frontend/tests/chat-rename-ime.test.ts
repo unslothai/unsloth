@@ -107,7 +107,6 @@ function fixture(file: string, inline: boolean, dirty = true) {
 
 for (const [name, file, inline] of [
   ["sidebar dialog", "components/app-sidebar.tsx", false],
-  ["thread sidebar dialog", "features/chat/thread-sidebar.tsx", false],
 ] as const) {
   for (const [isComposing, keyCode] of [
     [true, 13],
@@ -131,7 +130,6 @@ for (const [name, file, inline] of [
 
 for (const [name, file, inline] of [
   ["sidebar dialog", "components/app-sidebar.tsx", false],
-  ["thread sidebar dialog", "features/chat/thread-sidebar.tsx", false],
 ] as const) {
   test(`${name}: idle macOS Pinyin Enter (229, no composition) saves (#12137)`, () => {
     const f = fixture(file, inline);
@@ -149,7 +147,6 @@ for (const [name, file, inline] of [
 
 for (const [name, file] of [
   ["sidebar dialog", "components/app-sidebar.tsx"],
-  ["thread sidebar dialog", "features/chat/thread-sidebar.tsx"],
 ] as const) {
   test(`${name}: candidate Escape does not close the dialog`, () => {
     // Radix fires this before the input's onKeyDown, so the input guard alone is not enough.
@@ -242,7 +239,6 @@ test("a Chrome-order composition does not swallow the next idle Pinyin Enter", (
 test("every rename input resets IME state on focus and blur", () => {
   for (const file of [
     "components/app-sidebar.tsx",
-    "features/chat/thread-sidebar.tsx",
   ]) {
     const source = ts.createSourceFile(
       file,

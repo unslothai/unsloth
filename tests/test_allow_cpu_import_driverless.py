@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""UNSLOTH_ALLOW_CPU=1 must survive import on a driverless host; each case needs a fresh interpreter."""
 
 import importlib.util
 import os
@@ -28,7 +15,7 @@ import torch
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 _UNSLOTH_DIR = _ROOT / "unsloth"
 
-# A CUDA-built torch with hidden devices raises the first; a CPU-only wheel (CI) raises the second.
+# CUDA torch with hidden devices raises the first; a CPU-only wheel (CI) the second.
 _NO_DEVICE = (
     "No CUDA GPUs are available",
     "Torch not compiled with CUDA enabled",
@@ -44,12 +31,11 @@ def _run(
     extra_path = (),
     **env,
 ):
-    """Fresh interpreter, this checkout on the path, every CUDA device hidden."""
     path = [str(entry) for entry in extra_path]
     path.append(str(_ROOT))
     if os.environ.get("PYTHONPATH"):
         path.append(os.environ["PYTHONPATH"])
-    # An inherited UNSLOTH_ALLOW_CPU must not decide the cases; each sets its own.
+    # An inherited UNSLOTH_ALLOW_CPU must not decide the cases.
     clean = {k: v for k, v in os.environ.items() if k != "UNSLOTH_ALLOW_CPU"}
     return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
@@ -66,7 +52,7 @@ def _run(
 
 
 def _needs_the_cuda_branch():
-    """With UNSLOTH_ALLOW_CPU=1 a CPU-only torch also reaches the cuda branch; only MLX and ROCm skip."""
+    """With UNSLOTH_ALLOW_CPU=1 a CPU-only torch also reaches the cuda branch."""
     if importlib.util.find_spec("mlx") is not None:
         pytest.skip("MLX runtime: DEVICE_TYPE is 'mlx', not the cuda branch this covers")
     if getattr(torch.version, "hip", None):
@@ -87,7 +73,6 @@ _IMPORT_ATTEMPT_CODE = """
 
 @pytest.fixture(scope = "module")
 def _import_attempt_result():
-    """One child import, shared read-only by the cases that inspect it; module-scoped since it is slow."""
     _needs_the_cuda_branch()
     return _run(_IMPORT_ATTEMPT_CODE, UNSLOTH_ALLOW_CPU = "1")
 
@@ -98,7 +83,6 @@ _TORCH_DIR = str(pathlib.Path(torch.__file__).parent)
 
 
 def _culprit(text):
-    """The deepest traceback frame outside torch, the line that asked; frames above it only imported."""
     outside = [f for f in _FRAME.findall(text) if not f.startswith(_TORCH_DIR + os.sep)]
     return outside[-1] if outside else None
 
@@ -108,8 +92,7 @@ def _under(path, directory):
 
 
 def test_the_devices_really_are_hidden_and_the_variable_is_what_opens_the_import():
-    """Without the variable, import must refuse with the documented message; a pass means a visible
-    GPU and vacuous cases; driverless hosts need the CPU backend opted out to reach the refusal."""
+    """A pass without the variable means a visible GPU and vacuous cases."""
     _needs_the_cuda_branch()
     out = _run("import unsloth", UNSLOTH_DISABLE_CPU_FALLBACK = "1")
     assert out.returncode != 0, "a device is visible; this file proves nothing here"
@@ -117,7 +100,6 @@ def test_the_devices_really_are_hidden_and_the_variable_is_what_opens_the_import
 
 
 def test_no_unsloth_module_probes_a_device_that_is_not_there(_import_attempt_result):
-    """The repo's own claim, scoped to unsloth's files: a stale unsloth_zoo cannot redden it."""
     out = _import_attempt_result
     if out.returncode == 0:
         return
@@ -131,7 +113,6 @@ def test_no_unsloth_module_probes_a_device_that_is_not_there(_import_attempt_res
 
 
 def test_the_import_succeeds_on_a_driverless_host(_import_attempt_result):
-    """No guards in unsloth_zoo compiler.py and loss_utils.py makes it unprovable, not failed."""
     out = _import_attempt_result
     if out.returncode != 0 and _asked_a_missing_device(out.stderr):
         import unsloth_zoo
@@ -187,7 +168,6 @@ _driver.libcuda_dirs = _no_libcuda
 
 
 def test_a_driverless_import_does_not_try_to_repair_cuda_linkage(tmp_path):
-    """UNSLOTH_ALLOW_CPU=1 means no device, so a driverless import must not try to repair CUDA linkage."""
     _needs_the_cuda_branch()
     try:
         found = importlib.util.find_spec("triton.backends.nvidia.driver")
@@ -217,7 +197,6 @@ def test_a_driverless_import_does_not_try_to_repair_cuda_linkage(tmp_path):
 
 
 def test_a_host_with_no_device_claims_no_capability(_import_attempt_result):
-    """If a capability is unreadable, assume float32; claiming bfloat16 fails at first cast."""
     out = _import_attempt_result
     if out.returncode != 0:
         pytest.skip("the import does not complete here; covered by the cases above")

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Without a GPU, Chromium still has a compositor thread. Letting it step the decorations saves the page's own frame
-// (timer, restyle, commit) for every step. All steps start on one shared 15 fps grid, so they change in the same
-// frame: out of phase, each would redraw the window again.
+// One 15 fps grid: out-of-phase steps each redraw the window.
 
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
 import { isBlink } from "./canvas-2d.ts";
@@ -12,7 +10,6 @@ import { holidayHeld, onHolidayHold } from "./hold.ts";
 export const STEP_MS = 1000 / 15;
 const HALF_VSYNC_MS = 1000 / 120;
 
-/** Software-composited Chromium: decorations step on its compositor thread. */
 export function compositorSteps(): boolean {
   return (
     typeof navigator !== "undefined" &&
@@ -25,16 +22,14 @@ export function compositorSteps(): boolean {
 
 let origin: number | undefined;
 
-// Halfway between two frames: on a vsync, rounding could show one step's changes in two different frames.
+// Half a vsync off, so rounding cannot split a step.
 function gridOrigin(): number {
   origin ??= Number(document.timeline.currentTime) + HALF_VSYNC_MS;
   return origin;
 }
 
-/** The last step edge at or before `now` (both on the document timeline, in ms). */
 export function stepEdge(now: number): number {
   const from = gridOrigin();
-  // The epsilon keeps an edge computed by this function on its own step.
   return from + Math.floor((now - from) / STEP_MS + 1e-6) * STEP_MS;
 }
 
@@ -53,7 +48,6 @@ export function endlessDecoration(a: Animation): boolean {
   );
 }
 
-/** How many rounds of a `duration` ms animation fill a whole number of steps (within 1%), so its loop stays on the grid. */
 export function wholeRounds(duration: number): number {
   for (let n = 1; n <= 10; n++) {
     const steps = (duration * n) / STEP_MS;
@@ -64,7 +58,6 @@ export function wholeRounds(duration: number): number {
   return 1;
 }
 
-/** The same animation with its progress held between grid edges: `rounds` of it in one iteration of whole steps. */
 export function steppedCopy(
   frames: ComputedKeyframe[],
   timing: EffectTiming,
@@ -89,7 +82,7 @@ export function steppedCopy(
   };
 }
 
-// Each decoration's own CSS animation stays, paused, under its copy: it is what a palette or motion change cancels.
+// Keep the paused source: palette or motion changes cancel it.
 const copies = new Map<Animation, Animation>();
 
 function drop(source: Animation): void {
@@ -151,7 +144,6 @@ function holdCopies(held: boolean): void {
   }
 }
 
-// Decorations that neither the clock nor a copy drives run by themselves.
 let pausedByHold: Animation[] = [];
 
 function pauseRunning(): void {
@@ -177,7 +169,7 @@ onHolidayHold((held) => {
   }
   document.removeEventListener("animationstart", onStartWhileHeld);
   for (const a of pausedByHold) {
-    // Cancelled meanwhile by a style change: playing it would revive it.
+    // A style change may have cancelled it; playing would revive it.
     if (a.playState === "paused") {
       a.play();
     }
@@ -202,7 +194,7 @@ function watch(): () => void {
     }
   };
   document.addEventListener("animationstart", onStart);
-  // A motion setting retimes a running CSS animation without any event.
+  // Motion settings retime running CSS animations with no event.
   const motion = new MutationObserver(queue);
   motion.observe(document.documentElement, {
     attributes: true,
@@ -227,7 +219,6 @@ function watch(): () => void {
   };
 }
 
-/** Keep the endless holiday CSS animations stepped by the compositor until the returned function runs. */
 export function stepDecorations(): () => void {
   if (!compositorSteps()) {
     return () => undefined;

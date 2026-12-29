@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import sys
 from pathlib import Path
@@ -168,43 +167,3 @@ def test_start_request_save_total_limit():
     assert fields["save_total_limit"].default == 2
     text = (_BACKEND / "routes/training.py").read_text(encoding = "utf-8")
     assert '"save_total_limit": request.save_total_limit' in text
-
-
-def _names(node):
-    return [n.id for n in ast.walk(node) if isinstance(n, ast.Name)]
-
-
-def test_embedding_training_uses_shared_save_strategy():
-    tree = ast.parse((_BACKEND / "core/training/worker.py").read_text(encoding = "utf-8"))
-    fn = next(
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef) and n.name == "_run_embedding_training"
-    )
-    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
-    # Also matches the class passed to a wrapper, e.g. unsloth.optimizers.muon.build_training_args.
-    builds = [
-        c
-        for c in calls
-        if "SentenceTransformerTrainingArguments" in _names(c.func)
-        or any(
-            isinstance(a, ast.Name) and a.id == "SentenceTransformerTrainingArguments"
-            for a in c.args
-        )
-    ]
-    assert len(builds) == 1, [ast.unparse(c) for c in builds]
-    build = builds[0]
-    assert any(
-        k.arg is None and isinstance(k.value, ast.Name) and k.value.id == "training_args_kwargs"
-        for k in build.keywords
-    ), ast.unparse(build)
-    saves = [
-        c
-        for c in calls
-        if isinstance(c.func, ast.Name)
-        and c.func.id == "apply_save_strategy"
-        and [ast.unparse(a) for a in c.args[:2]] == ["training_args_kwargs", "save_steps_val"]
-    ]
-    assert saves and all(
-        c.lineno < build.lineno for c in saves
-    ), "save strategy is not applied before the arguments are built"

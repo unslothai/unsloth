@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted LTX-2.5 DiT checkpoints (unsloth/LTX-2.5-FP8): which base seeds them, which file each scheme asks for, and
-that the metadata the builder bakes is what this runtime accepts. Network-free and torch-free."""
-
 from __future__ import annotations
 
 import logging
@@ -52,14 +49,12 @@ def _no_convrot_env(monkeypatch):
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
 def test_the_pack_resolves_the_hosted_repo(fam, scheme):
     assert video_family_prequant_repo(fam, scheme, PACK) == REPO
-    # Keyed on the lowercased id, so the spelling a caller passes does not matter.
     assert video_family_prequant_repo(fam, scheme, PACK.lower()) == REPO
 
 
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
 @pytest.mark.parametrize("base", [SINGLE_FILE_RELEASE, None, "", "someone/LTX-2.5-Diffusers-fork"])
 def test_no_other_base_resolves_it(fam, scheme, base):
-    # The single-file release, an unnamed base and a fork never seed a checkpoint baked from the pack's DiT.
     assert video_family_prequant_repo(fam, scheme, base) is None
     assert resolve_prequant_source(fam, scheme, base_repo = base) is None
 
@@ -89,13 +84,11 @@ def test_int8_asks_for_the_rotated_file_unless_convrot_is_off(fam, monkeypatch, 
         monkeypatch.setenv(INT8_CONVROT_ENV, env)
     src = resolve_prequant_source(fam, "int8", base_repo = PACK)
     assert (src.location, src.filename, src.fallback_filenames[0]) == (REPO, first, second)
-    # The plain file stays in the chain behind the rotated one, so a repo without it still serves int8.
     assert "LTX-2.5-INT8.safetensors" in (src.filename,) + tuple(src.fallback_filenames)
 
 
 def test_quantizing_at_load_stays_plain_int8():
-    # The rotation lives in the hosted file's metadata; there is no runtime ConvRot spec for LTX-2.5, so the default-on
-    # flag only picks the hosted file and never rotates a dense DiT.
+    # LTX-2.5 has no runtime ConvRot spec: the default-on flag only picks the hosted file.
     assert int8_convrot_enabled("ltx-2.5")
     assert convrot_spec_for_scheme("int8", "ltx-2.5") == (0, ())
     assert convrot_prequant_filename("int8", "ltx-2.5") is None
@@ -143,9 +136,7 @@ def test_a_local_mirror_serves_the_staged_files(monkeypatch, tmp_path):
     assert prequant_mirror_path(REPO, "LTX-2.5-INT8.safetensors") is None
 
 
-# What scripts/build_prequant_checkpoint.py wrote into the staged files' unsloth_metadata (fingerprint, version and
-# rotation fqn list left out). The loader checks these against this runtime's filter, so a drift in the int8 excludes
-# would refuse every hosted file and silently fall back to quantizing at load.
+# Baked by scripts/build_prequant_checkpoint.py; int8 exclude drift would make the loader refuse these.
 _BAKED = {
     "base_model_id": PACK,
     "family": "ltx-2.5",
@@ -224,7 +215,6 @@ def test_the_baked_metadata_passes_the_loader(scheme, rotated, fmt):
         component = "transformer",
         metadata_only = True,
     )
-    # The same file is refused for any other base, so it can never seed the single-file release or LTX-2.3.
     for other in (SINGLE_FILE_RELEASE, "Lightricks/LTX-2.3"):
         assert not _validate_checkpoint(
             ckpt, scheme, other, logging.getLogger("t"), min_features = 512, metadata_only = True
@@ -290,15 +280,12 @@ def test_once_published_the_plan_credits_the_hosted_file(
 
 
 def test_until_published_the_plan_keeps_the_dense_shards(fam, _planning):
-    # The repo 404s today: the plan keeps transformer/, and the load quantizes at load instead (the hosted files'
-    # renders are pixel-identical to that, so nothing but load time and the download changes).
     from core.inference.video import VideoBackend
 
     assert VideoBackend._denoiser_prequant_hub_files(fam, "int8", PACK, _api(missing = True)) == (
         None,
         [],
     )
-    # A listing without the rotated file still serves int8 from the plain one.
     plain = {k: v for k, v in _PUBLISHED.items() if "ConvRot" not in k}
     assert VideoBackend._denoiser_prequant_hub_files(fam, "int8", PACK, _api(plain)) == (
         REPO,
@@ -347,8 +334,7 @@ def test_only_the_measured_int8_skips_the_resident_bf16_rule(fam):
     assert fam.profile.auto_prequant_when_resident == frozenset({"int8"})
     assert not vid._auto_seed_yields_to_resident_bf16("int8", "auto", fam)
     assert vid._auto_seed_yields_to_resident_bf16("fp8", "auto", fam)
-    # Wan2.2 TI2V-5B and T2V-A14B: INT8 weights failed the video LPIPS bar when re-gated, so Auto keeps a resident
-    # bf16 DiT; an explicit INT8 pick is still honoured.
+    # Wan2.2 INT8 failed the video LPIPS bar, so Auto keeps resident bf16; explicit INT8 is honoured.
     for repo in ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "Wan-AI/Wan2.2-T2V-A14B-Diffusers"):
         wan = detect_video_family(repo)
         assert not wan.profile.auto_prequant_when_resident

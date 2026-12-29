@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A provisional reply keeps the stored verdict, so after a repair replaced the backend the old
-// no_torch stayed "measured" for the session and Train stayed greyed.
+// A provisional reply keeps the stored verdict, so a replaced backend's no_torch could stick.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -78,7 +77,6 @@ test("a replaced backend's verdict is unmeasured until the new one answers", asy
 });
 
 test("a replaced backend under deferred detection does not inherit the old reason", async () => {
-  // A deferred backend has not measured hardware and cannot inherit the predecessor's verdict.
   reply = CHAT_ONLY;
   await fetchDeviceType({ force: true });
   assert.equal(usePlatformStore.getState().chatOnlyReason, "no_torch");
@@ -98,7 +96,7 @@ test("a failed read after replacing a deferred backend stays unmeasured", async 
   assert.equal(usePlatformStore.getState().detectionDeferred, true);
   forgetMeasuredVerdict();
   assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
-  // The catch path stores the browser guess (chat_only false on Windows): it must not read as settled.
+  // The catch path stores a browser guess that must not read as settled.
   reply = null;
   await fetchDeviceType({ force: true });
   assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
@@ -106,7 +104,6 @@ test("a failed read after replacing a deferred backend stays unmeasured", async 
 });
 
 test("only a backend that already answered marks the verdict stale", async () => {
-  // Not on first launch, and not on an effect re-run while the same backend stays up.
   const src = await readSrcAsync("app/provider.tsx");
   assert.match(
     src,

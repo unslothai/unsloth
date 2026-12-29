@@ -35,14 +35,14 @@ function inference(overrides: Record<string, unknown>): Inference {
 const SNAPSHOT =
   "/home/u/.cache/huggingface/hub/models--org--Flux/snapshots/0a1b2c3d4e5f";
 
-test("an image row shows the Hub id but ejects by the snapshot it loaded", () => {
+test("an image row shows the Hub name but ejects by the snapshot it loaded", () => {
   const [row] = describeDiffusionStatus({
     loaded: true,
     repo_id: SNAPSHOT,
     display_repo_id: "org/Flux",
   } as never);
   assert.equal(row.name, SNAPSHOT);
-  assert.equal(loadedModelLabel(row), "org/Flux");
+  assert.equal(loadedModelLabel(row), "Flux");
 });
 
 test("a video row does the same, and falls back to the repo id without one", () => {
@@ -51,13 +51,13 @@ test("a video row does the same, and falls back to the repo id without one", () 
     repo_id: SNAPSHOT,
     display_repo_id: "org/Wan",
   } as never);
-  assert.equal(loadedModelLabel(labelled), "org/Wan");
+  assert.equal(loadedModelLabel(labelled), "Wan");
   const [plain] = describeVideoStatus({
     loaded: true,
     repo_id: "org/Wan",
   } as never);
-  assert.equal(plain.label, undefined);
-  assert.equal(loadedModelLabel(plain), "org/Wan");
+  assert.equal(loadedModelLabel(plain), "Wan");
+  assert.match(plain.full ?? "", /^org\/Wan/);
 });
 
 test("models kept alongside the active one are serving, not idle", () => {

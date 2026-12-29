@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image batched forward without per-row work: the q/k RMSNorm + RoPE kernel takes a ``B > 1`` batch in
-one launch (its own device check, keyed apart from the batch-1 verdict; per-row launches where it fails or is off),
-and the AdaLN index is repeated once per block instead of once per row op.
-
-On CPU the kernel runs under the Triton interpreter (its inline PTX and libdevice calls emulated in float32), so
-the pointer math is tested: one batched launch equals the per-row launches row for row. Bit identity of the real
-kernel is a CUDA check (skipped without one)."""
-
 from __future__ import annotations
 
 import os
@@ -65,8 +57,6 @@ def _batch(
     ang = torch.cat((ang, ang), dim = -1).to(device)
     return x, w, ang.cos(), ang.sin()
 
-
-# --- the kernel under the Triton interpreter ----------------------------------------------------------------------
 
 _INTERP = textwrap.dedent(
     """
@@ -175,9 +165,6 @@ def test_one_launch_over_a_batch_equals_its_per_row_launches_under_the_interpret
     )
 
 
-# --- dispatch ---------------------------------------------------------------------------------------------------
-
-
 def _record_launches(monkeypatch):
     launched = []
 
@@ -238,7 +225,7 @@ def test_a_batch_keeps_the_per_row_launches(monkeypatch, case):
         x = torch.cat((x.reshape(3, -1), x.new_zeros(3, 1)), dim = 1)[:, :-1].view(x.shape)
         assert x.stride(0) % 16
     if case == "misaligned":
-        # rows 16-byte strided but 2 bytes off: per row, F.rms_norm would see misaligned contiguous rows
+        # 16-byte strided but 2 bytes off: per row, F.rms_norm would see misaligned contiguous rows.
         flat = torch.zeros(x.numel() + 8, dtype = x.dtype)
         flat[1 : 1 + x.numel()] = x.reshape(-1)
         x = flat[1 : 1 + x.numel()].view(x.shape)
@@ -378,9 +365,6 @@ def test_batch_probes_hold_three_distinct_rows_strided_and_contiguous():
         assert not torch.equal(x[0], x[1]) and not torch.equal(x[0], x[2])
 
 
-# --- the AdaLN index, repeated once per block ---------------------------------------------------------------------
-
-
 def test_the_block_repeats_the_adaln_index_once_for_its_four_row_ops(monkeypatch):
     from core.inference import video_minimax_h3_rowmod as rowmod
 
@@ -489,9 +473,6 @@ def test_the_race_verdict_key_names_stock_q_k(monkeypatch, env):
     monkeypatch.setenv(env, "0")
     off = h3_race.verdict_key(None, 1024, 1024, 6, 4)
     assert on == "load#1024x1024|s6#k4" and off == on + "#qkstock"
-
-
-# --- CUDA: the real kernel ----------------------------------------------------------------------------------------
 
 
 @cuda

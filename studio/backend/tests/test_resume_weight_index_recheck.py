@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resume re-checks the checkpoint's weight index right before trainer.train: the folder can be
-edited while the model loads. The diffusion LoRA export can no longer write a weight index."""
+"""Resume re-checks the weight index before trainer.train: the folder can change during model load."""
 
 import ast
 import json

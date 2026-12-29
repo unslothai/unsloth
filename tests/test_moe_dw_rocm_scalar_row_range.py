@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm: the per-expert MoE dW kernel reads its expert's row range with scalar loads (SCALAR_ROW_RANGE). On gfx1151
-(Triton 3.6) the masked vector load of the counts plus tl.sum gave some programs a wrong range: illegal memory
-accesses at num_stages 2-5 and wrong dW at num_stages 1 while autotuning 16 experts at hidden 512. NVIDIA keeps the
-vector form (the flag is not passed). ROCm is simulated (is_rocm_torch patched) on the launch tests (GPU); the
-gfx1151 compile test only needs Triton's AMD backend."""
+"""ROCm: vector-loading expert row ranges gave wrong ranges on gfx1151 (Triton 3.6), so loads are scalar."""
 
 import importlib
 import sys
@@ -13,7 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -110,7 +106,7 @@ def test_scalar_row_range_compiles_for_gfx1151(monkeypatch):
             pytest.skip(reason = f"no AMD backend: {e}")
         raise
     ttgir = kernel.asm["ttgir"]
-    assert "tt.reduce" not in ttgir  # the vector count load + tl.sum is gone from the ROCm variant
+    assert "tt.reduce" not in ttgir
 
 
 def test_kernel_import_error_is_not_a_skip(monkeypatch):
@@ -133,7 +129,7 @@ def _routing(E, TT, kind):
     if kind == "edges":
         m = torch.tensor([0, 1, 63, 64, 65, 127, 128, 129, 2, 0, 31, 33, 255, 257, 1, 0][:E])
         m[E // 2] += TT - int(m.sum())
-    else:  # every row on the last expert
+    else:
         m = torch.zeros(E, dtype = torch.int64)
         m[-1] = TT
     return m.to(device = "cuda", dtype = torch.int32)
@@ -186,17 +182,14 @@ def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
     monkeypatch.setattr(gi, "_grouped_gemm_dW_per_expert_kernel", Recorder())
     if (
         not real_rocm
-    ):  # the vector form is the one that misbehaves on gfx1151: compare against it on NVIDIA only
+    ):  # The vector form misbehaves on gfx1151, so compare against it on NVIDIA only.
         monkeypatch.setattr(gi, "is_rocm_torch", lambda torch_mod = None: False)
         vector = gi._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
     monkeypatch.setattr(gi, "is_rocm_torch", lambda torch_mod = None: True)
     scalar = gi._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
     torch.cuda.synchronize()
     if not real_rocm:
-        assert seen == [
-            None,
-            True,
-        ]  # NVIDIA launches exactly as before; ROCm takes the scalar row range
+        assert seen == [None, True]
         assert torch.equal(vector, scalar)  # same rows, same accumulation order
     else:
         assert seen == [True]
@@ -206,7 +199,6 @@ def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "launches the Triton dW kernel, needs a GPU")
 def test_rocm_lds_fallback_drops_scalar_flag(gi, monkeypatch):
-    """The per-expert OutOfResources fallback launches the legacy kernel, which has no SCALAR_ROW_RANGE."""
     E, N, K, T, topk = 16, 256, 512, 64, 4
     g = torch.Generator(device = "cuda").manual_seed(7)
     X = torch.randn(T, K, device = "cuda", generator = g).bfloat16()
@@ -234,7 +226,7 @@ def test_rocm_lds_fallback_drops_scalar_flag(gi, monkeypatch):
             return launch
 
     monkeypatch.setattr(gi, "_grouped_gemm_dW_per_expert_kernel", OverLds())
-    monkeypatch.setattr(gi, "_card_smem", lambda index: None)  # as on ROCm
+    monkeypatch.setattr(gi, "_card_smem", lambda index: None)
     monkeypatch.setattr(gi, "is_rocm_torch", lambda torch_mod = None: True)
     got = gi._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
     torch.cuda.synchronize()

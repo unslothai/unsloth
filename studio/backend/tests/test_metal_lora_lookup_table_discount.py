@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A pass-through LoRA keeps the Metal embedding / lookup table discount unless it targets those tables (#24685)."""
+"""A pass-through LoRA keeps the Metal table discount unless it targets those tables (#24685)."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def _write_adapter(
     *,
     size = ADAPTER_BYTES,
 ) -> str:
-    """A GGUF v3 header like convert_lora_to_gguf.py writes; the data section is zero padding."""
+    """GGUF v3 header as convert_lora_to_gguf.py writes it; the data is zero padding."""
     out = b"GGUF" + struct.pack("<IQQ", 3, len(tensor_names), 2)
     out += _gguf_string("general.type") + struct.pack("<I", 8) + _gguf_string("adapter")
     out += _gguf_string("adapter.lora.alpha") + struct.pack("<If", 6, 32.0)
@@ -102,8 +102,6 @@ class TestHeaderRead:
 
 
 class TestProbeDiscount:
-    """``_metal_demand_paged_embedding_bytes``: the llama-fit-params derived discount."""
-
     DISCOUNT = 3 * _GIB - 2 * _MIB
 
     def _bytes(
@@ -142,8 +140,6 @@ class TestProbeDiscount:
 
 
 class TestLookupTableDiscount:
-    """``_apple_lookup_table_discount``: the lazily read Qwen4 PLE table on a 48 GiB Mac."""
-
     def _discount(self, extra_args = ()):
         backend = _apple_backend("qwen4exp", {PLE: QWEN4_PLE}, avail_gib = 44)
         got = _apple_discount(
@@ -183,8 +179,6 @@ class TestLookupTableDiscount:
 
 
 class TestPublishedCeiling:
-    """End to end through the Metal context guard: the 6 GiB embedding discount and a LoRA."""
-
     def _launched(
         self,
         tmp_path,

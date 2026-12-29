@@ -61,6 +61,8 @@ class ExternalImportResult(BaseModel):
     messages: int = 0
     skipped: int = 0
     warnings: list[str] = []
+    missing_documents: list[str] = []
+    indexing_documents: dict[str, str] = {}
     instructions_added: bool = False
     mcp_servers_added: int = 0
 

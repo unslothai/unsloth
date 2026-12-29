@@ -122,10 +122,6 @@ const COMPLETED_TAIL = [
   "upsert:completed",
   "status#1",
   "status#1->completed",
-  "status#2",
-  "status#2->completed",
-  "status#3",
-  "status#3->completed",
   "analysis",
   "dataset(20,0)",
   "upsert:completed",
@@ -134,7 +130,7 @@ const COMPLETED_TAIL = [
   "toastSuccess:Preview generated (1 rows).",
 ];
 
-test("job.completed during the poll sleep leaves the loop at once and keeps the final reads", async () => {
+test("job.completed during the poll sleep leaves the loop at once and reads the final status once", async () => {
   const run1 = await run({
     kind: "preview",
     terminal: { type: "job.completed" },

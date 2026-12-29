@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as ragSourceUtils from "../src/features/chat/utils/rag-source.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 // Menu fetches overlap, so an answer from before a KB delete must not land after a later one.
@@ -85,6 +86,9 @@ function harness() {
         useChatRuntimeStore: (select: (s: typeof state) => unknown) =>
           select(state),
       },
+      "@/features/chat/utils/rag-source": ragSourceUtils,
+      "@/lib/utils": { cn: () => "" },
+      "radix-ui": {},
       "../api/rag-api": {
         listKnowledgeBases: () =>
           new Promise<Rows>((resolve) => pending.push(resolve)),

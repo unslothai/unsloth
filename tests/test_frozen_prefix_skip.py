@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix skip: with adapters only on the upper layers, reentrant gradient checkpointing must not
-replay the frozen layers below, and loss / gradients must stay bitwise equal. CPU, tiny random Llama."""
-
 import importlib.util
 import os
 import pathlib
@@ -52,7 +49,6 @@ def _model(
         for name, param in model.named_parameters():
             if extra_trainable in name:
                 param.requires_grad_(True)
-    # Unsloth's setup: reentrant checkpointing plus an embedding output that requires grad.
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     model.enable_input_require_grads()
     model.train()
@@ -65,7 +61,7 @@ def _step(model):
     calls = [0] * LAYERS
     layers = model.base_model.model.model.layers
     handles = [
-        # A submodule: transformers >= 5.23 checkpoints inside the layer's forward, not around its hooks.
+        # transformers >= 5.23 checkpoints inside the layer's forward, so hook a submodule.
         layer.self_attn.register_forward_hook(
             lambda m, a, o, i = i: calls.__setitem__(i, calls[i] + 1)
         )
@@ -99,12 +95,11 @@ def test_frozen_layers_run_once_and_grads_match(monkeypatch, layers_to_transform
     before = dict(fp.FROZEN_PREFIX_STATS)
     head = _step(_model(layers_to_transform))
     _assert_same(base, head)
-    # Checkpointed layers run twice (forward + replay); the frozen prefix only once with the skip.
+    # Checkpointed layers run twice; the skipped frozen prefix runs once.
     assert base[2] == [2] * LAYERS
     assert head[2] == [1] * k + [2] * (LAYERS - k)
     assert fp.FROZEN_PREFIX_STATS["forwards"] == before["forwards"] + 1
     assert fp.FROZEN_PREFIX_STATS["layers"] == before["layers"] + k
-    # The checkpoint flags come back after the forward.
     assert head[3] == [True] * LAYERS
 
 
@@ -146,7 +141,6 @@ def test_positional_inputs_embeds_that_require_grad_keep_their_gradient():
     model = _model([2, 3])
     embeds = model.get_input_embeddings()(torch.zeros(1, 8, dtype = torch.long)).detach()
     embeds.requires_grad_(True)
-    # PeftModel forwards positional arguments to the transformers model unchanged.
     names = [
         n
         for n in inspect.signature(transformers.LlamaForCausalLM.forward).parameters

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An sd.cpp build that cannot start on this PC is downloaded once, not on every image or video request."""
-
 from __future__ import annotations
 
 import os
@@ -30,13 +28,10 @@ def _starting() -> bytes:
 
 
 def _dies() -> bytes:
-    """Never starts, and prints nothing a loader refusal could be read from."""
     return b"not an executable" if _WIN else b"#!/bin/sh\nexit 127\n"
 
 
 class _Host:
-    """A PC with stand-in release builds; ``downloads`` lists every build fetched."""
-
     def __init__(self, monkeypatch):
         self.downloads: list[str] = []
         self.payload = {klass: _starting() for klass in ("cuda", "rocm", "vulkan", "cpu")}
@@ -69,7 +64,6 @@ class _Host:
         family: str = "z-image",
         engine = "sd_cpp",
     ):
-        """One image request through the engine selection; the error text, or the engine it chose."""
         try:
             return r.select_and_activate_engine(
                 detect_family(family), model_kind = "gguf", engine = engine
@@ -175,7 +169,6 @@ def test_an_image_request_downloads_a_dead_cuda_build_once(host, dies):
 def test_a_video_request_downloads_a_dead_cuda_build_once(host):
     host.payload["cuda"] = _dies()
     assert _requests(host, host.video) == [1, 0, 0]
-    # It is refused before the 34 GB model download, by name.
     assert "the cuda stable-diffusion.cpp build cannot start on this PC" in host.video()
 
 
@@ -228,9 +221,6 @@ def test_a_cpu_torch_steps_from_a_silent_dead_vulkan_build_to_the_cpu_one(host, 
     assert host.downloads == ["vulkan", "cpu"]
 
 
-# --- a repaired PC is seen by itself ------------------------------------------------------------
-
-
 def _refused_once(host, klass = "cuda"):
     host.payload[klass] = _dies()
     host.image()
@@ -240,7 +230,6 @@ def _refused_once(host, klass = "cuda"):
 
 def test_a_repaired_pc_runs_the_kept_build_without_a_download(host, monkeypatch):
     _refused_once(host)
-    # The missing library arrives: the very same file starts now.
     monkeypatch.setattr(bk, "_probe_server_binary_runnable", lambda _b: (True, True))
     monkeypatch.setattr(sd_cpp_engine.SdCppEngine, "version", lambda _s: "sd-cli")
     assert host.image() == "sd_cpp"
@@ -313,9 +302,6 @@ def test_a_library_update_also_ends_the_step_down_the_loader_caused(host):
     assert host.downloads == ["vulkan", "cpu", "vulkan", "vulkan"]
 
 
-# --- what must stay as it was ------------------------------------------------------------------
-
-
 def test_a_damaged_install_is_still_repaired(host):
     host.image()
     cli, server = host.root / _CLI, host.root / _SERVER
@@ -367,9 +353,6 @@ def test_a_healthy_pc_never_scans_its_libraries(host, monkeypatch):
     assert r.native_binary_installed()
 
 
-# --- two loads at once -------------------------------------------------------------------------
-
-
 def test_a_second_load_does_not_delete_a_build_whose_install_is_not_finished(host, monkeypatch):
     host.payload["cuda"] = _dies()
     note, seen = bk._note_if_installed_build_is_dead, []
@@ -413,9 +396,6 @@ def test_dropping_a_record_never_loses_one_written_at_the_same_time(host, monkey
     assert set(bk._stored_refused_builds()) == {"cpu", "cuda"}
     bk._forget_refused_build(str(host.root / _CLI))
     assert set(bk._stored_refused_builds()) == {"cuda"}
-
-
-# --- what counts as a library change -----------------------------------------------------------
 
 
 def test_the_library_fingerprint_follows_libraries_and_nothing_else(host, tmp_path, monkeypatch):

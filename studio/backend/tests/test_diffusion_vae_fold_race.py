@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-card VAE upsample fold race on CPU: load-time lookup, idle race, kill switches, and the floor check."""
-
 from __future__ import annotations
 
 import ast
@@ -46,7 +44,7 @@ def _fake_cuda_x(dtype = torch.bfloat16, index = 0):
     return types.SimpleNamespace(is_cuda = True, device = _Dev(index), dtype = dtype)
 
 
-# float32, not bf16/fp16: CPU rounding of those varies by instruction set, making the accuracy gate runner-dependent.
+# bf16/fp16 CPU rounding varies by instruction set, making the gate flaky.
 _CPU_DTYPE = torch.float32
 
 
@@ -186,16 +184,13 @@ def test_a_stored_verdict_applies_from_the_next_load(monkeypatch):
     assert raced == [] and "queued" not in out and race._JOB[0] is None  # noqa: SLF001
     assert out["shapes"]["wan|bfloat16|8x4|128"]["source"] == "stored"
     assert all(st._fold_on(_fake_cuda_x(), c) is True for c in vae.convs)  # noqa: SLF001
-    # another VAE's conv with the same channels does not inherit it
     assert st._fold_on(_fake_cuda_x(), _conv()) is False  # noqa: SLF001
-    # a reload whose lookup misses drops the binding
     store.table.clear()
     race.prepare_at_load(vae, start = False)
     assert not any(st._fold_on(_fake_cuda_x(), c) for c in vae.convs)  # noqa: SLF001
 
 
 def _idle_harness(monkeypatch, spells):
-    """Idle spells come at once; ``spells`` = whether a request lands as each spell's race starts."""
     import contextlib
 
     state = {"request": False, "spell": 0}
@@ -213,8 +208,8 @@ def _idle_harness(monkeypatch, spells):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d = None: (1 << 40, 1 << 40))
     monkeypatch.setattr(st, "strip_elems", lambda d: 1 << 24)
-    monkeypatch.setattr(race, "_index", lambda d: 0)  # the card the capture hold is taken on
-    # CPU has no CUDA events: one real abort-checked call per arm
+    monkeypatch.setattr(race, "_index", lambda d: 0)  # the capture hold's card
+    # CPU has no CUDA events
     monkeypatch.setattr(
         race,
         "_time_ms",
@@ -233,7 +228,6 @@ def test_a_request_aborts_the_idle_race_which_resumes_in_the_next_idle_spell(mon
     race.run_idle_job(job)
     assert job.aborts == 1 and state["spell"] == 2
     assert store.puts == 1 and store.table[("cuda:0", "k")]["fold"] is True
-    # stored for the next load, not applied here
     assert race._VERDICTS == {}  # noqa: SLF001
 
 
@@ -313,7 +307,6 @@ def test_floor_check_passes_the_fold_and_rejects_a_wrong_one(monkeypatch):
     assert st._FOLD_CALLS[0] == calls  # noqa: SLF001
     fold(torch.randn(1, 16, 4, 4, dtype = _CPU_DTYPE))
     assert st._FOLD_CALLS[0] == calls + 1  # noqa: SLF001
-    # taps off by 2%: outside the floor
     good = st.folded_upsample_weight
 
     def bad(c):
@@ -454,7 +447,7 @@ def test_studio_busy_sees_a_background_video_job_and_load(monkeypatch):
     state["gen"] = False
     backend._loading = loading
     assert race.studio_busy() is True
-    loading.error = "failed"  # a failed load stays published for its error, but is not work
+    loading.error = "failed"  # A failed load stays published but is not work.
     assert race.studio_busy() is False
 
 
@@ -470,7 +463,6 @@ def test_the_strip_arms_defer_the_bias_as_the_decode_does(monkeypatch):
 
 
 def _capture_thread(cg, card, entered, release):
-    """A render recording a CUDA graph on ``card`` from another thread; open until ``release`` is set."""
     import threading
 
     def run():
@@ -487,8 +479,6 @@ def _capture_thread(cg, card, entered, release):
 
 
 def test_idle_race_holds_off_a_capture_that_starts_mid_race(monkeypatch):
-    """A render that starts capturing while the idle race runs on its card waits for the race: no race device op and
-    no empty_cache runs inside the open capture."""
     import threading
 
     from core.inference import diffusion_cuda_graph as cg
@@ -502,7 +492,7 @@ def test_idle_race_holds_off_a_capture_that_starts_mid_race(monkeypatch):
 
     def fake_race(fam, conv, side, device, dtype, sync, abort):
         threads.append(_capture_thread(cg, 0, entered, release))
-        entered.wait(0.5)  # a capture can enter at once unless the race holds it off
+        entered.wait(0.5)  # a capture enters unless the race holds it off
         op("race")
         return {"fold": True, "ms": {}}
 
@@ -512,19 +502,17 @@ def test_idle_race_holds_off_a_capture_that_starts_mid_race(monkeypatch):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: op("empty_cache"))
     try:
         race.run_idle_job(job)
-        entered.wait(5.0)  # the hold is gone: the capture records now
+        entered.wait(5.0)
     finally:
         release.set()
         for t in threads:
             t.join(5.0)
     assert entered.is_set() and [n for n, _ in ops][:2] == ["alloc", "race"]
-    assert [o for o in ops if o[1]] == []  # no device op inside the capture window
+    assert [o for o in ops if o[1]] == []
     assert store.puts == 1
 
 
 def test_idle_race_launches_nothing_while_a_capture_records_on_its_card(monkeypatch):
-    """A capture already recording on the card: the shape is aborted (re-runs later), nothing allocates, races or
-    empties the cache; once the capture ends it races and hands memory back with the other cards synced first."""
     from core.inference import diffusion_cuda_graph as cg
 
     job, store, state = _idle_harness(monkeypatch, spells = [False])
@@ -533,7 +521,6 @@ def test_idle_race_launches_nothing_while_a_capture_records_on_its_card(monkeypa
     monkeypatch.setattr(
         torch.cuda, "empty_cache", lambda: events.append(("empty", cg._CAPTURE_DEPTH))
     )  # noqa: SLF001
-    # two initialized cards with memory: the release syncs card 1 first
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)

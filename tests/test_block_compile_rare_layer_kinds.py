@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Dynamic 4-bit uploads keep a few layers in 16-bit. In a short run those layers stay eager instead of compiling
-graphs of their own; the model's main layer kind compiles as before, and a long run compiles every kind."""
 
 import types
 import weakref
@@ -125,7 +123,6 @@ def test_larger_groups_win_their_compile_back_sooner(run):
 
 
 def test_a_group_that_is_not_small_compiles(run):
-    """Gemma 2 alternates two attention types: half the model must not stay eager."""
     assert run(Trainer(10), rare = 6, common = 6) == 2
     assert run.eager == 0
 
@@ -133,7 +130,6 @@ def test_a_group_that_is_not_small_compiles(run):
 def test_each_train_call_decides_again(run):
     assert run(Trainer(60), then = Trainer(5000)) == 2
     assert run.eager == 0
-    # Graphs an earlier run already compiled stay in use.
     assert run(Trainer(5000), then = Trainer(60)) == 2
     assert run.eager == 0
     assert run(Trainer(60), then = Trainer(60)) == 1

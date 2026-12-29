@@ -491,8 +491,7 @@ def test_an_explicit_other_step_count_does_not_match_the_default_verdict(studio,
                 asyncio.ensure_future(client.post(p, json = b, headers = {"x-test-account": a}))
                 for p, a, b in posts
             ]
-            # Both requests reach the verdict lookup while the slot is held. A fixed sleep freed the slot
-            # first on a loaded runner, and the lookup was never asked.
+            # A fixed sleep could free the slot before both lookups.
             await _until(lambda: len(asked) >= len(posts))
             backend.rendering = False
             return await asyncio.gather(*sent)

@@ -128,7 +128,7 @@ async function savedEdit(wasOn: boolean, useOauth: boolean): Promise<Record<stri
     clientId: "", clientSecret: "", callbackHost: "127.0.0.1",
     updateMcpServer: async (_id: string, edit: Record<string, unknown>) => { sent = edit; },
     changedImageMappings: ignore, onSaved: ignore, setSaving: ignore, setError: ignore,
-    errorText: String,
+    errorText: String, closed: { current: false },
   };
   await new Function(...Object.keys(scope), `${save}\nreturn save(false);`)(...Object.values(scope));
   return sent;
@@ -194,7 +194,7 @@ test("servers added or switched on from a chat join that chat's apps", () => {
   assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(serverId \? \{ serverId, signIn, chatEpoch \} : \{ add: true, chatEpoch \}\)/);
   assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(\{ entryId, chatEpoch \}\)/);
   const page = readSrc("features/connectors/connectors-page.tsx");
-  assert.equal(page.match(/void addMcpServersToChat\(\[[a-z_.]+\], chatEpoch\)/g)?.length, 10);
+  assert.equal(page.match(/void addMcpServersToChat\(\[[a-z_.]+\], chatEpoch\)/g)?.length, 9);
   assert.doesNotMatch(readSrc("components/assistant-ui/tool-fallback.tsx"), /chatEpoch/);
 });
 
@@ -508,8 +508,8 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
 
   assert.equal(
     MCP_SERVERS_API.match(/return trackMcpServerMutation\(/g)?.length,
-    6,
-    "create, update, delete, import, and managed Blender and editor updates must register at the API boundary",
+    5,
+    "create, update, delete, and managed Blender and editor updates must register at the API boundary",
   );
   assert.match(
     listApi,

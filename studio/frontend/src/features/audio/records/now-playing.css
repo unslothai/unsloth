@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+.now-playing,
+.now-playing[data-up] .now-playing-more {
+  --background: var(--card);
+  background: var(--card);
+  box-shadow: var(--composer-shadow);
+}
+.dark[data-over-pictures] .now-playing {
+  --composer-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+.now-playing-more {
+  display: grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition: grid-template-columns 280ms cubic-bezier(0.2, 0.8, 0.2, 1) 220ms,
+    opacity 160ms 220ms;
+}
+.now-playing-ring {
+  opacity: 1;
+  transition: opacity 160ms 320ms;
+}
+.now-playing:hover .now-playing-more,
+html:not([data-input-modality="pointer"])
+  .now-playing:focus-within
+  .now-playing-more {
+  grid-template-columns: 1fr;
+  opacity: 1;
+  transition-delay: 0ms;
+}
+.now-playing:not([data-up]):hover .now-playing-ring,
+html:not([data-input-modality="pointer"])
+  .now-playing:not([data-up]):focus-within
+  .now-playing-ring {
+  opacity: 0;
+  transition-delay: 0ms;
+}
+.now-playing[data-up] .now-playing-more {
+  position: absolute;
+  bottom: calc(100% + var(--now-playing-lift, 8px));
+  left: 0;
+  width: max-content;
+  padding: 0.5rem;
+  pointer-events: none;
+  border-radius: 24px;
+  transition: grid-template-columns 0s 380ms, opacity 160ms 220ms;
+}
+.now-playing[data-up] .now-playing-more::after {
+  content: "";
+  position: absolute;
+  inset: 100% auto calc(-1 * var(--now-playing-lift, 8px)) 0;
+  width: calc(60px * var(--ui-space-scale, 1));
+}
+.now-playing[data-up]:hover .now-playing-more,
+html:not([data-input-modality="pointer"])
+  .now-playing[data-up]:focus-within
+  .now-playing-more {
+  pointer-events: auto;
+  transition-delay: 0ms;
+}
+@media (pointer: coarse) {
+  .now-playing-more {
+    grid-template-columns: 1fr;
+    opacity: 1;
+  }
+  .now-playing[data-up] .now-playing-more {
+    pointer-events: auto;
+  }
+  .now-playing:not([data-up]) .now-playing-ring {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .now-playing-more,
+  .now-playing[data-up] .now-playing-more,
+  .now-playing-ring {
+    transition: none;
+  }
+}

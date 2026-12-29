@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tool call the window cut off goes on where it stopped, in the model's own words. Where the server
-cannot go on with it, it does not run, and its text is kept in a file."""
-
 import json
 import re
 import sys
@@ -71,8 +68,6 @@ _FORMATS = {
 
 
 def _server(name, refuses = False):
-    """The template of one model, as llama-server's /apply-template renders it."""
-
     def _post(_self, path, body):
         if path != "/apply-template" or (refuses and body.get("continue_final_message")):
             return None
@@ -83,7 +78,7 @@ def _server(name, refuses = False):
         last, *results = reply
         calls = last.get("tool_calls") or []
         assert body["add_generation_prompt"] is False
-        # The server answers 400 to a prompt that would end in an assistant message with calls.
+        # The server answers 400 to a prompt that ends in an assistant message with calls.
         assert [result["tool_call_id"] for result in results] == [call["id"] for call in calls]
         assert not calls or not body.get("continue_final_message")
         if name == "own message" and body.get("continue_final_message"):
@@ -103,7 +98,6 @@ def _speak(monkeypatch, name, **kwargs):
 
 @pytest.fixture
 def go(monkeypatch, ask):
-    """Runs the tool loop with scripted replies: its payloads, its events, and the calls that ran."""
     _speak(monkeypatch, "tagged")
 
     def run(
@@ -150,10 +144,9 @@ def _pieces(
     before = (),
     kept = cut_calls._at_rest,
 ):
-    """The replies that write one call, cut at these places, as the server streams them."""
     streams, start = [], 0
     for end in [*cuts, len(arguments)]:
-        # A request that goes on with a call names it once more, under an id of its own.
+        # A continued request names the call again, under a new id.
         lines = [*map(_sse, before if not start else ()), _piece("", name, f"srv{start}")]
         lines += [_piece(arguments[at : min(at + 97, end)]) for at in range(start, end, 97)]
         done = end == len(arguments)
@@ -175,7 +168,6 @@ def _saved(tmp_path, content):
 
 
 def _module(part, functions = 9):
-    """A module of functions, each a few lines long, worded a little differently each time."""
     return "import re\n\n" + "".join(
         f"def step_{n}(value: int) -> int:\n    # {part} pass\n    if value < {n}:\n"
         f"        raise ValueError('step {n}')\n    return value + {n}\n\n\n"
@@ -183,11 +175,19 @@ def _module(part, functions = 9):
     )
 
 
-_TESTED = _module("first") + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
+# As long as a text has to be before it can count as begun again.
+_LONG = _module("first", 25)
+_TESTED = _LONG + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
 _TWICE = _TESTED + "\n" + _module("second")
-
-
-# The call goes on where it stopped
+_BEFORE_AND_AFTER = "\n".join(
+    f"## {when}\n\n```python\n"
+    + "".join(f"def {name}(x):\n    return {how}\n\n" for name in ("load", "store", "parse"))
+    + "```\n"
+    for when, how in (("Before", "x + 1"), ("After", "1 + x"))
+)
+_RULES = "".join(
+    f".{n} {{\n  color: red;\n}}\n" for n in ("header", "footer", "sidebar", "content")
+)
 
 
 @pytest.mark.parametrize("name", _FORMATS)
@@ -197,7 +197,6 @@ def test_the_call_goes_on_where_it_stopped(monkeypatch, go, name, thread):
     edit = {"path": "page.html", "edits": [{"old_string": "", "new_string": _PAGE}]}
     raw, cuts = json.dumps(edit, ensure_ascii = False), [5000, 9001, 13002, 17003]
     payloads, events, ran = go([*_pieces("edit_file", raw, cuts), _ANSWER], thread_id = thread)
-    # Written once, whole, and the model was told nothing at all.
     assert ran == [edit] and events[-1]["finish_reason"] == "stop"
     opening = _FORMATS[name]({"function": {"name": "edit_file", "arguments": "{}"}}).lstrip()
     for payload, cut in zip(payloads[1:], cuts):
@@ -206,7 +205,6 @@ def test_the_call_goes_on_where_it_stopped(monkeypatch, go, name, thread):
         assert shown.startswith(opening[:20]) and "page.html" in shown
         # A call that is its own message follows the thought, not an answer.
         assert bool(payload["messages"][-1]["content"]) is (name != "own message")
-        # It ends exactly where the arguments kept so far end.
         kept = json.loads(cut_calls._up_to_its_break(raw[:cut]) + '"}]}')["edits"][0]["new_string"]
         end = json.dumps(kept[-60:], ensure_ascii = False)[1:-1]
         assert shown.endswith(kept.rstrip()[-60:] if name == "gemma" else end)
@@ -320,7 +318,6 @@ def test_the_saved_history_holds_the_call_once_and_whole(monkeypatch, ask):
     page = _pieces("terminal", _RAW, [4000, 9000, 14000])
     ask("loop", [*looks[:2], *page, *looks[2:], _ANSWER], thread_id = "t")
     wanted = ["ls 0", "ls 1", _COMMAND, *(f"ls {n}" for n in range(2, 6))]
-    # Not the shortened copy the model is shown, and no half-written reply as something it said.
     for messages in (written[-1], archived):
         calls = [call for message in messages for call in message.get("tool_calls") or ()]
         commands = [json.loads(_json(call))["command"] for call in calls]
@@ -351,7 +348,6 @@ def test_a_call_that_ends_in_thousands_of_breaks_is_read_at_once(sign):
 
 
 def _opened(arguments, name = "tagged"):
-    """The end of the arguments a call goes on from, and what the model is shown of it."""
     call = {"id": "c", "function": {"name": "edit_file", "arguments": arguments}}
 
     def _prompt(message):
@@ -369,10 +365,10 @@ def _opened(arguments, name = "tagged"):
 def test_a_line_break_that_was_written_is_not_asked_for_again(name):
     kept, shown = _opened('{"path": "a.py", "edits": [{"new_string": "only.\\"\\"\\"\\n    ', name)
     if name == "gemma":
-        # Written as it is, a break at the end of a message is cut off by templates and servers.
+        # Templates and servers cut off a break at the end of a message.
         assert kept.endswith('only.\\"\\"\\"') and shown.endswith('only."""')
     else:
-        # The model reads `"""\\n` as other words than `"""`: left there, it goes on in that line.
+        # The model reads a quote then newline as other than a closing quote; keep the newline.
         assert kept.endswith('\\"\\"\\"\\n') and shown.endswith('\\"\\"\\"\\n')
 
 
@@ -381,7 +377,6 @@ def test_a_long_value_that_is_finished_does_not_end_the_call(name):
     raw = json.dumps({"edits": [{"new_string": _module("first", 60), "old_string": "def step_1"}]})
     kept, shown = _opened(raw[:-4], name)
     assert kept == raw[:-4] and shown.endswith("def step_1") and "return value + 59" in shown
-    # Signs the format spells with two characters: what is shown still fits.
     _, shown = _opened('{"edits": [{"new_string": "' + 'a \\"b\\"\\n' * 2000, name)
     assert len(shown) > 2000
 
@@ -402,13 +397,10 @@ def test_a_call_cut_between_two_values_goes_on_from_the_last_one(cut, end):
     assert kept == text + end and shown.endswith("a.py" if end else "y = 2")
 
 
-# What the model sees of a long call
-
-
 @pytest.mark.parametrize("opens", ["cat > test_ledger.py <<'EOF'", "code = r'''"])
 @pytest.mark.parametrize("limit", [600, 4000])
 def test_the_line_that_opens_a_value_is_always_in_its_outline(opens, limit):
-    """Without it the model does not know that a heredoc or a quoted text is left to close."""
+    """Without the opening line the model does not know a heredoc or quote is left open."""
     checks = [f"check_{n} = run({n})  # one of many lines at the left edge" for n in range(300)]
     tests = [f"def test_{n}():\n    assert check_{n} == {n}\n" for n in range(60)]
     text = "\n".join([opens, *checks, *tests])
@@ -426,7 +418,6 @@ def test_a_long_value_keeps_an_outline_of_its_start():
     text = "\n".join(lines)
     short = cut_calls._in_short(text, 4000, True)
     assert len(short) <= 4000 and text.endswith(short[-2500:]) and "lines…]" not in short[-2500:]
-    # Every function written so far is there once, in order, with what is left out below it.
     names = [line for line in short.split("\n") if line.startswith("function ")]
     assert [name.split("  […")[0] for name in names] == [x for x in lines if x[:9] == "function "]
     assert names[0] == f"{lines[1]}  […13 lines…]"
@@ -456,7 +447,6 @@ def test_an_outline_the_model_copies_gets_into_no_file(go, finish):
     last = _pieces("edit_file", raw, [end], kept = cut_calls._up_to_its_break)[1]
     rest = raw[cut:end] + copied + '"}]}' * (finish != "length")
     payloads, _, ran = go([first, _reply("edit_file", rest, finish, "srv1"), last, _ANSWER])
-    # The lines that stand for others are gone, and the model goes on from before them.
     assert ran == [json.loads(raw)]
     shown = _open_text(payloads[2])
     assert shown.endswith("return value + 40\\n\\n\\n") and "lines…]" not in shown
@@ -490,7 +480,6 @@ def test_a_copied_outline_does_not_run_when_another_call_follows(go):
     raw = json.dumps({"command": "cat > a.py <<'EOF'\n" + _module("first", 60)})
     later = '{"command":"' + "echo later;" * 30 + '"}'
     copied = '\\n\\n\\ndef step_41(value: int) -> int:  […6 lines…]\\nEOF"}'
-    # The word that ends before the line breaks is written again after the copy is dropped.
     cut = raw.index("def step_40")
     first, last = _pieces("terminal", raw, [cut], kept = cut_calls._up_to_its_break)
     second = [_piece(copied, "terminal", "n0"), _piece(later, "terminal", "n1", 1)]
@@ -518,9 +507,6 @@ def test_functions_without_a_body_are_not_taken_for_code(ends):
     assert [call["function"]["arguments"] for call in calls] == [raw, later]
 
 
-# A call that writes its text again
-
-
 @pytest.mark.parametrize("name, field", [("python", "code"), ("terminal", "command")])
 def test_a_call_that_begins_again_runs_as_it_was_written_once(go, name, field):
     raw = json.dumps({field: _TWICE})
@@ -536,7 +522,6 @@ def test_a_file_that_begins_again_is_created_as_it_was_written_once(monkeypatch,
     _speak(monkeypatch, name)
     known = {"path": "a.py"} if order == "path first" else {}
     raw = json.dumps({**known, "edits": [{"old_string": "", "new_string": _TWICE}]})[:-40]
-    # Without its path the model is asked for that alone.
     path = [] if known else [_reply("edit_file", 'a.py"}', "tool_calls", "call_2")]
     payloads, events, ran = go([_reply("edit_file", raw, "length"), *path, _ANSWER])
     assert ran == [{"path": "a.py", "edits": [{"old_string": "", "new_string": _TESTED}]}]
@@ -581,26 +566,35 @@ def test_a_call_that_goes_round_in_a_circle_keeps_one_round(tmp_path, go):
     "arguments",
     [
         {"code": _module("first", 30)},
-        # The same few openings again and again, as pages and scripts have them.
+        # Real pages and scripts repeat openings without starting over.
         {
-            "code": '<div class="row">\n  <p>a</p>\n</div>\n<section class="b">\n  <p>c</p>\n</section>\n'
+            "code": _LONG
+            + '<div class="row">\n  <p>a</p>\n</div>\n<section class="b">\n  <p>c</p>\n</section>\n'
             * 30
         },
         {
-            "code": "with open(a) as f:\n    f.read()\nfor row in f:\n    pass\nif rows:\n    pass\n"
-            * 20
+            "code": _LONG
+            + "".join(
+                f"with open(a) as f:\n    f.read()\nfor row in f:\n    pass\nif rows:\n    pass\nshow({n})\n"
+                for n in range(60)
+            )
         },
-        # Parts with the same headings and another text in each.
         {
-            "code": "".join(
+            "code": _LONG
+            + "".join(
                 f"## Dish {n}\n\nIngredients:\n  - {n} eggs\n\nPreparation:\n  1. bake {n} minutes\n\n"
                 f"Nutrition:\n  - {n}0 kcal\n\n"
-                for n in range(1, 15)
+                for n in range(1, 40)
             )
         },
         {"code": "a sentence of a long text\n" * 90},
         {"code": ""},
-        {"path": "a", "edits": [{"old_string": _module("first"), "new_string": _module("second")}]},
+        {
+            "path": "a",
+            "edits": [{"old_string": _module("first", 30), "new_string": _module("second", 30)}],
+        },
+        {"code": _BEFORE_AND_AFTER},
+        {"code": _RULES * 2 + ".menu {"},
     ],
 )
 def test_a_call_that_only_goes_on_is_left_alone(arguments):
@@ -608,9 +602,7 @@ def test_a_call_that_only_goes_on_is_left_alone(arguments):
 
 
 def test_a_command_that_writes_two_files_alike_goes_on(go):
-    style = "".join(
-        f".{name} {{\n    color: red;\n}}\n" for name in ("container", "header", "footer", "button")
-    )
+    style = "".join(f".container-{n} {{\n    color: red;\n}}\n" for n in range(70))
     command = "".join(
         f"cat > {name}.html <<'EOF'\n<style>\n{style}</style>\n<p>{name}</p>\nEOF\n"
         for name in ("index", "about")
@@ -623,9 +615,6 @@ def test_a_command_that_writes_two_files_alike_goes_on(go):
     assert again.text == command.rstrip()
 
 
-# Where it cannot go on
-
-
 def test_a_call_the_server_cannot_go_on_with_leaves_its_text(monkeypatch, tmp_path, go):
     _speak(monkeypatch, "tagged", refuses = True)
     ls = _reply("terminal", '{"command":"ls"}', "tool_calls", "call_2")
@@ -633,7 +622,7 @@ def test_a_call_the_server_cannot_go_on_with_leaves_its_text(monkeypatch, tmp_pa
     assert len(payloads) == 3 and ran == [{"command": "ls"}]
     question, call, result = payloads[1]["messages"][-3:]
     assert question["content"] == _QUESTION["content"]
-    # An ordinary exchange: no message in the user's name, and arguments every template can render.
+    # No message in the user's name, and arguments every chat template can render.
     shown = json.loads(_json(call["tool_calls"][0]))["command"]
     assert _COMMAND.startswith(shown) and len(shown) < 260
     assert result["role"] == "tool" and result["tool_call_id"] == call["tool_calls"][0]["id"]
@@ -701,7 +690,6 @@ def test_a_call_that_hardly_grows_ends_the_run(tmp_path, go, brings, requests):
     payloads, _, ran = go([first, *(list(more) for _ in range(requests)), _ANSWER])
     last = [str(payload["messages"][-1]["content"]) for payload in payloads]
     noted = [text for text in last if _NOT_RUN in text]
-    # However long it went on, its text is kept.
     assert noted and not ran and "row 1 " in _saved(tmp_path, noted[0])
 
 
@@ -769,7 +757,6 @@ def test_written_is_the_long_value_or_the_arguments_as_they_stand():
         assert _COMMAND.startswith(cut_calls._opening(_RAW[:end])["command"])
     edit = json.dumps({"path": "a.py", "edits": [{"old_string": "", "new_string": _PAGE}]})
     assert _PAGE.startswith(cut_calls.written(edit[:2000]))
-    # What replaces a longer text is kept with it.
     replaced = {"edits": [{"old_string": "old " * 300, "new_string": "new " * 200}]}
     for many in ({"rows": [f"value {n}" for n in range(200)]}, replaced):
         raw = json.dumps(many)[:-4]

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A manifest dates copied snapshot files while refs/main still names the last verified success."""
-
 import json
 import subprocess
 import sys
@@ -102,8 +100,7 @@ def test_copy_layout_progress_uses_attested_download_commit(tmp_path, kind):
         assert before["ref"] == transferred["ref"] == _OLD
         assert before["new_exists"] is False
         assert transferred["new_exists"] is True
-        # Full copy-layout progress already has no snapshot-byte fallback. All
-        # three workers must nevertheless attest the revision that dates copies.
+        # All three workers must attest the revision that dates copies, even with no byte fallback.
         assert before["reading"]["complete_on_disk"] is False, before
         assert before["reading"]["completed_bytes"] == 0, before
         assert before["reading"]["downloaded_bytes"] == 0, before

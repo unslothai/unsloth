@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Decode-sized block FP8: act_quant fused into a narrow-N w8a8 GEMM (fp8_block_small_m_linear)."""
-
 import pytest
 import torch
 
@@ -22,7 +20,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _no_block_gemv(monkeypatch):
-    # The GEMV, which takes some decode shapes first, is tested in test_fp8_block_gemv.py.
+    # The GEMV takes some decode shapes first.
     monkeypatch.setattr(f, "_FP8_BLOCK_GEMV", False, raising = False)
 
 
@@ -85,10 +83,9 @@ def test_small_m_matches_main(monkeypatch, dtype, scale_dtype, N, K, M):
     ref = _oracle(X, q, s)
     split_k = f._small_m_config(M, N, K, X.device)[1]
     if split_k == 1:
-        # Same quantized operands and the same accumulation order as main.
         assert torch.equal(new, main)
     else:
-        # Only the fp32 sum order over K splits differs: bound is one output rounding plus fp32 sum error.
+        # Only the fp32 sum order over K splits differs.
         mag = torch.maximum(new.double().abs(), main.double().abs())
         k_blocks = K // 128
         bound = torch.finfo(dtype).eps * mag + 2 * k_blocks * torch.finfo(
@@ -131,7 +128,7 @@ def test_unsupported_layouts_fall_back():
 
 
 def test_pre_sm89_keeps_dequant_route(monkeypatch):
-    # Below sm89 FP8BlockQuantLinear returns the dequant + matmul result before the small-M branch.
+    # Below sm89 the dequant + matmul result returns before the small-M branch.
     q, s = _block_weight(1024, 4096)
     X = torch.randn(1, 2, 4096, device = "cuda", dtype = torch.bfloat16)
     monkeypatch.setattr(f, "_fp8_device_lacks_kernel", lambda device: True)
@@ -154,7 +151,7 @@ def test_grad_path_still_uses_autograd_function():
 
 
 def test_compiled_path_adds_no_graph_or_break():
-    # Compiled regions keep main's route: no break, and no recompile when M crosses the small-M bound.
+    # Compiled regions keep main's route: no recompile when M crosses the small-M bound.
     from torch._dynamo.utils import counters
 
     q, s = _block_weight(1024, 4096)

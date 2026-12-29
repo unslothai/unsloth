@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cosmos3 pipeline. The Cosmos guardrail safety checker is off by default; UNSLOTH_COSMOS3_SAFETY_CHECKER=1 turns it on."""
-
 from __future__ import annotations
 
 import contextlib
@@ -22,7 +20,12 @@ from loggers import get_logger
 from utils.utils import hf_env_offline
 
 from .video_color import sdr_image, tagged_rgb_kwargs
-from .video_frames import default_video_track, square_pixels
+from .video_frames import (
+    decoded_frames,
+    default_video_track,
+    frame_threads_first,
+    square_pixels,
+)
 
 logger = get_logger(__name__)
 
@@ -46,7 +49,6 @@ _BASE_SAFETY_CHECKER = {
 
 
 def is_cosmos3_listing(names: Iterable[str]) -> bool:
-    """Whether a Diffusers repo listing has Cosmos3's layout: a ``text_tokenizer/`` and no ``text_encoder/``."""
     names = list(names)
     return any(n.startswith("text_tokenizer/") for n in names) and not any(
         n.startswith("text_encoder/") for n in names
@@ -54,9 +56,7 @@ def is_cosmos3_listing(names: Iterable[str]) -> bool:
 
 
 def safety_checker_requested() -> bool:
-    """Whether the Cosmos guardrail runs. Off by default for every Cosmos3 checkpoint (OpenMDW 1.1 has no guardrail
-    clause; the model cards run it, so this departs from them by choice); UNSLOTH_COSMOS3_SAFETY_CHECKER=1 turns it
-    on, and the guardrail package, its gated weights and their access check then apply as before."""
+    """Cosmos guardrail is off by choice (OpenMDW 1.1 has no clause); UNSLOTH_COSMOS3_SAFETY_CHECKER=1 enables it."""
     return os.environ.get(SAFETY_CHECKER_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -68,7 +68,7 @@ def guardrail_installed() -> bool:
 
 
 def _cached_model_index(repo_id: str) -> Optional[dict]:
-    """The pipeline index from a local folder or the Hub cache; never the network."""
+    """Never uses the network."""
     path: Optional[Path] = None
     local = Path(repo_id).expanduser()
     if local.is_dir():
@@ -90,7 +90,6 @@ def _cached_model_index(repo_id: str) -> Optional[dict]:
 
 
 def checkpoint_enables_safety_checker(repo_id: str, index: Optional[dict] = None) -> bool:
-    """``enable_safety_checker`` from the model_index.json, else the base repo's shipped value; on when unknown."""
     if index is None:
         index = _cached_model_index(repo_id)
     if index is not None:
@@ -105,7 +104,6 @@ _TE_QUANT_UNSET = frozenset({"", "auto", "none", "off"})
 def load_request_refusal(
     family: str, kind: str, text_encoder_quant: Optional[str]
 ) -> Optional[str]:
-    """Refuse non-pipeline picks (no ``from_single_file``) and an explicit text-encoder precision (none exists)."""
     if kind != "pipeline":
         return (
             f"{family} loads only as its full Diffusers pipeline (nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge): "
@@ -121,11 +119,9 @@ def load_request_refusal(
 
 
 def guardrail_refusal(repo_id: str) -> Optional[str]:
-    """Why this load cannot start, or None: the safety checker was turned on and its package is missing."""
     if not safety_checker_requested() or guardrail_installed():
         return None
     from .cosmos_guardrail_install import manual_install_command
-
     return (
         f"{_CHECKER_ON} for '{repo_id}', and it needs NVIDIA's gated Cosmos guardrail. Install it with Install "
         f"guardrail on the Video page or run `{manual_install_command()}`, then {_GUARDRAIL_STEPS}"
@@ -133,10 +129,7 @@ def guardrail_refusal(repo_id: str) -> Optional[str]:
 
 
 def refresh_guardrail_import() -> bool:
-    """Point an already-imported Diffusers at a guardrail installed after it was imported, so no restart is needed.
-
-    Diffusers reads ``cosmos_guardrail``'s presence once at import, and a Cosmos pipeline module imported before the
-    install keeps a stub ``CosmosSafetyChecker`` that raises; the pipeline also gates its checks on that class."""
+    """Diffusers reads the guardrail's presence once at import and keeps a stub that raises."""
     importlib.invalidate_caches()
     if not guardrail_installed():
         return False
@@ -168,10 +161,9 @@ def refresh_guardrail_import() -> bool:
     return True
 
 
-# Small files the guardrail fetches on its first build (blocklist/*, face_blur_filter/*); all of them gated.
 GUARDRAIL_PROBE_FILES = ("blocklist/custom/branding", "face_blur_filter/Resnet50_Final.pth")
 _PROBE_TIMEOUT_S = 10.0
-# A granted probe is remembered per token, so the route's check and the load's own one send one request.
+# A granted probe is remembered per token, so the route's check and the load's own send one request.
 _PROBE_OK_TTL_S = 60.0
 _probe_ok: dict[str, float] = {}
 _probe_lock = threading.Lock()
@@ -202,11 +194,7 @@ def guardrail_access_preflight(
     *,
     local_files_only: bool = False,
 ) -> Optional[str]:
-    """Refusal for a load whose guardrail weights this token cannot fetch, checked before any model download.
-
-    Only when the safety checker was turned on and its package is present. One metadata request on a small gated
-    guardrail file with the load's token (None = the ambient login). Only a 401 / 403 refuses: a cached guardrail,
-    offline mode and network errors all let the load go on as before."""
+    """Only a 401 / 403 refuses; cached weights, offline mode and network errors let the load go on."""
     if not safety_checker_requested() or not guardrail_installed():
         return None
     if local_files_only or hf_env_offline() or _guardrail_cached():
@@ -244,7 +232,6 @@ def guardrail_access_preflight(
 
 
 def guardrail_access_refusal(repo_id: str, exc: BaseException) -> Optional[str]:
-    """The load error for a gated-repo refusal of the guardrail's own weights, else None."""
     from .diffusion import _HUB_REPO_RE, _gated_in_chain
 
     gated = _gated_in_chain(exc)
@@ -275,14 +262,13 @@ def _token_bound(download: Any) -> Any:
 
 @contextlib.contextmanager
 def guardrail_hub_token(token: Any):
-    """cosmos_guardrail downloads without a token argument; a permanent wrapper sends this load's token from a
-    context variable, so overlapping loads never share one. None keeps the ambient login."""
+    """cosmos_guardrail takes no token argument; a context variable keeps overlapping loads' tokens apart."""
     if isinstance(token, str):
         token = token.strip() or None
     module = None
     if token is not None:
         try:
-            # Written out (GUARDRAIL_PACKAGE twice) so the risky-loader lint sees a fixed module.
+            # Written out so the risky-loader lint sees a fixed module.
             module = importlib.import_module("cosmos_guardrail.cosmos_guardrail")
             with _wrap_lock:
                 if not getattr(module.snapshot_download, "_unsloth_load_token", False):
@@ -300,7 +286,6 @@ def guardrail_hub_token(token: Any):
 
 
 def pipeline_kwargs(repo_id: str, index: Optional[dict] = None) -> dict[str, Any]:
-    """``from_pretrained`` kwargs: no sound tokenizer; the safety checker set explicitly, off unless requested."""
     kwargs: dict[str, Any] = dict.fromkeys(NONE_COMPONENTS)
     if safety_checker_requested():
         try:
@@ -326,8 +311,7 @@ def pipeline_kwargs(repo_id: str, index: Optional[dict] = None) -> dict[str, Any
 
 
 def install_untiled_encode(pipe: Any, logger: Any = None) -> bool:
-    """Run ``pipe.vae.encode`` untiled, tiled only on out-of-memory: every step attends to the encoded i2v clip,
-    so tiling's small shift grows across it (Nano i2v vs diffusers: 24.7 dB tiled)."""
+    """Encodes untiled, tiled only on OOM: every step attends to the i2v clip, so tiling's small shift grows."""
     vae = getattr(pipe, "vae", None)
     encode = getattr(vae, "encode", None)
     if vae is None or not callable(encode):
@@ -349,7 +333,7 @@ def install_untiled_encode(pipe: Any, logger: Any = None) -> bool:
                 raise
         finally:
             vae.use_tiling = tiling
-        # Retried outside the handler so the failed attempt's tensors (held by the traceback) are gone first.
+        # Retried outside the handler so the failed attempt's tensors are freed first.
         import torch
 
         torch.cuda.empty_cache()
@@ -366,14 +350,13 @@ def install_untiled_encode(pipe: Any, logger: Any = None) -> bool:
     return True
 
 
-# Wan@16x seam audit floor (test_vae_tile_geometry): >= 4-latent overlaps, >= 8-latent edge tiles.
+# Wan@16x seam audit floor, in latents (test_vae_tile_geometry).
 _MIN_OVERLAP_LATENTS = 4
 _MIN_EDGE_LATENTS = 8
 
 
 def seam_safe_tile(length: int, tile: int, stride: int) -> tuple[int, int]:
-    """(tile, stride) latents over ``length`` whose last tile keeps >= 8 latents: stock when it does, else the smallest
-    tile (up to 8 past stock) with the largest stride that does; stock if none."""
+    """Picks (tile, stride) in latents whose last tile keeps >= 8 latents; stock if none does."""
     if length <= tile:
         return tile, stride
     for t in range(tile, min(length - 1, tile + 8) + 1):
@@ -385,7 +368,7 @@ def seam_safe_tile(length: int, tile: int, stride: int) -> tuple[int, int]:
 
 @contextlib.contextmanager
 def seam_safe_tile_strides(pipe: Any, height: int, width: int):
-    """Tiles for this canvas while tiling runs: stock Wan@16x tiles leave a 4-latent edge tile at 480 / 832 px."""
+    """Stock Wan@16x tiles leave a 4-latent edge tile at 480 / 832 px."""
     vae = getattr(pipe, "vae", None)
     keys = (
         ("tile_sample_min_height", "tile_sample_stride_height"),
@@ -409,19 +392,19 @@ def seam_safe_tile_strides(pipe: Any, height: int, width: int):
             setattr(vae, stride_key, stride)
 
 
-# Same caps as a MiniMax-H3 reference video and a keyframe image: 15 s of source, 4096 px a side.
 CONTINUATION_MAX_SECONDS = 15.0
 CONTINUATION_MAX_SIDE = 4096
 
 
 def _upright(image: Any, frame: Any) -> Any:
-    # PyAV's rotation is counterclockwise degrees, the same sense as PIL's rotate (matches ffmpeg autorotate).
+    # PyAV's rotation is counterclockwise degrees, the same sense as PIL's rotate.
     rotation = int(getattr(frame, "rotation", 0) or 0) % 360
     return image.rotate(rotation, expand = True) if rotation else image
 
 
+@frame_threads_first
 def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) -> list:
-    """Drop or duplicate whole frames by presentation time for even VFR spacing; no-op at fps."""
+    """Drops or duplicates whole frames by presentation time; no-op at fps."""
     import collections
     import math
 
@@ -457,7 +440,7 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
                 next_target += 1
 
         try:
-            for index, frame in enumerate(container.decode(video = track)):
+            for index, frame in enumerate(decoded_frames(container, stream)):
                 decoded = index + 1
                 stamp = frame.time if frame.time is not None else index / source_fps
                 if origin is None:
@@ -501,7 +484,7 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
 
 
 def fit_continuation_frames(frames: list, width: int, height: int) -> list:
-    """The pipeline resizes onto the canvas itself, so a clip already at the canvas aspect passes through untouched."""
+    """The pipeline resizes onto the canvas itself, so a clip at its aspect passes through."""
     if not frames:
         return frames
     src_w, src_h = frames[0].size

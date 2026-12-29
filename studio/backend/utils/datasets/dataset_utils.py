@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dataset utilities for format detection, conversion, and template application. Entry points: check_dataset_format (lightweight check whether manual mapping is needed, for the frontend), format_dataset (detects and normalizes dataset formats) and format_and_template_dataset (end-to-end processing with chat template). Internal utilities live in format_detection, format_conversion, chat_templates, vlm_processing, data_collators and model_mappings."""
-
 import inspect
 
 from .format_detection import (
@@ -55,135 +53,11 @@ from .cells import (
 from .raw_text import prepare_raw_text_dataset
 from .pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 from .vlm_processing import generate_smart_vlm_instruction
-from .data_collators import DeepSeekOCRDataCollator, VLMDataCollator
+from .data_collators import DeepSeekOCRDataCollator
 from .model_mappings import TEMPLATE_TO_MODEL_MAPPER
 from loggers import get_logger
 
 logger = get_logger(__name__)
-
-
-def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
-    """check whether frontend column mapping is required without processing the dataset."""
-    columns = (
-        list(dataset.column_names)
-        if hasattr(dataset, "column_names")
-        else list(next(iter(dataset)).keys())
-    )
-
-    multimodal_info = detect_multimodal_dataset(dataset)
-    is_audio = multimodal_info.get("is_audio", False)
-
-    audio_fields = {
-        "is_audio": is_audio,
-        "detected_audio_column": multimodal_info.get("detected_audio_column"),
-        "detected_speaker_column": multimodal_info.get("detected_speaker_column"),
-    }
-
-    if is_vlm:
-        vlm_structure = detect_vlm_dataset_structure(dataset)
-        requires_mapping = vlm_structure["format"] == "unknown"
-
-        warning = None
-        if requires_mapping:
-            img_col = vlm_structure.get("image_column")
-            txt_col = vlm_structure.get("text_column")
-            missing = []
-            if not img_col:
-                missing.append("image")
-            if not txt_col:
-                missing.append("text")
-            if missing:
-                warning = (
-                    f"Could not auto-detect {' or '.join(missing)} column. "
-                    "Please assign image and text columns manually."
-                )
-
-        return {
-            "requires_manual_mapping": requires_mapping,
-            "detected_format": vlm_structure["format"],
-            "columns": columns,
-            "suggested_mapping": None,
-            "detected_image_column": vlm_structure.get("image_column"),
-            "detected_text_column": vlm_structure.get("text_column"),
-            "is_image": multimodal_info["is_image"],
-            "multimodal_columns": multimodal_info.get("multimodal_columns"),
-            "warning": warning,
-            **audio_fields,
-        }
-
-    if is_audio:
-        detected_audio = multimodal_info.get("detected_audio_column")
-        detected_text = multimodal_info.get("detected_text_column")
-        needs_mapping = not detected_audio or not detected_text
-        return {
-            "requires_manual_mapping": needs_mapping,
-            "detected_format": "audio",
-            "columns": columns,
-            "suggested_mapping": None,
-            "detected_image_column": None,
-            "detected_text_column": multimodal_info.get("detected_text_column"),
-            "is_image": False,
-            "multimodal_columns": multimodal_info.get("audio_columns"),
-            **audio_fields,
-        }
-
-    detected = detect_dataset_format(dataset)
-
-    if detected["format"] == "unknown":
-        heuristic_mapping = detect_custom_format_heuristic(dataset)
-        if heuristic_mapping:
-            return {
-                "requires_manual_mapping": False,
-                "detected_format": "custom_heuristic",
-                "columns": columns,
-                "suggested_mapping": heuristic_mapping,
-                "detected_image_column": None,
-                "detected_text_column": None,
-                "is_image": multimodal_info["is_image"],
-                "multimodal_columns": multimodal_info.get("multimodal_columns"),
-                **audio_fields,
-            }
-        elif is_pretokenized_dataset(dataset):
-            return {
-                "requires_manual_mapping": False,
-                "detected_format": PRETOKENIZED_FORMAT,
-                "columns": columns,
-                "suggested_mapping": None,
-                "detected_image_column": None,
-                "detected_text_column": None,
-                "is_image": multimodal_info["is_image"],
-                "multimodal_columns": multimodal_info.get("multimodal_columns"),
-                **audio_fields,
-            }
-        else:
-            return {
-                "requires_manual_mapping": True,
-                "detected_format": "unknown",
-                "columns": columns,
-                "suggested_mapping": None,
-                "detected_image_column": None,
-                "detected_text_column": None,
-                "is_image": multimodal_info["is_image"],
-                "multimodal_columns": multimodal_info.get("multimodal_columns"),
-                "warning": (
-                    f"Could not auto-detect column roles for columns: {columns}. "
-                    "Please assign roles manually, or use AI Assist."
-                ),
-                **audio_fields,
-            }
-
-    return {
-        "requires_manual_mapping": False,
-        "detected_format": detected["format"],
-        "columns": columns,
-        "suggested_mapping": None,
-        "detected_image_column": None,
-        "detected_text_column": None,
-        "chat_column": detected.get("chat_column"),
-        "is_image": multimodal_info["is_image"],
-        "multimodal_columns": multimodal_info.get("multimodal_columns"),
-        **audio_fields,
-    }
 
 
 # Normalise any format-specific role to canonical chatml (user/assistant/system)
@@ -291,7 +165,6 @@ def _apply_template_mapping(
     meta: dict,
     batch_size: int = 1000,
 ):
-    """Apply advisor-driven mapping for non-conversational datasets: groups columns by assigned role (system/user/assistant), concatenates values within each role into one message, and injects an optional system prompt ahead of any system column. Label mapping converts integer labels to human-readable strings. Returns a dataset with a single 'conversations' column."""
     system_prompt = meta.get("__system_prompt", "")
     label_mapping = meta.get("__label_mapping", {})  # {col: {int_str: label_str}}
 
@@ -1004,7 +877,7 @@ def format_and_template_dataset(
     prefer_native_alpaca = False,
     seed = 3407,
 ):
-    """Combines format_dataset and apply_chat_template_to_dataset, for UI workflows where one call does everything. custom_prompt_template is retained for signature compatibility; non-None values are rejected because Studio cannot persist a matching inference template. vlm_instruction overrides every row's prompt; vlm_fallback_instruction is used only when the split has no per-row question column (a separate eval split passes the training prompt there). Returns {dataset (with a 'text' column), detected_format, final_format, success, requires_manual_mapping, warnings, errors, summary}."""
+    """Non-None custom_prompt_template is rejected: Studio cannot persist a matching inference template."""
     from .tokenizer_fingerprint import install_tokenizer_fingerprint
 
     install_tokenizer_fingerprint()
@@ -1460,7 +1333,9 @@ def format_and_template_dataset(
             warnings.append("Dataset already in standard VLM messages format")
 
         try:
-            require_own_message_images(dataset)
+            require_own_message_images(
+                dataset, videos_checked = vlm_structure["format"] in ("vlm_messages", "video_text")
+            )
         except Exception as e:
             errors.append(f"Failed to read the images of VLM messages rows: {e}")
             return {

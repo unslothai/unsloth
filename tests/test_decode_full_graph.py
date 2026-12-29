@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Whole-step CUDA-graph decode (UNSLOTH_DECODE_CUDA_GRAPHS_FULL=1): the attention cores are captured
-too, over a power-of-two span of cache rows with a device-side keep mask. Teacher-forced logits
-match the eager step to bf16 summation-order noise, every step after the first is one replay,
-spans re-capture as the cache fills, and sliding-window models keep the segmented capture."""
-
 import os
 
 os.environ.setdefault("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
@@ -18,16 +13,15 @@ import unsloth  # noqa: F401  (must precede transformers)
 import torch
 
 import unsloth.models._decode_graphs as G
-from tests.test_decode_cuda_graphs import MODELS, PROMPTS, _causal, _load
+from tests.test_decode_cuda_graphs import MODELS, PROMPTS, _causal, _load, same_length
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 
 
 def _forced(model, enc, tokens, enabled, full, monkeypatch):
-    """Logits of every decode step with the next tokens forced (so arms see the same inputs)."""
     monkeypatch.setattr(G, "ENABLED", enabled)
     monkeypatch.setattr(G, "FULL", full)
-    ids, mask = enc.input_ids, enc.attention_mask
+    ids, mask = enc["input_ids"], enc["attention_mask"]
     with torch.inference_mode():
         out = model(input_ids = ids, attention_mask = mask, use_cache = True, return_dict = True)
         past, logits = out.past_key_values, [out.logits[:, -1].float().cpu()]
@@ -56,7 +50,7 @@ def _kl(p_logits, q_logits):
 @pytest.mark.parametrize("load_in_4bit", [False, True])
 @pytest.mark.parametrize("bsz", [1, 4])
 def test_full_graph_matches_eager(name, load_in_4bit, bsz, monkeypatch):
-    monkeypatch.setattr(G, "FULL_MAX_BSZ", 8)  # the batched whole-step path too
+    monkeypatch.setattr(G, "FULL_MAX_BSZ", 8)
     model, tok = _load(name, load_in_4bit)
     enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda")
     g = torch.Generator().manual_seed(0)
@@ -66,24 +60,23 @@ def test_full_graph_matches_eager(name, load_in_4bit, bsz, monkeypatch):
     full = _forced(model, enc, tokens, True, True, monkeypatch)
     stats = G.stats(_causal(model))
     assert stats["disabled"] is None, stats
-    # Non-eager steps are whole-step replays; eager steps are the first fill and cache growth.
+    # Eager steps are only the first fill and cache growth.
     replays = stats["replays"] - before.get("replays", 0)
     eager_steps = stats["eager_steps"] - before.get("eager_steps", 0)
     assert replays + eager_steps == tokens.shape[1] - 1, stats
     assert eager_steps <= 3, stats
-    # 300 steps from a short prompt cross the 256-row span: at least two spans captured.
+    # 300 steps cross the 256-row span, so at least two spans are captured.
     assert stats["captures"] - before.get("captures", 0) >= 2, stats
     assert torch.isfinite(full).all()
     assert _kl(eager, full) < 1e-3
-    # Summation-order noise only: a few bf16 ulps on average (tiny random models have tiny logits).
+    # Allows summation-order noise of a few bf16 ulps.
     assert float((eager - full).abs().mean()) < 0.02 * float(eager.abs().mean())
 
 
 @cuda
 def test_full_and_segmented_graphs_coexist(monkeypatch):
-    """Toggling FULL between generations: each mode keeps its own graphs; segmented stays bitwise."""
     model, tok = _load(MODELS[0], False)
-    enc = tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda"))
     g = torch.Generator().manual_seed(1)
     tokens = torch.randint(10, 1000, (2, 40), generator = g).cuda()
     monkeypatch.setattr(G, "FULL_MAX_BSZ", 8)
@@ -98,7 +91,6 @@ def test_full_and_segmented_graphs_coexist(monkeypatch):
 
 @cuda
 def test_full_graph_generate_and_lora(monkeypatch):
-    """generate() with LoRA adapters: one capture per span, replays, finite logits close to eager."""
     model, tok = _load(MODELS[1], False, lora = True)
     enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
 
@@ -117,7 +109,7 @@ def test_full_graph_generate_and_lora(monkeypatch):
     stats = G.stats(_causal(model))
     assert stats["disabled"] is None, stats
     assert stats["replays"] - before.get("replays", 0) == 40 - 2
-    # Greedy tokens may part on a near-tie; from the first divergence on, compare logits only.
+    # Greedy tokens may split on near-ties: compare logits.
     assert _kl(eager[:5], full[:5]) < 1e-3
 
 
@@ -127,11 +119,10 @@ def test_full_span_policy(monkeypatch):
     assert G._full_span(model, 1, 512) == 256
     assert G._full_span(model, 256, 512) == 256
     assert G._full_span(model, 257, 512) == 512
-    assert G._full_span(model, 600, 768) == 768  # capped at the cache rows
+    assert G._full_span(model, 600, 768) == 768
     assert G._full_span(model, 1025, 4096) == 2048
     model.config.sliding_window = 4096
     assert G._full_span(model, 10, 2048) == 256
-    # A window shorter than the cache: the segmented capture slices it eagerly.
     assert G._full_span(model, 10, 8192) is None
     model.config.sliding_window = None
     assert G._full_span(model, 10, 512, bsz = 2) is None
@@ -144,9 +135,8 @@ def test_full_span_policy(monkeypatch):
 
 @cuda
 def test_batched_default_stays_bitwise(monkeypatch):
-    """FULL on, default FULL_MAX_BSZ: a batch of 2 runs the segmented capture, bit for bit eager."""
     model, tok = _load(MODELS[0], False)
-    enc = tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda"))
     tokens = torch.randint(10, 1000, (2, 30), generator = torch.Generator().manual_seed(2)).cuda()
     eager = _forced(model, enc, tokens, False, False, monkeypatch)
     full = _forced(model, enc, tokens, True, True, monkeypatch)

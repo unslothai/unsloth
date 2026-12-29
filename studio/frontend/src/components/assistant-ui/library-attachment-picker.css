@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-/* Wider than the content so the overflow clip keeps the cards' shadows; padding realigns them. */
+/* Unclips shadows. */
 .library-pick-scroll {
 	margin-left: calc(-6px * var(--ui-space-scale, 1));
 	margin-right: calc(-24px * var(--ui-space-scale, 1));
 }
-/* Native bar hidden, as in Settings: !important beats the Windows rule restoring scrollbar-width. */
+/* !important beats the Windows scrollbar-width rule. */
 .library-pick-list {
 	padding-left: calc(6px * var(--ui-space-scale, 1));
 	padding-top: calc(4px * var(--ui-space-scale, 1));

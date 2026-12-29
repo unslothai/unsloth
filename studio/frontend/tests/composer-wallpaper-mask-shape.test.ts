@@ -116,7 +116,7 @@ test("every holiday scene keeps the mask", () => {
 test("the cover paints exactly what the mask hides: header, composer box with round top corners, strip below it", () => {
   const decl = (name: string) => coverRule.match(new RegExp(`${name}:([^;]*);`))?.[1].replace(/\s+/g, " ").trim() ?? "";
   const split = (value: string) => value.split(/,(?![^(]*\))(?![^(]*\([^()]*\)[^(]*\))/).map((v) => v.trim());
-  assert.equal(coverRule.match(/(?:linear|radial)-gradient\(/g)?.length, 6);
+  assert.equal(coverRule.match(/(?:linear|radial)-gradient\(/g)?.length, 5);
   const position = split(decl("background-position"));
   assert.deepEqual(position, [
     "0 0",
@@ -127,12 +127,32 @@ test("the cover paints exactly what the mask hides: header, composer box with ro
     "0 100%",
   ]);
   const image = decl("background-image");
-  assert.match(image, /^linear-gradient\(to bottom, var\(--background\) var\(--thread-header-offset, -1\.5rem\), transparent\)/);
-  assert.match(decl("--cover-header"), /^calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)$/);
+  assert.match(image, /^var\(--chat-header-fade-fill\),/);
+  assert.equal(
+    decl("--cover-header"),
+    "calc(var(--thread-header-offset, calc(-1 * var(--chat-header-fade-tail))) + var(--chat-header-fade-tail))",
+  );
   assert.match(image, /radial-gradient\(circle at 100% 100%, var\(--background\) var\(--cover-radius\), transparent calc\(var\(--cover-radius\) \+ 1px\)\)/);
   assert.match(image, /radial-gradient\(circle at 0 100%, var\(--background\) var\(--cover-radius\), transparent calc\(var\(--cover-radius\) \+ 1px\)\)/);
   assert.match(decl("background-size"), /^calc\(100% - min\(var\(--thread-scrollbar-gutter, 10px\), var\(--classic-scrollbar-width, 0px\)\)\)/, "a classic scrollbar stays visible");
   assert.equal(decl("background-repeat"), "no-repeat");
+});
+
+test("the header mask hides exactly what the painted fade covers, stop for stop", () => {
+  const fill = css.match(/--chat-header-fade-fill: linear-gradient\(([\s\S]*?)\n {2}\);/)?.[1] ?? "";
+  const painted = [
+    [24, 100],
+    ...[...fill.matchAll(/var\(--background\) (\d+)%, transparent\) (\d+)%/g)].map((m) => [+m[2], +m[1]]),
+    [100, 0],
+  ];
+  assert.match(fill, /var\(--background\) 24%,/);
+  assert.deepEqual(painted, [[24, 100], [38, 95], [52, 75], [75, 22], [90, 4], [100, 0]]);
+  const stops = css.match(/--thread-header-mask-stops:([\s\S]*?);/)?.[1] ?? "";
+  const masked = [...stops.matchAll(/(transparent|#000|rgb\(0 0 0 \/ (\.\d+)\)) (?:calc\(var\(--thread-fade-end\) - (\.\d+)|var\(--thread-fade-end\))/g)].map((m) => [
+    Math.round(100 - Number(m[3] ?? 0) * 100),
+    Math.round(100 - (m[1] === "transparent" ? 0 : Number(m[2] ?? 1)) * 100),
+  ]);
+  assert.deepEqual(masked, painted);
 });
 
 test("the cover gets the measured scrollbar gutter wherever the viewport does: the property does not inherit", () => {

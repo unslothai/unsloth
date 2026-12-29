@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/models/local keeps per-file and per-name verdicts across requests: the listing must stay
-identical to an uncached scan, notice every add / remove / rewrite, and skip repeated work."""
+"""The cached listing must stay identical to an uncached scan."""
 
 from __future__ import annotations
 

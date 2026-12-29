@@ -195,14 +195,17 @@ export function readNotebook(text: string): Notebook {
 }
 
 const OUTPUT_TEXT = 20_000;
+const OBJECT_NAME = /^\s*(?:<[^\n]*(?: object| at 0x[\da-f]+)>\s*)?$/i;
+const PLAYER = /<(audio|video)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;
 
-export function notebookText(text: string): string {
+export function notebookText(text: string, htmlText: (html: string) => string): string {
   const { cells, language, truncated } = readNotebook(text);
   const blocks = cells.flatMap(({ kind, source, count, outputs }) => {
     if (kind !== "code") return source.trim() ? [source.replace(/\/notebook-picture\/[^)\s"']*/g, "")] : [];
     const shown = outputs.map((output) => {
       if (output.kind === "image") return "[picture]";
-      const printed = output.kind === "html" ? output.text || output.html.replace(/<[^>]*>/g, " ") : output.text;
+      const named = output.kind === "html" && OBJECT_NAME.test(output.text);
+      const printed = (named && htmlText(output.html.replace(PLAYER, ""))) || output.text;
       return printed.length > OUTPUT_TEXT ? `${printed.slice(0, OUTPUT_TEXT)}\n[Output cut here.]` : printed;
     });
     return [

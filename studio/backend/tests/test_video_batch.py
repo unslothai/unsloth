@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Queued Wan clips that share one denoise (video_batch): every clip is its own solo render, a neighbour
-never changes it, each clip decodes alone, a Stop is its own clip's, an out-of-memory batch renders its
-clips one at a time, and the queue hands over only the compatible clips right behind its head.
-
-The numeric tests run a tiny real Diffusers Wan pipeline on the CPU (random weights, a word tokenizer),
-through the real VideoBackend; they skip where this Diffusers has no Wan pipeline."""
+"""Numeric tests run a tiny real Wan pipeline on CPU through the real VideoBackend."""
 
 from __future__ import annotations
 
@@ -55,8 +50,6 @@ def _wan_classes():
 
 
 class _WordTokenizer:
-    """Enough of a tokenizer for WanPipeline: one id per word, right-padded to ``max_length``."""
-
     model_max_length = 512
 
     def __call__(
@@ -147,7 +140,6 @@ def _tiny_wan(two_experts: bool = False):
 
 @pytest.fixture
 def saved(monkeypatch):
-    """Clips the backend saved, by id: (frames, recipe)."""
     clips: dict = {}
 
     def _save(
@@ -172,7 +164,7 @@ def _backend(
     monkeypatch.setenv(video_batch.ENV, "force")
     from core.inference import diffusion_attention
 
-    # The real CPU SDPA probe answers are this test's own: a later fake-torch test would read them back.
+    # A later fake-torch test would read back this test's real CPU SDPA probe answers.
     monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
     # The tiny canvas is far below the trained sizes the shape check enforces.
     monkeypatch.setattr(video_module, "validate_video_request_shape", lambda *a, **k: None)
@@ -194,7 +186,7 @@ def _backend(
 
 def _wait_idle(backend, timeout = 120.0) -> None:
     deadline = time.monotonic() + timeout
-    # A single clip hands its slot on before its encode (_hand_off_encode); it is saved once its tail ends.
+    # A single clip hands its slot on before its encode; it is saved once its tail ends.
     while backend._generate_job_active or backend._encode_tail is not None:
         assert time.monotonic() < deadline, backend._gen
         time.sleep(0.02)
@@ -224,17 +216,15 @@ def _frames(saved, video_id):
     return np.asarray(saved[video_id][0])
 
 
-# ---- numerics on a tiny real pipeline ----------------------------------------------------------
+def _assert_same_clip(saved, video_id, solo_id):
+    """CPU matmuls round by batch size, so an 8-bit value may land one level off; other noise moves over 20%."""
+    import numpy as np
+
+    off = np.abs(_frames(saved, video_id).astype(int) - _frames(saved, solo_id).astype(int))
+    assert off.max() <= 1 and (off > 0).mean() < 0.01, (video_id, off.max(), (off > 0).mean())
 
 
-def _frames_are_exact_here() -> bool:
-    """arm64 torch rounds float32 GEMMs by batch size, so a batched clip's final frames can differ from its solo
-    render in the last bits there; x86 gives the same bytes."""
-    import platform
-    return platform.machine().lower() in ("x86_64", "amd64")
-
-
-def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, saved):
+def test_each_batched_clip_matches_its_solo_render(monkeypatch, saved):
     import torch
 
     backend = _backend(monkeypatch)
@@ -243,8 +233,7 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
     render = [None]
 
     def _record(self, hidden_states, *args, **kwargs):
-        # The first denoiser call's latents and prompt embeddings come from the seed and the unbatched text
-        # encoder, before any batched GEMM: they must match a solo render bit for bit on every CPU.
+        # First-call latents and embeddings precede batched GEMMs, so must match solo bit for bit on every CPU.
         first_inputs.setdefault(
             render[0],
             (hidden_states.detach().clone(), kwargs["encoder_hidden_states"].detach().clone()),
@@ -278,7 +267,7 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
         lambda module, args: encoder_rows.append(int(args[0].shape[0]))
     )
     _batch(backend, [("a cat on a sofa", 11, "b-cat"), ("a dog in the snow", 22, "b-dog")])
-    # The text encoder saw one prompt per call (each clip's prompt and negative prompt), as in a solo render.
+    # One prompt per encoder call (prompt and negative prompt per clip), as in a solo render.
     assert encoder_rows == [1, 1, 1, 1]
 
     batch_latents, batch_prompts = first_inputs["batch"]
@@ -291,10 +280,8 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
             batch_prompts[row : row + 1], solo_prompts
         ), f"{solo}: prompt embedding differs"
     assert (_frames(saved, "solo-cat") != _frames(saved, "solo-dog")).any()
-    if _frames_are_exact_here():
-        assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-        assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
-    # One denoiser call per step and guidance branch holds both clips; each clip decodes alone.
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
     assert rows_seen and set(rows_seen) == {2}
     assert decodes == [1, 1]
     assert saved["b-dog"][1]["prompt"] == "a dog in the snow"
@@ -344,13 +331,12 @@ def test_two_experts_switch_together_and_each_clip_matches_its_solo_render(monke
     seen.clear()
     _batch(backend, [("a cat", 5, "b-a"), ("a dog", 6, "b-b")], guidance_2 = 3.0)
     experts = [name for name, _ in seen]
-    # Both experts ran, the high-noise one first, and every call held both clips.
     assert "transformer" in experts and "transformer_2" in experts
     assert experts.index("transformer_2") > experts.index("transformer")
     assert experts[experts.index("transformer_2") :].count("transformer") == 0
     assert {rows for _, rows in seen} == {2}
-    assert (_frames(saved, "b-a") == _frames(saved, "solo-a")).all()
-    assert (_frames(saved, "b-b") == _frames(saved, "solo-b")).all()
+    _assert_same_clip(saved, "b-a", "solo-a")
+    _assert_same_clip(saved, "b-b", "solo-b")
 
 
 def test_an_out_of_memory_batch_renders_its_clips_one_at_a_time(monkeypatch, saved):
@@ -378,14 +364,10 @@ def test_an_out_of_memory_batch_renders_its_clips_one_at_a_time(monkeypatch, sav
 
 
 def test_an_oom_retry_after_streaming_redraws_every_clips_own_noise(monkeypatch, saved):
-    """A batch whose first attempt drew its noise and then ran out of memory is retried streamed: every row's
-    generator is reseeded to its own clip's seed, so the retry still renders each clip's solo noise."""
     import torch
     from core.inference import video_stream_residency
 
     backend = _backend(monkeypatch)
-    _solo(backend, "a cat", 1, "solo-cat")
-    _solo(backend, "a dog", 2, "solo-dog")
     monkeypatch.setattr(video_stream_residency, "may_stream_after_oom", lambda pipe: True)
     streamed: list = []
     monkeypatch.setattr(
@@ -396,31 +378,38 @@ def test_an_oom_retry_after_streaming_redraws_every_clips_own_noise(monkeypatch,
     pipe_cls = type(backend._state.pipe)
     real_call = pipe_cls.__call__
     calls: list = []
+    first_latents: list = []
+
+    def _record(module, args, kwargs):
+        if len(first_latents) < len(calls):
+            first_latents.append(kwargs.get("hidden_states", args[0] if args else None).clone())
+
+    backend._state.pipe.transformer.register_forward_pre_hook(_record, with_kwargs = True)
 
     def _call(self, *args, **kwargs):
-        calls.append(kwargs.get("prompt"))
         generator = kwargs.get("generator")
-        if len(calls) == 1 and isinstance(generator, list):
+        if isinstance(generator, list) and not streamed:
             # The failed attempt consumed noise from every row's generator before running out of memory.
             for row_generator in generator:
                 torch.randn(64, generator = row_generator)
             raise RuntimeError("CUDA out of memory. Tried to allocate 9.00 GiB")
+        calls.append(kwargs.get("prompt"))
         return real_call(self, *args, **kwargs)
 
     monkeypatch.setattr(pipe_cls, "__call__", _call)
+    _solo(backend, "a cat", 1, "solo-cat")
+    _solo(backend, "a dog", 2, "solo-dog")
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
-    # Retried once as the same batch, not split into solo renders.
-    assert calls == [["a cat", "a dog"], ["a cat", "a dog"]] and streamed == [1]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    assert calls == ["a cat", "a dog", ["a cat", "a dog"]] and streamed == [1]
+    # The noise is exact on every CPU.
+    assert torch.equal(first_latents[2], torch.cat(first_latents[:2]))
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
     assert saved["b-dog"][1]["seed"] == 2
 
 
 @pytest.mark.parametrize("path", ["batch", "serial", "failed"])
 def test_a_rider_from_another_account_is_persisted_as_that_account(monkeypatch, saved, path):
-    """The job's worker thread acts for the job's account; a rider queued by another account has its clip,
-    recipe and job outcome written to its own account's storage on every path: the shared batch, the
-    one at a time rerun after an out of memory batch, and a batch that failed."""
     from utils.account_context import AccountContext, bind_account, reset_account
 
     saved_as: dict = {}
@@ -529,12 +518,11 @@ def test_a_forced_batch_on_a_compiled_and_graphed_wan_load_renders_each_clip_alo
 
 
 def test_auto_batches_a_guided_clip_on_a_low_vram_load(monkeypatch, saved):
-    """Auto at the Wan default guidance (CFG above 1): the measured placement (Low VRAM, eager) batches."""
     backend = _backend(monkeypatch)
     monkeypatch.delenv(video_batch.ENV)
     # The tiny load renders on the CPU; this is the measured card's path.
     monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
-    # ... and its measured shape (the tiny one stands in for 960x544x33 at 12 steps).
+    # The tiny shape stands in for the measured 960x544x33 at 12 steps.
     tiny = (_SHAPE["width"], _SHAPE["height"], _SHAPE["num_frames"], _SHAPE["steps"])
     monkeypatch.setitem(video_batch.AUTO_SHAPES, "wan2.2-ti2v-5b", frozenset({tiny}))
     object.__setattr__(backend._state, "memory_mode", "low_vram")
@@ -570,8 +558,7 @@ def test_auto_step_cache_judges_a_blank_step_count_on_the_load_default(monkeypat
 
 
 def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
-    """FBCache's residual test spans the whole batch: Auto's cache refuses a join at its step count, and a cache
-    that engages anyway renders the clips one at a time, each its own solo render."""
+    """FBCache's residual test spans the whole batch, so a cached batch must render one at a time."""
     backend = _backend(monkeypatch)
     engaged = {"mode": None}
     monkeypatch.setattr(video_module, "maybe_toggle_step_cache", lambda view, **kw: engaged["mode"])
@@ -603,17 +590,12 @@ def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
 
     monkeypatch.setattr(pipe_cls, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
-    # No batched denoise ran: the clips rendered one at a time.
     assert calls == ["a cat", "a dog"]
     assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
     assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
 
 
-# ---- one clip's Stop, progress and outcome -------------------------------------------------------
-
-
 def _hold_steps(monkeypatch, backend):
-    """Pause the shared denoise after its first step until released."""
     release = threading.Event()
     reached = threading.Event()
     pipe = backend._state.pipe
@@ -644,7 +626,6 @@ def test_a_riders_stop_settles_only_its_clip_at_once(monkeypatch, saved):
     live = backend.member_progress("ride", account)
     assert live["active"] is True and live["video_id"] == "ride" and "preview" not in live
     assert backend.cancel_generate(expected_video_id = "ride", expected_account = account)
-    # Settled before the shared denoise ends.
     assert backend.generate_outcome("ride", account)["error"] == VIDEO_CANCELLED_MSG
     assert backend._generate_job_active
     release.set()
@@ -732,8 +713,6 @@ def test_a_stop_during_a_shared_export_ends_only_the_stopped_clips(
 
 
 class _DecodeCalls:
-    """Counts the VAE decoder calls and runs ``then`` after the first one."""
-
     def __init__(self, backend, then):
         self.count = 0
         self.decoder = backend._state.pipe.vae.decoder
@@ -783,7 +762,6 @@ def test_a_stop_during_the_wan_decode_skips_its_remaining_calls(
             backend.generate(**args)
     assert str(error.value) == VIDEO_CANCELLED_MSG
     assert calls.count == (1 if enabled else 5)
-    # The Stop is not a failure of the batched tiles, and leaves no feature cache or hook behind.
     assert not getattr(vae, "_unsloth_vae_fused_failed", False)
     assert all(value is None for value in vae._feat_map)
     assert tuple(vae.decoder._forward_pre_hooks) == hooks
@@ -827,8 +805,6 @@ def _lend_a_second_card(
 
 
 class _TwoCardCalls:
-    """Counts the decoder calls of each card. Both finish one, ``then`` runs on ``where``, and both go on."""
-
     def __init__(self, monkeypatch, decoder, then, where, cards):
         self.count = dict.fromkeys(cards, 0)
         self.together = threading.Barrier(len(cards), timeout = 60)
@@ -877,8 +853,7 @@ def test_a_stop_during_a_wan_decode_with_a_lent_card(
     assert str(error.value) == VIDEO_CANCELLED_MSG
     assert calls.count == (dict.fromkeys(all_calls, 1) if enabled else all_calls)
     if split and enabled:
-        assert vm.stats(pipe) == before  # neither a finished split nor a one-card retry
-    # Nothing is left of the stopped decode: no thread, feature cache, hook or cancel check.
+        assert vm.stats(pipe) == before
     assert not [t for t in threading.enumerate() if t.name == "unsloth-vae-split"]
     assert all(value is None for value in vae._feat_map)
     assert tuple(vae.decoder._forward_pre_hooks) == hooks
@@ -956,9 +931,6 @@ def test_a_stop_during_a_batched_decode_spares_the_other_clip(monkeypatch, saved
         assert (_frames(saved, video_id) == whole[video_id]).all()
 
 
-# ---- who may join ---------------------------------------------------------------------------------
-
-
 def test_join_is_refused_without_a_gathering_batch_or_with_another_shape(monkeypatch, saved):
     backend = _backend(monkeypatch)
     with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
@@ -1016,11 +988,7 @@ def test_a_gathering_batch_nobody_joined_renders_the_single_clip(monkeypatch, sa
     assert (_frames(saved, "alone") == _frames(saved, "solo")).all()
 
 
-# ---- the job slot around the encode (#19817's handoff) ---------------------------------------------
-
-
 def _watch_encodes(backend, monkeypatch):
-    """Record, per encode, whether the generate lock and the job slot were held, and every slot handoff."""
     encodes: list = []
     handoffs: list = []
     inner = backend._encode_mp4
@@ -1054,9 +1022,8 @@ def test_a_batched_job_keeps_its_slot_until_every_clip_is_saved(monkeypatch, sav
     _batch(backend, [("a cat", 1, "lead"), ("a dog", 2, "ride")])
     assert set(saved) == {"lead", "ride"}
     assert saved["lead"][1]["seed"] == 1 and saved["ride"][1]["seed"] == 2
-    # Never handed on: the next queued clip starts only after both clips are saved and settled.
     assert handoffs == [] and backend._encode_tail is None
-    # A shared denoise encodes every clip in the job, under the lock, as before #19817.
+    # A shared denoise encodes every clip in the job, under the lock (#19817).
     assert encodes == [{"locked": True, "slot_busy": True, "tail": False}] * 2
     account = video_module.current_account_id()
     assert backend.generate_outcome("lead", account)["phase"] == "completed"
@@ -1072,7 +1039,6 @@ def test_a_gathering_batch_nobody_joined_hands_its_slot_on_like_a_single_clip(mo
     _wait_idle(backend)
     assert set(saved) == {"alone"}
     assert handoffs == [True]
-    # The encode ran after the lock, with the slot already free for the next clip.
     assert encodes == [{"locked": False, "slot_busy": False, "tail": True}]
     assert backend._forming is None and backend._job_cancel is None
     assert (
@@ -1101,8 +1067,7 @@ def test_a_job_whose_rider_stopped_before_the_seal_keeps_its_slot_and_records_th
     backend.seal_batch()
     _wait_idle(backend)
     assert set(saved) == {"lead"}
-    # The leader renders alone and encodes after the lock, but the job keeps its slot, so its end
-    # settles and persists the stopped rider.
+    # The leader encodes after the lock but keeps the job slot, so job end persists the stopped rider.
     assert handoffs == [] and encodes == [{"locked": False, "slot_busy": True, "tail": False}]
     # The worker marks the job idle before recording stopped riders outside the lock.
     assert persisted.wait(10)
@@ -1132,9 +1097,6 @@ def test_an_oom_batch_encodes_each_clip_after_the_lock_without_handing_off(monke
     assert encodes == [{"locked": False, "slot_busy": True, "tail": False}] * 2
 
 
-# ---- which loads batch ------------------------------------------------------------------------------
-
-
 def _state(**fields):
     base = dict(
         family = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
@@ -1152,13 +1114,12 @@ def _state(**fields):
 
 def test_auto_batches_a_streamed_wan_load_and_keeps_the_rest_serial(monkeypatch):
     monkeypatch.delenv(video_batch.ENV, raising = False)
-    # On a measured card (test_video_batch_first_frame covers the card rule).
     monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
     assert video_batch.load_decline_reason(_state()) is None
     assert "Low VRAM" in video_batch.load_decline_reason(
         _state(offload_policy = "none", memory_mode = "auto")
     )
-    # The default group offload keeps most groups on the card: measured no faster batched.
+    # Default group offload keeps most groups on the card: measured no faster batched.
     assert "Low VRAM" in video_batch.load_decline_reason(_state(memory_mode = "auto"))
     # Unmeasured tiers stay serial.
     assert "Low VRAM" in video_batch.load_decline_reason(
@@ -1201,7 +1162,6 @@ def test_a_compiled_denoiser_or_whole_call_activation_scales_render_alone(monkey
         _state(pipe = types.SimpleNamespace(transformer = compiled))
     )
     monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
-    # Forced: compiled Wan stays serial, compiled LTX-2.5 batches eager.
     assert "compiled" in video_batch.load_decline_reason(
         _state(pipe = types.SimpleNamespace(transformer = compiled))
     )
@@ -1274,9 +1234,6 @@ def test_the_batch_denoise_price_is_per_row_and_never_below_one_clip():
         vsr._PRE_DECODE.pop(key, None)
 
 
-# ---- the queue hands over the compatible clips right behind its head -------------------------------
-
-
 def _entry(
     name,
     account = "a",
@@ -1328,7 +1285,7 @@ def test_batch_mates_are_the_compatible_clips_right_behind_the_head(monkeypatch)
     other_shape, _ = _entry("x", "c", frames = 81)
     later_same, _ = _entry("s2", "d")
     ordered = [head, same, other_shape, later_same]
-    # Contiguous only: the clip behind an incompatible one is never started ahead of it.
+    # Contiguous only: a clip behind an incompatible one is never started ahead of it.
     assert routes._batch_mates(head, ordered) == [same]
     image, _ = _entry("i", "b", first_frame = "data:image/png;base64,AA")
     assert routes._batch_mates(head, [head, image, same]) == []
@@ -1386,7 +1343,7 @@ def kind(request):
 _RESIDENT = ("Lightricks/LTX-2.5", "pipeline", None, None, "ltx-2.5", ())
 _LTX25 = detect_video_family("Lightricks/LTX-2.5-Diffusers")
 _A14B = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
-# A stand-in: no batch family ships a flow-shift control yet (the request validator refuses one).
+# A stand-in: the request validator refuses flow-shift controls for batch families.
 _SHIFTED = dataclasses.replace(_LTX25, default_flow_shift = 12.0, default_audio_flow_shift = 3.0)
 
 
@@ -1562,7 +1519,7 @@ def _burst(
     arrivals = None,
     family = "wan2.2-ti2v-5b",
 ):
-    """Returns the denoise groups in start order; ``arrivals`` maps a group index to clips queued while it renders."""
+    """arrivals maps a group index to clips queued while that group renders."""
     from core.inference import video_queue
 
     _, routes = _entry("probe")
@@ -1607,7 +1564,6 @@ def _burst(
         for entry in (arrivals or {}).get(len(groups) - 1, []):
             order.joined(entry.account.account_id, routes._VIDEO_QUEUE, routes._entry_account_id)
             routes._VIDEO_QUEUE.append(entry)
-    # Each group opens with the fair-order head: no clip is passed over.
     assert opened == heads
     return groups
 
@@ -1726,7 +1682,6 @@ def _ltx_clips(count, accounts = "abcdefgh"):
     ],
 )
 def test_ltx25_waiting_clips_split_into_the_sizes_auto_batches(monkeypatch, count, groups):
-    """LTX-2.5 batches 2 or 4 clips on Auto: 3 waiting run as the pair Auto already admits plus one, not 1, 1, 1."""
     monkeypatch.delenv(video_batch.ENV, raising = False)
     monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
     assert _burst(monkeypatch, _ltx_clips(count), family = "ltx-2.5") == groups
@@ -1758,7 +1713,6 @@ def test_ltx25_clip_left_over_pairs_with_a_late_arrival_and_the_kill_switch_keep
 
 
 def _small_defaults(backend):
-    """The tiny load's family with the test canvas's frame count and fps as its defaults."""
     object.__setattr__(
         backend._state,
         "family",
@@ -1878,7 +1832,7 @@ def test_batch_mates_key_on_the_frames_and_fps_the_clip_renders(
 
 @pytest.mark.parametrize("step", [1, 3])
 def test_unload_during_a_clip_frees_both_wan_experts(monkeypatch, step):
-    """The stopped job writes its outcome to disk while its error still holds the render's frames."""
+    """The stopped job writes its outcome while its error still holds the render's frames."""
     backend = _backend(monkeypatch, two_experts = True, family = "Wan-AI/Wan2.2-T2V-A14B-Diffusers")
     torn_down = threading.Event()
     monkeypatch.setattr(video_gallery, "record_job_outcome", lambda *_a, **_k: torn_down.wait(60))

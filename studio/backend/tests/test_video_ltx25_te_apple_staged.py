@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on a Mac with 48 to 64 GB: the int8 Gemma 4 encoder streams from its file for each new prompt instead of
-holding 12 GB of Metal memory through the denoise and the decode."""
-
 from __future__ import annotations
 
 import sys
@@ -236,7 +233,7 @@ def _model():
 
 @pytest.mark.parametrize("stream", ["1", "0"])
 def test_a_staged_encode_leaves_the_weights_on_their_file_view(monkeypatch, stream):
-    """The worker's real encode path. "mps" is mapped to the CPU, with every copy counted."""
+    """ "mps" is mapped to the CPU, with every copy counted."""
     from core.inference import video_ltx25_te_worker as worker
 
     monkeypatch.setenv("UNSLOTH_LTX25_TE_STREAM", stream)

@@ -203,7 +203,7 @@ test("the H3 pipeline row names its precision again", () => {
   );
 });
 
-test("every diffusion GGUF row is tagged Slow, not only H3's", () => {
+test("every diffusion GGUF row beside another row is tagged Slow until the backend answers", () => {
   for (const [repoId, catalog, name] of [
     ["unsloth/Z-Image-Turbo-GGUF", IMAGE_CATALOG, "Z-Image-Turbo-GGUF (Slow)"],
     ["unsloth/FLUX.1-schnell-GGUF", IMAGE_CATALOG, "FLUX.1-schnell-GGUF (Slow)"],

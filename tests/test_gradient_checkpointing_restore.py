@@ -1,17 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""Restores the GC mode recorded at setup, so a plain TrainingArguments cannot silently disable it."""
 
 from __future__ import annotations
 
@@ -23,8 +11,6 @@ _ROOT = Path(__file__).resolve().parent.parent / "unsloth" / "models"
 _RL = (_ROOT / "rl.py").read_text(encoding = "utf-8")
 _RL_REPLACEMENTS = (_ROOT / "rl_replacements.py").read_text(encoding = "utf-8")
 
-# The single-line ternary form used at the trainer call sites:
-#   <obj>._unsloth_gradient_checkpointing if hasattr(<obj>, '...') else getattr(<args>, 'gradient_checkpointing', True)
 _TERNARY = re.compile(
     r"(?P<model>[\w.]+)\._unsloth_gradient_checkpointing "
     r"if hasattr\((?P=model), '_unsloth_gradient_checkpointing'\) "
@@ -35,8 +21,6 @@ _MISSING = object()
 
 
 class _Obj:
-    """Bare attribute bag; ``_unsloth_gradient_checkpointing`` present only when recorded."""
-
     def __init__(
         self,
         recorded = _MISSING,
@@ -59,19 +43,18 @@ class _Self:
         self.args = args
 
 
-# A recorded mode, including None, wins over args; rows are (recorded, args, expected).
+# A recorded mode, even None, beats args; rows are (recorded, args, expected).
 _MATRIX = [
-    ("unsloth", False, "unsloth"),  # args=False must NOT win
+    ("unsloth", False, "unsloth"),
     (True, False, True),
     (False, True, False),
-    (None, True, None),  # explicit None is restored, not treated as "unrecorded"
+    (None, True, None),
     (_MISSING, True, True),
     (_MISSING, False, False),
 ]
 
 
 def _eval_ternary(expr, recorded, args_gc):
-    """Eval a restore expression that references either ``model``/``args`` or ``self.model``/``self.args``."""
     model = _Obj(recorded = recorded)
     args = _Obj(gradient_checkpointing = args_gc)
     self = _Self(model = model, args = args)
@@ -93,12 +76,10 @@ def test_ternary_restore_semantics():
 
 
 def _extract_prepare_restore_block():
-    """The restore block lives in an exec'd template string, so it is cut out textually, not parsed."""
     lines = _RL.splitlines()
     start = next(
         i for i, l in enumerate(lines) if l.strip() == "_model = getattr(self, 'model', None)"
     )
-    # End at the fallback assignment, not a fixed line count, so inserted lines are not truncated.
     end = next(
         i
         for i, l in enumerate(lines)
@@ -125,7 +106,6 @@ def test_prepare_for_training_mode_block_semantics():
 
 
 def test_prepare_block_tolerates_missing_model():
-    # A trainer without a .model attribute must fall back to args rather than raise.
     block = _extract_prepare_restore_block()
     args = _Obj(gradient_checkpointing = True)
     self_no_model = _Self(model = None, args = args)  # _Self leaves .model unset when model is None
@@ -136,7 +116,6 @@ def test_prepare_block_tolerates_missing_model():
 
 
 def test_recording_sites_are_real_module_code():
-    # Recording must happen in patch_peft_model (loaded adapters) and the pre-wrapped pass-through.
     llama = (_ROOT / "llama.py").read_text(encoding = "utf-8")
     tree = ast.parse(llama)
 

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CUTLASS race's near-tied winners go to the tile whose last row tile is fullest at the race's row count (CPU).
-
-L4, 3072x9216 at the 4224-row bucket of a 1024^2 FLUX.3 joint call: the race kept a 256-row tile that won by 2.1%
-(1985.3 vs 2027.5 us) and then ran at 2252 us per call in the pipeline against the 128-row tile's 1779. At 4224 rows a
-256-row tile leaves its 17th row tile half full, a 128-row tile fills all 33."""
-
 from __future__ import annotations
 
 import contextlib
@@ -20,7 +14,7 @@ torch = pytest.importorskip("torch")
 
 # tile -> rows per tile, the sm_8x table (TBM of ui8_tile_info)
 _ROWS = {0: 128, 1: 256, 2: 128, 3: 128, 4: 64, 5: 128, 7: 64, 8: 256, 9: 128, 12: 128, 13: 256}
-# the misfired live race (sustained timings, us)
+# Sustained timings in us.
 _MISFIRE = {"today": 2100.5, 0: 2027.5, 1: 1985.3, 2: 2033.9}
 
 
@@ -30,7 +24,6 @@ def _env(monkeypatch):
 
 
 def _fastest_rule(timing, top, base_name):
-    """The race's pick before tie-breaking: the fastest tile, if it beats today's path by the margin."""
     best = min(top, key = lambda t: timing[t])
     return best if timing[best] < timing[base_name] * (1.0 - cut._MARGIN) else None
 
@@ -56,7 +49,7 @@ def test_row_counts_every_tile_height_divides_keep_the_fastest_winner():
 
 
 def test_a_partial_tile_past_the_tie_band_still_wins():
-    timing = {"today": 2100.0, 0: 2027.5, 1: 1950.0}  # 1 is 3.8% faster
+    timing = {"today": 2100.0, 0: 2027.5, 1: 1950.0}
     assert cut.pick(timing, [0, 1], "today", 4224, _ROWS) == (1, 1)
 
 
@@ -91,7 +84,6 @@ def test_last_tile_fill():
 
 
 def _fake_race(monkeypatch, timing):
-    """``cut.race`` on the CPU: the card, library and timings faked, the pick its own."""
     dims = tuple((_ROWS.get(t, 128), 128, 64, 64, 64, 64, 3, 1) for t in range(15))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: (8, 9))
     monkeypatch.setattr(torch.cuda, "device", lambda dev: contextlib.nullcontext())

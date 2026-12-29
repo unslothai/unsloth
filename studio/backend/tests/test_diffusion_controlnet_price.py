@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The memory check before a render prices a ControlNet at what its forward adds to the steps, not at a second picture,
-so a request that fits is not refused."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -19,18 +16,16 @@ from core.inference.diffusion_memory import DeviceMemory
 from .test_diffusion_backend import _load_into, fake_runtime  # noqa: F401
 from .test_diffusion_qwen_edit_multi_image import _png
 
-# The configs of Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro and InstantX/Qwen-Image-ControlNet-Union.
+# Configs of Shakker-Labs FLUX.1-dev and InstantX Qwen-Image ControlNet-Union.
 FLUX = dict(num_layers = 5, num_single_layers = 10, num_attention_heads = 24, attention_head_dim = 128)
 QWEN = dict(num_layers = 5, num_attention_heads = 24, attention_head_dim = 128)
 SDXL = dict(layers_per_block = 2, num_attention_heads = None, attention_head_dim = [5, 10, 20])
-# RTX 4060 Ti 16 GB with the FLUX.1 dev Q4 GGUF: what the check read before a 1024x1024 picture.
+# Free and total VRAM of a 16 GB RTX 4060 Ti.
 FREE, TOTAL = 9_759, 16_380
 WINDOW = 1_944
 
 
 class _Vae:
-    """What the check reads of the real VAE: 256 px tiles, tiling and slicing."""
-
     tile_sample_min_height = tile_sample_min_width = 256
     use_tiling = use_slicing = False
 
@@ -73,7 +68,6 @@ def _check(
 
 @pytest.fixture
 def on_card(fake_runtime, tmp_path, monkeypatch):  # noqa: F811
-    """A loaded Qwen-Image GGUF whose placement was sized to the card, and a ControlNet that streams."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, base_repo = "Qwen/Qwen-Image", family_override = "qwen-image")
@@ -140,7 +134,7 @@ def test_the_request_price(streams, quadratic, monkeypatch):
         _pipe(FLUX), 1024, 1024, 1, streams = streams, quadratic = quadratic
     )
     own = dm.controlnet_denoise_mib(_pipe(FLUX), 1024, 1024, 1)
-    # attention that needs memory by the square of the sequence keeps the whole-picture price
+    # Quadratic attention keeps the whole-picture price.
     assert price == (None if quadratic else own + (WINDOW if streams else 0))
 
 
@@ -148,7 +142,7 @@ def test_the_price_follows_blocks_size_batch_and_dtype():
     price = lambda config, side = 1024, batch = 1, itemsize = 2: dm.controlnet_denoise_mib(  # noqa: E731
         _pipe(config, itemsize), side, side, batch
     )
-    # two copies of 15 (5) block outputs of (4096 + 512) tokens x 3072 x 2 bytes, and a fifth more
+    # Two copies of 15 (FLUX) or 5 (Qwen) block outputs, plus a fifth.
     assert price(FLUX) == 972 and price(QWEN) == 324
     assert price(FLUX, 768) < price(FLUX) < price(FLUX, 1536)
     assert price(FLUX, batch = 2) == pytest.approx(2 * price(FLUX), abs = 1)
@@ -166,7 +160,6 @@ def test_the_check_charges_the_steps_and_not_a_second_picture(config, family):
     assert flat.action == dm.ACTIVATION_REFUSE and priced.action != dm.ACTIVATION_REFUSE
     assert priced.tiled_needed_mib == dm.DENOISE_MIB_PER_MEGAPIXEL + need
     assert plain.needed_mib == priced.needed_mib < flat.needed_mib
-    # the budget still holds: one MiB less than the need is refused
     short = FREE - (priced.budget_mib - priced.tiled_needed_mib - dm.DEFAULT_BASE_OVERHEAD_MIB)
     assert _check(free = short, family = family, controlnet_mib = need).action != dm.ACTIVATION_REFUSE
     refused = _check(free = short - 1, family = family, controlnet_mib = need)
@@ -175,7 +168,6 @@ def test_the_check_charges_the_steps_and_not_a_second_picture(config, family):
 
 @pytest.mark.parametrize("side, measured", [(1024, 2_718), (768, 2_631)])
 def test_the_price_covers_the_measured_steps(side, measured):
-    """RTX 4060 Ti, FLUX.1 dev Q4 GGUF with the streamed union ControlNet: peak above the weights before the decode."""
     need = dm.controlnet_denoise_mib(_pipe(FLUX), side, side, 1) + WINDOW
     priced = _check(width = side, height = side, controlnet_mib = need).tiled_needed_mib
     assert measured * 1.1 < priced < measured * 1.6

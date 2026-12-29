@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each tool loop must turn a raising local tool into a model-visible result, not an aborted reply."""
-
 from __future__ import annotations
 
 import json
@@ -35,8 +33,7 @@ from test_llama_cpp_tool_loop import (  # noqa: E402
     _structured_tool_call,
 )
 
-# The reported call: `code` is a number, so `_python_exec` fails on `.strip()`
-# before anything runs.
+# `code` is a number, so `_python_exec` fails on `.strip()` before anything runs.
 BAD_PYTHON = {"code": 42}
 REAL_ERROR = "'int' object has no attribute 'strip'"
 
@@ -64,7 +61,6 @@ def _gguf_events(
     [("python", BAD_PYTHON), ("terminal", {"command": 42})],
 )
 def test_a_raising_local_tool_does_not_kill_the_gguf_answer(monkeypatch, tool_name, arguments):
-    """A raising local tool must yield one tool_end and let the GGUF loop keep answering."""
     events, _payloads = _gguf_events(monkeypatch, arguments, tool_name)
 
     ends = [e for e in events if e.get("type") == "tool_end"]
@@ -80,7 +76,6 @@ def test_a_raising_local_tool_does_not_kill_the_gguf_answer(monkeypatch, tool_na
 
 
 def test_the_gguf_loop_still_reports_a_genuinely_unknown_tool(monkeypatch):
-    """The unknown-tool contract itself is untouched."""
     events, _payloads = _gguf_events(
         monkeypatch,
         {"x": 1},
@@ -92,7 +87,6 @@ def test_the_gguf_loop_still_reports_a_genuinely_unknown_tool(monkeypatch):
 
 
 def test_the_failing_tool_result_reaches_the_model(monkeypatch):
-    """The error must be in the next request, or the model cannot correct it."""
     _events, payloads = _gguf_events(monkeypatch, BAD_PYTHON)
     assert len(payloads) >= 2, "no second turn: the loop did not continue"
     tool_messages = [m for m in payloads[1]["messages"] if m.get("role") == "tool"]
@@ -101,7 +95,6 @@ def test_the_failing_tool_result_reaches_the_model(monkeypatch):
 
 
 def test_the_studio_loop_reports_the_real_error_and_continues(monkeypatch):
-    """stream_with_studio_tools already had the handler; prove it end to end."""
     loop_mod, studio_h = _shared_setup_1(monkeypatch)
 
     transport = studio_h.FakeTransport(
@@ -171,7 +164,7 @@ def test_the_studio_loop_still_reports_a_genuinely_unknown_tool(monkeypatch):
 
 
 def test_a_repeated_failing_call_stays_bounded(monkeypatch):
-    """Failed calls count as errors, so retries are allowed, but a repeating failure must still end."""
+    """Failed calls may be retried, but a repeating failure must still end."""
     loop_mod, studio_h = _shared_setup_1(monkeypatch)
 
     executions: list[dict] = []
@@ -237,7 +230,6 @@ def test_research_only_calls_tools_that_are_not_session_guarded():
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        # execute_tool(name, ...) directly, or via asyncio.to_thread(execute_tool, name, ...)
         if getattr(func, "id", None) == "execute_tool" and node.args:
             first = node.args[0]
         elif (

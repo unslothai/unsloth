@@ -12,12 +12,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { assetLabel, formatDownloadBytes } from "@/features/hub";
+import { currentMediaCatalog } from "@/features/media-catalog/catalog-store";
+import { licenseNoteFor } from "@/features/media-catalog/starter-choice";
 import {
   canChooseImageEncoder,
   type diffusionStagingEntries,
   isInt8EncoderUpgrade,
   needsOnlyAssets,
 } from "@/lib/diffusion-pipeline-load-target";
+import { saysPyTorchIsMissing, upgradeAction } from "@/lib/full-install-prompt";
 import { type ReactNode, useId, useState } from "react";
 import type { DiffusionDownloadPlan } from "@/features/images";
 
@@ -29,6 +32,8 @@ export type ImageDownloadChoice = ImageDownloadPlan & { upgrade: boolean };
 
 export type ImageDownloadRequest = ImageDownloadPlan & {
   model: string;
+  repoId?: string;
+  noun?: "images" | "videos";
   getUpgrade?: () => Promise<ImageDownloadPlan>;
 };
 
@@ -48,11 +53,12 @@ function downloadSize(entries: ImageDownloadPlan["entries"]): string | null {
 
 function DownloadHeading({
   model,
+  noun = "images",
   plan,
   cached,
   offer,
   blocked,
-}: Pick<ImageDownloadRequest, "model" | "plan"> & {
+}: Pick<ImageDownloadRequest, "model" | "noun" | "plan"> & {
   cached: boolean;
   offer: boolean;
   blocked: boolean;
@@ -75,8 +81,8 @@ function DownloadHeading({
           : offer
             ? model
             : cached
-              ? `${model} is already on this device. These additional files are needed to create images.`
-              : `Unsloth needs these files to create images with ${model}.`}
+              ? `${model} is already on this device. These additional files are needed to create ${noun}.`
+              : `Unsloth needs these files to create ${noun} with ${model}.`}
       </DialogDescription>
     </DialogHeader>
   );
@@ -177,6 +183,8 @@ function DownloadSummary({
 
 export function ImageDownloadConsentDialog({
   model,
+  repoId = model,
+  noun,
   plan,
   entries,
   getUpgrade,
@@ -202,6 +210,8 @@ export function ImageDownloadConsentDialog({
     needsOnlyAssets(plan.entries) &&
     !entries.some((e) => e.hostedDenoiser);
   const canConfirm = !blocked && !!selected;
+  const fullInstall = saysPyTorchIsMissing(plan.incompatible_reason) ? upgradeAction() : undefined;
+  const license = blocked ? null : licenseNoteFor(repoId, currentMediaCatalog());
 
   async function checkUpgrade() {
     if (!getUpgrade) {
@@ -239,6 +249,7 @@ export function ImageDownloadConsentDialog({
       >
         <DownloadHeading
           model={model}
+          noun={noun}
           plan={plan}
           cached={cached}
           offer={offer}
@@ -256,11 +267,28 @@ export function ImageDownloadConsentDialog({
           canConfirm={canConfirm}
           lookup={upgrade ? lookup : null}
         />
+        {license && (
+          <p className="text-sm">
+            <span className="font-medium">License:</span> {license}
+          </p>
+        )}
         <DialogFooter className="flex-wrap gap-y-2">
           {details}
           <DialogClose className="px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
             Cancel
           </DialogClose>
+          {fullInstall && (
+            <Button
+              type="button"
+              variant="dark"
+              onClick={() => {
+                onResolve(null);
+                fullInstall.onClick();
+              }}
+            >
+              {fullInstall.label}
+            </Button>
+          )}
           {!blocked && (
             <Button
               type="button"

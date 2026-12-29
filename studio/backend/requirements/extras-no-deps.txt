@@ -15,11 +15,10 @@ trl==0.23.1
 # executorch>=1.0.1              # 41.5 MB - no imports in unsloth/zoo/studio
 # See extras.txt: without grpcio on Windows.
 tensorboard==2.21.0; sys_platform == "win32"
-# See extras.txt: without SciPy and Numba on Windows.
-pyloudnorm==0.2.0; sys_platform == "win32"
-openai-whisper==20250625; sys_platform == "win32"
-pystoi==0.4.1; sys_platform == "win32"
-torch-stoi==0.2.3; sys_platform == "win32"
+# See extras.txt: without SciPy and Numba.
+pyloudnorm==0.2.0
+openai-whisper==20250625
+matplotlib==3.10.9; sys_platform == "win32"  # without contourpy
 # 5.2 requires >=3.10. This file is applied after no-torch-runtime.txt, so an
 # unconditional pin here would reject 3.9 outright and undo that file's fallback.
 sentence_transformers==5.2.3; python_version >= "3.10"

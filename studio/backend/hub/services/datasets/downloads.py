@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Start, cancel, and report progress for dataset downloads."""
-
 from __future__ import annotations
 
 from core.training.account_jobs import account_hf_token, account_is_retired, managed_account
@@ -53,9 +51,9 @@ _dataset_size_cache_lock = threading.Lock()
 _registry = download_registry.get_datasets_registry()
 _account_registries = {}
 _account_registry_lock = threading.Lock()
-# The HF cache is shared across per-account registries, so a reservation must reach all of them.
+# The HF cache is shared by per-account registries, so reservations must reach all of them.
 _deleting: set[str] = set()
-# Counted here so a registry created during a purge starts reserved.
+# Counted so a registry created during a purge starts reserved.
 _purging = 0
 
 
@@ -69,7 +67,7 @@ def _account_registry():
             registry = download_registry.DownloadRegistry()
             for reserved in _deleting:
                 registry.begin_delete(reserved)
-            # Purge must hold every other registry too, or a first download writes into the tree being removed.
+            # Purge must hold new registries too, or a first download writes into the tree being removed.
             for _ in range(_purging):
                 registry.begin_cache_purge()
             _account_registries[account_id] = registry
@@ -77,7 +75,7 @@ def _account_registry():
 
 
 def begin_delete(repo_id: str) -> bool:
-    """Reserve *repo_id* until :func:`end_delete`: deleting under a live download strands blobs."""
+    """Reserve repo_id until end_delete: deleting under a live download strands blobs."""
     key = download_registry.normalize_repo_key(repo_id)
     with _account_registry_lock:
         reserved = []
@@ -100,7 +98,7 @@ def end_delete(repo_id: str) -> None:
 
 
 def begin_cache_purge() -> bool:
-    """Reserves every account's registry, or none, so a purge cannot miss a managed account's download."""
+    """Reserves every account's registry or none, so a purge cannot miss a download."""
     global _purging
     with _account_registry_lock:
         reserved = []
@@ -142,7 +140,7 @@ def _claim_dataset_download(registry, key: str, transport: str, **kwargs) -> tup
 def get_dataset_snapshot_metadata_cached(
     repo_id: str, hf_token: Optional[str] = None
 ) -> tuple[int, frozenset[str]]:
-    """Size and blob hashes cover every sibling, since the dataset worker downloads them all."""
+    """Size and hashes cover every sibling, since the dataset worker downloads them all."""
     hf_token = account_hf_token(hf_token)
     token_fp = hf_cache_scan.token_fingerprint(hf_token)
     cache_key = (repo_id, token_fp)
@@ -197,11 +195,10 @@ async def get_dataset_download_progress_response(
     expected_bytes: int = 0,
     hf_token: Optional[str] = None,
 ) -> dict:
-    """Dataset progress from the datasets--owner--name cache dir, sharing snapshot_progress with models."""
     hf_token = account_hf_token(hf_token)
     registry = _account_registry()
     if managed_account():
-        # The dataset cache is shared, so reading it needs the same grant as the model path.
+        # The dataset cache is shared, so reading it needs an access grant.
         await asyncio.to_thread(
             account_access.require_download_progress_access, registry, repo_id, "dataset"
         )
@@ -257,7 +254,7 @@ async def download_dataset_response(
     repo_id = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "dataset")
     key = _download_job_key(repo_id)
 
-    # Size and Auto resolution may perform network probes, so keep both off the event loop.
+    # These may probe the network, so keep them off the event loop.
     largest_file_bytes = await asyncio.to_thread(
         download_lifecycle.largest_download_file_bytes,
         "dataset",
@@ -279,7 +276,7 @@ async def download_dataset_response(
     cache_env = cache_paths.child_env({})
 
     def claim_and_launch():
-        # Claim and launch atomically off the loop: a queued cancel must not leave a job with no worker.
+        # Claim and launch together off the loop: a queued cancel must not leave a job with no worker.
         registry = _account_registry()
         claimed, claim_state = _claim_dataset_download(
             registry,
@@ -292,7 +289,6 @@ async def download_dataset_response(
         )
         generation = registry.current_generation(key)
         if not claimed:
-            # Both come from adoptable: a delete has no job, and only in-flight jobs of this repo attach.
             adoptable = registry.adoptable(key)
             return {
                 "repo_id": repo_id,
@@ -300,9 +296,9 @@ async def download_dataset_response(
                 "accepted": adoptable,
                 "attached": adoptable,
                 "generation": generation,
-                # Adopted jobs keep their original transport, so report it rather than assume the requested one.
+                # Adopted jobs keep their original transport, so don't report the requested one.
                 "transport": registry.job_transport(key),
-                # cancel_transport: a run that fell back from Xet to HTTP still cancels into a restart-only partial.
+                # A run that fell back from Xet to HTTP still cancels into a restart-only partial.
                 "cancel_transport": registry.job_cancel_transport(key),
             }
         # Record ownership at claim, else cancel raises "Download not found" during deletion.
@@ -341,7 +337,6 @@ async def download_dataset_response(
             "accepted": True,
             "attached": False,
             "generation": generation,
-            # See models: the resolved transport, which a downgrade can make different from the one requested.
             "transport": transport,
         }
 
@@ -349,7 +344,6 @@ async def download_dataset_response(
 
 
 async def cancel_dataset_download_response(body: CancelDatasetDownloadRequest) -> dict:
-    """Cancel an in-flight dataset download (SIGKILL; HF cache resumes on next download)."""
     repo_id = body.repo_id.strip()
     if not _is_valid_repo_id(repo_id):
         raise HTTPException(
@@ -370,7 +364,6 @@ async def cancel_dataset_download_response(body: CancelDatasetDownloadRequest) -
 
 
 async def get_dataset_download_status_response(repo_id: str) -> DatasetDownloadJobStatus:
-    """Return the latest state of a background dataset download job."""
     repo_id = repo_id.strip()
     if not _is_valid_repo_id(repo_id):
         return DatasetDownloadJobStatus(state = "idle")
@@ -397,7 +390,7 @@ async def get_active_dataset_downloads_response(repo_id: str = "") -> ActiveDown
 
 
 async def get_dataset_transport_status_response(repo_id: str) -> dict:
-    """Transport status: XET partials show as has_partial but are not byte-level resumable."""
+    """XET partials show as has_partial but are not byte-level resumable."""
     repo_id = repo_id.strip()
     if not _is_valid_repo_id(repo_id):
         return {"has_partial": False, "last_transport": None, "resumable": False}

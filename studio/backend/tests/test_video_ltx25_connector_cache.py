@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5: a clip with the prompt of an earlier clip takes the streamed text connectors' outputs from the prompt cache.
-Real (tiny, random) diffusers connectors; "streamed" is a parameter that is not on the input's device."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -48,7 +45,7 @@ def _connectors(seed: int = 0, streamed: bool = True) -> object:
         audio_hidden_dim = 8,
     ).eval()
     if streamed:
-        # Never read by ``forward``: stands for a layer that waits in host RAM.
+        # Never read by forward: stands for a layer that waits in host RAM.
         module.register_parameter("waits", torch.nn.Parameter(torch.empty(1, device = "meta")))
     module.calls = 0
     inner = type(module).forward
@@ -62,8 +59,6 @@ def _connectors(seed: int = 0, streamed: bool = True) -> object:
 
 
 class _Pipe:
-    """The two calls diffusers' LTX-2 pipelines make: ``encode_prompt``, then ``self.connectors``."""
-
     _execution_device = torch.device("cpu")
 
     def __init__(self, connectors = None):
@@ -130,7 +125,6 @@ def _render(
     stages: int = 2,
     **call,
 ) -> list:
-    """One request; two stages as the distilled recipe, one as the dev and single-stage calls."""
     runner = pipe if runner is None else runner
     with torch.inference_mode():
         if stages == 2:
@@ -141,7 +135,6 @@ def _render(
 
 
 def _reference(connectors = None, **call) -> tuple:
-    """What the connectors give without any reuse."""
     with torch.inference_mode():
         return _Pipe(connectors)(**call)
 
@@ -153,8 +146,6 @@ def _equal(got, want) -> bool:
 
 
 class _ClipPipe(_Pipe):
-    """``_Pipe`` with the call Studio's LTX-2.5 render makes, once per stage."""
-
     vae_spatial_compression_ratio = 32
     vae_temporal_compression_ratio = 8
 
@@ -198,7 +189,6 @@ class _Upsampler(torch.nn.Module):
 
 @pytest.mark.parametrize("recipe", ["two-stage", "one-stage", "dev"])
 def test_studios_render_runs_the_connectors_once_per_prompt(monkeypatch, recipe):
-    """Fails without the cache: a run for each of the four clips."""
     monkeypatch.setenv(v25.TWO_STAGE_ENV, "0" if recipe == "one-stage" else "1")
     pipe = _ClipPipe()
     assert PC.install(pipe)
@@ -249,12 +239,11 @@ def test_guided_clips_key_on_the_negative_prompt(stages):
             assert _equal(out, _reference(prompt = prompt, negative = negative, guidance = True))
         seen.append(pipe.connectors.calls - before)
     assert seen[1] == 0 and seen[2] >= 1 and seen[3] == 0
-    # The same prompt without guidance is another input.
     assert _equal(_render(pipe, stages = stages)[0], _reference())
 
 
 def test_a_guided_input_that_is_not_the_encoders_runs():
-    """An input changed between the encode and the connectors is never answered from, or stored under, the prompt."""
+    """An input changed between encode and connectors must never hit or fill the prompt's cache."""
 
     def edit(t):
         t[0, -1] += 1
@@ -364,11 +353,9 @@ def test_connector_outputs_never_push_out_an_encoder_output():
     cache = PC.PromptCache(budget = 100)
     assert cache.put("text a", _kept(40)) and cache.put("text b", _kept(30))
     assert cache.put("conn a", _kept(20), spare = True)
-    # No room beside the encoder outputs once the older connector outputs are gone: refused.
     assert not cache.put("conn big", _kept(31), spare = True)
     assert cache.put("conn b", _kept(20), spare = True)
     assert not cache.contains("conn a") and cache.contains("text a") and cache.contains("text b")
-    # An encoder output takes the room back, although the connector output is the newest entry.
     assert cache.put("text c", _kept(30))
     assert [cache.contains(k) for k in ("text a", "text b", "text c", "conn b")] == [
         True,
@@ -377,7 +364,6 @@ def test_connector_outputs_never_push_out_an_encoder_output():
         False,
     ]
     assert cache.bytes == cache.encoder_bytes() == 100
-    # Alone, encoder outputs leave oldest first, as before.
     assert cache.put("text d", _kept(30))
     assert not cache.contains("text a") and cache.contains("text b") and cache.bytes == 90
     cache.clear()
@@ -385,8 +371,6 @@ def test_connector_outputs_never_push_out_an_encoder_output():
 
 
 class _Card:
-    """``torch.cuda`` peak counters of one request."""
-
     def __init__(self, monkeypatch):
         self.peak = 0
         monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda *_a: self.peak << 20)
@@ -398,7 +382,7 @@ class _Card:
 
 
 def test_a_clip_that_skipped_the_connectors_still_records_their_peak(monkeypatch):
-    """Else the next new prompt at that size is planned without the card memory its connectors need."""
+    """Else the next new prompt at that size is planned without the connectors' card memory."""
     card = _Card(monkeypatch)
     pipe = _installed()
     inner = pipe.connectors.forward
@@ -427,3 +411,89 @@ def test_a_skipped_peak_nobody_measured_is_not_recorded(monkeypatch):
     card.arm(pipe)
     _render(pipe)
     assert pipe.connectors.calls == 1 and VR.record_request_peak(pipe) is None
+
+
+@pytest.mark.parametrize("guidance", [False, True])
+def test_a_clip_that_skips_the_connectors_still_offloads_the_text_encoder(guidance):
+    """Whole-module offload: the connectors' hook moves the encoder off the card."""
+    accelerate = pytest.importorskip("accelerate")
+    pipe = _installed(_connectors(streamed = False))
+    encoder = torch.nn.Linear(1, 1, device = "meta")  # "on the card": not on the CPU
+    offloaded = []
+    prev = accelerate.hooks.UserCpuOffloadHook(encoder, SimpleNamespace(init_hook = offloaded.append))
+    accelerate.cpu_offload_with_hook(pipe.connectors, torch.device("cpu"), prev_module_hook = prev)
+    # In a child: accelerate reads the first parameter's device as the module's.
+    waits = torch.nn.Parameter(torch.empty(1, device = "meta"))
+    list(pipe.connectors.children())[-1].register_parameter("waits", waits)
+    for clip in (1, 2):
+        out = _render(pipe, stages = 1, guidance = guidance)[0]
+        assert _equal(out, _reference(guidance = guidance))
+        assert pipe.connectors.calls == 1 and offloaded == [encoder] * clip
+    encoder.to_empty(device = "cpu")
+    _render(pipe, stages = 1, guidance = guidance)
+    assert len(offloaded) == 2
+
+
+@pytest.mark.parametrize("kind", ["distilled", "dev"])
+def test_studios_ltx23_clips_run_the_connectors_once_per_prompt(monkeypatch, kind):
+    import dataclasses
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    import test_video_batch_ltx25 as base
+    import test_video_batch_ltx25_i2v as i2v
+    from core.inference.video_families import detect_video_family
+
+    encodes, clips = [], {}
+    backend = base._backend(monkeypatch, encodes)
+    monkeypatch.setattr(
+        base.video_gallery,
+        "save",
+        lambda mp4, meta, video_id = None: clips.update({video_id: base.pickle.loads(mp4)})
+        or {"id": video_id},
+    )
+    monkeypatch.setattr(base.video_gallery, "record_job_outcome", lambda *a, **k: None)
+    pipe = backend._state.pipe
+    pipe.scheduler = base._ltx2_modules().scheduler()
+    PC.install(pipe)
+    pipe.connectors.register_parameter("waits", torch.nn.Parameter(torch.empty(1, device = "meta")))
+    calls = []
+    pipe.connectors.register_forward_pre_hook(lambda *_a: calls.append("asked"))
+    inner = pipe.connectors.forward
+    pipe.connectors.forward = lambda *a, **k: calls.append("ran") or inner(*a, **k)
+    backend._state = dataclasses.replace(
+        backend._state,
+        family = detect_video_family("unsloth/LTX-2.3-GGUF"),
+        repo_id = "unsloth/LTX-2.3-GGUF",
+        gguf_filename = f"ltx-2.3-22b-{kind}-Q4_K_M.gguf",
+        variant_id = f"ltx-2.3-22b-{kind}",
+        kind = "gguf",
+    )
+    guided = dict(guidance = 4.0, steps = 4) if kind == "dev" else {}
+    fox = dict(guided, prompt = "a fox", negative_prompt = "blurry" if guided else None)
+    other = dict(fox, negative_prompt = "dark") if guided else dict(fox, prompt = "an owl")
+    plan = [("a", fox, 1), ("b", fox, 2), ("c", other, 3), ("d", dict(fox, first_frame = i2v.RED), 4)]
+
+    def render(tag: str) -> list:
+        ran = []
+        for name, call, seed in plan:
+            calls.clear()
+            backend.begin_generate(**{**base._SHAPE, **call}, seed = seed, video_id = tag + name)
+            base._wait_idle(backend)
+            assert not backend._gen.get("error"), backend._gen
+            assert calls.count("asked") == 1
+            ran.append(calls.count("ran"))
+        return ran
+
+    assert render("on ") == [1, 0, 1, 0]
+    monkeypatch.setenv(v25.CONNECTOR_CACHE_ENV, "0")
+    assert render("off ") == [1, 1, 1, 1]
+    for name, _call, _seed in plan:
+        assert all(
+            np.array_equal(x, y)
+            for x, y in zip(clips["on " + name], clips["off " + name], strict = True)
+        )
+    assert not np.array_equal(clips["on a"][0], clips["on b"][0])

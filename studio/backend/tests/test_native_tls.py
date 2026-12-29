@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""truststore is stubbed; this pins Unsloth's seam, incl. the UNSLOTH_STUDIO_NATIVE_TLS switch."""
-
 from __future__ import annotations
 
+import ssl
+import subprocess
 import sys
 import types as _types
 from pathlib import Path
@@ -39,7 +39,9 @@ def _fake_truststore(monkeypatch):
     calls = []
     fake = _types.ModuleType("truststore")
     fake.inject_into_ssl = lambda: calls.append("inject")
+    fake.SSLContext = ssl.SSLContext
     monkeypatch.setitem(sys.modules, "truststore", fake)
+    monkeypatch.setitem(sys.modules, "urllib3", _types.ModuleType("urllib3"))
     return calls
 
 
@@ -73,6 +75,55 @@ def test_activate_injects_once(monkeypatch):
     assert native_tls.activate_native_tls() is True
     assert native_tls.activate_native_tls() is True
     assert calls == ["inject"]
+
+
+def test_activation_loads_no_http_client_and_still_covers_all_of_them():
+    code = """
+import ssl, sys, threading, http.server, datetime, tempfile, os, urllib.request
+plain = ssl.SSLContext
+from utils import native_tls
+assert native_tls.activate_native_tls()
+assert not {"requests", "urllib3", "charset_normalizer"} & set(sys.modules)
+import httpx, requests, urllib3, truststore
+assert ssl.SSLContext is truststore.SSLContext is not plain
+assert urllib3.util.ssl_.SSLContext is truststore.SSLContext
+assert isinstance(ssl.create_default_context(), truststore.SSLContext)
+assert isinstance(urllib3.util.ssl_.create_urllib3_context(), truststore.SSLContext)
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+key = ec.generate_private_key(ec.SECP256R1())
+name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+now = datetime.datetime.now(datetime.timezone.utc)
+cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(1).not_valid_before(now - datetime.timedelta(1)).not_valid_after(now + datetime.timedelta(9))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), False).sign(key, hashes.SHA256()))
+path = os.path.join(tempfile.mkdtemp(), "c.pem")
+with open(path, "wb") as f:
+    f.write(cert.public_bytes(serialization.Encoding.PEM))
+    f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+context = plain(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(path)
+server.socket = context.wrap_socket(server.socket, server_side = True)
+threading.Thread(target = server.serve_forever, daemon = True).start()
+url = f"https://localhost:{server.server_address[1]}/"
+get = {"requests": lambda: requests.get(url, timeout = 20), "httpx": lambda: httpx.get(url, timeout = 20),
+       "urllib3": lambda: urllib3.PoolManager(retries = False).request("GET", url, timeout = 20),
+       "urllib": lambda: urllib.request.urlopen(url, timeout = 20)}
+for client, call in get.items():
+    try: call()
+    except Exception as error: assert "certificate" in repr(error).lower(), (client, error)
+    else: raise AssertionError(client + " accepted a certificate nobody signed")
+"""
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd = _BACKEND_DIR,
+        env = {**env, "UNSLOTH_STUDIO_NATIVE_TLS": "1"},
+        capture_output = True,
+        text = True,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
 
 
 def test_activate_exports_uv_native_tls(monkeypatch):
@@ -269,7 +320,7 @@ def _run_inline_gate(
         monkeypatch.setenv("UNSLOTH_STUDIO_DESKTOP_OWNER_KIND", owner_kind)
     if flag is not None:
         monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_TLS", flag)
-    child_sys = _types.SimpleNamespace(platform = platform, path = [])
+    child_sys = _types.SimpleNamespace(platform = platform, path = [], modules = {"urllib3": None})
     namespace = {"os": os, "sys": child_sys, "_TRUSTSTORE_VENDOR": "/vendor"}
     exec(native_tls.inline_gate_source(), namespace)
     return calls

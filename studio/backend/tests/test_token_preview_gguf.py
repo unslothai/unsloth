@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The token preview of a GGUF selection reads the GGUF's own tokenizer, as training does."""
-
 import asyncio
 import queue
 
@@ -26,7 +24,7 @@ def _bytes_to_unicode():
 
 
 def _tiny_gguf(folder, name = "tiny-Q8_0.gguf"):
-    """A GGUF folder with no tokenizer files: its byte-level BPE tokenizer lives in the GGUF metadata."""
+    """No tokenizer files: the byte-level BPE tokenizer lives in the GGUF metadata."""
     gguf = pytest.importorskip("gguf")
     import numpy as np
 
@@ -116,8 +114,7 @@ def test_a_safetensors_model_has_no_gguf_file(captured):
 
 
 def _needs_unsloth():
-    # The worker reads a GGUF tokenizer through unsloth._gguf_load, whose package import needs unsloth_zoo
-    # (absent from the main backend suite; the workflow's unsloth_zoo step runs this file).
+    # unsloth._gguf_load needs unsloth_zoo, absent from the main backend suite.
     pytest.importorskip("unsloth._gguf_load", exc_type = ImportError)
 
 
@@ -133,7 +130,7 @@ def test_the_worker_reads_the_tokenizer_from_the_gguf(tmp_path):
             "gguf_file": str(path),
         }
     )
-    # Some transformers versions add their own special tokens on top (CodeLlama's FIM ones on 5.5).
+    # Some transformers versions add their own special tokens (CodeLlama FIM on 5.5).
     assert {token: tokenizer.convert_tokens_to_ids(token) for token in tokens} == {
         token: i for i, token in enumerate(tokens)
     }
@@ -278,7 +275,7 @@ def test_an_unknown_format_gguf_folder_previews_its_gguf(tmp_path, captured):
 
 
 def test_a_cached_repo_previews_the_snapshot_start_trains(tmp_path, captured, monkeypatch):
-    """Two cached revisions: /start trains the one with model metadata, not refs/main."""
+    """/start trains the revision with model metadata, not refs/main."""
     from hub.utils import hf_cache_state
 
     cache = tmp_path / "hub"
@@ -364,7 +361,7 @@ def test_a_selected_revision_without_a_gguf_is_refused(tmp_path, captured, monke
     from utils.models import model_config
 
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args, **kwargs: [cache])
-    # The Hub-cache fallback that would otherwise find the other revision's GGUF.
+    # The Hub-cache fallback would otherwise find the other revision's GGUF.
     other = repo / "snapshots" / ("b" * 40)
     monkeypatch.setattr(
         model_config, "_iter_hf_cache_snapshots", lambda *args, **kwargs: iter([other])
@@ -427,7 +424,7 @@ def test_a_selected_revision_without_the_variant_is_refused(tmp_path, captured, 
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args, **kwargs: [cache])
     from utils.models import model_config
 
-    # The Hub-cache fallback that would otherwise find the other revision's variant.
+    # The Hub-cache fallback would otherwise find the other revision's variant.
     other = repo / "snapshots" / ("b" * 40)
     monkeypatch.setattr(
         model_config, "_iter_hf_cache_snapshots", lambda *args, **kwargs: iter([other])

@@ -12,6 +12,7 @@ browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
+const { createChatModelSelectionPersistence } = await import("../src/features/chat/utils/chat-model-selection-persistence.ts");
 const STORE = new URL("../src/features/chat/stores/chat-runtime-store.ts", import.meta.url).href;
 
 const PRIVATE = "private words";
@@ -157,6 +158,140 @@ test("a temperature edited before the first message stays marked once sent, save
   assert.ok(marked());
 });
 
+const RESEARCH_KEY = "unsloth_chat_deep_research_enabled";
+
+async function launchTemporary(scenario: string, saved: Record<string, unknown>) {
+  settingsHttp.settings = saved;
+  settingsHttp.puts.length = 0;
+  threadRows.reset();
+  browser.store.set(RESEARCH_KEY, String(saved.deepResearchEnabled));
+  const mod = await import(`${STORE}?scenario=${scenario}`);
+  mod.useChatRuntimeStore.getState().setIncognito(true);
+  return { mod, state: () => mod.useChatRuntimeStore.getState() };
+}
+
+test("launching into a temporary chat saves nothing, before or after the settings load", async () => {
+  const { state } = await launchTemporary("temporary-launch", { deepResearchEnabled: true });
+  browser.fireWindowEvent("pagehide", {});
+  await settle();
+  assert.deepEqual(settingsHttp.puts, [], "a save went out before the server was read");
+  await state().hydratePersistedSettings();
+  await settle();
+  assert.deepEqual(settingsHttp.puts.filter((put) => "deepResearchEnabled" in put), []);
+  assert.equal(state().deepResearchEnabled, false, "Research came on in a temporary chat");
+  assert.equal(browser.store.get(RESEARCH_KEY), "true");
+});
+
+test("Deep Research goes back to its saved choice once the chat is no longer temporary", async () => {
+  for (const saved of [true, false]) {
+    const { state } = await launchTemporary(`temporary-research-${saved}`, { deepResearchEnabled: saved });
+    await state().hydratePersistedSettings();
+    state().setIncognito(false);
+    assert.equal(state().deepResearchEnabled, saved);
+  }
+  const { state } = await launchTemporary("temporary-research-full", { deepResearchEnabled: true });
+  await state().hydratePersistedSettings();
+  state().setPermissionMode("full");
+  state().setIncognito(false);
+  assert.equal(state().deepResearchEnabled, false, "not on under Full access");
+  state().setPermissionMode("auto");
+});
+
+test("Deep Research stays off after a temporary chat while Create image is on", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  try {
+    for (const edited of [false, true]) {
+      const { mod, state } = await launchTemporary(`temporary-research-image-${edited}`, { deepResearchEnabled: true });
+      await state().hydratePersistedSettings();
+      useCreateImageStore.getState().setEnabled(true);
+      if (edited) state().setParams({ ...state().params, systemPrompt: PRIVATE });
+      assert.equal(mod.ownsUnsentTemporaryChat(), edited);
+      state().setIncognito(false);
+      mod.forgetUnsentTemporaryChat();
+      state().applyThreadScopedSettings(null, null);
+      assert.equal(state().deepResearchEnabled, false);
+      assert.equal(useCreateImageStore.getState().enabled, true);
+      assert.equal(browser.store.get(RESEARCH_KEY), "true");
+    }
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+  }
+});
+
+test("loading a model does not turn Deep Research on over Create image", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const PILLS = "unsloth_chat_pills_by_model";
+  assert.match(readSrc("features/chat/stores/chat-runtime-store.ts"), new RegExp(`MODEL_PILLS_KEY\\s*=\\s*"${PILLS}"`));
+  try {
+    const { mod, state } = await launchTemporary("research-load-image", { deepResearchEnabled: true });
+    await state().hydratePersistedSettings();
+    useCreateImageStore.getState().setEnabled(true);
+    state().setIncognito(false);
+    state().applyThreadScopedSettings(null, null);
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, false);
+    assert.equal(browser.store.get(RESEARCH_KEY), "true", "the saved choice is kept");
+
+    // The pills a model remembers are a default too.
+    state().setParams({ ...state().params, checkpoint: "org/remembers" });
+    browser.store.set(PILLS, JSON.stringify({ "org/remembers": { deepResearchEnabled: true } }));
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, false);
+    state().applyThreadScopedSettings(null, null);
+    assert.equal(state().deepResearchEnabled, false);
+
+    // A chat that has Research as its own keeps it.
+    state().setActiveThreadId("own-research");
+    state().applyThreadScopedSettings("own-research", { deepResearchEnabled: true });
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, true);
+
+    state().setActiveThreadId(null);
+    state().applyThreadScopedSettings(null, null);
+    useCreateImageStore.getState().setEnabled(false);
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, true);
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+    browser.store.delete(PILLS);
+  }
+});
+
+test("no way back to the defaults turns Deep Research on over Create image", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  try {
+    // The settings answer after the chat has stopped being temporary.
+    const late = await launchTemporary("research-late-settings", { deepResearchEnabled: true });
+    useCreateImageStore.getState().setEnabled(true);
+    late.state().setIncognito(false);
+    await late.state().hydratePersistedSettings();
+    assert.equal(late.state().deepResearchEnabled, false, "settings load");
+    late.state().clearCheckpoint();
+    assert.equal(late.state().deepResearchEnabled, false, "unload");
+    assert.equal(browser.store.get(RESEARCH_KEY), "true", "the saved choice is kept");
+
+    // A page opened again with both saved.
+    const again = await import(`${STORE}?scenario=research-image-reload`);
+    assert.equal(again.useChatRuntimeStore.getState().deepResearchEnabled, false, "first paint");
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+  }
+  const plain = await import(`${STORE}?scenario=research-plain-reload`);
+  assert.equal(plain.useChatRuntimeStore.getState().deepResearchEnabled, true);
+});
+
+test("a saved temporary chat keeps Deep Research off when the default has it on", async () => {
+  const { mod, state } = await launchTemporary("temporary-research-saved", { deepResearchEnabled: true });
+  await state().hydratePersistedSettings();
+  state().setActiveThreadId("t7", { draftMaterialized: true, fromDraft: true });
+  state().applyThreadScopedSettings("t7", null, { temporary: true });
+  assert.equal(mod.temporaryChatSettingsForRow("t7")?.deepResearchEnabled, false);
+  mod.saveTemporaryChatSettings("t7");
+  state().setIncognito(false);
+  await settle();
+  assert.equal(state().deepResearchEnabled, false);
+  assert.equal(threadRows.rows.get("t7")?.deepResearchEnabled, false);
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().deepResearchEnabled, true, "new chats lost the default");
+});
+
 const provider = readSrc("features/chat/runtime-provider.tsx");
 const persistSource = stripTypeScriptTypes(
   provider
@@ -169,11 +304,15 @@ const persistSource = stripTypeScriptTypes(
 
 function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: Record<string, unknown>) => Promise<void>) {
   const events: string[] = [];
+  const persistChatModelSelection = createChatModelSelectionPersistence(async () => undefined, async () => undefined);
+  const temporaryThreadCreation = new Map<string, Record<string, unknown>>();
   const scope = {
     ensureThreadRecord,
     unmarkThreadIncognito: () => events.push("saved"),
     markThreadIncognito: () => events.push("temporary"),
-    temporaryThreadCreation: new Map(),
+    temporaryThreadCreation,
+    persistChatModelSelection,
+    keepTemporaryChat: () => {},
     temporaryCharacterChatRecord: () => null,
     threadScopedSettingsSnapshot: mod.threadScopedSettingsSnapshot,
     temporaryChatSettingsForRow: mod.temporaryChatSettingsForRow,
@@ -186,7 +325,8 @@ function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: 
   const persist = new Function(...Object.keys(scope), `${persistSource}\nreturn persistTemporaryThread;`)(
     ...Object.values(scope),
   ) as (args: object) => Promise<unknown>;
-  return { events, save: (threadId: string) => persist({ threadId, modelType: "base", messages: [] }) };
+  const save = (threadId: string) => persist({ threadId, modelType: "base", messages: [] });
+  return { events, save, persistChatModelSelection, temporaryThreadCreation };
 }
 
 test("a temporary chat is created with its settings, and stays temporary to retry when that fails", async () => {
@@ -214,6 +354,25 @@ test("a temporary chat is created with its settings, and stays temporary to retr
   );
 });
 
+test("a saved temporary chat belongs to the model it last used, not to the one it started on", async () => {
+  const cloud = "external::openai::gpt-6-luna";
+  const chat = await open("temporary-save-model");
+  chat.send("t8");
+  const records: Record<string, unknown>[] = [];
+  const { save, persistChatModelSelection, temporaryThreadCreation } = persistWith(chat.mod, async (record) => {
+    records.push(record);
+  });
+  temporaryThreadCreation.set("t8", { modelId: cloud, modelGgufVariant: null, createdAt: 1 });
+  await save("t8");
+  temporaryThreadCreation.set("t8", { modelId: cloud, modelGgufVariant: null, createdAt: 1 });
+  await persistChatModelSelection("t8", "unsloth/Qwen3-0.6B-GGUF", "Q4_K_M");
+  await save("t8");
+  assert.deepEqual(
+    records.map((record) => [record.modelId, record.modelGgufVariant]),
+    [[cloud, null], ["unsloth/Qwen3-0.6B-GGUF", "Q4_K_M"]],
+  );
+});
+
 const switchFrom = provider.indexOf("function ThreadNewChatSwitch({");
 const switchSource = stripTypeScriptTypes(provider.slice(switchFrom, provider.indexOf("\n}\n", switchFrom) + 2));
 
@@ -221,13 +380,17 @@ function newChatSwitch(
   store: unknown,
   activeNonce: string | null,
   nonceThread: { nonce: string; threadId: string } | null = null,
+  ended: unknown[] = [],
+  arrives = async () => {},
 ) {
   const threads = { isLoading: false, mainThreadId: "local" };
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
+      threadListItem: () => ({ getState: () => ({}) }),
       threads: () => ({
-        switchToNewThread: async () => undefined,
+        getState: () => threads,
+        switchToNewThread: arrives,
         switchToThread: async () => undefined,
         __internal_getAssistantRuntime: () => ({
           threads: { getItemById: (remoteId: string) => ({ getState: () => ({ remoteId }) }) },
@@ -236,10 +399,19 @@ function newChatSwitch(
     }),
     useAuiState: (select: (state: object) => unknown) => select({ threads }),
     useChatRuntimeStore: store,
+    useChatActive: () => true,
     useEffect: (effect: () => void) => effect(),
     requestTemporaryPromptQueueStop: () => {},
+    endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    takeServerForNewChat: () => null,
+    isCarriedDraftChat: () => false,
+    isQueryDraftId: () => false,
+    awaitsTemporaryCharacterChat: () => false,
+    NEW_CHAT_DRAFT_ID: "__new__",
+    composerDraftKey: String,
+    keepDraftFiles: async () => {},
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
     MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
@@ -262,17 +434,27 @@ for (const from of ["n1", null]) {
     const store = Object.assign(() => undefined, { getState: chat.state });
     const show = newChatSwitch(store, from);
     chat.edit();
+    const { temporaryChatDraft, takeTemporaryChatDraft } = await import("../src/features/chat/utils/temporary-chat-draft.ts");
+    const epoch = chat.state().draftEpoch;
+    const first = temporaryChatDraft(epoch);
     if (from) {
       show(from);
       chat.state().setActiveThreadId(null);
       chat.state().setIncognito(true);
       show(from);
       await settle();
+      assert.equal(temporaryChatDraft(chat.state().draftEpoch), first);
       assert.deepEqual(chat.shown(), OWN, "a re-render or a visit to another page is not a new draft");
     }
     chat.state().setActiveThreadId(null);
     chat.state().setIncognito(true);
     show("n2");
+    const next = chat.state().draftEpoch;
+    assert.deepEqual(takeTemporaryChatDraft(next), {});
+    const second = temporaryChatDraft(next);
+    assert.notEqual(second, first);
+    assert.deepEqual(takeTemporaryChatDraft(epoch), {});
+    assert.deepEqual(takeTemporaryChatDraft(next), { temporary_chat_draft: second });
     assert.deepEqual(chat.shown(), DEFAULTS);
     chat.send("t9");
     await settle();
@@ -344,4 +526,53 @@ test("Back from another chat gives a temporary chat its settings back", async ()
   assert.equal(chat.state().activeThreadId, "t11");
   chat.state().applyThreadScopedSettings("t11", chat.mod.takeTemporaryChatSettings("t11"), { temporary: true });
   assert.deepEqual(chat.shown(), OWN);
+});
+
+test("a chat ends when another new chat replaces it, not while Back can still open it or the switch failed", async () => {
+  const chat = await open("temporary-ends");
+  const store = Object.assign(() => undefined, { getState: chat.state });
+  const own = { nonce: "n1", threadId: "t12" };
+  const ends = async (from: string | null, nonceThread: typeof own | null, to: string, arrives?: () => Promise<void>) => {
+    const ended: unknown[] = [];
+    newChatSwitch(store, from, nonceThread, ended, arrives)(to);
+    assert.deepEqual(ended, []);
+    await settle();
+    return ended.filter(Boolean);
+  };
+  assert.deepEqual(await ends(null, own, "n1"), [], "Back");
+  assert.deepEqual(await ends("n1", own, "n2"), ["t12", "local"]);
+  assert.deepEqual(await ends(null, null, "n3"), ["local"]);
+  assert.deepEqual(await ends("n1", { nonce: "n1", threadId: "local" }, "n2"), ["local"], "once");
+  assert.deepEqual(await ends("n1", own, "n2", () => Promise.reject(new Error("offline"))), []);
+});
+
+test("opening a saved chat ends the temporary one, unless that failed or Back can still open it", async () => {
+  const from = provider.indexOf("function ThreadAutoSwitch({");
+  const source = stripTypeScriptTypes(provider.slice(from, provider.indexOf("\n}\n", from) + 2));
+  const ends = async (nonceThread: object | null, arrives = async () => {}) => {
+    const ended: unknown[] = [];
+    const scope = {
+      useAui: () => ({ threads: () => ({ switchToThread: arrives }) }),
+      useAuiState: (select: (state: object) => unknown) =>
+        select({ threads: { isLoading: false, mainThreadId: "t14" } }),
+      useChatActive: () => false,
+      useEffect: (effect: () => void) => effect(),
+      requestTemporaryPromptQueueStop: () => {},
+      endTemporaryChat: (id: unknown) => ended.push(id),
+      useChatRuntimeStore: { getState: () => ({ setActiveThreadId: () => {} }) },
+      MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
+    };
+    const Switch = new Function(...Object.keys(scope), `${source}\nreturn ThreadAutoSwitch;`)(...Object.values(scope));
+    Switch({
+      threadId: "saved",
+      paused: false,
+      newThreadSwitchStateRef: { current: { attempt: 1, pendingSavedThreadIds: [], nonceThread } },
+    });
+    assert.deepEqual(ended, []);
+    await new Promise((resolve) => setTimeout(resolve));
+    return ended;
+  };
+  assert.deepEqual(await ends(null), ["t14"]);
+  assert.deepEqual(await ends({ nonce: "n1", threadId: "t14" }), []);
+  assert.deepEqual(await ends(null, () => Promise.reject(new Error("offline"))), []);
 });

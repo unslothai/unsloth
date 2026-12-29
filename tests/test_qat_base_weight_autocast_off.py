@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Base weight quantizers run with autocast off, as the export does. CPU autocast does not upcast reciprocal,
-so this checks the autocast state the quantizer sees; the numerics are covered on GPU."""
+"""CPU autocast does not upcast reciprocal."""
 
 import pytest
 import torch

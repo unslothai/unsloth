@@ -216,9 +216,15 @@ def test_pad_columns_read_the_rows_last_token():
 
 
 class _Backbone(torch.nn.Module):
-    def __init__(self, ignore_packing = False):
+    def __init__(
+        self,
+        ignore_packing = False,
+        rounding = 0.0,
+        faint_leak = 0.0,
+    ):
         super().__init__()
         self.params = _params()
+        self.rounding, self.faint_leak = rounding, faint_leak
         self.embed_tokens = torch.nn.Embedding(V, D)
         self.layers = torch.nn.ModuleList()
         self.ignore_packing = ignore_packing
@@ -241,15 +247,23 @@ class _Backbone(torch.nn.Module):
         lengths = packed_seq_lengths.tolist()
         pos = position_ids[0] if position_ids is not None else torch.arange(input_ids.shape[1])
         mask = _block_mask(lengths, leak = self.ignore_packing)
-        return (_stack(self.params, input_ids[0], pos, mask).unsqueeze(0),)
+        hidden = _stack(self.params, input_ids[0], pos, mask)
+        # One token of the last text: off by a fixed amount, as from another kernel, or by what the first text says.
+        hidden[sum(lengths) - 1] *= 1 + self.rounding
+        hidden[sum(lengths) - 1] += self.faint_leak * hidden[: lengths[0]].mean(dim = 0)
+        return (hidden.unsqueeze(0),)
 
 
 class _CausalLM(torch.nn.Module):
     base_model_prefix = "model"
 
-    def __init__(self, ignore_packing = False):
+    def __init__(
+        self,
+        ignore_packing = False,
+        **fault,
+    ):
         super().__init__()
-        self.model = _Backbone(ignore_packing)
+        self.model = _Backbone(ignore_packing, **fault)
         self.config = types.SimpleNamespace()
 
     def get_input_embeddings(self):
@@ -299,6 +313,37 @@ def test_backbone_that_ignores_packing_is_turned_off(monkeypatch):
     want = _padded_hidden(lm.model.params, ids, am)
     keep = am.bool()
     torch.testing.assert_close(got[keep], want[keep], rtol = 0, atol = 0)
+
+
+def _checked(**fault):
+    lm = _CausalLM(**fault).train()
+    backbone, _ = _hook(lm)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    backbone(input_ids = ids, attention_mask = am)
+    return backbone, vp.LAST_VERIFY
+
+
+def test_one_rounded_token_does_not_turn_packing_off(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
+    backbone, seen = _checked(rounding = 0.6)
+    assert seen["max_rel"] > dps._VERIFY_MAX_TOL and seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert getattr(backbone, vp._VERIFIED, False) and not getattr(backbone, vp._UNSAFE, False)
+    assert seen["other_texts_move"] is False
+    # The check, then the same row again with another first text.
+    assert backbone.calls == ["packed", "padded", "packed", "packed"]
+
+
+def test_one_token_that_reads_another_text_turns_packing_off(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
+    size = 1.0
+    while True:  # as far off as above: too much for one token, too little for the average
+        backbone, seen = _checked(faint_leak = size)
+        if seen["max_rel"] > dps._VERIFY_MAX_TOL:
+            break
+        size *= 1.5
+    assert seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert seen["other_texts_move"] is True
+    assert getattr(backbone, vp._UNSAFE, False) and not getattr(backbone, vp._VERIFIED, False)
 
 
 def test_first_call_check_ignores_dropout(monkeypatch):
@@ -561,3 +606,103 @@ def test_a_model_that_fails_the_sharing_check_still_packs_the_reference_pass(mon
     with torch.no_grad():
         backbone(input_ids = ids, attention_mask = am)
     assert backbone.calls == ["packed"]
+
+
+def test_gemma4_text_dpo_packs_on_cards_before_sm80(monkeypatch):
+    gemma = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
+    from transformers import Gemma4Config, Gemma4TextConfig
+
+    text = Gemma4TextConfig(
+        vocab_size = V,
+        hidden_size = 64,
+        intermediate_size = 96,
+        num_hidden_layers = 4,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        num_kv_shared_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        global_head_dim = 16,
+        hidden_size_per_layer_input = 16,
+        vocab_size_per_layer_input = V,
+        sliding_window = 8,
+        attn_implementation = "sdpa",
+    )
+    text.rope_parameters["full_attention"]["partial_rotary_factor"] = 1.0
+    config = Gemma4Config(
+        text_config = text,
+        vision_config = dict(
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            head_dim = 8,
+        ),
+        image_token_id = V + 1,
+        video_token_id = V + 2,
+        audio_token_id = V + 3,
+    )
+    with torch.random.fork_rng(devices = []):
+        torch.manual_seed(3407)
+        lm = gemma.Gemma4ForConditionalGeneration(config).train()
+    trainer = types.new_class("UnslothDPOTrainer")()
+    trainer.model, trainer._is_vision_dataset = lm, False
+    trainer.args = types.SimpleNamespace(
+        gradient_accumulation_steps = 4, per_device_train_batch_size = 2
+    )
+    monkeypatch.setenv("UNSLOTH_VARLEN_PACKING", "1")
+    monkeypatch.setattr(dps, "_packed_bucket", lambda: int)
+    monkeypatch.setattr(dps, "_before_sm80", lambda device: True)
+    packed = importlib.import_module(f"{dps.__package__.split('.')[0]}.utils.hf_packed_attention")
+    monkeypatch.setattr(packed, "enable_hf_packed_attention", lambda: True)
+    ids, am = _batch([21, 4, 11, 5], 21)
+
+    def run():
+        hidden = lm.model(input_ids = ids, attention_mask = am, use_cache = False).last_hidden_state
+        keep = hidden[am.bool()]
+        grad = torch.autograd.grad(keep[:, 0].sum(), lm.get_input_embeddings().weight)[0]
+        return keep.detach(), grad
+
+    fast = {}
+
+    def accepted(module, args, kwargs):
+        if kwargs.get("packed_seq_lengths") is not None:
+            ends = torch.tensor([0, 21, 25, 36, 41])
+            window = packed._sliding_window(module, kwargs)
+            mask = kwargs["attention_mask"]
+            fast[module.layer_idx] = packed._mask_is_block_causal(mask, ends, 41, window)
+
+    for layer in lm.model.language_model.layers:
+        layer.self_attn.register_forward_pre_hook(accepted, with_kwargs = True)
+    expected = run()
+    before = vp.ENGAGED_COUNT
+    with dps.preference_prefix_share(trainer):
+        actual = run()
+        assert vp.ENGAGED_COUNT == before + 1
+        assert fast == dict.fromkeys(range(4), True)
+        for a, b in zip(actual, expected):
+            assert (a - b).norm() < 1e-4 * b.norm()
+        lm.model(input_ids = ids, attention_mask = torch.ones_like(am), use_cache = False)
+        assert vp.ENGAGED_COUNT == before + 1
+    alone = vp.ALONE_COUNT
+    with monkeypatch.context() as patch:
+        patch.setattr(vp, "rows_alone_eligible", lambda *a: True)
+        patch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "on")
+        with dps.preference_prefix_share(trainer):
+            lm.model(input_ids = ids, attention_mask = am)
+    assert (vp.ALONE_COUNT, vp.ENGAGED_COUNT) == (alone + 1, before + 1)
+    monkeypatch.setattr(dps, "_packed_bucket", lambda: lambda n: 64)
+    with dps.preference_prefix_share(trainer):
+        run()
+        assert vp.ENGAGED_COUNT == before + 1
+    kto = types.new_class("UnslothKTOTrainer")()
+    kto.__dict__.update(trainer.__dict__)
+    for other, old_card in ((trainer, False), (kto, True)):
+        monkeypatch.setattr(dps, "_before_sm80", lambda device, old_card = old_card: old_card)
+        with dps.preference_prefix_share(other):
+            assert getattr(lm.model, dps._STATE, None) is None
+    monkeypatch.setattr(dps, "_before_sm80", lambda device: True)
+    trainer._is_vision_dataset = True
+    with dps.preference_prefix_share(trainer):
+        assert getattr(lm.model, dps._STATE, None) is None

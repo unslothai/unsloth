@@ -26,6 +26,7 @@ export interface LibrarySettings {
   showFineTunes: boolean;
   confirmDelete: boolean;
   imageInfoStamp: boolean;
+  plainAudioArt: boolean;
 }
 
 export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
@@ -52,20 +53,25 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   showGeneratedMedia: true,
   showFineTunes: true,
   confirmDelete: true,
-  // Opt-in: every download already carries the recipe in its metadata.
   imageInfoStamp: false,
+  plainAudioArt: false,
 };
 
 export const SUGGESTED_LIMITS = [20, 40, 80] as const;
 
-/** `max` per row down to `minWidth`; more only once every card can be `wideMinWidth`. */
 export const CARD_COLUMNS: Record<
   LibrarySettings["cardSize"],
-  { minWidth: number; max: number; wideMinWidth: number }
+  { minWidth: number; max: number; wideMinWidth?: number }
 > = {
   small: { minWidth: 140, max: 6, wideMinWidth: 190 },
   medium: { minWidth: 150, max: 5, wideMinWidth: 225 },
   large: { minWidth: 210, max: 4, wideMinWidth: 275 },
+};
+
+export const PICTURE_COLUMNS: typeof CARD_COLUMNS = {
+  small: { minWidth: 105, max: 5 },
+  medium: { minWidth: 130, max: 4 },
+  large: { minWidth: 175, max: 3 },
 };
 
 export type LibraryView = "grid" | "list";
@@ -88,9 +94,7 @@ interface LibrarySettingsState extends LibrarySettings {
   reset: () => void;
 }
 
-/** v1 had one mediaTabs switch for Images, Videos and Audio together; before v3, Fine-tunes
- * always showed; before v4, Images showed only once there were images; before v5, the info stamp
- * defaulted on, and a saved `true` cannot be told apart from that default. */
+/** Before v5 the info stamp defaulted on; a saved `true` is indistinguishable from it. */
 export function migrateLibrarySettings(persisted: unknown, version: number): Record<string, unknown> {
   const state = { ...(persisted as Record<string, unknown>) };
   if (version < 2) {
@@ -176,7 +180,6 @@ export function lastActivity(item: { updatedAt: number; openedAt?: number | null
   return Math.max(item.updatedAt, item.openedAt ?? 0);
 }
 
-/** Last activity, with `openedAt` from before this visit for the items in `openedBefore`. */
 export function activityBeforeVisit(
   item: { id: string; updatedAt: number; openedAt?: number | null },
   openedBefore: ReadonlyMap<string, number | null>,
@@ -185,10 +188,13 @@ export function activityBeforeVisit(
   return lastActivity({ updatedAt: item.updatedAt, openedAt });
 }
 
-export function compareBySort({ key, desc }: LibrarySortState): (a: Sortable, b: Sortable) => number {
+export function compareBySort<T extends Sortable>(
+  { key, desc }: LibrarySortState,
+  nameOf: (entry: T) => string = ({ name }) => name,
+): (a: T, b: T) => number {
   const ascending =
     key === "name"
-      ? (a: Sortable, b: Sortable) => a.name.localeCompare(b.name, undefined, { numeric: true })
+      ? (a: T, b: T) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true })
       : key === "size"
         ? (a: Sortable, b: Sortable) => (a.sizeBytes ?? -1) - (b.sizeBytes ?? -1)
         : (a: Sortable, b: Sortable) => a.updatedAt - b.updatedAt;

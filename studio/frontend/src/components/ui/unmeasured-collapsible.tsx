@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A collapsible that never measures its content. Radix's CollapsibleContentImpl calls
-// getBoundingClientRect on every open change regardless of whether anything consumes the result,
-// forcing a full-document layout. With grid 0fr/1fr nothing needs measuring. The wrapper must be
-// min-height: 0 and overflow: hidden or the row never collapses.
+// Never measures content; inner wrapper needs min-h-0, overflow hidden.
 
 import { cn } from "@/lib/utils";
 import * as React from "react";
@@ -61,8 +58,7 @@ const UnmeasuredCollapsible = React.forwardRef<
     const open = isControlled ? openProp : uncontrolledOpen;
     const contentId = React.useId();
 
-    // Closes over the committed `open`, not a render-time ref: an abandoned render can leave a ref
-    // holding a value never committed.
+    // A ref can hold an abandoned render's `open`.
     const onOpenToggle = React.useCallback(() => {
       const next = !open;
       if (!isControlled) {
@@ -121,17 +117,13 @@ const UnmeasuredCollapsibleTrigger = React.forwardRef<
 UnmeasuredCollapsibleTrigger.displayName = "UnmeasuredCollapsibleTrigger";
 
 type UnmeasuredCollapsibleContentProps = React.ComponentPropsWithoutRef<"div"> & {
-  // Fallback for when `transitionend` never arrives (display: none, background tab, reduced
-  // motion); armed with CLOSE_FALLBACK_MARGIN_MS so it normally loses.
   closeDurationMs?: number;
-  // Rendered while closed, like Radix `forceMount`, so callers drive presence.
   forceMount?: boolean;
 };
 
 const DEFAULT_CLOSE_DURATION_MS = 200;
 
-// The backstop is armed before the `0fr` class commits, so without a margin it would always
-// win and unmount early.
+// Timer is armed before `0fr` commits; add margin.
 export const CLOSE_FALLBACK_MARGIN_MS = 50;
 
 const UnmeasuredCollapsibleContent = React.forwardRef<
@@ -151,7 +143,6 @@ const UnmeasuredCollapsibleContent = React.forwardRef<
     const context = useUnmeasuredCollapsibleContext("UnmeasuredCollapsibleContent");
     const open = context.open;
 
-    // `mounted` = presence through the close transition; `expanded` = `0fr` vs `1fr` row size.
     const [mounted, setMounted] = React.useState(open);
     const [expanded, setExpanded] = React.useState(open);
     const nodeRef = React.useRef<HTMLDivElement>(null);
@@ -167,7 +158,7 @@ const UnmeasuredCollapsibleContent = React.forwardRef<
       [forwardedRef],
     );
 
-    // Mount at 0fr, then flip to 1fr two frames later so a same-frame class change does not snap open
+    // Two frames at 0fr before 1fr, or it snaps open.
     React.useEffect(() => {
       if (open) {
         setMounted(true);
@@ -184,7 +175,6 @@ const UnmeasuredCollapsibleContent = React.forwardRef<
       return undefined;
     }, [open]);
 
-    // `transitionend` bubbles and fires per property, so filter it; the timeout is the backstop.
     React.useEffect(() => {
       if (open || !mounted) {
         return undefined;
@@ -216,16 +206,14 @@ const UnmeasuredCollapsibleContent = React.forwardRef<
         {...props}
         ref={composedRef}
         className={cn(
-          // `[hidden]` loses to any author `display`, so switch the display utility itself.
+          // `[hidden]` loses to any `display`.
           present ? "grid" : "hidden",
           "transition-[grid-template-rows]",
-          // Not bare `1fr` (`minmax(auto, 1fr)`): WebKit keeps that row at its old height when a
-          // narrower pane reflows the content taller, clipping the bottom of the trace.
+          // Bare `1fr` makes WebKit keep the old height on reflow growth.
           expanded ? "grid-rows-[minmax(0,1fr)]" : "grid-rows-[minmax(0,0fr)]",
           className,
         )}
       >
-        {/* Vertical clip only, so hanging list markers show; min-w-0 replaces the shrink hidden gave. */}
         <div className="min-h-0 min-w-0 overflow-hidden supports-[overflow:clip]:overflow-x-visible supports-[overflow:clip]:overflow-y-clip">{present && children}</div>
       </div>
     );

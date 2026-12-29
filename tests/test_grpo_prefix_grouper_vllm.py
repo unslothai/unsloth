@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO PrefixGrouper under vLLM, and verified signatures surviving one self-verify outlier."""
-
 import ast
 import inspect
 import re
@@ -72,7 +70,7 @@ def _run(
 def test_zoo_vllm_gate_patch_engages_under_vllm():
     patched = patch_vllm_gate(_ZOO_LIKE)
     assert patched != _ZOO_LIKE
-    assert patch_vllm_gate(patched) == patched  # idempotent
+    assert patch_vllm_gate(patched) == patched
     assert _run(patched, True, use_vllm = True) == "pg"
     assert _run(patched, True, use_vllm = False) == "pg"
     assert _run(patched, False, use_vllm = True) is None
@@ -168,7 +166,7 @@ def _verify(source, verified, diff):
 def test_grad_kill_spares_a_verified_signature():
     patched = patch_kill(_ZOO_VERIFY)
     assert patched != _ZOO_VERIFY
-    assert patch_kill(patched) == patched  # idempotent
+    assert patch_kill(patched) == patched
     assert _verify(patched, None, 6.4) == {(1, (8,))}
     assert _verify(patched, {(2, (8, 8)): (100, 50)}, 6.4) == {(1, (8,))}
     assert _verify(patched, {(1, (8,)): (5642, 2576)}, 6.4) is None

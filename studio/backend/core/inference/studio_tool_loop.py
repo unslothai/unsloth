@@ -1,42 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth-owned tool execution loop, shared by every external provider transport.
-
-The loop owns the parts that do not depend on how bytes reach the provider: turn cycling, the tool
-budget, the approval handshake, local execution through ``execute_tool``, and the conversation
-replay that carries results back. A ``ToolLoopTransport`` supplies the one thing that does differ,
-an async iterator of OpenAI-shaped SSE lines for one turn. Two transports exist: ``CodexTransport``
-(the ChatGPT subscription, which speaks its own app-server protocol) and ``OAICompatTransport``
-(everything routed through ``ExternalProviderClient``, which already normalises Anthropic, Gemini
-and the Responses API into OpenAI chunk shape).
-
-Self-hosted models frequently write tool calls as text rather than emitting structured
-``delta.tool_calls``. A transport that sets ``heals_text_tool_calls`` gets the content stream routed
-through ``StreamToolCallHealer``, the same bounded buffer the client-tool passthrough uses: only a
-trailing partial-signal window or a suspected tool block is ever withheld, and a block that cannot
-become a declared call flushes verbatim. Nothing here invents a cap on how much model output may be
-held.
-
-Origins. This file is assembled out of four contributor PRs rather than written from scratch, and
-the squash merge of #8665 did not carry their authorship, so it is recorded here. #8626 (khalidejaz)
-contributed the registry capability and the hidden-entry exposure, including the
-``provider_runs_local_tools()`` name ``providers.py`` still uses. #8630 (mahiatlinux) contributed
-most of the loop internals below: the user-turn append, the tool-stream advance and drain, usage
-merging, the approval flush delay, the budget-exhausted nudge, and the streamed tool-name rule that
-llama-server forced, plus the browser testing against a control worktree that caught a truncated
-turn discarding a healed call along with the text describing it. #7805 (Etherll) contributed the
-hosted-provider reach, and #7330 (Souravrajvi0) the original OpenAI-compatible framing.
-
-Two ideas from those PRs were deliberately not taken, which is worth knowing before anyone
-re-derives them: the per-connection opt-in from #8630 and the ``studio_tool_execution`` column from
-#7805. #8665 shipped a static disclosure instead, while widening the capability from four
-self-hosted types to thirteen.
-"""
+"""Tool loop for external provider transports, including the ChatGPT subscription (Codex)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import os
@@ -51,8 +21,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
+from core.inference.chat_media_swap import ask_before_paid
+from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
+    LoopNotice,
+    with_content,
     _reply_floor,
     estimate_messages_tokens_conservative,
     messages_without_unpriced_media,
@@ -60,11 +34,13 @@ from core.inference.context_window import (
 )
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
 from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
+from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
+    reads_as_answer,
     reprompt_to_act_message,
     strip_tool_markup,
 )
@@ -89,6 +65,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
@@ -100,6 +77,7 @@ from core.inference.tool_loop_controller import (
     provisional_tool_provenance,
     restore_replayed_tool_results,
     with_appended_text,
+    RagSearchProgress,
     strip_result_for_model,
 )
 from core.inference.tool_tasks import offers_background_tasks
@@ -190,18 +168,22 @@ _TOOL_CHOICE_NONE = (
     '(tool_choice is "none").'
 )
 
-# Card text for a skipped call: the client already drew its card; the long nudge stays in chat.
+_TOOL_ANSWER_PASS = (
+    "Unsloth did not run this call because the model had already been told to answer without tools."
+)
+
 _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
     "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
     "The model was asked to make it again.",
+    "quoted": "Unsloth did not run this call because it only repeats one written in a page, a file or a message.",
 }
 
 _ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
 
-# Verbatim from the local loops: the last pass answers instead of asking for more.
+# Verbatim copy from the local loops.
 _BUDGET_EXHAUSTED_NUDGE = (
     "You have used all available tool calls. Based on everything you have found "
     "so far, provide your final answer now. Do not call any more tools."
@@ -216,7 +198,7 @@ _TOOL_APPROVAL_FLUSH_DELAY_S = 0.05
 # A stall after a tool ran costs a re-run on retry, so allow one, as locally.
 _MAX_POST_TOOL_REPROMPTS = 1
 
-# Sum usage sub-objects, not overwrite: frontend reads cache slice, pricing reads reasoning slice.
+# Sum these, not overwrite: the frontend reads the cache slice, pricing the reasoning slice.
 _USAGE_DETAIL_FIELDS = (
     "prompt_tokens_details",
     "completion_tokens_details",
@@ -225,7 +207,6 @@ _USAGE_DETAIL_FIELDS = (
 
 _STEP_DONE = object()
 
-# Max URL reads of one batch in flight, one per host.
 _WEB_FETCH_CONCURRENCY = 4
 
 
@@ -235,9 +216,7 @@ def _truncate_for_model(
     *,
     joiner: str = "\n",
 ) -> str:
-    """Hold a hosted result to the local result cap, read from tools rather than copied, so a
-    lowered UNSLOTH_TOOL_RESULT_MAX_CHARS or Settings > Chat limit applies; a raised one does
-    not, as the provider's window is unknown."""
+    """A lowered tool result cap applies here; a raised one does not, as the provider's window is unknown."""
     if limit is None:
         limit = min(tools_module._tool_result_max_chars(), tools_module._MAX_OUTPUT_CHARS)
     if len(text) <= limit:
@@ -245,12 +224,9 @@ def _truncate_for_model(
     return text[:limit] + f"{joiner}... [truncated, {len(text) - limit} more characters]"
 
 
-# Cap on a call's label. Small next to the result cap: this is the query or the code, not the output.
 _HOSTED_ARGUMENT_MAX_CHARS = 2000
 
 
-# Provider replay plumbing (Gemini executableCode/thoughtSignature, OpenAI reasoning items),
-# never meant for the model.
 _HOSTED_ARGUMENT_PLUMBING_KEYS = frozenset({"google", "_server_tool"})
 
 
@@ -296,7 +272,6 @@ def _append_hosted_replay(message: dict[str, Any], hosted_text: str) -> None:
     }
 
 
-# Consecutive turns that asked for a tool but ran none before the loop gives up.
 _MAX_FRUITLESS_TURNS = 2
 
 
@@ -322,8 +297,7 @@ def _chunk_payload(line: str) -> dict[str, Any] | None:
 
 
 def _mint_streamed_card_id(taken: set[str], index: Any) -> str:
-    """Card id for an id-less call: tool_call_<delta index>, else lowest free tool_call_<n>, so
-    tool_end reaches the drawn card; the replayed id stays call_<round>_<pos>"""
+    """Must match the card id the client drew for an id-less call, so tool_end reaches it."""
     preferred = (
         f"tool_call_{index}" if isinstance(index, int) and not isinstance(index, bool) else ""
     )
@@ -356,7 +330,6 @@ def _normalized_call(call: dict[str, Any], fallback_id: str = "") -> dict[str, A
     except (TypeError, ValueError, json.JSONDecodeError):
         parsed = {"_raw": arguments}
     except RecursionError:
-        # Deeply nested but valid JSON blows the interpreter's stack rather than failing to decode
         parsed = {"_raw": arguments}
     if not isinstance(parsed, dict):
         parsed = {"value": parsed}
@@ -392,7 +365,7 @@ def _signed_provider_call_for_replay(call: dict[str, Any]) -> dict[str, Any] | N
 
 
 def _argument_fragment(value: Any) -> Any:
-    """llama-server sends a decoded object for arguments; re-encode as JSON text. Other values pass through untouched, so None still means announced, no arguments."""
+    """llama-server sends decoded arguments; None passes through, still meaning a call announced without arguments."""
     if isinstance(value, (dict, list)):
         try:
             return json.dumps(value, ensure_ascii = False, separators = (",", ":"))
@@ -402,7 +375,6 @@ def _argument_fragment(value: Any) -> Any:
 
 
 def _delta_text(content: Any) -> str:
-    """Content parts reduce to their text: only that belongs in the replayed assistant message."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -428,7 +400,7 @@ def _tool_names(tools: list[dict[str, Any]] | None) -> set[str]:
 
 
 class ToolLoopTransport(Protocol):
-    """Whether the provider may write tool calls as text instead of delta.tool_calls; Codex never does, a self-hosted GGUF often does."""
+    """heals_text_tool_calls: whether the provider may write tool calls as text, not delta.tool_calls."""
 
     heals_text_tool_calls: bool
 
@@ -447,8 +419,6 @@ class ToolLoopTransport(Protocol):
 
 @dataclass(frozen = True)
 class ToolLoopRun:
-    """Everything about the request that the loop, not the transport, needs."""
-
     messages: list[dict[str, Any]]
     session_id: str | None = None
     thread_id: str | None = None
@@ -480,7 +450,7 @@ class ToolLoopPolicy:
     nudge_tool_calls: bool | None = None
     # Headerless only; arms ServerToolCallStripper before relaying the chunk that ends a healed turn.
     on_withheld_tool_call: Callable[[], None] | None = None
-    # Called when a provider turn ends; headerless only, it clears the stripper withheld-call flag, which the wire may not close if a turn ends on DONE alone.
+    # Headerless only; clears the stripper's withheld-call flag, as a turn may end on DONE alone.
     on_provider_turn_end: Callable[[], None] | None = None
     # None keeps the request default (on); explicit booleans win.
     deduplicate_tool_calls: bool | None = None
@@ -537,7 +507,7 @@ def _result_budget_tokens(
 
 
 def _split_top_level_json_objects(text: str) -> tuple[list[str], str]:
-    """Top-level JSON objects plus any unfinished one; non-object text comes back whole. Must agree with splitTopLevelJsonObjects in chat/tool-call-arguments.ts."""
+    """Must agree with splitTopLevelJsonObjects in chat/tool-call-arguments.ts."""
     unsplit: tuple[list[str], str] = ([], text)
     complete: list[str] = []
     depth = 0
@@ -590,9 +560,7 @@ def _split_top_level_json_objects(text: str) -> tuple[list[str], str]:
 
 @dataclass
 class _BoundaryScan:
-    """``_split_top_level_json_objects`` over a string that only ever grows. Rescanning per fragment
-    is O(N^2); resuming is one pass. ``feed`` takes the same string extended, never a rewritten
-    one, so ``_Turn`` drops the scan for any key a fork rewrites."""
+    """feed takes the same string extended, never rewritten; drop the scan for a rewritten key."""
 
     depth: int = 0
     start: int = -1
@@ -655,8 +623,6 @@ class _BoundaryScan:
 
 @dataclass
 class _Turn:
-    """Accumulated state for one provider turn."""
-
     by_index: dict[Any, dict[str, Any]] = field(default_factory = dict)
     order: list[Any] = field(default_factory = list)
     # delta index -> call key: index, then (index, call_id) after a fork, or (index, "_split", n).
@@ -667,7 +633,6 @@ class _Turn:
     seq_counter: int = 0
     # Which call each id names: a fragment repeating one returns to its call.
     key_by_call_id: dict[str, Any] = field(default_factory = dict)
-    # Resumable boundary scan per call, keyed the same as ``by_index``.
     scan_by_key: dict[Any, _BoundaryScan] = field(default_factory = dict)
     # Reported only once closed, so a stream cut after '{"a":1}{' cannot run half an argument.
     open_tail_keys: set[Any] = field(default_factory = set)
@@ -681,13 +646,12 @@ class _Turn:
     thought: list[str] = field(default_factory = list)
     reasoning_extra: dict[str, Any] | None = None
     finish_reason: str | None = None
-    # Provider-run tool results keyed by call id, so a repeated end event cannot record one twice.
+    # Keyed by call id, so a repeated end event cannot record a result twice.
     hosted_results: dict[str, dict[str, Any]] = field(default_factory = dict)
     provider_compaction: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
 
     def note_reasoning_extra(self, extra: Any) -> None:
-        """Accumulate Gemini's per-part replay envelopes across one provider turn."""
         if not isinstance(extra, dict):
             return
         previous = self.reasoning_extra if isinstance(self.reasoning_extra, dict) else {}
@@ -738,7 +702,6 @@ class _Turn:
         self.reasoning_extra = merged
 
     def compaction_replay_message(self) -> dict[str, Any] | None:
-        """Build one replay turn and remove Anthropic's native block from later metadata."""
         replay = self.provider_compaction
         extra = self.reasoning_extra
         if replay is None or not isinstance(extra, dict):
@@ -777,7 +740,7 @@ class _Turn:
         }
 
     def note_hosted_tool_event(self, event: Any) -> None:
-        """Keeps provider calls for replay; tool_end has no name or code, only tool_start does."""
+        """tool_end has no name or code, only tool_start does."""
         if not isinstance(event, dict):
             return
         kind = event.get("type")
@@ -808,7 +771,6 @@ class _Turn:
             merged = dict(entry.get("arguments_obj") or {})
             merged.update(arguments)
             entry["arguments_obj"] = merged
-            # Truncate with a notice: Anthropic passes the whole tool input, and a silent cut misleads.
             entry["arguments"] = _truncate_for_model(
                 json.dumps(merged, separators = (",", ":")),
                 _HOSTED_ARGUMENT_MAX_CHARS,
@@ -819,22 +781,20 @@ class _Turn:
             return
         result = event.get("result")
         if isinstance(result, str):
-            # Gemini reports code that printed nothing as ""; track ended separately from result.
+            # Gemini reports code that printed nothing as "".
             entry["ended"] = True
         if isinstance(result, str) and result.strip():
             if _carries_image_sentinel(result):
-                # A Gemini plot with no stdout is only the sentinel, so stripping leaves an empty-looking result.
+                # A Gemini plot with no stdout is only the sentinel, so stripping leaves nothing.
                 entry["produced_image"] = True
-            # Strip data URIs as for local results; only sandbox tools emit __FILES__.
             stripped = strip_result_for_model(result, entry.get("name"))
             if stripped.strip():
                 entry["result"] = _truncate_for_model(stripped)
         if event.get("image_b64"):
-            # image_generation sends an empty result and the picture separately; record that, not the bytes.
+            # image_generation sends an empty result and the picture separately.
             entry["produced_image"] = True
 
     def hosted_replay_text(self) -> str:
-        """The provider-run calls of this turn, as prose for the next request."""
         blocks: list[str] = []
         for entry in self.hosted_results.values():
             result = entry.get("result", "")
@@ -846,7 +806,7 @@ class _Turn:
             arguments = entry.get("arguments")
             if arguments:
                 header = f"[{name} {arguments}]"
-            # Empty calls still appear as "(no output)", so the model can tell a run from one never run.
+            # Empty calls still appear, so the model can tell a run from one never run.
             body = result or ("(produced an image)" if produced_image else "(no output)")
             if result and produced_image:
                 body = f"{result}\n(produced an image)"
@@ -865,7 +825,7 @@ class _Turn:
             # index restarts at 0 every tool round, so bare fragments belong to the newest call.
             key: Any = self.open_key_by_index.get(index, index)
             if isinstance(call_id, str) and call_id:
-                # A known call id beats the latest-index mapping, so a repeated-id fragment returns to its own call.
+                # A known call id beats the latest-index mapping.
                 owner = self.key_by_call_id.get(call_id)
                 if owner is not None:
                     key = owner
@@ -879,7 +839,6 @@ class _Turn:
                 new_function.get("arguments") if isinstance(new_function, dict) else None
             )
             new_name = new_function.get("name") if isinstance(new_function, dict) else None
-            # Only a fragment starting with "{" opens a next call; an id naming a different call does too.
             held_name_now = held["function"]["name"] if held is not None else ""
             id_names_another_call = bool(
                 isinstance(call_id, str)
@@ -890,7 +849,7 @@ class _Turn:
                 # Not a prefix test: "web" and "web_search" can both exist.
                 and new_name != held_name_now
             )
-            # Snapshot providers repeat finished calls verbatim: skip exact repeats only, so a second call opens.
+            # Snapshot providers repeat finished calls verbatim, so skip exact repeats only.
             resends_this_call = bool(
                 held is not None
                 and isinstance(call_id, str)
@@ -901,7 +860,6 @@ class _Turn:
                 and isinstance(new_arguments, str)
                 and new_arguments == held["function"]["arguments"]
             )
-            # A name at a closed slot starts a call; a shared prefix proves nothing ("web" vs "web_search").
             names_next_call = bool(
                 isinstance(new_name, str)
                 and new_name
@@ -914,7 +872,6 @@ class _Turn:
                 or id_names_another_call
                 or names_next_call
             ) and not resends_this_call
-            # Announcements lack an object; another name with one is the next call, not glue.
             announces_over_announcement = (
                 held is not None
                 and (held.get("announced_only") is True or held.get("resend_suspect") is True)
@@ -925,7 +882,7 @@ class _Turn:
                 and isinstance(new_arguments, str)
                 and new_arguments.strip().startswith("{")
             )
-            # Repeated id continues the slot even when arguments look complete, or two calls share one id.
+            # A repeated id continues the slot, or two calls would share one id.
             names_this_call = (
                 held is not None
                 and isinstance(call_id, str)
@@ -948,28 +905,26 @@ class _Turn:
             )
             if (slot_is_closed and opens_next_call) or announces_over_announcement:
                 if announces_over_announcement and held is not None:
-                    # Taken over while it held only its name.
                     held["superseded"] = True
                 self.split_seq += 1
                 waiting = self.pending_extra.pop(key, None)
                 key = (index, "_split", self.split_seq)
                 if waiting:
-                    # The object proved the repeated name announced this call.
                     extra = {**waiting, **extra} if isinstance(extra, dict) else waiting
             self.last_index = index
             self.open_key_by_index[index] = key
             if key not in self.by_index:
-                # Nameless second calls inherit the held name, since nameless deltas are otherwise dropped.
+                # Nameless deltas are otherwise dropped, so inherit the held name.
                 opening_name = new_name if isinstance(new_name, str) and new_name else held_name_now
                 self.by_index[key] = {
                     "id": "",
                     "type": "function",
                     "function": {"name": opening_name, "arguments": ""},
-                    # A name with no arguments field is an announcement; a zero-parameter tool sends empty string arguments instead.
+                    # A missing arguments field marks an announcement; a zero-parameter tool sends an empty string.
                     "announced_only": new_arguments is None and bool(opening_name),
-                    # Only the provider's own announcement runs unfilled, not a fork's guess or a slot it opened itself.
+                    # Only the provider's own announcement may run unfilled, not a fork's.
                     "from_fork": held is not None,
-                    # A name extending the fork's leftover name is likely a resend: it opens a slot rather than gluing.
+                    # A name extending the held one is likely a resend.
                     "resend_suspect": bool(
                         opening_name
                         and held_name_now
@@ -978,7 +933,7 @@ class _Turn:
                     ),
                 }
                 self.seq_by_key[key] = self._next_seq()
-                # First-seen order: provider indexes can be negative or out of order.
+                # Keep first-seen order: provider indexes can be negative or out of order.
                 self.order.append(key)
             current = self.by_index[key]
             if new_arguments is not None:
@@ -986,7 +941,6 @@ class _Turn:
             if isinstance(call_id, str) and call_id:
                 current["id"] = call_id
                 self.key_by_call_id.setdefault(call_id, key)
-            # So a fork below can hand this delta's metadata to its own call.
             extra_before = current.get("extra_content")
             if extra_is_ambiguous:
                 self.pending_extra[key] = {
@@ -1001,7 +955,7 @@ class _Turn:
                 # llama-server resends names; OpenAI fragments: prefix replaces, else appends.
                 fragment = function.get("name")
                 name_before = current["function"]["name"]
-                # Never rename a closed object that has a name: one tool's arguments would land under another's name.
+                # Renaming a closed call would put one tool's arguments under another's name.
                 if isinstance(fragment, str) and fragment and not (slot_is_closed and name_before):
                     if fragment.startswith(name_before):
                         current["function"]["name"] = fragment
@@ -1010,7 +964,6 @@ class _Turn:
                 if isinstance(new_arguments, str) and not resends_this_call:
                     current["function"]["arguments"] += new_arguments
                     if not (isinstance(call_id, str) and call_id):
-                        # Id-less streams have no ids to fork on, so split glued argument objects.
                         self._fork_glued_arguments(
                             index,
                             key,
@@ -1022,7 +975,6 @@ class _Turn:
                         )
 
     def _scan(self, key: Any, text: str) -> tuple[list[str], str]:
-        """Resumes the scan for key: same result as a full rescan, costing only new bytes."""
         scan = self.scan_by_key.get(key)
         if scan is None:
             scan = _BoundaryScan()
@@ -1043,11 +995,10 @@ class _Turn:
         segments = complete + ([tail] if tail else [])
         if len(segments) < 2:
             return
-        # Rewriting this slot's arguments (not extending them) invalidates the resumable scan, so drop it.
+        # Arguments rewritten, not extended, invalidate the resumable scan.
         self.scan_by_key.pop(key, None)
-        # Per-call metadata stays with one call: two calls sharing a thoughtSignature is rejected.
         current["function"]["arguments"] = segments[0]
-        # The slot keeps its own name: merging a delta's name gave "alphagamma", matching no tool.
+        # Merging in the delta's name would match no tool.
         born_name = incoming_name or name_before
         current["function"]["name"] = name_before or born_name
         # Metadata belongs to the last call: Gemini checks the signature against the call it rides.
@@ -1072,17 +1023,23 @@ class _Turn:
             open_key = born_key
         if incoming_extra is not None:
             self.by_index[open_key]["extra_content"] = dict(incoming_extra)
-        # Later id-less fragments continue the last call.
         self.open_key_by_index[index] = open_key
 
     def _call_is_finished(self, key: Any) -> bool:
-        """A stray trailing brace looks complete; dropping an unfinished call beats running it."""
+        """Dropping an unfinished call beats running it."""
         if key not in self.open_tail_keys:
             return True
         closed, unfinished = _split_top_level_json_objects(
             self.by_index[key]["function"]["arguments"]
         )
         return bool(closed) and not unfinished
+
+    def streamed_name(self, raw_call: Any) -> str:
+        """Of the call a delta belongs to: only its first delta carries the name."""
+        index = raw_call.get("index") if isinstance(raw_call, dict) else None
+        key = self.open_key_by_index.get(index, index)
+        call = self.by_index.get(key) or (self.by_index[self.order[-1]] if self.order else {})
+        return (call.get("function") or {}).get("name") or ""
 
     def _next_seq(self) -> int:
         self.seq_counter += 1
@@ -1093,11 +1050,11 @@ class _Turn:
         taken: set[str] | None = None,
         cards: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Ids stay unique across turns: taken holds earlier ids so restarts cannot collide; cards holds the card ids the client keeps for the whole response"""
+        """taken holds earlier turns' call ids; cards holds card ids the client keeps for the whole response."""
         seen: set[str] = taken if taken is not None else set()
         painted: set[str] = cards if cards is not None else set()
         out: list[dict[str, Any]] = []
-        # Sort on the sequence number alone so announcement order holds, since an index opening in between cannot reorder calls; comparing calls raises.
+        # Sort on the sequence number alone; comparing calls raises.
         numbered = [
             (
                 self.seq_by_key.get(key, position),
@@ -1110,9 +1067,9 @@ class _Turn:
         ordered = [
             (index, call) for _, index, call in sorted(numbered, key = lambda triple: triple[0])
         ]
-        # Superseded announcements and false resends are not calls; their Gemini signature goes to the call they were taken for. A lone announcement is kept.
+        # Superseded announcements and false resends are not calls; a lone announcement is kept.
         for key, waiting in self.pending_extra.items():
-            # No object ever came, so the repeated name was that call's after all and so is the metadata that rode it.
+            # No object came, so the metadata belongs to the held call.
             held = self.by_index.get(key)
             if held is not None and waiting:
                 held["extra_content"] = {**held.get("extra_content", {}), **waiting}
@@ -1132,7 +1089,7 @@ class _Turn:
                 continue
             kept.append((index, call))
         ordered = kept
-        # Reserve provider ids first so minted card ids never collide; reserve only calls _normalized_call keeps, or released ids put the client out of step.
+        # Reserve only kept calls' provider ids, before minting, so card ids don't collide or drift from the client's.
         painted.update(
             call["id"]
             for _, call in ordered
@@ -1144,14 +1101,12 @@ class _Turn:
             if normalized is None:
                 continue
             if not (isinstance(streamed_id, str) and streamed_id):
-                # No id on the wire: mint the client's card id for card events; the conversation id stays untouched.
                 card_id = _mint_streamed_card_id(painted, index)
                 painted.add(card_id)
                 normalized["card_id"] = card_id
             if normalized["id"] in seen:
-                # Card events keep the streamed id the client painted with; the renamed id is what replays.
+                # Card events keep the streamed id the client painted with.
                 normalized["stream_id"] = normalized["id"]
-                # The renamed id is replayed too, so keep counting up until unique.
                 renamed = f"{normalized['id']}_{self.round}_{position}"
                 attempt = 0
                 while renamed in seen:
@@ -1177,7 +1132,7 @@ def _rewrite_content(payload: dict[str, Any], choice: dict[str, Any], text: str)
 def _split_turn_end(
     payload: dict[str, Any], choice: dict[str, Any], delta: dict[str, Any]
 ) -> tuple[str | None, str]:
-    """Only finish_reason waits for the healer; content is sent now so residue cannot reorder text."""
+    """Content is sent at once so healer residue cannot reorder text; finish_reason waits."""
     now_choice = {key: value for key, value in choice.items() if key != "finish_reason"}
     now_choice["delta"] = delta
     now_payload = {key: value for key, value in payload.items() if key != "choices"}
@@ -1196,7 +1151,6 @@ def _split_turn_end(
 
 
 def _unrun_provenance(tool_name: str, round_id: int) -> dict[str, Any]:
-    """MCP display names keep unrun calls from showing the internal server id or an alias."""
     provenance: dict[str, Any] = {"source": "local", "round_id": round_id}
     mcp = mcp_display_parts(tool_name)
     if mcp:
@@ -1208,7 +1162,7 @@ def _unrun_provenance(tool_name: str, round_id: int) -> dict[str, Any]:
 def _unrun_call_card(
     *, tool_name: str, tool_call_id: str, arguments: Any, result: str, provenance: dict[str, Any]
 ) -> list[str]:
-    """A lone tool_end would name a card that was never opened, so the loop opens one before closing it."""
+    """A lone tool_end would name a card that was never opened."""
     shown = arguments if isinstance(arguments, dict) else {}
     return [
         _sse(
@@ -1240,7 +1194,7 @@ def _is_strict_prefix_of_declared(name: str, declared_names: set[str]) -> bool:
 def _mcp_provenance_by_id(
     turn: "_Turn", declared_names: set[str], stamped: set[str]
 ) -> dict[str, Any]:
-    """Stamps each call id once its name is a declared tool; a strict-prefix name waits for tool_start."""
+    """A name that is a strict prefix of another declared tool waits for tool_start."""
     stamps: dict[str, Any] = {}
     for call in turn.by_index.values():
         call_id = call.get("id")
@@ -1252,7 +1206,7 @@ def _mcp_provenance_by_id(
             continue
         if _is_strict_prefix_of_declared(name, declared_names):
             continue
-        # Mark before the lookup: mcp_display_parts hits SQLite and is falsy without a display_name.
+        # Mark before the lookup: mcp_display_parts hits SQLite.
         stamped.add(call_id)
         if not mcp_display_parts(name):
             continue
@@ -1261,12 +1215,10 @@ def _mcp_provenance_by_id(
 
 
 def _status_sse(text: str) -> str:
-    """Tool badge text, in the shape the chat client already parses."""
     return _sse({"type": "tool_status", "content": text})
 
 
 def _merge_usage(totals: dict[str, Any], usage: Any) -> None:
-    """Sums detail sub-objects too, so a multi-turn total does not understate cost or cache hits."""
     if not isinstance(usage, dict):
         return
     for field, value in usage.items():
@@ -1337,7 +1289,7 @@ def _is_usage_only(payload: dict[str, Any]) -> bool:
 
 
 def _replayed_call_ids(conversation: list[dict[str, Any]]) -> set[str]:
-    """Healer ids restart each request, so replayed ids are seeded to make calls() rename a collision."""
+    """Healer ids restart each request, so replayed ids are seeded to avoid collisions."""
     taken: set[str] = set()
     for message in conversation:
         if not isinstance(message, dict):
@@ -1365,7 +1317,7 @@ def _with_openai_compaction(
     if compaction is None:
         return conversation
     sent, encrypted = compaction
-    # A continuation merges into the last message sent rather than appending, and that message is no longer covered.
+    # A continuation merges into the last message sent, which is then no longer covered.
     covered = next(
         (index for index, message in enumerate(sent) if conversation[index] is not message),
         len(sent),
@@ -1379,17 +1331,19 @@ def _with_openai_compaction(
 
 
 def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
-    """Merges into a trailing user turn: a turn whose calls were all no-ops adds no assistant message, and a strict server rejects two user turns in a row."""
+    """Strict servers reject two user turns in a row."""
     if not content:
         return
     last = conversation[-1] if conversation else None
     if isinstance(last, dict) and last.get("role") == "user":
-        conversation[-1] = {
-            **last,
-            "content": with_appended_text(last.get("content") or "", f"\n\n{content}"),
-        }
+        text = with_appended_text(last.get("content") or "", f"\n\n{content}")
+        conversation[-1] = with_content(last, text)
         return
-    conversation.append({"role": "user", "content": content})
+    conversation.append(LoopNotice(role = "user", content = content))
+
+
+async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
+    return call(**kwargs)
 
 
 def _advance_tool_stream(generator: Any, outcome: dict[str, Any]) -> Any:
@@ -1405,6 +1359,8 @@ def _web_fetch_host(tool_name: str, arguments: Any) -> str | None:
         return None
     if UNPARSED_ARGUMENTS_KEY in arguments:
         return None
+    if tools_module.network_firewall.confines_code():
+        return None
     url = arguments.get("url")
     if not isinstance(url, str) or not url.strip():
         return None
@@ -1416,8 +1372,6 @@ def _web_fetch_host(tool_name: str, arguments: Any) -> str | None:
 
 
 class _StartedToolStream:
-    """A URL read started before its turn; buffers its stream's events until the loop reads them."""
-
     def __init__(self, stream: Any, decision: Any, cancel_event: threading.Event) -> None:
         self.decision = decision
         self.host = _web_fetch_host(decision.tool_name, decision.arguments)
@@ -1481,7 +1435,6 @@ class _StartedToolStream:
         self._thread.join()
 
     def close(self) -> None:
-        """Cancels the tool, as closing the generator mid-run does."""
         if self._finished or self._pumped.is_set():
             return
         if self._thread.is_alive():
@@ -1493,7 +1446,7 @@ class _StartedToolStream:
 async def _settle_started_stream(
     started: _StartedToolStream, cancel_event: threading.Event
 ) -> None:
-    """An unused started read: stopped on cancel, else awaited, since stopping it cancels the turn."""
+    """Stopping an unused read would cancel the turn, so it is awaited unless cancelled."""
     if cancel_event.is_set():
         started.close()
         return
@@ -1501,7 +1454,7 @@ async def _settle_started_stream(
 
 
 async def _drain_step_task(task: Any, cancel_event: threading.Event) -> None:
-    """Closing a generator mid-next() raises and skips its cleanup, so the worker thread is joined first."""
+    """Closing a generator mid-next() raises and skips its cleanup, so join the worker first."""
     if task is None:
         return
     if task.done():
@@ -1533,7 +1486,6 @@ async def stream_with_studio_tools(
     cancel_event: threading.Event,
     mcp_image = None,
 ) -> AsyncIterator[str]:
-    # A stream closed or failing mid-batch stops reads started ahead of their turn.
     started_fetches: dict[int, _StartedToolStream] = {}
     inner = _stream_with_studio_tools(
         transport,
@@ -1572,10 +1524,8 @@ async def _stream_with_studio_tools(
         conversation = note_attached_image(conversation, targets)
     openai_compaction: tuple[list[dict[str, Any]], str] | None = None
     resumes_partial = run.continue_final_message
-    # cap run-owned image parts across the full loop without counting caller attachments.
     loop_mcp_image_parts: list = list(run.promoted_image_parts)
-    # search_conversation filters on this: the request plus every message the loop added, so a
-    # result of this turn that a refit evicted stays findable (llama_cpp's _extend_live_branch).
+    # search_conversation filters on this, so an evicted result of this turn stays findable.
     live_branch = list(restored)
     request = request_text(live_branch)
     live_branch_ids = {id(message) for message in conversation}
@@ -1597,6 +1547,7 @@ async def _stream_with_studio_tools(
     tool_call_timeout = policy.timeout
     from state.tool_policy import (
         account_tool_stream,
+        can_ask_the_user,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
@@ -1620,7 +1571,6 @@ async def _stream_with_studio_tools(
 
     skill_loads = load_mentioned_skills(
         conversation,
-        # "none" / a zero budget withdraw read_skill, so they withdraw the preload too.
         tools if tool_choice != "none" and (unlimited or remaining > 0) else [],
         permission_mode = permission_mode,
         bypass_permissions = bypass_permissions,
@@ -1635,7 +1585,6 @@ async def _stream_with_studio_tools(
     try:
         while True:
             load_task = asyncio.ensure_future(asyncio.to_thread(next, skill_loads, _STEP_DONE))
-            # Same handshake as a gated tool card: early separate keepalive, then heartbeats while Ask waits.
             timeout = _TOOL_APPROVAL_FLUSH_DELAY_S if flush_approval else TOOL_HEARTBEAT_INTERVAL_S
             done, _pending = await asyncio.wait({load_task}, timeout = timeout)
             while not done:
@@ -1650,7 +1599,7 @@ async def _stream_with_studio_tools(
     finally:
         await _drain_step_task(load_task, cancel_event)
         skill_loads.close()
-    # Allowlist is the selected catalog, never None: unrestricted parse re-opens markerless promotion.
+    # The heal allowlist is never None when healing: an unrestricted parse would re-open markerless promotion.
     heal_names = (
         heal_gate(policy.auto_heal, tools, tool_choice) if transport.heals_text_tool_calls else None
     )
@@ -1677,7 +1626,6 @@ async def _stream_with_studio_tools(
         and not forced_tool_name(tool_choice)
         and not run.continue_final_message
         and (unlimited or remaining > 0)
-        # A knowledge-base search already ends the prompt in a tool result.
         and (autoinject or not exchange.get("costs_thinking"))
     ):
         for event in exchange["events"]:
@@ -1686,10 +1634,11 @@ async def _stream_with_studio_tools(
 
     round_id = 0
     executed_any = False
+    structured_server = False
     model_name = run.model or "external"
     usage_totals: dict[str, Any] = {}
     last_timings: dict[str, Any] | None = None
-    # Same ledger as the local loops: repeated calls cannot spend budget; a terminal no-op still ends.
+    rag_progress = RagSearchProgress(conversation)
     controller = ToolLoopController(
         tools = tools,
         auto_heal_tool_calls = policy.auto_heal is not False,
@@ -1702,6 +1651,7 @@ async def _stream_with_studio_tools(
         transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))
     reprompts = 0
+    claude_nudges = []
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
     thought_nudged = False
@@ -1712,30 +1662,27 @@ async def _stream_with_studio_tools(
     painted_card_ids: set[str] = set()
     spent_budget_passes = 0
     fruitless_turns = 0
-    # Headroom for no-op, nudge and final-answer passes; unlimited keeps its own budget, not a smaller cap, or productive runs get cut short.
     max_provider_turns = max(1, remaining) + 2 * MAX_ACT_REPROMPTS + 4
     provider_retries = 0
 
     while not cancel_event.is_set():
         if provider_turns >= max_provider_turns:
-            # Caps requests for unrunnable tools (disabled or budget gone) so the conversation stays bounded.
             break
         if run.served_window is not None:
-            # Every turn: a custom server is asked for usage only while its window is cached (60 s).
+            # Every turn: a custom server is asked for usage only while its window is cached.
             await run.served_window()
         provider_turns += 1
         turn = _Turn(round = provider_turns)
-        # Clear stale timings even if this turn sends no usage chunk.
         last_timings = None
         # Per turn: ids restart each turn, so a later call_0 is a new card.
         mcp_stamped_ids: set[str] = set()
         healer = None
-        # Hold the turn-ending chunk until finalize() says whether a call was promoted, then arm the headerless stripper; arming at promotion is too late.
+        # Hold the turn-ending chunk until finalize() says whether a call was promoted.
         held_final: str | None = None
         provider_error_line: str | None = None
         provider_error: Any = None
 
-        # A model that searches again and finds nothing new is not using the found tools, so declare them.
+        # A model that searches again and finds nothing new needs the tools declared.
         held = exchange is not None and not controller.release_mcp_listing
         controller.mcp_listing_held = held
         # Text healing still needs the schemas delivered in search results.
@@ -1756,12 +1703,10 @@ async def _stream_with_studio_tools(
             tool_choice != "none"
             and bool(active_tools)
             and (unlimited or remaining > 0)
-            # The last turn is always the answer.
             and provider_turns < max_provider_turns
         )
-        # Withdraw the catalog and pin "none" so the model cannot call a tool it was just denied.
         turn_tool_choice = tool_choice if tools_available else "none"
-        # A forced tool_choice lasts until a call happens; the result follow-up must stay free for prose.
+        # A forced tool_choice lasts until a call happens; the follow-up must be free for prose.
         if executed_any and turn_tool_choice not in ("auto", "none"):
             turn_tool_choice = "auto"
 
@@ -1772,11 +1717,12 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
+        limit_reached: TokenLimitReached | None = None
         try:
             async for line in generator:
                 if _is_done_sentinel(line):
                     continue
-                # Strip provider copies of our card vocabulary, or they paint cards for tools that never ran; skip if the transport did it, else billed hosted results drop.
+                # Provider copies of our card vocabulary would paint cards for tools that never ran.
                 if not transport_sanitizes:
                     sanitized = sanitize_provider_sse_line(line)
                     if sanitized is None:
@@ -1786,7 +1732,6 @@ async def _stream_with_studio_tools(
                 if payload is None:
                     yield line
                     continue
-                # Routers name the concrete model on each chunk; prefer it for the summed usage chunk.
                 upstream_model = payload.get("model")
                 if isinstance(upstream_model, str) and upstream_model:
                     model_name = upstream_model
@@ -1794,7 +1739,6 @@ async def _stream_with_studio_tools(
                     if turn.usage is None:
                         turn.usage = {}
                     _update_usage_snapshot(turn.usage, payload["usage"])
-                # Strata sends timings on the finish chunk, not with usage.
                 if isinstance(payload.get("timings"), dict):
                     last_timings = payload["timings"]
                 error = payload.get("error")
@@ -1812,9 +1756,7 @@ async def _stream_with_studio_tools(
                     break
                 if "usage" in payload:
                     if _is_usage_only(payload):
-                        # Usage is withheld and sent as one sum at loop end, so multi-turn answers avoid partial counts.
                         continue
-                    # Preserve content, but emit usage and timings only in the final summary chunk.
                     payload.pop("usage", None)
                     payload.pop("timings", None)
                     line = "data: " + json.dumps(payload, separators = (",", ":"))
@@ -1832,6 +1774,7 @@ async def _stream_with_studio_tools(
                         prefilled_thought_closers = getattr(
                             transport, "prefilled_thought_closers", ()
                         ),
+                        only_at_end = structured_server,
                     )
 
                 delta = choice.get("delta")
@@ -1850,13 +1793,23 @@ async def _stream_with_studio_tools(
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
                 turn.note_reasoning_extra(extra)
+                if claude_nudges and isinstance(extra, dict):
+                    native = extra.get("anthropic")
+                    if isinstance(native, dict) and any(
+                        block.get("type") == "tool_use" for block in native.get("content", [])
+                    ):
+                        delta["extra_content"] = {
+                            **extra,
+                            "anthropic": {**native, "nudges": claude_nudges},
+                        }
+                        line = _sse(payload)
+                        claude_nudges = []
                 turn.note_hosted_tool_event(payload.get("_toolEvent"))
                 compaction = _openai_compaction_item(payload.get("_toolEvent"))
                 if compaction:
                     openai_compaction = (sent_messages, compaction)
                 if isinstance(choice.get("finish_reason"), str):
                     turn.finish_reason = choice["finish_reason"]
-                # Only a live healer can promote a call this turn; once dormant, the wire carries tool_calls.
                 hold_final = (
                     isinstance(choice.get("finish_reason"), str)
                     and healer is not None
@@ -1865,16 +1818,32 @@ async def _stream_with_studio_tools(
 
                 if isinstance(raw_calls, list) and raw_calls:
                     if healer is not None and not healer.dormant:
-                        # Structured calls work, so the held text was prose; release it to the client.
                         for kind, value in healer.structured_tool_call_seen():
                             if kind == "text" and value:
                                 turn.text.append(value)
                                 yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                            elif kind == "tool_call":
+                                turn.healed.append(value)
+                    structured_server = True
                     turn.merge_structured(raw_calls)
                     stamps = _mcp_provenance_by_id(turn, allowed_tool_names, mcp_stamped_ids)
                     if stamps:
                         payload["_mcp_provenance"] = stamps
                         line = "data: " + json.dumps(payload, separators = (",", ":"))
+                    # The client paints a card for every call it reads.
+                    shown = [
+                        c for c in raw_calls if not controller.is_answer_sign(turn.streamed_name(c))
+                    ]
+                    if len(shown) < len(raw_calls):
+                        if policy.on_withheld_tool_call is not None:
+                            policy.on_withheld_tool_call()
+                        delta = {k: v for k, v in delta.items() if k != "tool_calls"}
+                        if shown:
+                            delta["tool_calls"] = shown
+                        elif not any(delta.values()) and not choice.get("finish_reason"):
+                            continue
+                        choice["delta"] = delta
+                        line = _sse(payload)
 
                 if healer is None or healer.dormant or not isinstance(content, str) or not content:
                     plain = _delta_text(content)
@@ -1899,7 +1868,6 @@ async def _stream_with_studio_tools(
                 if visible:
                     turn.text.append(visible)
                 if visible == content:
-                    # Nothing was held back, the case for almost every chunk of ordinary prose
                     if hold_final:
                         now, held_final = _split_turn_end(payload, choice, delta)
                         if now is not None:
@@ -1907,7 +1875,6 @@ async def _stream_with_studio_tools(
                     else:
                         yield line
                     continue
-                # Withholding is normal mid-block; drop the chunk only when it carries nothing else worth relaying.
                 if visible or turn.finish_reason is not None or len(delta) > 1:
                     if hold_final:
                         healed_delta = {
@@ -1931,7 +1898,7 @@ async def _stream_with_studio_tools(
                         elif kind == "tool_call":
                             turn.healed.append(value)
 
-                # Arm without held_final: [DONE]-only lacks finish_reason; openai-node rejects it.
+                # Arm without held_final too: a [DONE]-only stream has no finish_reason.
                 if (
                     turn.healed
                     and turn.finish_reason not in ("length", "content_filter")
@@ -1942,6 +1909,10 @@ async def _stream_with_studio_tools(
                     yield held_final
                     held_final = None
 
+        except TokenLimitReached as reached:
+            if provider_turns == 1:
+                raise
+            limit_reached = reached
         finally:
             # Release the upstream now; async-generator finalisation runs after the route closed.
             aclose = getattr(generator, "aclose", None)
@@ -1950,6 +1921,12 @@ async def _stream_with_studio_tools(
                     await aclose()
                 except (RuntimeError, GeneratorExit):
                     pass
+
+        if limit_reached is not None:
+            notice = {"index": 0, "delta": {"content": limit_reached.event()["text"]}}
+            yield _sse({"choices": [notice], "token_limit": True})
+            yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]})
+            break
 
         anchor = getattr(transport, "prompt_usage", None)
         if anchor is not None:
@@ -2017,17 +1994,18 @@ async def _stream_with_studio_tools(
                 for message in conversation
                 if isinstance(message, dict) and message.get("role") == "system"
             ]
+            extend_live_branch()
             conversation[:] = [
                 *system_messages,
                 compaction_message,
             ]
-            # The partial this run resumed is inside the compaction now, and merging over the item would discard it.
+            # The partial is inside the compaction now; merging over the item would discard it.
             resumes_partial = False
 
         # stop is exempt: llama.cpp, vLLM finish valid calls with it; refusing disables them.
         truncated = not provider_failed and turn.finish_reason in ("length", "content_filter")
         if truncated and healer is not None and turn.healed:
-            # Truncated calls must not run; give back the exact healed span so the text survives, released at turn end since length is only known then.
+            # Truncated calls must not run; give back the healed span so the text survives.
             for healed_call in turn.healed:
                 span = healer.promoted_source(healed_call.get("id", ""))
                 if not span:
@@ -2036,15 +2014,16 @@ async def _stream_with_studio_tools(
                 yield _sse({"choices": [{"index": 0, "delta": {"content": span}}]})
         unrun_reason = None
         if provider_failed:
-            # Healed calls have not been relayed.
             turn.healed.clear()
             unrun_reason = _TOOL_PROVIDER_FAILED
         elif truncated:
             unrun_reason = _TOOL_TRUNCATED
         elif tool_choice == "none":
             unrun_reason = _TOOL_CHOICE_NONE
+        elif controller.force_final_answer:
+            unrun_reason = _TOOL_ANSWER_PASS
         if unrun_reason is not None:
-            # Close the relayed card via `calls` (runs nothing; mints ids for id-less calls).
+            # calls() runs nothing; it mints ids for id-less calls.
             for raw_call in turn.calls(used_call_ids, painted_card_ids):
                 unrun_id = raw_call.get("card_id") or raw_call.get("stream_id") or raw_call["id"]
                 name = raw_call["function"]["name"]
@@ -2056,21 +2035,28 @@ async def _stream_with_studio_tools(
                     provenance = _unrun_provenance(name, round_id + 1),
                 ):
                     yield card_line
-        # tool_choice none forbids calls, so a call echoed back anyway by the provider must not run.
         calls = [] if unrun_reason is not None else turn.calls(used_call_ids, painted_card_ids)
+        calls, in_words = controller.take_answer_sign(calls)
+        if in_words:
+            said = "".join(turn.text)
+            if reads_as_answer(said):
+                yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                break
+            if said.strip():
+                yield _sse({"choices": [{"index": 0, "delta": {"content": "\n\n"}}]})
+            continue
         if not calls:
-            # Clear the badge only when a call was streamed, so the client closes the card of a refused call; [DONE]-only streams have no other boundary.
+            # Clear the status badge only if a call was streamed, so the client closes a refused call's card.
             if turn.by_index:
                 yield _status_sse("")
             if provider_error_line is not None:
                 yield provider_error_line
                 break
-            # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
-            # A turn that only thought leaves a blank reply (#23890): nudged once.
+            # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
-            # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.
+            # Not nudged when truncated: the next round's stop would hide the length stop.
             if (
                 tools_available
                 and not truncated
@@ -2088,6 +2074,7 @@ async def _stream_with_studio_tools(
                 reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
+                prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
                     # Without its own reply in the prompt the model answers the same message again.
@@ -2105,7 +2092,23 @@ async def _stream_with_studio_tools(
                         # Merge resumed partials: appending would split the turn mid-sentence.
                         continue_final_message = resumes_partial,
                     )
-                _append_user_turn(conversation, reprompt_to_act_message(tool_hint))
+                    native = (turn.reasoning_extra or {}).get("anthropic")
+                    if isinstance(native, dict) and isinstance(native.get("content"), list):
+                        claude_nudges.append(
+                            {"blocks": native["content"], "text": visible_answer, "prompt": prompt}
+                        )
+                _append_user_turn(conversation, prompt)
+                continue
+            if (
+                tools_available
+                and held
+                and exchange.get("may_drop_calls")
+                and decoding_tools != active_tools
+                and not truncated
+                and not visible_answer.strip()
+                and not controller.force_final_answer
+            ):
+                controller.release_mcp_listing = True
                 continue
             break
 
@@ -2113,7 +2116,6 @@ async def _stream_with_studio_tools(
         assistant_tool_calls: list[dict[str, Any]] = []
         tool_messages: list[dict[str, Any]] = []
         noop_messages: list[dict[str, Any]] = []
-        # Per result, so the per-result image quota is not spent on the first call of a batch.
         turn_mcp_images: list[list[dict[str, Any]]] = []
         turn_executed_real_tool = False
 
@@ -2124,7 +2126,7 @@ async def _stream_with_studio_tools(
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
                 break
-            # Before the gate: an exhausted call is replayed too, and only the decision's replay is guaranteed to parse.
+            # Prepare before the budget gate: exhausted calls replay too, and only the decision's replay surely parses.
             decision = controller.prepare_call(call)
             signed_provider_call = _signed_provider_call_for_replay(call)
             if not unlimited and remaining <= 0:
@@ -2155,7 +2157,7 @@ async def _stream_with_studio_tools(
                     }
                 )
                 continue
-            # Every tool card must carry this round id, including the budget-exhausted card; the frontend groups reasoning by codexLocalToolRoundId.
+            # The frontend groups reasoning by this round id, so every tool card must carry it.
             decision.provenance["round_id"] = round_id
             image_share = None
             if decision.should_execute and mcp_image is not None:
@@ -2164,6 +2166,21 @@ async def _stream_with_studio_tools(
                 )
                 if image_share is not None:
                     decision = controller.reprepare_call(decision)
+            # Up to a second for the longest chats, so off the event loop.
+            quoted = await asyncio.to_thread(
+                controller.quotes_a_call,
+                decision,
+                call,
+                extend_live_branch(),
+            )
+            if quoted:
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                if not can_ask_the_user(
+                    confirm_tool_calls = confirm_tool_calls,
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                ):
+                    decision = controller.refused_as_quote(decision)
             if not decision.should_execute:
                 completion = controller.record_noop(decision)
                 if getattr(transport, "tool_result_only_continuation", False):
@@ -2179,7 +2196,7 @@ async def _stream_with_studio_tools(
                     )
                 else:
                     noop_messages.append(completion.model_message())
-                # Close the provider-streamed card for enabled tools or it spins; an unknown tool gets no card, since that would advertise a tool the user switched off.
+                # Close the provider-streamed card or it spins; an unknown tool must get no card.
                 if decision.action == "disabled":
                     continue
                 for card_line in _unrun_call_card(
@@ -2207,13 +2224,15 @@ async def _stream_with_studio_tools(
             name = decision.tool_name
             arguments = decision.arguments
             call_id = decision.tool_call_id
-            # Same id for a call the provider named; for one it did not, the card answers to the id the client minted
             card_id = decision.card_id
             permission_mode, bypass_permissions = live_permissions.apply(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            needs_confirmation = needs_tool_confirmation(
+            # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
+            off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
+            needs_confirmation = await off_loop(
+                needs_tool_confirmation,
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
                 permission_mode = permission_mode,
@@ -2227,7 +2246,10 @@ async def _stream_with_studio_tools(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirmation = needs_confirmation or image_share is not None
+            paid = await asyncio.to_thread(ask_before_paid, name)
+            needs_confirmation = (
+                needs_confirmation or image_share is not None or paid is not None or quoted
+            )
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2243,25 +2265,33 @@ async def _stream_with_studio_tools(
             decision_slot = (
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
-            bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
+            bind_permission_upgrade(
+                decision_slot,
+                live_permissions,
+                eligible = image_share is None and paid is None and not quoted,
+            )
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
 
             connection = bind_mcp_approval(decision_slot, decision.tool_name)
-            start_event = decision.tool_start_event()
+            start_event = await off_loop(decision.tool_start_event)
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
             if connection:
                 start_event["mcp_connection"] = connection_token(connection)
+            if quoted and needs_confirmation:
+                start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if paid is not None:
+                paid.asked(decision_slot)
+                start_event["paid_picture"] = await asyncio.to_thread(paid.card)
             if needs_confirmation:
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
                 if sandbox_paths is not None:
                     start_event["sandbox_paths"] = sandbox_paths
             denied = False
             try:
-                # A gated call has not started, so it must not read as running.
                 yield _status_sse(
                     awaiting_approval_status(name) if needs_confirmation else decision.status_text
                 )
@@ -2275,7 +2305,7 @@ async def _stream_with_studio_tools(
                         )
                     )
                     try:
-                        # Delay the first keepalive so the gated Allow/Deny card flushes on its own write before blocking.
+                        # Delay the first keepalive so the Allow/Deny card flushes on its own write.
                         done, _pending = await asyncio.wait(
                             {waiter}, timeout = _TOOL_APPROVAL_FLUSH_DELAY_S
                         )
@@ -2294,7 +2324,7 @@ async def _stream_with_studio_tools(
                 if bypass_permissions:
                     strict_isolation = False
                 if verdict == "deny":
-                    # Read decision_slot before it is dropped: it tells a user's refusal from an unanswered approval.
+                    # Read before the slot is dropped: it tells a refusal from an unanswered approval.
                     denied_reason = decision_reason(decision_slot)
                     decision_slot = None
                     denied = True
@@ -2309,6 +2339,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 denial = decision.tool_denied_event(denied_reason)
+                controller.record_refusal(denied_reason, decision.key)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
@@ -2336,6 +2367,7 @@ async def _stream_with_studio_tools(
                 sent_tools = active_tools,
                 analyses = python_analyses,
             ) -> str:
+                controller.before_tool(call)
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
                     "timeout": None if tool_call_timeout >= 9999 else tool_call_timeout,
@@ -2353,9 +2385,7 @@ async def _stream_with_studio_tools(
                     execute_tool, "tool_execution_mode"
                 ):
                     kwargs["tool_execution_mode"] = "software"
-                # Provider loops share the local catalogue selector, so search_conversation is advertised here too
-                # once a thread has an archive and needs the same branch: the stored rows are the whole DAG, and Retry
-                # leaves the replaced response in them.
+                # Pass the live branch: stored rows are the whole DAG, including responses that Retry replaced.
                 if accepts_kwarg(execute_tool, "conversation_branch"):
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
@@ -2409,18 +2439,15 @@ async def _stream_with_studio_tools(
                 and not strict_isolation
                 and image_share is None
             ):
-                # Not expected; its answer is not used.
                 await _settle_started_stream(tool_stream, cancel_event)
                 tool_stream = None
             if tool_stream is None:
-                # Same wrapper as local loops: live stdout for the card and a heartbeat keeping long calls alive.
                 tool_stream = scoped_tool_stream(
                     _invoke,
                     tool_name = name,
                     tool_call_id = card_id,
                     cancel_event = cancel_event,
                 )
-            # Prefetch URL reads (new host, no approval, budget left, key free); order kept.
             current_host = _web_fetch_host(name, arguments)
             if current_host is not None and not cancel_event.is_set():
                 in_flight_hosts = {current_host}
@@ -2499,7 +2526,7 @@ async def _stream_with_studio_tools(
             try:
                 while True:
                     if cancel_event.is_set():
-                        # A tool ignoring the cancel event would heartbeat forever; let the bounded drain join it.
+                        # A tool ignoring the cancel event would heartbeat forever.
                         break
                     step_task = asyncio.create_task(
                         asyncio.to_thread(_advance_tool_stream, tool_stream, outcome)
@@ -2517,7 +2544,7 @@ async def _stream_with_studio_tools(
                 if "result" in outcome:
                     result = outcome["result"]
                 elif cancel_event.is_set():
-                    # Not an empty string: that records a successful empty result for an abandoned tool whose side effects may already have run.
+                    # An empty string would record a successful empty result for an abandoned tool.
                     result = _TOOL_CANCELLED
                 else:
                     result = ""
@@ -2529,8 +2556,9 @@ async def _stream_with_studio_tools(
                 await _drain_step_task(step_task, cancel_event)
                 tool_stream.close()
 
+            result = rag_progress.number(decision.tool_name, result)
             completion = controller.record_result(decision, result)
-            # Counted even on failure, since a failed call may have had side effects; counted per call.
+            # Counted even on failure, since a failed call may have had side effects.
             if not unlimited:
                 remaining -= 1
             turn_executed_real_tool = True
@@ -2538,17 +2566,18 @@ async def _stream_with_studio_tools(
             last_reprompt_text = ""
             yield _sse(completion.tool_end_event())
             tool_messages.append(completion.tool_message())
-            # Only for a vision target, and off the loop: the envelope is a 12 MB json-load that a text-only run would discard anyway.
             _completion_images = (
                 await asyncio.to_thread(completion.mcp_images) if run.supports_vision else []
             )
             if _completion_images:
                 turn_mcp_images.append(_completion_images)
 
-        # Only a cancelled batch leaves these; never recorded.
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
+        with contextlib.suppress(LlamaStreamError):
+            while not await asyncio.to_thread(controller.end_batch):
+                yield _SSE_KEEPALIVE
 
         yield _status_sse("")
 
@@ -2564,7 +2593,7 @@ async def _stream_with_studio_tools(
             assistant_message["reasoning_content"] = "".join(turn.reasoning)
         if turn.reasoning_extra:
             assistant_message["extra_content"] = turn.reasoning_extra
-        # Replay provider-hosted tool output as text, or the follow-up answers from local results alone; native shapes differ per provider.
+        # Replay provider-hosted output as text, or the follow-up answers from local results alone.
         _append_hosted_replay(assistant_message, turn.hosted_replay_text())
         if assistant_tool_calls:
             assistant_message["tool_calls"] = assistant_tool_calls
@@ -2581,7 +2610,6 @@ async def _stream_with_studio_tools(
             "\n\n".join(dict.fromkeys(message["content"] for message in noop_messages)),
         )
         if turn_mcp_images and run.supports_vision:
-            # With several results "the tool call above" is ambiguous, so the block says so.
             from core.inference.mcp_images import DETACHED_IMAGE_TURN_TEXT
             _lead = DETACHED_IMAGE_TURN_TEXT if len(tool_messages) != 1 else None
             # Off the event loop: each image is decoded and re-encoded.
@@ -2600,20 +2628,21 @@ async def _stream_with_studio_tools(
             reprompts = 0
             fruitless_turns = 0
         # A listing released in this round still owes the model the declared tools.
-        elif not (held and controller.release_mcp_listing) and not controller.retrying_wrong_name:
+        elif (
+            not (held and controller.release_mcp_listing)
+            and not controller.retrying_wrong_name
+            and not controller.refused_unasked
+        ):
             fruitless_turns += 1
-            if fruitless_turns >= _MAX_FRUITLESS_TURNS:
-                # Stop once tools were requested twice with none runnable; another pass would only repeat it.
+            if fruitless_turns >= _MAX_FRUITLESS_TURNS and not controller.force_final_answer:
                 break
         out_of_turns = provider_turns == max_provider_turns - 1
         if (
             out_of_turns or (remaining <= 0 and not unlimited)
         ) and not controller.force_final_answer:
             if spent_budget_passes:
-                # After the budget-gone nudge it asked for a tool anyway: allow one answer pass, then stop.
                 break
             spent_budget_passes += 1
-            # The tool catalog is gone from here on, so say why rather than let the next pass ask for a tool.
             if not getattr(transport, "tool_result_only_continuation", False):
                 _append_user_turn(conversation, _BUDGET_EXHAUSTED_NUDGE)
 

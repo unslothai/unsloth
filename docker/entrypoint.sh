@@ -15,8 +15,7 @@ if [[ -x /usr/local/bin/unsloth-studio-home ]]; then
     }
 fi
 
-# CUDA 13 ptxas/NVRTC are only for sm_103/sm_121 (need >=580 drivers); everything else uses
-# cu12.8 on the 570 floor. Chosen per device at boot.
+# CUDA 13 ptxas/NVRTC are only for sm_103/sm_121 and need >=580 drivers; the rest use cu12.8.
 select_cuda_jit_tools() {
     local caps="" cc nvrtc_dir need_cu13=0
     if command -v nvidia-smi >/dev/null 2>&1; then
@@ -52,9 +51,7 @@ select_cuda_jit_tools() {
 }
 select_cuda_jit_tools || true
 
-# On a pre-570 host the toolkit loads the base's 12.8 forward-compat libcuda, which fails with error 804 off data
-# center GPUs (GeForce / most RTX). CUDA 12 minor version compatibility runs the image on the host driver, so switch to it.
-# UNSLOTH_CUDA_COMPAT: auto (default), 1 keeps the compat libcuda, 0 always uses the host one.
+# Pre-570 hosts: compat libcuda gives error 804 off data center GPUs, so use the host's (UNSLOTH_CUDA_COMPAT).
 select_cuda_driver() {
     local mode="${UNSLOTH_CUDA_COMPAT:-auto}" rm_ver="" first="" probe f conf shim
     local host_lib="" host_ver="" host_rc="" compat_ver="" compat_rc=""
@@ -68,13 +65,13 @@ select_cuda_driver() {
     esac
     command -v nvidia-smi >/dev/null 2>&1 || return 0
     command -v python3 >/dev/null 2>&1 || return 0
-    # The kernel module's version names the host's libcuda (libcuda.so.<version>); any other libcuda is a compat copy.
+    # The kernel module's version names the host's libcuda; any other libcuda is a compat copy.
     rm_ver="$( { nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null || true; } | sed -n 1p | tr -d '[:space:]')"
     if [[ ! "${rm_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
         rm_ver="$(sed -n 's/.*Kernel Module[^0-9]*\([0-9][0-9.]*[0-9]\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null | head -n 1 || true)"
     fi
     [[ "${rm_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]] || return 0
-    # cheap gate: the loader's first libcuda.so.1 already is the host's (every driver new enough) -> nothing to probe
+    # When the loader's first libcuda.so.1 already is the host's, there is nothing to probe.
     first="$( { ldconfig -p 2>/dev/null || true; } | awk '/^[[:space:]]*libcuda\.so\.1 /{print $NF; exit}')"
     [[ -n "${first}" ]] || return 0
     [[ "$(readlink -f "${first}" 2>/dev/null || true)" == */libcuda.so."${rm_ver}" ]] && return 0
@@ -159,13 +156,17 @@ PY
 }
 select_cuda_driver || true
 
-# Hand root:root downloads in a host-owned HF cache mount back to its owner, keeping group root rwX for Studio's
-# capability-less uid 0 tool sandbox; that sandbox writes this cache, hence fd-relative no-follow updates only.
+# Studio's tool sandbox writes this cache, hence fd-relative no-follow updates only.
 hf_cache_uid="$(stat -c '%u' "${HF_HOME:-}" 2>/dev/null || true)"
 hf_hub_uid="$(stat -c '%u' "${HF_HOME:-}/hub" 2>/dev/null || true)"
 if [[ "$(id -u):$(id -g)" == 0:0 && -n "${hf_cache_uid}" && "${hf_cache_uid}${hf_hub_uid}" == *[1-9]* ]] && command -v python3 >/dev/null 2>&1; then
-    while :; do
-        python3 -I -S - "${HF_HOME}" "${hf_cache_uid}" <<'PY' || true
+    # Start a fresh shell because /proc exposes the initial environment.
+    env -u UNSLOTH_STUDIO_PASSWORD -u JUPYTER_PASSWORD bash -c '
+        sweep="$(cat)"
+        while :; do
+            python3 -I -S - "$@" <<< "$sweep" || true
+            sleep 30
+        done' _ "${HF_HOME}" "${hf_cache_uid}" >/dev/null 2>&1 <<'PY' &
 import os, re, stat, sys
 
 top, uid = sys.argv[1], int(sys.argv[2])
@@ -273,11 +274,8 @@ for name in sorted(nested):
     finally:
         os.close(fd)
 PY
-        sleep 30
-    done </dev/null >/dev/null 2>&1 &
 fi
 
-# best-effort, gated by UNSLOTH_SKIP_NOTEBOOK_SYNC, never blocks the container
 sync_notebooks() {
     if [[ -x /usr/local/bin/unsloth-sync-notebooks ]]; then
         /usr/local/bin/unsloth-sync-notebooks || true
@@ -290,7 +288,7 @@ warn() { printf "\033[1;33mWARN:\033[0m %s\n"  "$*" >&2; }
 # nvidia-smi is injected on a GPU request, so a missing binary means "no GPU attached"
 gpu_visible() {
     local listing
-    # nvidia-smi -L ignores CUDA_VISIBLE_DEVICES but torch honours it: "" and -1 leave device_count() == 0, so they are no GPU
+    # nvidia-smi -L ignores CUDA_VISIBLE_DEVICES but torch honours it: empty and -1 mean no GPU.
     case "${CUDA_VISIBLE_DEVICES-unset}" in
         ""|-1) return 1 ;;
     esac
@@ -299,8 +297,7 @@ gpu_visible() {
     grep -q '^GPU' <<< "${listing}"
 }
 
-# The library reads UNSLOTH_ALLOW_CPU=1 as CPU-only CI and skips its TRL trainer patches, so it may only reach processes with no GPU.
-# Images opt in via UNSLOTH_IMAGE_ALLOW_CPU; `-`, not `:-`, so an explicitly empty UNSLOTH_ALLOW_CPU means off.
+# UNSLOTH_ALLOW_CPU=1 makes the library skip its TRL trainer patches, so unset it when a GPU is visible.
 allow_cpu="${UNSLOTH_ALLOW_CPU-${UNSLOTH_IMAGE_ALLOW_CPU:-0}}"
 if gpu_visible; then
     has_gpu=1
@@ -422,8 +419,7 @@ for d in range(1, n):
         print("         exclude it with CUDA_VISIBLE_DEVICES or --gpus device=<supported>.")
 PY
 
-# Upstream ships no CUDA 12 arm64 llama.cpp, so the arm64 image bakes cu13 while torch
-# runs on 570+: below 580, GGUF export and Studio chat fail even though training works.
+# Upstream ships no CUDA 12 arm64 llama.cpp, so the arm64 image bakes cu13, which needs driver >= 580.
 if [ "$(uname -m)" = "aarch64" ]; then
     _drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)"
     _drv_major="${_drv%%.*}"

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTOMATIC1111 prompt weighting for CLIP SD/SDXL pipelines; single-chunk weight 1 matches diffusers."""
+"""AUTOMATIC1111 prompt weighting for CLIP SD/SDXL pipelines."""
 
 from __future__ import annotations
 
@@ -37,9 +37,9 @@ SQUARE_MULTIPLIER = 1 / 1.1
 BREAK_WEIGHT = -1.0
 CHUNK_TOKENS = 75
 COMMA_BACKTRACK = 20
-# webui and ComfyUI chunk without a limit; 32 chunks (2400 tokens) bounds what one request can encode.
+# webui and ComfyUI have no limit; this bounds what one request can encode.
 MAX_CHUNKS = 32
-# Text read per prompt (32 chars/token over the cap) bounds parsing however large the body is.
+# Text read per prompt is capped (32 chars per token of the chunk cap), bounding parsing for any body size.
 MAX_PROMPT_CHARS = MAX_CHUNKS * CHUNK_TOKENS * 32
 
 
@@ -99,7 +99,7 @@ def parse_prompt_attention(text: str) -> list[list[Any]]:
 
 
 def has_prompt_syntax(text: Optional[str]) -> bool:
-    """True when parsing changes ``text``: any bracket, escape or BREAK. Plain prompts keep the pipeline's own path."""
+    """Plain prompts keep the pipeline's own path."""
     if not text:
         return False
     text = text[:MAX_PROMPT_CHARS]
@@ -108,9 +108,7 @@ def has_prompt_syntax(text: Optional[str]) -> bool:
 
 
 def exceeds_one_chunk(pipe: Any, text: Optional[str]) -> bool:
-    """True when ``text`` holds more than 75 CLIP tokens in any of the pipeline's tokenizers, i.e. when
-    ``encode_prompt`` would truncate it (77 = ``<bos>`` + 75 + ``<eos>``). Counted after the pipeline's own
-    ``maybe_convert_prompt``, as ``encode_prompt`` tokenizes."""
+    """Counted after ``maybe_convert_prompt``, as ``encode_prompt`` tokenizes."""
     if not text:
         return False
     text = text[:MAX_PROMPT_CHARS]
@@ -143,8 +141,7 @@ def tokenize_chunks(
     weighted: bool = True,
     convert: Any = None,
 ) -> list[tuple[list[int], list[float]]]:
-    """A1111 ``tokenize_line``: ``[(77 token ids, 77 weights), ...]``; ``weighted=False`` still chunks.
-    Stops at ``MAX_CHUNKS``: nothing past the cap is tokenized or kept."""
+    """A1111 `tokenize_line`: (77 ids, 77 weights) chunks, capped at `MAX_CHUNKS`; `weighted=False` still chunks."""
     truncated = len(text) > MAX_PROMPT_CHARS
     text = text[:MAX_PROMPT_CHARS]
     parsed = parse_prompt_attention(text) if weighted else [[text, 1.0]]
@@ -223,7 +220,6 @@ def _clip_chunk_counts(
     *,
     weighted: bool = True,
 ) -> list[int]:
-    """Per text, the max 77-token chunk count over the pipeline's tokenizers."""
     convert = getattr(pipe, "maybe_convert_prompt", None)
     pairs = _encoders(pipe)
     return [
@@ -259,14 +255,13 @@ def _encoders(pipe: Any) -> list[tuple[Any, Any]]:
 
 
 def is_sdxl_like(pipe: Any) -> bool:
-    """Two CLIP encoders whose penultimate layers concatenate (SDXL); else the SD 1.x single-encoder layout."""
     return getattr(pipe, "text_encoder_2", None) is not None
 
 
 def _encode_chunk(
     pipe: Any, encoder: Any, ids: list[int], clip_skip: Optional[int], device: Any, sdxl: bool
 ) -> tuple[Any, Any]:
-    """One 77-token chunk through ``encoder``, picking the layer exactly as the pipeline's ``encode_prompt`` does."""
+    """Must pick the layer exactly as the pipeline's ``encode_prompt`` does."""
     import torch
 
     input_ids = torch.tensor([ids], dtype = torch.long).to(device)
@@ -300,8 +295,7 @@ def _encode_texts(
     device: Any,
     min_chunks: int = 1,
 ) -> tuple[Any, Any, int]:
-    """``(embeds [B, 77k, D], pooled [B, P] or None, k)`` for ``texts``, every row padded to the longest with
-    empty-prompt chunks (webui ``process_texts`` / ``empty_chunk``)."""
+    """``(embeds [B, 77k, D], pooled [B, P] or None, k)``, rows padded with empty-prompt chunks (webui)."""
     import torch
 
     sdxl = is_sdxl_like(pipe)
@@ -355,7 +349,7 @@ def encode_weighted_prompts(
     weighted: bool = True,
     clip_skip: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Pipeline kwargs (``prompt_embeds``, ``pooled_prompt_embeds`` and their negatives) for ``prompts``. Both share one chunk count (CFG batches them)."""
+    """Prompts and negatives share one chunk count because CFG batches them."""
     import torch
 
     device = getattr(pipe, "_execution_device", None) or pipe.device

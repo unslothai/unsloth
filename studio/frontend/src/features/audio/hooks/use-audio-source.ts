@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ensureAuthSessionMark, getAuthSessionMark } from "@/features/auth";
 import {
   type SegmentRecorder,
   createAudioRecorder,
@@ -9,18 +10,19 @@ import {
   isMissingDeviceError,
   onMicrophoneLost,
 } from "@/features/chat/adapters/studio-web-speech-dictation-adapter";
+import { pausePlayback } from "@/features/library/audio-playback";
 import { loadUploadLimitSettings } from "@/features/settings";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { isTauri } from "@/lib/api-base";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { AudioApiError, fetchAudioBlob, uploadAudioInput } from "../api";
+import { audioFileAlive, uploadAudioInput } from "../api";
 import {
   AUDIO_INPUT_MAX_BYTES,
   type AudioSourceSelection,
   selectionExpired,
   sourceFileUrl,
 } from "../audio-run-request";
-import { decodePeaks } from "../components/waveform-decode";
+import { microphoneOpened } from "../microphone";
 import {
   INITIAL_AUDIO_SOURCE_STATE,
   audioFileProblem,
@@ -29,35 +31,9 @@ import {
   micErrorMessage,
 } from "./audio-source-state";
 
-// A reference only needs seconds; a long take is still usable, the server keeps the first 30 s.
+// A long reference take is still usable: the server keeps its first 30 s.
 const DEFAULT_RECORD_MAX_SECONDS = 5 * 60;
 const RECORDING_CHUNK_MS = 1000;
-
-// Some containers decode in a media element but not in Web Audio, so the length falls back to one.
-async function readSource(
-  blob: Blob,
-): Promise<{ peaks: number[] | null; durationS: number | null }> {
-  const decoded = await decodePeaks(blob);
-  return decoded.durationS === null
-    ? { peaks: null, durationS: await mediaDuration(blob) }
-    : decoded;
-}
-
-function mediaDuration(blob: Blob): Promise<number | null> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio();
-    const done = (value: number | null) => {
-      URL.revokeObjectURL(url);
-      resolve(value);
-    };
-    audio.preload = "metadata";
-    audio.onloadedmetadata = () =>
-      done(Number.isFinite(audio.duration) ? audio.duration : null);
-    audio.onerror = () => done(null);
-    audio.src = url;
-  });
-}
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -69,7 +45,7 @@ async function openMicrophone(deviceId: string): Promise<MediaStream> {
       audio: micAudioConstraints(deviceId),
     });
   } catch (error) {
-    // Saved mic may be unplugged; fall back to the default, as dictation does.
+    // Saved mic may be unplugged; fall back to the default.
     if (deviceId === "default" || !isMissingDeviceError(error)) throw error;
     return navigator.mediaDevices.getUserMedia({
       audio: micAudioConstraints(null),
@@ -84,16 +60,22 @@ export function recordingSupported(): boolean {
   );
 }
 
+const awaited = new Map<string, AbortController>();
+
 export function useAudioSource({
   value,
   onChange,
   maxRecordSeconds = DEFAULT_RECORD_MAX_SECONDS,
   active = true,
+  keep = false,
+  box,
 }: {
   value: AudioSourceSelection | null;
   onChange: (next: AudioSourceSelection | null) => void;
   maxRecordSeconds?: number;
   active?: boolean;
+  keep?: boolean;
+  box?: string;
 }) {
   const [state, dispatch] = useReducer(
     audioSourceReducer,
@@ -108,30 +90,18 @@ export function useAudioSource({
   const streamRef = useRef<MediaStream | null>(null);
   const discardRecording = useRef(false);
   const activeRef = useRef(active);
-  const pickCount = useRef(0);
   const acquiring = useRef(false);
   const acquisition = useRef(0);
-  const objectUrl = useRef<string | null>(null);
-  const setObjectUrl = useCallback((blob: Blob | null) => {
-    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-    objectUrl.current = blob ? URL.createObjectURL(blob) : null;
-    return objectUrl.current;
-  }, []);
-
-  const drawBlob = useCallback(
-    async (key: string, blob: Blob) => {
-      const url = setObjectUrl(blob);
-      dispatch({ type: "preview", key, peaks: null, durationS: null, url });
-      const { peaks, durationS } = await readSource(blob);
-      dispatch({ type: "preview", key, peaks, durationS, url });
-    },
-    [setObjectUrl],
-  );
 
   const valueKey = value ? `${value.kind}:${value.id}` : null;
-  const previewKey = state.preview.key;
+  const checkedKey = state.key;
   const phase = state.status.phase;
-  // A new pick replaces an error or expiry about an earlier one (a failed upload, then a history clip).
+  useEffect(() => {
+    if (!(box && valueKey)) return;
+    awaited.get(box)?.abort();
+    awaited.delete(box);
+  }, [box, valueKey]);
+  // A new pick clears an earlier pick's error or expiry.
   const seenKey = useRef(valueKey);
   useEffect(() => {
     if (seenKey.current === valueKey) return;
@@ -143,7 +113,7 @@ export function useAudioSource({
   useEffect(() => {
     if (!(value && valueKey)) return;
     if (
-      previewKey === valueKey ||
+      checkedKey === valueKey ||
       phase === "uploading" ||
       phase === "recording" ||
       phase === "expired" ||
@@ -157,34 +127,22 @@ export function useAudioSource({
     loadAbort.current?.abort();
     const controller = new AbortController();
     loadAbort.current = controller;
-    // Not aborted by this effect's cleanup (load-start changes its deps); a new selection or unmount does.
+    // Don't abort in this cleanup: load-start changes deps.
     dispatch({ type: "load-start", key: valueKey });
-    fetchAudioBlob(sourceFileUrl(value), controller.signal)
-      .then(async (blob) => {
-        if (controller.signal.aborted) return;
-        dispatch({ type: "load-done" });
-        await drawBlob(valueKey, blob);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        if (error instanceof AudioApiError && error.status === 404) {
-          if (value.kind === "input") {
-            dispatch({ type: "expire" });
-          } else {
-            dispatch({
-              type: "fail",
-              message:
-                value.kind === "voice"
-                  ? "This saved voice was deleted. Pick another one."
-                  : "This clip was deleted. Pick another one.",
-            });
-          }
-          return;
-        }
-        // The audio could not be drawn, but the server still has it; the run can go ahead.
-        dispatch({ type: "load-done" });
-      });
-  }, [value, valueKey, previewKey, phase, drawBlob]);
+    void audioFileAlive(sourceFileUrl(value), controller.signal).then((alive) => {
+      if (controller.signal.aborted) return;
+      if (alive) dispatch({ type: "load-done" });
+      else if (value.kind === "input") dispatch({ type: "expire" });
+      else
+        dispatch({
+          type: "fail",
+          message:
+            value.kind === "voice"
+              ? "This saved voice was deleted. Pick another one."
+              : "This clip was deleted. Pick another one.",
+        });
+    });
+  }, [value, valueKey, checkedKey, phase]);
   useEffect(() => () => loadAbort.current?.abort(), [valueKey]);
 
   useEffect(() => {
@@ -195,17 +153,19 @@ export function useAudioSource({
       phase === "uploading"
     )
       return;
-    if (phase !== "idle" || previewKey !== null) {
-      setObjectUrl(null);
-      dispatch({ type: "reset" });
-    }
-  }, [value, phase, previewKey, setObjectUrl]);
+    if (phase !== "idle" || checkedKey !== null) dispatch({ type: "reset" });
+  }, [value, phase, checkedKey]);
 
   const pickFile = useCallback(
     async (file: File | Blob, name?: string) => {
+      if (recorderRef.current) {
+        discardRecording.current = true;
+        recorderRef.current.stop();
+      }
       const fileName =
         name ?? ("name" in file && file.name ? file.name : "Recording");
-      // The server's cap follows the upload setting; the floor stands in until it answers.
+      const session = ensureAuthSessionMark();
+      // AUDIO_INPUT_MAX_BYTES is only a fallback for the server's configurable cap.
       const maxBytes = await loadUploadLimitSettings().then(
         (settings) =>
           settings.audioInputMaxBytes === undefined
@@ -213,6 +173,7 @@ export function useAudioSource({
             : settings.audioInputMaxBytes,
         () => AUDIO_INPUT_MAX_BYTES,
       );
+      if (getAuthSessionMark() !== session) return;
       const problem = audioFileProblem(
         { size: file.size, type: file.type, name: fileName },
         maxBytes,
@@ -225,19 +186,20 @@ export function useAudioSource({
       loadAbort.current?.abort();
       const controller = new AbortController();
       uploadAbort.current = controller;
-      // Each pick draws under its own key, so a slow decode of an earlier file cannot land on this one.
-      const localKey = `local:${++pickCount.current}`;
-      dispatch({ type: "upload-start", name: fileName, key: localKey });
-      // The card now shows the new file: a run must not quietly use the one it replaced.
+      if (box) {
+        awaited.get(box)?.abort();
+        awaited.set(box, controller);
+      }
+      dispatch({ type: "upload-start", name: fileName });
+      // A run must not quietly use the replaced file.
       onChangeRef.current(null);
-      void drawBlob(localKey, file);
       try {
         const record = await uploadAudioInput(file, fileName, {
           signal: controller.signal,
           onProgress: (progress) =>
             dispatch({ type: "upload-progress", progress }),
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || getAuthSessionMark() !== session) return;
         dispatch({ type: "upload-done", key: `input:${record.id}` });
         onChangeRef.current({
           kind: "input",
@@ -255,10 +217,11 @@ export function useAudioSource({
           message: errorText(error, "The upload failed. Try another file."),
         });
       } finally {
+        if (box && awaited.get(box) === controller) awaited.delete(box);
         if (uploadAbort.current === controller) uploadAbort.current = null;
       }
     },
-    [drawBlob],
+    [box],
   );
 
   const stopStream = useCallback(() => {
@@ -282,12 +245,14 @@ export function useAudioSource({
       return;
     }
     acquiring.current = false;
-    // Cleared, unmounted or hidden while the permission prompt was open: release the mic at once.
+    // Release the mic if cleared, unmounted or hidden during the prompt.
     if (ticket !== acquisition.current || !activeRef.current) {
       for (const track of stream.getTracks()) track.stop();
       return;
     }
     streamRef.current = stream;
+    microphoneOpened(stream);
+    pausePlayback();
     let recorder: SegmentRecorder;
     try {
       recorder = createAudioRecorder(stream);
@@ -341,7 +306,6 @@ export function useAudioSource({
     if (recorder && recorder.state !== "inactive") recorder.stop();
   }, []);
 
-  // Leaving the Audio page ends a recording; what was captured is kept.
   useEffect(() => {
     activeRef.current = active;
     if (!active) stopRecording();
@@ -371,10 +335,7 @@ export function useAudioSource({
     }
   }, []);
 
-  const dismissError = useCallback(() => {
-    setObjectUrl(null);
-    dispatch({ type: "reset" });
-  }, [setObjectUrl]);
+  const dismissError = useCallback(() => dispatch({ type: "reset" }), []);
 
   const clear = useCallback(() => {
     abortAll();
@@ -384,11 +345,14 @@ export function useAudioSource({
 
   useEffect(
     () => () => {
-      abortAll();
+      if (keep) {
+        acquisition.current += 1;
+        loadAbort.current?.abort();
+        if (recorderRef.current) return recorderRef.current.stop();
+      } else abortAll();
       for (const track of streamRef.current?.getTracks() ?? []) track.stop();
-      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
     },
-    [abortAll],
+    [abortAll, keep],
   );
 
   const fail = useCallback(
@@ -400,7 +364,6 @@ export function useAudioSource({
 
   return {
     status: state.status,
-    preview: state.preview,
     elapsed,
     expire,
     pickFile,

@@ -32,7 +32,6 @@ import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { toast } from "@/lib/toast";
 import {
   useDiffusionPickToast,
-  usePickToastProgress,
 } from "@/lib/use-diffusion-pick-toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
@@ -67,7 +66,6 @@ function loadRequest(pick: CreateImagePick) {
   } as const;
 }
 
-// Its Cancel is Create image's Eject, which stops a load in flight.
 const loadToast = createMediaLoadToast<{ name: string; progress: DiffusionLoadProgress | null }>({
   toastOptions: ({ name, progress }, onCancel) => ({
     description: (
@@ -101,7 +99,7 @@ async function loadPick(
 ): Promise<void> {
   const wasEnabled = useCreateImageStore.getState().enabled;
   if (!wasEnabled) turnOnCreateImage();
-  // Recheck at download completion: the user may have switched chats or providers.
+  // Recheck: the user may have switched chats or providers during the download.
   const status = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
   // A handed-over pick toast is this load's to close when nothing loads now.
   const noLoad = () => {
@@ -120,7 +118,6 @@ async function loadPick(
     useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
     return noLoad();
   }
-  // As the Images page does: the pick's toast becomes the load's toast.
   loadToast.open({ name: pick.name, progress: null }, pickToastId);
   loadToastPick = pick;
   // A newer pick's load reuses the toast, so an older load never closes it.
@@ -141,7 +138,7 @@ async function loadPick(
       loadDiffusionModel({
         ...loadRequest(pick),
         hf_token: hfApiToken(getHfToken()),
-        // The approved plan has finished. Missing files now require a fresh choice.
+        // The approved plan finished; missing files now need a fresh choice.
         local_files_only: true,
         planned_te_bf16_auto: plan.planned_te_bf16_auto,
         ...(encoder && {
@@ -158,7 +155,7 @@ async function loadPick(
     fail(error instanceof Error ? error.message : String(error));
     return;
   }
-  // The POST only starts the load: its failure (out of memory, say) arrives on load-progress.
+  // The POST only starts the load; failures such as OOM arrive on load-progress.
   const until = Date.now() + LOAD_WATCH_MS;
   while (Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, LOAD_POLL_MS));
@@ -181,7 +178,6 @@ async function loadPick(
   close();
 }
 
-/** Mounted once, in the root layout. */
 export function CreateImageDownloads() {
   const navigate = useNavigate();
   const pending = useCreateImageConfirmStore((s) => s.pending);
@@ -202,13 +198,12 @@ export function CreateImageDownloads() {
     wasEnabled: boolean;
   } | null>(null);
 
-  const { stage, progress } = useStagedDownload({
+  const { stage } = useStagedDownload({
     scopeId: "diffusion",
     onReady: () => {
       const done = staged.current;
       staged.current = null;
       if (!done) return;
-      // Ejected, or another model picked, while it downloaded.
       if (
         (done.wasEnabled && !useCreateImageStore.getState().enabled) ||
         useCreateImageConfirmStore.getState().latest !== done.pick
@@ -224,9 +219,7 @@ export function CreateImageDownloads() {
       pickToast.dismiss(done?.toastId);
     },
   });
-  usePickToastProgress(pickToast, progress);
 
-  // "Preparing download" while the plan is read; a running download keeps its own toast.
   const preparing = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!pending) return;
@@ -277,7 +270,6 @@ export function CreateImageDownloads() {
     setPending(null);
     void loadPick(pending, plan.plan, undefined, pickToast.take(preparing.current));
   }, [loadsNow, pending, plan, setPending, pickToast]);
-  // The dialog answers from here on, or the pick was dropped.
   const needsAnswer = plan.status !== "loading" && !loadsNow;
   useEffect(() => {
     if (pending === null || needsAnswer) pickToast.dismiss(preparing.current);
@@ -295,7 +287,7 @@ export function CreateImageDownloads() {
       void loadPick(pending, choice.plan, encoder);
       return;
     }
-    // Keep the original pick identity and leave the active generator alone until staging succeeds.
+    // Keep the pick's identity and leave the active generator alone until staging succeeds.
     const name = stagedDownloadLabel(entries, pending.repoId);
     const toastId = pickToast.show(name);
     staged.current = {
@@ -305,11 +297,13 @@ export function CreateImageDownloads() {
       encoder,
       wasEnabled: useCreateImageStore.getState().enabled,
     };
-    pickToast.setPhase(toastId, "downloading", stage(entries), name);
+    stage(entries);
+    pickToast.setPhase(toastId, "downloading", name);
   };
 
   return (
     <ImageDownloadConsentDialog
+      repoId={pending.repoId}
       model={`${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`}
       plan={plan.status === "ready" ? plan.plan : {
         entries: [], total_bytes: 0, incompatible_reason: `Couldn't check the download. ${plan.message}`,

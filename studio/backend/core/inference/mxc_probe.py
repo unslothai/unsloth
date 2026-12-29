@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 import shlex
@@ -16,10 +17,18 @@ import time
 from types import SimpleNamespace
 
 from . import mxc_adapter, mxc_drive_alias, mxc_policy, mxc_read_grants, mxc_runtime
+from .sandbox_probe import UndecidedReason
 
+logger = logging.getLogger(__name__)
 _lock = threading.Lock()
-# No TTL, as sandbox_probe: the key and invalidate_cache() decide; a timer only re-ran the container.
+# No TTL, as in sandbox_probe: the key and invalidate_cache() decide; a timer only re-ran the container.
 _cache: dict[tuple, tuple[bool, str]] = {}
+# An UncleanProbe is no verdict: (when to check again, misses in a row).
+_recheck: dict[tuple, tuple[float, int]] = {}
+_RECHECK_SECONDS = (60.0, 120.0, 300.0, 900.0)
+# A new Python's first start is slow: a virus scanner reads every DLL, and no .pyc exists yet.
+PROBE_SECONDS = 60
+_DLL_INIT_FAILED = 0xC0000142
 _inflight: dict[tuple, threading.Event] = {}
 MSYS_NAMESPACE_REASON = (
     "Git Bash (MSYS2) cannot start in the MXC container, which denies the global named-object "
@@ -28,6 +37,52 @@ MSYS_NAMESPACE_REASON = (
 NO_BUILTIN_CONTAINER_REASON = (
     "This Windows has no built-in container (BaseContainer), and the fallback sandbox is off."
 )
+NO_DESKTOP_REASON = (
+    "Start Unsloth in a signed-in Windows session: it runs as a service or a scheduled task now, and "
+    "Windows does not let this program start in the sandbox without a desktop."
+)
+
+
+class UncleanProbe(UndecidedReason):
+    slow = False
+
+
+def _unclean(
+    text: str,
+    *,
+    slow: bool = False,
+    output: str | None = None,
+) -> UncleanProbe:
+    reason = UncleanProbe(text)
+    reason.slow = slow
+    last = next((line for line in reversed((output or "").splitlines()) if line.strip()), "")
+    logger.warning("%s; last output line: %s", text, last.strip()[:300] or "none")
+    return reason
+
+
+def _has_desktop() -> bool:
+    """Whether the window station is visible (WSF_VISIBLE); a service's is not."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error = True)
+        user32.GetProcessWindowStation.restype = wintypes.HANDLE
+        read = user32.GetUserObjectInformationW
+        read.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        flags, needed = (wintypes.DWORD * 3)(), wintypes.DWORD()
+        station = user32.GetProcessWindowStation()
+        if not read(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(needed)):  # UOI_FLAGS
+            return True
+        return bool(flags[2] & 1)
+    except (AttributeError, OSError, ValueError):
+        return True
 
 
 _host_prep_cache: dict[str, str | None] = {}
@@ -39,6 +94,7 @@ def invalidate_cache() -> None:
     global _generation
     with _lock:
         _cache.clear()
+        _recheck.clear()
         _host_prep_cache.clear()
         _generation += 1
     mxc_runtime.forget_verified_runtime()
@@ -234,8 +290,7 @@ def _probe(
         env["HOME"] = str(workdir)
         env["TEMP"] = str(workdir)
         env["TMP"] = str(workdir)
-        # The DACL tier re-ACLs every granted tree per launch: 10-24s measured on a 24H2 runner.
-        timeout = 60 if mxc_policy.dacl_fallback_enabled() else 20
+        timeout = PROBE_SECONDS
 
         probe_plan = SimpleNamespace(
             argv = probe_argv,
@@ -279,7 +334,8 @@ def _probe(
                     "creationflags": subprocess.CREATE_NO_WINDOW,
                 },
             )
-            deadline = time.monotonic() + timeout + 5
+            started = time.monotonic()
+            deadline = started + timeout + 5
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     mxc_adapter.abort(proc)
@@ -287,16 +343,19 @@ def _probe(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     mxc_adapter.abort(proc)
-                    return False, "the live MXC probe exceeded its deadline"
+                    return False, _unclean(
+                        f"the live MXC probe gave no answer within {timeout + 5} s", slow = True
+                    )
                 try:
                     output, _ = proc.communicate(timeout = min(0.1, remaining))
                     break
                 except subprocess.TimeoutExpired:
                     continue
+            seconds = time.monotonic() - started
             proc._unsloth_completion_reason = "finished"
             result = mxc_adapter.completion_result(proc)
         except Exception as exc:  # capability result, never a workload fallback decision
-            return False, f"the live MXC probe failed: {type(exc).__name__}: {exc}"
+            return False, _unclean(f"the live MXC probe failed: {type(exc).__name__}: {exc}")
         finally:
             if "proc" in locals():
                 # An unexpected error must not leave the probe workload running past its lease.
@@ -318,7 +377,21 @@ def _probe(
                 return False, MSYS_NAMESPACE_REASON
             if "BaseContainer is unavailable" in (output or ""):
                 return False, NO_BUILTIN_CONTAINER_REASON
-            return False, "the live MXC probe did not complete cleanly"
+            code = int(proc.returncode) & 0xFFFFFFFF
+            if code == _DLL_INIT_FAILED and not _has_desktop():
+                return False, NO_DESKTOP_REASON
+            # The container ends a stuck workload itself, with an exit code of its own.
+            slow = seconds >= timeout - 1
+            return False, _unclean(
+                (
+                    f"the live MXC probe was stopped after {seconds:.0f} s without an answer"
+                    if slow
+                    else "the live MXC probe did not complete cleanly"
+                )
+                + f" (exit code 0x{code:08X}, {seconds:.1f} s)",
+                slow = slow,
+                output = output,
+            )
         if execution_kind == "terminal":
             captured = workdir / "outside-read.txt"
             outside_read = (
@@ -360,6 +433,23 @@ def _probe(
         return True, "the selected Python passed the live MXC positive and negative controls"
 
 
+def _probe_in_background(selected_executable: str, execution_kind: str, egress_rules: bool) -> None:
+    try:
+        threading.Thread(
+            target = probe,
+            args = (selected_executable,),
+            kwargs = {
+                "execution_kind": execution_kind,
+                "force": True,
+                "egress_rules": egress_rules,
+            },
+            name = "unsloth-mxc-recheck",
+            daemon = True,
+        ).start()
+    except RuntimeError:
+        logger.debug("the MXC re-check could not start")
+
+
 def probe(
     selected_executable: str,
     *,
@@ -384,9 +474,16 @@ def probe(
     while True:
         with _lock:
             cached = _cache.get(key)
-            if cached is not None and not force:
-                return cached
             flight = _inflight.get(key)
+            if cached is not None and not force:
+                due, misses = _recheck.get(key, (None, 0))
+                if due is None or time.monotonic() < due or flight is not None:
+                    return cached
+                if getattr(cached[1], "slow", False):
+                    # It took the whole time limit: nobody waits for that twice.
+                    _recheck[key] = (time.monotonic() + _RECHECK_SECONDS[0], misses)
+                    _probe_in_background(selected_executable, execution_kind, egress_rules)
+                    return cached
             if flight is None:
                 flight = threading.Event()
                 _inflight[key] = flight
@@ -403,9 +500,22 @@ def probe(
             cancel_event,
             **({"egress_rules": True} if egress_rules else {}),
         )
+        moved = False
         with _lock:
             if generation == _generation and (cancel_event is None or not cancel_event.is_set()):
+                before = _cache.get(key)
+                moved = before is not None and before[0] != result[0]
                 _cache[key] = result
+                if isinstance(result[1], UncleanProbe):
+                    misses = _recheck.get(key, (0.0, 0))[1]
+                    wait = _RECHECK_SECONDS[min(misses, len(_RECHECK_SECONDS) - 1)]
+                    _recheck[key] = (time.monotonic() + wait, misses + 1)
+                else:
+                    _recheck.pop(key, None)
+        # Chats are told which shell runs, and that just changed.
+        tools = sys.modules.get(f"{__package__}.tools") if moved else None
+        if tools is not None:
+            tools.reset_terminal_profile_cache()
         return result
     finally:
         with _lock:

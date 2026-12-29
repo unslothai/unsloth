@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import { onRemote } from "../lib/sign-in-refused";
 import type { ProjectRecord } from "../types";
 
 export type GitState = {
@@ -18,6 +19,7 @@ export type GitState = {
   rewritten: boolean;
   mainBranch: boolean;
   replying: string[];
+  inUse: boolean;
   operation: string | null;
   conflicts: number;
   changed: number;
@@ -56,11 +58,36 @@ export type GitLog = {
   github: string | null;
 };
 
+export type PullRequest = {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+  added: number;
+  removed: number;
+  comments: number;
+  checks: {
+    state: "passed" | "pending" | "failed";
+    passed: number;
+    total: number;
+  } | null;
+};
+
 export type GitBranch = {
   name: string;
   current: boolean;
   worktree?: string | null;
   remote?: string;
+};
+
+export type GithubAccount = {
+  github: boolean;
+  completed?: boolean;
+  signedIn?: boolean;
+  tool?: boolean;
+  install?: string | null;
+  code?: string | null;
+  error?: string | null;
 };
 
 export class GitError extends Error {
@@ -115,6 +142,24 @@ export async function getGitState(
   };
 }
 
+export const getPullRequests = (projectId: string, signal?: AbortSignal) =>
+  request<{ pulls: PullRequest[] | null }>(projectId, "/pulls", { signal }).then(
+    ({ pulls }) => pulls,
+  );
+
+export const getPullTarget = (projectId: string) =>
+  onRemote(projectId, "read", () =>
+    request<{ defaultBranch: string; repository: string | null }>(
+      projectId,
+      "/pulls/target",
+    ),
+  );
+
+export const createPullRequest = (
+  projectId: string,
+  body: { title: string; body: string; draft: boolean; branch: string; head: string },
+) => request<{ number: number; url: string }>(projectId, "/pulls", { body });
+
 export const gitCommit = (
   projectId: string,
   body: { message: string; paths: string[] | null; head: string | null },
@@ -140,15 +185,26 @@ export const gitUndoCommit = (projectId: string, head: string) =>
 export const gitPush = (
   projectId: string,
   body: { branch: string; head: string; url: string },
-) => request<{ remote: string }>(projectId, "/push", { body });
+) => onRemote(projectId, "push", () => request<{ remote: string }>(projectId, "/push", { body }));
+
+export const gitAccount = (projectId: string, signal?: AbortSignal, read = false) =>
+  request<GithubAccount>(projectId, read ? "/account?read=true" : "/account", { signal });
+
+export const gitSignIn = (projectId: string, read = false) =>
+  request<GithubAccount>(projectId, read ? "/sign-in?read=true" : "/sign-in", { method: "POST" });
+
+export const gitCancelSignIn = (projectId: string, read = false) =>
+  request<GithubAccount>(projectId, read ? "/sign-in?read=true" : "/sign-in", { method: "DELETE" });
 
 export const gitPull = (projectId: string, branch: string) =>
-  request<{ commits: number }>(projectId, "/pull", { body: { branch } });
+  onRemote(projectId, "read", () =>
+    request<{ commits: number }>(projectId, "/pull", { body: { branch } }),
+  );
 
 export const gitUpdate = (projectId: string, branch: string, head: string) =>
-  request<{ commits: number }>(projectId, "/update", {
-    body: { branch, head },
-  });
+  onRemote(projectId, "read", () =>
+    request<{ commits: number }>(projectId, "/update", { body: { branch, head } }),
+  );
 
 export const gitDiscard = (
   projectId: string,
@@ -192,7 +248,9 @@ export const gitLog = (
   );
 
 export const gitFetch = (projectId: string) =>
-  request<{ remotes: number }>(projectId, "/fetch", { method: "POST" });
+  onRemote(projectId, "read", () =>
+    request<{ remotes: number }>(projectId, "/fetch", { method: "POST" }),
+  );
 
 export const gitDraft = (
   projectId: string,
@@ -205,4 +263,4 @@ export const gitOpenWorktree = (projectId: string, branch: string) =>
   request<ProjectRecord>(projectId, "/worktrees", { body: { branch } });
 
 export const gitRemoveWorktree = (projectId: string) =>
-  request<ProjectRecord>(projectId, "/worktree", { method: "DELETE" });
+  request<ProjectRecord & { savedEdits: Record<string, string> }>(projectId, "/worktree", { method: "DELETE" });

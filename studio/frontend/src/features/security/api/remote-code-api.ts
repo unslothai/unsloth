@@ -110,7 +110,7 @@ export async function getRemoteCodeScan(
     codeSources: data.code_sources ?? [],
     modelName: data.model_name ?? modelName,
     createdByScan: Boolean(data.created_by_scan),
-    // Fall back to the primary flag for an older backend.
+    // Older backends lack scan_created_repos.
     scanCreatedRepos:
       data.scan_created_repos ??
       (data.created_by_scan ? [data.model_name ?? modelName] : []),
@@ -121,7 +121,7 @@ export async function getRemoteCodeScan(
   };
 }
 
-/** Fire-and-forget purge of the metadata-only cache the scan created, never weights. */
+/** Purges only the metadata cache the scan created, never weights. */
 export async function discardRemoteCodeDownload(
   modelName: string,
 ): Promise<void> {

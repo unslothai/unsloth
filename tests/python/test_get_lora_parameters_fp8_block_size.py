@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from tests.python._kernel_utils_functions import load_function
 
 

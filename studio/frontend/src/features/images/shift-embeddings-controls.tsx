@@ -11,7 +11,7 @@ import { listDiffusionEmbeddings, type DiffusionEmbeddingInfo } from "./embeddin
 import { FAST_CFG_HINT } from "./lib/fast-cfg";
 import { shiftFieldInvalid, type ShiftControl, type ShiftValue } from "./lib/shift-choice";
 
-// The resolved defaults can be e.g. ln(e^0.69); show them the way a user would type them.
+// Resolved defaults can be e.g. ln(e^0.69), so they are rounded for display.
 function roundShift(value: number): number {
   return Number(value.toFixed(3));
 }
@@ -50,7 +50,7 @@ function NumberBox({
   );
 }
 
-/** The Shift override for flow-matching models; renders nothing when the loaded model offers none. */
+/** Renders nothing when the loaded model offers no shift override. */
 export function ShiftField({
   control,
   value,
@@ -63,7 +63,7 @@ export function ShiftField({
   if (!control) return null;
   if (control.node === "sd3") {
     return (
-      <div className="flex flex-col gap-1.5 pt-2">
+      <div className="flex flex-col gap-1.5">
         <Label
           label="Shift"
           hint="Moves denoising effort toward the early, composition-forming steps (higher) or the late, detail steps (lower). Same as ComfyUI's ModelSamplingSD3 / AuraFlow shift. Leave empty for the model's default."
@@ -79,7 +79,7 @@ export function ShiftField({
     );
   }
   return (
-    <div className="flex flex-col gap-1.5 pt-2">
+    <div className="flex flex-col gap-1.5">
       <Label
         label="Shift (base / max)"
         hint="Resolution-dependent shift, as ComfyUI's ModelSamplingFlux: base shift applies at 256 latent tokens, max shift at 4096 (1024x1024), interpolated for your size. Higher spends more steps on composition. Empty boxes keep the value Unsloth already uses for this model (shown in grey)."
@@ -115,14 +115,13 @@ export function FastCfgField({
 }) {
   if (!available) return null;
   return (
-    <div className="flex items-center justify-between pt-2">
+    <div className="flex min-h-8 items-center justify-between">
       <Label label="Fast CFG" hint={FAST_CFG_HINT} />
       <Switch checked={enabled} onCheckedChange={onChange} aria-label="Fast CFG" />
     </div>
   );
 }
 
-/** Textual-inversion embeddings in the Studio embeddings folder; clicking one adds its trigger word. */
 export function EmbeddingsField({
   family,
   enabled,
@@ -158,7 +157,7 @@ export function EmbeddingsField({
   const items = listing?.family === family ? listing.items : [];
   const dir = listing?.family === family ? listing.dir : null;
   return (
-    <div className="flex flex-col gap-1.5 pt-2">
+    <div className="flex flex-col gap-1.5">
       <Label
         label="Embeddings"
         hint={

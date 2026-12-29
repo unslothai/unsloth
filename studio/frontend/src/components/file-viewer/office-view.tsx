@@ -35,6 +35,7 @@ import { queueParse } from "./parse-queue";
 import { decodeFileText } from "./text-bytes";
 import { useWidth } from "./use-width";
 import {
+  DEFAULT_COLUMN_WIDTH,
   type Deck,
   type Sheet,
   type SheetCell,
@@ -52,7 +53,7 @@ import {
 } from "./office";
 
 type Parsed =
-  | { kind: "docx"; html: string; truncated: boolean; header: string; footer: string }
+  | { kind: "docx"; html: string; numbered: boolean; truncated: boolean; header: string; footer: string }
   | { kind: "sheet"; sheets: Sheet[] }
   | { kind: "slides"; deck: Deck };
 
@@ -61,6 +62,7 @@ async function parse(
   kind: DocumentKind,
   name: string,
   contentType: string,
+  signal: AbortSignal,
   thumbnail = false,
 ): Promise<Parsed> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -84,8 +86,8 @@ async function parse(
     const { html, truncated } = thumbnail
       ? sanitizeDocxHtml(value, THUMBNAIL_DOCX_ELEMENTS, { links: false })
       : sanitizeDocxHtml(value, MAX_DOCX_ELEMENTS);
-    const { header, footer } = repacked;
-    return { kind, html, header, footer, truncated: truncated || repacked.truncated || dropped };
+    const { numbered, header, footer } = repacked;
+    return { kind, html, numbered, header, footer, truncated: truncated || repacked.truncated || dropped };
   }
   if (kind === "slides") {
     if (!thumbnail) return { kind, deck: readPptx(bytes) };
@@ -100,7 +102,7 @@ async function parse(
     const cells = named === "," ? withDelimiter(text) : { text, delimiter: named };
     return { kind: "sheet", sheets: [untruncated(readDelimited(cells.text, cells.delimiter, name, limits), thumbnail)] };
   }
-  return { kind: "sheet", sheets: readXlsx(bytes, limits).map((sheet) => untruncated(sheet, thumbnail)) };
+  return { kind: "sheet", sheets: (await readXlsx(bytes, limits, { signal })).map((sheet) => untruncated(sheet, thumbnail)) };
 }
 
 const DOCX_STYLES = ["p[style-name='Title'] => h1:fresh", "p[style-name='Subtitle'] => h3:fresh"];
@@ -141,6 +143,10 @@ function sanitizeDocxHtml(
   const kept = cut === -1 ? html : html.slice(0, cut);
   const doc = new DOMParser().parseFromString(`<body>${kept}</body>`, "text/html");
   for (const element of Array.from(doc.body.querySelectorAll("*"))) {
+    if (element.localName === "input") {
+      element.replaceWith(element.hasAttribute("checked") ? "☒" : "☐");
+      continue;
+    }
     if (!DOCX_TAGS.has(element.localName)) {
       element.replaceWith(...Array.from(element.childNodes));
       continue;
@@ -165,6 +171,7 @@ const DOCX_MARGIN = "whitespace-pre-line text-ui-13 text-neutral-500";
 
 function DocxView({
   html,
+  numbered,
   header,
   footer,
   truncated,
@@ -205,7 +212,11 @@ function DocxView({
         className="mx-auto min-h-full select-text bg-white px-[clamp(24px,8%,80px)] py-16 text-ui-15 leading-relaxed text-neutral-900 shadow-sm ring-1 ring-black/5 [&_a]:text-blue-700 [&_a]:underline [&_h1]:mb-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:inline-block [&_img]:max-w-full [&_li]:my-1 [&_ol]:mb-3 [&_ol]:list-decimal [&_ol]:pl-7 [&_p]:mb-2.5 [&_table]:my-3 [&_table]:border-collapse [&_td]:border [&_td]:border-neutral-300 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_th]:border [&_th]:border-neutral-300 [&_th]:px-2 [&_th]:py-1 [&_ul]:mb-3 [&_ul]:list-disc [&_ul]:pl-7"
       >
         {header ? <header className={cn(DOCX_MARGIN, "mb-8")}>{header}</header> : null}
-        <div ref={setPage} dangerouslySetInnerHTML={markup} />
+        <div
+          ref={setPage}
+          className={numbered ? "[&_ol>li:not([id],li[id]_li)]:list-none" : undefined}
+          dangerouslySetInnerHTML={markup}
+        />
         {footer ? <footer className={cn(DOCX_MARGIN, "mt-10 border-t border-neutral-200 pt-3")}>{footer}</footer> : null}
       </article>
       {truncated && (
@@ -216,7 +227,6 @@ function DocxView({
 }
 
 const ROW_HEIGHT = 28;
-const DEFAULT_COLUMN_WIDTH = 100;
 const ROW_HEADER_WIDTH = 48;
 
 const CELL = "h-7 border-r border-b border-border px-2 whitespace-nowrap overflow-hidden text-ellipsis";
@@ -578,6 +588,46 @@ function frameStyle(frame: NonNullable<SlideBox["frame"]>, mirror = false): CSSP
   };
 }
 
+const LONG_LINK = /\S{40}/;
+
+// Text fuller than its box shrinks to 60%, and past that only to stay on the slide.
+const MIN_FIT = 60;
+const MIN_FIT_ON_SLIDE = 25;
+
+function fitText(slide: HTMLDivElement | null) {
+  if (!slide) return;
+  // Measuring starts the load of the fonts this text needs, so ready waits for them.
+  const boxes = ([...slide.children] as HTMLElement[]).filter(
+    (box) => box.firstElementChild instanceof HTMLParagraphElement && box.offsetTop < slide.clientHeight,
+  );
+  const overflows = (box: HTMLElement, percent: number) => {
+    const first = box.firstElementChild as HTMLElement;
+    const last = box.lastElementChild as HTMLElement;
+    // A bottom-aligned title overflows upwards, which scrollHeight leaves out.
+    const top = first.offsetTop;
+    const bottom = last.offsetTop + last.offsetHeight;
+    // Where the end the text grows towards lands once its box is turned.
+    const { c, d } = new DOMMatrix(getComputedStyle(box).transform);
+    const end = (top < 0 ? top : bottom) - box.offsetHeight / 2;
+    const x = box.offsetLeft + box.offsetWidth / 2 + c * end;
+    const y = box.offsetTop + box.offsetHeight / 2 + d * end;
+    const offSlide = y < -1 || y > slide.clientHeight + 1 || (Math.abs(c) > 0.01 && (x < -1 || x > slide.clientWidth + 1));
+    return offSlide || (percent > MIN_FIT && bottom - top > box.clientHeight + 1);
+  };
+  void document.fonts.ready.then(() => {
+    const sizes = new Map(boxes.filter((box) => overflows(box, 100)).map((box) => [box, MIN_FIT_ON_SLIDE]));
+    const draw = (step: number) => {
+      for (const [box, size] of sizes) box.style.setProperty("--fit", `${(size + step) / 100}`);
+    };
+    // Every size is a new layout of the whole slide, so halve the range instead of walking it.
+    for (const step of [40, 20, 10, 5]) {
+      draw(step);
+      for (const [box, size] of sizes) if (!overflows(box, size + step)) sizes.set(box, size + step);
+    }
+    draw(0);
+  });
+}
+
 function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
   const title = TITLES.has(box.placeholder ?? "");
   return (
@@ -585,14 +635,19 @@ function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
       {box.paragraphs?.map((p, index) => (
         <p
           key={index}
-          className={cn("leading-tight whitespace-pre-line", (title || p.bold) && "font-semibold", p.bullet && "pl-[1.1em] -indent-[1.1em]")}
+          className={cn(
+            "leading-tight whitespace-pre-line",
+            LONG_LINK.test(p.text) && "break-words",
+            (title || p.bold) && "font-semibold",
+            p.bullet && "pl-[1.1em] -indent-[1.1em]",
+          )}
           style={{
-            fontSize: `${((p.size ?? (title ? 36 : 18)) / widthPt) * 100}cqw`,
+            fontSize: `calc(${((p.size ?? (title ? 36 : 18)) / widthPt) * 100}cqw * var(--fit, 1))`,
             textAlign: p.align === "ctr" ? "center" : p.align === "r" ? "right" : undefined,
             marginBottom: "0.3em",
           }}
         >
-          {p.bullet && "• "}
+          {p.bullet && `${p.number ?? "•"} `}
           {p.text}
         </p>
       ))}
@@ -600,25 +655,60 @@ function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
   );
 }
 
+const TABLE_PT = 14;
+const MIN_TABLE_PT = 7;
+
 function SlideTable({
   rows,
   headerRows = [0],
   caption,
+  grid,
   widthPt,
 }: {
   rows: string[][];
   headerRows?: number[];
   caption?: string;
+  grid?: SlideBox["grid"];
   widthPt: number;
 }) {
+  const fit = useCallback(
+    (table: HTMLTableElement | null) => {
+      const box = table?.parentElement;
+      if (!table || !box) return;
+      const fits = () => box.scrollHeight <= box.clientHeight;
+      const fitsAt = (pt: number) => {
+        table.style.fontSize = `${(pt / widthPt) * 100}cqw`;
+        if (table.caption) table.style.height = `calc(100% - ${table.caption.offsetHeight + 1}px)`;
+        return fits();
+      };
+      // Measuring starts the load of the fonts this text needs, so ready waits for them.
+      fits();
+      void document.fonts.ready.then(() => {
+        if (fits()) return;
+        table.style.lineHeight = "1.2";
+        if (grid) {
+          grid.columns.forEach((share, index) => table.rows[0]?.cells[index]?.style.setProperty("width", `${share * 100}%`));
+          box.style.height = `max(${box.style.height}, min(${grid.height * 100}%, 100% - ${box.style.top}))`;
+        }
+        let pt = MIN_TABLE_PT;
+        if (!fitsAt(pt)) {
+          box.style.overflowY = "auto";
+        } else if (!fitsAt(TABLE_PT)) {
+          for (let step = (TABLE_PT - pt) / 2; step > 0.25; step /= 2) if (fitsAt(pt + step)) pt += step;
+          fitsAt(pt);
+        }
+      });
+    },
+    [grid, widthPt],
+  );
   return (
-    <table className="size-full table-fixed border-collapse" style={{ fontSize: `${(14 / widthPt) * 100}cqw` }}>
+    <table ref={fit} className="size-full table-fixed border-collapse" style={{ fontSize: `${(TABLE_PT / widthPt) * 100}cqw` }}>
       {caption && <caption className="pb-[0.4em] text-left font-semibold">{caption}</caption>}
       <tbody>
         {rows.map((row, r) => (
           <tr key={r} className={cn(headerRows.includes(r) && "font-semibold")}>
             {row.map((cell, c) => (
-              <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap">
+              <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap wrap-anywhere">
                 {cell}
               </td>
             ))}
@@ -665,16 +755,21 @@ const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck:
   return (
     <div className="flex flex-col gap-1.5">
       <div
+        ref={fitText}
         className="relative w-full overflow-hidden bg-white text-neutral-900 shadow-sm ring-1 ring-black/5 select-text"
         style={{ aspectRatio: `1 / ${deck.aspect}`, containerType: "inline-size" }}
       >
         {slide.boxes.map((box, boxIndex) =>
           box.frame ? (
-            <div key={boxIndex} className="absolute overflow-hidden" style={frameStyle(box.frame, Boolean(box.image))}>
+            <div
+              key={boxIndex}
+              className={cn("absolute", !box.paragraphs && "overflow-hidden")}
+              style={frameStyle(box.frame, Boolean(box.image))}
+            >
               {box.image ? (
                 <SlideImage image={box.image} crop={box.crop} />
               ) : box.table ? (
-                <SlideTable rows={box.table} headerRows={box.headerRows} caption={box.caption} widthPt={deck.widthPt} />
+                <SlideTable rows={box.table} headerRows={box.headerRows} caption={box.caption} grid={box.grid} widthPt={deck.widthPt} />
               ) : (
                 <SlideText box={box} widthPt={deck.widthPt} />
               )}
@@ -683,7 +778,7 @@ const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck:
         )}
         {titles.length > 0 && (
           <div
-            className={cn("absolute flex flex-col justify-end overflow-hidden", titleSlide && "text-center")}
+            className={cn("absolute flex flex-col justify-end", titleSlide && "text-center")}
             style={frameStyle(titleSlide ? CENTER_TITLE_FRAME : TITLE_FRAME)}
           >
             {titles.map((box, i) => <SlideText key={i} box={box} widthPt={deck.widthPt} />)}
@@ -691,7 +786,7 @@ const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck:
         )}
         {body.length > 0 && (
           <div
-            className={cn("absolute overflow-hidden", titleSlide && "text-center")}
+            className={cn("absolute", titleSlide && "text-center")}
             style={frameStyle(titleSlide ? SUBTITLE_FRAME : BODY_FRAME)}
           >
             {body.map((box, i) => <SlideText key={i} box={box} widthPt={deck.widthPt} />)}
@@ -707,7 +802,7 @@ const SLIDE_GAP = 24;
 const SLIDE_LABEL = 26;
 
 function slideText({ boxes }: Slide): string {
-  const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `• ${p.text}` : p.text));
+  const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `${p.number ?? "•"} ${p.text}` : p.text));
   const flow = boxes.filter((box) => !box.frame && box.paragraphs);
   const isTitle = (box: SlideBox) => TITLES.has(box.placeholder ?? "");
   return [
@@ -818,15 +913,14 @@ export default function OfficeView({
   const t = useT();
   const [state, setState] = useState<{ file: Blob; parsed?: Parsed; error?: boolean } | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    const run = () => parse(file, kind, name, contentType, thumbnail);
-    (thumbnail ? queueParse(run, () => cancelled) : run()).then(
-      (parsed) => !cancelled && parsed && setState({ file, parsed }),
-      () => !cancelled && setState({ file, error: true }),
+    const closed = new AbortController();
+    const { signal } = closed;
+    const run = () => parse(file, kind, name, contentType, signal, thumbnail);
+    (thumbnail ? queueParse(run, () => signal.aborted) : run()).then(
+      (parsed) => !signal.aborted && parsed && setState({ file, parsed }),
+      () => !signal.aborted && setState({ file, error: true }),
     );
-    return () => {
-      cancelled = true;
-    };
+    return () => closed.abort();
   }, [file, kind, name, contentType, thumbnail]);
   const current = state?.file === file ? state : null;
   const parsed = current?.parsed;

@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""
-Tests for `_effective_enable_tools` -- folds the process-level `tool_policy`
-over a request's `enable_tools` field.
-
-Truth table (override x default x payload.enable_tools -> effective):
-  override=None  + default=None + payload=None  -> None
-  override=None  + default=True + payload=None  -> True   (launcher default)
-  override=None  + default=True + payload=False -> False  (request opts out)
-  override=None  + payload=True                 -> True
-  override=None  + payload=False                -> False
-  override=True  + payload=*                    -> True   (--enable-tools)
-  override=False + payload=*                    -> False  (--disable-tools)
-"""
-
 import os
 import sys
 from types import SimpleNamespace
@@ -63,8 +49,7 @@ class TestEffectiveEnableTools:
 
 
 class TestLauncherDefault:
-    """`unsloth studio [run]` installs a tools-on default (not an override), so a
-    request that never mentions tools gets them and one that says false does not."""
+    """The launcher default is not an override: a request saying false gets no tools."""
 
     def test_omitted_falls_back_to_default(self):
         set_tool_policy_default(True)
@@ -116,7 +101,7 @@ def _req(**kw):
 
 
 def _sf_tools_on(payload):
-    """The safetensors gate's resolution, as routes.inference applies it."""
+    """Mirrors the safetensors gate in routes.inference."""
     on = _effective_enable_tools(payload)
     if on and _tools_on_by_launcher_default_only(payload) and _request_states_tool_intent(payload):
         on = False
@@ -124,8 +109,6 @@ def _sf_tools_on(payload):
 
 
 class TestRequestStatesToolIntent:
-    """Standard OpenAI tool fields state intent; the launcher default must not answer for it."""
-
     def test_plain_chat_states_nothing(self):
         assert _request_states_tool_intent(_req()) is False
 
@@ -140,12 +123,12 @@ class TestRequestStatesToolIntent:
         assert _request_states_tool_intent(_req(messages = [_msg(tool_calls = [{}])])) is True
 
     def test_response_format_is_a_contract(self):
-        # Tool loop would break structured output; GGUF passthrough already exempts them.
+        # The tool loop would break structured output.
         payload = _req(response_format = {"type": "json_object"})
         assert _request_states_tool_intent(payload) is True
 
     def test_empty_tools_reads_as_omitted(self):
-        # bool(payload.tools) matches GGUF's _takes_tool_passthrough; [] counts as no catalog.
+        # Matches GGUF's _takes_tool_passthrough: [] counts as no catalog.
         assert _request_states_tool_intent(_req(tools = [])) is False
 
 
@@ -167,7 +150,7 @@ class TestLauncherDefaultOnly:
 
 
 class TestSafetensorsGateHonorsStatedIntent:
-    """No llama-server fallback for safetensors; keep tool_choice and skip client catalogs."""
+    """Safetensors has no llama-server fallback."""
 
     def test_plain_chat_still_gets_the_default(self):
         set_tool_policy_default(True)

@@ -303,8 +303,7 @@ def test_import_refuses_frontmatter_whose_merge_keys_explode(isolated_skills, fr
 
 @pytest.mark.parametrize("frontmatter", [_nested_merges, _wide_merge])
 def test_merge_key_bound_does_not_depend_on_the_pyyaml_version(frontmatter):
-    # PyYAML 6.0.4 de-duplicates repeated merges, so the flattened size alone no longer
-    # shows the expansion; the bound must read the composed nodes.
+    # PyYAML 6.0.4 de-duplicates repeated merges.
     loader = skills._FrontmatterLoader(frontmatter())
     try:
         mappings = [

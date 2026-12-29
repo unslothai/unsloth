@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Custom sidebar layout in the authenticated account's database."""
-
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends
@@ -13,7 +11,7 @@ from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 SectionId = Annotated[str, Field(min_length = 1, max_length = 1024)]
-# Existing chat and project IDs can be longer than the IDs generated for sections.
+# Existing chat and project IDs can be longer than section IDs.
 RowId = Annotated[str, Field(min_length = 1)]
 
 
@@ -30,7 +28,7 @@ class Layout(BaseModel):
     sectionByChatId: dict[RowId, SectionId] = Field(default_factory = dict)
     sectionByProjectId: dict[RowId, SectionId] = Field(default_factory = dict)
     sectionByPageId: dict[RowId, SectionId] = Field(default_factory = dict)
-    # Merging two edits can make a saved order larger than either edited snapshot.
+    # Merged edits can make a saved order longer than either snapshot.
     rowOrder: dict[SectionId, list[RowId]] = Field(default_factory = dict)
     sectionOrder: list[SectionId] = Field(default_factory = list)
 
@@ -46,7 +44,7 @@ class OrderMove(BaseModel):
 
 class LayoutEdit(BaseModel):
     operationId: Annotated[str, Field(min_length = 1, max_length = 128)]
-    # A browser with no acknowledged layout is importing its legacy data.
+    # No base: the browser is importing its legacy data.
     base: Optional[Layout]
     layout: Layout
     orderMoves: list[OrderMove] = Field(default_factory = list)

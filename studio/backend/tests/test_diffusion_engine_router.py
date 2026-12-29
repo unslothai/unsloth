@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the diffusion engine router (diffusers vs native sd.cpp selection)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -27,7 +25,6 @@ def _clean_env_and_state(monkeypatch):
     r._supported_family_capabilities.cache_clear()
     for e in _ENVS:
         monkeypatch.delenv(e, raising = False)
-    # Light stub so selection never imports the heavy diffusers or sd.cpp backends.
     monkeypatch.setattr(
         r,
         "get_active_diffusion_engine",
@@ -37,7 +34,7 @@ def _clean_env_and_state(monkeypatch):
     )
     monkeypatch.setattr(r, "ensure_sd_server_binary", lambda **_: None)
     monkeypatch.setattr(r, "_server_binary_runnable", lambda *_a, **_k: True)
-    # Module state set by plain assignment; monkeypatch cannot undo it, so save and restore.
+    # Module state is set by plain assignment, which monkeypatch cannot undo.
     saved_engine = r._active_engine_name
     saved_reason = r._fallback_reason
     saved_pick = r._engine_pick
@@ -65,13 +62,10 @@ def _set_binary(monkeypatch, path):
 
 
 def _set_runnable(monkeypatch, version = "sd-cli v0"):
-    """Stub the runnability probe so a stubbed binary path is treated as executable
-    (the router now probes ``SdCppEngine(...).version()`` before committing to native)."""
     monkeypatch.setattr(r, "SdCppEngine", lambda **_: SimpleNamespace(version = lambda: version))
 
 
 def _select(fam_name = "z-image"):
-    """Activate the engine for a family and return which engine was chosen."""
     r.select_and_activate_engine(detect_family(fam_name))
     return r.active_engine_name()
 
@@ -172,7 +166,6 @@ def test_install_accelerator_maps_backend(backend, expected):
 
 
 def test_force_native_install_uses_gpu_accelerator(monkeypatch):
-    # Forcing sd_cpp on a ROCm host with no binary must install the ROCm build, else the forced-native generation silently runs on CPU.
     _set_device(monkeypatch, "rocm")
     _set_runnable(monkeypatch)
     seen = {}
@@ -244,7 +237,7 @@ def test_no_switch_keeps_engine_and_refreshes_reason(monkeypatch):
 
 
 def test_activate_serializes_switch_and_concurrent_query(monkeypatch):
-    # Regression: without the transition lock a second _activate during a slow unload() reads the stale active engine, so the query must block until the switch ends.
+    # Without the transition lock, a second _activate during a slow unload() reads the stale engine.
     import threading
 
     r._active_engine_name = ENGINE_DIFFUSERS
@@ -287,7 +280,7 @@ def test_activate_serializes_switch_and_concurrent_query(monkeypatch):
 
 
 def test_begin_load_on_refuses_an_engine_that_was_switched_away(monkeypatch):
-    # Engine capture and registration must be atomic: a competing switch can unload it in between.
+    # Engine capture and registration must be atomic against a competing switch.
     diffusers = SimpleNamespace(name = "diffusers")
     sd_cpp = SimpleNamespace(name = "sd_cpp")
     active = {"engine": diffusers}
@@ -326,7 +319,7 @@ def test_begin_load_on_holds_the_transition_lock_while_registering(monkeypatch):
 
 
 def test_switch_aborts_when_the_old_engine_fails_to_unload(monkeypatch):
-    # A failed teardown keeps the old engine published so the resident model stays reclaimable.
+    # A failed teardown keeps the old engine published so its model stays reclaimable.
     def _fake_engine():
         def _boom():
             raise RuntimeError("sd-server would not die")
@@ -350,7 +343,7 @@ def test_predict_engine_matches_the_selection_without_activating(monkeypatch):
 
 
 def test_predict_engine_counts_an_installable_binary_as_available(monkeypatch):
-    # The first native load installs the binary, so predict native even with nothing on disk.
+    # The first native load installs the binary, so predict native with nothing on disk.
     _set_device(monkeypatch, "cpu")
     installs: list[dict] = []
 
@@ -369,7 +362,6 @@ def test_predict_engine_falls_back_when_install_is_disabled_and_nothing_is_insta
     _set_device(monkeypatch, "cpu")
     _set_binary(monkeypatch, None)
     monkeypatch.setattr(r, "ensure_sd_server_binary", lambda **_: None)
-    # Refused, as the load refuses it, instead of planning the dense diffusers set for a CPU GGUF.
     with pytest.raises(ValueError, match = "automatic install is off"):
         r.predict_engine(detect_family("z-image"), model_kind = "gguf")
     with pytest.raises(ValueError, match = "choose Auto or Native"):
@@ -379,14 +371,14 @@ def test_predict_engine_falls_back_when_install_is_disabled_and_nothing_is_insta
 @pytest.mark.parametrize(
     "kwargs, device",
     [
-        ({"model_kind": "pipeline"}, "cpu"),  # native is GGUF-only (CPU-only rule lifted below)
+        ({"model_kind": "pipeline"}, "cpu"),  # native is GGUF-only
         ({"model_kind": "single_file"}, "cpu"),
-        ({"model_kind": "gguf"}, "cuda"),  # a usable GPU always means diffusers
+        ({"model_kind": "gguf"}, "cuda"),  # a usable GPU means diffusers
     ],
 )
 def test_predict_engine_returns_diffusers_where_the_load_would(monkeypatch, kwargs, device):
     if device == "cpu":
-        # A CPU-only torch refuses a dense pick of a family with a GGUF route (test_cpu_gguf_stays_native).
+        # A CPU-only torch refuses a dense pick of a family with a GGUF route.
         _set_device(monkeypatch, device)
         with pytest.raises(ValueError, match = "runs only as a GGUF"):
             r.predict_engine(detect_family("z-image"), **kwargs)
@@ -405,7 +397,6 @@ def test_predict_engine_returns_diffusers_for_a_family_without_native_assets(mon
 
 
 def _write_binary(tmp_path, name, *, marker: bool):
-    """A stand-in sd.cpp executable, with or without the 2.1 architecture literal in it."""
     path = tmp_path / name
     body = b"ELF-ish padding " * 64
     if marker:
@@ -415,7 +406,7 @@ def _write_binary(tmp_path, name, *, marker: bool):
 
 
 def test_a_build_that_predates_the_family_does_not_get_the_native_route(monkeypatch, tmp_path):
-    # Old runnable sd.cpp builds are never upgraded and may lack newer architectures (Qwen-Image-2.1).
+    # Old runnable sd.cpp builds are never upgraded and may lack newer architectures.
     _set_device(monkeypatch, "cpu")
     _set_runnable(monkeypatch)
     _set_binary(monkeypatch, _write_binary(tmp_path, "sd-cli-old", marker = False))
@@ -427,7 +418,7 @@ def test_a_build_that_predates_the_family_does_not_get_the_native_route(monkeypa
 
 
 def test_the_gate_only_speaks_for_families_that_declare_a_marker(monkeypatch, tmp_path):
-    # Families with no marker (z-image) must still route native: no marker is not "cannot run".
+    # No marker must not mean "cannot run".
     _set_device(monkeypatch, "cpu")
     _set_runnable(monkeypatch)
     _set_binary(monkeypatch, _write_binary(tmp_path, "sd-cli-old2", marker = False))
@@ -449,7 +440,7 @@ def test_the_prediction_agrees_with_the_selection_about_an_incapable_build(monke
 
 
 def test_the_prediction_counts_the_upgrade_a_load_performs_for_a_moved_pin(monkeypatch, tmp_path):
-    # #12470: the load replaces a moved-pin build before selecting, so the plan must not stage diffusers.
+    # #12470: the load replaces a moved-pin build before selecting, so the plan must count that.
     _set_device(monkeypatch, "cpu")
     _set_runnable(monkeypatch)
     old = _write_binary(tmp_path, "sd-cli-old4", marker = False)
@@ -465,9 +456,6 @@ def test_the_prediction_counts_the_upgrade_a_load_performs_for_a_moved_pin(monke
         r.predict_engine(fam, model_kind = "gguf")
 
 
-# ── per-load engine pick (/images/load's ``engine``) ──────────────────────────
-
-
 def _select_with(fam_name = "z-image", **kwargs):
     r.select_and_activate_engine(detect_family(fam_name), **kwargs)
     return r.active_engine_name()
@@ -477,7 +465,6 @@ def test_a_load_can_ask_for_native_on_a_gpu_host(monkeypatch):
     _set_device(monkeypatch, "cuda")
     _set_binary(monkeypatch, "/usr/bin/sd-cli")
     _set_runnable(monkeypatch)
-    # Auto keeps the GPU host's own choice; the pick moves only this load.
     assert _select_with(model_kind = "gguf") == ENGINE_DIFFUSERS
     assert _select_with(model_kind = "gguf", engine = "auto") == ENGINE_DIFFUSERS
     assert _select_with(model_kind = "gguf", engine = "sd_cpp") == ENGINE_SD_CPP
@@ -493,7 +480,7 @@ def test_a_load_can_ask_for_diffusers_on_a_cpu_host(monkeypatch):
     _set_binary(monkeypatch, "/usr/bin/sd-cli")
     _set_runnable(monkeypatch)
     assert _select_with(model_kind = "gguf") == ENGINE_SD_CPP
-    # A CPU-only torch runs a natively mapped GGUF on sd.cpp only; the developer kill switch lifts that.
+    # A CPU-only torch runs a mapped GGUF only on sd.cpp unless the developer kill switch is set.
     with pytest.raises(ValueError, match = "choose Auto or Native"):
         _select_with(model_kind = "gguf", engine = "diffusers")
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
@@ -524,7 +511,6 @@ def test_a_native_pick_that_cannot_run_is_refused_before_any_unload(monkeypatch)
             model_kind = "gguf", engine = "sd_cpp", before_fallback = lambda: fallbacks.append(1)
         )
     assert unloads == [] and fallbacks == [] and r.active_engine_name() == ENGINE_DIFFUSERS
-    # Without a pick the old silent fallback stands.
     assert _select_with(model_kind = "gguf") == ENGINE_DIFFUSERS
 
 
@@ -548,7 +534,7 @@ def test_native_picks_the_engine_cannot_serve_are_refused(
 
 
 def test_a_diffusers_pick_needs_the_pipeline_class(monkeypatch):
-    # On a GPU torch: a CPU-only one refuses every diffusers pick of a mapped GGUF first.
+    # A CPU-only torch would refuse the diffusers pick first, so use a GPU.
     _set_device(monkeypatch, "cuda")
     monkeypatch.setattr(r, "family_pipeline_available", lambda fam: False)
     with pytest.raises(ValueError, match = "Diffusers cannot build the z-image model family"):
@@ -568,7 +554,6 @@ def test_the_env_override_wins_over_a_load_pick(monkeypatch):
     _set_runnable(monkeypatch)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "diffusers")
     assert _select_with(model_kind = "gguf", engine = "sd_cpp") == ENGINE_DIFFUSERS
-    # Not refused either: the pin decides, and the status says so.
     r.refuse_engine_pick(detect_family("lumina-2"), engine = "sd_cpp", model_kind = "gguf")
     assert r.engine_choice_status({"loaded": False})["engine_forced"] == ENGINE_DIFFUSERS
 
@@ -576,7 +561,6 @@ def test_the_env_override_wins_over_a_load_pick(monkeypatch):
 @pytest.mark.parametrize(
     "status, eligible, lora",
     [
-        # A FLUX.2 klein GGUF on diffusers: LoRA hidden there, applies natively.
         (
             {
                 "loaded": True,
@@ -588,7 +572,6 @@ def test_the_env_override_wins_over_a_load_pick(monkeypatch):
             True,
             True,
         ),
-        # Already native.
         (
             {
                 "loaded": True,
@@ -611,7 +594,6 @@ def test_the_env_override_wins_over_a_load_pick(monkeypatch):
             True,
             False,
         ),
-        # A pipeline pick is diffusers-only.
         (
             {
                 "loaded": True,
@@ -623,7 +605,6 @@ def test_the_env_override_wins_over_a_load_pick(monkeypatch):
             False,
             False,
         ),
-        # No sd.cpp assets for the family.
         (
             {
                 "loaded": True,
@@ -682,7 +663,6 @@ def test_the_engine_pick_is_reported_as_resolved_provenance(monkeypatch):
         and entry["source"] == "auto"
         and "GPU backend" in entry["reason"]
     )
-    # A refused pick leaves the resident model's provenance alone.
     _set_binary(monkeypatch, None)
     with pytest.raises(ValueError):
         _select_with(model_kind = "gguf", engine = "sd_cpp")
@@ -694,8 +674,7 @@ def test_the_engine_pick_is_reported_as_resolved_provenance(monkeypatch):
 
 
 def test_selection_alone_does_not_relabel_the_resident_model(monkeypatch):
-    # A same-engine reload whose admission / preflight / arbiter then fails keeps the old model resident: the
-    # pick is recorded only by note_engine_pick, after the engine accepted the load.
+    # A reload that fails admission keeps the old model, so record the pick only after acceptance.
     _set_device(monkeypatch, "cpu")
     _set_binary(monkeypatch, "/usr/bin/sd-cli")
     _set_runnable(monkeypatch)
@@ -709,7 +688,6 @@ def test_selection_alone_does_not_relabel_the_resident_model(monkeypatch):
 
 
 def test_the_plan_refuses_a_native_pick_the_load_would_refuse(monkeypatch):
-    # No runnable binary and no install allowed: the load raises, so the plan must not stage a diffusers plan.
     _set_device(monkeypatch, "cuda")
     _set_binary(monkeypatch, None)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_INSTALL", "0")
@@ -718,7 +696,6 @@ def test_the_plan_refuses_a_native_pick_the_load_would_refuse(monkeypatch):
         r.predict_engine(fam, model_kind = "gguf", engine = "sd_cpp")
     with pytest.raises(ValueError, match = "native sd.cpp engine cannot load this model here"):
         _select_with(model_kind = "gguf", engine = "sd_cpp")
-    # Auto still plans the fallback it will take.
     assert r.predict_engine(fam, model_kind = "gguf") == ENGINE_DIFFUSERS
     assert r.predict_engine(fam, model_kind = "gguf", engine = "auto") == ENGINE_DIFFUSERS
 
@@ -735,17 +712,16 @@ def test_a_native_pick_honours_the_native_disable(monkeypatch):
         r.predict_engine(fam, model_kind = "gguf", engine = "sd_cpp")
     with pytest.raises(ValueError, match = "disabled on this server"):
         _select_with(model_kind = "gguf", engine = "sd_cpp")
-    # CPU-only: the disable leaves a natively mapped GGUF no engine, so it is refused, not sent to diffusers.
+    # On CPU-only, the disable leaves a mapped GGUF no engine: refused, not sent to diffusers.
     with pytest.raises(ValueError, match = "UNSLOTH_DIFFUSION_SD_CPP=0"):
         _select_with(model_kind = "gguf")
-    # The administrator's pin still overrides the disable.
+    # The administrator's pin overrides the disable.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "sd_cpp")
     r.refuse_engine_pick(fam, engine = "sd_cpp", model_kind = "gguf")
     assert _select_with(model_kind = "gguf", engine = "sd_cpp") == ENGINE_SD_CPP
 
 
 def test_component_file_loads_are_not_native_eligible():
-    # Separate text-encoder / VAE files are diffusers-only: the plan and the load refuse them on native.
     out = r.engine_choice_status(
         {
             "loaded": True,
@@ -760,24 +736,20 @@ def test_component_file_loads_are_not_native_eligible():
 
 
 def test_the_engine_pick_commits_only_when_the_background_load_lands():
-    # begin_load only starts the worker; a same-engine reload keeps the old state resident while it fetches, and a
-    # worker failure before publishing keeps it for good. The pick follows the published state, not the start.
+    # begin_load only starts the worker, so the pick follows the published state, not the start.
     old_state = object()
     engine = SimpleNamespace(_state = old_state)
     r._engine_pick = None
     r._pending_engine_pick = None
     r.note_engine_pick("sd_cpp", engine)
     assert r._engine_resolved(ENGINE_SD_CPP)["source"] == "auto"
-    # Torn down mid-load: nothing loaded to label yet.
     engine._state = None
     assert r._engine_resolved(ENGINE_SD_CPP)["source"] == "auto"
     engine._state = object()
     entry = r._engine_resolved(ENGINE_SD_CPP)
     assert entry["source"] == "explicit" and entry["requested"] == ENGINE_SD_CPP
-    # A later reload that fails before publishing leaves the landed pick in place.
     r.note_engine_pick(None, engine)
     assert r._engine_resolved(ENGINE_SD_CPP)["requested"] == ENGINE_SD_CPP
-    # A load that landed before the next one started is committed, not lost.
     r.note_engine_pick("diffusers", engine)
     engine._state = object()
     r.note_engine_pick(None, engine)
@@ -785,14 +757,13 @@ def test_the_engine_pick_commits_only_when_the_background_load_lands():
 
 
 def test_a_load_that_publishes_before_begin_load_returns_still_commits_its_pick():
-    # begin_load starts the worker before it returns; a cached load can publish in that gap. The route snapshots the
-    # state before starting it, so the published state still reads as new.
+    # A cached load can publish before begin_load returns, so the route snapshots state first.
     old_state = object()
     engine = SimpleNamespace(_state = old_state)
     r._engine_pick = None
     r._pending_engine_pick = None
     before = r.loaded_state_of(engine)
-    engine._state = object()  # the worker published before the route noted the pick
+    engine._state = object()
     r.note_engine_pick("sd_cpp", engine, before)
     assert r._engine_pick == ENGINE_SD_CPP
     assert r._engine_resolved(ENGINE_SD_CPP)["source"] == "explicit"
@@ -832,7 +803,6 @@ def test_a_same_state_snapshot_held_weakly_does_not_commit_early():
 
 
 def test_the_native_disable_hides_the_native_actions(monkeypatch):
-    # A pick refuse_engine_pick would 400 is never advertised: no Native select, no "Reload with native engine".
     status = {
         "loaded": True,
         "model_kind": "gguf",
@@ -846,6 +816,5 @@ def test_the_native_disable_hides_the_native_actions(monkeypatch):
     assert out["native_engine_eligible"] is False and out["lora_via_native"] is False
     with pytest.raises(ValueError, match = "disabled on this server"):
         r.refuse_engine_pick(detect_family("flux.2-klein"), engine = "sd_cpp", model_kind = "gguf")
-    # The administrator's sd_cpp pin overrides the disable, as it does for the load.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "sd_cpp")
     assert r.engine_choice_status(status)["native_engine_eligible"] is True

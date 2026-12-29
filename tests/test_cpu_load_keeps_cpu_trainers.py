@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""An ordinary model loads on the CPU without importing any module of unsloth.models, with or without Triton.
-
-The __init__ of unsloth.models needs Triton, so one such import stops every CPU load on a machine without it. With
-Triton it puts the GPU trainers into TRL, and DPO / GRPO then train in float16 on a CPU."""
+"""unsloth.models needs Triton and puts GPU trainers into TRL, so CPU loads must not import it."""
 
 import json
 import os

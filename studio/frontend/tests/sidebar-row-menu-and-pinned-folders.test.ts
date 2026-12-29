@@ -13,8 +13,7 @@ import { readSrcAsync } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = await readSrcAsync("components/app-sidebar.tsx");
 
-// The open-state gutter rule is more specific than hover, so both must reserve the same. The row's
-// parts look at the actions after them (`:has(~ ...)`), not the row at its descendants (group-has-*).
+// The open-state gutter rule outranks hover, so both must reserve the same.
 test("an open row menu reserves the same gutter hover does", () => {
   const pattern =
     /group-hover\/([a-z-]+):pr-(\d+)[^"]*\[&:has\(~\.sidebar-row-action\[data-state=open\]\)\]:pr-(\d+)/g;
@@ -198,9 +197,6 @@ test("the walk reads the rows in the order Pinned draws them", () => {
     visibleChatItems(useChatNavigationStore.getState()).map((i) => i.id),
     ["folder-1", "folder-2", "pin-1", "proj-1", "recent-1"],
   );
-  // The sidebar publishes Pinned in its drawn order, folders and chats interleaved with each open
-  // folder's chats under its row (pinned pages have none), and leaves the section's own chats to
-  // projectItems.
   assert.match(
     APP_SIDEBAR,
     /const pinnedSectionChatItems = useMemo\(\n\s*\(\) =>\n\s*chatListsOnScreen && pinnedOpen\n\s*\? pinnedRows\.flatMap\(\(row\) =>\n\s*row\.kind === "project"\n\s*\? folderChatItems\(true, \[row\.project\]\)\n\s*: row\.kind === "chat"\n\s*\? \[row\.item\]\n\s*: \[\],/,

@@ -398,8 +398,7 @@ class TestAGpuCapableBuildIsPreferred:
         assert ps._fits_host({"cuda"}, set()) is False and ps._fits_host({"vulkan"}, set()) is True
 
     def test_host_vendors_read_the_wsl_runtimes(self, tmp_path, monkeypatch):
-        """WSL2 has no DRM card and no /dev/kfd or /dev/nvidiactl: the GPU is behind /dev/dxg
-        and the vendor is the runtime that drives it."""
+        """WSL2: the GPU is behind /dev/dxg."""
         from utils import llama_cpp_path_settings as ps
 
         monkeypatch.setattr(ps.sys, "platform", "linux")

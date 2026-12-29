@@ -1,16 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# Adapted from Q-GaLore (https://github.com/VITA-Group/Q-GaLore)
-# Original paper: "Q-GaLore: Quantized GaLore with INT4 Projection and
-# Layer-Adaptive Low-Rank Gradients" (arXiv:2407.08296)
+# Adapted from Q-GaLore (https://github.com/VITA-Group/Q-GaLore), arXiv:2407.08296
 
 from collections import deque
 
@@ -21,32 +11,7 @@ __all__ = ["GaLoreProjector"]
 
 
 class GaLoreProjector:
-    """Low-rank gradient projector with optional INT4/INT8 quantized projection
-    matrices and layer-adaptive subspace update scheduling.
-
-    SVD of the gradient gives an orthogonal basis for the top-``rank`` subspace.
-    Gradients are projected in for the optimizer step, then back to full rank for
-    the weight update. Two Q-GaLore innovations:
-
-    1. Quantized projection matrices: with ``quant=True`` the orthogonal matrix
-       is stored in INT4/INT8 to cut projector-state memory.
-    2. Layer-adaptive update scheduling: when the rolling-average cosine
-       similarity of consecutive orthogonal vectors exceeds ``cos_threshold``,
-       ``update_proj_gap`` is multiplied by ``gamma_proj`` to recompute SVD less
-       often for stabilized layers.
-
-    Args:
-        rank: Target rank for the low-rank projection.
-        update_proj_gap: Number of steps between SVD recomputations.
-        scale: Scaling factor applied when projecting back to full rank.
-        proj_type: Projection type.  Only ``'std'`` is supported.
-        quant: Whether to quantize the projection matrix.
-        group_size: Group size for projection matrix quantization.
-        n_bit: Bit-width for projection matrix quantization (4 or 8).
-        cos_threshold: Cosine similarity threshold for adaptive scheduling.
-        gamma_proj: Multiplier for ``update_proj_gap`` on stability detection.
-        queue_size: Number of recent cosine similarities to average.
-    """
+    """Low-rank gradient projector with optional INT4/INT8 basis; stable subspaces recompute the SVD less often."""
 
     __slots__ = (
         "rank",
@@ -137,19 +102,7 @@ class GaLoreProjector:
         step: int,
         seed: Optional[int] = None,
     ) -> torch.Tensor:
-        """Project a full-rank gradient into the low-rank subspace.
-
-        The SVD is recomputed every ``update_proj_gap`` steps (subject to
-        adaptive scheduling).  Between recomputations the cached orthogonal
-        matrix is reused.
-
-        Args:
-            full_rank_grad: The full-rank gradient tensor (2-D).
-            step: The current optimizer step (0-indexed).
-
-        Returns:
-            The low-rank gradient tensor.
-        """
+        """Project a 2-D gradient to low rank; the SVD basis is cached for update_proj_gap steps."""
         assert self.proj_type == "std", "Only proj_type='std' is supported."
 
         if full_rank_grad.shape[0] >= full_rank_grad.shape[1]:
@@ -183,7 +136,6 @@ class GaLoreProjector:
         return low_rank_grad
 
     def project_back(self, low_rank_grad: torch.Tensor) -> torch.Tensor:
-        """Project a low-rank update back to full rank, scaled by `self.scale`."""
         float_ortho = self._ortho_float_cache
         self._ortho_float_cache = None
         if float_ortho is None:
@@ -230,7 +182,6 @@ class GaLoreProjector:
         return result
 
     def _update_adaptive_schedule(self, float_ortho: torch.Tensor, side: str) -> None:
-        """Track subspace stability and increase ``update_proj_gap`` if stable."""
         self.svd_count += 1
 
         if side == "right":
@@ -279,7 +230,7 @@ class GaLoreProjector:
 
 @torch.no_grad()
 def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> tuple:
-    """``torch.svd_lowrank`` (Halko et al. 2009) with its test matrix drawn from a generator seeded by ``seed``."""
+    """torch.svd_lowrank (Halko et al. 2009) with its test matrix drawn from a seeded generator."""
     transpose = matrix.shape[0] < matrix.shape[1]
     A = matrix.mH if transpose else matrix
     generator = torch.Generator(device = A.device)
@@ -363,11 +314,7 @@ def _quantize(
     prev_zeros: Optional[torch.Tensor] = None,
     scale_dtype: Optional[torch.dtype] = None,
 ) -> tuple:
-    """Asymmetric min-max quantization to unsigned int.
-
-    Returns:
-        ``(quantized_uint8, scales, zeros, original_shape)``
-    """
+    """Asymmetric min-max quantization to uint8; returns (codes, scales, zeros, original_shape)."""
     org_shape = w.shape
     if q_group_size > 0:
         assert (
@@ -396,8 +343,7 @@ def _quantize(
 def _dequantize(
     w: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor, original_shape: tuple
 ) -> torch.Tensor:
-    """Dequantize from uint8 back to float."""
-    # Infer the group size: scales has shape (n_groups, 1), so n_groups = scales.shape[0].
+    # scales has shape (n_groups, 1).
     total = w.numel()
     n_groups = scales.shape[0] if scales.dim() > 1 else scales.numel()
     group_size = total // n_groups if n_groups > 0 else total
@@ -417,18 +363,7 @@ def _quantize_stochastic(
     prev_scales: Optional[torch.Tensor] = None,
     prev_zeros: Optional[torch.Tensor] = None,
 ) -> tuple:
-    """Asymmetric min-max quantization with stochastic rounding.
-
-    Instead of deterministic ``round()``, the rounding direction is chosen
-    probabilistically proportional to the fractional part. This gives an
-    unbiased estimator of the original value in expectation.
-
-    ``scale_dtype`` keeps scales / zeros (so the dequantized weight) in that dtype while the rounding
-    decision uses ``w`` at its own, higher precision.
-
-    Returns:
-        ``(quantized_uint8, scales, zeros, original_shape)``
-    """
+    """Unbiased stochastic rounding, decided at the precision of w while scales and zeros use scale_dtype."""
     org_shape = w.shape
     if q_group_size > 0:
         assert w.nelement() % q_group_size == 0
@@ -445,7 +380,6 @@ def _quantize_stochastic(
     zeros = (-torch.round(min_val / scales)).clamp_(min_int, max_int)
     scales, zeros = _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int)
 
-    # floor + (rng < frac) == where(rng < frac, ceil, floor) with two fewer full-size temporaries.
     # Values within _SNAP of a code are that code: grid values / scale can miss it by rounding.
     prob = w / scales
     w = torch.floor(prob.add_(_SNAP))

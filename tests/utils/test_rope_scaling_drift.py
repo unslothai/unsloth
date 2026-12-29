@@ -1,4 +1,4 @@
-"""Guards against config.rope_scaling being silently dropped, which left Llama-3.1 on unscaled RoPE."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import math
@@ -56,7 +56,6 @@ def _load_class_init():
 
 
 def _config_branch(init_fn):
-    """The `if config is not None:` block at the top of __init__."""
     for node in init_fn.body:
         if isinstance(node, ast.If):
             test = node.test
@@ -104,8 +103,7 @@ def _find_function(source_path, function_name):
 
 def test_config_path_inspects_rope_scaling():
     init_fn = _load_class_init()
-    # Whichever scope holds the scaling must call _compute_config_rope_inv_freq, else scaled
-    # models run unscaled.
+    # Whichever scope holds the scaling must call _compute_config_rope_inv_freq.
     _, _, init_call_attrs = _iter_names_and_calls(init_fn)
     scope = _find_method(LLAMA_PY, CLASS_NAME, "_unsloth_recompute_inv_freq")
     if scope is not None:
@@ -137,7 +135,7 @@ def test_config_path_inspects_rope_scaling():
 
 
 def test_v5_repair_reuses_recompute():
-    # transformers v5 blanks non-persistent buffers, so _fix_rope_inv_freq must reuse the scaled recompute.
+    # transformers v5 blanks non-persistent buffers, so the repair must reuse the scaled recompute.
     fix_fn = _find_function(LOADER_PY, "_fix_rope_inv_freq")
     assert fix_fn is not None, (
         "loader._fix_rope_inv_freq not found; if it was renamed, update this "
@@ -240,8 +238,7 @@ def test_recompute_helper_scales_on_cpu():
 
 
 def test_extended_rope_scaling_keeps_llama3_and_carries_theta():
-    # Non-llama3 types fall back to linear (the patcher only rebuilds linear/llama3/longrope);
-    # linear must carry rope_theta so v5 does not default to base 10000.
+    # Linear fallback must carry rope_theta, else v5 defaults to base 10000.
     from types import SimpleNamespace
 
     from unsloth.models.llama import _extended_rope_scaling
@@ -329,7 +326,7 @@ def test_extended_rope_scaling_is_path_independent():
 
 
 def test_extended_rotary_reads_config_factor():
-    # Must honor the config factor, not hardcode 8 (Llama-3.2 uses 32).
+    # Llama-3.2 uses a factor of 32, so 8 must not be hardcoded.
     from types import SimpleNamespace
 
     from unsloth.models.llama import LlamaExtendedRotaryEmbedding
@@ -356,7 +353,7 @@ def test_extended_rotary_reads_config_factor():
 
 
 def test_extended_rotary_reads_rope_parameters_v5():
-    # transformers v5 stores scaling under rope_parameters; rope_scaling may be removed.
+    # transformers v5 stores scaling under rope_parameters.
     from types import SimpleNamespace
 
     from unsloth.models.llama import LlamaExtendedRotaryEmbedding
@@ -384,7 +381,6 @@ def test_extended_rotary_reads_rope_parameters_v5():
 
 
 def _cos_at_position(rot, position):
-    """cos row at one position, built like _set_cos_sin_cache but CPU-only."""
     inv_freq = rot.inv_freq.float().cpu()
     t = torch.tensor([position], dtype = torch.float32)
     t = rot._apply_time_scaling(t.clone()) if hasattr(rot, "_apply_time_scaling") else t
@@ -493,10 +489,8 @@ def _build_longrope_rotary():
     "build", [_build_llama3_rotary, _build_longrope_rotary], ids = ["llama3", "longrope"]
 )
 def test_v5_blank_repair_roundtrip(build):
-    # transformers v5 blanks non-persistent buffers on load; the repair must restore scaled values.
     from unsloth.models import loader
 
-    # The repair only runs on transformers v5; on v4 _fix_rope_inv_freq is a no-op.
     if not loader._NEEDS_ROPE_FIX:
         pytest.skip("transformers < 5 does not blank rope buffers; repair is a no-op")
 
@@ -581,13 +575,12 @@ def test_object_style_rope_scaling_on_config_delegates_correctly():
 
 
 def _linear_inv_freq(base, factor):
-    """transformers' linear RoPE, written out, so a base can be asserted directly."""
     inv_freq = 1.0 / (base ** (torch.arange(0, HEAD_DIM, 2, dtype = torch.int64).float() / HEAD_DIM))
     return inv_freq / factor
 
 
 def test_replacing_rope_scaling_keeps_the_base_frequency():
-    # On transformers 5 rope_scaling aliases rope_parameters, so assigning a scaling dict drops rope_theta.
+    # On transformers 5, assigning a rope_scaling dict drops rope_theta.
     import unsloth  # noqa: F401  -- installs the import fixes this test is about
     from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 
@@ -627,7 +620,6 @@ def test_reassigning_the_configs_own_rope_parameters_changes_nothing():
 
 
 def test_clearing_rope_scaling_keeps_the_base_frequency():
-    # Clearing the scaling must keep the base, or rebuilt rotaries fall back to 10000.
     from unsloth.models.llama import _get_rope_theta
 
     config = _make_config(LLAMA3_ROPE_SCALING)

@@ -179,10 +179,9 @@ def _worker(rank, world, port, tmp, kwargs):
 def test_quantize_on_load_skips_offstage_reads(schedule, tie):
     if _torch_pipelining_error():
         pytest.skip(_torch_pipelining_error())
-    try:
-        from transformers import core_model_loading  # noqa: F401
-    except Exception:
-        pytest.skip("transformers 4.x: no per-tensor quantize-on-load hook")
+    from transformers5_loading import require_core_model_loading
+
+    require_core_model_loading()
     world = 2
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()

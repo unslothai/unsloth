@@ -46,7 +46,15 @@ export function onFileText(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export async function pause(signal: AbortSignal): Promise<boolean> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  return !signal.aborted;
+export async function pause(signal?: AbortSignal): Promise<boolean> {
+  // A timer would wait a second in a hidden tab.
+  await new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+  return !signal?.aborted;
 }

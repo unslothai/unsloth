@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Hugeicons cursor-in-window (MIT) as drawn in newer core-free-icons; the installed one is older.
+// Hugeicons cursor-in-window (MIT); installed package is older
 export const CursorInWindowIcon: IconSvgElement = [
   [
     "path",

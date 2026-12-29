@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch 2.6 - 2.13 cuDNN SDPA backward plans ignore grad_output strides, so same-shape backwards
-with different grad layouts give wrong grads. The GPU test's opt-out arm proves the bug exists."""
+"""torch 2.6 - 2.13 cuDNN SDPA backward plans ignore grad_output strides."""
 
 import importlib
 import json
@@ -17,7 +16,7 @@ torch = pytest.importorskip("torch")
 
 
 def _affected(*args):
-    # Per test, so the GPU test still runs (and fails) on a tree without the fix.
+    # Imported per test so the GPU test still runs without the fix.
     from unsloth.import_fixes import _cudnn_sdpa_backward_cache_ignores_grad_layout
     return _cudnn_sdpa_backward_cache_ignores_grad_layout(*args)
 
@@ -42,7 +41,7 @@ class TestAffectedRange:
             ("2.14.0+cu130", 92400),  # pytorch/pytorch#191576 keys the plan on grad_output strides
             ("2.14.1+cu130", 92400),
             ("2.15.0", 92500),
-            ("2.5.1+cu124", 90501),  # always copied grad_output into the output layout
+            ("2.5.1+cu124", 90501),
             ("2.6.0+cu124", 90100),  # cuDNN < 9.5.1
             ("2.13.0+cpu", None),
             ("not a version", 92000),
@@ -58,10 +57,10 @@ class TestGradInOutputLayout:
         return _sdpa_grad_layout_function()
 
     def test_gradient_takes_the_output_layout(self):
-        # Output laid out (B, T, H, D) seen as (B, H, T, D), the layout SDPA gives a HF-style query.
+        # Output laid out (B, T, H, D), viewed as (B, H, T, D) like an HF query.
         x = torch.randn(2, 5, 3, 4).transpose(1, 2).requires_grad_()
         y = self._fn().apply(x)
-        grad = torch.randn(2, 3, 5, 4)  # contiguous (B, H, T, D): a different layout
+        grad = torch.randn(2, 3, 5, 4)
         (got,) = torch.autograd.grad(y, x, grad)
         assert got.stride() == x.stride()
         assert torch.equal(got, grad)
@@ -84,7 +83,6 @@ class TestGradInOutputLayout:
 
 
 def _install_wrapper(monkeypatch):
-    """Installs the real wrapper on a CPU box made to look like CUDA torch 2.13 / cuDNN 9.20."""
     import torch.nn.functional as F
 
     import_fixes = importlib.import_module("unsloth.import_fixes")
@@ -111,8 +109,6 @@ def _math():
 
 
 def _hf_query():
-    # (B, T, H, D) seen as (B, H, T, D); math returns a contiguous output, so a gradient read back
-    # through transpose(1, 2) arrives in a different layout.
     g = torch.Generator().manual_seed(0)
     return torch.randn(1, 6, 2, 8, dtype = torch.float64, generator = g).transpose(1, 2)
 
@@ -157,7 +153,7 @@ class TestNonCudnnBackendsKeepNativeBehaviour:
 
 
 class TestCudnnHookPath:
-    """The eager path a cuDNN output takes, driven on CPU by treating the math node as cuDNN's."""
+    """Drives the cuDNN eager path on CPU by treating the math node as cuDNN's."""
 
     @pytest.fixture
     def sdpa(self, monkeypatch):
@@ -177,7 +173,7 @@ class TestCudnnHookPath:
         seen = []
         with _math():
             out = sdpa(x, x, x)
-            assert not out._is_view() and out._backward_hooks  # the hook engaged
+            assert not out._is_view() and out._backward_hooks
             out.grad_fn.register_prehook(lambda grads: seen.append(grads[0].stride()))
             stride = out.stride()
             if inplace:
@@ -203,7 +199,7 @@ class TestCudnnHookPath:
 
 
 class TestCompiledPathFunction:
-    """torch.compile takes the autograd.Function (a hook on an intermediate graph-breaks)."""
+    """torch.compile takes the autograd.Function: a hook on an intermediate graph-breaks."""
 
     def _fn(self):
         from unsloth.import_fixes import _sdpa_grad_layout_function
@@ -237,7 +233,7 @@ class TestCompiledPathFunction:
 
     @pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
     def test_compiled_inplace_consumer(self, backend):
-        # A view output here made in-place consumers raise "... is a view and is being modified inplace".
+        # A view output would make in-place consumers raise.
         fn = self._fn()
 
         def f(wrap):
@@ -277,7 +273,6 @@ class TestCompiledPathFunction:
 
 
 def _stack_is_affected():
-    """Checked without unsloth, so a tree without the fix still runs the GPU test."""
     if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
         return False
     from packaging.version import Version
@@ -351,10 +346,8 @@ def _run_probe(extra_env = None):
     not _stack_is_affected(), reason = "needs CUDA torch 2.6 - 2.13 with cuDNN >= 9.5.1"
 )
 def test_cudnn_sdpa_backward_is_right_across_grad_layouts_after_import():
-    # bf16 vs fp32 math max abs error is ~0.03 here; the stale plan gives 0.7 - 7.
     res = _run_probe()
     bad = {k: v for k, v in res.items() if max(v) > 0.1}
     assert not bad, f"wrong cuDNN SDPA gradients (max abs err vs fp32 math, first, second): {bad}"
-    # Kill switch: without the fix the second backward of a pair is wrong, so the probe can fail.
     off = _run_probe({"UNSLOTH_SKIP_CUDNN_SDPA_GRAD_LAYOUT_FIX": "1"})
     assert max(off["eager-mask"][1], off["eager-causal"][1]) > 0.5, off

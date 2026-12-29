@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Which English strings load with the app and which load with the lazy surface that shows them.
-// locales/en.ts stays the one hand-edited catalog; the two parts are derived from it here.
-
 import type { MessageTree } from "../types.ts";
 
-/**
- * Namespaces whose strings load with their surface, each with the subtrees a startup module
- * also renders (those stay in the startup part). A new key under one of these namespaces is
- * lazy by default; tests/i18n-surface-strings.test.ts names any startup module that uses one.
- */
+/** Listed subtrees load at startup; other keys under these namespaces, new ones too, load with their surface. */
 export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
   chatPage: [],
   chatComposer: [],
@@ -96,7 +89,6 @@ function put(tree: Tree, path: string[], value: string | Tree): void {
   node[last] = value;
 }
 
-/** Splits the complete English catalog into the startup part and the lazy-surface part. */
 export function splitEnglish(en: MessageTree): { startup: MessageTree; surfaces: MessageTree } {
   const startup = clone(en);
   const surfaces: Tree = {};

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Conditioning cache tests with a stub encode_prompt; warm repeats must never run the encoder."""
-
 from __future__ import annotations
 
 import pytest
@@ -12,8 +10,6 @@ from core.inference import diffusion_cond_cache as cond_cache
 
 
 class _EncodePipe:
-    """A pipe exposing a deterministic ``encode_prompt`` that counts its calls."""
-
     def __init__(self):
         self.calls = 0
         self._execution_device = "cpu"
@@ -56,7 +52,7 @@ def test_off_by_default(monkeypatch):
 
 
 def test_blank_dir_means_off(monkeypatch):
-    # Same semantics as the trainers' cond_cache_dir: blank is "off", not cwd.
+    # Blank means off, not cwd, as in the trainers' cond_cache_dir.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_COND_CACHE_DIR", "   ")
     assert cond_cache.cache_dir() is None
     assert _install(_EncodePipe()) is False
@@ -92,7 +88,6 @@ def test_device_argument_excluded_from_the_key(cache_env):
 
 
 def test_warm_reuse_across_installs(cache_env):
-    # A NEW pipe (fresh load) over the same directory hits the persisted entry without encoding: the property that lets warm loads keep the text encoder off GPU.
     first = _EncodePipe()
     _install(first)
     reference = first.encode_prompt("a sloth")
@@ -117,7 +112,7 @@ def test_load_fingerprint_keys_apart(cache_env):
 
 
 def test_companion_base_keys_apart(cache_env):
-    # GGUF checkpoints take text encoders from the companion base, so a new base must re-encode.
+    # GGUF takes text encoders from the companion base, so a new base re-encodes.
     first = _EncodePipe()
     _install(first, repo_id = "org/model-GGUF", base_repo = "base/one")
     first.encode_prompt("a sloth")
@@ -132,7 +127,7 @@ def test_companion_base_keys_apart(cache_env):
 
 
 def test_a_local_base_updated_in_place_keys_apart(cache_env, tmp_path):
-    # A directory path is not a version: editing the encoder in place must MISS.
+    # A directory path is not a version: an in-place edit must miss.
     base = tmp_path / "base"
     (base / "text_encoder").mkdir(parents = True)
     weights = base / "text_encoder" / "model.safetensors"
@@ -167,8 +162,6 @@ def test_lora_attached_bypasses_the_cache(cache_env):
 
 
 class _ListEncodePipe(_EncodePipe):
-    """Returns per-prompt embedding LISTS like Z-Image's ``encode_prompt``."""
-
     def encode_prompt(
         self,
         prompt,
@@ -182,7 +175,6 @@ class _ListEncodePipe(_EncodePipe):
 
 
 def test_tensor_list_slots_round_trip(cache_env):
-    # Z-Image returns list-of-tensors slots, so the flatten/unflatten layout must reproduce them exactly on a warm hit.
     pipe = _ListEncodePipe()
     _install(pipe)
     cold = pipe.encode_prompt(["a", "bb"])

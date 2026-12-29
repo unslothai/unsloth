@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's copy of the peft ``dispatch_torchao`` guard: the diffusion process never imports unsloth,
-so without it peft <= 0.18 plus torchao 0.18 raises on every diffusion LoRA load."""
-
 from __future__ import annotations
 
 import ast
@@ -58,15 +55,14 @@ def _assigned_value_dump(path: Path, name: str) -> str:
 
 
 def test_studio_and_unsloth_match_the_same_torchao_removals():
-    """The matcher is shared state too: when unsloth patched first, its matcher is the one that runs."""
+    """When unsloth patched first, its matcher is the one that runs."""
     name = "_PEFT_TORCHAO_MISSING_TENSOR_SUBCLASS"
     assert _assigned_value_dump(_PATCH_MODULE, name) == _assigned_value_dump(_IMPORT_FIXES, name)
 
 
 @pytest.fixture(autouse = True)
 def _restore_peft_dispatchers(monkeypatch):
-    """The patcher wraps every loaded peft copy, real ones included. Put them back afterwards so a
-    later test of unsloth's own copy in this worker still finds an unpatched dispatcher."""
+    """The patcher wraps real peft copies too; restore them for later tests of unsloth's own copy."""
     for name, module in tuple(sys.modules.items()):
         if name.startswith("peft") and module is not None and hasattr(module, "dispatch_torchao"):
             monkeypatch.setattr(module, "dispatch_torchao", module.dispatch_torchao)
@@ -84,7 +80,6 @@ class _TorchaoLoraLinear:
 
 @pytest.fixture
 def fake_peft(monkeypatch):
-    """A torchao that lost LinearActivationQuantizedTensor, and a peft whose dispatcher imports it."""
     dtypes = types.ModuleType("torchao.dtypes")
     dtypes.AffineQuantizedTensor = _AffineQuantizedTensor
     quantization = types.ModuleType("torchao.quantization")
@@ -123,7 +118,6 @@ def test_a_plain_linear_gets_no_torchao_layer_instead_of_an_import_error(fake_pe
         original(types.SimpleNamespace(weight = object()), "default", None)
 
     assert patches._patch_peft_torchao_dispatchers() is True
-    # both bindings share one wrapper, so the list peft walks is patched
     assert lora_model.dispatch_torchao is lora_torchao.dispatch_torchao is not original
     assert (
         lora_model.dispatch_torchao(types.SimpleNamespace(weight = object()), "default", None) is None
@@ -154,7 +148,6 @@ def test_an_unrelated_import_error_still_surfaces(monkeypatch, fake_peft):
 
 
 def test_a_torchao_without_the_dtypes_package_gets_a_plain_lora_layer(monkeypatch, fake_peft):
-    """A removed torchao.dtypes package must fall back to peft's plain LoRA layer, not fail the load."""
     lora_torchao, lora_model = fake_peft
     monkeypatch.delitem(
         sys.modules, "torchao.dtypes"
@@ -164,7 +157,7 @@ def test_a_torchao_without_the_dtypes_package_gets_a_plain_lora_layer(monkeypatc
         sys.modules["torchao"], "__spec__", importlib.machinery.ModuleSpec("torchao", None)
     )
 
-    # peft <= 0.18 torchao import, defined in the fake peft so the guard reads its globals
+    # Defined in the fake peft so the guard reads its globals.
     namespace = dict(lora_torchao.__dict__)
     exec(
         "def dispatch_torchao(target, adapter_name, lora_config, **kwargs):\n"
@@ -221,8 +214,7 @@ def test_the_guard_waits_for_peft_instead_of_importing_it(monkeypatch):
 
 
 def test_every_diffusion_entry_point_installs_the_guard(monkeypatch):
-    """The int_mm installer is what diffusion.py, video.py, the transformer quantiser and the
-    diffusion trainer already call at import, so the guard rides on it regardless of its switch."""
+    """Callers run the int_mm installer at import, so the guard rides on it despite its switch."""
     calls = []
     monkeypatch.setattr(patches, "install_peft_torchao_dispatch_guard", lambda: calls.append(1))
     monkeypatch.setenv(patches._TORCHAO_INT_MM_ENV, "0")
@@ -262,7 +254,7 @@ def test_peft_019s_required_merge_callback_gets_peft_020s_default(monkeypatch):
     assert patches._make_peft_torchao_merge_callback_optional() is False
     layer()
     callback = object()
-    layer(get_apply_tensor_subclass = callback)  # a transformers hf_quantizer's callback still wins
+    layer(get_apply_tensor_subclass = callback)
     assert seen == [None, callback]
     assert layer.__init__.__wrapped__ is init
 

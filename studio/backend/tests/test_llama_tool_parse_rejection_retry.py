@@ -140,7 +140,11 @@ def test_the_tokens_before_the_rejection_are_counted(monkeypatch):
 
     def timed(text, n):
         choice = {"index": 0, "delta": {"content": text}, "finish_reason": None}
-        timings = {"predicted_n": n, "predicted_ms": n * 10.0}
+        timings = {
+            "predicted_n": n,
+            "predicted_ms": (n - 1) * 10.0,
+            "predicted_per_second": 100.0,
+        }
         return "data: " + json.dumps({"choices": [choice], "timings": timings}) + "\n"
 
     streams = [
@@ -157,7 +161,9 @@ def test_the_tokens_before_the_rejection_are_counted(monkeypatch):
     assert [p["max_tokens"] for p in payloads] == [500, 400]
     meta = [e for e in events if e.get("type") == "metadata"][-1]
     assert meta["usage"]["completion_tokens"] == 500
-    assert meta["timings"]["predicted_n"] == 500 and meta["timings"]["predicted_ms"] == 5000.0
+    assert meta["timings"]["predicted_n"] == 500 and meta["timings"]["predicted_ms"] == 4980.0
+    assert meta["timings"]["predicted_per_second"] == pytest.approx(100.0)
+    assert meta["timings"]["predicted_per_token_ms"] == pytest.approx(10.0)
 
 
 def test_a_thought_before_the_rejection_is_kept(monkeypatch):

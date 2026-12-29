@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Iterator
 
 STARTS, USE = "sac-verdict-", "sac-use-"
-# Test-InstalledStudio.ps1 at its longest: its own limit, then up to three more questions about a refusal.
+# Test-InstalledStudio.ps1's own limit plus up to three more questions about a refusal.
 USE_SECONDS = 840
 UNREADABLE = (subprocess.SubprocessError, OSError, ValueError, KeyError, zipfile.BadZipFile)
 SUBMIT = "https://www.microsoft.com/en-us/wdsi/filesubmission"
@@ -32,7 +32,6 @@ def gh(path: str) -> bytes:
 
 
 def attempt_began() -> str:
-    """When "Re-run failed jobs" started this attempt; empty in the first one."""
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     if attempt == "1":
         return ""
@@ -41,7 +40,7 @@ def attempt_began() -> str:
 
 
 def new_reports(seen: set[int]) -> Iterator[tuple[str, dict, str]]:
-    """The reports uploaded since the last call, oldest first, as (artifact name, report, time). One that cannot be read now is left for the next call."""
+    """Reports uploaded since the last call, oldest first; an unreadable one is left for the next call."""
     run = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
     listing = json.loads(gh(f"{run}/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100"))
     for artifact in sorted(listing["artifacts"], key = lambda a: a["created_at"]):
@@ -64,7 +63,7 @@ def new_reports(seen: set[int]) -> Iterator[tuple[str, dict, str]]:
 def collect(
     hashes: set[str], machines: int, timeout: float, use: float, grace: float, poll: float
 ) -> dict:
-    """Wait for every machine, but not for one that hangs: the real use must be over `use` seconds after the last answer about the installers (a runner can start minutes late), and once all but one have used the app, the last one gets `grace` seconds. A refusal ends the wait."""
+    """The `use` limit counts from the last installer answer, because a runner can start minutes late."""
     reports: dict[str, dict] = {}
     earlier: dict[str, dict] = {}
     seen: set[int] = set()
@@ -113,7 +112,6 @@ def proven(report: dict) -> bool:
 
 
 def rows_of(reports: dict) -> list[dict]:
-    """Every answer. The machine whose real use was stopped names the installer it used."""
     rows = [row for report in reports.values() for row in report.get("verdict", [])]
     for report in reports.values():
         used = [r for r in report.get("verdict", []) if r["file"].endswith("installed and opened")]

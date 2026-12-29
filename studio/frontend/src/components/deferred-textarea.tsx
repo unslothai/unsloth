@@ -12,7 +12,6 @@ type DeferredTextareaProps = Omit<
   onValueChange: (value: string) => void;
 };
 
-/** Echoes keys itself and hands them to the owner as a transition, so a slow owner render yields to the next key (#15221). */
 export function DeferredTextarea({
   value,
   onValueChange,
@@ -21,7 +20,6 @@ export function DeferredTextarea({
 }: DeferredTextareaProps) {
   const [draft, setDraft] = useState(value);
   const [seen, setSeen] = useState(value);
-  // A value the owner set itself (recall, caption, buttons) replaces the draft; our own echo already matches.
   if (value !== seen) {
     setSeen(value);
     if (value !== draft) {
@@ -38,7 +36,7 @@ export function DeferredTextarea({
         startTransition(() => onValueChange(next));
       }}
       onBlur={(e) => {
-        // Blur is a discrete event, so this lands before a Generate click reads a still-pending transition.
+        // Flush so Generate sees the draft.
         if (draft !== value) {
           onValueChange(draft);
         }
