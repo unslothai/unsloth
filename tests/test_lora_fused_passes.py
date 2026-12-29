@@ -208,8 +208,8 @@ def test_exclusions_keep_the_base_then_lora_order(device, dtype, path, config, m
         pytest.skip("the SwiGLU kernels are Triton")
     if config == "down_bias" and path != "mlp":
         pytest.skip("a down-only bias is an MLP case")
-    if config == "plain" and dtype is not torch.float16:
-        pytest.skip("plain bf16 / fp32 take the fused order")
+    if config in ("plain", "dropout") and dtype is not torch.float16:
+        pytest.skip("bf16 / fp32 take the fused order")
     _skip_without_native_bf16(device, dtype)
     kwargs = {"dropout": 0.1} if config == "dropout" else {}
     kwargs["lora_bias"] = config in ("lora_bias", "down_bias")
@@ -519,7 +519,42 @@ def test_multi_token_inference_follows_the_training_order(dropout, monkeypatch):
         proj.lora_B["default"].weight.copy_(b)
     X = x.view(1, 1, 2).expand(1, 3, 2).contiguous()
     got = kernel_utils.fast_linear_forward(proj, X)
-    assert got[0, 0, 0].item() == (1.0 if dropout else 1.0078125)
+    assert got[0, 0, 0].item() == 1.0078125
+
+
+@pytest.mark.parametrize("dropout", [0.0, 0.1])
+def test_fp8_prefill_follows_the_training_order(dropout, monkeypatch):
+    """FP8 layers with a lora_dropout train base first, so a long prompt must not add the LoRA first."""
+    from peft import LoraConfig, get_peft_model
+
+    lin = torch.nn.Sequential(torch.nn.Linear(4, 4, bias = False))
+    model = get_peft_model(lin, LoraConfig(r = 1, lora_dropout = dropout, target_modules = ["0"]))
+    proj = model.base_model.model[0]
+    base = proj.base_layer
+    base.weight = torch.nn.Parameter(base.weight.data.to(torch.float8_e4m3fn), requires_grad = False)
+    orders = []
+
+    def spy(
+        X,
+        W,
+        W_quant,
+        A,
+        *args,
+        fused = True,
+        **kwargs,
+    ):
+        orders.append(A is not None and fused)
+        return X.clone()
+
+    X = torch.randn(1, 3, 4).bfloat16()
+    monkeypatch.setattr(kernel_utils, "matmul_lora", spy)
+    kernel_utils.fast_linear_forward(proj, X)
+    assert orders == [not dropout]
+    if dropout:
+        monkeypatch.setattr(fast_lora, "matmul_lora", spy)
+        W, A, B = base.weight, proj.lora_A["default"].weight, proj.lora_B["default"].weight
+        fast_lora._matmul_lora_ext(X, X.clone(), W, None, A, B, 1.0, None)
+        assert orders == [False, False]
 
 
 _DYNAMIC_RANK_CASE = """

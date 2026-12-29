@@ -1053,6 +1053,20 @@ def _accept_root_issuer_slash(auth) -> None:
 _OAUTH_METADATA_COLLECTION = "mcp-oauth-server-metadata"
 
 
+def _token_came_from(auth, metadata) -> bool:
+    """Whether the saved token fits the saved server. Older sign-ins do not name theirs; the two are saved together."""
+    from mcp.client.auth.utils import issuers_match
+
+    token, client = getattr(auth, "_stored_token", None), auth.context.client_info
+    return (
+        token is not None
+        and client is not None
+        and token.bound_client_id in (None, client.client_id)
+        and token.token_endpoint in (None, str(metadata.token_endpoint))
+        and (token.bound_issuer is None or issuers_match(token.bound_issuer, str(metadata.issuer)))
+    )
+
+
 def _remember_server_metadata(auth, store) -> None:
     """Fresh providers skip discovery and refresh at <origin>/token: 404 on better-auth (#18164)."""
     from mcp.shared.auth import OAuthMetadata
@@ -1077,13 +1091,20 @@ def _remember_server_metadata(auth, store) -> None:
             logger.warning("MCP OAuth: could not load the saved server metadata: %s", exc)
             return
         context.oauth_metadata = metadata
-        if hasattr(context, "token_endpoint") and hasattr(context, "token_issuer"):
-            # fastmcp>=4.2.11 refreshes only at a known issuer; asking the MCP server drops Google's token.
+        if not hasattr(context, "token_endpoint"):
+            return
+        # fastmcp>=4.2.11 refreshes only where the token came from; asking the MCP server drops Google's token.
+        if hasattr(context, "token_client_id"):  # 4.2.12
+            if not _token_came_from(auth, metadata):
+                context.oauth_metadata = None
+                return
+            context.token_client_id = context.client_info.client_id
+        elif hasattr(context, "token_issuer"):  # 4.2.11
             if context.token_issuer is None:
                 context.token_issuer = context.current_issuer()
             else:
                 context.auth_server_url = context.token_issuer
-            context.token_endpoint = context.current_token_endpoint()
+        context.token_endpoint = context.current_token_endpoint()
 
     async def _set_tokens(tokens):
         await set_tokens(tokens)

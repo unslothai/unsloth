@@ -35,6 +35,14 @@
       "reason": "Loads unsloth/_linux_cc.py of the same tree, by a path relative to this file."
     },
     {
+      "file": "studio/backend/core/_lora_gguf_converter.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "0e4eee5c8e0eaab0",
+      "count": 1,
+      "reason": "Loads unsloth/_lora_gguf_converter.py of the same tree, by a path relative to this file."
+    },
+    {
       "file": "studio/backend/core/_torchao_stub.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",

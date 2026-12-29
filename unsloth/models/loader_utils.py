@@ -3,6 +3,10 @@
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
 from .. import _fp8_copies
+from .._no_network import asked_for_offline
+from .._no_network import force_hf_offline as _force_hf_offline
+from .._no_network import reset_hf_sessions as _reset_hf_sessions  # noqa: F401  (re-exported)
+from .._rope_buffers import keep_rope_out_of_ddp
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
@@ -2313,6 +2317,18 @@ def _resolve_with_mappers(
     )
 
 
+def repos_loaded_instead(name):
+    """Tables only: get_model_name probes the graphics card for FP8 and may import vLLM."""
+    tables = (
+        FLOAT_TO_INT_MAPPER,
+        INT_TO_FLOAT_MAPPER,
+        MAP_TO_UNSLOTH_16bit,
+        FLOAT_TO_FP8_BLOCK_MAPPER,
+        FLOAT_TO_FP8_ROW_MAPPER,
+    )
+    return [table[str(name).lower()] for table in tables if str(name).lower() in table]
+
+
 def _prefer_legacy_lowercase_cache(
     repo_id,
     local_files_only = False,
@@ -4014,7 +4030,8 @@ def _first_fp8_notice_of_this_load(model_name):
 
 def _quant_config_dict(quant):
     if isinstance(quant, dict):
-        return quant
+        from .modelopt_fp8 import _as_dict
+        return _as_dict(quant)
     to_dict = getattr(quant, "to_dict", None)
     if callable(to_dict):
         try:
@@ -4488,7 +4505,9 @@ def _load_compressed_tensors_scale_shape(module, state_dict, prefix, *args):
 
 def _unsloth_compressed_tensors_fp8_forward(self, input):
     from unsloth.kernels.fp8 import can_use_fp8_rowwise_gemv, fp8_linear, fp8_rowwise_gemv
+    from unsloth.kernels.input_rounding import round_input
 
+    input = round_input(self, input)
     if can_use_fp8_rowwise_gemv(input, self.weight, self.weight_scale):
         out = fp8_rowwise_gemv(input, self.weight, self.weight_scale)
     else:
@@ -6717,7 +6736,8 @@ def check_and_disable_bitsandbytes_loading(
     if quant_method is None:
         # Also under vLLM: it reads the file itself, but the bitsandbytes flags must still drop.
         from .modelopt_fp8 import attach_hf_quant_config
-        if attach_hf_quant_config(
+        from .modelopt_nvfp4 import name_modelopt_config
+        if name_modelopt_config(model_config) or attach_hf_quant_config(
             model_config,
             token = token,
             model_name = model_name,
@@ -7443,10 +7463,6 @@ def _get_fp8_mode_and_check_settings(
     return fp8_mode
 
 
-# Rotary inv_freq buffers stay on CPU, so DDP must skip them or NCCL crashes; redo after PEFT renames them.
-_ROTARY_INV_FREQ_BUFFER_NAMES = ("inv_freq", "short_inv_freq", "long_inv_freq")
-
-
 def _is_tensor_subclass_weight(t):
     """torchao.float8's training weights are not counted: they implement reshape and DDP trains them."""
     if type(t).__module__.startswith("torchao.float8"):
@@ -7512,13 +7528,9 @@ def _frozen_tensor_subclass_names_for_ddp(model, refuse_trainable = False):
 
 
 def _exclude_rope_inv_freq_from_ddp(model):
+    # Rotary inv_freq buffers stay on CPU, so DDP must skip them or NCCL crashes; redo after PEFT renames them.
+    keep_rope_out_of_ddp(model)
     ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
-    for module_name, module in model.named_modules():
-        for buffer_name, _ in module.named_buffers(recurse = False):
-            if buffer_name in _ROTARY_INV_FREQ_BUFFER_NAMES:
-                fqn = f"{module_name}.{buffer_name}" if module_name else buffer_name
-                if fqn not in ignored:
-                    ignored.append(fqn)
     try:
         for fqn in _frozen_tensor_subclass_names_for_ddp(model):
             if fqn not in ignored:
@@ -7737,79 +7749,6 @@ def _is_offline_related_error(exc):
 
 
 # The depth counter lets nested windows share one flip: first entrant saves originals, last exit restores.
-_force_offline_lock = _threading.RLock()
-_force_offline_depth = 0
-_force_offline_saved = []
-_force_offline_saved_env = {}
-
-
-def _reset_hf_sessions():
-    """On hub 0.x the offline adapter is baked in at Session creation, so cached Sessions must be cleared."""
-    try:
-        from huggingface_hub.utils._http import reset_sessions
-    except Exception:
-        try:
-            from huggingface_hub.utils import reset_sessions
-        except Exception:
-            return
-    try:
-        reset_sessions()
-    except Exception:
-        pass
-
-
-@contextlib.contextmanager
-def _force_hf_offline():
-    """local_files_only is not enough: transformers < 5 still pings /api/models. Process-global."""
-    global _force_offline_depth, _force_offline_saved, _force_offline_saved_env
-    with _force_offline_lock:
-        if _force_offline_depth == 0:
-            saved = []
-            saved_env = {}
-            try:
-                import huggingface_hub.constants as _hfc
-                if hasattr(_hfc, "HF_HUB_OFFLINE"):
-                    saved.append((_hfc, "HF_HUB_OFFLINE", _hfc.HF_HUB_OFFLINE))
-            except Exception:
-                pass
-            try:
-                import transformers.utils.hub as _tuh
-                for _attr in ("_is_offline_mode", "OFFLINE"):
-                    if hasattr(_tuh, _attr):
-                        saved.append((_tuh, _attr, getattr(_tuh, _attr)))
-            except Exception:
-                pass
-            for _k in _OFFLINE_ENV_KEYS:
-                saved_env[_k] = os.environ.get(_k)
-                os.environ[_k] = "1"
-            for _obj, _attr, _ in saved:
-                try:
-                    setattr(_obj, _attr, True)
-                except Exception:
-                    pass
-            _force_offline_saved = saved
-            _force_offline_saved_env = saved_env
-            _reset_hf_sessions()
-        _force_offline_depth += 1
-    try:
-        yield
-    finally:
-        with _force_offline_lock:
-            _force_offline_depth -= 1
-            if _force_offline_depth == 0:
-                for obj, attr, val in _force_offline_saved:
-                    try:
-                        setattr(obj, attr, val)
-                    except Exception:
-                        pass
-                _force_offline_saved = []
-                for _k, _v in _force_offline_saved_env.items():
-                    if _v is None:
-                        os.environ.pop(_k, None)
-                    else:
-                        os.environ[_k] = _v
-                _force_offline_saved_env = {}
-                _reset_hf_sessions()
 
 
 def _progress_bars_were_disabled():
@@ -7938,12 +7877,14 @@ def _offline_aware_load(fn):
             )
 
         if _get_effective_local_files_only(kwargs):
+            asked = asked_for_offline(kwargs)
             kwargs["local_files_only"] = True
             with _force_hf_offline():
+                result = fn(*args, **kwargs)
                 # Stamp the objects: the env vars are restored on exit, so saving could not see the offline request.
-                return finish(
-                    _mark_loaded_local_files_only(fn(*args, **kwargs), kwargs.get("cache_dir"))
-                )
+                if asked:
+                    _mark_loaded_local_files_only(result, kwargs.get("cache_dir"))
+                return finish(result)
         _pb_were_disabled = _progress_bars_were_disabled()
         try:
             return finish(fn(*args, **kwargs))

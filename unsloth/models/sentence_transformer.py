@@ -9,7 +9,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._no_network import loads_without_network
 from .._lora_init_seed import seed_default_lora_init
+from .._rope_buffers import keep_rope_out_of_ddp
 import logging
 import copy
 
@@ -24,6 +26,7 @@ from .loader_utils import (
     _tokenizer_revision,
     _tokenizer_wants_local_only,
     is_distributed,
+    repos_loaded_instead,
     requested_device_map,
     unmarked_device_map,
 )
@@ -2779,6 +2782,7 @@ class FastSentenceTransformer(FastModel):
         return model
 
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     def from_pretrained(
         model_name,
         max_seq_length = None,
@@ -2949,6 +2953,7 @@ class FastSentenceTransformer(FastModel):
                 st_model[0].unpad_inputs = st_model[0].unpad_inputs
             _apply_max_seq_length(st_model, max_seq_length)
             st_model._unsloth_trust_remote_code = trust_remote_code
+            keep_rope_out_of_ddp(st_model)
             return st_model
 
         if "auto_model" not in kwargs:
@@ -3106,6 +3111,7 @@ class FastSentenceTransformer(FastModel):
                 check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
 
             st_model._unsloth_fast_encoder = True
+            keep_rope_out_of_ddp(st_model)
             _apply_max_seq_length(st_model, max_seq_length)
             _mark_full_finetuning(st_model[0].auto_model, full_finetuning)
             st_model._compile_mode = compile_mode
@@ -3196,6 +3202,7 @@ class FastSentenceTransformer(FastModel):
             st_model.push_to_hub_merged = types.MethodType(_push_to_hub_merged, st_model)
 
             st_model._unsloth_trust_remote_code = trust_remote_code
+            keep_rope_out_of_ddp(st_model)
             return st_model
 
         if is_encoder_model and load_in_4bit:
