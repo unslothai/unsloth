@@ -2804,9 +2804,7 @@ class _LoraNotSaved(RuntimeError):
 
 
 def _gloo_opens():
-    """Asked before the group is made: one stage without gloo would leave the others waiting in new_group."""
     import torch.distributed as dist
-
     if os.environ.get("UNSLOTH_PP_SAVE_THROUGH_RAM", "1").strip() == "0":
         return False
     try:
@@ -3755,7 +3753,6 @@ class PipelineParallel:
         return list(adapters)
 
     def _ram_group(self):
-        """The stages' group whose objects travel through RAM; None when only the cards can talk. Collective."""
         import torch.distributed as dist
 
         if "gloo" in str(dist.get_backend(self.group)):
@@ -3793,7 +3790,6 @@ class PipelineParallel:
         first,
         failed = None,
     ):
-        """Every stage's adapters in the first stage's RAM. In small parts, so that a save needs no room on a card."""
         import torch.distributed as dist
 
         parts, size, most = [[]], 0, 0
@@ -3891,7 +3887,7 @@ class PipelineParallel:
         if gather is not None:
             from .tp_native import _agree_write
 
-            # The gathers below run over tp / dp too: a rank that fails must stop those peers as well.
+            # The gathers below also run over tp / dp: a failing rank must stop those peers too.
             _agree_write(select, None if self.composed else self.group)
             with torch.no_grad():
                 for state in local.values():
@@ -4042,7 +4038,7 @@ class PipelineParallel:
         try:
             merged = self.adapter_state_dict(**kwargs)
         except _LoraNotSaved as error:
-            failed = error  # raised in write(), which tells the other pp groups
+            failed = error
 
         def write():
             nonlocal merged
@@ -4478,9 +4474,7 @@ def apply_pipeline_parallel(
         from .pp_env import offload_kept
         pp_stage._kept = kept
         offload_kept(pp_stage)
-    for level in _model_chain(
-        model
-    ):  # a list of (path, layer): it would keep the other stages' LoRA here
+    for level in _model_chain(model):
         level.__dict__.pop("_unsloth_checkpointing_holders", None)
     import gc
 

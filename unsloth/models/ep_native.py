@@ -2018,8 +2018,6 @@ def ep_full_adapter_state_dict(
     dst = None,
     to_cpu = False,
 ):
-    """Collective state dict with experts gathered; with an adapter the frozen base experts stay rank-local.
-    With dst or to_cpu, what is gathered goes to RAM one tensor at a time."""
     import torch.distributed as dist
 
     if adapter is None:

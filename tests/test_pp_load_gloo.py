@@ -225,7 +225,6 @@ def _case_load(
     import weakref
 
     del mine, placeholders, after
-    # As a GPU load leaves it (_utils.generation_checkpointing_mode).
     model.base_model.model.__dict__["_unsloth_checkpointing_holders"] = [
         (n, m) for n, m in model.base_model.model.named_modules() if m in set(_layers(model))
     ]

@@ -537,7 +537,7 @@ def _normalize_entry(
 
 
 class _SavedEntry:
-    """One parameter's state. Its float32 moments are built when asked for: all of them would not fit on a full card."""
+    """Float32 moments are built on each dense() call: all of them would not fit on a full card."""
 
     def __init__(self, raw, eps, shape):
         self.raw, self.eps, self.shape = raw, eps, shape

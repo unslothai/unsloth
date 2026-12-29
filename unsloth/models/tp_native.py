@@ -6750,7 +6750,6 @@ _CPU_PART_BYTES = 128 * 2**20
 
 
 def _full_to_cpu(entries, keep = True):
-    """Collective, for a save: _full_many a part at a time, moved to RAM, so that a card never holds all of it."""
     entries = list(entries)
     sharded = [t for t, _, _ in entries if _is_dtensor(t)]
     coalesced = _coalesce_agreed(sharded)
@@ -6771,7 +6770,7 @@ def _full_to_cpu(entries, keep = True):
         part, size = [], 0
 
     for entry in entries:
-        # The whole tensor's size, which every rank knows: all of them make the same parts.
+        # Whole-tensor size, known to every rank: all ranks cut the same parts.
         n = entry[0].numel() * entry[0].element_size() if coalesced else _CPU_PART_BYTES
         if part and size + n > _CPU_PART_BYTES:
             flush()
@@ -6828,8 +6827,7 @@ def _peft_state_dict(
     _keep = True,
     **kwargs,
 ):
-    """Local tensors stay by reference: PEFT reruns its selection in save_pretrained and must see the same model.
-    Sharded ones are gathered in RAM, or dropped on a rank that does not write (_keep = False)."""
+    """Local tensors stay by reference: PEFT reruns its selection in save_pretrained and must see the same model."""
     import inspect
 
     from peft import get_peft_model_state_dict

@@ -574,7 +574,7 @@ def _case_save_in_parts(rank, world, tmp):
         return gather(value, *args, **kwargs)
 
     dist.gather_object = counted
-    ppn._GATHER_BYTES = 1100  # one lora_A takes 512 bytes: two tensors per part
+    ppn._GATHER_BYTES = 1100
     pp.save_adapter(tmp)
     dist.gather_object = gather
     dist.barrier()
@@ -587,7 +587,6 @@ def _case_save_in_parts(rank, world, tmp):
 
     same = saved_whole(tmp)
 
-    # A save that fails on one stage, or while rank 0 writes, stops every stage: the model can be saved again.
     import peft
 
     failures = []
@@ -637,7 +636,6 @@ def _case_ram_group(rank, world, tmp, broken):
             return file.read()
 
     want = save("gloo")
-    # The stages' own group as on a GPU: only the cards can talk.
     backend, new_group, gather, made, used = (
         dist.get_backend,
         dist.new_group,
@@ -669,7 +667,6 @@ def _case_ram_group(rank, world, tmp, broken):
 
 @pytest.mark.parametrize("broken", [(), (1,), (0, 1)], ids = ["ram", "one_stage", "no_stage"])
 def test_pp2_saves_through_ram_or_over_the_cards(broken):
-    """The group over RAM is made once; when a stage cannot open it, no other stage waits for it."""
     want = (True, [], {False}, True) if broken else (True, ["gloo"], {True}, True)
     assert _spawn("ram_group", 2, broken = broken) == [want] * 2
 
@@ -678,7 +675,6 @@ def test_pp2_the_lora_of_a_stage_is_sent_in_small_parts():
     first, second = _spawn("save_in_parts", 2)
     assert first == second
     same, turns, small, told, again = first
-    # Stages of 3 and 2 layers: both take part in every turn.
     assert same and small and turns == 6 and told and again, first
 
 

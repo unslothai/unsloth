@@ -916,7 +916,6 @@ def gather_list_state(
     adapter = False,
     to_cpu = False,
 ):
-    """Collective: every ep rank must call it; only `dst` receives when given, in RAM (also with to_cpu)."""
     import torch.distributed as dist
 
     epn = _ep()
