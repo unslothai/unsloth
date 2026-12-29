@@ -79,7 +79,7 @@ async function wall() {
     },
     "./wall-actions": { finishDeletes: () => undefined },
     "./picture-thumbs": { thumbClass: () => "", useNearThumbnail: () => ({}) },
-    "./run-viewer": { previewBlur: () => ({}) },
+    "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
   });
   stubs["./single-stage"] = load("single-stage.tsx");
   const { MediaWall } = load<{ MediaWall: (props: Props) => unknown }>(
@@ -119,6 +119,25 @@ async function wall() {
     ];
   return { world, view, settle, shown };
 }
+
+test("the glow of a running picture stands still once a preview covers it", async () => {
+  const { load } = createShell({
+    "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
+    "./wall-items": { wallMedia: () => "image" },
+  });
+  const { PendingTile } = load<{ PendingTile: (props: Props) => unknown }>(
+    "media-wall.tsx",
+  );
+  const covered = async (preview?: string) => {
+    const page = open(PendingTile, () => ({
+      tile: { id: "1", ratio: 1, label: "", progress: 0.2, preview },
+    }));
+    await page.settle();
+    return page.find("div", { "data-testid": "wall-pending" })[0].props["data-covered"];
+  };
+  assert.equal(await covered(), undefined);
+  assert.equal(await covered("data:image/png;base64,"), "");
+});
 
 test("a queued job that starts leaves the search, Favorites and the place on the wall alone", async () => {
   const { world, view, settle } = await wall();

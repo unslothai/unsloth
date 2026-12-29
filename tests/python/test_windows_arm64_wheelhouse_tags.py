@@ -358,10 +358,23 @@ class TestAHostedOptionalIsActuallyInstalled:
     def test_no_other_platform_is_touched(self, ips, monkeypatch):
         monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: False)
         monkeypatch.setattr(ips, "_wheelhouse_best_version", lambda name, floor: "9.9.9")
+        monkeypatch.setattr(ips, "_installed_distribution_version", lambda name: "0.1.9")
         monkeypatch.setattr(
             ips, "pip_install_try", lambda *a, **kw: pytest.fail("installed off win_arm64")
         )
         ips._install_wheelhouse_optionals()
+
+    @pytest.mark.parametrize("windows, installed", [(True, None), (True, "0.1.9"), (False, None)])
+    def test_an_x64_python_on_windows_arm64_gets_the_x64_sqlite_vec(
+        self, ips, monkeypatch, windows, installed
+    ):
+        calls = []
+        monkeypatch.setattr(ips, "IS_WINDOWS", windows)
+        monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: False)
+        monkeypatch.setattr(ips, "_installed_distribution_version", lambda name: installed)
+        monkeypatch.setattr(ips, "pip_install_try", lambda label, *a, **kw: calls.append(a) or True)
+        ips._install_wheelhouse_optionals()
+        assert calls == ([("--no-deps", "sqlite-vec==0.1.9")] if windows and not installed else [])
 
     def test_a_failed_optional_does_not_fail_the_install(self, ips, monkeypatch):
         self._calls(ips, monkeypatch, {"sqlite-vec": "0.1.9"}, install_ok = False)
