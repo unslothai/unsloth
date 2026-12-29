@@ -220,6 +220,14 @@ def test_answers_read_the_rounded_input(args, rows):
         assert fast_linear_forward(block.q_proj, x, out = out) is out and close(out.float(), want)
 
 
+@pytest.mark.parametrize("dropout", [0.0, 0.1])
+@pytest.mark.parametrize("rows", [1, 6])
+def test_answers_add_the_lora_in_the_order_of_training(rows, dropout):
+    block, x = lora_block(MXFP4, dropout).eval(), data(rows)
+    with torch.no_grad():
+        assert torch.equal(fast_linear_forward(block.o_proj, x), o(block, x))
+
+
 @pytest.mark.parametrize("name", FUSED)
 def test_answers_pass_gradients_and_tangents_straight_through(name):
     block, plain, x = lora_block(FUSED[name]), lora_block("plain"), data()
