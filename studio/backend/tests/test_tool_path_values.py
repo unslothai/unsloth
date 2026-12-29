@@ -249,6 +249,28 @@ def test_paired_loop_keeps_each_filename_with_its_folder(use):
     assert set(_host_path_operands("python", code)) == {(_A + "/x", False), (_B + "/y", False)}
 
 
+def test_nested_arguments_belong_to_different_scopes():
+    code = (
+        "def show(root):\n    def read(name): open(root + '/' + name)\n"
+        f"    read('x')\n    read('y')\nshow('{_A}')\nshow('{_B}')"
+    )
+    assert set(_host_path_operands("python", code)) == {
+        (root + "/" + name, False) for root in (_A, _B) for name in ("x", "y")
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [f"cfg['path'] = '{_B}'", f"cfg.update(path='{_B}')", f"cfg.update({{'path': '{_B}'}})"],
+)
+@pytest.mark.parametrize("access", ["cfg['path']", "cfg.get('path')"])
+def test_mutated_mapping_does_not_grant_the_original_path(change, access):
+    code = f"def use(cfg):\n    {change}\n    open({access}, 'w')\n" f"use({{'path': '{_A}'}})"
+    found = _host_path_operands("python", code)
+    assert (_A, True) not in found
+    assert any(path == _B for path, writing in found)
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"
