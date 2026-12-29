@@ -791,6 +791,26 @@ test("a dropped picture never comes back from a result with spare pictures", () 
   }
 });
 
+test("parallel calls are cut to size once, not one call at a time", () => {
+  const picture = (tag: string, size: number) => ({ data: `${tag}|`.padEnd(size, "A"), mimeType: "image/png" });
+  const call = (tag: string, live: number, spare: number) =>
+    Array.from({ length: 8 }, (_, i) => picture(`${tag}${i}`, i < 4 ? live : spare));
+  const shown = (exchanges: ReturnType<typeof picture>[][][]) =>
+    planMcpImageBound(exchanges.flat().map((images) => [images]), { exchanges, uncapped: true }).map((batch) => batch[0].length);
+
+  // The second call's spares replace the first call's large ones, so everything else fits.
+  const older = Array.from({ length: 4 }, (_, i) => [[picture(`old${i}`, 500_000)]]);
+  assert.deepEqual(shown([...older, [call("a", 100_000, 2_500_000), call("b", 100_000, 100_000)]]), [1, 1, 1, 1, 4, 8]);
+
+  // Older spares go before older pictures.
+  assert.deepEqual(shown([...older, [call("a", 100_000, 2_200_000)], [[picture("new", 1_000_000)]]]), [1, 1, 1, 1, 4, 1]);
+
+  // Eight pictures fit, and a ninth that is only a spare must not push one out.
+  const three = ["a", "b", "c"].map((tag) => [0, 1, 2].map((i) => picture(`${tag}${i}`, 1_400_000)));
+  assert.deepEqual(shown([three]), [2, 3, 3]);
+  assert.deepEqual(shown([...older, three]), [0, 0, 0, 0, 2, 3, 3]);
+});
+
 test("large pictures keep at least the newest few that fit", () => {
   for (const ids of sentAsChatGrows(Array(20).fill(2_000_000), true).slice(6)) assert.ok(ids.length >= MCP_IMAGE_TRIM_STEP);
   for (const ids of sentAsChatGrows(Array(20).fill(4_000_000), true).slice(3)) assert.equal(ids.length, 3);
