@@ -1121,7 +1121,6 @@ def test_the_encode_runs_without_the_speed_profiles_fp16_accumulation(fp16_gemm,
 
 
 def _prepared(monkeypatch, *answers):
-    """The state after ``prepare`` with a check that raises or returns each of ``answers`` in turn."""
     from core.inference import diffusion_te_fused as fused
 
     left = list(answers)
@@ -1149,9 +1148,7 @@ def test_a_race_in_tritons_imports_is_asked_again_once(monkeypatch, name):
     state, left = _prepared(monkeypatch, error("met"), error("met"), True)
     assert state.checked is False and left == 1
     state, left = _prepared(monkeypatch, error("met"), False)
-    assert (
-        state.checked is False and state.check_error is None
-    )  # the kernels were inexact, not the import
+    assert state.checked is False and state.check_error is None
 
 
 def test_a_check_that_fails_otherwise_is_not_asked_again(monkeypatch):

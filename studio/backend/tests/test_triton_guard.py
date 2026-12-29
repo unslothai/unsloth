@@ -431,7 +431,6 @@ out(planned = planned, verdicts = verdicts, off = sys.modules["triton"] is None,
 
 _CIRCLE = {
     "compiler/__init__.py": "",
-    # As in Triton: the first build loads the code generator, and it and gluon import each other.
     "compiler/code_generator.py": "import time\ndef flatten(): pass\ntime.sleep(1)\nfrom ..experimental.gluon import language\n",
     "experimental/__init__.py": "",
     "experimental/gluon/__init__.py": "from triton.compiler.code_generator import flatten\n",

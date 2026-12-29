@@ -102,13 +102,12 @@ def _build_driver() -> None:
 
 
 def _load_triton_compiler() -> None:
-    """These modules import each other, so threads whose first kernel builds meet there can fail with a
-    _DeadlockError or ImportError. Call before a load starts its threads."""
+    """Imports Triton's circular compiler modules before threads can deadlock: _DeadlockError is not ImportError."""
     for _ in range(3):
         try:
             import triton.compiler.code_generator  # noqa: F401, PLC0415
             return
-        except Exception as exc:  # noqa: BLE001 - another thread was importing them, or another Triton layout
+        except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise
             logger.debug("Triton's compiler modules did not load: %r", exc)
