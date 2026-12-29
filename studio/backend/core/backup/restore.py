@@ -287,7 +287,13 @@ def _fold_log(database: Path) -> None:
         logger.warning("restore.log_not_folded", error = str(exc))
 
 
-def _keep_left_out(here: Path, restored: Path, staged: Path) -> None:
+def _keep_left_out(
+    here: Path,
+    restored: Path,
+    staged: Path,
+    *,
+    in_skill: bool = False,
+) -> None:
     try:
         entries = list(os.scandir(here))
     except OSError as exc:
@@ -296,8 +302,10 @@ def _keep_left_out(here: Path, restored: Path, staged: Path) -> None:
     for entry in entries:
         place = restored / entry.name
         if not contents.left_out(entry):
-            if entry.is_dir() and place.is_dir():
-                _keep_left_out(Path(entry.path), place, staged)
+            # A folder with only left out files is not in the backup.
+            wanted = place.is_dir() or (in_skill and not os.path.lexists(place))
+            if wanted and entry.is_dir() and not contents.is_junction(entry):
+                _keep_left_out(Path(entry.path), place, staged, in_skill = True)
             continue
         if os.path.lexists(place):
             continue
@@ -308,6 +316,7 @@ def _keep_left_out(here: Path, restored: Path, staged: Path) -> None:
                 shutil.copytree(entry.path, copy, symlinks = True)
             else:
                 shutil.copy2(entry.path, copy, follow_symlinks = False)
+            restored.mkdir(mode = 0o700, parents = True, exist_ok = True)
             os.rename(copy, place)
         except OSError as exc:
             logger.warning("restore.skill_file_not_kept", error = str(exc))

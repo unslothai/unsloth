@@ -337,8 +337,15 @@ def test_what_a_backup_leaves_out_of_a_skill_stays_when_it_is_restored(
     folder = _layout(root, monkeypatch, layout)
     _write(folder / "mine/SKILL.md", b"old")
     _write(folder / "mine/scripts/run.py", b"old")
+    _write(folder / "mine/config/deep/credentials.json", b"old")
     made = _back_up(root)
-    stays = ("mine/.env", "mine/scripts/.git/config", "mine/node_modules/x/index.js")
+    stays = (
+        "mine/.env",
+        "mine/scripts/.git/config",
+        "mine/node_modules/x/index.js",
+        "mine/config/deep/credentials.json",
+    )
+    _write(folder / "mine/added/notes.md", b"new")
     for name in (*stays, "mine/SKILL.md", "later/SKILL.md", "later/.env"):
         _write(folder / name, b"new")
     (folder / "linked").symlink_to(_write(tmp_path / "linked/SKILL.md", b"x").parent)
@@ -348,6 +355,7 @@ def test_what_a_backup_leaves_out_of_a_skill_stays_when_it_is_restored(
     assert (folder / "mine/SKILL.md").read_bytes() == b"old"
     assert all((folder / name).read_bytes() == b"new" for name in stays)
     assert (folder / "linked").is_symlink() and not (folder / "later").exists()
+    assert not (folder / "mine/added").exists()
     kept = Path(result["previous_data"]) / folder.relative_to(root)
     assert (kept / "mine/SKILL.md").read_bytes() == b"new" and (kept / "later/.env").exists()
 
@@ -436,13 +444,14 @@ def test_a_skill_that_changes_does_not_stop_the_backup(root, action):
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason = "needs a file it may not read")
-def test_a_skill_that_cannot_be_read_does_not_stop_the_backup(root):
+@pytest.mark.parametrize("mode", [0, 0o444])
+def test_a_skill_that_cannot_be_read_does_not_stop_the_backup(root, mode):
     _setting("x")
     shared = _skills_folder()
     for name in ("mine/SKILL.md", "mine/private.md", "closed/SKILL.md"):
         _write(shared / name, b"x")
     (shared / "mine/private.md").chmod(0)
-    (shared / "closed").chmod(0)
+    (shared / "closed").chmod(mode)
     try:
         assert _saved_skills(_back_up(root)) == ["mine/SKILL.md"]
     finally:

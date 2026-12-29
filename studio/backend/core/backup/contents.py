@@ -194,6 +194,10 @@ def _walk(
 ) -> Iterator[Source]:
     try:
         entries = sorted(os.scandir(folder), key = lambda entry: entry.name)
+        if skill:
+            # Windows and Mac take Notes and notes for one name: the last one stays, SKILL.md always.
+            entries.sort(key = lambda entry: entry.name == "SKILL.md")
+            entries = {e.name.casefold(): e for e in entries if not left_out(e)}.values()
     except (FileNotFoundError, NotADirectoryError):
         return
     except OSError as exc:
@@ -201,18 +205,19 @@ def _walk(
             raise
         logger.warning("backup.skill_skipped", name = repr(name), error = str(exc))
         return
-    if skill:
-        # Windows and Mac take Notes and notes for one name: the last one stays, SKILL.md always.
-        entries.sort(key = lambda entry: entry.name == "SKILL.md")
-        entries = {e.name.casefold(): e for e in entries if not left_out(e)}.values()
     for entry in entries:
         child = f"{name}/{entry.name}"
         try:
             info = entry.stat(follow_symlinks = False)
         except FileNotFoundError:
             continue
+        except OSError as exc:
+            if not skill:
+                raise
+            logger.warning("backup.skill_skipped", name = repr(child), error = str(exc))
+            continue
         if stat.S_ISDIR(info.st_mode):
-            if not child.endswith("file_history/objects/tmp") and not _is_junction(entry):
+            if not child.endswith("file_history/objects/tmp") and not is_junction(entry):
                 yield from _walk(Path(entry.path), child, skill = skill)
         elif stat.S_ISREG(info.st_mode) and not _is_clutter(entry.name):
             inner = split_account(child)[1]
@@ -231,7 +236,7 @@ def _walk(
             )
 
 
-def _is_junction(entry: os.DirEntry) -> bool:
+def is_junction(entry: os.DirEntry) -> bool:
     check = getattr(entry, "is_junction", None)
     return bool(check and check())
 
