@@ -27,6 +27,8 @@ function harness(perPage: number, { old = false } = {}) {
     asked: [] as string[],
     sent: 0,
     beforeAnswer: undefined as ((request: string) => void) | undefined,
+    /** Holds back answers already made. */
+    slow: undefined as Promise<void> | undefined,
   };
   const digest = (message: Message) => JSON.stringify(message);
   const answer = (body: { messages: Message[] } | null, dated = !old) => {
@@ -50,6 +52,12 @@ function harness(perPage: number, { old = false } = {}) {
     more: rows.length > perPage,
   });
   const authFetch = async (url: string, init?: RequestInit) => {
+    const { slow } = server;
+    const made = respond(url, init);
+    await slow;
+    return made;
+  };
+  const respond = (url: string, init?: RequestInit) => {
     if (init?.method === "DELETE") {
       server.exists = false;
       return answer({ messages: [] });
@@ -189,6 +197,37 @@ test("two reads at once both get the chat", async () => {
   server.messages = [...server.messages.slice(1), { id: "m9", text: "new" }];
   const [one, two] = await Promise.all([read(), read()]);
   assert.deepEqual([one, two], [server.messages, server.messages]);
+});
+
+test("a slower read at the same time leaves the later one with what is stored", async () => {
+  const { server, read } = harness(2);
+  server.messages = chat(5);
+  await read();
+  server.messages = [{ id: "m0", text: "edited" }, ...server.messages.slice(1)];
+  server.revision += 1;
+  let release = () => {};
+  server.slow = new Promise((resolve) => { release = resolve; });
+  const early = read();
+  server.messages = chat(5);
+  server.revision += 1;
+  const late = read();
+  release();
+  assert.equal((await early)[0].text, "edited");
+  assert.deepEqual(await late, chat(5));
+  server.slow = undefined;
+  assert.deepEqual(await read(), chat(5));
+});
+
+test("only the long chats read last are kept", async () => {
+  const { server, read, module } = harness(2);
+  server.messages = chat(5);
+  await read();
+  for (const id of ["t2", "t3", "t4"]) await module.listChatMessages(id);
+  await read();
+  assert.deepEqual(server.asked, ["changed"]);
+  for (const id of ["t5", "t6", "t7", "t8"]) await module.listChatMessages(id);
+  assert.deepEqual(await read(), chat(5));
+  assert.deepEqual(server.asked, ["read", "after m1", "after m3"]);
 });
 
 test("a server without pages, or one that lost the second route, still gives the whole chat", async () => {

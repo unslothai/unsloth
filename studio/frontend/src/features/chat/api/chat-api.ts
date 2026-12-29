@@ -1818,12 +1818,11 @@ type MessagesRead = Pick<MessagesPage, "messages" | "at">;
 
 type HeldMessages = Map<string, { digest: string; message: MessageRecord }>;
 
-/**
- * Chats that took more than one page, so a later read asks only for what changed.
- * An opened chat stays in memory with the same strings, so this adds little to it.
- */
+/** Chats that took more than one page, last read last, so a later read asks only for what changed. */
 const heldByThread = new Map<string, HeldMessages>();
 let heldInSession = 0;
+// An export reads every chat, which would otherwise all stay in memory.
+const MAX_HELD_CHATS = 4;
 
 /** Read in pages, so its server is not an older one. */
 export function isLongChat(threadId: string): boolean {
@@ -1834,6 +1833,13 @@ function hold(messages: HeldMessages, page: MessagesPage): void {
   page.messages.forEach((message, i) => {
     messages.set(message.id, { digest: page.digests?.[i] ?? "", message });
   });
+}
+
+function keepHeld(threadId: string, messages: HeldMessages, session: number): void {
+  if (session !== getAuthSessionEpoch()) return;
+  heldByThread.delete(threadId);
+  heldByThread.set(threadId, messages);
+  if (heldByThread.size > MAX_HELD_CHATS) heldByThread.delete(heldByThread.keys().next().value!);
 }
 
 async function parseMessagesPage<T extends MessagesPage>(response: Response): Promise<T> {
@@ -1879,11 +1885,19 @@ async function readChangedMessages(threadId: string, messages: HeldMessages): Pr
 
 async function readMessages(threadId: string): Promise<MessagesRead> {
   // Another account may have signed in.
-  if (heldInSession !== getAuthSessionEpoch()) heldByThread.clear();
-  heldInSession = getAuthSessionEpoch();
+  const session = getAuthSessionEpoch();
+  if (heldInSession !== session) heldByThread.clear();
+  heldInSession = session;
   const held = heldByThread.get(threadId);
-  const changed = held && (await readChangedMessages(threadId, held));
-  if (changed) return changed;
+  if (held) {
+    // Its own copy: the late answer of another read must not land in this one.
+    const messages = new Map(held);
+    const changed = await readChangedMessages(threadId, messages);
+    if (changed) {
+      keepHeld(threadId, messages, session);
+      return changed;
+    }
+  }
   heldByThread.delete(threadId);
   const query = `?pageBytes=${MESSAGES_PAGE_BYTES}`;
   let page = await fetchMessagesPage(threadId, query);
@@ -1904,7 +1918,7 @@ async function readMessages(threadId: string): Promise<MessagesRead> {
   const read = same
     ? { messages: Array.from(messages.values(), ({ message }) => message), at }
     : await readChangedMessages(threadId, messages);
-  if (read) heldByThread.set(threadId, messages);
+  if (read) keepHeld(threadId, messages, session);
   return read ?? (await fetchMessagesPage(threadId, "")) ?? { messages: [] };
 }
 
@@ -2179,6 +2193,7 @@ export async function clearBackendChats(
     deletedThreadIds?: string[];
     sandboxes_kept?: string[];
   }>(response);
+  heldByThread.clear();
   if (options.notify !== false) {
     notifyChatHistoryUpdated();
   }
