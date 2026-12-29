@@ -6404,8 +6404,12 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put(
             {
                 "type": "error",
-                "error": f"Failed to import embedding libraries: {e}. "
-                "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                "error": failed_import_message(
+                    e,
+                    "Training",
+                    f"Failed to import embedding libraries: {e}. "
+                    "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                ),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
