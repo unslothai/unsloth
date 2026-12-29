@@ -195,6 +195,7 @@ def test_basename_collision_skips_existing_generated_suffix(monkeypatch, tmp_pat
         ("datasets/", ["train/manifest.csv", "audio/a.wav"], ["test/manifest.csv", "test/b.wav"]),
         ("datasets/", ["rows.csv", "train/a.wav", "test/b.wav"], []),
         ("datasets/pre", ["pretrain/a.parquet", "pretest/b.parquet"], []),
+        ("datasets/pre", ["pre/train/a.csv", "pre_extra/c.csv"], ["pre/test/b.csv"]),
         ("datasets/test/", ["test/a.parquet", "test/b.parquet"], []),
         ("datasets/", ["a/x.parquet", "testing/y.parquet"], []),
     ],
