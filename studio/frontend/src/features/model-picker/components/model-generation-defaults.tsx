@@ -67,7 +67,6 @@ const RECOMMENDED: Sampling = {
 type SamplingEdits = SavedSampling & { minPMode?: "custom" | "server-default" };
 type OtherEdits = { prompt?: string; variables?: string; maxTokens?: number; seed?: string };
 
-// A page opened again mid-save waits for it.
 const writing = new Map<string, Promise<void>>();
 
 export function ModelGenerationDefaults({
@@ -86,7 +85,6 @@ export function ModelGenerationDefaults({
   const rememberedEntries = useChatRuntimeStore(
     useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
   );
-  // Per field, so a partial entry cannot hide an alias's fields: the newest pick, else the first id.
   const newest = <K extends keyof PersistedInferenceParams>(key: K) =>
     checkpointIds
       .map((id, i) => ({ value: rememberedEntries[i]?.[key], picked: pickedForModel(id, key) }))
@@ -114,7 +112,6 @@ export function ModelGenerationDefaults({
   );
   const { minPMode = null, ...sampling } = samplingEdits.values;
   const setMinPMode = samplingEdits.field("minPMode")[1];
-  // What Chat files by itself is no newer than an edit here.
   const picked = (key: keyof PersistedInferenceParams) => {
     const latest = newest(key);
     return latest?.picked ? latest.value : undefined;
