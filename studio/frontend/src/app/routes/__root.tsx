@@ -47,6 +47,7 @@ import {
   newChatsStartTemporary,
 } from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
+import { useDesktopFolderPick } from "@/features/chat/hooks/use-desktop-folder-pick";
 import { useGpuMemoryNotice } from "@/features/chat/hooks/use-gpu-memory-notice";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
@@ -86,7 +87,6 @@ import { useTrainingTaskbarProgress } from "@/features/training/hooks/use-traini
 import { useTrainingUnloadGuard } from "@/features/training/hooks/use-training-unload-guard";
 import { TransformersUpgradeDialog } from "@/features/transformers-upgrade";
 import { LlmCompressorConsentDialog } from "@/features/export/components/llm-compressor-consent-dialog";
-import { useNativePathLeasesSupported } from "@/features/native-intents";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useTypeToActivate } from "@/hooks/use-type-to-activate";
@@ -668,7 +668,7 @@ function RootLayout() {
     enabled: routeShortcutEnabled,
   });
 
-  const pathLeasesSupported = useNativePathLeasesSupported();
+  const pickFolder = useDesktopFolderPick();
   const openingFolder = useOpeningFolder();
   const sidebarMounted = useShortcutAvailable("toggleSidebar", hasAppMenus);
   const findMounted = useShortcutAvailable("findInPage", hasAppMenus);
@@ -695,9 +695,9 @@ function RootLayout() {
       ? () => startNewChat({ incognito: true, standalone: true })
       : null,
     "open-folder":
-      routeShortcutEnabled && pathLeasesSupported && !openingFolder
+      routeShortcutEnabled && pickFolder && !openingFolder
         ? () =>
-            void openFolderAsProject().then((project) => {
+            void openFolderAsProject(pickFolder).then((project) => {
               if (!project) return;
               const chatRuntime = useChatRuntimeStore.getState();
               chatRuntime.setActiveThreadId(null);
