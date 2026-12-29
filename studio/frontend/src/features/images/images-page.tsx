@@ -682,6 +682,15 @@ import {
   withEngineChoice,
 } from "./lib/engine-choice";
 import {
+  SD_CPP_ARGS_HINT,
+  SD_CPP_ARGS_LABEL,
+  SD_CPP_ARGS_PLACEHOLDER,
+  readSdCppArgs,
+  sdCppArgsField,
+  sdCppArgsShown,
+  withSdCppArgs,
+} from "./lib/sd-cpp-args";
+import {
   canVaryImage,
   DEFAULT_SD_CONTROLS,
   FALLBACK_VARY_STRENGTH,
@@ -1772,6 +1781,7 @@ type LoadAdvanced = Pick<
   | "vae_file"
   | "engine"
   | "allow_oversized_load"
+  | "sd_cpp_args"
 >;
 
 function openImageLabel(t: ReturnType<typeof useT>, prompt: string): string {
@@ -1875,6 +1885,9 @@ export function ImagesPage({
   const [guidance, setGuidance] = useState(DEFAULT_GEN.guidance);
   const [samplerChoices, setSamplerChoices] = useState(readSamplerChoices);
   const [engineChoices, setEngineChoices] = useState(readEngineChoices);
+  const [sdCppArgsByModel, setSdCppArgsByModel] = useState(readSdCppArgs);
+  const [sdCppArgsText, setSdCppArgsText] = useState("");
+  const [sdCppArgsSeed, setSdCppArgsSeed] = useState<string | null>(null);
   const [enhanceChoices, setEnhanceChoices] = useState(readEnhanceChoices);
   // family "" (set before any load) applies to the next family loaded.
   const [enhanceOverrideState, setEnhanceOverrideState] = useState<{ family: string; on: boolean } | null>(null);
@@ -4080,6 +4093,28 @@ export function ImagesPage({
   useEffect(() => {
     engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus };
   }, [loadedEngineKey, engineChoice, engineChoices, engineForced, engineStatus]);
+  // Seeded once per loaded model, so typing is not overwritten by the next status poll.
+  if (sdCppArgsSeed !== loadedEngineKey) {
+    setSdCppArgsSeed(loadedEngineKey);
+    setSdCppArgsText(sdCppArgsShown(sdCppArgsByModel, loadedEngineKey, status?.sd_cpp_args));
+  }
+  const sdCppArgsSelection = useRef({ key: loadedEngineKey, text: sdCppArgsText, stored: sdCppArgsByModel });
+  useEffect(() => {
+    sdCppArgsSelection.current = { key: loadedEngineKey, text: sdCppArgsText, stored: sdCppArgsByModel };
+  }, [loadedEngineKey, sdCppArgsText, sdCppArgsByModel]);
+  const changeSdCppArgs = useCallback(
+    (text: string) => {
+      setSdCppArgsText(text);
+      setSdCppArgsByModel((all) => withSdCppArgs(all, loadedEngineKey, text));
+    },
+    [loadedEngineKey],
+  );
+  const sdCppArgsFor = useCallback((repoId: string, filename?: string | null) => {
+    if (!sendsEngine(undefined, filename)) return undefined;
+    const { key, text, stored } = sdCppArgsSelection.current;
+    const target = engineModelKey(repoId, filename);
+    return sdCppArgsField(target && target === key ? text : stored[target]);
+  }, []);
   const engineFor = useCallback(
     (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) => {
       if (!sendsEngine(opts.kind, opts.filename)) return undefined;
@@ -4200,10 +4235,12 @@ export function ImagesPage({
           return files.length > 0 ? files : undefined;
         })(),
         vae_file: vaeFile.trim() || undefined,
+        sd_cpp_args: sdCppArgsFor(repoId, file?.filename),
       };
     },
     [
       bakedLorasFor,
+      sdCppArgsFor,
       cpuOffload,
       speedMode,
       precisionFor,
@@ -4344,6 +4381,7 @@ export function ImagesPage({
           loras: bakeLoras.length > 0 ? bakeLoras : undefined,
           gpu_ids: advanced.gpu_ids,
           allow_oversized_load: advanced.allow_oversized_load,
+          sd_cpp_args: advanced.sd_cpp_args,
           ...componentFiles,
         });
         const answer = await startRequest;
@@ -5144,6 +5182,7 @@ export function ImagesPage({
       familyOverride,
       selectedGpu,
       engineChoice,
+      sdCppArgsText,
       textEncoderFiles,
       vaeFile,
     },
@@ -6880,6 +6919,19 @@ export function ImagesPage({
           onChange={(v) => setEngineChoice(v as EngineChoice)}
           options={engineOptionsFor(status)}
         />
+      )}
+      {!external && engineSelectVisible(status) && (
+        <PanelField label={SD_CPP_ARGS_LABEL} hint={SD_CPP_ARGS_HINT}>
+          <Input
+            aria-label={SD_CPP_ARGS_LABEL}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={SD_CPP_ARGS_PLACEHOLDER}
+            value={sdCppArgsText}
+            onChange={(e) => changeSdCppArgs(e.target.value)}
+            className="h-9 font-mono text-xs"
+          />
+        </PanelField>
       )}
       <PanelSelect
         label="When you pick a model"
