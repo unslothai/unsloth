@@ -26,6 +26,7 @@ async function openPage() {
   const sites = (await import(`../src/features/chat/utils/typed-sites.ts?page=${++pages}`)) as TypedSites;
   sites.watchPastes();
   Reflect.deleteProperty(globalThis, "document");
+  const composer = { matches: () => true };
   const send = (text: string) => {
     const message = { role: "user", content: [{ type: "text", text }], metadata: { custom: {} as Record<string, unknown> } };
     sites.markTypedSites(message);
@@ -34,20 +35,20 @@ async function openPage() {
   return {
     ...sites,
     send,
-    paste(text: string) {
-      listeners.paste({ clipboardData: { getData: () => text.replace(/\n/g, "\r\n") } });
+    paste(text: string, target = composer) {
+      listeners.paste({ target, clipboardData: { getData: () => text.replace(/\n/g, "\r\n") } });
       return text;
     },
     drop(text: string) {
-      listeners.drop({ dataTransfer: { getData: () => text } });
+      listeners.drop({ target: composer, dataTransfer: { getData: () => text } });
       return text;
     },
     cut(value: string, selectionStart = 0, selectionEnd = value.length) {
-      listeners.cut({ target: { value, selectionStart, selectionEnd } });
+      listeners.cut({ target: { ...composer, value, selectionStart, selectionEnd } });
       return value.slice(selectionStart, selectionEnd);
     },
     type(text: string) {
-      for (const data of text) listeners.input({ inputType: "insertText", data });
+      for (const data of text) listeners.input({ target: composer, inputType: "insertText", data });
       return text;
     },
     asks: (host: string, text: string) => !sites.userTypedHost(host, [send(text)]),
@@ -136,6 +137,12 @@ test("formatted text asks for the links it brings", async () => {
   assert.equal(page.asks("example.com", `${markdown}\n\nWhat is there?`), true);
   page.notePastedText("[Example](https://example.org/docs)", "https://example.org/docs");
   assert.equal(page.asks("example.org", "[Example](https://example.org/docs) what is this?"), false, "one address, named by its page");
+});
+
+test("pasting in Search does not change how chat handles a single address", async () => {
+  const page = await openPage();
+  page.paste("Read: https://example.com", { matches: () => false });
+  assert.equal(page.asks("example.com", `Read: ${page.paste("https://example.com")}`), false);
 });
 
 test("an address pasted alone counts as typed", async () => {

@@ -12,7 +12,6 @@ const SHORT_MESSAGE_CHARS = 300;
 
 type Address = { site: string; start: number; end: number };
 const outside = new Map<string, Set<string>>();
-/** Typed letter by letter just now, so the same words pasted before no longer count. */
 let byHand = "";
 
 const lines = (text: string) => text.replace(/\r\n?/g, "\n");
@@ -59,10 +58,13 @@ function cameFromOutside(text: string, address: Address): boolean {
 
 export function typedSitesIn(raw: string): string[] | null {
   const text = lines(raw);
-  for (const address of addressesIn(byHand)) {
+  for (const address of outside.size ? addressesIn(byHand) : []) {
+    const known = outside.get(address.site);
+    if (!known) continue;
     for (let size = SIDE_CHARS; size > 0; size--) {
-      for (const key of around(byHand, address, size)) outside.get(address.site)?.delete(key);
+      for (const key of around(byHand, address, size)) known.delete(key);
     }
+    if (!known.size) outside.delete(address.site);
   }
   const addresses = addressesIn(text);
   const typed = new Set<string>();
@@ -81,21 +83,31 @@ export function notePastedText(text: string, plain = text): void {
   noteOutsideText(text, own);
 }
 
+function isPrompt(target: EventTarget | null): target is HTMLTextAreaElement {
+  return (target as Element | null)?.matches?.(
+    ".aui-composer-input, .aui-edit-composer-input, [data-queue-item-id] textarea, textarea[data-chat-prompt]",
+  ) === true;
+}
+
 export function watchPastes(): void {
   if (typeof document === "undefined") return;
   for (const type of ["copy", "cut", "dragstart"]) {
     document.addEventListener(type, ({ target }) => {
-      const { value, readOnly, selectionStart, selectionEnd } = target as HTMLTextAreaElement;
+      copied = null;
+      if (!isPrompt(target)) return;
+      const { value, readOnly, selectionStart, selectionEnd } = target;
       if (!value || readOnly || selectionStart === selectionEnd) return;
       copied = { text: value.slice(selectionStart, selectionEnd), typed: typedSitesIn(value) ?? [] };
     }, true);
   }
   document.addEventListener("input", (event) => {
+    if (!isPrompt(event.target)) return;
     const { inputType, data } = event as InputEvent;
     byHand = inputType === "deleteContentBackward" ? byHand.slice(0, -1) : data?.length === 1 ? byHand + data : "";
   }, true);
   for (const type of ["paste", "drop"]) {
     document.addEventListener(type, (event) => {
+      if (!isPrompt(event.target)) return;
       const data = (event as ClipboardEvent).clipboardData ?? (event as DragEvent).dataTransfer;
       notePastedText(data?.getData("text/plain") ?? "");
     }, true);
@@ -116,8 +128,8 @@ export function markTypedSites(message: SentMessage): void {
   if (sites && message.metadata?.custom) message.metadata.custom.typedSites = sites;
 }
 
-/** Messages from before the mark count as typed when they are one short line. */
 function typedSitesOf(message: SentMessage): string[] {
+  if (message.role !== "user") return [];
   const marked = message.metadata?.custom?.typedSites;
   if (Array.isArray(marked)) return marked;
   const text = textOf(message);
@@ -129,5 +141,6 @@ export function noteSentMessage(message: SentMessage): void {
 }
 
 export function userTypedHost(host: string, messages: readonly SentMessage[]): boolean {
-  return messages.some((message) => typedSitesOf(message).includes(siteOf(host)));
+  const site = siteOf(host);
+  return messages.some((message) => typedSitesOf(message).includes(site));
 }
