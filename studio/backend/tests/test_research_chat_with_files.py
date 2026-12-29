@@ -463,6 +463,30 @@ def test_a_refused_request_goes_back_to_the_passages(
     assert asked[0] == asked[1]
 
 
+@pytest.mark.parametrize("refused", ["synthesis_audit", "synthesis"])
+def test_a_refused_request_also_leaves_the_added_passages_out(research_home, monkeypatch, refused):
+    rules = [f"Rule {n}. " + "word " * 780 for n in range(15)]
+    _add_file()
+
+    def refuse(phase, messages):
+        if phase == refused and WHOLE in messages[-1]["content"]:
+            raise RuntimeError("context exceeded")
+
+    prompts, _, _ = _run(
+        monkeypatch,
+        65_536,
+        {**THREAD, "project_id": "project-1"},
+        _found("policy.pdf", rules, 15),
+        refuse = refuse,
+        spread = True,
+    )
+
+    first, again = (
+        messages[-1]["content"].split("### Passages found")[1] for messages in prompts[refused]
+    )
+    assert len(first) > 28_000 > 19_500 > len(again) > 17_000
+
+
 @pytest.mark.parametrize("limit, line", [(0, ""), (900, "\n\n" + LINE.format("`lease.pdf`"))])
 def test_a_limit_the_owner_set_is_kept(research_home, monkeypatch, limit, line):
     _add_file()
