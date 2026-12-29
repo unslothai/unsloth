@@ -24002,8 +24002,7 @@ class VideoBackend:
 
         state = self._state
         supported, modular = _video_family_capabilities(
-            detect_device = state is not None
-            or (hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set())
+            detect_device = state is not None or (hw.DEVICE is not None and hw.torch_was_asked())
         )
         if state is None:
             return {

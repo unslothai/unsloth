@@ -72,6 +72,31 @@ test("idle health keeps capabilities unknown and preserves the first real detect
   assert.equal(state.isTrainUnavailable(), false);
 });
 
+test("only a hardware page also asks for the PyTorch import", async () => {
+  reset();
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  await fetchDeviceType({ force: true, confirmTorch: true });
+  assert.deepEqual(urls, ["/api/health?detect_hardware=true&confirm_torch=true", "/api/health"]);
+});
+
+test("a verdict that PyTorch has not confirmed is read again until it has", async (t) => {
+  reset();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    t.mock.timers.tick(1000);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const refused = { ...GPU, chat_only: true, chat_only_reason: "detection_failed" };
+  replies = [{ ...GPU, torch_unconfirmed: true }, { ...GPU, torch_unconfirmed: true }, refused];
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), false);
+  await settle();
+  await settle();
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+  await settle();
+  assert.equal(urls.length, 3);
+});
+
 test("explicit detection bypasses a cached platform and honours an unsupported result", async () => {
   reset();
   usePlatformStore.setState({ fetched: true, detectionDeferred: true, chatOnly: false });
@@ -170,7 +195,7 @@ test("the real route guard keeps hover preloads cold and starts detection on nav
   assert.equal(noted, 0, "a hover is not a visit");
   replies = [GPU];
   await beforeLoad({ location: { pathname: "/studio" }, preload: false });
-  assert.deepEqual(urls, ["/api/health", "/api/health?detect_hardware=true"]);
+  assert.deepEqual(urls, ["/api/health", "/api/health?detect_hardware=true&confirm_torch=true"]);
   assert.equal(noted, 1);
   assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true, "a cold page opens before the check answers");
   await new Promise((resolve) => setTimeout(resolve, 20));

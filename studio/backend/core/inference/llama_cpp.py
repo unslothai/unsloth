@@ -44,6 +44,7 @@ from utils.rocm_pal_env import (
     strip_copy_serialize_default,
 )
 from utils import binary_scan as _binary_scan
+from utils.hardware.torch_facts import torch_facts as _torch_facts
 from utils.utils import hf_env_offline
 import shutil
 import signal
@@ -29982,7 +29983,7 @@ class LlamaCppBackend:
     def _active_gpu_visibility_mask() -> Optional[str]:
         """The raw visibility mask, so a caller can tell no mask from an unmappable one."""
         try:
-            import torch
+            torch = _torch_facts()
 
             # Must match _emit_child_gpu_visibility's ROCm detection, else the child re-exposes hidden GPUs.
             is_rocm = LlamaCppBackend._torch_is_rocm(torch)
@@ -30067,7 +30068,7 @@ class LlamaCppBackend:
     def _child_runtime_is_hip(env: Optional[Mapping[str, str]] = None) -> bool:
         """True for a ROCm torch, or a HIP-only build under a HIP / ROCR mask whatever other torch is installed."""
         try:
-            import torch as _torch
+            _torch = _torch_facts()
             if LlamaCppBackend._torch_is_rocm(_torch):
                 return True
         except Exception:  # noqa: BLE001 - no torch is the chat-only case
@@ -30357,7 +30358,7 @@ class LlamaCppBackend:
     def _host_torch_is_rocm() -> bool:
         """False when torch is missing or unreadable."""
         try:
-            import torch
+            torch = _torch_facts()
             return LlamaCppBackend._torch_is_rocm(torch)
         except Exception:
             return False
@@ -30573,7 +30574,7 @@ class LlamaCppBackend:
     def _rocm_classification_answered() -> bool:
         """Page-lock skip may treat no APU and could-not-tell alike; loader choice may not."""
         try:
-            import torch
+            torch = _torch_facts()
 
             if not LlamaCppBackend._torch_is_rocm(torch):
                 return False
@@ -30594,7 +30595,7 @@ class LlamaCppBackend:
     @staticmethod
     def _rocm_large_apu_gpu_ids() -> set[int]:
         try:
-            import torch
+            torch = _torch_facts()
 
             unified = LlamaCppBackend._rocm_unified_memory_gpu_ids()
             if not unified:
@@ -30624,7 +30625,7 @@ class LlamaCppBackend:
     def _rocm_unified_memory_gpu_ids() -> set[int]:
         """PHYSICAL ids of visible ROCm APUs, classified by the training worker so both paths agree."""
         try:
-            import torch
+            torch = _torch_facts()
 
             if not LlamaCppBackend._torch_is_rocm(torch):
                 return set()
@@ -30656,7 +30657,7 @@ class LlamaCppBackend:
     def _rocm_selected_pool_mib(gpu_indices = None) -> Optional[int]:
         """Combined carve-out MiB of selected APUs, or None if any device is not one (ggml's is global)."""
         try:
-            import torch
+            torch = _torch_facts()
 
             if not LlamaCppBackend._torch_is_rocm(torch):
                 return None
@@ -30717,7 +30718,7 @@ class LlamaCppBackend:
         """Lowercased base gfx arch per physical id; alternate SDK attr spellings keep the gate from failing open."""
         arch_by_id: dict[int, str] = {}
         try:
-            import torch
+            torch = _torch_facts()
 
             if not LlamaCppBackend._torch_is_rocm(torch):
                 return arch_by_id
@@ -31012,7 +31013,7 @@ class LlamaCppBackend:
         if cached is not None:
             return set(cached)
         try:
-            import torch
+            torch = _torch_facts()
 
             if LlamaCppBackend._torch_is_rocm(torch):
                 return set()
@@ -31343,7 +31344,7 @@ class LlamaCppBackend:
                 return bool(gpu_indices) and all(_i in integrated for _i in gpu_indices)
             visible = LlamaCppBackend._resolve_visible_physical_ids()
             if visible is None:
-                import torch
+                torch = _torch_facts()
                 visible = list(range(torch.cuda.device_count()))
             return bool(visible) and all(_i in integrated for _i in visible)
         except Exception:
@@ -31422,7 +31423,7 @@ class LlamaCppBackend:
         """True iff every selected NVIDIA GPU name matches pattern; need_torch=False also works without CUDA torch."""
         try:
             if need_torch:
-                import torch
+                torch = _torch_facts()
                 if getattr(torch.version, "hip", None) is not None:
                     return False  # ROCm reuses torch.cuda.*; not a CUDA part
                 if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
@@ -31936,7 +31937,7 @@ class LlamaCppBackend:
         if gpu_indices is not None:
             return len(gpu_indices)
         try:
-            import torch
+            torch = _torch_facts()
             if hasattr(torch, "cuda") and torch.cuda.is_available():
                 return torch.cuda.device_count()
         except Exception:
@@ -32678,7 +32679,7 @@ class LlamaCppBackend:
     def _rocm_hip_is_reachable() -> bool:
         """amd-smi may list cards HIP cannot open, e.g. without /dev/kfd."""
         try:
-            import torch
+            torch = _torch_facts()
             return bool(hasattr(torch, "cuda") and torch.cuda.is_available())
         except Exception:
             return False
@@ -32687,7 +32688,7 @@ class LlamaCppBackend:
     def _rocm_hip_device_count() -> int:
         """HIP's count is what the child sees; amd-smi reads the whole host."""
         try:
-            import torch
+            torch = _torch_facts()
             if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
                 return 0
             return int(torch.cuda.device_count())
@@ -32698,7 +32699,7 @@ class LlamaCppBackend:
     def _rocm_counts_unsized_discrete_gpu(binary: Optional[str]) -> bool:
         """True when a covered discrete ROCm card exists but its memory is unknown, so --fit sizes the context."""
         try:
-            import torch
+            torch = _torch_facts()
 
             if not LlamaCppBackend._torch_is_rocm(torch):
                 return False
@@ -32749,7 +32750,7 @@ class LlamaCppBackend:
         """get_device_properties creates no HIP context."""
         totals: dict[int, int] = {}
         try:
-            import torch
+            torch = _torch_facts()
 
             if not LlamaCppBackend._torch_is_rocm(torch):
                 return totals
@@ -32799,7 +32800,7 @@ class LlamaCppBackend:
     ) -> list[tuple[int, int, int]]:
         """Uses amd-smi to avoid leaking a HIP context; [] when it cannot answer reliably."""
         try:
-            import torch
+            torch = _torch_facts()
             if not LlamaCppBackend._torch_is_rocm(torch):
                 return []
         except Exception:
@@ -33151,7 +33152,7 @@ class LlamaCppBackend:
                 return _reason("the Vulkan probe reported no device")
 
             try:
-                import torch
+                torch = _torch_facts()
             except Exception:  # noqa: BLE001
                 return _reason(f"torch is not importable, so no GPU could be enumerated{mask_note}")
             if not hasattr(torch, "cuda") or not torch.cuda.is_available():
@@ -33336,7 +33337,7 @@ class LlamaCppBackend:
         ):
             return None
         try:
-            import torch
+            torch = _torch_facts()
             if torch.cuda.device_count() != len(tokens):
                 return None
             ids = [int(i) for i in gpu_indices]
@@ -33597,7 +33598,7 @@ class LlamaCppBackend:
         binary: Optional[str], for_llama_server: bool
     ) -> list[tuple[int, int, int]]:
         try:
-            import torch
+            torch = _torch_facts()
         except Exception as e:
             # No torch (chat-only) or a broken native lib: not a read failure, #22093's inventory covers it.
             if not isinstance(e, ImportError):
@@ -33781,7 +33782,7 @@ class LlamaCppBackend:
         ):
             return []
         try:
-            import torch
+            torch = _torch_facts()
 
             binary = binary or LlamaCppBackend._find_llama_server_binary()
             if not binary or "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
@@ -33873,7 +33874,7 @@ class LlamaCppBackend:
         if not binary or "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
             return []
         try:
-            import torch
+            torch = _torch_facts()
             if LlamaCppBackend._torch_is_rocm(torch):
                 return []
         except Exception:  # noqa: BLE001 - no torch at all is the case this serves

@@ -105,6 +105,8 @@ function shouldKeepAuthoritativePlatform(force?: boolean): boolean {
 
 const HARDWARE_DETECT_WAIT_MS = 5000;
 const HARDWARE_DETECT_POLL_MS = 200;
+const TORCH_CONFIRM_POLL_MS = 1000;
+let torchConfirmTimer: ReturnType<typeof setTimeout> | null = null;
 let hardwareWaitSpent = false;
 
 export function forgetMeasuredVerdict(): void {
@@ -161,6 +163,8 @@ function readAuthToken(): string | null {
 export async function fetchDeviceType(options?: {
   force?: boolean;
   detectHardware?: boolean;
+  /** Also import PyTorch, which detection on its own avoids where it can. */
+  confirmTorch?: boolean;
 }): Promise<DeviceType> {
   const { fetched } = usePlatformStore.getState();
   if (fetched && !options?.force && !options?.detectHardware)
@@ -219,7 +223,7 @@ export async function refreshToolCallsPaused(): Promise<void> {
 }
 
 async function readHealth(
-  options: { force?: boolean; detectHardware?: boolean } | undefined,
+  options: { force?: boolean; detectHardware?: boolean; confirmTorch?: boolean } | undefined,
   knownToken?: string | null,
 ): Promise<DeviceType> {
   const generation = backendGeneration;
@@ -233,7 +237,9 @@ async function readHealth(
     let detectionDeferred = false;
     // Only an authed, explicit visit may probe cold hardware.
     const healthUrl = apiUrl(
-      options?.detectHardware && token ? "/api/health?detect_hardware=true" : "/api/health",
+      options?.detectHardware && token
+        ? `/api/health?detect_hardware=true${options.confirmTorch ? "&confirm_torch=true" : ""}`
+        : "/api/health",
     );
     let res = await fetch(healthUrl, { headers });
     while (res.ok && Date.now() < deadline) {
@@ -266,6 +272,7 @@ async function readHealth(
         cpu_training?: boolean;
         mlx_inference?: boolean;
         hardware_detecting?: boolean;
+        torch_unconfirmed?: boolean;
         cloudflare_url?: string | null;
         server_url?: string | null;
         secure?: boolean;
@@ -362,6 +369,13 @@ async function readHealth(
         detectionDeferred: isDetectionDeferred(data),
         deviceTypeReported: data.device_type !== undefined || keepPlatform,
       });
+      // The import still running can turn this verdict around, e.g. when Windows blocks PyTorch.
+      if (options?.confirmTorch && data.torch_unconfirmed && torchConfirmTimer === null) {
+        torchConfirmTimer = setTimeout(() => {
+          torchConfirmTimer = null;
+          void fetchDeviceType({ detectHardware: true, confirmTorch: true }).catch(() => undefined);
+        }, TORCH_CONFIRM_POLL_MS);
+      }
       return deviceType;
     }
   } catch {

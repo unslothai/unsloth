@@ -8,6 +8,8 @@ import importlib.util
 import os
 import sys
 
+from utils.code_integrity import smart_app_control_is_on
+
 # Each has a Python version or a fallback in the package that imports it.
 _OPTIONAL = (
     "watchfiles",
@@ -20,10 +22,13 @@ _OPTIONAL = (
 on_first_use = False
 
 
-def skip_optional_native_parts(platform: str = sys.platform) -> None:
-    """Call before the first of them is imported."""
+def skip_optional_native_parts(platform: str = sys.platform, sac: bool | None = None) -> None:
+    """Call before the first of them is imported. A full install keeps them unless Windows checks them."""
     global on_first_use
-    if platform != "win32" or importlib.util.find_spec("torch") is not None:
+    if platform != "win32":
+        return
+    sac = smart_app_control_is_on() if sac is None else sac
+    if not sac and importlib.util.find_spec("torch") is not None:
         return
     on_first_use = True
     for name in _OPTIONAL:

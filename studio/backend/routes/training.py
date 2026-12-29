@@ -2493,6 +2493,9 @@ def _background_video_generation_active() -> bool:
 
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
     await asyncio.to_thread(_refuse_training_without_torch)
+    from utils.hardware import hardware
+
+    await asyncio.to_thread(hardware.confirm_torch)
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
     _validate_grpo_request(request)
     _validate_preference_request(request)

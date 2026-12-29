@@ -449,6 +449,7 @@ export const Route = createRootRoute({
     const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
+      confirmTorch: true,
     });
     // Cold checks take seconds, so these pages open at once and wait for the check themselves.
     const opensCold =
