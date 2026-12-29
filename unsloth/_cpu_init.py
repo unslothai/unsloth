@@ -697,10 +697,12 @@ class FastLanguageModel(FastCPUModel):
         handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         _drop_cpu_offload_kwargs(kwargs, "from_pretrained")
         try:
-            return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+            model, tokenizer = _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
             _raise_if_transformers_too_old(error, handling)
             raise
+        _cpu_declare_own_mean_loss(model)
+        return model, tokenizer
 
     @staticmethod
     @seed_default_lora_init
@@ -717,7 +719,36 @@ class FastLanguageModel(FastCPUModel):
         _cpu_skip_checkpointing(model, checkpoint_skip_layers)
         keep_rope_out_of_ddp(model)
         _patch_cpu_mamba_lora(model)
+        _cpu_declare_own_mean_loss(model)  # a model loaded without Unsloth
         return _attach_cpu_lora_gguf(model)
+
+
+def _cpu_declare_own_mean_loss(model):
+    """As apply_accepts_loss_kwargs_fix on a GPU: Trainer takes a forward with **kwargs for one that divides its loss
+    by all accumulated tokens. Gemma 4 (5.5), Gemma 3n and Mamba (4.x) take a plain mean, so nobody divided."""
+    import ast
+    import inspect
+    import textwrap
+
+    head = model.get_base_model() if hasattr(model, "get_base_model") else model
+    if hasattr(head, "accepts_loss_kwargs"):
+        return
+    try:
+        forward = ast.parse(textwrap.dedent(inspect.getsource(type(head).forward))).body[0]
+    except Exception:
+        return
+    own_mean = False
+    for call in (node for node in ast.walk(forward) if isinstance(node, ast.Call)):
+        name = getattr(call.func, "attr", getattr(call.func, "id", ""))
+        if "loss" not in name.lower() and name != "cross_entropy":
+            continue
+        if any(keyword.arg in (None, "num_items_in_batch") for keyword in call.keywords):
+            return
+        own_mean = own_mean or name in ("CrossEntropyLoss", "cross_entropy", "loss_function")
+    if own_mean:
+        # Marked as a guess, so apply_accepts_loss_kwargs_fix decides again when it runs.
+        head.__dict__["accepts_loss_kwargs"] = False
+        head.__dict__["_unsloth_guessed_accepts_loss_kwargs"] = False
 
 
 @loads_without_network
