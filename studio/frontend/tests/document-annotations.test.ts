@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   annotationsContentText,
   annotationsOfFile,
+  copyableAnnotationsText,
   createAnnotationsFile,
   isAnnotationsContent,
   parseAnnotationsContent,
@@ -27,6 +28,19 @@ test("a sent message's annotations read back as they were made", () => {
   const parsed = parseAnnotationsContent(text);
   assert.equal(parsed?.file, "Copy of  NVIDIA  Asks.docx");
   assert.deepEqual(parsed?.items, annotations.items);
+});
+
+test("Copy pairs each selected passage with its comment, without prompt instructions", () => {
+  const text = annotationsContentText({
+    file: "", chat: true,
+    items: [
+      { quote: "line one\nline two", request: "Keep both" },
+      { quote: "", request: "Another comment" },
+      { quote: "Context", request: "" },
+    ],
+  });
+  assert.equal(copyableAnnotationsText(text), "> line one\n> line two\nKeep both\n\nAnother comment\n\n> Context");
+  assert.equal(copyableAnnotationsText("<attachment name=notes.txt>\nbody\n</attachment>"), "");
 });
 
 test("other attachments are not taken for annotations", () => {

@@ -172,6 +172,20 @@ ATTACHMENTS = [
 ]
 
 
+@pytest.mark.parametrize("prompt", [[], [{"type": "text", "text": "Apply the edits"}]])
+def test_search_indexes_annotation_comments_without_the_source(client, prompt):
+    text = (
+        '<document_annotations file="source" chat="true">\nInstructions\n'
+        '[{"selection":"quote","request":"Aurora"}, {"selection":"another","request":"Maple"},'
+        ' {"request":"malformed"}]\n</document_annotations>'
+    )
+    attachments = [{"content": [{"type": "text", "text": text}]}]
+    _save("t", ("user", prompt, {"attachments": attachments}))
+    assert _search(client, "aurora", "maple") == [(["t"], []), (["t"], [])]
+    assert _search(client, "quote", "source", "instructions", "malformed") == [([], [])] * 4
+    assert _found(client, "edits") == bool(prompt)
+
+
 def test_the_same_parts_are_searched_as_in_the_page(client):
     _save(
         "t",
@@ -265,5 +279,7 @@ def test_a_stopped_search_reads_no_more_messages(client):
         read.append(content)
         return "needle"
 
-    studio_db.find_terms_in_chats(["needle"], text, "<pasted_text", lambda: bool(read))
+    studio_db.find_terms_in_chats(
+        ["needle"], text, ("<pasted_text", "<document_annotations"), lambda: bool(read)
+    )
     assert len(read) == 1
