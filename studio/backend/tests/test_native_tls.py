@@ -321,7 +321,7 @@ def _run_inline_gate(
         monkeypatch.setenv("UNSLOTH_STUDIO_DESKTOP_OWNER_KIND", owner_kind)
     if flag is not None:
         monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_TLS", flag)
-    child_sys = _types.SimpleNamespace(platform = platform, path = [])
+    child_sys = _types.SimpleNamespace(platform = platform, path = [], modules = {"urllib3": None})
     namespace = {"os": os, "sys": child_sys, "_TRUSTSTORE_VENDOR": "/vendor"}
     exec(native_tls.inline_gate_source(), namespace)
     return calls
