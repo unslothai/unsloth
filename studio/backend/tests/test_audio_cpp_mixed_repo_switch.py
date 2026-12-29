@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import os
 import time
 from types import SimpleNamespace
 
@@ -210,6 +211,7 @@ def test_the_chat_file_is_found_wherever_it_sits(hub, index, chat, voice):  # no
 
 def _file_of_a_chat(index):
     acm.forget()
+    assert acm.resolve(REPO, network = False) is not None
     found = local_model_resolver._resolve_from_index(inf._chat_file_ref(REPO), index())
     return dict(index()[REPO].variant_files)[found[1]]
 
@@ -218,9 +220,11 @@ def test_a_chat_opens_a_file_the_loader_has(hub, index):  # noqa: F811
     old, new = _snapshot(hub, REPO, "b" * 40, main = False), _snapshot(hub, REPO)
     chat = _gguf_bytes(arch = "llama")
     _put(old, "chat-Q4_K_M.gguf", chat)
+    os.utime(old, (1000, 1000))
     _put(new, "chat-Q5_K_M-00001-of-00002.gguf", chat)
     _put(new, "chat-Q6_K.gguf", b"GGUF" + b"\xff" * 64)
     _put(new, "kokoro-F16.gguf", _gguf_bytes(family = "kokoro_tts", spec = {"tasks": ["tts"]}))
+    assert acm.resolve(REPO, network = False) is not None
     assert inf._chat_file_ref(REPO) == REPO
     _put(new, "chat-Q8_0.gguf", chat)
     assert _file_of_a_chat(index) == str(new / "chat-Q8_0.gguf")
