@@ -1849,6 +1849,10 @@ def build_sd_cpp_upscale_command(
     return cmd
 
 
+# The engine keeps a finished clip (40 to 310 MB) for 600 s by itself; Studio fetches it at once.
+COMPLETED_JOB_TTL_S = 60
+
+
 def build_sd_cpp_server_command(
     binary: str,
     files: SdCppModelFiles,
@@ -1914,6 +1918,8 @@ def build_sd_cpp_server_command(
     cmd += with_module_flash_attn([*offload, *speed], binary)
     cmd += placement
     cmd += mmap_flags(binary, extra_args, offload)
+    if sd_cpp_supports_flag(binary, "--completed-ttl-seconds"):
+        cmd += ["--completed-ttl-seconds", str(COMPLETED_JOB_TTL_S)]
     if verbose:
         cmd += ["-v"]
     if extra_args:
