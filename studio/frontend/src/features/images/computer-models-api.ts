@@ -14,6 +14,25 @@ import type { ImageConnections } from "./lib/connected-models";
 
 const COMPUTERS = "/api/inference/images/computers";
 const LOAD_POLL_MS = 1_000;
+/** The computer whose load this tab follows, so that a reload also hears of one that ended meanwhile. */
+const FOLLOWED = "unsloth_images_computer_load";
+
+function followedHere(): string | null {
+  try {
+    return sessionStorage.getItem(FOLLOWED);
+  } catch {
+    return null;
+  }
+}
+
+function follow(providerId: string | null): void {
+  try {
+    if (providerId) sessionStorage.setItem(FOLLOWED, providerId);
+    else sessionStorage.removeItem(FOLLOWED);
+  } catch {
+    // Only a reload in the middle of a load misses it.
+  }
+}
 
 const loadUrl = (providerId: string) => `${COMPUTERS}/load?provider_id=${encodeURIComponent(providerId)}`;
 
@@ -64,6 +83,7 @@ export function useComputerLoad(
   // Until this Unsloth has taken the order there is nothing to follow or to cancel.
   const [asking, setAsking] = useState(false);
   const cancelled = useRef(false);
+  const restoring = useRef(true);
   const [failed, setFailed] = useState<ComputerLoad | null>(null);
   const ended = useRef(onEnd);
   useEffect(() => {
@@ -75,6 +95,7 @@ export function useComputerLoad(
     ended.current(last, connections);
     setFailed(last.phase === "ready" ? null : last);
     setLoad(null);
+    follow(null);
   }, []);
 
   const start = useCallback(
@@ -92,6 +113,9 @@ export function useComputerLoad(
       setLoad(asked);
       setAsking(true);
       cancelled.current = false;
+      restoring.current = false;
+      setKnown(true);
+      follow(providerId);
       authFetch(`${COMPUTERS}/load`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -118,16 +142,38 @@ export function useComputerLoad(
   // After a reload the load goes on there: follow it again.
   const pickedOnMount = useRef(picked);
   useEffect(() => {
-    const providerId = parseExternalModelId(pickedOnMount.current)?.providerId;
+    const followed = followedHere();
+    const providerId = followed ?? parseExternalModelId(pickedOnMount.current)?.providerId;
     if (!providerId) return;
-    void authFetch(loadUrl(providerId))
-      .then(answered)
-      .then((going) => {
-        if (going?.phase === "loading") setLoad((now) => now ?? going);
-      })
-      .catch(() => {})
-      .finally(() => setKnown(true));
-  }, []);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const ask = async () => {
+      let going: ComputerLoad | null = null;
+      try {
+        const response = await authFetch(loadUrl(providerId));
+        if (response.status >= 500) throw new Error(String(response.status));
+        if (response.ok) going = (await response.json()) as ComputerLoad | null;
+      } catch {
+        if (!stopped && restoring.current) timer = setTimeout(ask, LOAD_POLL_MS);
+        return;
+      }
+      if (stopped || !restoring.current) return;
+      restoring.current = false;
+      setKnown(true);
+      if (going?.phase === "loading") {
+        follow(providerId);
+        setLoad(going);
+      } else if (going && followed) {
+        setLoad(going);
+        void finish(going);
+      } else follow(null);
+    };
+    void ask();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [finish]);
 
   useEffect(() => {
     if (load?.phase !== "loading" || asking) return;
