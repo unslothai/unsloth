@@ -1593,10 +1593,12 @@ def _gpt_oss_mxfp4_method(
         name = getattr(model.config, "_name_or_path", None)
         try:
             from unsloth_zoo.saving_utils import determine_base_model_source
+            from ._no_network import cache_with_the_base_of
 
             name = _merge_base_model_name(name, load_in_4bit = False)
             # The merge finds the packed base beside a "-BF16" one by itself.
-            *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
+            with cache_with_the_base_of(model):
+                *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
             if quantized and kind == "mxfp4":
                 return "mxfp4"
             why = f"the base model {name} is not in it"

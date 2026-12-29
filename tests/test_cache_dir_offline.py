@@ -274,3 +274,56 @@ def test_an_offline_merge_reads_the_base_from_cache_dir(caches, monkeypatch, nam
         _fill(default, 32)
     with _no_network.cache_with_the_base_of(model):
         assert constants.HF_HUB_CACHE == str(default)
+
+
+def _offline_model(monkeypatch, other):
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    return SimpleNamespace(
+        config = SimpleNamespace(_name_or_path = NAME, _commit_hash = SHA),
+        _unsloth_hub_cache_dir = str(other),
+    )
+
+
+def test_a_quantized_base_is_written_in_16bit_from_cache_dir(caches, monkeypatch):
+    from unsloth.models import loader_utils, quantized_base_export
+    from unsloth_zoo import saving_utils
+
+    default, other = caches
+    _fill(default, 32, weights = False)
+    _fill(other, 64)
+    seen = []
+
+    def merge(
+        *args,
+        without_adapter = False,
+        **kwargs,
+    ):
+        seen.append(constants.HF_HUB_CACHE)
+
+    monkeypatch.setattr(saving_utils, "merge_and_overwrite_lora", merge)
+    monkeypatch.setattr(loader_utils, "checkpoint_folder_quant_method", lambda folder: "fp8")
+    monkeypatch.setattr(quantized_base_export, "_zoo_decodes", lambda folder: True)
+    monkeypatch.setattr(quantized_base_export, "_export_dtype", lambda model: None)
+    monkeypatch.setattr("unsloth.save._vocab_resized_since_load", lambda model, folder: False)
+    model = _offline_model(monkeypatch, other)
+    assert quantized_base_export.write_base_checkpoint_16bit(model, None, "out")
+    assert seen == [str(other)] and constants.HF_HUB_CACHE == str(default)
+
+
+def test_the_mxfp4_base_is_found_in_cache_dir(caches, monkeypatch):
+    from unsloth import save
+    from unsloth_zoo import saving_utils
+
+    default, other = caches
+    _fill(other, 64)
+
+    def source(name, token = None):
+        found = constants.HF_HUB_CACHE == str(other)
+        return name, True, "", found, "mxfp4" if found else None
+
+    monkeypatch.setattr(saving_utils, "determine_base_model_source", source)
+    monkeypatch.setattr(save, "_is_gpt_oss", lambda model: True)
+    monkeypatch.setattr(save, "_has_expert_lora", lambda model: False)
+    monkeypatch.setattr(save, "PeftModel", SimpleNamespace)
+    assert save._gpt_oss_mxfp4_method(_offline_model(monkeypatch, other), "mxfp4") == "mxfp4"
+    assert constants.HF_HUB_CACHE == str(default)

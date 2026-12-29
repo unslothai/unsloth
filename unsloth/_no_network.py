@@ -297,6 +297,8 @@ def cache_with_the_base_of(model):
     name = getattr(getattr(model, "config", None), "_name_or_path", None)
     if name and constants.HF_HUB_OFFLINE and is_another_cache(folder):
         from .models.loader_utils import _complete_in_cache
+
+        # Weights too: an online load with cache_dir leaves the config alone in the default cache.
         for repo in (_PREQUANTIZED.sub("", name), name):
             if _complete_in_cache(repo):
                 break
