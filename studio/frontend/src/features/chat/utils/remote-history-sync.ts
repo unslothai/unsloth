@@ -56,7 +56,6 @@ function advance(steps: OwnSteps | undefined, from: number): number {
   return at;
 }
 
-// Opened chats stay mounted and watched, so a long session exceeds one request.
 async function fetchRevisions(
   fetchRevision: RemoteHistorySyncDeps["fetchRevision"],
   ids: readonly string[],
