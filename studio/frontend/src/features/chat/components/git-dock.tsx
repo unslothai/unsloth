@@ -163,7 +163,15 @@ function CommitBox({
     const before = message;
     setWriting(controller);
     try {
+      const { activeThreadId, params, activeGgufVariant } = useChatRuntimeStore.getState();
       const { text } = await gitDraft(projectId, choice.listed, signal);
+      const chat = useChatRuntimeStore.getState();
+      if (
+        signal.aborted || chat.modelLoading ||
+        chat.activeThreadId !== activeThreadId ||
+        chat.params.checkpoint !== params.checkpoint ||
+        chat.activeGgufVariant !== activeGgufVariant
+      ) return;
       const reply = await askChatModel(
         WRITE_MESSAGE,
         `<diff>\n${text}\n</diff>\n\n${MESSAGE_ASK}`,

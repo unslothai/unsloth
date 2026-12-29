@@ -361,8 +361,9 @@ test("a left out file pushed past the end of a long list stops a commit of every
   assert.deepEqual(studio.commit().paths, ["one.txt", "two.txt"]);
 });
 
-test("the Git panel writes no message while a model loads, like Enhance prompt", () => {
-  const store = { params: { checkpoint: "external::conn-1::gpt" }, modelLoading: false };
+test("Git suggests only with a ready model in the chat that requested the diff", async () => {
+  const store = { params: { checkpoint: "external::conn-1::gpt" }, modelLoading: false, activeThreadId: "a" };
+  const requests: string[] = [];
   const { GitDock } = loadWithStubs<{ GitDock: (props: object) => StubElement }>(
     new URL("../src/features/chat/components/git-dock.tsx", import.meta.url),
     {
@@ -378,13 +379,18 @@ test("the Git panel writes no message while a model loads, like Enhance prompt",
       "@/lib/open-link": named,
       "@/lib/toast": named,
       "@/lib/utils": { cn: () => "" },
-      "../api/project-git-api": named,
-      "../lib/git-actions": { commitBlock: () => null, syncStep: () => null },
-      "../prompt-enhance": named,
-      "../stores/chat-runtime-store": { useChatRuntimeStore: (pick: (state: object) => unknown) => pick(store) },
+      "../api/project-git-api": { gitDraft: async () => ({ text: "change" }) },
+      "../lib/git-actions": { commitBlock: () => null, syncStep: () => null, draftedMessage: String },
+      "../prompt-enhance": { askChatModel: async () => {
+        requests.push(store.activeThreadId);
+        return "Update";
+      } },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: Object.assign(
+        (pick: (state: object) => unknown) => pick(store), { getState: () => store },
+      ) },
       "./branch-menu": named,
       "./edits": named,
-      "./git-common": { useCommitDrafts: () => "", useGitAction: () => ({}) },
+      "./git-common": { useCommitDrafts: Object.assign(() => "", { setState() {} }), useGitAction: () => ({}) },
       "./git-sign-in": named,
     },
   );
@@ -394,13 +400,20 @@ test("the Git panel writes no message while a model loads, like Enhance prompt",
     for (const node of queue) {
       if (Array.isArray(node)) queue.push(...node);
       const { type, props } = (node ?? {}) as Partial<StubElement>;
-      if (props?.label === "chatExtras.git.suggest") return true;
+      if (props?.label === "chatExtras.git.suggest") return props.onClick as () => void;
       if (typeof type === "function" && type.name === "CommitBox") queue.push(type(props));
       if (props) queue.push(...Object.values(props));
     }
-    return false;
+    return undefined;
   };
-  assert.equal(offered(), true);
+  const suggest = offered();
+  assert.ok(suggest);
+  suggest();
+  await new Promise((resolve) => setImmediate(resolve));
+  suggest();
+  store.activeThreadId = "b";
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, ["a"]);
   store.modelLoading = true;
-  assert.equal(offered(), false);
+  assert.equal(offered(), undefined);
 });

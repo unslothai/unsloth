@@ -24,6 +24,11 @@ type Status = Record<string, unknown>;
 const toastCalls: { kind: string; title: string }[] = [];
 let statuses: { byModel: Record<string, Status>; primary: Status } = { byModel: {}, primary: {} };
 const loads: Record<string, unknown>[] = [];
+const statusReads: (string | undefined)[] = [];
+async function getInferenceStatus(_signal: AbortSignal, model?: string) {
+  statusReads.push(model);
+  return (model && statuses.byModel[model]) || statuses.primary;
+}
 let onLoad: (request: Record<string, unknown>) => void = () => {
   throw new Error("not on disk");
 };
@@ -32,9 +37,7 @@ const { restoreDisplacedChatModel, speakerModelRun } = loadWithStubs<typeof impo
   new URL("../src/features/characters/speaker-model-run.ts", import.meta.url),
   {
     "@/features/chat/api/chat-api": {
-      getInferenceStatus: async (_signal: AbortSignal, model?: string) => {
-        return (model && statuses.byModel[model]) || statuses.primary;
-      },
+      getInferenceStatus,
       loadModel: async (request: Record<string, unknown>, options: { runtime?: string }) => {
         loads.push({ ...request, runtime: options.runtime });
         onLoad(request);
@@ -534,7 +537,7 @@ const { enhancePrompt } = loadWithStubs<typeof import("../src/features/chat/prom
     "zustand/middleware": await import("zustand/middleware"),
     "../../lib/sync-across-windows.ts": { syncAcrossWindows: () => {} },
     "./api/chat-api": {
-      getInferenceStatus: async (_signal: AbortSignal, model?: string) => (model && statuses.byModel[model]) || statuses.primary,
+      getInferenceStatus,
       streamChatCompletions: async function* (request: Record<string, unknown>) {
         rewrites.push(request);
         yield { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] };
@@ -573,7 +576,11 @@ async function rewrittenBy(
 test("Enhance prompt and commit messages use the model the composer names in a 1:1 chat", async () => {
   const diary = turnOf({ diary: { id: GEMMA, variant: "Q8_0" } }, "diary");
   serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
-  for (const pick of [CLOUD, QWEN]) assert.equal(await rewrittenBy(diary, pick), `${GEMMA}:Q8_0`);
+  for (const pick of [CLOUD, QWEN]) {
+    statusReads.length = 0;
+    assert.equal(await rewrittenBy(diary, pick), `${GEMMA}:Q8_0`);
+    assert.deepEqual(statusReads, [undefined, GEMMA]);
+  }
   const writer = turnOf({ writer: { id: OTHER_CLOUD } }, "writer");
   assert.equal(await rewrittenBy(writer, QWEN), OTHER_CLOUD);
   // Side chat's composer names the chat's pick.

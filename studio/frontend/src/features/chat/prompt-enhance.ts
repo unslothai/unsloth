@@ -181,7 +181,7 @@ async function enhanceModel(
   const served =
     speaking?.served ??
     servedCheckpoint(loadedModels, picked, activeGgufVariant);
-  const status = await getInferenceStatus(signal, served || undefined);
+  const status = speaking?.status ?? await getInferenceStatus(signal, served || undefined);
   if (!status.active_model || status.is_audio || status.is_diffusion) {
     throw new PromptEnhanceError("Load a chat model first.");
   }
