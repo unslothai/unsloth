@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._no_network import loads_without_network
 from .._lora_init_seed import seed_default_lora_init
 from .._rope_buffers import keep_rope_out_of_ddp
 import logging
@@ -25,6 +26,7 @@ from .loader_utils import (
     _tokenizer_revision,
     _tokenizer_wants_local_only,
     is_distributed,
+    repos_loaded_instead,
     requested_device_map,
     unmarked_device_map,
 )
@@ -2780,6 +2782,7 @@ class FastSentenceTransformer(FastModel):
         return model
 
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     def from_pretrained(
         model_name,
         max_seq_length = None,
