@@ -59,7 +59,6 @@ def test_hf_inventory_omits_metadata_only_cache(tmp_path, direct_files, extra):
 def test_hf_inventory_omits_model_metadata_probes(tmp_path, direct_files, filename):
     _, snapshot = _repo(tmp_path, direct_files = direct_files, filename = filename)
     if filename == "modules.json":
-        # The embedding picker checks the module list and transformer config before download.
         (snapshot / filename).write_text(
             '[{"type":"sentence_transformers.models.Transformer","path":""}]', encoding = "utf-8"
         )
