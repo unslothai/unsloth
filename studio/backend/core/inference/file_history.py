@@ -203,7 +203,8 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
 def _holds(workdir: str, rel: str, data: Optional[bytes]) -> bool:
     key = _probe(workdir, [rel]).get(rel)
     if key is None or data is None:
-        return key is None and data is None
+        available = os.path.isdir(workdir) and os.access(workdir, os.R_OK | os.X_OK)
+        return key is None and data is None and available
     if key[1] != len(data):
         return False
     try:
