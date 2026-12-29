@@ -51,9 +51,14 @@ def test_a_wrong_request_is_refused_and_leaves_no_hooks(result, family):
     assert got["hooks_left"] == 0
 
 
+def test_the_number_of_names_is_checked_without_pefts_own_check(result):
+    assert result["count_without_peft_check"].startswith("ValueError")
+
+
 def test_generate_runs_without_recorded_graphs_and_cleans_up(result):
-    assert result["during_generate"]["hooks"] > 0
-    assert result["during_generate"]["graphs"] is False
+    during = result["during_generate"]
+    assert during["hooks"] > 0
+    assert during["graphs"] is False and during["compiled_steps"] is False
     assert result["generate_error"] == "RuntimeError: no memory"
     assert result["hooks_after_generate"] == 0
 
