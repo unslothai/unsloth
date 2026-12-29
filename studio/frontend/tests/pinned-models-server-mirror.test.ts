@@ -258,17 +258,23 @@ test("a sync during a drag does not lose the other device's pin", async () => {
   assert.deepEqual(pinned(), server.pinned);
 });
 
+function refuseStorageWrites(t: { after: (fn: () => void) => void }) {
+  const setItem = localStorage.setItem;
+  const restore = () => {
+    localStorage.setItem = setItem;
+  };
+  localStorage.setItem = () => {
+    throw new Error("QuotaExceededError");
+  };
+  t.after(restore);
+  return restore;
+}
+
 test("edits reach the server while the browser storage refuses writes", async (t) => {
   reset();
   const { server } = serve({ pinned: ["a"] });
   await syncPins();
-  const setItem = localStorage.setItem;
-  localStorage.setItem = () => {
-    throw new Error("QuotaExceededError");
-  };
-  t.after(() => {
-    localStorage.setItem = setItem;
-  });
+  refuseStorageWrites(t);
   toggle("b");
   await syncPins();
   assert.deepEqual(server.pinned, ["b", "a"]);
@@ -277,4 +283,19 @@ test("edits reach the server while the browser storage refuses writes", async (t
   toggle("b");
   await syncPins();
   assert.deepEqual(server.pinned, ["remote", "a"]);
+});
+
+test("a pin added while storage refused writes survives a reload once it accepts them", async (t) => {
+  reset();
+  const { server } = serve({ pinned: ["a"] });
+  await syncPins();
+  const acceptWrites = refuseStorageWrites(t);
+  toggle("b");
+  await syncPins();
+  acceptWrites();
+  await syncPins();
+  reload();
+  await syncPins();
+  assert.deepEqual(server.pinned, ["b", "a"]);
+  assert.deepEqual(pinned(), ["b", "a"]);
 });

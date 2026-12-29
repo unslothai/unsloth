@@ -55,6 +55,16 @@ function save(key: string, pins: readonly string[]): boolean {
   }
 }
 
+/** Saves the list first: a stored base newer than its list would read as removals. */
+function saveSynced(list: PinList, pins: readonly string[], base: readonly string[]): boolean {
+  if (save(STORAGE_KEYS[list], pins)) {
+    save(baseKey(list), base);
+    return true;
+  }
+  unsaved.set(baseKey(list), base);
+  return false;
+}
+
 async function request(init?: RequestInit): Promise<Response> {
   // Lazy so stores import where there is no auth module.
   const { authFetch } = await import("@/features/auth");
@@ -108,9 +118,9 @@ async function runSync(): Promise<void> {
       continue;
     }
     for (const { list, pins, base } of sent) {
-      const key = STORAGE_KEYS[list];
       const remote = server[list];
-      const edited = !samePins(read(key), pins);
+      const now = read(STORAGE_KEYS[list]);
+      const edited = !samePins(now, pins);
       if (!remote) {
         // A server that lost the list gets it back once there is no base.
         unsaved.delete(baseKey(list));
@@ -118,16 +128,13 @@ async function runSync(): Promise<void> {
         again ||= edited || base !== null;
       } else if (edited) {
         // The reply covers only what was sent.
-        if (pins) save(baseKey(list), pins);
+        if (now && pins) saveSynced(list, now, pins);
         again = true;
-      } else if (samePins(pins, remote) || save(key, remote)) {
-        // After the list: a base newer than its list would read as removals.
-        save(baseKey(list), remote);
+      } else if (saveSynced(list, remote, remote)) {
         if (!samePins(pins, remote)) restorers[list]?.();
-      } else if (pins) {
+      } else {
         // The page still shows its own list, so that is what later edits start from.
-        unsaved.set(key, pins);
-        unsaved.set(baseKey(list), pins);
+        saveSynced(list, pins ?? [], pins ?? []);
       }
     }
   }
