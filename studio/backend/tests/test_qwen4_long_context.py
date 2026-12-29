@@ -301,7 +301,17 @@ def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, 
     empty, more, rtx40 = (rows[cell] for cell in cells)
     assert [H.flag(r[2], "--ubatch-size") for r in (empty, more, rtx40)] == ["1536", "2048", "2048"]
     assert {H.flag(r[2], "-c") for r in (empty, more, rtx40)} == {"131072"}
-    assert more[0]["env_added"] == empty[0]["env_added"]
+    # Reading ahead is measured at 1536 only.
+    ahead = {
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "LLAMA_MOE_EXPERTS_AT",
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+        "GGML_CUDA_GRAPH_RESERVE_MIB",
+    }
+    at_1536 = empty[0]["env_added"]
+    assert ahead <= at_1536.keys()
+    assert more[0]["env_added"] == {k: v for k, v in at_1536.items() if k not in ahead}
     for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
         assert name in more[0]["env_added"], name
         assert name not in rtx40[0]["env_added"], name

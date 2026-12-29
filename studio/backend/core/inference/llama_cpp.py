@@ -9434,6 +9434,29 @@ def _server_waits_for_a_free_row(bin_path: Optional[str]) -> bool:
     return bool(front) and _files_have_all(front, _preempt.HYBRID_RESTORE_MARKERS)
 
 
+_PASS_PAUSED_ENV = "LLAMA_SERVER_PASS_PAUSED"
+# A new chat with no reply limit writes this much, then waits too; more would slow the writer.
+_PASS_PAUSED_TOKENS = "512"
+_PASS_PAUSED_MODEL = "Qwen3.5-9B-UD-Q4_K_XL.gguf"
+_PASS_PAUSED_CARD_SMS = ((75,), (89,), (120,))  # one Tesla T4 / RTX 20, one RTX 40, one RTX 50
+
+
+def _lets_a_short_chat_pass(
+    cmd: Sequence[str], env: Mapping[str, str], slots: int, measured: Callable[[], bool]
+) -> bool:
+    switch = _moe_switch("UNSLOTH_PASS_PAUSED", env)
+    if (
+        slots < 3
+        or _PASS_PAUSED_ENV in env
+        or switch == "off"
+        or _preempt.args_kv_unified(cmd, env) is False
+        or not (switch == "on" or measured())
+    ):
+        return False
+    front, _ = _llama_link_set(cmd[0])
+    return bool(front) and _files_have_all(front, (_PASS_PAUSED_ENV.encode(),))
+
+
 # q8_0 banded kernel registration string (survives strip); only llama.cpp#399 builds have it.
 _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E")
 # Dense multi-slot reserve (unslothai/llama.cpp#386); b12631-mix has the string but is banded: gate on build.
@@ -19823,6 +19846,79 @@ def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str])
     else:
         timed = env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
     return timed and _qwen4_step_kernels(cmd, env)
+
+
+# Runs after the writing-kernel pass: chosen first, it would drop those kernels; in one pass, it can turn on CPU misses.
+_IQ3_LONG_CHAIN_SWITCH = "UNSLOTH_QWEN4_IQ3_LONG_CHAIN"
+_IQ3_LONG_CHAIN_SETS = (
+    ("LLAMA_MOE_EXPERTS_AT", "1"),
+    ("LLAMA_MOE_PROMPT_CHAIN_LAYER", "1"),
+    (_LM_POOL_ENV, "384"),
+    (_CUDA_GRAPH_RESERVE_ENV, "384"),
+)
+
+
+def _iq3_long_chain(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if (
+        not _is_qwen4_iq3_xxs(cmd)
+        or not _qwen4_step_kernels_12gb_lending(cmd, env)
+        or _extra_args_n_parallel(cmd, env) != 1
+        or _extra_args_spec_draft_n_max(cmd) != 2
+        or _effective_lazy_mode(cmd, env) != "off"
+        or _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) != "3072"
+        or _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) != "1104"
+        or not fit_is_effectively_on(cmd, env)
+        or _LLAMA_MOE_CPU_MISS_ENV in env
+        or any(k in env for k, _ in _IQ3_LONG_CHAIN_SETS)
+        or any(
+            _moe_switch(k) == "off"
+            for k in (
+                "UNSLOTH_MOE_EXPERTS_AT",
+                "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+                _PROMPT_FREE_FLOOR_SWITCH,
+            )
+        )
+    ):
+        return False
+    row = _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _QWEN4_IQ3_12GB_FREE_MIB,
+        384,
+        384,
+        launch = (131072, 1536, "f16", "draft-mtp"),
+        pinned = True,
+    )
+    return _prompt_free_floor_launch(cmd, env, row = row)
+
+
+_IQ3_LONG_CHAIN = _PinOptIn(
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "UNSLOTH_MOE_PROMPT_CHAIN",
+    _LLAMA_LIB_GLOBS,
+    _QWEN4_ARCHS,
+    requires = (
+        *_QWEN4_STEP_KERNELS,
+        _RS_PENDING_FIRST_ENV,
+        _CUDA_GET_ROWS_JOIN_ENV,
+        *_QWEN4_STEP_EXPERT_KERNELS,
+        _MOE_CACHE_IDS_IN_PLACE_ENV,
+        _CUDA_CACHE_ASSIGN_QUICK_ENV,
+    ),
+    when = _iq3_long_chain,
+    sets = _IQ3_LONG_CHAIN_SETS,
+    markers = (
+        _MOE_CACHE_PLACED_MARKER,
+        b"LLAMA_MOE_EXPERTS_AT",
+        b"LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        _LM_POOL_ENV.encode(),
+    ),
+    free_mib = _QWEN4_IQ3_12GB_FREE_MIB,
+    cuda_sms = frozenset({86}),
+    min_link_gbps = _PCIE_4_X8_GBPS,
+    table_in_ram = True,
+    measured_card_only = True,
+)
 
 
 _QWEN4_STEP_CARDS = (
@@ -38757,6 +38853,18 @@ class LlamaCppBackend:
             and not self._llama_server_runs_on_rocm(binary)
         )
 
+    def _short_chat_pass_measured(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+        return (
+            Path(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").name
+            == _PASS_PAUSED_MODEL
+            and _extra_args_n_parallel(cmd, env = env) == 4
+            and _x86_64_linux()
+            and not _is_wsl()
+            and not _args_run_a_draft_context(cmd, env)
+            and self._mtp_draft_gpu_backend(cmd[0]) == "cuda"
+            and tuple(self._cuda_compute_caps().values()) in _PASS_PAUSED_CARD_SMS
+        )
+
     def _reconcile_kv_parking(self, run_cmd: list, env: dict) -> list:
         """Run after every argv rewrite; edits env in place. Parking swaps only, so recompute opt-ins are dropped."""
         cmd = [str(a) for a in run_cmd]
@@ -38777,6 +38885,10 @@ class LlamaCppBackend:
             self._preempt_ram_studio = None
             budget = _preempt.extra_args_preempt_ram(cmd, env)
             parking = budget is not None and budget != 0
+        if not parking and _lets_a_short_chat_pass(
+            cmd, env, slots, lambda: self._short_chat_pass_measured(cmd, env)
+        ):
+            env[_PASS_PAUSED_ENV] = _PASS_PAUSED_TOKENS
         plan = self._kv_resident_plan
         if plan is None:
             return cmd
@@ -46979,6 +47091,26 @@ class LlamaCppBackend:
             link_gbps = _pin_link_gbps,
             table_in_ram = lambda: self._lookup_table_in_ram(cmd, env),
         )
+        if (
+            _CUDA_CACHE_ASSIGN_QUICK_ENV in _set
+            and _moe_switch(_IQ3_LONG_CHAIN_SWITCH) != "off"
+            and margin is None
+            and getattr(self, "_detected_gpu_count", None) == 1
+            and (child_gpu_physical_ids is None or len(child_gpu_physical_ids) == 1)
+        ):
+            if _pin_opt_in_env(
+                _cache_fit_target_argv(cmd, _env, _arch, user_args) or cmd,
+                _env,
+                rows = (_IQ3_LONG_CHAIN,),
+                architecture = _arch,
+                backend = _pin_backend,
+                n_gpus = 1,
+                gpu_free_mib = self._card_class_free_mib(),
+                cuda_sm = _pin_cuda_sm,
+                link_gbps = _pin_link_gbps,
+                table_in_ram = lambda: self._lookup_table_in_ram(cmd, _env),
+            ):
+                logger.info("Qwen4 IQ3: prompt chain with the RTX 30 writing kernels.")
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
         one_key = False
@@ -81100,6 +81232,7 @@ _binary_scan.register(
     *_preempt.KV_RESIDENT_COMMON_MARKERS,
     *_preempt.KV_RESIDENT_SERVER_MARKERS,
     *_preempt.HYBRID_RESTORE_MARKERS,
+    _PASS_PAUSED_ENV.encode(),
     *_LLAMA_CORE_LINK_MARKERS,
     *_preempt.DSV4_PREEMPT_POOL_MARKERS,
     *_preempt.KV_RESIDENT_LIB_MARKERS,
