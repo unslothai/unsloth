@@ -27,8 +27,8 @@ from utils.hardware import hardware
 from ._sparse_file import extend_sparse
 
 BINARY = "/x/llama-server"
-# The default enhancer with its context and buffers.
-ENHANCER_MIB = 5690 + 2560
+# The default enhancer with its context and buffers, as measured on an RTX 3060.
+ENHANCER_MIB = 5690 + 270
 
 
 class _Process:
@@ -153,14 +153,17 @@ def _enhance(host, side = 1024):
 @pytest.mark.parametrize(
     "total, free, layers, stays, warm",
     [
-        (8, 7, None, False, "tight"),
-        (12, 11, 99, False, "tight"),
-        (14, 13, 99, False, "tight"),
+        # 8 GB: it writes the prompt, then leaves.
+        (8, 7, 99, False, "tight"),
+        # 8 GB with other programs on it: one layer runs on the processor.
+        (8, 6, 31, False, "tight"),
+        (12, 10, 99, False, "tight"),
+        (12, 11, 99, True, "tight"),
         (16, 15, 99, True, "started"),
         (24, 23, 99, True, "started"),
         (32, 31, 99, True, "started"),
-        # Held by another program.
-        (24, 6, None, False, "tight"),
+        # Most of it would run on the processor, which takes minutes.
+        (24, 4, None, False, "tight"),
     ],
 )
 def test_one_card(host, vulkan, total, free, layers, stays, warm):
@@ -171,7 +174,7 @@ def test_one_card(host, vulkan, total, free, layers, stays, warm):
 
 
 def test_a_larger_picture_model_needs_more_room(host, tmp_path):
-    host.cards = [(20 * 1024, 19 * 1024)]
+    host.cards = [(20 * 1024, 18 * 1024)]
     host.media.files.diffusion_model = _file(tmp_path, "h3.gguf", 12132)
     assert _enhance(host) == (99, False)
     # The text encoder takes its turn on the card, or stays on the processor.
@@ -191,7 +194,7 @@ def test_a_larger_picture_model_needs_more_room(host, tmp_path):
 
 
 def test_a_larger_picture_needs_more_room(host):
-    host.cards = [(24 * 1024, 23 * 1024)]
+    host.cards = [(24 * 1024, 21 * 1024)]
     assert _enhance(host, 1024) == (99, True)
     assert _enhance(host, 2048) == (99, False)
     host.cards = [(32 * 1024, 31 * 1024)]
@@ -216,13 +219,13 @@ def test_the_processor_keeps_the_server(host):
 
 
 def test_a_chip_that_shares_the_ram(host):
-    host.vulkan, host.cards = True, [(0, 12 * 1024)]
+    host.vulkan, host.cards = True, [(0, 10 * 1024)]
     assert _enhance(host) == (99, False)
     host.cards = [(0, 40 * 1024)]
     assert host.warm() == "started" and _enhance(host) == (99, True)
     # llama-server leaves the chip alone beside a real card.
     host.sidecar.unload()
-    host.cards = [(0, 40 * 1024), (12 * 1024, 11 * 1024)]
+    host.cards = [(0, 40 * 1024), (12 * 1024, 10 * 1024)]
     assert _enhance(host) == (99, False)
 
 
@@ -234,7 +237,7 @@ def test_two_cards_share_the_enhancer(host):
 
 @pytest.mark.parametrize(
     "ram, free, stays, warm",
-    [(16, 10, False, "tight"), (24, 13, False, "tight"), (64, 50, True, "started")],
+    [(16, 10, False, "tight"), (24, 17, True, "started"), (64, 50, True, "started")],
 )
 def test_mac(host, ram, free, stays, warm):
     host.mac = (ram * 1024, free * 1024)
@@ -247,7 +250,7 @@ def test_mac(host, ram, free, stays, warm):
 def test_windows_counts_what_other_programs_hold_on_a_radeon(host, monkeypatch, total):
     # Vulkan reports a free card there, whatever the other processes hold.
     host.vulkan, host.cards = True, [(total, 15 * 1024)]
-    held, asked = 9 * 1024**3, []
+    held, asked = 12 * 1024**3, []
     monkeypatch.setattr(
         llama_cpp, "_windows_amd_others_bytes", lambda card = None: asked.append(card) or held
     )

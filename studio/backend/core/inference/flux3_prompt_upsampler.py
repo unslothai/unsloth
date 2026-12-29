@@ -268,6 +268,8 @@ _REQUEST_TIMEOUT_SECONDS = 600.0
 _NUM_LAYERS = 32
 # KV cache (8 full-attention layers at 16k), recurrent state and compute buffers on top of the weights.
 _GPU_OVERHEAD_MIB = 2560
+# Without PyTorch: the default file took 270 MiB above its size (RTX 3060 through CUDA, Radeon 8060S through Vulkan).
+_MEASURED_OVERHEAD_MIB = 512
 # Qwen3.5-9B f16 KV bytes/token: 8 full-attention layers x 4 KV heads x 256 dims x (K + V) x 2 bytes.
 _KV_BYTES_PER_TOKEN = 8 * 4 * 256 * 2 * 2
 
@@ -278,10 +280,13 @@ def _context_kwargs(context_tokens: Optional[int]) -> dict:
 
 def _overhead_mib(context_tokens: Optional[int] = None) -> float:
     extra = max(0, int(context_tokens or _CONTEXT_TOKENS) - _CONTEXT_TOKENS)
-    return _GPU_OVERHEAD_MIB + extra * _KV_BYTES_PER_TOKEN / (1024 * 1024)
+    base = _MEASURED_OVERHEAD_MIB if torch_free.torch_absent() else _GPU_OVERHEAD_MIB
+    return base + extra * _KV_BYTES_PER_TOKEN / (1024 * 1024)
 
 
 _MIN_GPU_LAYERS = 4
+# Without PyTorch a caption also runs with a few layers on the processor, as on a card of 8 GB.
+_MOST_GPU_LAYERS = 24
 # Unload after a call unless this much accelerator memory stays free, before the DiT denoises.
 _TIGHT_FREE_MIB = 6144
 _TIGHT_FREE_FRACTION = 0.20
@@ -293,6 +298,13 @@ ENV_ALLOW_PARTIAL_OFFLOAD = "UNSLOTH_PROMPT_UPSAMPLER_PARTIAL_OFFLOAD"
 _GENERATE_NEEDS_FULL_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "flux3_prompt_upsampler_generate_needs_full_offload", default = False
 )
+
+
+def _caption_too_slow(layers: Optional[int]) -> bool:
+    """A generate skips the upsampler rather than wait for a caption that runs mostly on the processor."""
+    if not _GENERATE_NEEDS_FULL_OFFLOAD.get() or _partial_offload_allowed():
+        return False
+    return not (torch_free.torch_absent() and (layers or 0) >= _MOST_GPU_LAYERS)
 
 
 def _partial_offload_allowed() -> bool:
@@ -1547,7 +1559,7 @@ class PromptUpsamplerSidecar:
             overhead_mib = _overhead_mib(context_tokens),
         )
         split = not cpu_only and device == "cuda" and free_mib is not None and layers != 99
-        if split and _GENERATE_NEEDS_FULL_OFFLOAD.get() and not _partial_offload_allowed():
+        if split and _caption_too_slow(layers):
             raise UpsamplerUnavailableError(
                 f"{Path(model).name} does not fit in the {free_mib} MiB the image model leaves free on the GPU "
                 f"(-ngl {layers} of {_NUM_LAYERS}); a partly CPU caption takes minutes, so this render skips it. "
@@ -1693,8 +1705,7 @@ class PromptUpsamplerSidecar:
                 if (
                     self.loaded
                     and self._split_on_accelerator
-                    and _GENERATE_NEEDS_FULL_OFFLOAD.get()
-                    and not _partial_offload_allowed()
+                    and _caption_too_slow(self._gpu_layers)
                 ):
                     raise UpsamplerUnavailableError(
                         f"the running server holds only -ngl {self._gpu_layers} of {_NUM_LAYERS} layers on the GPU; "
