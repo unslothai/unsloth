@@ -6563,6 +6563,20 @@ def _chat_revision(conn: sqlite3.Connection, thread_id: str) -> int:
     return row[0] if row else 0
 
 
+class StoredJson(str):
+    """Valid JSON as it is stored: decoding and writing it again costs most of the time of a long chat."""
+
+
+def _chat_message_with_json_content(row: sqlite3.Row) -> dict:
+    text = row["content_json"]
+    # Escapes are longer than their characters: a chat in Chinese would be twice as much to send.
+    start = text[:20_000]
+    if not row["content_valid"] or start.count("\\u") > len(start) // 20:
+        return _chat_message_from_row(row)
+    message = _chat_message_from_row({**dict(row), "content_json": None})
+    return {**message, "content": StoredJson(text)}
+
+
 def list_chat_messages_page(
     thread_id: str, after: Optional[str], max_bytes: int
 ) -> ChatMessagesPage:
@@ -6574,11 +6588,16 @@ def list_chat_messages_page(
         digests: list[str] = []
         size = 0
         # A deleted `after` ends the pages early; the delete also moved the revision.
-        for row in _message_rows_after(conn, thread_id, after):
-            size += _message_bytes(row)
-            if messages and size > max_bytes:
+        for key in _message_rows_after(conn, thread_id, after, "rowid"):
+            if size >= max_bytes:
                 return ChatMessagesPage(messages, digests, True, revision)
-            messages.append(_chat_message_from_row(row))
+            # One by one: a cursor over whole rows also loads the first one of the next page.
+            row = conn.execute(
+                "SELECT *, json_valid(content_json) AS content_valid FROM chat_messages WHERE rowid = ?",
+                (key[0],),
+            ).fetchone()
+            size += _message_bytes(row)
+            messages.append(_chat_message_with_json_content(row))
             digests.append(_message_digest(row))
         return ChatMessagesPage(messages, digests, False, revision)
     finally:
