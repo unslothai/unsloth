@@ -104,7 +104,15 @@ export function CharacterCard({
           {character.name}
         </span>
         {character.assistant && character.creatorNotes.trim() ? (
-          <span className={cn("line-clamp-2 text-ui-12 leading-snug", flat ? "text-muted-foreground" : "text-white/80")}>
+          <span
+            className={cn(
+              "line-clamp-2 min-h-[2lh] text-ui-12 leading-snug transition-opacity",
+              flat ? "text-muted-foreground" : "text-white/80",
+              selecting
+                ? "pr-7"
+                : "not-pointer-coarse:group-hover/char:opacity-0 group-has-[[data-card-action]:focus-visible]/char:opacity-0",
+            )}
+          >
             {character.creatorNotes}
           </span>
         ) : null}
@@ -112,6 +120,7 @@ export function CharacterCard({
       <Checkbox
         checked={selected}
         onCheckedChange={onToggleSelect}
+        data-card-action={true}
         aria-label={t("characters.selectCharacter", { name: character.name })}
         className={cn(
           "absolute bottom-4 right-3 size-6 rounded-full border-2 border-white/90 bg-black/45 text-white shadow-md backdrop-blur-[2px] transition-opacity data-checked:border-white data-checked:bg-white data-checked:text-neutral-900 dark:bg-black/45 dark:data-checked:bg-white [&_svg]:size-4",
@@ -162,6 +171,7 @@ export function CharacterCard({
             size="sm"
             variant="primary"
             onClick={onChat}
+            data-card-action={true}
             // Hidden on touch; the hover color is opaque so the name does not show through.
             className="absolute bottom-3 left-3 rounded-full opacity-0 shadow-md transition-opacity hover:bg-[color-mix(in_oklab,var(--primary),black_12%)] focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden dark:hover:bg-[color-mix(in_oklab,var(--primary),white_12%)]"
           >

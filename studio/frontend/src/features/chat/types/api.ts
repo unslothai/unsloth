@@ -566,6 +566,12 @@ export interface ApiMonitorQueue {
   free: number;
 }
 
+export interface ApiMonitorModel {
+  model: string;
+  context_length?: number | null;
+  queue?: ApiMonitorQueue | null;
+}
+
 export interface ApiMonitorResponse {
   status: "idle" | "ready" | "generating";
   server_time?: number;
@@ -573,6 +579,8 @@ export interface ApiMonitorResponse {
   context_length?: number | null;
   active_requests: number;
   queue?: ApiMonitorQueue | null;
+  /** Can serve while `active_model` is null; older backends omit it. */
+  additional_models?: ApiMonitorModel[];
   /** Only false means disabled; older backends omit it. */
   logging_enabled?: boolean;
   entries: ApiMonitorEntry[];

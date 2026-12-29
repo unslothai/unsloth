@@ -34,6 +34,7 @@ interface ApiMonitorOverlayState {
   autoOpen: boolean;
   focusRequestId: string | null;
   open: () => void;
+  openForTraffic: () => void;
   close: () => void;
   setAutoOpen: (autoOpen: boolean) => void;
   focusRequest: (id: string | null) => void;
@@ -47,8 +48,16 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       autoOpen: true,
       focusRequestId: null,
       open: () => set({ isOpen: true, suppressed: false }),
+      openForTraffic: () =>
+        set((state) =>
+          state.autoOpen && !state.suppressed && !state.isOpen
+            ? { isOpen: true }
+            : state,
+        ),
+      // No timed re-arm: it popped up again mid-batch.
       close: () => set({ isOpen: false, suppressed: true }),
-      setAutoOpen: (autoOpen) => set({ autoOpen }),
+      setAutoOpen: (autoOpen) =>
+        set(autoOpen ? { autoOpen, suppressed: false } : { autoOpen }),
       focusRequest: (focusRequestId) => set({ focusRequestId }),
     }),
     {
