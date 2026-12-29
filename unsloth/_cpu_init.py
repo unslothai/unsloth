@@ -724,8 +724,7 @@ class FastLanguageModel(FastCPUModel):
 
 
 def _cpu_declare_own_mean_loss(model):
-    """As apply_accepts_loss_kwargs_fix on a GPU: Trainer takes a forward with **kwargs for one that divides its loss
-    by all accumulated tokens. Gemma 4 (5.5), Gemma 3n and Mamba (4.x) take a plain mean, so nobody divided."""
+    """Mark a plain-mean forward as not accepting loss kwargs, as apply_accepts_loss_kwargs_fix does on a GPU."""
     import ast
     import inspect
     import textwrap

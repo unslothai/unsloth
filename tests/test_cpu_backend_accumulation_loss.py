@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU training: the first loss and gradient norm do not depend on how four rows are split into accumulation steps."""
-
 import ast
 import json
 import os
@@ -95,9 +93,9 @@ def _llama(transformers):
 @pytest.mark.parametrize(
     "needs, build, targets",
     [
-        ("Gemma4Config", _gemma4, "q_proj,v_proj"),  # a plain mean on transformers 5.5
-        ("MambaConfig", _mamba, "in_proj,x_proj"),  # a plain mean on transformers 4.57 and 5.5
-        ("LlamaConfig", _llama, "q_proj,v_proj"),  # divides by the tokens of all steps
+        ("Gemma4Config", _gemma4, "q_proj,v_proj"),
+        ("MambaConfig", _mamba, "in_proj,x_proj"),
+        ("LlamaConfig", _llama, "q_proj,v_proj"),
     ],
     ids = ["gemma4", "mamba", "llama"],
 )
