@@ -58574,7 +58574,9 @@ async def _selected_gpu_ordinal(
         return ordinal
     device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
     if device != "cuda":
-        return None
+        from core.inference.video_sd_cpp import takes_gpu_pick
+        if not await asyncio.to_thread(takes_gpu_pick):
+            return None
     # Pass the keyword only when non-default, so a monkeypatched one-arg resolver still fits.
     if allow_ranking:
         return await asyncio.to_thread(resolve_selected_cuda_ordinal, gpu_ids)
@@ -60953,6 +60955,20 @@ def _serial_image_ticket():
         _serial_image_stops.remove(entry)
 
 
+def _photo_is_a_reference(request: DiffusionGenerateRequest, workflows: list[str]) -> bool:
+    """A run that names no workflow: does the loaded model read its photo as an edit or a reference?"""
+    if request.init_image is None:
+        return False
+    if workflows == ["edit"]:
+        return True
+    if request.mask_image is not None or (request.upscale or 0) > 1:
+        return False
+    # Where the engine can also redraw a photo (img2img), only extra photos make it a reference run.
+    return "reference" in workflows and (
+        bool(request.reference_images) or "img2img" not in workflows
+    )
+
+
 async def _generate_diffusion_image_run(
     request: DiffusionGenerateRequest,
     captured: Optional[list] = None,
@@ -60990,9 +61006,9 @@ async def _generate_diffusion_image_run(
         if request.detailer is not None
         else None
     )
-    # An edit naming no size matches Image 1, not the schema's 1024 square default.
+    # An edit or reference run naming no size matches Image 1, not the schema's 1024 square default.
     size_unset = not ({"width", "height"} & request.model_fields_set)
-    size_omitted = request.workflow == "edit" and size_unset
+    size_omitted = request.workflow in ("edit", "reference") and size_unset
     localized_edit = (
         LocalizedEdit(mode = request.localized_edit.mode, image = request.localized_edit.image)
         if request.localized_edit is not None
@@ -61207,7 +61223,7 @@ async def _generate_diffusion_image_run(
                     if loaded
                     else load_identity(None, None, None)
                 )
-        if request.workflow is None and size_unset:
+        if request.workflow is None and (size_unset or request.init_image is not None):
             if status is None:
                 status = probe.pop("status", None) if attempt == 0 else None
             if status is None:
@@ -61219,12 +61235,15 @@ async def _generate_diffusion_image_run(
                     )
             loaded = status is not None and status.get("loaded")
             size = default_txt2img_size(status) if loaded and request.init_image is None else None
-            size_omitted = bool(
-                loaded and request.init_image is not None and status.get("workflows") == ["edit"]
-            )
+            workflows = list(status.get("workflows") or []) if loaded else []
+            conditioned = _photo_is_a_reference(request, workflows)
+            size_omitted = size_unset and conditioned
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
-            if size is not None or size_omitted:
+            if conditioned and "reference" in workflows and request.strength is None:
+                # Named here: the native engine refuses a photo without a workflow.
+                request = request.model_copy(update = {"workflow": "reference"})
+            if size is not None or conditioned:
                 if expected_load is None:
                     expected_load = load_identity(
                         status.get("repo_id"), status.get("base_repo"), status.get("family")

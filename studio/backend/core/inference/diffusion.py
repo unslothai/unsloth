@@ -167,6 +167,7 @@ from .diffusion_multigpu import (
     multigpu_mode,
     invalidate_cfg_replica,
     mirror_cfg_replica_adapter_scales,
+    mirror_cfg_replica_loras,
     note_default_request,
     set_cfg_parallel_fallback,
     shares_steps_with_second_card,
@@ -189,6 +190,8 @@ from .diffusion_conditioning import (
     fit_photo_to_output,
     reference_request_pixels,
     match_source_size,
+    REFERENCE_OUTPUT_SIDE,
+    reference_output_size,
     qwen_edit_first_photo_size,
     qwen_edit_photo,
     qwen_edit_reads_at_output,
@@ -628,6 +631,7 @@ from .diffusion_fp16_variant import (
     plan_fp16_twins,
     twin_of,
 )
+from .diffusion_file_recipe import apply_file_recipe
 from .diffusion_flow_shift import (
     SAMPLE_SIGMAS_KEY,
     apply_comfy_schedule,
@@ -909,15 +913,13 @@ def _raise_lora_of_another_model(exc: Exception, name: str, family: Any) -> None
         ) from exc
 
 
-def _refuse_weight_change_on_streamed_graph(state: Any, weights: Optional[dict] = None) -> None:
+def _refuse_weight_change_on_streamed_graph(state: Any) -> None:
     """Recapturing a block-streamed graph after a LoRA weight change fails, and so does every later generate."""
-    handles = getattr(state, "cuda_graphs", ()) or ()
-    if any(getattr(getattr(h, "placement", None), "mode", None) == "group" for h in handles):
-        # Scales on the card are read by the replay. Bypassing the layers, or ending a bypass, records again.
+    if _streamed_graphs(state):
+        # Scales on the card are read by the replay, 0 too. Ending a bypass records again.
         pipe = getattr(state, "pipe", None)
         if (
-            any((weights or {}).values())
-            and _pinned_lora_scales_ready(pipe)
+            _pinned_lora_scales_ready(pipe)
             and not lora_files.kron_names(pipe)
             and not any(
                 m.__dict__.get("_disable_adapters")
@@ -1798,6 +1800,12 @@ def _bypass_zero_baked_loras(pipe: Any, weights: dict) -> bool:
             module.__dict__["_disable_adapters"] = off
             changed = True
     return changed
+
+
+def _switch_zero_loras(state: Any, pipe: Any, weights: dict) -> None:
+    """A graph of streamed blocks cannot be recorded again: it keeps the layers and reads the strength 0."""
+    if not _streamed_graphs(state) and _bypass_zero_baked_loras(pipe, weights):
+        cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
 
 
 def split_local_checkpoint_path(model_path: str) -> Optional[tuple[str, str]]:
@@ -15872,11 +15880,24 @@ class DiffusionBackend:
                                         ),
                                         text_encoder_quant = text_encoder_quant,
                                     )
+                                    landed = (
+                                        refine_memory_plan_for_components(
+                                            pipe,
+                                            replanned,
+                                            sizes_mib = {
+                                                "transformer": estimate.steady_transformer_mib
+                                            },
+                                        )
+                                        if rdna_explicit_int8 is not None
+                                        else replanned
+                                    )
                                     streams_int8 = (
                                         rdna_explicit_int8 is not None
-                                        and not plan_keeps_transformer_resident(replanned)
-                                        and rocm_discrete_streams_int8(fam, target, replanned)
+                                        and not plan_keeps_transformer_resident(landed)
+                                        and rocm_discrete_streams_int8(fam, target, landed)
                                     )
+                                    if streams_int8:
+                                        replanned = landed
                                     placed = (
                                         (
                                             replanned
@@ -16627,6 +16648,10 @@ class DiffusionBackend:
                         if compile_ctx is not None and getattr(target, "device", None) == "cuda":
                             bg_compile.start_deferred_prewarm(logger)
 
+                    if kind in ("single_file", "gguf"):
+                        apply_file_recipe(
+                            pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
+                        )
                     self._raise_if_load_cancelled(_load_token)
                     # A shipped grid was tuned on the shipped scheduler: no ComfyUI shift.
                     raw_grid = _model_index_sample_sigmas(fetch_base, _base_local_dir)
@@ -20723,7 +20748,7 @@ class DiffusionBackend:
         slots = [name for (name, _p, weight) in updated if not weight]
         if len(files) > len(slots) or any(len(left) > 1 for left in wanted.values()):
             return False
-        _refuse_weight_change_on_streamed_graph(state, {n: w for (n, _p, w) in desired})
+        _refuse_weight_change_on_streamed_graph(state)
 
         def check() -> None:
             if cancel.is_set():
@@ -20759,6 +20784,7 @@ class DiffusionBackend:
             (n, taken[n], files[taken[n]]) if n in taken else (n, p, w) for (n, p, w) in updated
         )
         weights = {n: w for (n, _p, w) in now}
+        current_copy, done = cfg_replica_is_current(pipe) and replica_scales_enabled(), False
         try:
             # all off until every tensor is written: an error in the middle must not leave half a LoRA on
             pipe._unsloth_loras = off
@@ -20798,11 +20824,18 @@ class DiffusionBackend:
                 len(taken),
                 time.perf_counter() - started,
             )
+            done = True
             return True
         finally:
-            if _bypass_zero_baked_loras(pipe, {n: w for (n, _p, w) in pipe._unsloth_loras}):
-                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-            invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+            _switch_zero_loras(state, pipe, {n: w for (n, _p, w) in pipe._unsloth_loras})
+            if not (
+                done
+                and current_copy
+                and mirror_cfg_replica_loras(
+                    pipe, lambda a, b: lora_slot.write_copy(a, b, planned, weights), logger
+                )
+            ):
+                invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     def _adjust_baked_loras(
         self,
@@ -20832,8 +20865,7 @@ class DiffusionBackend:
                 # Pinned scales are read at run time (no recompile or recapture); bypassing all-zero layers takes one recapture.
                 if _set_pinned_lora_scales(pipe, {}):
                     pipe._unsloth_loras = disabled
-                    if _bypass_zero_baked_loras(pipe, {}):
-                        cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+                    _switch_zero_loras(state, pipe, {})
                     _follow_pinned_scales(pipe, current_copy)
                     return
                 lora_files.set_adapter_weights(pipe, names, [0.0] * len(names))
@@ -20884,14 +20916,13 @@ class DiffusionBackend:
         if updated == current:
             return
         weights = {n: w for (n, _p, w) in updated}
-        _refuse_weight_change_on_streamed_graph(state, weights)
+        _refuse_weight_change_on_streamed_graph(state)
         if _remerge_quant_loras(state, pipe, updated):
             return
         current_copy = cfg_replica_is_current(pipe)
         if _set_pinned_lora_scales(pipe, weights):
             pipe._unsloth_loras = updated
-            if _bypass_zero_baked_loras(pipe, weights):
-                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            _switch_zero_loras(state, pipe, weights)
             _follow_pinned_scales(pipe, current_copy)
             return
         lora_files.set_adapter_weights(
@@ -21839,9 +21870,14 @@ class DiffusionBackend:
                     if width is None or height is None:
                         if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
-                        if fam.name == IDEOGRAM46_FAMILY_NAME:
+                        reference = workflow == "reference"
+                        # Without a size a reference run stays at about 1 MP; only an edit takes the family's larger size.
+                        small = init_pil.width * init_pil.height <= REFERENCE_OUTPUT_SIDE**2
+                        if fam.name == IDEOGRAM46_FAMILY_NAME and (small or not reference):
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
                             ideogram46_source_size = True
+                        elif reference:
+                            width, height = reference_output_size(fam, init_pil.size)
                         else:
                             width, height = match_source_size(
                                 fam, init_pil.size, ref_resolution or 1024
