@@ -76,7 +76,7 @@ export function replaceRef(
     return template;
   }
   const pattern = new RegExp(`{{\\s*${escapeRegExp(from)}\\s*}}`, "g");
-  return template.replace(pattern, `{{ ${to} }}`);
+  return template.replace(pattern, () => `{{ ${to} }}`);
 }
 
 export function removeRef(template: string, ref: string): string {

@@ -1459,18 +1459,20 @@ def _reject_untrainable_model_request(
     )
 
 
+def _refuse_training_without_torch() -> None:
+    """The CPU backend (unsloth/_cpu_init.py) imports PyTorch too, so a host without a GPU is no exception."""
+    from core.inference.torch_free import torch_absent, torch_required_for
+    from utils.hardware import hardware
+
+    # A Mac goes by its install record: there a missing PyTorch can be an MLX repair still running.
+    absent = hardware.chat_only_mac_install() if hardware.is_apple_silicon() else torch_absent()
+    if absent:
+        raise HTTPException(status_code = 400, detail = torch_required_for("Training"))
+
+
 def _validate_training_platform(request: TrainingStartRequest) -> None:
     from utils.hardware import hardware
 
-    if hardware.chat_only_mac_install():
-        raise HTTPException(
-            status_code = 400,
-            detail = (
-                "This install was set up without the training stack (Chat only), so training is "
-                "disabled. Reinstall Unsloth Studio without --no-torch, or use Upgrade to full "
-                "install in Settings, to enable training."
-            ),
-        )
     if hardware.DEVICE == hardware.DeviceType.CPU and hardware.trains_on_cpu(
         hardware.current_chat_only_verdict()[0]
     ):
@@ -2490,6 +2492,7 @@ def _background_video_generation_active() -> bool:
 
 
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
+    await asyncio.to_thread(_refuse_training_without_torch)
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
     _validate_grpo_request(request)
     _validate_preference_request(request)
@@ -4832,6 +4835,14 @@ async def start_diffusion_training(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Start an SDXL LoRA training job from an image + caption dataset."""
+    from core.inference.torch_free import torch_absent, torch_required_for
+
+    # Not _refuse_training_without_torch: this trainer has no MLX path, so a Mac needs PyTorch too.
+    if torch_absent():
+        raise HTTPException(
+            status_code = 400, detail = torch_required_for("Training an image or video LoRA")
+        )
+
     from core.training.diffusion_training_service import get_diffusion_training_service
 
     if via_api_key is True:

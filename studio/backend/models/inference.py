@@ -2269,6 +2269,8 @@ class _InferenceRuntimeFields(BaseModel):
             "MTP in Settings to force it. "
             "'mtp_not_in_model' -> MTP was chosen for a GGUF with neither an MTP head nor "
             "an MTP drafter. "
+            "'mtp_head_no_room' -> MTP was chosen for Qwen3.5 on a Mac whose memory has no "
+            "room for the draft head beside the model and this context. "
             "MLX loads report 'drafter_not_found' (no drafter of the requested kind "
             "is cached), 'drafter_incompatible' (the named or found drafter does not "
             "fit this model), 'drafter_no_memory' (a drafter whose weights and cache "
@@ -7053,7 +7055,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
         "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
-        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
+        "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
+        "PyTorch and this install has none; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -7185,6 +7188,58 @@ class ConnectedImageModelsResponse(BaseModel):
         default_factory = list,
         description = "provider_id of the computers that have not answered yet; ask again shortly",
     )
+
+
+class PeerImageModel(BaseModel):
+    id: str = Field(..., min_length = 1, max_length = 300)
+    label: str = Field(..., min_length = 1, max_length = 300)
+
+
+class ReplacedModel(BaseModel):
+    # Not a Literal: an unknown kind of a newer Unsloth must not hide its whole list.
+    kind: str = Field(..., max_length = 20)
+    model: str = Field("", max_length = 300)
+
+
+class PeerImageModelsResponse(BaseModel):
+    """The downloaded image models another Unsloth may load here."""
+
+    models: list[PeerImageModel] = Field(default_factory = list, max_length = 500)
+    may_unload: list[ReplacedModel] = Field(
+        default_factory = list,
+        max_length = 16,
+        description = "Loaded models that such a load may take out of memory",
+    )
+
+
+class PeerImageLoadRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 300, description = "An id from peer-models")
+    load_token: str = Field(..., pattern = r"^[A-Za-z0-9_-]{8,128}$")
+
+
+class ComputerImageModels(PeerImageModelsResponse):
+    provider_id: str
+    provider_name: str
+
+
+class ComputerImageModelsResponse(BaseModel):
+    computers: list[ComputerImageModels] = Field(default_factory = list)
+
+
+class ComputerImageLoadRequest(BaseModel):
+    provider_id: str = Field(..., max_length = 200)
+    model: str = Field(..., min_length = 1, max_length = 300)
+
+
+class ComputerImageLoadResponse(BaseModel):
+    load_id: str
+    provider_id: str
+    model: str
+    label: str
+    phase: Literal["loading", "ready", "error", "cancelled"]
+    fraction: Optional[float] = None
+    message: Optional[str] = None
+    error: Optional[str] = None
 
 
 class ChatImageModelsResponse(BaseModel):

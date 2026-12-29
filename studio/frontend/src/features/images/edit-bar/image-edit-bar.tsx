@@ -82,7 +82,7 @@ import {
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
 import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
-import { EditModelOfferCard } from "./edit-offer";
+import { EditModelOffers } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
 
 const REFERENCE_SIDE = 2048;
@@ -320,10 +320,11 @@ function ModelMenu({
         </DropdownMenuRadioGroup>
         {groups.length === 0 &&
           (known ? (
-            <EditModelOfferCard title={needs ?? t("imageEdit.noModels")} onGet={onGet} />
+            <EditModelOffers title={needs ?? t("imageEdit.noModels")} models={models} onGet={onGet} />
           ) : (
             <p className="px-3 py-2 text-sm text-muted-foreground">{t("common.loading")}</p>
           ))}
+        {groups.length > 0 && known && <EditModelOffers title={null} models={models} onGet={onGet} />}
         {onOpenEditor && groups.length === 0 && known && (
           <DropdownMenuItem onClick={onOpenEditor} className="justify-center text-ui-12! text-muted-foreground!">
             {t("imageEdit.moreModels")}

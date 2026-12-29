@@ -257,7 +257,9 @@ async def _start_load(
     transformer_quant: Optional[str] = None,
     text_encoder_quant: Optional[str] = None,
     loras: Optional[list[dict]] = None,
+    picked: Optional[dict] = None,
 ) -> None:
+    """``picked``: a person chose this image model; takes load_token and refuse_if_busy."""
     from core.inference.diffusion_families import retired_copy_loads_from_disk
     from core.inference.media_locality import seeded_family_override, snapshot_load_repo
 
@@ -286,9 +288,13 @@ async def _start_load(
                 text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
                 loras = loras,
+                **(
+                    {"load_token": picked["load_token"], "local_files_only": True} if picked else {}
+                ),
             ),
             current_subject,
-            user_initiated = False,
+            user_initiated = picked is not None,
+            **({"refuse_if_busy": picked["refuse_if_busy"]} if picked else {}),
         )
     else:
         from models.inference import VideoLoadRequest
