@@ -309,9 +309,11 @@ class TestOneLoadedPackPerProcess:
         devices,
         packs = ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
         hip = "7.14.60850",
+        version = "2.11.0+rocm7.14.0",
     ):
         torch = TestMultiArchKernelPacks._torch(self, tmp_path, devices, packs)
         torch.version.hip = hip
+        torch.__version__ = version
         return torch
 
     def test_the_second_arch_is_foreign(self, monkeypatch, no_mask, tmp_path):
@@ -319,17 +321,36 @@ class TestOneLoadedPackPerProcess:
         assert _hw_module.rocm_ordinals_on_another_arch_pack() == ("gfx1010", {1})
 
     @pytest.mark.parametrize(
-        "devices, packs, hip",
+        "devices, packs, hip, version",
         [
-            (["gfx1201", "gfx1201"], ("torch_gfx1201.kpack",), "7.14.60850"),
-            (["gfx1010", "gfx1034"], ("torch_gfx1010.kpack", "torch_gfx1034.kpack"), "10.1.62500"),
-            (["gfx1010", "gfx1034"], None, "7.14.60850"),
-            (["", "gfx1034"], ("torch_gfx1010.kpack", "torch_gfx1034.kpack"), "7.14.60850"),
+            (["gfx1201", "gfx1201"], ("torch_gfx1201.kpack",), "7.14.60850", "2.11.0+rocm7.14.0"),
+            # The real 10.1 nightly: per-arch loader, but HIP still reports 7.16.
+            (
+                ["gfx1010", "gfx1034"],
+                ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+                "7.16.26332",
+                "2.13.0+rocm10.1.0a20260822",
+            ),
+            (
+                ["gfx1010", "gfx1034"],
+                ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+                "7.14.60850",
+                "2.11.0",
+            ),
+            (["gfx1010", "gfx1034"], None, "7.14.60850", "2.11.0+rocm7.14.0"),
+            (
+                ["", "gfx1034"],
+                ("torch_gfx1010.kpack", "torch_gfx1034.kpack"),
+                "7.14.60850",
+                "2.11.0+rocm7.14.0",
+            ),
         ],
-        ids = ["same_arch", "per_arch_runtime", "no_packs", "unread_first_card"],
+        ids = ["same_arch", "per_arch_runtime", "no_rocm_tag", "no_packs", "unread_first_card"],
     )
-    def test_nothing_is_foreign(self, monkeypatch, no_mask, tmp_path, devices, packs, hip):
-        _install(monkeypatch, self._torch(tmp_path, [_props(a) for a in devices], packs, hip))
+    def test_nothing_is_foreign(self, monkeypatch, no_mask, tmp_path, devices, packs, hip, version):
+        _install(
+            monkeypatch, self._torch(tmp_path, [_props(a) for a in devices], packs, hip, version)
+        )
         assert _hw_module.rocm_ordinals_on_another_arch_pack()[1] == set()
 
     def test_an_uncovered_first_card_loads_the_next_pack(self, monkeypatch, no_mask, tmp_path):

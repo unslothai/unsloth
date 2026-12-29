@@ -8027,7 +8027,8 @@ def reject_gpu_ids_without_torch_kernels(gpu_ids) -> None:
 
 # From TheRock 10.1 HIP loads a kernel pack per device arch. Older runtimes (the rocm7.14.0 wheel) load the first covered
 # device's pack and register it for every card, so a card of another arch faults at its first kernel launch.
-_KPACK_PER_ARCH_HIP = (10, 1)
+# Keyed on the wheel's +rocm tag: the 10.1 runtime still reports torch.version.hip as 7.16.
+_KPACK_PER_ARCH_ROCM = (10, 1)
 
 
 def rocm_ordinals_on_another_arch_pack() -> tuple[str, set[int]]:
@@ -8035,8 +8036,8 @@ def rocm_ordinals_on_another_arch_pack() -> tuple[str, set[int]]:
     try:
         import torch
 
-        match = re.match(r"(\d+)\.(\d+)", str(getattr(torch.version, "hip", "") or ""))
-        if not match or (int(match[1]), int(match[2])) >= _KPACK_PER_ARCH_HIP:
+        match = re.search(r"\+rocm(\d+)\.(\d+)", str(getattr(torch, "__version__", "") or ""))
+        if not match or (int(match[1]), int(match[2])) >= _KPACK_PER_ARCH_ROCM:
             return "", set()
         packs = _torch_kernel_pack_arches(torch)
         if not packs or not torch.cuda.is_available():
