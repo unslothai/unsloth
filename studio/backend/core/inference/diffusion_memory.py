@@ -4956,8 +4956,10 @@ def refine_memory_plan_for_components(
     plan: MemoryPlan,
     *,
     headroom_mib: int = 0,
+    sizes_mib: Optional[dict[str, int]] = None,
 ) -> MemoryPlan:
-    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check."""
+    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check.
+    sizes_mib: each named component's size once quantised, replacing its measured size."""
     if plan.offload_policy != OFFLOAD_MODEL:
         return plan
     budget = plan.estimates.get("safe_device_budget_mib")
@@ -4992,6 +4994,7 @@ def refine_memory_plan_for_components(
             if not isinstance(component, torch.nn.Module):
                 continue
             sizes[str(name)] = (_module_storage_bytes(component, set()) + mib - 1) // mib
+        sizes.update({n: int(m) for n, m in (sizes_mib or {}).items() if n in sizes})
     except Exception:  # noqa: BLE001 - runtime measurement is an optional refinement
         return plan
 
@@ -5727,6 +5730,8 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
+# Qwen-Image-2.1 edits ran out at the card limit for a 1% text gain; Z-Image and FLUX.2 klein gain 5 to 7% and do not.
+_NO_TE_ROOM_AT_CARD_LIMIT = frozenset({"qwen-image-2.1"})
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
 TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
@@ -5756,11 +5761,20 @@ def _free_reading_untrusted() -> bool:
 
 
 def _resident_te_room_mib(
-    memory: Any, encoders_mib: int, dit_mib: int, headroom_mib: int, other_mib: int
+    memory: Any,
+    encoders_mib: int,
+    dit_mib: int,
+    headroom_mib: int,
+    other_mib: int,
+    family: Optional[str] = None,
 ) -> int:
     """No context reserve: free already excludes the CUDA context."""
     free = getattr(memory, "free_mib", None)
     if free is None or _env_off(TE_RESIDENT_ROOM_ENV) or _free_reading_untrusted():
+        return 0
+    from .windows_card_limit import applies
+
+    if str(family or "").lower() in _NO_TE_ROOM_AT_CARD_LIMIT and applies():
         return 0
     return min(
         int(encoders_mib),
@@ -6968,7 +6982,10 @@ def _refine_plan_from_loaded_weights(
                 cover = int(te_room)
                 if dense_mib is None and short > cover and not _env_off(EDIT_WIDE_TE_COVER_ENV):
                     cover = max(
-                        cover, _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+                        cover,
+                        _resident_te_room_mib(
+                            memory, encoders, dit, headroom, priced_other, family
+                        ),
                     )
                 reference_cut = int(te_room) if short > cover else 0
                 te_yields = int(te_room) < short <= cover
@@ -7003,7 +7020,7 @@ def _refine_plan_from_loaded_weights(
             )
             and not reference_cut
         ):
-            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other, family)
             unlend = lend > 0 and wide_te > te_room
             ref_update: dict = {}
             if unlend and reference is not None:
@@ -14299,7 +14316,13 @@ def _apply_streaming_offload(
             dit_pin_mib += _first_render_reserve_mib(pipe)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
-                dit_pin_mib, leaf_mib, logger, device = onload
+                dit_pin_mib,
+                leaf_mib,
+                logger,
+                device = onload,
+                reclaimable_mib = _host_int8_mib(dits)
+                if getattr(pipe, _HOST_INT8_ATTR, False)
+                else 0,
             )
         late_prefix = (
             defer

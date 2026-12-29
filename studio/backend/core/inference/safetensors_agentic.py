@@ -1994,6 +1994,7 @@ def run_safetensors_tool_loop(
                 arguments = decision.arguments,
                 prompted = needs_confirm,
                 sandbox_level = sandbox_level,
+                session_id = session_id,
                 python_analyses = python_analyses,
             )
             approval_id = new_approval_id() if needs_confirm else ""
