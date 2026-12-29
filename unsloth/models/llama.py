@@ -1242,7 +1242,7 @@ def fast_swiglu_inference(
     gate_multiplier = None,
     down_multiplier = None,
 ):
-    bsz, _, hd = X.shape
+    hd = X.shape[-1]
 
     gate = fast_linear_forward(self.gate_proj, X, out = temp_gate)
 

@@ -59,7 +59,7 @@ torch_gelu_ = torch._C._nn.gelu_
 
 
 def fast_geglu_inference(self, X):
-    bsz, _, hd = X.shape
+    hd = X.shape[-1]
 
     gate = fast_linear_forward(self.gate_proj, X)
     up = fast_linear_forward(self.up_proj, X)
