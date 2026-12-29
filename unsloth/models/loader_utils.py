@@ -4392,7 +4392,7 @@ def _load_fp8_weight_map(
     if index_path is not None and os.path.isfile(
         os.path.join(os.path.dirname(index_path), single_file)
     ):
-        index_path = None
+        index_path = None  # another save's: transformers takes the single file
     if index_path is not None:
         import json
 
