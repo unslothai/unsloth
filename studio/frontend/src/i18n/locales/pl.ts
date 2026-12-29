@@ -4866,7 +4866,7 @@ export const pl = {
         collapseHtmlBlocksDescription:
           "Pokazuj pełne dokumenty HTML w czacie jako kartę otwieraną w przeglądarce zamiast jako kod.",
         allowNetworkAccess: "Zezwalaj stronom HTML na dostęp do sieci",
-        allowNetworkAccessDescription: "Pozwól stronom HTML z czatu, w tym stronom w odpowiedziach, wczytywać pliki z innych witryn i wymieniać z nimi dane. Strony w odpowiedziach robią to bez kliknięcia. Wyłącz dla podglądów offline.",
+        allowNetworkAccessDescription: "Pozwól stronom HTML z czatu, w tym stronom w odpowiedziach, wczytywać pliki z innych witryn i wymieniać z nimi dane. Wyłącz dla podglądów offline.",
         blockedBanner: "Zablokowano {count} zasób zewnętrzny z {hosts}.",
         blockedBannerPlural:
           "Zablokowane zasoby zewnętrzne z {hosts}: {count}.",
@@ -9191,6 +9191,7 @@ export const pl = {
     page: {
       show: "Pokaż stronę",
       pressRun: "Naciśnij Uruchom, aby uruchomić tę stronę.",
+      runOnline: "Uruchom z dostępem do sieci",
       stoppedBefore: "Ostatnio ta strona została zatrzymana lub mogła się zawiesić. Naciśnij Uruchom, aby ją uruchomić.",
       noAnswer: "Ta strona nie odpowiadała przez 20 sekund, więc została zatrzymana.",
       cantStart: "Ta strona nie może się jeszcze uruchomić. Jeśli to się nie zmieni, załaduj ponownie Studio.",

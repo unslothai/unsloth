@@ -133,8 +133,8 @@ function world(row?: Partial<LivePageRow>) {
     given,
     open,
     marked: (page: string) => server.rows.get(page)?.startMark ?? false,
-    allowNetwork: () => {
-      network = true;
+    allowNetwork: (allowed = true) => {
+      network = allowed;
       onNetwork();
     },
   };
@@ -279,12 +279,32 @@ test("a page that keeps saving on a slow server doesn't hold up a copy of the ch
   assert.ok(Number(w.server.rows.get("a")?.data?.best) >= 19);
 });
 
-test("the network setting restarts the pages that run, except those from Python", async () => {
+test("enabling the network never starts a page online without Run", async () => {
   const w = world();
   const [a, b] = [w.open("a"), w.open("b", { file: "beam.html" })];
   await w.pass(2 * START_MS);
   w.allowNetwork();
   await w.pass(2 * START_MS);
-  assert.deepEqual([a.starts, b.starts], [2, 1]);
+  assert.deepEqual([a.starts, a.shows(), b.starts], [1, "stopped: pressRun", 1]);
+  a.page.run();
+  await w.pass(START_MS);
   assert.deepEqual([a, b].map(({ page }) => page.view().frame?.network), [true, false]);
+  w.allowNetwork(false);
+  await w.pass(START_MS);
+  assert.equal(a.page.view().frame?.network, false);
+});
+
+test("a remembered network preference and a queued page both wait for Run", async () => {
+  const w = world();
+  const a = w.open("a");
+  const b = w.open("b");
+  await w.pass(10);
+  w.allowNetwork();
+  const c = w.open("c");
+  await w.pass(3 * START_MS);
+  for (const page of [a, b, c]) assert.equal(page.shows(), "stopped: pressRun");
+  assert.deepEqual(w.given, []);
+  b.page.run();
+  await w.pass(START_MS);
+  assert.deepEqual(w.given, [{ page: "b", data: {}, network: true }]);
 });

@@ -4643,7 +4643,7 @@ export const zhTW = {
         collapseHtmlBlocksDescription:
           "將聊天中的完整 HTML 文件顯示為可在瀏覽器中開啟的卡片，而不是程式碼。",
         allowNetworkAccess: "允許 HTML 頁面存取網路",
-        allowNetworkAccessDescription: "讓聊天中的 HTML 頁面（包括回覆中的頁面）從其他網站載入檔案並與其交換資料。回覆中的頁面無須點擊即可執行此操作。若要離線預覽，請關閉此選項。",
+        allowNetworkAccessDescription: "讓聊天中的 HTML 頁面（包括回覆中的頁面）從其他網站載入檔案並與其交換資料。若要離線預覽，請關閉此選項。",
         blockedBanner: "已封鎖來自 {hosts} 的 {count} 個外部資源。",
         blockedBannerPlural: "已封鎖來自 {hosts} 的 {count} 個外部資源。",
         blockedBannerAction: "允許此頁面",
@@ -8741,6 +8741,7 @@ export const zhTW = {
     page: {
       show: "顯示頁面",
       pressRun: "按「執行」啟動此頁面。",
+      runOnline: "允許連網並執行",
       stoppedBefore: "此頁面上次被停止，或者可能已卡住。按「執行」啟動它。",
       noAnswer: "此頁面 20 秒沒有回應，因此已停止。",
       cantStart: "此頁面目前無法啟動。如果一直如此，請重新載入 Studio。",

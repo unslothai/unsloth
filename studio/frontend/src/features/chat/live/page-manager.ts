@@ -266,11 +266,16 @@ export function createPageManager(deps: PageManagerDeps) {
     if ([...pages].some(({ frame }) => frame && frame.step !== "loaded")) return;
     const page = queue.shift();
     if (!page) return;
+    const online = !page.python && network.allowed();
+    if (online && !page.clicked) {
+      stop(page, { line: "pressRun" });
+      return;
+    }
     const time = clock();
     page.state = "active";
     page.frame = {
       id: ++frames,
-      network: !page.python && network.allowed(),
+      network: online,
       step: "empty",
       since: time,
       heard: time,
@@ -467,6 +472,7 @@ export function createPageManager(deps: PageManagerDeps) {
   });
   network.subscribe(() => {
     for (const page of [...pages]) {
+      if (!page.python && !page.frame) page.clicked = false;
       if (!page.frame || page.python || page.frame.network === network.allowed()) continue;
       putBack(page);
       tryToStart(page);

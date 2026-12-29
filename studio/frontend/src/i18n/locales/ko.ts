@@ -4542,7 +4542,7 @@ export const ko = {
         title: "HTML 페이지",
         collapseHtmlBlocksDescription: "채팅의 전체 HTML 문서를 코드 대신 브라우저에서 열리는 카드로 표시합니다.",
         allowNetworkAccess: "HTML 페이지 네트워크 접근 허용",
-        allowNetworkAccessDescription: "답변 안의 페이지를 포함한 채팅의 HTML 페이지가 다른 사이트에서 파일을 불러오고 데이터를 주고받을 수 있게 합니다. 답변 안의 페이지는 클릭 없이 이 작업을 합니다. 오프라인 미리보기에서는 끄세요.",
+        allowNetworkAccessDescription: "답변 안의 페이지를 포함한 채팅의 HTML 페이지가 다른 사이트에서 파일을 불러오고 데이터를 주고받을 수 있게 합니다. 오프라인 미리보기에서는 끄세요.",
         blockedBannerAction: "이 페이지에 허용",
         blockedTitle: "HTML 페이지의 네트워크 접근이 꺼져 있습니다",
         blockedHint: "HTML 페이지가 외부 리소스를 불러오도록 설정 → 브라우저에서 “{setting}”을 켜거나, 이 페이지에만 허용하세요.",
@@ -8673,6 +8673,7 @@ export const ko = {
     page: {
       show: "페이지 표시",
       pressRun: "이 페이지를 시작하려면 '실행'을 누르세요.",
+      runOnline: "네트워크 액세스를 허용하고 실행",
       stoppedBefore: "이 페이지는 지난번에 중지되었거나 멈췄을 수 있습니다. 시작하려면 '실행'을 누르세요.",
       noAnswer: "이 페이지가 20초 동안 응답하지 않아 중지되었습니다.",
       cantStart: "이 페이지를 아직 시작할 수 없습니다. 계속 이 상태이면 Studio를 새로 고치세요.",

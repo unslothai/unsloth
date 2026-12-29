@@ -4593,7 +4593,7 @@ export const en = {
           "Show full HTML documents in chat as a card that opens in the browser, instead of as code.",
         allowNetworkAccess: "Allow HTML pages network access",
         allowNetworkAccessDescription:
-          "Let HTML pages from chat, including pages inside replies, load files from other sites and exchange data with them. Pages inside replies do this without a click. Turn off for offline previews.",
+          "Let HTML pages from chat exchange data with other sites. Pages inside replies wait for you to run them with network access.",
         blockedBanner: "Blocked {count} external resource from {hosts}.",
         blockedBannerPlural: "Blocked {count} external resources from {hosts}.",
         blockedBannerAction: "Allow for this page",
@@ -8799,6 +8799,7 @@ export const en = {
     page: {
       show: "Show page",
       pressRun: "Press Run to start this page.",
+      runOnline: "Run with network access",
       stoppedBefore:
         "This page was stopped, or may have been stuck, last time. Press Run to start it.",
       noAnswer: "This page didn't answer for 20 seconds, so it was stopped.",

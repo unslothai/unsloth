@@ -4842,7 +4842,7 @@ export const cs = {
         collapseHtmlBlocksDescription:
           "Zobrazovat úplné dokumenty HTML v chatu jako kartu, která se otevře v prohlížeči, místo jako kód.",
         allowNetworkAccess: "Povolit stránkám HTML přístup k síti",
-        allowNetworkAccessDescription: "Umožnit stránkám HTML z chatu, včetně stránek v odpovědích, načítat soubory z jiných webů a vyměňovat si s nimi data. Stránky v odpovědích to dělají bez kliknutí. Pro offline náhledy vypněte.",
+        allowNetworkAccessDescription: "Umožnit stránkám HTML z chatu, včetně stránek v odpovědích, načítat soubory z jiných webů a vyměňovat si s nimi data. Pro offline náhledy vypněte.",
         blockedBanner: "Zablokované externí prostředky z {hosts}: {count}.",
         blockedBannerPlural:
           "Zablokované externí prostředky z {hosts}: {count}.",
@@ -9154,6 +9154,7 @@ export const cs = {
     page: {
       show: "Zobrazit stránku",
       pressRun: "Stránku spustíte tlačítkem Spustit.",
+      runOnline: "Spustit s přístupem k síti",
       stoppedBefore: "Tato stránka byla naposledy zastavena nebo se možná zasekla. Spustíte ji tlačítkem Spustit.",
       noAnswer: "Tato stránka 20 sekund neodpovídala, proto byla zastavena.",
       cantStart: "Tuto stránku zatím nelze spustit. Pokud to tak zůstane, načtěte Studio znovu.",

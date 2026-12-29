@@ -4610,7 +4610,7 @@ export const es = {
         title: "Páginas HTML",
         collapseHtmlBlocksDescription: "Muestra los documentos HTML completos del chat como una tarjeta que se abre en el navegador, en lugar de como código.",
         allowNetworkAccess: "Permitir acceso a la red a las páginas HTML",
-        allowNetworkAccessDescription: "Permite que las páginas HTML del chat, incluidas las que están dentro de las respuestas, carguen archivos de otros sitios e intercambien datos con ellos. Las páginas dentro de las respuestas lo hacen sin un clic. Desactívalo para vistas previas sin conexión.",
+        allowNetworkAccessDescription: "Permite que las páginas HTML del chat, incluidas las que están dentro de las respuestas, carguen archivos de otros sitios e intercambien datos con ellos. Desactívalo para vistas previas sin conexión.",
         blockedBannerAction: "Permitir para esta página",
         blockedTitle: "El acceso a la red está desactivado para las páginas HTML",
         blockedHint: "Activa «{setting}» en Ajustes → Navegador para que las páginas HTML carguen recursos externos, o permítelo solo para esta página.",
@@ -8823,6 +8823,7 @@ export const es = {
     page: {
       show: "Mostrar página",
       pressRun: "Pulsa Ejecutar para iniciar esta página.",
+      runOnline: "Ejecutar con acceso a la red",
       stoppedBefore: "La última vez, esta página se detuvo o quizá se bloqueó. Pulsa Ejecutar para iniciarla.",
       noAnswer: "Esta página no respondió durante 20 segundos, así que se detuvo.",
       cantStart: "Esta página todavía no puede iniciarse. Si sigue así, vuelve a cargar Studio.",

@@ -26,6 +26,7 @@ import { buildPageFixPrompt } from "../artifacts/canvas-console";
 import type { LiveFence } from "../artifacts/html-fences";
 import { needsNode } from "../artifacts/react-preview/node-availability";
 import { getArtifactFilename } from "../artifacts/types";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { CodeWithNote, LiveActions, LiveButton, LiveMenuItem, useCodeView } from "./live-actions";
 import { LiveExpand, useExpansion } from "./live-expand";
 import { LivePageFrame } from "./live-page-frame";
@@ -241,9 +242,10 @@ export default function LivePage({
     await downloadFile(await standalone(text), name, "text/html;charset=utf-8");
   };
 
+  const online = useChatRuntimeStore((s) => s.allowArtifactNetworkAccess) && !file && !fault;
   const runButton = (
     <Button size="sm" onClick={run}>
-      {t("settings.data.fineTuneRunAction")}
+      {online ? t("liveReplies.page.runOnline") : t("settings.data.fineTuneRunAction")}
     </Button>
   );
   if (state === "stopped" && line?.line === "unavailable") {

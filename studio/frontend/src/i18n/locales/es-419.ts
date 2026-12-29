@@ -4874,7 +4874,7 @@ export const es419 = {
         collapseHtmlBlocksDescription:
           "Muestra los documentos HTML completos del chat como una tarjeta que se abre en el navegador, en lugar de como código.",
         allowNetworkAccess: "Permitir acceso a la red a las páginas HTML",
-        allowNetworkAccessDescription: "Permite que las páginas HTML del chat, incluidas las que están dentro de las respuestas, carguen archivos de otros sitios e intercambien datos con ellos. Las páginas dentro de las respuestas lo hacen sin un clic. Desactívalo para vistas previas sin conexión.",
+        allowNetworkAccessDescription: "Permite que las páginas HTML del chat, incluidas las que están dentro de las respuestas, carguen archivos de otros sitios e intercambien datos con ellos. Desactívalo para vistas previas sin conexión.",
         blockedBanner: "Se bloqueó {count} recurso externo de {hosts}.",
         blockedBannerPlural:
           "Se bloquearon {count} recursos externos de {hosts}.",
@@ -9236,6 +9236,7 @@ export const es419 = {
     page: {
       show: "Mostrar página",
       pressRun: "Presiona Ejecutar para iniciar esta página.",
+      runOnline: "Ejecutar con acceso a la red",
       stoppedBefore: "La última vez, esta página se detuvo o quizá se bloqueó. Presiona Ejecutar para iniciarla.",
       noAnswer: "Esta página no respondió durante 20 segundos, así que se detuvo.",
       cantStart: "Esta página todavía no puede iniciarse. Si sigue así, vuelve a cargar Studio.",

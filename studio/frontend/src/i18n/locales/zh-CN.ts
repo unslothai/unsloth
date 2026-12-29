@@ -4505,7 +4505,7 @@ export const zhCN = {
         title: "HTML 页面",
         collapseHtmlBlocksDescription: "将聊天中的完整 HTML 文档显示为在浏览器中打开的卡片，而不是代码。",
         allowNetworkAccess: "允许 HTML 页面访问网络",
-        allowNetworkAccessDescription: "允许聊天中的 HTML 页面（包括回复中的页面）从其他网站加载文件并与其交换数据。回复中的页面无需点击即可执行此操作。离线预览时请关闭。",
+        allowNetworkAccessDescription: "允许聊天中的 HTML 页面（包括回复中的页面）从其他网站加载文件并与其交换数据。离线预览时请关闭。",
         blockedBannerAction: "为此页面允许",
         blockedTitle: "HTML 页面的网络访问已关闭",
         blockedHint: "在“设置”→“浏览器”中开启“{setting}”，让 HTML 页面加载外部资源，或仅为此页面允许。",
@@ -8571,6 +8571,7 @@ export const zhCN = {
     page: {
       show: "显示页面",
       pressRun: "按“运行”启动此页面。",
+      runOnline: "允许联网并运行",
       stoppedBefore: "此页面上次被停止，或者可能已卡住。按“运行”启动它。",
       noAnswer: "此页面 20 秒没有响应，因此已停止。",
       cantStart: "此页面暂时无法启动。如果一直如此，请重新加载 Studio。",

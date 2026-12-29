@@ -4535,7 +4535,7 @@ export const ja = {
         title: "HTML ページ",
         collapseHtmlBlocksDescription: "チャット内の完全な HTML ドキュメントを、コードではなくブラウザーで開くカードとして表示します。",
         allowNetworkAccess: "HTML ページのネットワークアクセスを許可",
-        allowNetworkAccessDescription: "チャットの HTML ページ (返信内のページを含む) が、ほかのサイトからファイルを読み込み、データをやり取りできるようにします。返信内のページはクリックなしでこれを行います。オフラインのプレビューではオフにしてください。",
+        allowNetworkAccessDescription: "チャットの HTML ページ (返信内のページを含む) が、ほかのサイトからファイルを読み込み、データをやり取りできるようにします。オフラインのプレビューではオフにしてください。",
         blockedBannerAction: "このページで許可",
         blockedTitle: "HTML ページのネットワークアクセスはオフです",
         blockedHint: "設定 → ブラウザーで「{setting}」をオンにすると HTML ページが外部リソースを読み込めます。このページだけ許可することもできます。",
@@ -8636,6 +8636,7 @@ export const ja = {
     page: {
       show: "ページを表示",
       pressRun: "「実行」を押すと、このページが開始します。",
+      runOnline: "ネットワークアクセスを許可して実行",
       stoppedBefore: "このページは前回停止されたか、応答しなくなった可能性があります。「実行」を押すと開始します。",
       noAnswer: "このページは 20 秒間応答しなかったため、停止しました。",
       cantStart: "このページはまだ開始できません。この状態が続く場合は、Studio を再読み込みしてください。",

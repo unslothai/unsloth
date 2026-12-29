@@ -4824,7 +4824,7 @@ export const tr = {
         collapseHtmlBlocksDescription:
           "Sohbetteki tam HTML belgelerini kod yerine tarayıcıda açılan bir kart olarak gösterin.",
         allowNetworkAccess: "HTML sayfalarına ağ erişimi izni ver",
-        allowNetworkAccessDescription: "Yanıtların içindeki sayfalar dahil, sohbetteki HTML sayfalarının diğer sitelerden dosya yüklemesine ve onlarla veri alışverişi yapmasına izin verin. Yanıtların içindeki sayfalar bunu tıklama olmadan yapar. Çevrimdışı önizlemeler için kapatın.",
+        allowNetworkAccessDescription: "Yanıtların içindeki sayfalar dahil, sohbetteki HTML sayfalarının diğer sitelerden dosya yüklemesine ve onlarla veri alışverişi yapmasına izin verin. Çevrimdışı önizlemeler için kapatın.",
         blockedBanner: "{hosts} kaynağından {count} harici kaynak engellendi.",
         blockedBannerPlural:
           "{hosts} kaynağından {count} harici kaynak engellendi.",
@@ -9130,6 +9130,7 @@ export const tr = {
     page: {
       show: "Sayfayı göster",
       pressRun: "Bu sayfayı başlatmak için Çalıştır düğmesine basın.",
+      runOnline: "Ağ erişimiyle çalıştır",
       stoppedBefore: "Bu sayfa geçen sefer durduruldu veya takılmış olabilir. Başlatmak için Çalıştır düğmesine basın.",
       noAnswer: "Bu sayfa 20 saniye boyunca yanıt vermedi, bu yüzden durduruldu.",
       cantStart: "Bu sayfa henüz başlatılamıyor. Böyle kalırsa Studio'yu yeniden yükleyin.",

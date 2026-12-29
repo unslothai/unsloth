@@ -4734,7 +4734,7 @@ export const sv = {
         collapseHtmlBlocksDescription:
           "Visa fullständiga HTML-dokument i chatten som ett kort som öppnas i webbläsaren, i stället för som kod.",
         allowNetworkAccess: "Tillåt nätverksåtkomst för Canvas",
-        allowNetworkAccessDescription: "Låt HTML-sidor från chatten, även sidor i svar, läsa in filer från andra webbplatser och utbyta data med dem. Sidor i svar gör detta utan ett klick. Stäng av för offline-förhandsvisningar.",
+        allowNetworkAccessDescription: "Låt HTML-sidor från chatten, även sidor i svar, läsa in filer från andra webbplatser och utbyta data med dem. Stäng av för offline-förhandsvisningar.",
         blockedBanner: "Blockerade {count} extern resurs från {hosts}.",
         blockedBannerPlural:
           "Blockerade {count} externa resurser från {hosts}.",
@@ -8980,6 +8980,7 @@ export const sv = {
     page: {
       show: "Visa sidan",
       pressRun: "Tryck på Kör för att starta sidan.",
+      runOnline: "Kör med nätverksåtkomst",
       stoppedBefore: "Den här sidan stoppades, eller kan ha hängt sig, förra gången. Tryck på Kör för att starta den.",
       noAnswer: "Den här sidan svarade inte på 20 sekunder, så den stoppades.",
       cantStart: "Den här sidan kan inte starta än. Läs in Studio igen om det fortsätter så.",

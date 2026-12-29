@@ -4619,7 +4619,7 @@ export const fr = {
         title: "Pages HTML",
         collapseHtmlBlocksDescription: "Afficher les documents HTML complets du chat sous forme de carte qui s'ouvre dans le navigateur, plutôt que sous forme de code.",
         allowNetworkAccess: "Autoriser l'accès réseau aux pages HTML",
-        allowNetworkAccessDescription: "Permet aux pages HTML du chat, y compris celles placées dans les réponses, de charger des fichiers d’autres sites et d’échanger des données avec eux. Les pages placées dans les réponses le font sans clic. Désactivez cette option pour des aperçus hors ligne.",
+        allowNetworkAccessDescription: "Permet aux pages HTML du chat, y compris celles placées dans les réponses, de charger des fichiers d’autres sites et d’échanger des données avec eux. Désactivez cette option pour des aperçus hors ligne.",
         blockedBannerAction: "Autoriser pour cette page",
         blockedTitle: "L'accès réseau est désactivé pour les pages HTML",
         blockedHint: "Activez « {setting} » dans Paramètres → Navigateur pour que les pages HTML chargent des ressources externes, ou autorisez-le uniquement pour cette page.",
@@ -8847,6 +8847,7 @@ export const fr = {
     page: {
       show: "Afficher la page",
       pressRun: "Cliquez sur Exécuter pour démarrer cette page.",
+      runOnline: "Exécuter avec accès au réseau",
       stoppedBefore: "La dernière fois, cette page a été arrêtée ou était peut-être bloquée. Cliquez sur Exécuter pour la démarrer.",
       noAnswer: "Cette page n’a pas répondu pendant 20 secondes, elle a donc été arrêtée.",
       cantStart: "Cette page ne peut pas encore démarrer. Si cela persiste, rechargez Studio.",

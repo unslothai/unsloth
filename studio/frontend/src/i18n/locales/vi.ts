@@ -4822,7 +4822,7 @@ export const vi = {
         collapseHtmlBlocksDescription:
           "Hiển thị tài liệu HTML đầy đủ trong cuộc trò chuyện dưới dạng thẻ mở trong trình duyệt, thay vì dưới dạng mã.",
         allowNetworkAccess: "Cho phép trang HTML truy cập mạng",
-        allowNetworkAccessDescription: "Cho phép trang HTML từ cuộc trò chuyện, kể cả trang trong câu trả lời, tải tệp từ các trang web khác và trao đổi dữ liệu với chúng. Các trang trong câu trả lời làm điều này mà không cần nhấp. Tắt để xem trước ngoại tuyến.",
+        allowNetworkAccessDescription: "Cho phép trang HTML từ cuộc trò chuyện, kể cả trang trong câu trả lời, tải tệp từ các trang web khác và trao đổi dữ liệu với chúng. Tắt để xem trước ngoại tuyến.",
         blockedBanner: "Đã chặn {count} tài nguyên bên ngoài từ {hosts}.",
         blockedBannerPlural: "Đã chặn {count} tài nguyên bên ngoài từ {hosts}.",
         blockedBannerAction: "Cho phép trên trang này",
@@ -9132,6 +9132,7 @@ export const vi = {
     page: {
       show: "Hiện trang",
       pressRun: "Nhấn Chạy để bắt đầu trang này.",
+      runOnline: "Chạy với quyền truy cập mạng",
       stoppedBefore: "Lần trước trang này đã bị dừng hoặc có thể đã bị treo. Nhấn Chạy để bắt đầu.",
       noAnswer: "Trang này không phản hồi trong 20 giây nên đã bị dừng.",
       cantStart: "Trang này chưa thể bắt đầu. Nếu vẫn như vậy, hãy tải lại Studio.",

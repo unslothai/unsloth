@@ -4621,7 +4621,7 @@ export const de = {
         title: "HTML-Seiten",
         collapseHtmlBlocksDescription: "Vollständige HTML-Dokumente im Chat als Karte anzeigen, die sich im Browser öffnet, statt als Code.",
         allowNetworkAccess: "Netzwerkzugriff für HTML-Seiten erlauben",
-        allowNetworkAccessDescription: "HTML-Seiten aus dem Chat, auch Seiten in Antworten, dürfen Dateien von anderen Websites laden und Daten mit ihnen austauschen. Seiten in Antworten tun das ohne Klick. Für Offline-Vorschauen deaktivieren.",
+        allowNetworkAccessDescription: "HTML-Seiten aus dem Chat, auch Seiten in Antworten, dürfen Dateien von anderen Websites laden und Daten mit ihnen austauschen. Für Offline-Vorschauen deaktivieren.",
         blockedBannerAction: "Für diese Seite erlauben",
         blockedTitle: "Netzwerkzugriff für HTML-Seiten ist deaktiviert",
         blockedHint: "Aktiviere „{setting}“ unter Einstellungen → Browser, damit HTML-Seiten externe Ressourcen laden können, oder erlaube es nur für diese Seite.",
@@ -8836,6 +8836,7 @@ export const de = {
     page: {
       show: "Seite anzeigen",
       pressRun: "Zum Starten dieser Seite auf „Ausführen“ klicken.",
+      runOnline: "Mit Netzwerkzugriff starten",
       stoppedBefore: "Diese Seite wurde beim letzten Mal gestoppt oder hing möglicherweise. Zum Starten auf „Ausführen“ klicken.",
       noAnswer: "Diese Seite hat 20 Sekunden lang nicht reagiert und wurde daher gestoppt.",
       cantStart: "Diese Seite kann noch nicht starten. Falls das so bleibt, Studio neu laden.",

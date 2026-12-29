@@ -4367,7 +4367,7 @@ export const it = {
         title: "Pagine HTML",
         collapseHtmlBlocksDescription: "Mostra i documenti HTML completi nella chat come una scheda che si apre nel browser, invece che come codice.",
         allowNetworkAccess: "Consenti l'accesso alla rete alle pagine HTML",
-        allowNetworkAccessDescription: "Consenti alle pagine HTML della chat, comprese quelle dentro le risposte, di caricare file da altri siti e di scambiare dati con essi. Le pagine dentro le risposte lo fanno senza un clic. Disattiva per anteprime offline.",
+        allowNetworkAccessDescription: "Consenti alle pagine HTML della chat, comprese quelle dentro le risposte, di caricare file da altri siti e di scambiare dati con essi. Disattiva per anteprime offline.",
         blockedBannerAction: "Consenti per questa pagina",
         blockedTitle: "L'accesso alla rete è disattivato per le pagine HTML",
         blockedHint: "Attiva «{setting}» in Impostazioni → Browser per consentire alle pagine HTML di caricare risorse esterne, oppure consentilo solo per questa pagina.",
@@ -8822,6 +8822,7 @@ export const it = {
     page: {
       show: "Mostra pagina",
       pressRun: "Premi Esegui per avviare questa pagina.",
+      runOnline: "Esegui con accesso alla rete",
       stoppedBefore: "L’ultima volta questa pagina è stata fermata o forse si era bloccata. Premi Esegui per avviarla.",
       noAnswer: "Questa pagina non ha risposto per 20 secondi, quindi è stata fermata.",
       cantStart: "Questa pagina non può ancora avviarsi. Se la situazione non cambia, ricarica Studio.",

@@ -4640,7 +4640,7 @@ export const he = {
         collapseHtmlBlocksDescription:
           "הצג מסמכי HTML מלאים בצ'אט ככרטיס שנפתח בדפדפן, במקום כקוד.",
         allowNetworkAccess: "אפשר גישת רשת לדפי HTML",
-        allowNetworkAccessDescription: "אפשר לדפי HTML מהצ'אט, כולל דפים בתוך תשובות, לטעון קבצים מאתרים אחרים ולהחליף איתם נתונים. דפים בתוך תשובות עושים זאת בלי לחיצה. כבה לתצוגה מקדימה במצב לא מקוון.",
+        allowNetworkAccessDescription: "אפשר לדפי HTML מהצ'אט, כולל דפים בתוך תשובות, לטעון קבצים מאתרים אחרים ולהחליף איתם נתונים. כבה לתצוגה מקדימה במצב לא מקוון.",
         blockedBanner: "נחסם משאב חיצוני {count} מ-{hosts}.",
         blockedBannerPlural: "נחסמו {count} משאבים חיצוניים מ-{hosts}.",
         blockedBannerAction: "אפשר עבור דף זה",
@@ -8804,6 +8804,7 @@ export const he = {
     page: {
       show: "הצג דף",
       pressRun: "לחץ על \"הרץ\" כדי להפעיל את הדף.",
+      runOnline: "הפעלה עם גישה לרשת",
       stoppedBefore: "הדף הזה נעצר בפעם הקודמת, או שאולי נתקע. לחץ על \"הרץ\" כדי להפעיל אותו.",
       noAnswer: "הדף הזה לא הגיב במשך 20 שניות, ולכן נעצר.",
       cantStart: "הדף הזה עדיין לא יכול להתחיל. אם זה נשאר כך, טען מחדש את Studio.",

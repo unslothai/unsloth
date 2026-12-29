@@ -4828,7 +4828,7 @@ export const id = {
         collapseHtmlBlocksDescription:
           "Tampilkan dokumen HTML lengkap di chat sebagai kartu yang terbuka di browser, bukan sebagai kode.",
         allowNetworkAccess: "Izinkan akses jaringan untuk halaman HTML",
-        allowNetworkAccessDescription: "Izinkan halaman HTML dari chat, termasuk halaman di dalam balasan, memuat file dari situs lain dan bertukar data dengannya. Halaman di dalam balasan melakukannya tanpa klik. Nonaktifkan untuk pratinjau offline.",
+        allowNetworkAccessDescription: "Izinkan halaman HTML dari chat, termasuk halaman di dalam balasan, memuat file dari situs lain dan bertukar data dengannya. Nonaktifkan untuk pratinjau offline.",
         blockedBanner: "{count} sumber daya eksternal dari {hosts} diblokir.",
         blockedBannerPlural:
           "{count} sumber daya eksternal dari {hosts} diblokir.",
@@ -9139,6 +9139,7 @@ export const id = {
     page: {
       show: "Tampilkan halaman",
       pressRun: "Tekan Jalankan untuk memulai halaman ini.",
+      runOnline: "Jalankan dengan akses jaringan",
       stoppedBefore: "Halaman ini dihentikan, atau mungkin macet, terakhir kali. Tekan Jalankan untuk memulainya.",
       noAnswer: "Halaman ini tidak merespons selama 20 detik, jadi dihentikan.",
       cantStart: "Halaman ini belum dapat dimulai. Jika tetap seperti ini, muat ulang Studio.",

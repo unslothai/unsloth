@@ -4868,7 +4868,7 @@ export const nl = {
         collapseHtmlBlocksDescription:
           "Volledige HTML-documenten in de chat tonen als een kaart die in de browser opent, in plaats van als code.",
         allowNetworkAccess: "HTML-pagina's netwerktoegang geven",
-        allowNetworkAccessDescription: "HTML-pagina's uit de chat, ook pagina's in antwoorden, bestanden van andere sites laten laden en gegevens met die sites laten uitwisselen. Pagina's in antwoorden doen dit zonder klik. Schakel dit uit voor offline voorbeelden.",
+        allowNetworkAccessDescription: "HTML-pagina's uit de chat, ook pagina's in antwoorden, bestanden van andere sites laten laden en gegevens met die sites laten uitwisselen. Schakel dit uit voor offline voorbeelden.",
         blockedBanner: "{count} externe bron van {hosts} geblokkeerd.",
         blockedBannerPlural: "{count} externe bronnen van {hosts} geblokkeerd.",
         blockedBannerAction: "Toestaan voor deze pagina",
@@ -9205,6 +9205,7 @@ export const nl = {
     page: {
       show: "Pagina tonen",
       pressRun: "Klik op Uitvoeren om deze pagina te starten.",
+      runOnline: "Uitvoeren met netwerktoegang",
       stoppedBefore: "Deze pagina is de vorige keer gestopt of liep mogelijk vast. Klik op Uitvoeren om de pagina te starten.",
       noAnswer: "Deze pagina reageerde 20 seconden niet en is daarom gestopt.",
       cantStart: "Deze pagina kan nog niet starten. Laad Studio opnieuw als dit zo blijft.",
