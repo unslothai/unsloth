@@ -1629,8 +1629,12 @@ def _int8_decode_masters(modules, K):
 
 
 def _adapter_state(modules):
+    from ._mamba_lora import _mixed_batch_adapter_names
+
     items = []
     for module in modules_with(modules, ("disable_adapters", "active_adapter")):
+        if _mixed_batch_adapter_names(module) is not None:
+            return None
         try:
             active = (
                 module.active_adapters
