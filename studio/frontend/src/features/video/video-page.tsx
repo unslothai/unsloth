@@ -1181,7 +1181,7 @@ export function VideoPage({
   }
 
   const refusal = offerFullInstall
-    ? "Video generation was left out of this install (Chat only). Upgrade to the full install to add it."
+    ? "Video generation was left out of this install. Upgrade to the full install to add it."
     : (hardware.videoUnsupportedMessage ?? "Video generation is not supported on this machine.");
 
   // Only an explicit false means unsupported; older backends send null.

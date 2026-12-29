@@ -67,7 +67,7 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
         <DialogHeader>
           <DialogTitle>{isMac ? "Want faster video?" : "Want more video models?"}</DialogTitle>
           <DialogDescription>
-            Video already works on this Chat only install. The full install adds PyTorch{" "}
+            Video already works on this light install. The full install adds PyTorch{" "}
             {isMac ? "for faster generation." : "for more models, restyling and training."}
           </DialogDescription>
         </DialogHeader>
