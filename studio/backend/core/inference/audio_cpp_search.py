@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from typing import Any, Optional, Sequence
+
+from core.inference import audio_cpp_models as acm
+from core.inference.audio_cpp_catalog import (
+    catalog_row,
+    community_repos,
+    mark_downloaded,
+    remote_header,
+)
+from loggers import get_logger
+from models.inference import AudioCatalogModel, AudioSearchResponse
+from utils.utils import hf_env_offline
+
+logger = get_logger(__name__)
+
+_LANE_LIMIT = 100
+_FIELDS = ["downloads", "gated", "gguf", "lastModified", "likes", "sha", "siblings", "tags"]
+_MAX_REPOS = 60
+_READERS = 6
+_ANSWER_SECONDS = 6.0
+_QUERY_TTL_SECONDS = 300.0
+_MAX_QUERIES = 64
+_MAX_ROWS = 2000
+
+_lock = threading.Lock()
+_queries: OrderedDict[str, tuple[float, list[Any]]] = OrderedDict()
+_rows: OrderedDict[tuple[str, str], Optional[AudioCatalogModel]] = OrderedDict()
+_reading: dict[tuple[str, str], Future] = {}
+_partly: OrderedDict[tuple[str, str], tuple[float, Optional[AudioCatalogModel]]] = OrderedDict()
+_RETRY_SECONDS = 60.0
+_pool = ThreadPoolExecutor(_READERS, thread_name_prefix = "audio-search")
+
+
+class HubUnreachable(RuntimeError):
+    """No search ran: Studio is offline or Hugging Face did not answer."""
+
+
+def forget_searches() -> None:
+    with _lock:
+        _queries.clear()
+        _rows.clear()
+        _partly.clear()
+
+
+def search(query: str = "", *, wait_seconds: float = _ANSWER_SECONDS) -> AudioSearchResponse:
+    query = " ".join(query.split())[:96]
+    found = _candidates(query)[:_MAX_REPOS]
+    keys = [(str(info.id), str(getattr(info, "sha", None) or "")) for info in found]
+    now = time.monotonic()
+    with _lock:
+        for info, key in zip(found, keys):
+            tried = key in _partly and now - _partly[key][0] < _RETRY_SECONDS
+            if key not in _rows and key not in _reading and not tried:
+                _reading[key] = _pool.submit(_read, info, key)
+        jobs = [_reading[key] for key in keys if key in _reading]
+    wait(jobs, timeout = wait_seconds)
+    with _lock:
+        answers = [_rows[key] if key in _rows else _partly.get(key, (0.0, None))[1] for key in keys]
+        rows = [row for row in answers if row is not None]
+        pending = sum(key in _reading for key in keys)
+        unread = sum(key in _partly and key not in _rows for key in keys)
+    if unread and not rows and not pending:
+        raise HubUnreachable("Hugging Face did not answer.")
+    if not query:
+        rows = [row for row in rows if not row.unsupported_reason]
+    return AudioSearchResponse(models = mark_downloaded(rows), pending = pending)
+
+
+def _candidates(query: str) -> list[Any]:
+    low = query.lower()
+    with _lock:
+        hit = _queries.get(low)
+    if hit is not None and time.monotonic() - hit[0] < _QUERY_TTL_SECONDS:
+        return hit[1]
+    if hf_env_offline():
+        raise HubUnreachable("Unsloth Studio is offline.")
+    lanes = [*acm.REPO_TAGS, *(["gguf"] if query else [])]
+    with ThreadPoolExecutor(len(lanes), thread_name_prefix = "audio-search-lane") as pool:
+        answers = list(pool.map(lambda lane: _list(query, lane), lanes))
+    if all(answer is None for answer in answers):
+        raise HubUnreachable("Hugging Face did not answer.")
+    listed = {repo.lower() for repo in community_repos()} | {acm.AUDIO_CPP_REPO.lower()}
+    known = {acm.AUDIO_CPP_ARCHITECTURE, *acm.runtime_specs(), *acm.FAMILIES}
+    found: dict[str, Any] = {}
+    for lane, answer in zip(lanes, answers):
+        for info in answer or ():
+            if info.id.lower() in listed or not any(
+                s.rfilename.lower().endswith(".gguf") for s in info.siblings or ()
+            ):
+                continue
+            if lane == "gguf" and _architecture(info) not in known:
+                if not acm.copied_package_files(s.rfilename for s in info.siblings):
+                    continue
+            found.setdefault(info.id.lower(), info)
+    ranked = sorted(found.values(), key = lambda info: -(info.downloads or 0))
+    if all(answer is not None for answer in answers):
+        with _lock:
+            _queries[low] = (time.monotonic(), ranked)
+            while len(_queries) > _MAX_QUERIES:
+                _queries.popitem(last = False)
+    return ranked
+
+
+def _list(query: str, lane: str) -> Optional[list[Any]]:
+    from huggingface_hub import HfApi
+    try:
+        return list(
+            HfApi(token = False).list_models(
+                filter = lane,
+                search = query or None,
+                sort = "downloads",
+                limit = _LANE_LIMIT,
+                expand = _FIELDS,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the other lanes still answer
+        logger.debug("audio.cpp search: %s failed: %s", lane, exc)
+        return None
+
+
+def _architecture(info: Any) -> str:
+    gguf = getattr(info, "gguf", None)
+    return str(gguf.get("architecture") or "").lower() if isinstance(gguf, dict) else ""
+
+
+def _read(info: Any, key: tuple[str, str]) -> None:
+    row, answered = None, False
+    try:
+        row, answered = _row(info)
+    except Exception as exc:  # noqa: BLE001 - one unreadable repo never hides the rest
+        logger.debug("audio.cpp search: %s failed: %s", key[0], exc)
+    finally:
+        with _lock:
+            _reading.pop(key, None)
+            _partly.pop(key, None)
+            if answered:
+                _rows[key] = row
+            else:
+                _partly[key] = (time.monotonic(), row)
+            for held in (_rows, _partly):
+                while len(held) > _MAX_ROWS:
+                    held.popitem(last = False)
+
+
+def _row(info: Any) -> tuple[Optional[AudioCatalogModel], bool]:
+    files, from_hub = acm.list_files(info.id, "", False, network = True)
+    if not from_hub:
+        return None, False
+    unread: list[str] = []
+
+    def read(group: Sequence[acm.RepoFile]) -> Optional[acm.AudioCppHeader]:
+        header = remote_header(info.id, group[0])
+        if header is None:
+            unread.append(group[0].path)
+        return header
+
+    row = catalog_row(info.id, None, None, files, read, tuple(info.tags or ()))
+    answered = bool(info.gated) or not unread
+    if not row.size_bytes:
+        return None, answered
+    acm._known_audio_cpp_ids.add(info.id.lower())
+    modified = getattr(info, "last_modified", None)
+    return row.model_copy(
+        update = {
+            "downloads": info.downloads,
+            "likes": getattr(info, "likes", None),
+            "last_modified": modified.isoformat() if modified is not None else None,
+            "gated": bool(info.gated),
+        }
+    ), answered

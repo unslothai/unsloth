@@ -317,3 +317,14 @@ def test_linux_cancel_keeps_the_logs_through_a_second_signal(tmp_path):
                 os.kill(record["pid"], signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def test_linux_long_thread_window_runs_after_the_background_lanes():
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]["build"]["steps"]
+    started = next(i for i, s in enumerate(steps) if s.get("id") == "lanes")
+    collected = next(
+        i for i, s in enumerate(steps) if s.get("name", "").startswith("Collect the background")
+    )
+    window = [i for i, s in enumerate(steps) if "playwright_thread_window.py" in s.get("run", "")]
+    assert started < collected and len(window) == 1
+    assert window[0] > collected, "beside the unit tests it can use up its whole time limit"
