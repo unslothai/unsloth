@@ -142,6 +142,7 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    ignore_config_dropout,
     training_dropout,
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
@@ -4417,6 +4418,7 @@ class FastLlamaModel:
 
         # Pop a user config so HF does not receive it twice, via **kwargs and our config=.
         user_config = kwargs.pop("config", None)
+        _dropout_requested = user_config is not None or "attention_dropout" in kwargs
         offload_layers = legacy_offload_layers(kwargs, kwargs.pop("offload_layers", None))
         _offload_layers_requested = offload_layers
         _quantization_config_requested = kwargs.get("quantization_config")
@@ -5289,6 +5291,8 @@ class FastLlamaModel:
         for idx, layer in enumerate(model.model.layers):
             layer.self_attn.apply_qkv = original_apply_qkv
             layer.self_attn.apply_o = original_apply_o
+        if not _dropout_requested:
+            ignore_config_dropout(model)
 
         from transformers.trainer import Trainer
 
@@ -5372,6 +5376,10 @@ class FastLlamaModel:
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_resume_data_guard\n"
             "        _unsloth_resume_data_guard(self, resume_from_checkpoint)\n"
+            "    except Exception: pass\n"
+            "    try:\n"
+            "        from unsloth.utils.attention_dispatch import note_ignored_dropout\n"
+            "        note_ignored_dropout(self)\n"
             "    except Exception: pass",
             1,
         )

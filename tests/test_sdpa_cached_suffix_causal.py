@@ -185,6 +185,34 @@ def test_checkpoint_replay_takes_the_first_pass_route(cpu_kernels, monkeypatch, 
         assert calls[0] == calls[1]
 
 
+@pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
+def test_config_dropout_is_ignored_and_named_once(monkeypatch, capsys, arch):
+    attn, forward = _attention_module(arch, 2, dropout = 0.25)
+    monkeypatch.setattr(type(attn), "forward", forward)
+    model = torch.nn.Sequential(attn)
+    ad.ignore_config_dropout(model)
+    assert attn.attention_dropout == 0.0 and attn.config.attention_dropout == 0.25
+
+    main = True
+    trainer = SimpleNamespace(model = model, is_world_process_zero = lambda: main)
+    ad.note_ignored_dropout(trainer)
+    assert "attention_dropout = 0.25" in capsys.readouterr().out
+    ad.note_ignored_dropout(trainer)
+    assert capsys.readouterr().out == ""
+    model._unsloth_ignored_attention_dropout, main = 0.25, False
+    ad.note_ignored_dropout(trainer)
+    assert capsys.readouterr().out == ""
+
+
+def test_other_attention_keeps_its_config_dropout(monkeypatch):
+    attn, _ = _attention_module("llama", 2, dropout = 0.25)
+    monkeypatch.setattr(type(attn), "forward", lambda self, x: x)
+    model = torch.nn.Sequential(attn)
+    ad.ignore_config_dropout(model)
+    assert attn.attention_dropout == 0.25
+    ad.note_ignored_dropout(SimpleNamespace(model = model))
+
+
 def test_ring_context_parallel_refuses_dropout(monkeypatch):
     monkeypatch.setattr(ad, "_ring_attention_active", lambda: True)
     assert ad.select_attention_backend(False, 0.0) == SDPA
