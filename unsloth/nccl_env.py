@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import functools
 import os
 import sys
+import weakref
 from datetime import timedelta
 
 __all__ = [
@@ -11,10 +13,12 @@ __all__ = [
     "apply_ddp_timeout",
     "apply_nccl_default_env",
     "apply_ulysses_graph_register_env",
+    "default_group_made_here",
     "gloo_group_timeout",
     "init_default_process_group",
     "install_ddp_timeout",
     "process_group_timeout",
+    "remember_default_group",
     "share_default_group_timeout",
 ]
 
@@ -106,6 +110,8 @@ def _bind_device_id(torch):
 _DDP_TIMEOUT = 1800  # TrainingArguments' default
 # Half of an NCCL limit can equal a default (600 or 1800 s); the name keeps apply_ddp_timeout away from it.
 GLOO_BESIDE_NCCL = "unsloth_gloo_beside_nccl"
+# Only a default group whose limit Unsloth chose follows ddp_timeout; the user's own keeps his, as in Transformers.
+_MADE = {"group": None, "timeouts": set()}
 
 
 def process_group_timeout():
@@ -133,6 +139,22 @@ def _initialized_c10d():
     from torch.distributed import distributed_c10d
 
     return distributed_c10d
+
+
+def remember_default_group():
+    try:
+        _MADE.update(group = weakref.ref(_initialized_c10d()._get_default_group()), timeouts = set())
+    except Exception:
+        _MADE["group"] = None
+
+
+@contextlib.contextmanager
+def default_group_made_here():
+    """For a block that may create the default group on the user's behalf."""
+    theirs = _initialized_c10d() is not None
+    yield
+    if not theirs:
+        remember_default_group()
 
 
 def share_default_group_timeout():
@@ -163,20 +185,19 @@ def apply_ddp_timeout(seconds):
     c10d = _initialized_c10d()
     if c10d is None:
         return
-    # A default group with another timeout is the user's own: it stays as it is, as in Transformers.
-    if (
-        seconds
-        and seconds > _DDP_TIMEOUT
-        and _group_timeout(c10d) in (None, process_group_timeout())
-    ):
+    made = _MADE["group"] and _MADE["group"]()
+    groups = list(getattr(getattr(c10d, "_world", None), "pg_map", ()))
+    ours = made is not None and (not groups or any(group is made for group in groups))
+    if ours and seconds and seconds > _DDP_TIMEOUT:
         asked = timedelta(seconds = seconds)
         # Any other timeout was chosen for its group: a vote that must end early, a wait for rewards.
-        defaults = (timedelta(minutes = 10), timedelta(seconds = _DDP_TIMEOUT), process_group_timeout())
+        defaults = {timedelta(minutes = 10), timedelta(seconds = _DDP_TIMEOUT), process_group_timeout()}
+        defaults |= _MADE["timeouts"]
         # Public from torch 2.14.
         set_timeout = getattr(sys.modules["torch.distributed"], "set_timeout", None)
         set_timeout = set_timeout or getattr(c10d, "_set_pg_timeout", None)
-        kept = False
-        for group in list(getattr(getattr(c10d, "_world", None), "pg_map", ())):
+        kept = not groups
+        for group in groups:
             current = _group_timeout(c10d, group)
             if current is not None and (current >= asked or current not in defaults):
                 continue
@@ -187,6 +208,7 @@ def apply_ddp_timeout(seconds):
             except Exception:
                 pass
             kept = kept or _group_timeout(c10d, group) != asked
+        _MADE["timeouts"].add(asked)
         if kept and c10d.get_rank() == 0:
             print(
                 f"Unsloth: ddp_timeout = {seconds} does not reach a process group that already exists. Set "
@@ -203,7 +225,8 @@ def install_ddp_timeout(training_arguments):
 
     @functools.wraps(original)
     def __post_init__(self, *args, **kwargs):
-        original(self, *args, **kwargs)
+        with default_group_made_here():
+            original(self, *args, **kwargs)
         apply_ddp_timeout(getattr(self, "ddp_timeout", None))
 
     __post_init__._unsloth_ddp_timeout = True
@@ -228,6 +251,9 @@ def init_default_process_group(
                 device = None
         if device is not None and device.type == "cuda":
             kwargs["device_id"] = device
-    if kwargs.get("timeout") is None:
+    chosen = kwargs.get("timeout") is not None
+    if not chosen:
         kwargs["timeout"] = process_group_timeout()
     dist.init_process_group(backend = backend, **kwargs)
+    if not chosen:
+        remember_default_group()

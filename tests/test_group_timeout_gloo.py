@@ -75,6 +75,8 @@ elif scenario == "arguments":
     out["default_arguments"] = seconds()
     arguments(5400)
     out["longer"] = [seconds(), seconds(plain), seconds(dist.new_group([0, 1]))]
+    arguments(6000)
+    out["longer_again"] = [seconds(), seconds(plain)]
     out["chosen"] = [seconds(vote), seconds(rewards)]
     arguments(60)
     out["never_shorter"] = seconds()
@@ -85,11 +87,19 @@ elif scenario == "arguments_first":
     layout.mesh()
     out["longer"] = [seconds(), seconds(dist.new_group([0, 1]))]
 elif scenario == "own_group":
-    dist.init_process_group("gloo", timeout = timedelta(minutes = 10))
+    dist.init_process_group("gloo", timeout = timedelta(minutes = int(os.environ["OWN_MINUTES"])))
     layout.mesh()
     own = dist.new_group([0, 1], timeout = timedelta(minutes = 10))
     arguments(5400)
     out["kept"] = [seconds(), seconds(own)]
+elif scenario == "vllm":
+    from unsloth.models import loader
+    from unsloth.nccl_env import default_group_made_here
+    with default_group_made_here():
+        loader._agree_fast_inference_across_ranks(True, True, {})
+    out["before"] = seconds()
+    arguments(5400)
+    out["after"] = seconds()
 elif scenario == "shorter_arguments":
     before = c10d.default_pg_timeout, c10d.default_pg_nccl_timeout
     # What Transformers does on a GPU; with use_cpu it passes no timeout.
@@ -169,8 +179,9 @@ def test_a_longer_ddp_timeout_reaches_the_groups_that_exist(tmp_path):
             "default_arguments": 1800,
             "longer": [5400, 5400, 5400],
             "chosen": [300, 7 * 86400],
-            "never_shorter": 5400,
-            "beside_nccl": [2700, 2700, 150],
+            "longer_again": [6000, 6000],
+            "never_shorter": 6000,
+            "beside_nccl": [3000, 3000, 150],
         }
 
 
@@ -179,9 +190,15 @@ def test_sub_groups_follow_the_group_the_arguments_made(tmp_path):
         assert result == {"longer": [5400, 5400]}
 
 
-def test_a_group_the_user_made_keeps_its_timeout(tmp_path):
-    for result in _run(tmp_path, "own_group"):
-        assert result == {"kept": [600, 600]}
+@pytest.mark.parametrize("minutes", [10, 30])
+def test_a_group_the_user_made_keeps_its_timeout(tmp_path, minutes):
+    for result in _run(tmp_path, "own_group", OWN_MINUTES = str(minutes)):
+        assert result == {"kept": [minutes * 60, 600]}
+
+
+def test_the_group_of_the_vllm_path_follows_the_arguments(tmp_path):
+    for result in _run(tmp_path, "vllm"):
+        assert result == {"before": 1800, "after": 5400}
 
 
 def test_a_shorter_ddp_timeout_is_kept(tmp_path):
@@ -192,6 +209,29 @@ def test_a_shorter_ddp_timeout_is_kept(tmp_path):
 def test_the_gloo_vote_stays_below_nccl_when_half_is_a_default(tmp_path):
     for result in _run(tmp_path, "vote", UNSLOTH_DDP_TIMEOUT = "3600"):
         assert result == {"limits": [7200, 1800]}
+
+
+def test_from_pretrained_marks_the_group_of_the_vllm_path():
+    tree = ast.parse((REPO / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8"))
+    called = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and "_agree_fast_inference" in ast.unparse(n.func)
+    ]
+    marked = [
+        n
+        for w in ast.walk(tree)
+        if isinstance(w, ast.With) and "default_group_made_here" in ast.unparse(w.items[0])
+        for n in ast.walk(w)
+        if n in called
+    ]
+    assert len(called) == len(marked) == 2
+
+
+class _Group:  # torch's groups take weak references, SimpleNamespace does not
+    def __init__(self, options):
+        self._device_types = ["cuda"]
+        self._get_backend = lambda device: type("Backend", (), {"options": options})
 
 
 @pytest.fixture
@@ -233,9 +273,7 @@ def test_both_ways_torch_offers_and_the_line_when_it_does_not_work(
     from torch.distributed import distributed_c10d as c10d
 
     options = types.SimpleNamespace(_timeout = timedelta(minutes = 30))
-    group = types.SimpleNamespace(
-        _device_types = ["cuda"], _get_backend = lambda device: types.SimpleNamespace(options = options)
-    )
+    group = _Group(options)
 
     def setter(timeout, group):
         options._timeout = timeout
@@ -255,6 +293,7 @@ def test_both_ways_torch_offers_and_the_line_when_it_does_not_work(
             torch.distributed, "set_timeout", one if public else None, raising = False
         )
         monkeypatch.setattr(c10d, "_set_pg_timeout", refuse if public else one)
+        nccl_env.remember_default_group()
         nccl_env.apply_ddp_timeout(7200)
         said = capsys.readouterr().out
         if one is setter:
@@ -268,17 +307,17 @@ def test_a_torch_without_the_private_names_only_says_so(nccl_env, monkeypatch, c
     import types
 
     options = types.SimpleNamespace(_timeout = timedelta(minutes = 30))
-    group = types.SimpleNamespace(
-        _device_types = ["cuda"], _get_backend = lambda device: types.SimpleNamespace(options = options)
-    )
+    group = _Group(options)
     c10d = types.SimpleNamespace(_get_default_group = lambda: group, get_rank = lambda: 0)
     monkeypatch.setattr(nccl_env, "_initialized_c10d", lambda: c10d)
     monkeypatch.setattr(torch.distributed, "set_timeout", None, raising = False)
-    nccl_env.apply_ddp_timeout(7200)
-    c10d._world = types.SimpleNamespace(pg_map = [group])
-    nccl_env.apply_ddp_timeout(7200)
-    assert capsys.readouterr().out.count("UNSLOTH_DDP_TIMEOUT=7200") == 1
+    nccl_env.remember_default_group()
+    for world in (types.SimpleNamespace(), types.SimpleNamespace(pg_map = [group])):
+        c10d._world = world
+        nccl_env.apply_ddp_timeout(7200)
+        assert capsys.readouterr().out.count("UNSLOTH_DDP_TIMEOUT=7200") == 1
     del c10d._get_default_group
+    nccl_env.remember_default_group()
     nccl_env.share_default_group_timeout()
     assert nccl_env.gloo_group_timeout() == timedelta(minutes = 15)
 
