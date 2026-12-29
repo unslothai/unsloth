@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One moment without free memory must not switch a decode graph or packed attention off for the session."""
-
 import contextlib
 import gc
 import types
@@ -28,7 +26,6 @@ KEY = (0, torch.bfloat16, 64, 8, 2, None)
 CAPTURE = G._capture
 
 
-# The second is what a card without a free byte gives: torch.AcceleratorError in torch 2.8 and later.
 _ERRORS = [
     (torch.cuda.OutOfMemoryError, "CUDA out of memory. Tried to allocate 2.00 MiB"),
     (getattr(torch, "AcceleratorError", RuntimeError), "CUDA error: out of memory"),
@@ -71,9 +68,7 @@ def test_the_padded_graph_comes_back_after_an_oom(graphs, monkeypatch):  # noqa:
     attend = D.decode_attention
     monkeypatch.setattr(D, "decode_attention", _oom)
     assert torch.equal(_generate(model, 20, **batch), eager)
-    assert graphs.captured == [
-        (3, False)
-    ], graphs.captured  # this answer goes on with the other graph
+    assert graphs.captured == [(3, False)], graphs.captured
     monkeypatch.setattr(D, "decode_attention", attend)
     assert all(torch.equal(out, eager) for out in _calls(model, batch, 3))
     stats = G.stats(model)
@@ -107,7 +102,7 @@ def test_a_card_that_stays_full_pays_for_few_tries(graphs, monkeypatch):  # noqa
     tries = []
     monkeypatch.setattr(G, "_capture", lambda *args: (tries.append(1), _oom()))
     _calls(model, _batch(0, 4, 2), 40)
-    assert len(tries) == 6, len(tries)  # calls 1, 2, 4, 8, 16 and 32
+    assert len(tries) == 6, len(tries)
 
 
 def _full_card(probe, monkeypatch):
@@ -153,7 +148,7 @@ def test_a_full_card_is_asked_in_few_steps_and_once_in_each(probe, monkeypatch):
     ask, key, cache, asked = _full_card(probe, monkeypatch)
     for step in range(200):
         monkeypatch.setattr(U, "_OPTIMIZER_STEPS", step)
-        assert not any(ask(*key) for _ in range(8))  # 4 layers, forward and recompute
+        assert not any(ask(*key) for _ in range(8))
     assert asked == [0, 1, 3, 7, 15, 31, 63, 127, 191] and cache == {}, asked
 
 
@@ -161,7 +156,7 @@ def test_varlen_in_a_graph_is_asked_again_after_an_oom(monkeypatch):
     ask, key, cache, asked = _full_card("_varlen_in_graph_eager", monkeypatch)
     assert ask(*key) is False
     monkeypatch.setattr(H, "_varlen_in_graph_probe", lambda *args: True)
-    assert ask(*key) is False  # the recompute of this step goes the way its forward went
+    assert ask(*key) is False
     monkeypatch.setattr(U, "_OPTIMIZER_STEPS", 1)
     assert ask(*key) is True and list(cache.values()) == [True]
     monkeypatch.setattr(H, "_VARLEN_IN_GRAPH", {})
@@ -200,7 +195,6 @@ def test_a_chain_of_compiled_layers_takes_flash_again(full, monkeypatch):
     before = H._ORIG_SDPA[0]
     H._ORIG_SDPA[0] = stock
     monkeypatch.setattr(H, "_flash_varlen", lambda q, k, v, *args: q.transpose(1, 2) * 2.0)
-    # The call that leaves the block: only the way out of the graph matters here.
     monkeypatch.setattr(
         H, "_sdpa_packed_varlen_eager",
         torch.compiler.disable(lambda module, q, *args, **kwargs: (q.transpose(1, 2) * 3.0, None)),
@@ -242,7 +236,7 @@ def test_a_chain_of_compiled_layers_takes_flash_again(full, monkeypatch):
     finally:
         H._ORIG_SDPA[0] = before
         torch._dynamo.reset()
-    slow = {0: 0, 2: 3}[full]  # out of memory in steps 0 and 1, asked again in step 3
+    slow = {0: 0, 2: 3}[full]
     assert ways == [3.0] * (4 * slow) + [2.0] * (4 * (steps - slow)), ways
     assert asked == ([0, 1, 3] if full else [0]), asked
     assert counter.frame_count <= (3 if full else 1), counter.frame_count
@@ -285,7 +279,6 @@ def test_muon_fused_update_comes_back_after_an_oom(memory, monkeypatch):
 
     for want, got in zip(run(False), run(True)):
         torch.testing.assert_close(got, want)
-    # Two calls in a step that fails, three in each step after the last wait.
     failed = [1, 1, 2, 2, 4, 4, 8, 8, 16, 16]
     back = [n for n in range(32, 41) for _ in range(3)]
     assert calls == (failed + back if memory else [1, 1]), calls
@@ -293,7 +286,6 @@ def test_muon_fused_update_comes_back_after_an_oom(memory, monkeypatch):
 
 
 def test_a_failed_recording_leaves_nothing_behind(graphs, monkeypatch):  # noqa: F811
-    """The real _capture() on stand-ins for CUDA graphs: 20 failures in a row keep no graph, pool or buffer."""
     live, resets, segments = weakref.WeakSet(), [], []
 
     class Graph:
@@ -340,12 +332,12 @@ def test_a_failed_recording_leaves_nothing_behind(graphs, monkeypatch):  # noqa:
     gc.disable()
     try:
         for _ in range(21):
-            G._state(model).no_memory.clear()  # without the waits, every call tries
+            G._state(model).no_memory.clear()
             _generate(model, 20, **batch)
             sizes.append(tensors())
     finally:
         gc.enable()
     state = G._state(model)
-    assert len(resets) == 21 and set(resets) == {0}, resets  # freed before the reset needs memory
+    assert len(resets) == 21 and set(resets) == {0}, resets
     assert not live and not state.graphs and state.pool is None
     assert sizes[-1] == sizes[0], sizes

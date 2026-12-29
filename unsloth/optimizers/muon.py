@@ -754,7 +754,6 @@ def _gram_broken(exc):
 _FUSED_APPLY_ENV = "UNSLOTH_MUON_FUSED_APPLY"
 _FUSED_APPLY_CALLS = {"triton": 0}
 _FUSED_APPLY_BROKEN = []
-# After running out of memory: steps left on foreach, steps the last failure waited.
 _FUSED_APPLY_WAIT = [0, 0]
 _FUSED_APPLY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 _FUSED_APPLY_MIN_NUMEL = 1 << 18
@@ -762,7 +761,6 @@ _FUSED_APPLY_MIN_NUMEL = 1 << 18
 
 def _fused_apply_failed(exc):
     if isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower():
-        # No verdict: later steps try again, after 1, 2, 4 ... 64 steps.
         _FUSED_APPLY_WAIT[:] = [min(2 * _FUSED_APPLY_WAIT[1], 64) or 1] * 2
         return
     _FUSED_APPLY_BROKEN.append(repr(exc))

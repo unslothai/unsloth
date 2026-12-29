@@ -369,7 +369,6 @@ def _is_out_of_memory(error):
     return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
 
 
-# {probe and its key: (optimizer step that ran out of memory, steps to wait)}
 _NO_MEMORY = {}
 
 
@@ -378,7 +377,6 @@ def _optimizer_steps():
 
 
 def _wait_for_memory(*key):
-    """Out of memory is no verdict: ask again after 1, 2, 4 ... 64 optimizer steps. Always False."""
     _NO_MEMORY[key] = (_optimizer_steps(), min(2 * _NO_MEMORY.get(key, (0, 0))[1], 64) or 1)
     return False
 

@@ -1253,7 +1253,6 @@ class _ModelGraphs:
         self.host_embedding = None
         # Padded batches: why their graph is off, and (generate() call, buffer, length) of the GPU padding.
         self.padded_off = None
-        # Out of memory is no verdict: {padded: [GENERATION_EPOCH seen last, calls left to wait, calls to wait]}.
         self.no_memory = {}
         self.padding = None
         self.answer = None
@@ -1267,7 +1266,6 @@ class _ModelGraphs:
 
 
 def _wait_for_memory(state, padded):
-    """Later calls record again, each failure waits twice as long: a card that stays full pays for few tries."""
     calls = min(2 * state.no_memory.get(padded, (0, 0, 0))[2], 64) or 1
     state.no_memory[padded] = [GENERATION_EPOCH, calls, calls]
 

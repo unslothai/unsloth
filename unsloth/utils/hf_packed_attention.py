@@ -1364,7 +1364,7 @@ def _block_varlen_prepare(
         and (torch.version.hip is not None or _waits_for_memory("graph", shape))
     ):
         # ROCm builds whose flash varlen mismatches its fake kernel cannot trace it, so the eager wrapper runs it.
-        # So too without a verdict (out of memory): tracing now would keep the slow path in the compiled block.
+        # So too on out of memory: tracing now would keep the slow path in the compiled block.
         return None if _eager_varlen_rejects(attention, kwargs, head_dim) else _LEAVE_BLOCK
     _, cu_seqlens, max_seqlen = seq_info
     static = _static_row_ok(
