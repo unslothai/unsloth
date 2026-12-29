@@ -87,20 +87,25 @@ def test_new_rules_fail_and_gone_rules_are_reported(tmp_path, monkeypatch):
     assert lint.check(found) == ([".n:has(.m) > .k"], [".old:has(.x) .y"])
 
 
-def test_split_and_grouped_rules_preserve_every_flagged_branch(tmp_path, monkeypatch):
+def test_a_list_and_its_members_written_apart_are_the_same_rules(tmp_path, monkeypatch):
+    """The build turns ``:is(A, B)`` into two rules, or two rules into one."""
     monkeypatch.setattr(lint, "ALLOWLIST", tmp_path / "allow.txt")
-    a = '.a:has([data-test="one,two"]) .c'
-    b = r".b\,b:has(> .child) > .label"
-    group = f":is({a}, {b}, .plain:hover)"
-    lint.write_allowlist([group])
-    assert lint.check([a, b]) == ([], [])
-    assert lint.check([a]) == ([], [group])
-    lint.write_allowlist([a, b])
-    assert lint.check([group]) == ([], [])
-    added = f":is({a}, {b}, .new:has(.x) .y)"
-    assert lint.check([added]) == ([added], [])
-    scoped = f":is({a}, {b}) .outside:has(.p)"
-    assert lint.check([scoped])[0] == [scoped]
+    apart = [".a:has(.b) .c", ".d:has(> .e):hover > .f", ".ok:hover"]
+    known = lint.offenders(apart)
+    assert known == apart[:2]
+    lint.write_allowlist(known)
+    for whole in (
+        f":is({', '.join(apart)})",
+        ", ".join(apart),
+        f":is(:is({apart[0]}, {apart[1]}), {apart[2]})",
+    ):
+        assert lint.check(lint.offenders([whole])) == ([], [])
+    assert lint.check(lint.offenders([f":is({', '.join(apart)}, .new:has(.x) .y)"])) == (
+        [".new:has(.x) .y"],
+        [],
+    )
+    # Only a selector that is nothing but the list: here the rest belongs to every member.
+    assert lint.offenders([":is(.a:has(.b), .c) .d"]) == [":is(.a:has(.b), .c) .d"]
 
 
 def test_allowlist_is_well_formed():
@@ -109,3 +114,6 @@ def test_allowlist_is_well_formed():
     assert all(
         lint.non_subject_has(s) for s in allow
     ), "allowlist holds a selector the lint would not flag"
+    assert (
+        set(lint.offenders(sorted(allow))) == allow
+    ), "allowlist holds a list the lint reads member by member"

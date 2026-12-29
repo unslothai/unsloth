@@ -7950,6 +7950,11 @@ def patch_gradient_accumulation_fix(Trainer):
 
     # Before the early returns: a non-fla model loaded first would leave the fla patch uninstalled.
     patch_fla_autotuner_fast_path()
+    from transformers import TrainingArguments
+
+    from ..nccl_env import install_ddp_timeout
+
+    install_ddp_timeout(TrainingArguments)
     try:
         from ..optimizers.bf16_stochastic_rounding import patch_trainer_bf16_stochastic_rounding
         patch_trainer_bf16_stochastic_rounding(Trainer)

@@ -146,13 +146,23 @@ def class_attribute_offenders(selectors: list[str]) -> list[str]:
     return [s for s in dict.fromkeys(selectors) if non_subject_class_attribute(s)]
 
 
-def offenders(selectors: list[str]) -> list[str]:
-    seen, out = set(), []
-    for sel in selectors:
-        if sel not in seen and non_subject_has(sel):
-            seen.add(sel)
+def members(selector_list: str) -> list[str]:
+    """``:is(A, B)`` and ``A, B`` are the same rule, and the build writes either: one entry per member."""
+    out = []
+    for sel in _split_top(selector_list):
+        if sel.startswith(":is(") and _matching(sel, 4) == len(sel) - 1:
+            out += members(sel[4:-1])
+        else:
             out.append(sel)
     return out
+
+
+def offenders(selectors: list[str]) -> list[str]:
+    return [
+        sel
+        for sel in dict.fromkeys(one for whole in selectors for one in members(whole))
+        if non_subject_has(sel)
+    ]
 
 
 def allowlist() -> set[str]:
@@ -174,18 +184,8 @@ def write_allowlist(found: list[str]) -> None:
     ALLOWLIST.write_text(head + "\n".join(sorted(set(found))) + "\n", encoding = "utf-8")
 
 
-def _branches(selector: str) -> set[str]:
-    # The CSS build can serialize the same rules separately or inside a single :is().
-    if selector.startswith(":is(") and _matching(selector, 4) == len(selector) - 1:
-        return {s for s in _split_top(selector[4:-1]) if non_subject_has(s)}
-    return {selector}
-
-
 def check(found: list[str]) -> tuple[list[str], list[str]]:
     allow = allowlist()
-    branches = {s: _branches(s) for s in allow.union(found)}
-    permitted = {part for s in allow for part in branches[s]}
-    present = {part for s in found for part in branches[s]}
-    new = [s for s in found if not branches[s] <= permitted]
-    stale = sorted(s for s in allow if not branches[s] <= present)
+    new = [s for s in found if s not in allow]
+    stale = sorted(allow - set(found))
     return new, stale

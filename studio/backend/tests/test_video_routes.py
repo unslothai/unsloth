@@ -156,6 +156,7 @@ class _FakeBackend(video_module.VideoBackend):
         transformer_quant = None,
         text_encoder_quant = None,
         h3_task = None,
+        planning = False,
     ):
         from pathlib import Path
 

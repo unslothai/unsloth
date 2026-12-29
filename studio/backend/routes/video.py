@@ -250,6 +250,7 @@ async def video_download_plan(
             text_encoder_quant = request.text_encoder_quant,
             # Some quant refusals are task-keyed: hosted H3 pre-quants are fl2va, so quantized ref2va is rejected.
             h3_task = request.h3_task,
+            planning = True,
         )
         # Precision preflight before staging; skipped while training holds the GPU, as the probe initialises CUDA.
         gpu_ordinal = None
