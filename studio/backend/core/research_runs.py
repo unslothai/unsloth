@@ -1621,11 +1621,15 @@ def _unlisted_citations(sources: list[dict], catalog: str) -> str:
     return " ".join(citation for citation in citations if citation not in catalog)
 
 
-def _fit_document(sources: list[dict], text: str, room: int, catalog: str) -> tuple[str, list[dict]]:
+def _fit_document(
+    sources: list[dict], text: str, room: int, catalog: str
+) -> tuple[str, list[dict]]:
     fitted, read = "", []
     # The second round makes room for the citations of the pages that fit in the first.
     for _ in range(2):
-        fitted = _fit_attachments([text], room - _prompt_cost(_unlisted_citations(read, catalog)), 0)
+        fitted = _fit_attachments(
+            [text], room - _prompt_cost(_unlisted_citations(read, catalog)), 0
+        )
         shown = fitted.removesuffix("\n[Evidence truncated]")
         read = [source for source in sources if _passages_text([{**source, "text": ""}]) in shown]
     return fitted, read
