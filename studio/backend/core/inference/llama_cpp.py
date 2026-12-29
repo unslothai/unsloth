@@ -9708,6 +9708,10 @@ _QSA_KV_ROWS_RE = re.compile(rb"indexer_sel_rows")
 _KV_ROWS_DISABLE_ENV = "LLAMA_KV_ROWS_DISABLE"
 # ggml-cuda reads K/V through row lists only with Turing MMA (fattn.cu), else it builds the dense mask.
 _QSA_KV_ROWS_MIN_SM = 75
+# The q8_0 / q4_0 decode kernel of ggml-cuda; "0" keeps the older ones.
+_CUDA_FA_VEC_Q_ENV = "GGML_CUDA_FA_VEC_Q"
+# Below it the package's code has no 8-bit dot product.
+_CUDA_FA_VEC_Q_MIN_SM = 61
 
 
 def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] = None) -> bool:
@@ -47350,6 +47354,53 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
             logger.debug("Inkling 2 ROCm prompt kernel probe failed: %s", exc)
 
+    def _old_card_attention_spawn_env(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+        *,
+        cpu_only: Optional[bool] = None,
+    ) -> Optional[dict]:
+        """Keeps the attention of prompts on cards that run code older than Turing.
+
+        Since b13656 llama.cpp's q8_0 / q4_0 decode kernel accepts K/V row lists on every card. llama.cpp asks with one
+        token, but before Turing no kernel reads more tokens through a list, so every prompt went to the CPU.
+        """
+        if not cmd or _KV_ROWS_DISABLE_ENV in env or env.get(_CUDA_FA_VEC_Q_ENV) == "0":
+            return None
+        if cpu_only is None:
+            cpu_only = _device_selection_is_cpu(cmd, env)
+        if cpu_only or (child_gpu_physical_ids is not None and not child_gpu_physical_ids):
+            return None
+        try:
+            if "cuda" not in self._installed_ggml_backends(cmd[0]):
+                return None
+            sms = self._installed_llama_cuda_sms(cmd[0])
+            caps = self._cuda_compute_caps()
+        except Exception as exc:  # noqa: BLE001 -- an unreadable build keeps llama.cpp's choice
+            logger.debug("Old card attention probe failed: %s", exc)
+            return None
+        ids = caps if child_gpu_physical_ids is None else child_gpu_physical_ids
+        ran = [
+            max((s for s in sms if s <= caps[i]), default = 0) if sms else caps[i]
+            for i in ids
+            if caps.get(i) is not None
+        ]
+        if not ran or min(ran) >= _QSA_KV_ROWS_MIN_SM:
+            return None
+        # A P100 also writes 6% slower with that kernel, and without it llama.cpp drops the lists by itself.
+        # A GTX 1080 Ti (sm_61) writes as fast with the kernel, so only the lists go there and on Volta.
+        if max(ran) < _CUDA_FA_VEC_Q_MIN_SM and _CUDA_FA_VEC_Q_ENV not in env:
+            added = {_CUDA_FA_VEC_Q_ENV: "0"}
+        else:
+            added = {_KV_ROWS_DISABLE_ENV: "1"}
+        logger.info(
+            "Launching with %s: these GPUs run code older than Turing, which reads prompts without K/V row lists.",
+            " ".join(f"{k}={v}" for k, v in added.items()),
+        )
+        return {**env, **added}
+
     def _fp4_act_prec_spawn_env(
         self,
         cmd: Sequence[str],
@@ -47518,6 +47569,9 @@ class LlamaCppBackend:
         if _pin_env is not None:
             env = _pin_env
         cmd = _dflash_copy_drafts_argv(cmd, env)
+        _old_card_env = self._old_card_attention_spawn_env(cmd, env, child_gpu_physical_ids)
+        if _old_card_env is not None:
+            env = _old_card_env
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
@@ -66180,6 +66234,14 @@ class LlamaCppBackend:
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
                         _spawn_argv = _dflash_copy_drafts_argv(_spawn_argv, _attempt_env)
+                        _old_card_env = self._old_card_attention_spawn_env(
+                            _spawn_argv,
+                            _attempt_env,
+                            _child_gpu_physical_ids,
+                            cpu_only = _spawn_cpu_only,
+                        )
+                        if _old_card_env is not None:
+                            _attempt_env = _old_card_env
                         _fp4_env = self._fp4_act_prec_spawn_env(
                             _spawn_argv,
                             _attempt_env,
