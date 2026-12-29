@@ -78,6 +78,8 @@ elif scenario == "arguments":
     out["chosen"] = [seconds(vote), seconds(rewards)]
     arguments(60)
     out["never_shorter"] = seconds()
+    from unsloth.nccl_env import gloo_group_timeout
+    out["beside_nccl"] = [gloo_group_timeout(g).total_seconds() for g in (None, plain, vote)]
 elif scenario == "arguments_first":
     arguments(5400)
     layout.mesh()
@@ -146,6 +148,7 @@ def test_a_longer_ddp_timeout_reaches_the_groups_that_exist(tmp_path):
             "longer": [5400, 5400, 5400],
             "chosen": [300, 7 * 86400],
             "never_shorter": 5400,
+            "beside_nccl": [2700, 2700, 150],
         }
 
 
@@ -222,6 +225,19 @@ def test_both_ways_torch_offers_and_the_line_when_it_does_not_work(
             assert said == ""
         else:
             assert said.count("UNSLOTH_DDP_TIMEOUT=7200") == 1, said
+
+
+def test_the_group_a_pipeline_saves_over_follows_its_nccl_group():
+    tree = ast.parse((REPO / "unsloth" / "models" / "pp_native.py").read_text(encoding = "utf-8"))
+    ram_group = next(n for n in ast.walk(tree) if getattr(n, "name", "") == "_ram_group")
+    limits = [
+        ast.unparse(k.value)
+        for n in ast.walk(ram_group)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "dist.new_group"
+        for k in n.keywords
+        if k.arg == "timeout"
+    ]
+    assert limits == ["gloo_group_timeout(self.group)"]
 
 
 def test_no_other_code_creates_the_default_group():

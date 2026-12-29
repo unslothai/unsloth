@@ -10,6 +10,7 @@ __all__ = [
     "apply_ddp_timeout",
     "apply_nccl_default_env",
     "apply_ulysses_graph_register_env",
+    "gloo_group_timeout",
     "init_default_process_group",
     "install_ddp_timeout",
     "process_group_timeout",
@@ -144,6 +145,14 @@ def share_default_group_timeout():
         current = getattr(c10d, name, None)
         if isinstance(current, timedelta) and current < timeout:
             setattr(c10d, name, timeout)
+
+
+def gloo_group_timeout(group = None):
+    """Limit for a gloo group beside the NCCL `group`: half of it, so ranks that give up in gloo still reach the
+    NCCL vote before its watchdog ends the run."""
+    c10d = _initialized_c10d()
+    timeout = None if c10d is None else _group_timeout(c10d, group)
+    return (timeout or process_group_timeout()) / 2
 
 
 def apply_ddp_timeout(seconds):
