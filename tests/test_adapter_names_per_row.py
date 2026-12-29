@@ -19,9 +19,9 @@ FAMILIES = ["Llama", "Mistral", "Qwen2", "Qwen3", "Gemma", "Granite"]
 
 @pytest.fixture(scope = "module")
 def result(tmp_path_factory):
-    for name in ("torch", "peft", "unsloth_zoo"):
+    for name in ("torch", "peft", "triton", "unsloth_zoo"):
         if importlib.util.find_spec(name) is None:
-            pytest.skip(f"{name} not installed")
+            pytest.skip(reason = f"needs {name}: the worker runs the fused LoRA kernels")
     env = dict(os.environ, HF_HUB_OFFLINE = "1", UNSLOTH_IS_PRESENT = "1")
     env.update(UNSLOTH_COMPILE_LOCATION = str(tmp_path_factory.mktemp("compiled")))
     env.update(UNSLOTH_DISABLE_CPU_FALLBACK = "0", CUDA_VISIBLE_DEVICES = "")
@@ -37,7 +37,9 @@ def result(tmp_path_factory):
 @pytest.mark.parametrize("family", FAMILIES)
 def test_each_row_is_scored_by_its_own_adapter(result, family):
     got = result[family]
-    assert got["forward"] == "PeftModel_fast_forward" and got["fused_calls"] > 0
+    assert got["forward"] == "PeftModel_fast_forward"
+    assert got["in_mixed"] == ["asked"] * 2  # both layers asked for the fused kernel, none ran
+    assert got["in_plain"] == ["asked", "LoRA_QKV", "LoRA_W"] * 2
     assert min(got["apart"]) > 0.05  # the rows differ from the active adapter's
     assert got["mixed"] < 1e-3
     assert got["plain"] < 1e-3 and got["plain_after"] == got["plain"]
@@ -65,3 +67,7 @@ def test_generate_runs_without_recorded_graphs_and_cleans_up(result):
 
 def test_a_mixed_batch_is_never_recorded(result):
     assert result["recordable_plain"] is True and result["recordable_mixed"] is False
+
+
+def test_finished_rows_stay_in_a_mixed_batch(result):
+    assert result["drops_rows_plain"] is True and result["drops_rows_mixed"] is False

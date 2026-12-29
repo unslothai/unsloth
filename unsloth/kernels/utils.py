@@ -473,20 +473,7 @@ _FP8_WEIGHT_DTYPES = tuple(
 )
 
 
-def _rows_pick_adapters(proj):
-    """A batch with adapter_names: PEFT's pre-hook on `proj` gives each row its adapter."""
-    hooks = getattr(proj, "_forward_pre_hooks", None)
-    if hooks:  # torch 2.4 Dynamo cannot iterate an empty hook dict
-        for hook in hooks.values():
-            name = getattr(getattr(hook, "func", None), "__name__", "")
-            if name == "_adapter_names_pre_forward_hook":
-                return True
-    return False
-
-
 def _has_multiple_active_adapters(proj):
-    if _rows_pick_adapters(proj):
-        return True
     # Adapter activation can change after the single-adapter fast paths are installed.
     adapters = getattr(proj, "active_adapters", None)
     if adapters is None:

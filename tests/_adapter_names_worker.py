@@ -61,6 +61,21 @@ def hooks_left(model):
     return sum(len(m._forward_pre_hooks) for m in model.modules())
 
 
+calls = []
+fused = fast_lora._apply
+
+
+def counted(function, *args):
+    calls.append(function.__name__)
+    return fused(function, *args)
+
+
+def asked(*args, **kwargs):
+    calls.append("asked")
+    return fast_lora.apply_lora_qkv(*args, **kwargs)
+
+
+fast_lora._apply = counted
 out = {}
 # Transformers' own forwards first: pre_patch() replaces them, and PeftModelForCausalLM's for all families.
 stock = {}
@@ -76,24 +91,25 @@ for family, (module, _) in FAMILIES.items():
         m._unsloth_fast_path = True
         if type(m).__name__.endswith("RMSNorm") and not hasattr(m, "variance_epsilon"):
             m.variance_epsilon = m.eps
-    calls = []
     for layer in inner.model.layers:
         layer.self_attn.__dict__["rotary_emb"] = inner.model.rotary_emb
-        layer.self_attn.apply_qkv = lambda *a, **k: (
-            calls.append(1),
-            fast_lora.apply_lora_qkv(*a, **k),
-        )[1]
+        layer.self_attn.apply_qkv = asked
         layer.self_attn.apply_o = fast_lora.apply_lora_o
     model.max_seq_length = inner.max_seq_length = inner.model.max_seq_length = 128
     mixed, plain = stock[family]
+    calls.clear()
     got = scores(model, adapter_names = NAMES)
-    reached = len(calls)
+    in_mixed = list(calls)
+    calls.clear()
+    plain_scores = scores(model)
+    in_plain = list(calls)
     out[family] = dict(
         forward = type(model).forward.__name__,
-        fused_calls = reached,
+        in_mixed = in_mixed,
+        in_plain = in_plain,
         apart = (mixed - plain)[[0, 2, 3]].abs().amax((1, 2)).tolist(),
         mixed = (got - mixed).abs().max().item(),
-        plain = (scores(model) - plain).abs().max().item(),
+        plain = (plain_scores - plain).abs().max().item(),
         wrong_name = error_of(lambda **k: scores(model, **k), adapter_names = ["nope"] * 4),
         wrong_count = error_of(lambda **k: scores(model, **k), adapter_names = ["default"] * 2),
         hooks_left = hooks_left(model),
@@ -136,4 +152,10 @@ modules = list(model.modules())
 with model._enable_peft_forward_hooks(adapter_names = NAMES):
     out["recordable_mixed"] = _decode_graphs._adapter_state(modules) is not None
 out["recordable_plain"] = _decode_graphs._adapter_state(modules) is not None
+
+# Dropping finished rows would leave more names than rows.
+from unsloth.models._decode_row_compaction import call_refusal  # noqa: E402
+
+out["drops_rows_mixed"] = call_refusal(inner, dict(adapter_names = NAMES)) is None
+out["drops_rows_plain"] = call_refusal(inner, {}) is None
 print("RESULT " + json.dumps(out))
