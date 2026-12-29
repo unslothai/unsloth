@@ -376,7 +376,7 @@ def test_from_pretrained_runs_inside_scope(class_name):
     with open(_LOADER_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     decorators = _decorators(tree, class_name)
-    # Outermost of the wrappers that load; the network check around it only decides how to start a load.
+    # loads_without_network only picks how a load starts, so the order check skips it.
     around = [d for d in decorators if not d.startswith("loads_without_network(")]
     assert around[:2] == ["staticmethod", "gc_freeze_during_load"], decorators
 
