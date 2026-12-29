@@ -218,7 +218,6 @@ def test_passed_attention_dropout_reaches_the_config(
             fast_inference = fast_inference,
             local_files_only = True,
             attention_dropout = dropout,
-            # Transformers takes no keyword overrides next to a config object.
             **({} if fast_inference else {"config": config}),
         )
     assert reached.value.args == (dropout,)
