@@ -5783,6 +5783,9 @@ class CfgParallelRouter:
         pending, self.pending = self.pending, None
         if pending is None:
             return None
+        # Only once the replica has launched its step: a check copies from the source card, and PyTorch then makes
+        # everything launched later on the replica's card wait for the source card's queue.
+        pending["job"]["event"].wait()
         actual = _leaves((args, kwargs))
         predicted = pending["leaves"]
         by_value = pending["by_value"]
