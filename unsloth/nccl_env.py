@@ -7,6 +7,7 @@ import sys
 from datetime import timedelta
 
 __all__ = [
+    "GLOO_BESIDE_NCCL",
     "apply_ddp_timeout",
     "apply_nccl_default_env",
     "apply_ulysses_graph_register_env",
@@ -103,6 +104,8 @@ def _bind_device_id(torch):
 
 
 _DDP_TIMEOUT = 1800  # TrainingArguments' default
+# Half of an NCCL limit can equal a default (600 or 1800 s); the name keeps apply_ddp_timeout away from it.
+GLOO_BESIDE_NCCL = "unsloth_gloo_beside_nccl"
 
 
 def process_group_timeout():
@@ -149,10 +152,10 @@ def share_default_group_timeout():
 
 def gloo_group_timeout(group = None):
     """Limit for a gloo group beside the NCCL `group`: half of it, so ranks that give up in gloo still reach the
-    NCCL vote before its watchdog ends the run."""
+    NCCL vote before its watchdog ends the run. That vote may also run in the default group."""
     c10d = _initialized_c10d()
-    timeout = None if c10d is None else _group_timeout(c10d, group)
-    return (timeout or process_group_timeout()) / 2
+    known = [] if c10d is None else [_group_timeout(c10d, one) for one in (None, group)]
+    return min(filter(None, known), default = process_group_timeout()) / 2
 
 
 def apply_ddp_timeout(seconds):
@@ -160,17 +163,24 @@ def apply_ddp_timeout(seconds):
     c10d = _initialized_c10d()
     if c10d is None:
         return
-    if seconds and seconds > _DDP_TIMEOUT:
+    # A default group with another timeout is the user's own: it stays as it is, as in Transformers.
+    if (
+        seconds
+        and seconds > _DDP_TIMEOUT
+        and _group_timeout(c10d) in (None, process_group_timeout())
+    ):
         asked = timedelta(seconds = seconds)
         # Any other timeout was chosen for its group: a vote that must end early, a wait for rewards.
         defaults = (timedelta(minutes = 10), timedelta(seconds = _DDP_TIMEOUT), process_group_timeout())
         # Public from torch 2.14.
         set_timeout = getattr(sys.modules["torch.distributed"], "set_timeout", None)
-        set_timeout = set_timeout or c10d._set_pg_timeout
+        set_timeout = set_timeout or getattr(c10d, "_set_pg_timeout", None)
         kept = False
-        for group in list(c10d._world.pg_map):
+        for group in list(getattr(getattr(c10d, "_world", None), "pg_map", ())):
             current = _group_timeout(c10d, group)
             if current is not None and (current >= asked or current not in defaults):
+                continue
+            if getattr(group, "group_desc", None) == GLOO_BESIDE_NCCL:
                 continue
             try:
                 set_timeout(asked, group)

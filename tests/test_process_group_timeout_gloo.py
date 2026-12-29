@@ -84,6 +84,28 @@ elif scenario == "arguments_first":
     arguments(5400)
     layout.mesh()
     out["longer"] = [seconds(), seconds(dist.new_group([0, 1]))]
+elif scenario == "own_group":
+    dist.init_process_group("gloo", timeout = timedelta(minutes = 10))
+    layout.mesh()
+    own = dist.new_group([0, 1], timeout = timedelta(minutes = 10))
+    arguments(5400)
+    out["kept"] = [seconds(), seconds(own)]
+elif scenario == "shorter_arguments":
+    before = c10d.default_pg_timeout, c10d.default_pg_nccl_timeout
+    # What Transformers does on a GPU; with use_cpu it passes no timeout.
+    dist.init_process_group("gloo", timeout = timedelta(seconds = 60))
+    arguments(60)
+    layout.mesh()
+    from unsloth.nccl_env import gloo_group_timeout
+    out["kept"] = seconds()
+    out["torch_defaults_kept"] = before == (c10d.default_pg_timeout, c10d.default_pg_nccl_timeout)
+    out["beside_nccl"] = gloo_group_timeout(dist.new_group([0, 1])).total_seconds()
+elif scenario == "vote":
+    from unsloth.nccl_env import GLOO_BESIDE_NCCL, gloo_group_timeout
+    layout.mesh()
+    vote = dist.new_group([0, 1], timeout = gloo_group_timeout(), group_desc = GLOO_BESIDE_NCCL)
+    arguments(7200)
+    out["limits"] = [seconds(), seconds(vote)]
 print("RESULT=" + json.dumps(out), flush = True)
 together("done")
 os._exit(0)
@@ -157,6 +179,21 @@ def test_sub_groups_follow_the_group_the_arguments_made(tmp_path):
         assert result == {"longer": [5400, 5400]}
 
 
+def test_a_group_the_user_made_keeps_its_timeout(tmp_path):
+    for result in _run(tmp_path, "own_group"):
+        assert result == {"kept": [600, 600]}
+
+
+def test_a_shorter_ddp_timeout_is_kept(tmp_path):
+    for result in _run(tmp_path, "shorter_arguments"):
+        assert result == {"kept": 60, "torch_defaults_kept": True, "beside_nccl": 30}
+
+
+def test_the_gloo_vote_stays_below_nccl_when_half_is_a_default(tmp_path):
+    for result in _run(tmp_path, "vote", UNSLOTH_DDP_TIMEOUT = "3600"):
+        assert result == {"limits": [7200, 1800]}
+
+
 @pytest.fixture
 def nccl_env():
     spec = importlib.util.spec_from_file_location(
@@ -195,7 +232,7 @@ def test_both_ways_torch_offers_and_the_line_when_it_does_not_work(
 
     from torch.distributed import distributed_c10d as c10d
 
-    options = types.SimpleNamespace(_timeout = timedelta(minutes = 10))
+    options = types.SimpleNamespace(_timeout = timedelta(minutes = 30))
     group = types.SimpleNamespace(
         _device_types = ["cuda"], _get_backend = lambda device: types.SimpleNamespace(options = options)
     )
@@ -213,7 +250,7 @@ def test_both_ways_torch_offers_and_the_line_when_it_does_not_work(
     monkeypatch.setattr(c10d, "default_pg_nccl_timeout", timedelta(minutes = 10))
     monkeypatch.setattr(c10d, "default_pg_timeout", timedelta(minutes = 30))
     for one in (setter, refuse):
-        options._timeout = timedelta(minutes = 10)
+        options._timeout = timedelta(minutes = 30)
         monkeypatch.setattr(
             torch.distributed, "set_timeout", one if public else None, raising = False
         )
@@ -227,17 +264,39 @@ def test_both_ways_torch_offers_and_the_line_when_it_does_not_work(
             assert said.count("UNSLOTH_DDP_TIMEOUT=7200") == 1, said
 
 
+def test_a_torch_without_the_private_names_only_says_so(nccl_env, monkeypatch, capsys):
+    import types
+
+    options = types.SimpleNamespace(_timeout = timedelta(minutes = 30))
+    group = types.SimpleNamespace(
+        _device_types = ["cuda"], _get_backend = lambda device: types.SimpleNamespace(options = options)
+    )
+    c10d = types.SimpleNamespace(_get_default_group = lambda: group, get_rank = lambda: 0)
+    monkeypatch.setattr(nccl_env, "_initialized_c10d", lambda: c10d)
+    monkeypatch.setattr(torch.distributed, "set_timeout", None, raising = False)
+    nccl_env.apply_ddp_timeout(7200)
+    c10d._world = types.SimpleNamespace(pg_map = [group])
+    nccl_env.apply_ddp_timeout(7200)
+    assert capsys.readouterr().out.count("UNSLOTH_DDP_TIMEOUT=7200") == 1
+    del c10d._get_default_group
+    nccl_env.share_default_group_timeout()
+    assert nccl_env.gloo_group_timeout() == timedelta(minutes = 15)
+
+
 def test_the_group_a_pipeline_saves_over_follows_its_nccl_group():
     tree = ast.parse((REPO / "unsloth" / "models" / "pp_native.py").read_text(encoding = "utf-8"))
     ram_group = next(n for n in ast.walk(tree) if getattr(n, "name", "") == "_ram_group")
     limits = [
-        ast.unparse(k.value)
+        (k.arg, ast.unparse(k.value))
         for n in ast.walk(ram_group)
         if isinstance(n, ast.Call) and ast.unparse(n.func) == "dist.new_group"
         for k in n.keywords
-        if k.arg == "timeout"
+        if k.arg in ("timeout", "group_desc")
     ]
-    assert limits == ["gloo_group_timeout(self.group)"]
+    assert limits == [
+        ("timeout", "gloo_group_timeout(self.group)"),
+        ("group_desc", "GLOO_BESIDE_NCCL"),
+    ]
 
 
 def test_no_other_code_creates_the_default_group():
