@@ -1103,6 +1103,16 @@ class ImageReplicaPool(ReplicaPool):
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
         card = f"cuda:{lane.ordinal}"
         need = self.plan.need_mib
+        from .diffusion_layer_split_plan import applied_layer_split
+
+        split = applied_layer_split(getattr(self.state, "pipe", None))
+        if split is not None and lane.ordinal in split.cards:
+            # Freeing the card would undo the split and leave its blocks there, so every primary render would fail.
+            return ReplicaPrice(
+                lane.ordinal,
+                False,
+                reason = f"the model is split layer by layer and needs {card}",
+            )
         # The card may still hold Automatic's companions; its memory is checked once they left (_start_replica).
         if need is not None and replica_card_limit_mib(lane.ordinal) is None:
             return ReplicaPrice(lane.ordinal, False, reason = f"free memory of {card} is unknown")

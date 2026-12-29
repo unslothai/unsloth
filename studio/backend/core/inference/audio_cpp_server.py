@@ -562,6 +562,7 @@ class AudioCppServer:
         self.backend = backend
         self._config_dir = config_dir
         self.binary = binary
+        self.model_path = ""
         self._restart: dict = {}
         self._stopped = False
 
@@ -721,6 +722,7 @@ class AudioCppServer:
         if on_process is not None:
             on_process(process)
         server = cls(process, port, model, model_id, backend, config_dir, binary)
+        server.model_path = entry["path"]
         server._restart = dict(model_path = entry["path"], force_cpu = backend == "cpu")
         try:
             if is_process_shutting_down():
@@ -951,7 +953,9 @@ class AudioCppServer:
                 raise AudioCppUnavailableError(
                     "The audio runtime stopped while serving the request."
                     + (f" Last output: {sanitize_runtime_tail(tail)}" if tail else ""),
-                    classify_audio_cpp_failure(tail, backend = self.backend, model = self.model),
+                    classify_audio_cpp_failure(
+                        tail, backend = self.backend, model = self.model, serving = True
+                    ),
                 ) from exc
             raise AudioCppUnavailableError(f"The audio runtime did not answer: {exc}") from exc
         finally:

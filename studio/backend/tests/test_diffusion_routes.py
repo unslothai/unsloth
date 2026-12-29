@@ -1312,6 +1312,68 @@ def test_load_refused_during_training_does_not_evict_chat(client, monkeypatch):
     assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
 
 
+def test_a_load_that_may_not_interrupt_keeps_the_chat_model_when_work_starts_late(
+    client, monkeypatch
+):
+    import asyncio
+
+    import core.inference.diffusion_device as devmod
+    from fastapi import HTTPException
+    from models.inference import DiffusionLoadRequest
+
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    evicted, asked = [], []
+    monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.CHAT, lambda: evicted.append(True))
+    target = types.SimpleNamespace(device = "cuda")
+    monkeypatch.setattr(devmod, "resolve_diffusion_device_target", lambda *a, **k: target)
+
+    def refuse_if_busy():
+        asked.append(True)
+        if len(asked) > 1:
+            raise HTTPException(status_code = 409, detail = "a reply started")
+
+    request = DiffusionLoadRequest(model_path = "x/z-image", gguf_filename = "q.gguf")
+    with pytest.raises(HTTPException, match = "a reply started"):
+        asyncio.run(
+            inference_routes.load_diffusion_model_gated(
+                request, "unsloth", user_initiated = True, refuse_if_busy = refuse_if_busy
+            )
+        )
+    assert (len(asked), evicted) == (2, [])
+    assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+
+
+def test_a_load_that_may_not_interrupt_keeps_the_drawing_engine(client, monkeypatch):
+    import asyncio
+
+    import core.inference.diffusion_engine_router as router
+    from fastapi import HTTPException
+    from models.inference import DiffusionLoadRequest
+
+    unloaded, asked = [], []
+    old = types.SimpleNamespace(unload = lambda: unloaded.append(True))
+
+    def switch(*args, **kwargs):
+        monkeypatch.setattr(router, "get_active_diffusion_engine", lambda: old)
+        return router._activate(router.ENGINE_MLX, None)
+
+    monkeypatch.setattr(router, "select_and_activate_engine", switch)
+
+    def refuse_if_busy():
+        asked.append(True)
+        if len(asked) > 1:
+            raise HTTPException(status_code = 409, detail = "an image started")
+
+    request = DiffusionLoadRequest(model_path = "x/z-image", gguf_filename = "q.gguf")
+    with pytest.raises(HTTPException, match = "an image started"):
+        asyncio.run(
+            inference_routes.load_diffusion_model_gated(
+                request, "unsloth", user_initiated = True, refuse_if_busy = refuse_if_busy
+            )
+        )
+    assert (len(asked), unloaded) == (2, [])
+
+
 def test_load_progress_route(client, monkeypatch):
     resets = []
     monkeypatch.setattr(inference_routes, "reset_media_load_progress", resets.append)

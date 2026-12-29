@@ -177,6 +177,7 @@ export const nl = {
     modelReady: "{model} is klaar om te bewerken",
     failedModel: "Kan {model} niet gereedmaken",
     moreModels: "Bewerken met alle modellen en instellingen",
+    getAnother: "Nog een model downloaden",
     thisComputer: "Deze computer",
     connected: "Verbonden",
     addReference: "Referentieafbeelding toevoegen",
@@ -1414,6 +1415,7 @@ export const nl = {
     cancel: "Annuleren",
     close: "Sluiten",
     delete: "Verwijderen",
+    discard: "Verwerpen",
     done: "Gereed",
     error: "Fout",
     export: "Exporteren",
@@ -3619,19 +3621,20 @@ export const nl = {
       fullInstall: {
         label: "Installatietype",
         description:
-          "Alleen chat (GGUF). De volledige installatie voegt training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen toe.",
+          "Lichte installatie (GGUF). De volledige installatie voegt training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen toe.",
         descriptionMlx:
-          "Alleen chat (GGUF/MLX). De volledige installatie voegt training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen toe.",
+          "Lichte installatie (GGUF/MLX). De volledige installatie voegt training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen toe.",
         descriptionCpu:
-          "Alleen chat (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
+          "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
         confirmTitle: "Upgraden naar de volledige installatie?",
         confirmDescription:
-          "Deze installatie voor Alleen chat draait GGUF-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+          "Deze lichte installatie draait GGUF-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
         confirmDescriptionMlx:
-          "Deze installatie voor Alleen chat draait GGUF/MLX-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+          "Deze lichte installatie draait GGUF/MLX-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
         confirmDescriptionCpu:
-          "Deze installatie voor Alleen chat draait GGUF-modellen. Er is op deze machine geen ondersteunde GPU gevonden, dus de volledige installatie voegt PyTorch voor de CPU toe, waarmee training op de CPU beschikbaar wordt. Training op de CPU is veel trager dan op een GPU. Er is minimaal 5 GB schijfruimte nodig en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+          "Deze lichte installatie draait GGUF-modellen. Er is op deze machine geen ondersteunde GPU gevonden, dus de volledige installatie voegt PyTorch voor de CPU toe, waarmee training op de CPU beschikbaar wordt. Training op de CPU is veel trager dan op een GPU. Er is minimaal 5 GB schijfruimte nodig en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+        runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
         confirmAction: "Upgraden",
         keywords:
           "volledige installatie upgraden installeren installatietype alleen chat gguf training trainen finetunen fine-tune pytorch torch export exporteren video afbeeldingen genereren safetensors",
@@ -3644,8 +3647,6 @@ export const nl = {
         confirmTitle: "Deze installatie herstellen?",
         confirmDescription:
           "Stopt de server en voert het installatieprogramma opnieuw uit, dat PyTorch voor de GPU van deze machine opnieuw installeert in de nieuwste ondersteunde versie. Chats en instellingen blijven behouden. Dit kan enkele minuten duren.",
-        confirmDescriptionChatOnly:
-          "Stopt de server en voert het installatieprogramma opnieuw uit. Dit is een installatie voor Alleen chat, dus het installatieprogramma upgradet deze ook naar de volledige installatie met PyTorch, in totaal enkele gigabytes. Chats en instellingen blijven behouden. Dit kan enkele minuten duren.",
         confirmAction: "Nu herstellen",
         recommendedTorch:
           "Reparatie aanbevolen: deze installatie heeft PyTorch {torch}, ouder dan de beheerde {managedTorch} waarop GPU's uit de RTX 50-serie worden ondersteund.",
@@ -5133,7 +5134,7 @@ export const nl = {
         sectionTitle: "Back-up en herstel",
         make: "Nu back-up maken",
         makeDescription: "Slaat chats, geüploade bestanden, documentzoekopdrachten, je bibliotheek en instellingen op in één bestand.",
-        makeHint: "Modellen, trainingsuitvoer, projectmappen, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
+        makeHint: "Modellen, trainingsuitvoer, projectmappen, gelinkte skills, geïnstalleerde pakketten, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
         makeAction: "Back-up maken",
         running: "Back-up maken… {percent}%",
         checking: "Controleren… {percent}%",
@@ -5155,7 +5156,7 @@ export const nl = {
         automatic: "Automatisch",
         restore: "Herstellen",
         restoreTitle: "Deze back-up herstellen?",
-        restoreDescription: "Hiermee worden je chats, bestanden en instellingen vervangen zodra Unsloth opnieuw start. Bestanden worden teruggezet in de standaardmappen. Bestanden in zelfgekozen mappen blijven staan.",
+        restoreDescription: "Hiermee worden je chats, bestanden en instellingen vervangen zodra Unsloth opnieuw start. Bestanden worden teruggezet in de standaardmappen. Bestanden in zelfgekozen mappen blijven staan. Strengere limieten op deze computer, zoals voor goedkeuringen en websites, blijven gelden.",
         pending: "Herstart Unsloth om {name} te herstellen.",
         cancelRestore: "Herstel annuleren",
         restored: "{name} is hersteld. Je eerdere gegevens staan in {folder}. Bestanden uit zelfgekozen mappen staan daar nog steeds.",
@@ -5203,6 +5204,11 @@ export const nl = {
         label: "Tools nooit op deze computer uitvoeren",
         description:
           "Als de externe Unsloth een tool niet kan uitvoeren, wordt je bericht niet verzonden.",
+      },
+      holdMcpTools: {
+        label: "MCP-toollijst ongewijzigd laten",
+        description:
+          "Voegt nieuw gevonden MCP-tools toe na je bericht, zodat de server niet de hele chat opnieuw leest. Zet dit uit als het model tools mist of de verkeerde aanroept.",
       },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",
@@ -6977,6 +6983,11 @@ export const nl = {
       knowledgeBaseHint: "Documenten die nieuwe chats doorzoeken voordat ze antwoorden.",
       noKnowledgeBase: "Geen",
       missingKnowledgeBase: "Een kennisbank die niet meer bestaat",
+      folder: "Map",
+      folderHint: "Nieuwe chats delen de bestanden, bronnen en werkmap van dit project.",
+      noFolder: "Geen",
+      newFolder: "Nieuwe map",
+      missingFolder: "Een map die niet meer bestaat",
       replyLanguage: "Antwoordtaal",
       replyLanguageHint: "Laat leeg om te antwoorden in de taal van elk bericht.",
       replyLanguagePlaceholder: "Bijvoorbeeld: Spaans",
@@ -8334,7 +8345,7 @@ export const nl = {
     checking: "Controleren...",
     installPrompt: "Klik op Aan de slag om Unsloth te installeren.",
     getStarted: "Aan de slag",
-    chatOnly: "Alleen chat: kleinere installatie, geen training",
+    includeTraining: "Training ook installeren (ongeveer 5 GB). Je kunt het later toevoegen.",
     installLocation: "Installatielocatie:",
     changeLocation: "Wijzigen",
     useDefaultLocation: "Standaard gebruiken",
@@ -8375,6 +8386,7 @@ export const nl = {
         "PyTorch en de bijbehorende bibliotheken voor de GPU van deze computer downloaden. Dit kan enkele minuten duren.",
       wontTakeLong: "Dit duurt niet lang.",
       upgradeFailed: "Kan niet upgraden naar de volledige installatie",
+      keepCurrent: "Unsloth zonder de upgrade blijven gebruiken",
       updateFailed: "Update mislukt",
     },
     closing: "Unsloth Desktop sluiten...",
@@ -8637,6 +8649,7 @@ export const nl = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Trainen",
+      trainLater: "Training (later toe te voegen)",
       image: "Afbeeldingen",
       video: "Video",
     },
@@ -8772,6 +8785,7 @@ export const nl = {
         "Terwijl een antwoord loopt of de promptwachtrij actief is, kun je alleen tekstprompts en gereedstaande bijlagen in de wachtrij zetten.",
       modelLoading: "Er wordt een model geladen",
       modelLoadingDescription: "Wacht tot het klaar is of annuleer het eerst.",
+      changesKept: "Je wijzigingen voor {model} blijven bewaard en komen terug wanneer je het laadt.",
       finishDictatingBeforeList: "Rond het dicteren af voordat je een lijst uitvoert",
       waitForTranscriptionBeforeList:
         "Wacht tot de transcriptie klaar is voordat je een lijst uitvoert",
@@ -8829,6 +8843,9 @@ export const nl = {
       retrySend: "Probeer opnieuw te versturen.",
       waitingForResponse: "Wachten tot het huidige antwoord klaar is",
       waitingForImages: "Wachten op neergezette afbeeldingen",
+      waitingForPhoto: "Je foto wordt klaargemaakt…",
+      editedPhotoNotKept:
+        "Deze browser kan je bewerkte foto niet bewaren. Verstuur het bericht voordat je de pagina opnieuw laadt, of voeg de foto later opnieuw toe.",
       waitingForAudio: "Wachten op neergezette audio",
       waitingForVideo: "Wachten op neergezette video",
       waitingForSettings: "Instellingen van deze chat laden",
@@ -9914,6 +9931,7 @@ export const nl = {
       noModels: "Geen modellen",
       ggufMlxOnly: "Dit apparaat draait alleen GGUF- en MLX-modellen.",
       ggufOnly: "Dit apparaat draait alleen GGUF-modellen.",
+      needsFullInstall: "Deze installatie draait GGUF-modellen. Safetensors-modellen hebben de volledige installatie nodig.",
     },
     connections: {
       fallbackName: "Aanbieder",
@@ -10137,6 +10155,7 @@ export const nl = {
   chatExtras: {
     edits: {
       note: "Uit de bewerkingsaanroepen van de chat, niet van schijf gelezen",
+      scopeNote: "Bestanden die deze chat heeft bewerkt. Bestanden die alleen door opdrachten zijn gewijzigd, staan er niet bij.",
       filesOne: "1 bestand",
       files: "{count} bestanden",
       added: "Gemaakt door deze chat",
@@ -10162,6 +10181,7 @@ export const nl = {
       filter: "Bestanden filteren",
       noMatch: "Geen overeenkomende bestanden",
       binary: "Binair bestand, geen tekst om te vergelijken",
+      noLines: "Deze wijziging kan niet regel voor regel worden getoond",
       loadFailed: "Kan deze wijziging niet laden",
       firstFiles: "De eerste {count} bestanden worden getoond",
       onlyRenamed: "Hernoemd, verder niets gewijzigd",
@@ -10425,6 +10445,7 @@ export const nl = {
         saved: "Opgeslagen voor dit model",
         unsaved: "Niet-opgeslagen wijzigingen",
         willForget: "Opgeslagen instellingen worden vergeten",
+        afterLoad: "Wordt opgeslagen zodra het model is geladen",
       },
     },
     browserUse: {

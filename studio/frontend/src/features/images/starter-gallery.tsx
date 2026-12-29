@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { CardGlow } from "@/components/card-glow";
 import { InfoHint } from "@/components/ui/info-hint";
 import { formatBytes } from "@/features/hub/lib/format";
 import type { MediaScope, StarterEntry, StarterIcon } from "@/features/media-catalog/media-catalog";
@@ -69,7 +70,6 @@ function Card({
   const titleId = useId();
   const factsId = useId();
   const hints = [entry.note, option.usesSystemMemory && "Uses system memory too."].filter(Boolean);
-  const [one, two] = GLOW[entry.icon] ?? GLOW.quality;
   const here = option.downloaded || planned === 0;
   return (
     <li
@@ -77,10 +77,9 @@ function Card({
       data-testid={`starter-${entry.id}`}
       className="group/starter relative flex min-h-48 min-w-0 flex-col overflow-hidden rounded-[26px] bg-card p-5 text-left shadow-[var(--composer-shadow)] transition-transform duration-200 hover:-translate-y-0.5 motion-reduce:transform-none"
     >
-      <span
-        aria-hidden={true}
-        className="absolute -right-8 -top-14 size-44 rounded-full opacity-75 blur-2xl transition-opacity duration-300 group-hover/starter:opacity-100 dark:opacity-35 dark:group-hover/starter:opacity-55"
-        style={{ background: `linear-gradient(140deg, ${one}, ${two})` }}
+      <CardGlow
+        colours={GLOW[entry.icon] ?? GLOW.quality}
+        className="opacity-75 transition-opacity duration-300 group-hover/starter:opacity-100 dark:opacity-35 dark:group-hover/starter:opacity-55"
       />
       <HugeiconsIcon
         icon={ICONS[entry.icon] ?? SparklesIcon}

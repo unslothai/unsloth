@@ -98,10 +98,13 @@ import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
-import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
-import { SidebarLimit } from "@/features/token-limit/sidebar-limit";
-import { useTokenLimitIsOn } from "@/features/token-limit/store";
+import {
+  SidebarLimit,
+  useSidebarLimitShown,
+} from "@/features/token-limit/sidebar-limit";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -448,8 +451,6 @@ type NavRowDef = {
   pending?: boolean;
   pendingTooltip?: string;
   description?: string;
-  // Greyed out but still clickable.
-  dimmed?: boolean;
   tooltipAction?: { label: string; onClick: () => void };
   badge?: string;
   dot?: boolean;
@@ -880,7 +881,6 @@ function MoreMenuItem({
   label,
   active,
   disabled,
-  dimmed,
   tooltip,
   description,
   badge,
@@ -893,7 +893,6 @@ function MoreMenuItem({
   label: string;
   active: boolean;
   disabled?: boolean;
-  dimmed?: boolean;
   tooltip?: string;
   description?: string;
   badge?: string;
@@ -910,7 +909,7 @@ function MoreMenuItem({
       onSelect={onSelect}
       onPointerEnter={disabled ? undefined : onIntent}
       onFocus={disabled ? undefined : onIntent}
-      className={cn("group/more-item", active && "bg-accent/60", dimmed && "opacity-50")}
+      className={cn("group/more-item", active && "bg-accent/60")}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
       <span className={cn("min-w-0 truncate", !badge && "flex-1")}>{label}</span>
@@ -1247,7 +1246,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
-  const tokenLimitIsOn = useTokenLimitIsOn();
+  const limitShown = useSidebarLimitShown();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -1281,9 +1280,19 @@ export function AppSidebar() {
   const repair = useTauriRepairController();
   const canRepair = repair !== null && !repair.isExternalServer;
   const fullInstall = useFullInstallUpgrade();
-  const [fullInstallOpen, setFullInstallOpen] = useState(false);
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
+  const fullInstallOffered = useFullInstallOffered();
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall } = useFullInstallPrompt();
+  useEffect(() => {
+    useFullInstallPrompt.setState({ offerable: fullInstallOffered });
+  }, [fullInstallOffered]);
+  // Asked for before the hardware was looked at: find out first, then ask or drop it.
+  useEffect(() => {
+    if (!fullInstallOpen || fullInstall) return;
+    if (capabilitiesUnknown) void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
+    else closeFullInstall();
+  }, [fullInstallOpen, fullInstall, capabilitiesUnknown]);
   const chatOnlyMeasured = chatOnly && !capabilitiesUnknown;
   const trainBlocked = trainUnavailable && !capabilitiesUnknown;
   const trainDisabledHint: string | undefined = !trainBlocked
@@ -1298,7 +1307,7 @@ export function AppSidebar() {
           chatOnlyHint
           ? chatOnlyHint
           : canRepair
-            ? "Training was left out of this install (Chat only). Use Upgrade to full install in Settings to add it."
+            ? "Training was left out of this install. Use Upgrade to full install in Settings to add it."
             : "Training was left out of this install (--no-torch). Reinstall without --no-torch to enable Train."
         : chatOnlyReason === "rosetta"
         ? "Unsloth is running under Rosetta (x86_64 Python). Re-run the installer from a native arm64 terminal to enable training."
@@ -3311,12 +3320,11 @@ export function AppSidebar() {
       label: t("shell.navigation.train"),
       active: pathname === "/studio" || pathname.startsWith("/studio/"),
       disabled: trainBlocked && !fullInstall,
-      dimmed: trainBlocked && fullInstall !== null,
       tooltip: fullInstall
         ? "Training is not installed. It needs at least 5 GB of disk space."
         : trainDisabledHint,
       tooltipAction: fullInstall
-        ? { label: "Install Training", onClick: () => setFullInstallOpen(true) }
+        ? { label: "Install Training", onClick: () => openFullInstall("/studio") }
         : undefined,
       spinner: trainingInProgress,
       pending: capabilitiesUnknown && !detectionDeferred,
@@ -3324,7 +3332,7 @@ export function AppSidebar() {
       onClick: () => {
         if (trainBlocked) {
           if (fullInstall) {
-            setFullInstallOpen(true);
+            openFullInstall("/studio");
             closeMobileIfOpen();
           }
           return;
@@ -6405,17 +6413,14 @@ export function AppSidebar() {
                     tooltipAction={rowState.pending ? undefined : row.tooltipAction}
                     alwaysTooltip={
                       rowState.pending ||
-                      Boolean(row.dimmed) ||
+                      Boolean(row.tooltipAction) ||
                       (sidebarRowsLabelled && Boolean(row.description))
                     }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
                     onClick={row.onClick}
                     onIntent={row.onIntent}
-                    className={cn(
-                      row.className,
-                      row.dimmed && "opacity-50",
-                    )}
+                    className={row.className}
                     flyout={
                       sidebarRowsLabelled ||
                       rowState.disabled ||
@@ -6593,7 +6598,6 @@ export function AppSidebar() {
                             badge={row.badge}
                             active={row.active}
                             disabled={rowState.disabled}
-                            dimmed={row.dimmed}
                             tooltip={
                               row.tooltipAction && !rowState.pending
                                 ? `${rowState.tooltip} Click to install it.`
@@ -6998,7 +7002,7 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
-                    tokenLimitIsOn &&
+                    limitShown &&
                       (updateButton
                         ? "pr-[calc(119px*var(--ui-space-scale,1))]"
                         : "pr-[calc(79px*var(--ui-space-scale,1))]"),
@@ -7162,7 +7166,7 @@ export function AppSidebar() {
                 {...updateButton}
                 className={cn(
                   "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
-                  tokenLimitIsOn && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                  limitShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
                 )}
               />
             )}
@@ -7188,8 +7192,10 @@ export function AppSidebar() {
     {fullInstall && (
       <FullInstallDialog
         open={fullInstallOpen}
-        onOpenChange={setFullInstallOpen}
-        onConfirm={() => void fullInstall.repairInstall()}
+        onOpenChange={(open) => {
+          if (!open) closeFullInstall();
+        }}
+        onConfirm={() => void fullInstall.upgradeToFull(openAfterFullInstall)}
       />
     )}
     {!isTauri && (

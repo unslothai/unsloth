@@ -23,6 +23,7 @@ import {
   useLibraryPreviewUrl,
   useLibraryThumbnail,
 } from "@/features/library/hooks";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { neighbour } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
@@ -189,9 +190,13 @@ function StripItem({
 }
 
 const PAGE = 40;
+const FOLDED: SingleEntries = { pending: [], stacks: [], examples: [] };
+
+const STRIP_BUTTON =
+  "flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 function Strip({
-  entries: { pending, stacks, examples },
+  entries,
   subject,
   noun,
   onPick,
@@ -205,6 +210,9 @@ function Strip({
   onExample?: (example: WallExample, use: ExampleUse) => void;
   onLeave: () => void;
 }) {
+  const hidden = useCreateView((s) => s.stripHidden);
+  const setHidden = useCreateView((s) => s.setStripHidden);
+  const { pending, stacks, examples } = hidden ? FOLDED : entries;
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   const at = stacks.findIndex((stack) => holds(stack, subject));
@@ -219,8 +227,9 @@ function Strip({
     if (box?.contains(document.activeElement)) now?.focus({ preventScroll: true });
   }, [subject, asked]);
   const label = `Show all ${noun}`;
+  const toggle = hidden ? `Show other ${noun}` : `Hide other ${noun}`;
   return (
-    <div className="create-rail-clear pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-height,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
+    <div className="create-rail-clear create-strip pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-top,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
       <div
         ref={ref}
         role="toolbar"
@@ -239,7 +248,7 @@ function Strip({
               type="button"
               aria-label={label}
               onClick={onLeave}
-              className="flex aspect-square shrink-0 cursor-pointer items-center justify-center rounded-md bg-wash-8 text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(STRIP_BUTTON, "aspect-square bg-wash-8")}
             >
               <HugeiconsIcon
                 icon={GridViewIcon}
@@ -250,6 +259,30 @@ function Strip({
           </TooltipTrigger>
           <TooltipContent>{label}</TooltipContent>
         </Tooltip>
+        <Tooltip key={toggle}>
+          <TooltipTrigger asChild={true}>
+            <button
+              type="button"
+              aria-label={toggle}
+              aria-expanded={!hidden}
+              onClick={() => setHidden(!hidden)}
+              className={cn(
+                STRIP_BUTTON,
+                "-my-1 h-6 under:mx-0 under:my-0 under:h-auto under:w-6",
+              )}
+            >
+              <HugeiconsIcon
+                icon={ChevronDownStandardIcon}
+                strokeWidth={1.75}
+                className={cn(
+                  "size-4",
+                  hidden ? "under:-rotate-90" : "rotate-180 under:rotate-90",
+                )}
+              />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{toggle}</TooltipContent>
+        </Tooltip>
         {pending.map((tile) => (
           <StripButton
             key={tile.id}
@@ -258,7 +291,10 @@ function Strip({
             current={tile.id === subject}
             onPick={onPick}
           >
-            <span className="create-develop absolute inset-0" />
+            <span
+              data-covered={tile.preview ? "" : undefined}
+              className="create-develop absolute inset-0"
+            />
             {tile.preview && (
               <img
                 src={tile.preview}
@@ -371,7 +407,7 @@ export function SingleStage({
       data-testid="single-stage"
       className="flex min-h-0 flex-1 px-[var(--tool-strip,0px)] pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] under:pb-[calc(var(--create-dock-height,180px)+5rem*var(--ui-space-scale,1))]"
     >
-      <div className="relative flex min-w-0 flex-1 px-6 py-4 under:px-4 low:py-1">
+      <div className="relative flex min-w-0 flex-1 px-6 pt-2 pb-4 under:px-4 low:py-1">
         <div className="flex min-w-0 flex-1 items-center justify-center [container-type:size]">
           <div
             key={subject}
@@ -406,7 +442,7 @@ export function SingleWaiting() {
       aria-hidden={true}
       className="flex min-h-0 flex-1 px-[var(--tool-strip,0px)] pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)]"
     >
-      <div className="flex min-w-0 flex-1 px-6 py-4">
+      <div className="flex min-w-0 flex-1 px-6 pt-2 pb-4">
         <div className="flex min-w-0 flex-1 items-center justify-center [container-type:size]">
           <div className="create-wait aspect-square w-[min(100cqw,100cqh)] rounded-[14px] bg-muted" />
         </div>

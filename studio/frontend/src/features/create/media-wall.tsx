@@ -11,7 +11,6 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  type CSSProperties,
   type DragEvent,
   type MouseEvent,
   type ReactNode,
@@ -94,7 +93,8 @@ import {
   removeExamples,
   useLoadedExampleMarks,
 } from "./example-marks";
-import { useWallStacks } from "./use-wall-stacks";
+import { useRests, useWallStacks } from "./use-wall-stacks";
+import { ViewerPlace } from "./viewer-place";
 import {
   archiveFromWall,
   deleteFromWall,
@@ -116,7 +116,7 @@ import {
   wallName,
   wallRatio,
 } from "./wall-items";
-import { RunViewer, previewBlur } from "./run-viewer";
+import { RunViewer, previewBlur, runText } from "./run-viewer";
 import {
   SingleMedia,
   SingleStage,
@@ -143,6 +143,7 @@ export interface WallPending {
   label: string;
   progress: number | null;
   steps?: readonly [done: number, total: number];
+  left?: string;
   preview?: string;
 }
 
@@ -169,17 +170,15 @@ const FILES: Record<WallMedia, string> = {
 };
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
 
-function PendingTile({
+export function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
-  const { progress, steps, preview, label } = tile;
-  const count =
-    steps?.[0] ??
-    (progress !== null && progress < 1 ? Math.round(progress * 100) : null);
+  const { progress, steps, left, preview, label } = tile;
   return (
     <div
       data-testid="wall-pending"
+      data-covered={preview ? "" : undefined}
       className="create-pop create-develop @container/tile absolute inset-0 overflow-hidden rounded-[14px]"
     >
       {preview && (
@@ -191,26 +190,19 @@ function PendingTile({
         />
       )}
       <div
-        data-over={preview ? "" : undefined}
-        className="create-count absolute inset-0 flex items-end justify-end px-4 py-3"
+        data-testid="run-status"
+        className="absolute bottom-2 left-2 flex h-7 max-w-[calc(100%-1rem)] items-center rounded-full bg-card px-3 text-ui-12 font-medium tabular-nums text-foreground shadow-sm"
       >
-        <span className="sr-only">{label}</span>
-        <span
-          aria-hidden={true}
-          className={cn(
-            "shimmer shimmer-spread-70 min-w-0 truncate motion-reduce:animate-none",
-            count !== null ? "font-heading" : "text-ui-14 font-medium",
-          )}
-        >
-          {count !== null ? (
-            <span
-              data-count=""
-              style={{ "--count": count } as CSSProperties}
-            >
-              <small>{steps ? `/${steps[1]}` : "%"}</small>
-            </span>
+        <span className="sr-only">{runText(tile)}</span>
+        <span aria-hidden={true} className="min-w-0 truncate">
+          {steps ? (
+            <>
+              <span className="@max-[12rem]/tile:hidden">{`Step ${steps[0]} of ${steps[1]}`}</span>
+              <span className="@min-[12rem]/tile:hidden">{steps.join("/")}</span>
+              {left && ` · ${left}`}
+            </>
           ) : (
-            label.split(" • ")[0]
+            runText(tile)
           )}
         </span>
       </div>
@@ -816,7 +808,6 @@ export function MediaWall({
   const setViewing = useCreateView((s) => s.setViewing);
   const one: SingleKind = kind === "audio" ? "image" : kind;
   const mixed = useOnlyFavorites();
-  const single = useCreateView((s) => kind !== "audio" && s.single[kind]) && !(toolStart || mixed);
   const asked = useCreateView((s) => s.subject[one]);
   const setSubject = useCreateView((s) => s.setSubject);
   const viewing = useCreateView((s) => s.viewing);
@@ -877,6 +868,14 @@ export function MediaWall({
   useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
 
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
+  const made = useMemo(
+    () => status !== "ready" || all.some(({ id }) => wallMedia(id) === kind),
+    [all, status, kind],
+  );
+  const single =
+    useCreateView((s) => kind !== "audio" && s.single[kind]) &&
+    (made || running.length > 0 || settling.length > 0) &&
+    !(toolStart || mixed);
   const [news, setNews] = useState("");
   const before = useRef<ReadonlySet<string>>(NOTHING);
   const runs = useCreateView((s) => (kind === "audio" ? 0 : s.runs[kind]));
@@ -982,7 +981,8 @@ export function MediaWall({
   const removed = (examples ?? [])
     .map(({ id }) => id)
     .filter((id) => marks[id] === "removed");
-  const none = items.length === 0;
+  const rests = useRests(active, items.length > 0);
+  const none = items.length === 0 && !rests;
   const forTool = Boolean(toolStart);
   const offered = useMemo(() => {
     if (!examples || !marked || status !== "ready") return;
@@ -1265,7 +1265,7 @@ export function MediaWall({
       places.indexOf(used ?? "") + shown.length,
     ),
   );
-  const nothing = items.length === 0 && shown.length === 0 && !offered;
+  const nothing = none && shown.length === 0 && !offered;
   const waiting =
     nothing &&
     status !== "error" &&
@@ -1499,15 +1499,19 @@ export function MediaWall({
       </div>
       )}
       {watchedTile && active && (
-        <RunViewer
-          tile={watchedTile}
-          noun={one}
-          keepRailRoom={items.length > 0}
-          onClose={() => setWatched(null)}
-        />
+        <ViewerPlace open={true}>
+          <RunViewer
+            tile={watchedTile}
+            noun={one}
+            keepRailRoom={items.length > 0}
+            onClose={() => setWatched(null)}
+          />
+        </ViewerPlace>
       )}
       {offered && onExample && active && (
-        <ExampleViewer examples={offered} onUse={onExample} />
+        <ViewerPlace open={viewing !== null}>
+          <ExampleViewer examples={offered} onUse={onExample} />
+        </ViewerPlace>
       )}
       {picked.on && (
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">

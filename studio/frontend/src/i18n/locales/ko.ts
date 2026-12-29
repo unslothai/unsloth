@@ -177,6 +177,7 @@ export const ko = {
     modelReady: "{model} 편집 준비 완료",
     failedModel: "{model} 준비에 실패했습니다",
     moreModels: "모든 모델과 설정으로 편집",
+    getAnother: "다른 모델 다운로드",
     thisComputer: "이 컴퓨터",
     connected: "연결됨",
     addReference: "참조 이미지 추가",
@@ -1300,6 +1301,7 @@ export const ko = {
     cancel: "취소",
     close: "닫기",
     delete: "삭제",
+    discard: "버리기",
     done: "완료",
     error: "오류",
     export: "내보내기",
@@ -3345,19 +3347,20 @@ export const ko = {
       fullInstall: {
         label: "설치 유형",
         description:
-          "채팅 전용(GGUF). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
+          "가벼운 설치(GGUF). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
         descriptionMlx:
-          "채팅 전용(GGUF/MLX). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
+          "가벼운 설치(GGUF/MLX). 전체 설치에는 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능이 추가됩니다.",
         descriptionCpu:
-          "채팅 전용(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
+          "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
         confirmTitle: "전체 설치로 업그레이드할까요?",
         confirmDescription:
-          "이 채팅 전용 설치는 GGUF 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 가벼운 설치는 GGUF 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmDescriptionMlx:
-          "이 채팅 전용 설치는 GGUF/MLX 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 가벼운 설치는 GGUF/MLX 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmDescriptionCpu:
-          "이 채팅 전용 설치는 GGUF 모델을 실행합니다. 이 컴퓨터에서 지원되는 GPU를 찾지 못했으므로 전체 설치는 CPU용 PyTorch를 추가하여 CPU에서 학습할 수 있게 합니다. CPU 학습은 GPU 학습보다 훨씬 느립니다. 디스크 공간이 5GB 이상 필요하며 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 가벼운 설치는 GGUF 모델을 실행합니다. 이 컴퓨터에서 지원되는 GPU를 찾지 못했으므로 전체 설치는 CPU용 PyTorch를 추가하여 CPU에서 학습할 수 있게 합니다. CPU 학습은 GPU 학습보다 훨씬 느립니다. 디스크 공간이 5GB 이상 필요하며 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+        runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
         confirmAction: "업그레이드",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
@@ -3370,8 +3373,6 @@ export const ko = {
         confirmTitle: "이 설치를 복구할까요?",
         confirmDescription:
           "서버를 중지하고 설치 프로그램을 다시 실행하여 이 컴퓨터의 GPU에 맞는 PyTorch를 다시 설치합니다. 채팅과 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
-        confirmDescriptionChatOnly:
-          "서버를 중지하고 설치 프로그램을 다시 실행합니다. 이 설치는 채팅 전용이므로 설치 프로그램이 PyTorch를 포함한 전체 설치로도 업그레이드합니다(총 수 GB). 채팅과 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmAction: "지금 복구",
         recommendedTorch:
           "복구 권장: 이 설치의 PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었습니다.",
@@ -4780,7 +4781,7 @@ export const ko = {
         sectionTitle: "백업 및 복원",
         make: "지금 백업",
         makeDescription: "채팅, 업로드한 파일, 문서 검색, 라이브러리, 설정을 파일 하나에 저장합니다.",
-        makeHint: "모델, 학습 결과물, 프로젝트 폴더, 비밀번호, 로그인 정보는 포함되지 않습니다.",
+        makeHint: "모델, 학습 결과물, 프로젝트 폴더, 링크된 스킬, 설치된 패키지, 비밀번호, 로그인 정보는 포함되지 않습니다.",
         makeAction: "백업",
         running: "백업 중… {percent}%",
         checking: "확인 중… {percent}%",
@@ -4802,7 +4803,7 @@ export const ko = {
         automatic: "자동",
         restore: "복원",
         restoreTitle: "이 백업을 복원할까요?",
-        restoreDescription: "다음에 Unsloth를 시작할 때 채팅, 파일, 설정이 이 백업으로 교체됩니다. 파일은 기본 폴더에 복원됩니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 남습니다.",
+        restoreDescription: "다음에 Unsloth를 시작할 때 채팅, 파일, 설정이 이 백업으로 교체됩니다. 파일은 기본 폴더에 복원됩니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 남습니다. 승인이나 웹사이트 접속처럼 이 컴퓨터에서 더 엄격하게 설정한 제한은 그대로 유지됩니다.",
         pending: "{name}을(를) 복원하려면 Unsloth를 다시 시작하세요.",
         cancelRestore: "복원 취소",
         restored: "{name}을(를) 복원했습니다. 이전 데이터는 {folder}에 있습니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 있습니다.",
@@ -4937,6 +4938,11 @@ export const ko = {
         label: "이 컴퓨터에서 도구를 실행하지 않기",
         description:
           "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
+      },
+      holdMcpTools: {
+        label: "MCP 도구 목록 고정",
+        description:
+          "새로 찾은 MCP 도구를 메시지 뒤에 추가하여 서버가 전체 채팅을 다시 읽지 않게 합니다. 모델이 도구를 놓치거나 잘못된 도구를 호출하면 끄세요.",
       },
       firstTokenWait: {
         useSettings: "설정 한도",
@@ -6559,6 +6565,11 @@ export const ko = {
       knowledgeBaseHint: "새 채팅이 답변하기 전에 검색하는 문서입니다.",
       noKnowledgeBase: "없음",
       missingKnowledgeBase: "더 이상 존재하지 않는 지식 베이스",
+      folder: "폴더",
+      folderHint: "새 채팅이 이 프로젝트의 파일, 소스, 작업 폴더를 함께 사용합니다.",
+      noFolder: "없음",
+      newFolder: "새 폴더",
+      missingFolder: "더 이상 존재하지 않는 폴더",
       replyLanguage: "답변 언어",
       replyLanguageHint: "비워 두면 각 메시지의 언어로 답변합니다.",
       replyLanguagePlaceholder: "예: 스페인어",
@@ -7847,7 +7858,7 @@ export const ko = {
     checking: "확인 중...",
     installPrompt: "Unsloth를 설치하려면 시작하기를 클릭하세요.",
     getStarted: "시작하기",
-    chatOnly: "채팅 전용: 더 작은 설치 용량, 학습 기능 없음",
+    includeTraining: "학습 기능도 설치(약 5 GB). 나중에 추가할 수 있습니다.",
     installLocation: "설치 위치:",
     changeLocation: "변경",
     useDefaultLocation: "기본값 사용",
@@ -7887,6 +7898,7 @@ export const ko = {
         "이 컴퓨터의 GPU에 맞는 PyTorch와 라이브러리를 다운로드하는 중입니다. 몇 분 정도 걸릴 수 있습니다.",
       wontTakeLong: "금방 끝납니다.",
       upgradeFailed: "전체 설치로 업그레이드할 수 없습니다",
+      keepCurrent: "추가하지 않고 Unsloth 계속 사용",
       updateFailed: "업데이트 실패",
     },
     closing: "Unsloth Desktop을 닫는 중...",
@@ -8143,6 +8155,7 @@ export const ko = {
       ram: "RAM {size}GB",
       chat: "채팅",
       train: "학습",
+      trainLater: "학습(나중에 추가)",
       image: "이미지 생성",
       video: "동영상 생성",
     },
@@ -8275,6 +8288,7 @@ export const ko = {
       queueTextAndReadyOnly: "응답이 생성 중이거나 메시지 대기열이 실행 중일 때는 텍스트 프롬프트와 준비된 첨부 파일만 대기열에 추가할 수 있습니다.",
       modelLoading: "모델을 로드하는 중입니다",
       modelLoadingDescription: "완료될 때까지 기다리거나 먼저 취소하세요.",
+      changesKept: "{model}에 대한 변경 사항은 유지되며, 모델을 로드하면 다시 적용됩니다.",
       finishDictatingBeforeList: "목록을 실행하기 전에 받아쓰기를 마치세요",
       waitForTranscriptionBeforeList: "목록을 실행하기 전에 전사가 끝날 때까지 기다려 주세요",
       removeAttachmentBeforeList: "목록을 실행하기 전에 추가해 둔 첨부 파일을 제거하세요",
@@ -8323,6 +8337,9 @@ export const ko = {
       retrySend: "다시 보내 주세요.",
       waitingForResponse: "현재 응답이 끝나기를 기다리는 중",
       waitingForImages: "끌어다 놓은 이미지를 기다리는 중",
+      waitingForPhoto: "사진을 준비하는 중…",
+      editedPhotoNotKept:
+        "이 브라우저는 편집한 사진을 보관할 수 없습니다. 페이지를 다시 로드하기 전에 메시지를 보내거나, 나중에 사진을 다시 첨부하세요.",
       waitingForAudio: "끌어다 놓은 오디오를 기다리는 중",
       waitingForVideo: "끌어다 놓은 동영상을 기다리는 중",
       waitingForSettings: "이 채팅의 설정을 불러오는 중",
@@ -9375,6 +9392,7 @@ export const ko = {
       noModels: "모델 없음",
       ggufMlxOnly: "이 기기에서는 GGUF 및 MLX 모델만 실행할 수 있습니다.",
       ggufOnly: "이 기기에서는 GGUF 모델만 실행할 수 있습니다.",
+      needsFullInstall: "이 설치는 GGUF 모델을 실행합니다. Safetensors 모델에는 전체 설치가 필요합니다.",
     },
     connections: {
       fallbackName: "제공업체",
@@ -9598,6 +9616,7 @@ export const ko = {
   chatExtras: {
     edits: {
       note: "디스크에서 읽은 것이 아니라 채팅의 편집 호출 기준",
+      scopeNote: "이 채팅이 편집한 파일입니다. 명령으로만 변경된 파일은 표시되지 않습니다.",
       filesOne: "파일 1개",
       files: "파일 {count}개",
       added: "이 채팅에서 생성함",
@@ -9623,6 +9642,7 @@ export const ko = {
       filter: "파일 필터링",
       noMatch: "일치하는 파일 없음",
       binary: "바이너리 파일이라 비교할 텍스트가 없습니다",
+      noLines: "이 변경 사항은 줄 단위로 표시할 수 없습니다",
       loadFailed: "이 변경 사항을 불러올 수 없습니다",
       firstFiles: "처음 {count}개 파일 표시 중",
       onlyRenamed: "이름만 변경되고 다른 변경 사항은 없음",
@@ -9886,6 +9906,7 @@ export const ko = {
         saved: "이 모델에 저장됨",
         unsaved: "저장되지 않은 변경 사항",
         willForget: "저장된 설정이 삭제됩니다",
+        afterLoad: "모델이 로드되면 저장됩니다",
       },
     },
     browserUse: {

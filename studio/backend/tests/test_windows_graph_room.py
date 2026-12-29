@@ -72,11 +72,42 @@ def test_one_chat_that_fills_a_32_gb_card_without_a_picture_file_gives_a_little_
             assert H.flag(now, flag) == H.flag(off, flag), (name, flag)
 
 
+def test_16_bit_gives_context_back_only_with_the_writing_kernels(tmp_path):
+    text = {**_CARD, "disable_vision": True}
+    profiles = {"f16": text, "f16_1gib_less": {**text, "free_mib": 30417}}
+    cells = [f"cuda-win|{_MODEL}|v32|g4|r64|{name}" for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    H.needs_fork()
+    envs = ({}, _OFF, {L._QWEN4_STEP_KERNELS_SWITCH: "off"})
+    now, no_room, no_kernels = H.plan_variants(
+        tmp_path, [(cells, env, release) for env in envs], profiles
+    )
+    kernels = {
+        *(set(L._QWEN4_STEP_RTX50_KERNELS) - {"GGML_CUDA_MIXER_STREAM_PAD"}),
+        L._RS_PENDING_FIRST_ENV,
+        L._CUDA_GET_ROWS_JOIN_ENV,
+    }
+    for cell in cells:
+        was = no_room[cell]
+        assert (was[0]["env_added"], was[2]) == (
+            no_kernels[cell][0]["env_added"],
+            no_kernels[cell][2],
+        )
+        assert 0.95 * _ctx(was[2]) < _ctx(now[cell][2]) < 0.98 * _ctx(was[2]), cell
+        for flag in _SHAPE:
+            assert H.flag(now[cell][2], flag) == H.flag(was[2], flag), (cell, flag)
+        assert set(now[cell][0]["env_added"]) - set(was[0]["env_added"]) == kernels, cell
+
+
 def test_the_other_launches_stay_the_same(tmp_path):
     text = {**_CARD, "disable_vision": True}
     profiles = {
         "picture_q8": {**_CARD, "kv": "q8_0"},
-        "f16": text,
+        "picture_f16": _CARD,
+        "f16_two_chats": {**text, "n_parallel": 2},
+        "f16_typed": {**text, "ctx": 200000},
+        "f16_rtx40": {**text, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9")},
+        "f16_much_less_free": {**text, "free_mib": 28400},
         "two_chats": {**text, "kv": "q8_0", "n_parallel": 2},
         "typed": {**text, "kv": "q8_0", "ctx": 380416},
         "typed_flag": {**text, "extra_args": ("-c", "380416")},

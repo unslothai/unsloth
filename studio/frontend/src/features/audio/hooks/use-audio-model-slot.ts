@@ -56,6 +56,7 @@ import type { GenerateAction } from "../generate-blocker";
 import {
   type AudioBusy,
   audioCppRuntimeProblem,
+  audioEjectId,
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
@@ -85,22 +86,19 @@ import {
   audioModelRequiresRemoteCode,
   audioTaskFor,
   ggufSiblingFor,
-  isMusicGenerationModel,
   musicGenerationRequiresCuda,
-  sttEngineForRepoId,
   sttSidecarKeyFor,
   usesNativeAudioRuntime,
 } from "../catalog";
 import { useAudioTranscribeStore } from "../stores/audio-transcribe-store";
 import { useAudioWorkspaceStore } from "../stores/audio-workspace-store";
-import { type SimpleTool, workflowOfTool } from "../simple/jobs";
+import { listingForTool } from "../audio-cpp-catalog";
+import { toolForLoaded, toolsOf } from "../model-tools";
+import { isJob, type SimpleTool, workflowOfTool } from "../simple/jobs";
 import { pauseTheStory } from "../story/story-run";
-import {
-  type AudioWorkflowId,
-  slotForWorkflow,
-  workflowForLoadedModel,
-} from "../workflows";
+import { type AudioWorkflowId, slotForWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
+import { audioCatalogNow, sttEngineOf } from "./use-audio-catalog";
 import { useRunQueueStore } from "./use-run-queue";
 import type { SttSidecar } from "./use-stt-sidecar";
 import { useSimpleMode } from "../stores/simple-mode";
@@ -230,6 +228,7 @@ export function useAudioModelSlot({
   const pendingRoutedTtsPick = useRef<{
     repoId: string;
     ggufFilename?: string | null;
+    ggufVariant?: string | null;
     loadId?: string | null;
     audioType?: string | null;
     remoteCodeApproval?: RemoteCodeApproval;
@@ -258,6 +257,7 @@ export function useAudioModelSlot({
   const pendingStagedTtsLoad = useRef<{
     repoId: string;
     ggufFilename: string | null;
+    ggufVariant?: string | null;
     loadId?: string | null;
     audioType?: string | null;
     remoteCodeApproval?: RemoteCodeApproval;
@@ -276,6 +276,7 @@ export function useAudioModelSlot({
   // Last good load, for "Load into CPU RAM" after a generation failure.
   const lastTtsLoad = useRef<((device: "cpu") => Promise<void>) | null>(null);
   const lastTtsLoadRequest = useRef<LoadModelRequest | null>(null);
+  const lastTtsLoadVariant = useRef<string | null>(null);
 
   const loadTtsModel = useCallback(
     async (
@@ -289,6 +290,7 @@ export function useAudioModelSlot({
       // "Load into CPU RAM" from a failed load: the device choice has not re-rendered yet.
       deviceOverride?: "cpu",
       tool: SimpleTool = toolRef.current,
+      ggufVariant?: string | null,
     ) => {
       const { setPick, setModel } = useSimpleMode.getState();
       setPick(tool, { id: repoId, file: ggufFilename ?? null, loadId, audioType });
@@ -298,6 +300,7 @@ export function useAudioModelSlot({
         pendingRoutedTtsPick.current = {
           repoId,
           ggufFilename,
+          ggufVariant,
           loadId,
           audioType,
           remoteCodeApproval,
@@ -343,6 +346,7 @@ export function useAudioModelSlot({
         pendingRoutedTtsPick.current = {
           repoId,
           ggufFilename,
+          ggufVariant,
           loadId,
           audioType,
           remoteCodeApproval,
@@ -362,6 +366,7 @@ export function useAudioModelSlot({
           isGguf,
           device,
           forTool,
+          ggufVariant,
         );
       const controller = new AbortController();
       const loadRequestId = crypto.randomUUID();
@@ -436,7 +441,7 @@ export function useAudioModelSlot({
         const isGgufLoad = isGgufTtsTarget({ repoId, ggufFilename, loadId, isGguf });
         // Unload only just before /load, so an earlier cancel keeps the old model.
         const previous = keepsChat
-          ? audioModelToReplace(statusRef.current, loadId || repoId)
+          ? audioModelToReplace(statusRef.current, loadId || repoId, ggufVariant, ggufFilename)
           : null;
         // A refused unload stops the switch, else the old model keeps answering.
         const replacePrevious = previous
@@ -457,6 +462,7 @@ export function useAudioModelSlot({
                 max_seq_length: TTS_MAX_TOKENS + TTS_PROMPT_CONTEXT_RESERVE,
                 audio_device: audioDevice === "cpu" ? "cpu" : "auto",
               },
+              lastTtsLoadVariant.current,
             ),
           };
         const request: LoadModelRequest = {
@@ -519,26 +525,32 @@ export function useAudioModelSlot({
           );
           resyncEvicted(evicted, "audio");
           // Only on success: a failed attempt leaves the previous model resident.
-          selectedSpeaker.current = chatModelReadsAloud(res) ? res.model || request.model_path : null;
+          const loadedId = res.model || request.model_path;
+          selectedSpeaker.current =
+            res.is_audio && res.gguf_variant ? `${loadedId}:${res.gguf_variant}` : loadedId;
           lastTtsLoad.current = (device) => loadAgain(device);
-          lastTtsLoadRequest.current = request;
+          lastTtsLoadRequest.current = {
+            ...request,
+            gguf_variant: request.gguf_variant ?? res.gguf_variant ?? null,
+          };
+          lastTtsLoadVariant.current = res.gguf_variant ?? ggufVariant ?? null;
           useSpeechModelLoadsStore.getState().record(request);
-          const loadedWorkflow = workflowForLoadedModel({
-            current: workflowOfTool(tool),
-            audioWorkflows: res.audio_workflows,
-            music: isMusicGenerationModel(repoId, res.audio_type),
-          });
+          const landed = toolForLoaded(res, tool);
+          const loadedWorkflow = workflowOfTool(landed);
           const workspace = useAudioWorkspaceStore.getState();
           workspace.rememberModel(loadedWorkflow, repoId);
-          setModel(workflowOfTool(tool) === loadedWorkflow ? tool : loadedWorkflow, {
+          setModel(landed, {
             id: repoId,
             file: ggufFilename ?? null,
             loadId,
             audioType,
             as: res.model,
           });
-          if (modeRef.current === "speak" && toolRef.current === tool)
+          if (modeRef.current === "speak" && toolRef.current === tool) {
             workspace.commitWorkflow(loadedWorkflow);
+            if (landed !== tool)
+              useSimpleMode.getState().setJob(isJob(landed) ? landed : null);
+          }
           if (res.audio_device_fallback === "cpu" && !wantsCpu) {
             toast.warning(
               "No usable GPU, so the model loaded into CPU RAM. Generation will be slower.",
@@ -659,6 +671,7 @@ export function useAudioModelSlot({
       queued.isGguf,
       queued.deviceOverride,
       queued.tool,
+      queued.ggufVariant,
     );
   }, []);
   const invalidatePendingStagedTts = useCallback(() => {
@@ -797,6 +810,7 @@ export function useAudioModelSlot({
         pending.isGguf,
         undefined,
         pending.tool,
+        pending.ggufVariant,
       );
     },
     onCancelled: forgetStagedTts,
@@ -830,6 +844,7 @@ export function useAudioModelSlot({
       pending.isGguf,
       undefined,
       pending.tool,
+      pending.ggufVariant,
     );
   }, [active, busy, clipsWaiting]);
 
@@ -911,6 +926,7 @@ export function useAudioModelSlot({
               meta.isGguf,
               undefined,
               tool,
+              meta.ggufVariant,
             );
             return;
           }
@@ -928,6 +944,7 @@ export function useAudioModelSlot({
           pendingStagedTtsLoad.current = {
             repoId,
             ggufFilename,
+            ggufVariant: meta.ggufVariant,
             loadId: meta.loadId,
             audioType: meta.audioType,
             remoteCodeApproval,
@@ -956,6 +973,7 @@ export function useAudioModelSlot({
         pendingStagedTtsLoad.current = {
           repoId,
           ggufFilename,
+          ggufVariant: meta.ggufVariant,
           loadId: meta.loadId,
           audioType: meta.audioType,
           remoteCodeApproval,
@@ -991,6 +1009,7 @@ export function useAudioModelSlot({
         meta.isGguf,
         undefined,
         tool,
+        meta.ggufVariant,
       );
     },
     [stageTtsDownload],
@@ -1103,7 +1122,12 @@ export function useAudioModelSlot({
       tool: SimpleTool = toolRef.current,
     ) => {
       // Without pipelineTag, community ASR repos load as TTS.
-      const task = resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
+      const tools = toolsOf({ id }, audioCatalogNow());
+      const task = tools?.length
+        ? (tools.includes(tool) ? tool === "transcribe" : tools.every((one) => one === "transcribe"))
+          ? "stt"
+          : "tts"
+        : resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
       if (
         busyRef.current !== null &&
         !(busyRef.current === "generating" && task !== "stt")
@@ -1134,7 +1158,7 @@ export function useAudioModelSlot({
       if (task === "stt") {
         if (!transitionMode("transcribe")) return;
         const sidecarKey = sttSidecarKeyFor(id);
-        const engine = sttEngineForRepoId(id, meta.isGguf);
+        const engine = sttEngineOf(id, meta.isGguf);
         sttEngines.current.set(id.toLowerCase(), engine);
         if (meta.ggufVariant) {
           sttGgufVariants.current.set(id.toLowerCase(), meta.ggufVariant);
@@ -1193,9 +1217,9 @@ export function useAudioModelSlot({
         busyRef.current = "loading";
         setBusy("loading");
         try {
-          const listing = await listGgufVariants(
-            ggufSibling,
-            hfApiToken(getHfToken()),
+          const listing = listingForTool(
+            await listGgufVariants(ggufSibling, hfApiToken(getHfToken())),
+            tool,
           );
           if (selectionGeneration !== ttsPickGeneration.current) return;
           const variant = selectAutoGgufVariant(
@@ -1325,11 +1349,13 @@ export function useAudioModelSlot({
     void (async () => {
       try {
         const slotModel = audioSlotRoutingId(activeModel);
+        const shown = statusRef.current;
+        const target = slotModel ?? (shown && audioEjectId(shown)) ?? activeModel;
         const slotEject =
           slotModel !== null || (statusRef.current?.serving?.length ?? 0) > 1;
         const stopDecision = slotEject
           ? await confirmStopRunningChatsIfNeeded(
-              "Unloading this model", "unloadOne", slotModel ?? activeModel,
+              "Unloading this model", "unloadOne", target,
             )
           : await confirmStopRunningChatsIfNeeded("Unloading the model", "unload");
         if (!stopDecision.proceed) {
@@ -1350,7 +1376,7 @@ export function useAudioModelSlot({
             requestLocalPromptQueueStop(stopDecision.promptQueueThreadIds);
           }
           await unloadModel({
-            model_path: slotModel ?? activeModel,
+            model_path: target,
             force_cancel_active: stopDecision.forceCancelActive,
           });
           if (!slotEject) requestLocalPromptQueueStop();
@@ -1438,7 +1464,8 @@ export function useAudioModelSlot({
       ttsPickGeneration.current += 1;
       const pick = ++lookup.current;
       try {
-        const listing = await listGgufVariants(id, hfApiToken(getHfToken()));
+        const all = await listGgufVariants(id, hfApiToken(getHfToken()));
+        const listing = listingForTool(all, tool);
         if (
           pick !== lookup.current ||
           slotForWorkflow(workflowOfTool(tool)) !== modeRef.current
@@ -1446,7 +1473,7 @@ export function useAudioModelSlot({
           return;
         const wanted = quant?.toLowerCase();
         const exact = wanted
-          ? listing.variants.find(
+          ? all.variants.find(
               (v) => v.quant.toLowerCase() === wanted || v.filename.toLowerCase() === wanted,
             )
           : undefined;

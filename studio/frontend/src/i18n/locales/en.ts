@@ -174,6 +174,7 @@ export const en = {
     modelReady: "{model} is ready to edit",
     failedModel: "Could not get {model} ready",
     moreModels: "Edit with all models and settings",
+    getAnother: "Get another model",
     thisComputer: "This computer",
     connected: "Connected",
     addReference: "Add a reference picture",
@@ -1305,6 +1306,7 @@ export const en = {
     cancel: "Cancel",
     close: "Close",
     delete: "Delete",
+    discard: "Discard",
     done: "Done",
     error: "Error",
     export: "Export",
@@ -3410,22 +3412,23 @@ export const en = {
       fullInstall: {
         label: "Install type",
         description:
-          "Chat only (GGUF). The full install adds training, export, video, safetensors models and additional image generation features.",
+          "Light install (GGUF). The full install adds training, export, video, safetensors models and additional image generation features.",
         descriptionMlx:
-          "Chat only (GGUF and MLX). The full install adds training, export, video, safetensors models and additional image generation features.",
+          "Light install (GGUF and MLX). The full install adds training, export, video, safetensors models and additional image generation features.",
         descriptionCpu:
-          "Chat only (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
+          "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
         confirmTitle: "Upgrade to the full install?",
         confirmDescription:
-          "This Chat only install runs GGUF models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "This light install runs GGUF models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
         confirmDescriptionMlx:
-          "This Chat only install runs GGUF and MLX models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "This light install runs GGUF and MLX models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
         confirmDescriptionCpu:
-          "This Chat only install runs GGUF models. No supported GPU was found on this machine, so the full install adds PyTorch for the CPU, which enables training on the CPU. CPU training is much slower than GPU training. It needs at least 5 GB of disk space and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "This light install runs GGUF models. No supported GPU was found on this machine, so the full install adds PyTorch for the CPU, which enables training on the CPU. CPU training is much slower than GPU training. It needs at least 5 GB of disk space and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+        runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
         confirmAction: "Upgrade",
         keywords:
-          "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
+          "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
       repairInstall: {
         label: "Repair installation",
@@ -3435,8 +3438,6 @@ export const en = {
         confirmTitle: "Repair this installation?",
         confirmDescription:
           "Stops the server and reruns the installer, which reinstalls PyTorch for this machine's GPU at the newest supported release. Chats and settings are kept. This can take several minutes.",
-        confirmDescriptionChatOnly:
-          "Stops the server and reruns the installer. This is a Chat only install, so the installer also upgrades it to the full install with PyTorch, several gigabytes in total. Chats and settings are kept. This can take several minutes.",
         confirmAction: "Repair now",
         recommendedTorch:
           "Repair recommended: this install has PyTorch {torch}, older than the managed {managedTorch} that RTX 50-series GPUs are supported on.",
@@ -4833,7 +4834,7 @@ export const en = {
         sectionTitle: "Backup & restore",
         make: "Back up now",
         makeDescription: "Saves chats, uploaded files, document search, your Library and settings in one file.",
-        makeHint: "Models, training outputs, project folders, passwords and sign-ins are not included.",
+        makeHint: "Models, training outputs, project folders, linked skills, installed packages, passwords and sign-ins are not included.",
         makeAction: "Back up",
         running: "Backing up… {percent}%",
         checking: "Checking… {percent}%",
@@ -4855,7 +4856,7 @@ export const en = {
         automatic: "Automatic",
         restore: "Restore",
         restoreTitle: "Restore this backup?",
-        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are.",
+        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are. Stricter limits set on this computer, such as approvals and website access, stay.",
         pending: "Restart Unsloth to restore {name}.",
         cancelRestore: "Cancel restore",
         restored: "Restored {name}. Earlier data from the default folders is in {folder}. Files in custom storage folders stayed in place.",
@@ -4903,6 +4904,11 @@ export const en = {
         label: "Never run tools on this computer",
         description:
           "If the remote Unsloth can't run a tool, your message isn't sent.",
+      },
+      holdMcpTools: {
+        label: "Keep the MCP tool list fixed",
+        description:
+          "Adds newly matched MCP tools after your message, so the server doesn't re-read the whole chat. Turn this off if the model misses tools or calls the wrong one.",
       },
       firstTokenWait: {
         useSettings: "Settings limit",
@@ -6627,6 +6633,11 @@ export const en = {
       knowledgeBaseHint: "Documents new chats search first.",
       noKnowledgeBase: "None",
       missingKnowledgeBase: "A knowledge base that no longer exists",
+      folder: "Folder",
+      folderHint: "New chats share this project's files, sources and working folder.",
+      noFolder: "None",
+      newFolder: "New folder",
+      missingFolder: "A folder that no longer exists",
       replyLanguage: "Reply language",
       replyLanguageHint: "Empty matches each message's language.",
       replyLanguagePlaceholder: "For example: Spanish",
@@ -7974,6 +7985,7 @@ export const en = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Training",
+      trainLater: "Training (add later)",
       image: "Image gen",
       video: "Video gen",
     },
@@ -8029,7 +8041,7 @@ export const en = {
     checking: "Checking...",
     installPrompt: "To install Unsloth, click Get Started.",
     getStarted: "Get Started",
-    chatOnly: "Chat only: smaller install, no training",
+    includeTraining: "Also install training (about 5 GB). You can add it later.",
     installLocation: "Install location:",
     changeLocation: "Change",
     useDefaultLocation: "Use default",
@@ -8070,6 +8082,7 @@ export const en = {
         "Downloading PyTorch and its libraries for this machine's GPU. This can take several minutes.",
       wontTakeLong: "This won’t take long.",
       upgradeFailed: "Could not upgrade to the full install",
+      keepCurrent: "Keep using Unsloth without it",
       updateFailed: "Update failed",
     },
     closing: "Closing Unsloth Desktop...",
@@ -8383,6 +8396,7 @@ export const en = {
         "Only text prompts and ready attachments can be queued while a response is running or the prompt queue is active.",
       modelLoading: "A model is loading",
       modelLoadingDescription: "Wait for it to finish or cancel it first.",
+      changesKept: "Your changes for {model} are kept and come back when you load it.",
       finishDictatingBeforeList: "Finish dictating before running a list",
       waitForTranscriptionBeforeList: "Wait for the transcription to finish before running a list",
       removeAttachmentBeforeList: "Remove the staged attachment before running a list",
@@ -8432,6 +8446,9 @@ export const en = {
       retrySend: "Please retry the send.",
       waitingForResponse: "Waiting for the current response to finish",
       waitingForImages: "Waiting for dropped images",
+      waitingForPhoto: "Getting your photo ready…",
+      editedPhotoNotKept:
+        "This browser can't keep your edited photo. Send the message before you reload the page, or attach the photo again later.",
       waitingForAudio: "Waiting for dropped audio",
       waitingForVideo: "Waiting for dropped video",
       waitingForSettings: "Loading this chat's settings",
@@ -9317,6 +9334,7 @@ export const en = {
   chatExtras: {
     edits: {
       note: "From the chat's edit calls, not read from disk",
+      scopeNote: "Files this chat edited. Files changed only by commands are not listed.",
       filesOne: "1 file",
       files: "{count} files",
       added: "Created by this chat",
@@ -9342,6 +9360,7 @@ export const en = {
       filter: "Filter files",
       noMatch: "No files match",
       binary: "Binary file, no text to compare",
+      noLines: "This change can't be shown line by line",
       loadFailed: "Couldn't load this change",
       firstFiles: "Showing the first {count} files",
       onlyRenamed: "Renamed, nothing else changed",
@@ -9607,6 +9626,7 @@ export const en = {
         saved: "Saved for this model",
         unsaved: "Unsaved changes",
         willForget: "Saved settings will be forgotten",
+        afterLoad: "Will be saved when the model is loaded",
       },
     },
     browserUse: {
@@ -9925,6 +9945,7 @@ export const en = {
       noModels: "No models",
       ggufMlxOnly: "This device runs GGUF and MLX models only.",
       ggufOnly: "This device runs GGUF models only.",
+      needsFullInstall: "This install runs GGUF models. Safetensors models need the full install.",
     },
     connections: {
       fallbackName: "Provider",

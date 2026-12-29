@@ -376,7 +376,7 @@ def load_refusal(
     from . import video_gguf_lora, video_sd_cpp
 
     if video_sd_cpp.runs_natively(fam, kind):
-        return f"LoRAs on {label} need PyTorch, which this install does not have."
+        return video_sd_cpp.torch_required_for(f"A LoRA on {label}")
     if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
         return (

@@ -88,7 +88,7 @@ def test_research_mode_is_single_chat_and_detaches_without_cancel() -> None:
     research = adapter.split("const startDeepResearch = async function*", 1)[1].split(
         "const sandboxSessionId", 1
     )[0]
-    assert "await resolveQueuedEmptyLocalModel(transitionSignal)" in research
+    assert re.search(r"await resolveQueuedEmptyLocalModel\(\s*transitionSignal\b", research)
     assert "queuedEmptyModelRuntime = resolution.modelRuntime" in research
     assert "signal: researchFollowController.signal" in adapter
     assert "beginExternalResearchFollow(" in adapter
@@ -122,7 +122,7 @@ def test_research_handoff_transition_honors_the_original_run_stop() -> None:
 
     assert "transitionSignal: AbortSignal = abortSignal" in research
     assert "await waitForModelReady(transitionSignal)" in research
-    assert "await resolveQueuedEmptyLocalModel(transitionSignal)" in research
+    assert re.search(r"await resolveQueuedEmptyLocalModel\(\s*transitionSignal\b", research)
     registered = research.index(
         "runtime.registerThreadServerCancel(threadKey, researchServerCancel);"
     )

@@ -177,6 +177,7 @@ export const id = {
     modelReady: "{model} siap mengedit",
     failedModel: "Tidak dapat menyiapkan {model}",
     moreModels: "Edit dengan semua model dan pengaturan",
+    getAnother: "Unduh model lain",
     thisComputer: "Komputer ini",
     connected: "Terhubung",
     addReference: "Tambahkan gambar referensi",
@@ -1403,6 +1404,7 @@ export const id = {
     cancel: "Batal",
     close: "Tutup",
     delete: "Hapus",
+    discard: "Buang",
     done: "Selesai",
     error: "Kesalahan",
     export: "Ekspor",
@@ -3581,19 +3583,20 @@ export const id = {
       fullInstall: {
         label: "Jenis instalasi",
         description:
-          "Hanya chat (GGUF). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
+          "Instalasi ringan (GGUF). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
         descriptionMlx:
-          "Hanya chat (GGUF/MLX). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
+          "Instalasi ringan (GGUF/MLX). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
         descriptionCpu:
-          "Hanya chat (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
+          "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
         confirmTitle: "Tingkatkan ke instalasi lengkap?",
         confirmDescription:
-          "Instalasi Hanya chat ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Instalasi ringan ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmDescriptionMlx:
-          "Instalasi Hanya chat ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Instalasi ringan ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmDescriptionCpu:
-          "Instalasi Hanya chat ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Instalasi ringan ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+        runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
         confirmAction: "Tingkatkan",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
@@ -3606,8 +3609,6 @@ export const id = {
         confirmTitle: "Perbaiki instalasi ini?",
         confirmDescription:
           "Menghentikan server dan menjalankan ulang penginstal, yang menginstal ulang PyTorch untuk GPU mesin ini ke rilis terbaru yang didukung. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
-        confirmDescriptionChatOnly:
-          "Menghentikan server dan menjalankan ulang penginstal. Ini adalah instalasi Hanya chat, jadi penginstal juga meningkatkannya ke instalasi lengkap dengan PyTorch, total beberapa gigabyte. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmAction: "Perbaiki sekarang",
         recommendedTorch:
           "Perbaikan disarankan: instalasi ini memakai PyTorch {torch}, lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50.",
@@ -5089,7 +5090,7 @@ export const id = {
         sectionTitle: "Cadangan & pemulihan",
         make: "Cadangkan sekarang",
         makeDescription: "Menyimpan chat, file yang diunggah, pencarian dokumen, Pustaka, dan pengaturan dalam satu file.",
-        makeHint: "Model, hasil pelatihan, folder proyek, kata sandi, dan sesi masuk tidak disertakan.",
+        makeHint: "Model, hasil pelatihan, folder proyek, skill berupa tautan, paket terinstal, kata sandi, dan sesi masuk tidak disertakan.",
         makeAction: "Cadangkan",
         running: "Mencadangkan… {percent}%",
         checking: "Memeriksa… {percent}%",
@@ -5111,7 +5112,7 @@ export const id = {
         automatic: "Otomatis",
         restore: "Pulihkan",
         restoreTitle: "Pulihkan cadangan ini?",
-        restoreDescription: "Chat, file, dan pengaturan Anda akan diganti saat Unsloth dimulai lagi. File dipulihkan ke folder default. File di folder penyimpanan khusus tetap di tempatnya.",
+        restoreDescription: "Chat, file, dan pengaturan Anda akan diganti saat Unsloth dimulai lagi. File dipulihkan ke folder default. File di folder penyimpanan khusus tetap di tempatnya. Batasan yang lebih ketat di komputer ini, seperti persetujuan dan akses situs web, tetap berlaku.",
         pending: "Mulai ulang Unsloth untuk memulihkan {name}.",
         cancelRestore: "Batalkan pemulihan",
         restored: "{name} telah dipulihkan. Data Anda sebelumnya ada di {folder}. File dari folder penyimpanan khusus masih ada di sana.",
@@ -5159,6 +5160,11 @@ export const id = {
         label: "Jangan pernah jalankan alat di komputer ini",
         description:
           "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
+      },
+      holdMcpTools: {
+        label: "Pertahankan daftar alat MCP",
+        description:
+          "Menambahkan alat MCP yang baru cocok setelah pesan Anda, sehingga server tidak membaca ulang seluruh obrolan. Matikan jika model melewatkan alat atau memanggil alat yang salah.",
       },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",
@@ -6931,6 +6937,11 @@ export const id = {
       knowledgeBaseHint: "Dokumen yang dicari chat baru sebelum menjawab.",
       noKnowledgeBase: "Tidak ada",
       missingKnowledgeBase: "Basis pengetahuan yang sudah tidak ada",
+      folder: "Folder",
+      folderHint: "Chat baru berbagi file, sumber, dan folder kerja proyek ini.",
+      noFolder: "Tidak ada",
+      newFolder: "Folder baru",
+      missingFolder: "Folder yang sudah tidak ada",
       replyLanguage: "Bahasa balasan",
       replyLanguageHint: "Biarkan kosong agar menjawab dalam bahasa setiap pesan.",
       replyLanguagePlaceholder: "Misalnya: bahasa Spanyol",
@@ -8279,7 +8290,7 @@ export const id = {
     checking: "Memeriksa...",
     installPrompt: "Untuk menginstal Unsloth, klik Mulai.",
     getStarted: "Mulai",
-    chatOnly: "Hanya chat: instalasi lebih kecil, tanpa pelatihan",
+    includeTraining: "Instal juga pelatihan (sekitar 5 GB). Anda dapat menambahkannya nanti.",
     installLocation: "Lokasi instalasi:",
     changeLocation: "Ubah",
     useDefaultLocation: "Gunakan default",
@@ -8320,6 +8331,7 @@ export const id = {
         "Mengunduh PyTorch dan library-nya untuk GPU mesin ini. Proses ini dapat memakan waktu beberapa menit.",
       wontTakeLong: "Ini tidak akan lama.",
       upgradeFailed: "Tidak dapat meningkatkan ke instalasi lengkap",
+      keepCurrent: "Tetap gunakan Unsloth tanpanya",
       updateFailed: "Pembaruan gagal",
     },
     closing: "Menutup Unsloth Desktop...",
@@ -8580,6 +8592,7 @@ export const id = {
       ram: "RAM {size} GB",
       chat: "Obrolan",
       train: "Pelatihan",
+      trainLater: "Pelatihan (tambahkan nanti)",
       image: "Gambar",
       video: "Video",
     },
@@ -8716,6 +8729,7 @@ export const id = {
         "Hanya prompt teks dan lampiran yang sudah siap yang dapat diantrekan saat respons sedang berjalan atau antrean prompt aktif.",
       modelLoading: "Model sedang dimuat",
       modelLoadingDescription: "Tunggu hingga selesai atau batalkan terlebih dahulu.",
+      changesKept: "Perubahan Anda untuk {model} tetap tersimpan dan kembali saat Anda memuatnya.",
       finishDictatingBeforeList: "Selesaikan dikte sebelum menjalankan daftar",
       waitForTranscriptionBeforeList: "Tunggu transkripsi selesai sebelum menjalankan daftar",
       removeAttachmentBeforeList: "Hapus lampiran yang disiapkan sebelum menjalankan daftar",
@@ -8768,6 +8782,9 @@ export const id = {
       retrySend: "Silakan coba kirim lagi.",
       waitingForResponse: "Menunggu respons saat ini selesai",
       waitingForImages: "Menunggu gambar yang diletakkan",
+      waitingForPhoto: "Menyiapkan foto Anda…",
+      editedPhotoNotKept:
+        "Browser ini tidak dapat menyimpan foto Anda yang sudah diedit. Kirim pesan sebelum memuat ulang halaman, atau lampirkan lagi fotonya nanti.",
       waitingForAudio: "Menunggu audio yang diletakkan",
       waitingForVideo: "Menunggu video yang diletakkan",
       waitingForSettings: "Memuat pengaturan chat ini",
@@ -9846,6 +9863,7 @@ export const id = {
       noModels: "Tidak ada model",
       ggufMlxOnly: "Perangkat ini hanya menjalankan model GGUF dan MLX.",
       ggufOnly: "Perangkat ini hanya menjalankan model GGUF.",
+      needsFullInstall: "Instalasi ini menjalankan model GGUF. Model Safetensors memerlukan instalasi lengkap.",
     },
     connections: {
       fallbackName: "Penyedia",
@@ -10069,6 +10087,7 @@ export const id = {
   chatExtras: {
     edits: {
       note: "Dari panggilan edit chat, bukan dibaca dari disk",
+      scopeNote: "File yang diedit chat ini. File yang hanya diubah oleh perintah tidak dicantumkan.",
       filesOne: "1 file",
       files: "{count} file",
       added: "Dibuat oleh chat ini",
@@ -10094,6 +10113,7 @@ export const id = {
       filter: "Filter file",
       noMatch: "Tidak ada file yang cocok",
       binary: "File biner, tidak ada teks untuk dibandingkan",
+      noLines: "Perubahan ini tidak dapat ditampilkan baris demi baris",
       loadFailed: "Tidak dapat memuat perubahan ini",
       firstFiles: "Menampilkan {count} file pertama",
       onlyRenamed: "Diganti nama, tidak ada perubahan lain",
@@ -10357,6 +10377,7 @@ export const id = {
         saved: "Tersimpan untuk model ini",
         unsaved: "Perubahan belum disimpan",
         willForget: "Pengaturan tersimpan akan dilupakan",
+        afterLoad: "Akan disimpan setelah model dimuat",
       },
     },
     browserUse: {
