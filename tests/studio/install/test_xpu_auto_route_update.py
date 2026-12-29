@@ -58,6 +58,8 @@ def _linux(monkeypatch, tmp_path):
     # install.sh exports this beside the backend it resolved.
     monkeypatch.setenv("UNSLOTH_TORCH_BACKEND_SOURCE", "resolved")
     _pci(monkeypatch, tmp_path, ("0x8086", "0x56a0", "0x030000"))
+    plenty = type("Usage", (), {"free": 100 * 1024**3})()
+    monkeypatch.setattr(stack.shutil, "disk_usage", lambda _path: plenty)
     stack._invalidate_torch_runtime_probe()
     yield
     stack._invalidate_torch_runtime_probe()
@@ -73,6 +75,7 @@ def _run(
         patch.object(stack, "_TORCH_BACKEND", backend),
         patch.object(stack, "_RECORDED_TORCH_TAG", recorded),
         patch.object(stack, "_probe_torch_runtime", return_value = (True, True, version, None, None)),
+        patch.object(stack, "pip_install_try", return_value = False),
         patch.object(stack, "pip_install") as pip,
     ):
         pip.result = (
@@ -218,29 +221,61 @@ def test_an_explicit_pin_stays_authoritative(monkeypatch, tmp_path):
 # An older installer put CPU torch on an Intel GPU that install.sh now gives XPU torch (#28205).
 
 
+_CPU_TRIO = {"torch": "2.11.0+cpu", "torchvision": "0.26.0+cpu", "torchaudio": "2.11.0+cpu"}
+
+
 def _update(
     recorded = "cpu",
     pinned = False,
     backend = "",
     version = "2.11.0+cpu",
-    after = "2.10.0+xpu",
     cuda = None,
+    outcome = "ok",
+    tried = None,
+    unsloth = "2026.12.17",
 ):
-    """One `unsloth studio update` pass; returns what it installs and records."""
-    resident = [version]
+    """One `unsloth studio update` pass: what it installs, records and asks of the next update.
+
+    outcome: "ok"; "no download" leaves the venv alone, as uv does; "half" stops after torch was
+    removed; "no import" and "hang" install an XPU build that does not load.
+    """
+    state = {"probe": (True, True, version), "trio": dict(_CPU_TRIO), "unsloth": unsloth}
+    installs, restores = [], []
+
+    def attempt(label, *args, **_kwargs):
+        installs.append((label, args))
+        if outcome == "no download":
+            return False
+        state["trio"] = {}
+        if outcome == "half":
+            state["probe"] = (True, False, None)
+            return False
+        state["trio"] = {"torch": "2.10.0+xpu"}
+        state["probe"] = {
+            "ok": (True, True, "2.10.0+xpu"),
+            "no import": (True, False, None),
+            "hang": (False, False, None),
+        }[outcome]
+        return True
 
     def install(label, *args, **_kwargs):
-        installs.append((label, args))
-        resident[0] = after
+        restores.append(args)
+        state["probe"], state["trio"] = (True, True, version), dict(_CPU_TRIO)
 
-    installs = []
     with (
         patch.object(stack, "_TORCH_BACKEND", backend),
         patch.object(stack, "_RECORDED_TORCH_TAG", recorded),
         patch.object(stack, "_RECORDED_TORCH_TAG_PINNED", pinned),
-        patch.object(stack, "_probe_torch_runtime", lambda: (True, True, resident[0], None, cuda)),
-        patch.object(stack, "_installed_torch_version_label", lambda: resident[0]),
+        patch.object(stack, "_XPU_MOVE_TRIED", tried, create = True),
+        patch.object(stack, "_XPU_MOVE_DECLINED", False, create = True),
+        patch.object(stack, "_probe_torch_runtime", lambda: (*state["probe"], None, cuda)),
+        patch.object(
+            stack,
+            "_installed_distribution_version",
+            lambda name: state["trio"].get(name) or (unsloth if name == "unsloth" else None),
+        ),
         patch.object(stack, "pip_install", install),
+        patch.object(stack, "pip_install_try", attempt),
     ):
         needs = stack._xpu_torch_needs_dependency_pass()
         results = []
@@ -249,11 +284,17 @@ def _update(
             results.append(stack._ensure_cpu_torch())
         tag = stack._recordable_torch_flavor_tag(stack._expected_torch_flavor_tag())
         record = (tag, bool(tag) and stack._expected_torch_flavor_was_pinned(tag))
-        again = stack._xpu_torch_needs_dependency_pass()
+        # The next run starts from the manifest alone.
+        with patch.object(stack, "_XPU_MOVE_DECLINED", False, create = True):
+            again = stack._xpu_torch_needs_dependency_pass()
+        tried = stack._XPU_MOVE_TRIED
     return {
         "needs": needs,
         "installs": installs,
+        "restores": restores,
+        "torch": state["probe"],
         "record": record,
+        "tried": tried,
         "again": again,
         "results": results,
     }
@@ -267,10 +308,10 @@ def test_an_update_moves_an_older_cpu_install_once(monkeypatch, tmp_path, capsys
     assert got["needs"] is True and got["again"] is False
     ((_label, args),) = got["installs"]
     assert args[-2:] == ("--index-url", "https://download.pytorch.org/whl/xpu")
-    assert set(stack._XPU_TORCH_PKG_SPEC) <= set(args)
+    assert set(stack._XPU_TORCH_PKG_SPEC) <= set(args) and got["restores"] == []
     assert got["record"] == ("xpu", False)
     (line,) = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    assert "2.4 GB" in line and "UNSLOTH_DISABLE_XPU_AUTO=1" in line
+    assert "2.4 GB" in line and "7 GB" in line and "UNSLOTH_DISABLE_XPU_AUTO=1" in line
 
 
 @pytest.mark.parametrize(
@@ -294,6 +335,7 @@ def test_an_update_moves_an_older_cpu_install_once(monkeypatch, tmp_path, capsys
         "macOS",
         "Windows",
         "private CUDA build",
+        "private CPU build",
         "recorded CUDA",
     ],
 )
@@ -330,6 +372,8 @@ def test_an_update_keeps_torch_where_xpu_was_not_the_automatic_choice(monkeypatc
         monkeypatch.setattr(stack, "IS_WINDOWS", True)
     elif case == "private CUDA build":
         kwargs.update(version = "2.11.0", cuda = "12.8")
+    elif case == "private CPU build":
+        kwargs["version"] = "2.12.0a0+git1234"
     elif case == "recorded CUDA":
         kwargs["recorded"] = "cu128"
     else:
@@ -346,18 +390,86 @@ def test_the_opt_out_is_remembered(monkeypatch):
     assert _update(tag, pinned)["installs"] == []
 
 
+def test_the_opt_out_is_remembered_after_a_failed_move(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DISABLE_XPU_AUTO", "1")
+    assert _update(tried = "2026.12.17")["record"] == ("cpu", True)
+
+
 def test_an_offline_pass_leaves_the_cpu_build(monkeypatch, capsys):
     monkeypatch.setenv("UV_OFFLINE", "1")
     got = _update()
     # setup.sh reads the probe and says that the switch waits for the next online update.
     assert got["installs"] == [] and got["needs"] is True and got["record"] == ("cpu", False)
-    assert "next online update" in capsys.readouterr().out
+    # Not a failed try: the next online update makes the move.
+    assert got["tried"] is None and got["again"] is True
+    assert capsys.readouterr().out.count("waits for an online update") == 1
 
 
-def test_a_mirror_that_cannot_name_the_xpu_index_is_reported(monkeypatch):
+def _is_a_kept_cpu_install(got):
+    assert not any(result is False for result in got["results"])  # False aborts the update
+    assert got["torch"] == (True, True, "2.11.0+cpu") and got["record"] == ("cpu", False)
+    assert got["again"] is False
+    return True
+
+
+def test_a_mirror_without_an_xpu_index_keeps_the_update_working(monkeypatch, capsys):
     monkeypatch.setattr(stack, "_pytorch_whl_leaf_url", lambda leaf: None)
     got = _update()
-    assert got["installs"] == [] and got["results"][0] is False
+    assert _is_a_kept_cpu_install(got) and got["installs"] == [] and got["needs"] is False
+    assert capsys.readouterr().out.count("this mirror has no XPU index") == 1
+
+
+@pytest.mark.parametrize("outcome", ["no download", "half", "no import", "hang"])
+def test_a_failed_move_keeps_cpu_torch_and_the_update(capsys, outcome):
+    got = _update(outcome = outcome)
+    assert _is_a_kept_cpu_install(got)
+    assert len(got["installs"]) == 1  # not again at the end of the same pass
+    if outcome == "no download":
+        assert got["restores"] == []
+    else:
+        ((*specs, flag, index),) = got["restores"]
+        assert (flag, index) == ("--index-url", "https://download.pytorch.org/whl/cpu")
+        assert specs[-3:] == ["torch==2.11.0", "torchvision==0.26.0", "torchaudio==2.11.0"]
+    out = [ln for ln in capsys.readouterr().out.splitlines() if "keeps the CPU build" in ln]
+    assert len(out) == 1
+    # One try per Unsloth version: this one is done, the next one tries again.
+    assert got["tried"] == "2026.12.17"
+    assert _update(tried = got["tried"])["installs"] == []
+    later = _update(tried = got["tried"], unsloth = "2026.12.18")
+    assert later["needs"] is True and later["record"] == ("xpu", False)
+
+
+def test_a_failed_restore_stops_the_update():
+    def broken(*_args, **_kwargs):
+        raise SystemExit(1)
+
+    with (
+        patch.object(stack, "_torch_trio_versions", lambda: {"torch": "2.11.0+cpu"}),
+        patch.object(stack, "pip_install_try", return_value = False),
+        patch.object(stack, "_probe_torch_runtime", return_value = (True, False, None, None, None)),
+        patch.object(stack, "pip_install", broken),
+        pytest.raises(SystemExit),
+    ):
+        stack._move_cpu_torch_to_xpu()
+
+
+@pytest.mark.parametrize("short", ["venv", "uv cache"])
+def test_too_little_disk_space_downloads_nothing(monkeypatch, tmp_path, capsys, short):
+    cache = tmp_path / "uv"
+    cache.mkdir()
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache / "not" / "made" / "yet"))
+    monkeypatch.setattr(stack, "USE_UV", True)
+    full = cache if short == "uv cache" else Path(sys.prefix)
+
+    def usage(path):
+        free = 7 if Path(path) == full else 100
+        return type("U", (), {"free": free * 1024**3})()
+
+    monkeypatch.setattr(stack.shutil, "disk_usage", usage)
+    got = _update()
+    assert _is_a_kept_cpu_install(got) and got["installs"] == []
+    out = capsys.readouterr().out
+    assert out.count("needs 8 GB of free disk space") == 1 and str(full) in out
 
 
 def test_a_pass_killed_after_the_switch_records_xpu():
@@ -369,7 +481,11 @@ def test_a_pass_killed_after_the_switch_records_xpu():
 def test_the_rerun_of_a_replaced_installer_keeps_a_cpu_choice(monkeypatch, tmp_path, pinned):
     # The first half parks the manifest, so the second half finds only the parked copy.
     manifest = stack.install_manifest
-    parked = {"expected_torch_tag": "cpu", "expected_torch_tag_pinned": pinned}
+    parked = {
+        "expected_torch_tag": "cpu",
+        "expected_torch_tag_pinned": pinned,
+        "xpu_move_tried": "2026.12.17",
+    }
     monkeypatch.setattr(manifest, "read_manifest", lambda root = None: None)
     monkeypatch.setattr(manifest, "read_previous_manifest", lambda root = None: parked)
     monkeypatch.setattr(sys, "platform", "linux")
@@ -378,6 +494,7 @@ def test_the_rerun_of_a_replaced_installer_keeps_a_cpu_choice(monkeypatch, tmp_p
     spec.loader.exec_module(rerun)
     assert rerun._RECORDED_TORCH_TAG_PINNED is pinned
     assert rerun._RECORDED_TORCH_TAG == ("cpu" if pinned else None)
+    assert rerun._XPU_MOVE_TRIED == "2026.12.17"
 
 
 def test_setup_sh_gives_every_xpu_torch_an_xpu_bitsandbytes_after_the_pass():

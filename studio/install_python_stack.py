@@ -3788,7 +3788,109 @@ def _unchosen_cpu_torch_on_intel_xpu(probe_only: bool) -> bool:
         if not probe_only:
             _record_torch_choice("cpu", True)
         return False
-    return True
+    if _xpu_move_was_tried():
+        return False
+    # Only a released build can be put back if the move fails.
+    return re.fullmatch(r"\d+\.\d+\.\d+\+cpu", label) is not None
+
+
+# Wheels plus the installed files, measured for torch 2.10.0+xpu: 7.1 GB.
+_XPU_TORCH_DISK_BYTES = 8 * 1024**3
+_XPU_MOVE_TRIED_KEY = "xpu_move_tried"
+_XPU_MOVE_DECLINED = False
+
+
+def _xpu_move_version() -> str:
+    return _installed_distribution_version(os.environ.get("STUDIO_PACKAGE_NAME", "unsloth")) or ""
+
+
+def _xpu_move_was_tried() -> bool:
+    """One try per Unsloth version, or every update would download it again and lose the fast path."""
+    return _XPU_MOVE_DECLINED or bool(_XPU_MOVE_TRIED) and _XPU_MOVE_TRIED == _xpu_move_version()
+
+
+def _keep_cpu_torch(why: str, *, tried: bool = False) -> None:
+    global _XPU_MOVE_DECLINED, _XPU_MOVE_TRIED
+    _XPU_MOVE_DECLINED = True
+    if tried:
+        _XPU_MOVE_TRIED = _xpu_move_version()
+        why += "; the next Unsloth version tries again, and Repair installation does it now"
+    _safe_print(f"   this Intel GPU keeps the CPU build of PyTorch: {why}")
+
+
+def _disk_short_for_xpu_torch() -> str:
+    """The folder with too little room, or "". uv unpacks in its cache and then links or copies."""
+    folders = [sys.prefix]
+    if USE_UV:
+        cache = os.environ.get("UV_CACHE_DIR") or os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "uv"
+        )
+        folders.append(cache)
+    for folder in folders:
+        path = Path(folder).absolute()
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        try:
+            if shutil.disk_usage(path).free < _XPU_TORCH_DISK_BYTES:
+                return str(path)
+        except OSError:
+            continue
+    return ""
+
+
+def _torch_trio_versions() -> dict[str, str]:
+    importlib.invalidate_caches()
+    found = {n: _installed_distribution_version(n) for n in ("torch", "torchvision", "torchaudio")}
+    return {name: version for name, version in found.items() if version}
+
+
+def _move_cpu_torch_to_xpu() -> None:
+    """Nobody asked for this move, so whatever goes wrong the working CPU build stays and the update goes on."""
+    pin = _pytorch_whl_leaf_url("xpu")
+    if pin is None:
+        return _keep_cpu_torch("this mirror has no XPU index")
+    if _uv_is_offline():
+        return _keep_cpu_torch("UV_OFFLINE is set, so the XPU build waits for an online update")
+    short = _disk_short_for_xpu_torch()
+    if short:
+        return _keep_cpu_torch(
+            f"the XPU build needs 8 GB of free disk space at {short}", tried = True
+        )
+    _safe_print(
+        f"   this Intel GPU can train and run models with XPU PyTorch, but the CPU build is "
+        f"installed -- replacing it from {_strip_index_url_credentials(pin)} (2.4 GB download, "
+        f"about 7 GB on disk; set UNSLOTH_DISABLE_XPU_AUTO=1 to keep the CPU build)"
+    )
+    before = _torch_trio_versions()
+    installed = pip_install_try(*_xpu_torch_install_args(pin), constrain = False)
+    _invalidate_torch_runtime_probe()
+    ran, importable, version, _hip, _cuda = _probe_torch_runtime()
+    works = bool(ran and importable and version)
+    if installed and works and "+xpu" in version.lower():
+        _record_torch_choice("xpu", False)
+        return
+    if not works or _torch_trio_versions() != before:
+        # A full disk can stop uv between the removal and the copy, and a stuck driver can hang the import.
+        _restore_cpu_torch(before)
+    _keep_cpu_torch(
+        "the XPU build does not load here"
+        if installed
+        else "the XPU build could not be installed (UNSLOTH_VERBOSE=1 shows why)",
+        tried = True,
+    )
+
+
+def _restore_cpu_torch(versions: dict[str, str]) -> None:
+    """pip_install stops the update if this fails too: a pass without a working torch is no success."""
+    pip_install(
+        "CPU torch restore",
+        "--force-reinstall",
+        "--no-cache-dir",
+        *(f"{name}=={version.partition('+')[0]}" for name, version in versions.items()),
+        "--index-url",
+        _pytorch_whl_leaf_url("cpu") or "",
+        constrain = False,
+    )
 
 
 def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
@@ -3797,25 +3899,9 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
         return
     if _unchosen_cpu_torch_on_intel_xpu(probe_only):
         if probe_only:
-            return True
-        # pip has no offline mode, and nobody asked for this download.
-        if _uv_is_offline():
-            _safe_print(
-                "   this Intel GPU can use XPU PyTorch but UV_OFFLINE is set -- left for the "
-                "next online update"
-            )
-            return
-        pin = _pytorch_whl_leaf_url("xpu")
-        if pin is None:
-            return False
-        _safe_print(
-            f"   this Intel GPU can train and run models with XPU PyTorch, but the CPU build is "
-            f"installed -- replacing it from {_strip_index_url_credentials(pin)} (about 2.4 GB; "
-            f"set UNSLOTH_DISABLE_XPU_AUTO=1 to keep the CPU build)"
-        )
-        _install_xpu_torch(pin)
-        if "+xpu" in _installed_torch_version_label().lower():
-            _record_torch_choice("xpu", False)
+            # A mirror with no XPU index leaves the pass nothing to do.
+            return _pytorch_whl_leaf_url("xpu") is not None
+        _move_cpu_torch_to_xpu()
         return
     pin = _explicit_xpu_torch_index_url()
     _source = "an explicit XPU index is pinned"
@@ -3872,21 +3958,17 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
         f"   {_why} but {_source} -- reinstalling XPU torch from "
         f"{_strip_index_url_credentials(pin)}"
     )
-    _install_xpu_torch(pin)
+    pip_install(*_xpu_torch_install_args(pin), constrain = False)
 
 
-def _install_xpu_torch(pin: str) -> None:
-    _torch_pkg, _vision_pkg, _audio_pkg = _XPU_TORCH_PKG_SPEC
-    pip_install(
+def _xpu_torch_install_args(pin: str) -> tuple[str, ...]:
+    return (
         "XPU torch repair",
         "--force-reinstall",
         "--no-cache-dir",
-        _torch_pkg,
-        _vision_pkg,
-        _audio_pkg,
+        *_XPU_TORCH_PKG_SPEC,
         "--index-url",
         pin,
-        constrain = False,
     )
 
 
@@ -5611,9 +5693,11 @@ _KEEPING_RECORDED_ROCM_TORCH = (
     "   keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)"
 )
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
+_XPU_MOVE_TRIED = (install_manifest.read_manifest() or {}).get(_XPU_MOVE_TRIED_KEY)
 if not IS_WINDOWS and install_manifest.read_manifest() is None:
     # The copy that finishes an update which replaced this file finds only the parked manifest.
     _parked = install_manifest.read_previous_manifest() or {}
+    _XPU_MOVE_TRIED = _parked.get(_XPU_MOVE_TRIED_KEY)
     if (
         _parked.get("expected_torch_tag") == "cpu"
         and _parked.get("expected_torch_tag_pinned") is True
@@ -11495,6 +11579,7 @@ def install_python_stack() -> int:
                 "pip_check_ok": _pip_check_ok,
                 "uv_version": _uv_version(),
                 "installer_python_tag": _installer_python_tag(),
+                **({_XPU_MOVE_TRIED_KEY: _XPU_MOVE_TRIED} if _XPU_MOVE_TRIED else {}),
             },
         )
         is None
