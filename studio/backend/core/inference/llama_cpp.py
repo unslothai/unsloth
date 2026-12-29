@@ -47360,6 +47360,7 @@ class LlamaCppBackend:
         env: Mapping[str, str],
         child_gpu_physical_ids: Optional[tuple[int, ...]],
     ) -> tuple[dict, bool]:
+        """(id -> SM of this launch's cards, True), or (every card of the host, False) if they cannot be told apart."""
         caps = self._cuda_compute_caps()
         certain = (
             bool(caps)
@@ -47425,7 +47426,7 @@ class LlamaCppBackend:
         # One old card is enough, but only if the launch surely uses it.
         if not ran or (min if certain else max)(ran) >= _QSA_KV_ROWS_MIN_SM:
             return None
-        # P100 writes 6% slower with the kernel (without it llama.cpp drops the lists itself); sm_61 and Volta write as fast with it, so only the lists go.
+        # A P100 writes 6% slower with the kernel; without it llama.cpp drops the lists by itself. sm_61 and sm_70 do not.
         if max(ran) < _CUDA_FA_VEC_Q_MIN_SM and _CUDA_FA_VEC_Q_ENV not in env:
             added = {_CUDA_FA_VEC_Q_ENV: "0"}
         else:
