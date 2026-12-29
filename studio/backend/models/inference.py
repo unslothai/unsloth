@@ -8549,6 +8549,11 @@ class VideoJobCreateRequest(BaseModel):
     fps: Optional[int] = Field(
         None, ge = 1, le = 120, description = "Playback frame rate (default per model)."
     )
+    input_reference_is_first_frame: bool = Field(
+        False,
+        description = "The clip must start on input_reference. MiniMax-H3 loaded for references is then "
+        "refused; left out, that load takes the picture as a subject.",
+    )
     last_frame: Optional[str] = Field(
         None,
         # A 32 MB image, the input_reference limit, as a base64 data URL.
