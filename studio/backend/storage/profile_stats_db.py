@@ -315,6 +315,16 @@ _USAGE_FIELDS = {
 }
 
 
+def _usage_source(raw: Optional[str]) -> Optional[str]:
+    if not raw or "usageSourceId" not in raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return _clean_str(data.get("usageSourceId")) if isinstance(data, dict) else None
+
+
 def _usage_json(raw: Optional[str]) -> Optional[str]:
     try:
         metadata = json.loads(raw) if raw else None
@@ -364,6 +374,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
                 yield (
+                    _usage_source(raw) or mid,
                     tid,
                     pair,
                     _usage_role(role),
@@ -372,11 +383,12 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                     attachments,
                 )
             if inherited and not counted:
-                yield tid, pair, None, 0, None, 0
+                yield None, tid, pair, None, 0, None, 0
 
     conn.executemany(
         """INSERT INTO chat_usage_history
-           (thread_id, pair_id, role, created_at, usage_json, attachments) VALUES (?, ?, ?, ?, ?, ?)""",
+           (usage_id, thread_id, pair_id, role, created_at, usage_json, attachments)
+           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(usage_id) DO NOTHING""",
         events(),
     )
 
@@ -389,13 +401,21 @@ def _fold_messages(
     fold = _MessageFold()
     clones = _fork_clones(conn)
     attachments = chat_attachment_counts(conn)
+    # Native backups mint new message IDs, but their usage still belongs to the original response.
+    restored = {}
+    for mid, raw in conn.execute(
+        """SELECT id, metadata_json FROM chat_messages
+           WHERE instr(metadata_json, '"usageSourceId"') > 0 ORDER BY id"""
+    ):
+        if mid not in clones and (source := _usage_source(raw)):
+            restored.setdefault(source, mid)
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
-               t.title, t.pair_id, 0 AS attachments
+               t.title, t.pair_id, 0 AS attachments, NULL AS archived_id
         FROM chat_messages m LEFT JOIN chat_threads t ON t.id = m.thread_id
         UNION ALL
-        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments
+        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, usage_id
         FROM chat_usage_history WHERE thread_id NOT IN (SELECT id FROM chat_threads)
         ORDER BY thread_id, created_at
         """
@@ -421,6 +441,10 @@ def _fold_messages(
             }
 
     for row in rows:
+        if restored:
+            source = row["archived_id"] or _usage_source(row["metadata_json"]) or row["id"]
+            if source in restored and restored[source] != row["id"]:
+                continue
         thread_id = row["thread_id"]
         created_at = _as_int(row["created_at"])
         if thread_id != current_thread:

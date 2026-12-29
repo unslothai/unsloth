@@ -2063,6 +2063,47 @@ def test_reimported_fork_counts_one_copy(stats_db, restored):
     assert profile_stats_db.export_usage_csv() == csv_before
 
 
+def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db):
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, "original", "m", [(datetime.now(), _metadata(100, 50))])
+        conn.commit()
+    before = _usage_view()
+    csv_before = profile_stats_db.export_usage_csv()
+    _, threads, messages = studio_db.build_chat_history_export()
+    studio_db.clear_chat_history()
+    for tid in ("first", "second"):
+        studio_db.upsert_chat_thread({**threads[0], "id": tid})
+        copies = [
+            {
+                **m,
+                "id": tid + m["id"],
+                "threadId": tid,
+                "parentId": tid + m["parentId"] if m.get("parentId") else None,
+                "metadata": {**(m.get("metadata") or {}), "usageSourceId": m["id"]},
+            }
+            for m in messages
+        ]
+        studio_db.sync_chat_messages(tid, copies)
+        assert _usage_view() == before
+        assert profile_stats_db.export_usage_csv() == csv_before
+        studio_db.clear_chat_history()
+        assert _usage_view() == before
+
+
+def test_reparented_fork_passes_on_archived_ownership(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, "root", "m", [(start, _metadata(100, 50))])
+        conn.commit()
+    studio_db.fork_chat_thread("root", None, "mid", _ms(start) + 20000, iter("ab").__next__)
+    studio_db.fork_chat_thread("mid", None, "leaf", _ms(start) + 30000, iter("cd").__next__)
+    studio_db.sync_chat_messages("mid", [], prune_missing = True, deleted_message_ids = ["a", "b"])
+    studio_db.delete_chat_threads(["root", "mid"])
+    studio_db.fork_chat_thread("leaf", None, "next", _ms(start) + 40000, iter("ef").__next__)
+    studio_db.sync_chat_messages("leaf", [], prune_missing = True, deleted_message_ids = ["c", "d"])
+    assert _usage_view()["totals"]["totalTokens"] == 150
+
+
 def test_delete_keeps_usage_outside_sqlite_integer_range(stats_db):
     with closing(studio_db.get_connection()) as conn:
         _seed_thread(conn, "large", "m", [(datetime.now(), _metadata(2**64, 0))])

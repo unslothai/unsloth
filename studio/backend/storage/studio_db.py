@@ -676,6 +676,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_usage_history (
+            usage_id TEXT UNIQUE,
             thread_id TEXT NOT NULL,
             pair_id TEXT,
             role TEXT,
@@ -6274,11 +6275,13 @@ def fork_chat_thread(
         )
         conn.execute(
             """INSERT OR IGNORE INTO chat_usage_origins (thread_id, created_at, role, owner_id)
-               SELECT m.thread_id, m.created_at, m.role, c.owner_id
-               FROM chat_messages m JOIN chat_usage_origins c
+               SELECT m.thread_id, m.created_at, m.role, COALESCE(c.owner_id, h.thread_id)
+               FROM chat_messages m LEFT JOIN chat_usage_origins c
                  ON c.thread_id = ? AND c.created_at = m.created_at AND c.role = m.role
-               WHERE m.thread_id = ?""",
-            (source_thread_id, new_thread_id),
+               LEFT JOIN chat_usage_history h
+                 ON h.thread_id = ? AND h.created_at = m.created_at AND h.role = m.role
+               WHERE m.thread_id = ? AND (c.owner_id IS NOT NULL OR h.thread_id IS NOT NULL)""",
+            (source_thread_id, src["forked_from_thread_id"], new_thread_id),
         )
         # Without cast and scene, hidden turns reach the model as plain text with no cards.
         conn.execute(
