@@ -51,12 +51,12 @@ def _engine_for(model: str, engine: Optional[str]) -> Optional[str]:
         return _ENGINE_ALIASES.get(str(engine).strip().lower())
     if not model:
         return "transformers"
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve_for_stt
 
     if looks_like_audio_cpp(model):
         return "audiocpp"
     try:
-        found = resolve(model, network = False)
+        found = resolve_for_stt(model)
     except Exception:  # noqa: BLE001 - unreadable from the cache: the default engine
         found = None
     return "audiocpp" if found is not None and found.transcribes else "transformers"
@@ -67,7 +67,7 @@ def _audio_cpp_family(model: str) -> Optional[str]:
         family_from_names,
         family_policy,
         parse_identifier,
-        resolve,
+        resolve_for_stt,
         runtime_spec,
         split_variant_ref,
     )
@@ -76,7 +76,7 @@ def _audio_cpp_family(model: str) -> Optional[str]:
     if ref is None:
         return None
     try:
-        found = resolve(model, network = False)
+        found = resolve_for_stt(model)
     except Exception:  # noqa: BLE001 - the name still says something
         found = None
     if found is None:

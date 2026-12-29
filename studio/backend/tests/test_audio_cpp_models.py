@@ -3663,6 +3663,26 @@ def _sized_host(
     monkeypatch.setattr(audio_cpp_server, "runtime_runs_on_cpu", lambda: cpu_runtime)
 
 
+def test_mixed_repo_stt_capabilities_follow_the_transcription_file(hub):
+    from core.inference import stt_audiocpp_sidecar, stt_capabilities
+    from routes.inference import _stt_engine_for_model
+
+    repo = "someone/speech"
+    snap = _snapshot(hub, repo)
+    for family in ("kokoro_tts", "parakeet_tdt"):
+        _put(snap, f"{family}/model-q8_0.gguf", _gguf_bytes(family = family))
+    voice = acm.resolve(repo, network = False)
+    assert voice.family == "kokoro_tts"
+    assert stt_audiocpp_sidecar.resolve_audio_cpp_stt_model(repo).family == "parakeet_tdt"
+    for engine in ("audiocpp", None):
+        caps = stt_capabilities.capabilities_for(repo, engine)
+        assert caps["family"] == "parakeet_tdt"
+        assert caps["timestamps"] == "always"
+    assert _stt_engine_for_model(repo) == "audiocpp"
+    explicit = stt_capabilities.capabilities_for(f"{repo}:{voice.variant.key}", "audiocpp")
+    assert explicit["family"] is None
+
+
 def test_mixed_rows_use_their_own_memory_profile_and_codec(hub, monkeypatch):
     from core.inference.audio_cpp_failures import estimate_resident_gb
 

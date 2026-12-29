@@ -31,7 +31,7 @@ from core.inference.audio_cpp_models import (
     forget,
     parse_identifier,
     require_runnable,
-    resolve,
+    resolve_for_stt,
     split_variant_ref,
 )
 from core.inference.audio_cpp_failures import failure_of, offload_options
@@ -257,25 +257,19 @@ def resolve_audio_cpp_stt_model(
         raise SttModelIdError(
             f"STT model '{model}' is not an audio GGUF the audio runtime can transcribe with."
         )
-    found = resolve(base, variant or ref_variant, hf_token, network = network)
+    found = resolve_for_stt(base, variant or ref_variant, hf_token, network = network)
     if found is None and not network:
         raise SttModelNotDownloadedError(f"STT model '{base}' is not downloaded yet.")
     if found is None:
         raise SttModelIdError(
             f"STT model '{model}' is not an audio GGUF the audio runtime can transcribe with."
         )
-    if not (variant or ref_variant) and not found.transcribes:
-        rows = [found.with_variant(v) for v in found.variants]
-        rows = [row for row in rows if row.transcribes and row.unsupported is None]
-        found = next(
-            (row for row in rows if audio_cpp_files.is_downloaded(row)), (rows or [found])[0]
-        )
     try:
         require_runnable(found, "asr")
     except AudioCppModelError as exc:
         # cached rows omit absent quants, so callers treat a selected missing quant as downloadable.
         if not network and (variant or ref_variant):
-            row = resolve(base, None, hf_token, network = False)
+            row = resolve_for_stt(base, hf_token = hf_token)
             if row is not None and row.transcribes and row.unsupported is None:
                 raise SttModelNotDownloadedError(
                     f"STT model '{base}' ({variant or ref_variant}) is not downloaded yet."
@@ -321,7 +315,7 @@ def downloaded_model_ids() -> list[str]:
         if acm_resolve_folder(key) not in {i.lower() for i in ids}:
             continue
         try:
-            model = resolve(key, network = False)
+            model = resolve_for_stt(key)
         except Exception:  # noqa: BLE001 - one unreadable key never hides the rest
             continue
         if (

@@ -3310,6 +3310,30 @@ def resolve(
     return model
 
 
+def resolve_for_stt(
+    model: str,
+    variant: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    *,
+    network: bool = False,
+) -> Optional[AudioCppModel]:
+    from core.inference.audio_cpp_files import is_downloaded
+
+    base, selected = split_variant_ref(model)
+    wanted = variant or selected
+    found = resolve(base, wanted, hf_token, network = network)
+    if found is None or wanted or (found.transcribes and not found.unsupported):
+        return found
+    first = None
+    for candidate in found.variants:
+        row = found.with_variant(candidate)
+        if row.transcribes and not row.unsupported:
+            if is_downloaded(row):
+                return row
+            first = first or row
+    return first or found
+
+
 def _file_named(files: Sequence[RepoFile], wanted: str) -> Optional[RepoFile]:
     from hub.utils.gguf_plan import is_main_gguf_variant_path
 
