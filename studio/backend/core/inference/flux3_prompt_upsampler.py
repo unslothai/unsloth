@@ -1234,6 +1234,7 @@ _LARGE_PICTURE_MIB = 12000
 
 
 def _picture_need_mib(pixels: Optional[int] = None) -> Optional[int]:
+    # sd.cpp keeps the weights in RAM or on disk until a picture is drawn.
     if not torch_free.torch_absent():
         return None
     try:
@@ -1356,6 +1357,7 @@ class PromptUpsamplerSidecar:
         # None = the 16k default.
         self._context_tokens: Optional[int] = None
         self._warming = False
+        # (server generation, pixels, time) of the last reading that left room for a picture.
         self._roomy: Optional[tuple[int, int, float]] = None
 
     @property
@@ -1756,6 +1758,7 @@ class PromptUpsamplerSidecar:
             except Exception:  # noqa: BLE001
                 cards = None
             need_mib = _picture_need_mib(pixels)
+            # Any card may draw the picture; an unreadable one counts as full.
             free_mib, total_mib = min(cards or [(None, None)], key = lambda card: card[0] or 0)
             if cards is not None and not any(vram_is_tight(*card, need_mib) for card in cards):
                 self._roomy = (self._generation, pixels or 0, time.monotonic())
@@ -1773,6 +1776,7 @@ class PromptUpsamplerSidecar:
         return True
 
     def make_room_for_render(self, pixels: int, cancel: threading.Event) -> None:
+        """Call with the render slot held: then no caption can start a new server."""
         roomy = self._roomy
         if (
             roomy is not None
