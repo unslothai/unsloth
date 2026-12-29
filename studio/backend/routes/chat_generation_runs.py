@@ -128,8 +128,14 @@ def _is_sensitive_key(key: object) -> bool:
     return normalized in _SENSITIVE_KEYS or normalized.endswith(_SENSITIVE_SUFFIXES)
 
 
+# Also matches strings that are no key: skipping them costs quadratic time on a cut-off script.
+_JSON_TEXT_STRING = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("\s*:)?')
+
+
 def _contains_sensitive_json_key_text(value: str) -> bool:
-    for match in re.finditer(r'"((?:\\.|[^"\\])*)"\s*:', value):
+    for match in _JSON_TEXT_STRING.finditer(value):
+        if match.group(2) is None:
+            continue
         try:
             key = json.loads(f'"{match.group(1)}"')
         except (json.JSONDecodeError, TypeError):

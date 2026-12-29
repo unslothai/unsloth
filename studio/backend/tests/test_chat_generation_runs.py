@@ -3,12 +3,14 @@
 
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import pytest
 
 from routes.chat_generation_runs import (
     CreateChatGenerationRun,
+    _contains_sensitive_json_key_text,
     _contains_sensitive_key,
     _event_cursor,
     _sanitize_request,
@@ -866,6 +868,15 @@ def test_a_long_agent_chat_can_be_kept():
         _sanitize_request(_model(messages = messages))
     with pytest.raises(Exception, match = "Credentials"):
         _sanitize_request(_model(messages = _agent_messages(1200, code)))
+
+
+def test_a_cut_off_script_is_searched_once():
+    line = 'd = {"name": "x", "value": f("a")}\n'
+    cut_off = json.dumps({"code": line * 10_000})[:-2]
+    started = time.perf_counter()
+    assert not _contains_sensitive_json_key_text(cut_off)
+    assert time.perf_counter() - started < 5
+    assert _contains_sensitive_json_key_text(cut_off + '", "api_key": "x')
 
 
 @pytest.mark.parametrize("messages", [None, 1, [{"role": "user", "content": None}]])
