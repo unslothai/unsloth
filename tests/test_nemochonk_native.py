@@ -1287,6 +1287,7 @@ def test_lora_gguf_outtypes_keep_the_scale_of_each_rank(checkpoint, tmp_path, ou
 
 @pytest.mark.parametrize("name", ["use_dora", "modules_to_save", "fan_in_fan_out"])
 def test_lora_gguf_still_refuses_what_it_cannot_hold(checkpoint, tmp_path, name):
+    pytest.importorskip("gguf")
     model = _one_rank_model(checkpoint[1], rank_pattern = {"q_proj": 2})
     model.save_pretrained(str(tmp_path))
     from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf
