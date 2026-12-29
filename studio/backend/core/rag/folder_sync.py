@@ -437,7 +437,6 @@ def _load_identity(device_id: int | str, file_id: int | str) -> tuple[int, int]:
 
 def _stable_identity(path: str, identity: tuple[int, int]) -> str | None:
     stable = project_working_folder_stable_identity(path, identity)
-    # Older builds only update device and inode on reauthorization.
     return f"{identity[0]}:{identity[1]}|{stable}" if stable else None
 
 
