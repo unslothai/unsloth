@@ -1858,6 +1858,11 @@ def lora_unavailable_reason(
     if engine == "sd_cpp":
         if fam in NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
             return None
+        from .torch_free import torch_absent, torch_required_for
+
+        if torch_absent() and diffusers_lora_family_supported(fam):
+            # The page finds this refusal by the engine sentence, so it stays in front.
+            return f"The native sd.cpp engine cannot apply LoRAs to {name}. {torch_required_for('That')}"
         if fam == "minimax-h3-image":
             return (
                 f"The native sd.cpp engine cannot apply LoRAs to {name}. LoRAs need the diffusers engine: load "

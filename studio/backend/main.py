@@ -2491,6 +2491,11 @@ async def _await_hardware_detection(budget: float) -> bool:
     return True
 
 
+def _light_install() -> bool:
+    from core.inference.torch_free import torch_absent
+    return torch_absent() and _hw_module._installed_without_torch()
+
+
 def _hardware_snapshot() -> Optional[tuple[bool, Optional[str], Optional[str], bool]]:
     """(chat_only, reason, detail, is MLX); seqlock read: config/env.ts caches first reply."""
     for _ in range(3):
@@ -2783,6 +2788,9 @@ async def health_check(request: Request, detect_hardware: bool = False):
             authed["device_type"] = device_type
             authed["apple_silicon"] = is_apple_silicon()
             authed["file_manager"] = file_manager_kind()
+            # Off a Mac this is all detection could say, so the first click on Train already gets the upgrade.
+            if sys.platform != "darwin" and _light_install():
+                authed["chat_only_reason"] = "no_torch"
     return authed
 
 
