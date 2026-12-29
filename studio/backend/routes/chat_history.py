@@ -2456,7 +2456,6 @@ def get_thread_messages_changed(
     payload: ChatMessagesChangedRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """For a client that holds most of a long chat: only what it does not have, and the order of all."""
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     source = chat_revision_source()

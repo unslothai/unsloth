@@ -6531,7 +6531,6 @@ class ChatMessagesPage(NamedTuple):
     messages: list[dict]
     digests: list[str]
     more: bool
-    # Of the same moment as the messages; moves with every write to the thread.
     revision: int
     ids: list[str] = []
 
