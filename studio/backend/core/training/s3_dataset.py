@@ -203,19 +203,24 @@ def _key_relative_to_prefix(key: str, prefix: Optional[str]) -> str:
     return key.lstrip("/")
 
 
-def _keep_train_split(keys: list[str], prefix: Optional[str], where: str) -> list[str]:
-    """Under a train/test/validation folder layout, keep train/ only so held-out rows never train."""
-    split_of = {}
-    for key in keys:
-        head, sep, _ = _key_relative_to_prefix(key, prefix).partition("/")
-        if sep and (head.lower() == "train" or head.lower() in _HELD_OUT_SPLIT_DIRS):
-            split_of[key] = head.lower()
-    held_out = sorted({split for split in split_of.values() if split != "train"})
-    if not held_out:
-        return keys
-    if "train" not in split_of.values():
-        if len(held_out) == 1:
-            return keys
+def _keep_train_split(
+    keys: list[str], audio_keys: list[str], prefix: Optional[str], where: str
+) -> tuple[list[str], list[str]]:
+    root = prefix or ""
+    if root and not root.endswith("/"):
+        root += "/"
+
+    def folder(key):
+        if not key.startswith(root):
+            return ""
+        return key[len(root) :].partition("/")[0].lower()
+
+    # A single manifest can reference clips in both train/ and test/.
+    splits = (_HELD_OUT_SPLIT_DIRS | {"train"}).intersection(map(folder, keys))
+    held_out = sorted(splits - {"train"})
+    if not held_out or ("train" not in splits and len(held_out) == 1):
+        return keys, audio_keys
+    if "train" not in splits:
         raise ValueError(
             f"{where} holds the splits {', '.join(held_out)} and no train/ folder. "
             "Point the prefix at the one split to train on."
@@ -223,7 +228,10 @@ def _keep_train_split(keys: list[str], prefix: Optional[str], where: str) -> lis
     logger.info(
         "S3 prefix %s has split folders; training on train/ only, skipping %s", where, held_out
     )
-    return [key for key in keys if split_of.get(key, "train") == "train"]
+    return (
+        [key for key in keys if folder(key) == "train"],
+        [key for key in audio_keys if folder(key) not in held_out],
+    )
 
 
 def _structured_local_paths(
@@ -504,11 +512,12 @@ def prepare_s3_dataset_download(
         ensure_boto3()
     client = _build_s3_client(s3_config)
 
-    where = f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
-    listed = _keep_train_split(_list_dataset_keys(client, bucket, prefix), prefix, where)
-    keys = [key for key in listed if not _is_audio_key(key)]
-    audio_keys = [key for key in listed if _is_audio_key(key)]
+    keys, audio_keys = [], []
+    for key in _list_dataset_keys(client, bucket, prefix):
+        (audio_keys if _is_audio_key(key) else keys).append(key)
     _raise_if_cancelled(cancel_callback)
+    where = f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
+    keys, audio_keys = _keep_train_split(keys, audio_keys, prefix, where)
     if not keys:
         if audio_keys:
             raise ValueError(
