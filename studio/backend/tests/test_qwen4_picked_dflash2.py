@@ -45,6 +45,8 @@ def plans(tmp_path_factory):
         "auto4_np3": {**seen, "n_parallel": 4, "extra_args": ["--parallel", "3"]},
         "auto4_np8": {**seen, "n_parallel": 4, "extra_args": ["-np", "8"]},
         "auto3_np4": {**seen, "n_parallel": 3, "extra_args": ["--parallel", "4"]},
+        "auto4_fit": {**seen, "n_parallel": 4, "extra_args": ["--fit", "on"]},
+        "auto4_fa": {**seen, "n_parallel": 4, "extra_args": ["-fa", "off"]},
         "auto4_ub": {**seen, "n_parallel": 4, "n_ubatch": 512},
         "auto4_text": {**seen, "n_parallel": 4, "disable_vision": True},
         "auto2_q8": {**seen, "n_parallel": 2, "kv": "q8_0"},
@@ -158,6 +160,8 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
         *("q8_auto3", "q8_auto8", "q8_5", "q5_auto2", "q5_auto4", "q5_4", "q5_free"),
         # Typed arguments decide the slots, so these launches are not the measured ones.
         *("auto4_np3", "auto4_np8", "auto3_np4"),
+        # No mask limit with --fit on; without flash attention the scratch grows with the micro-batch.
+        *("auto4_fit", "auto4_fa"),
     ],
 )
 def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):
