@@ -334,7 +334,6 @@ def canonical_request(
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
-    # Unsorted: Claude's own blocks must go back in the order it wrote them.
     request_json = json.dumps(request_payload, separators = (",", ":"), ensure_ascii = False)
     identity = {
         "threadId": thread_id,

@@ -112,7 +112,6 @@ class OAICompatTransport:
             self._initial_message_count = len(messages)
         if self.tool_result_only_continuation:
             # Promoted MCP images join the tool result: a new user turn would end a pending server-tool turn.
-            # In later messages too, or they no longer match what Claude cached.
             normalized: list[dict[str, Any]] = []
             for index, message in enumerate(messages):
                 if (

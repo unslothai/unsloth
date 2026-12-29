@@ -21,7 +21,6 @@ export function withClaudeStep(
   const nudges = native?.nudges;
   const first = blocks.find(isCall);
   if (!first || (!partial && !nudges?.length && blocks.every(isCall))) return steps;
-  // The backend fills in a call's arguments from its card.
   const kept = blocks.map((block) => (isCall(block) ? { type: block.type, id: block.id } : block));
   const step = partial || nudges?.length ? { blocks: kept, partial, nudges } : kept;
   return { ...steps, [first.id as string]: step };

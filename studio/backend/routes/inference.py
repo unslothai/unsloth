@@ -33394,7 +33394,7 @@ def _request_local_image_payloads(payload) -> list[str]:
 # Only these providers' helpers translate input_document; generic passthroughs would 400.
 _INPUT_DOCUMENT_PROVIDERS = frozenset({"anthropic", "openai"})
 
-# Frontend ids "<provider id>:<uuid4>" are 66 chars; OpenAI caps call ids at 64. A reload adds ":<event>".
+# Frontend ids "<provider id>:<uuid4>" are 66 chars; OpenAI caps call ids at 64.
 _MINTED_TOOL_CALL_ID_SUFFIX = _re.compile(
     r":[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?::\d+)?$"
 )

@@ -68,7 +68,6 @@ useChatRuntimeStore.setState({
   params: { ...params, checkpoint: "external::p::claude-opus-5-5", systemPrompt: "" },
 });
 
-// The backend sends a step's signed blocks before the calls they belong to.
 const thought = (n: number) => ({ type: "thinking", thinking: `Step ${n}.`, signature: `signed-${n}` });
 const step = (n: number, calls = [`toolu_${n}`], done = true, nudges?: object[]) => [
   chunk({ content: `<think>Step ${n}.</think>` }),
