@@ -102,9 +102,12 @@ export function newPullUrl(
   if (!branch || !repository) return null;
   const name = branch.split("/").map(encodeURIComponent).join("/");
   const site = `https://github.com/${repository}`;
+  const { title = "", body = "" } = written ?? {};
   // An empty body would keep the repository's template out.
-  if (written?.body.trim()) {
-    const query = new URLSearchParams({ expand: "1", ...written });
+  const texts: Record<string, string>[] = [{ title, body }, { title }];
+  for (const text of texts) {
+    if (!Object.values(text).every((value) => value.trim())) continue;
+    const query = new URLSearchParams({ expand: "1", ...text });
     const filled = `${site}/compare/${name}?${query}`;
     if (filled.length <= PULL_URL_MAX) return filled;
   }

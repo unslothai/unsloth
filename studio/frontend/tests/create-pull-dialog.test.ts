@@ -274,12 +274,17 @@ test("a kept description shows, and is not typed over, while Git is still being 
   }
 });
 
-test("GitHub's address carries the description only when there is one and it fits", () => {
+test("GitHub's address carries the title, and the description when there is one and it fits", () => {
   const git = { branch: "fix/a#1", remoteUrl: "github.com/a/b" } as Parameters<typeof newPullUrl>[0];
+  const title = "Water & go";
+  const carried = (body: string) => {
+    const page = new URL(newPullUrl(git, { title, body }) ?? "");
+    assert.equal(page.pathname, "/a/b/compare/fix/a%231");
+    return Object.fromEntries(page.searchParams);
+  };
+  assert.deepEqual(carried(TEXT), { expand: "1", title, body: TEXT });
+  for (const body of ["", " ", "x".repeat(2000)]) assert.deepEqual(carried(body), { expand: "1", title });
   const plain = "https://github.com/a/b/pull/new/fix/a%231";
-  const filled = new URL(newPullUrl(git, { title: "Water & go", body: TEXT }) ?? "");
-  assert.equal(filled.pathname, "/a/b/compare/fix/a%231");
-  assert.deepEqual(Object.fromEntries(filled.searchParams), { expand: "1", title: "Water & go", body: TEXT });
-  for (const body of [undefined, " ", "x".repeat(2000)])
-    assert.equal(newPullUrl(git, body === undefined ? body : { title: "Water", body }), plain);
+  assert.equal(newPullUrl(git), plain);
+  assert.equal(newPullUrl(git, { title: "水".repeat(256), body: TEXT }), plain);
 });
