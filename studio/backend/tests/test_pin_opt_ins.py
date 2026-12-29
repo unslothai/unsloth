@@ -243,6 +243,7 @@ ALL = (
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
+    "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -1089,6 +1090,25 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     )
     for backend in ("rocm", "vulkan", "cpu"):
         assert value(backend = backend) is None
+    monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
+    assert value() is None
+
+
+@pytest.mark.parametrize("free, want", [(24080, "64"), (23084, "64"), (20992, None), (15900, None)])
+def test_two_chats_beside_the_moe_cache_take_no_mask_over_the_whole_memory(
+    tmp_path, monkeypatch, free, want
+):
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,)})
+
+    def value(slots = "2", **kw):
+        args = ["--parallel", slots, "--fit", "on", *CACHE]
+        return _run(binary, args, **{"arch": "qwen4exp", "gpu_free_mib": [free], **kw})[1].get(name)
+
+    assert value() == value("4") == want
+    assert value("1") is value(arch = "gemma4") is value(backend = "rocm") is None
+    assert value(gpu_free_mib = [free, free], n_gpus = 2) is None
+    assert value(env = {name: "0"}) == "0"
     monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
     assert value() is None
 

@@ -445,11 +445,34 @@ def _dense_parameters(base):
         resident.close()
 
 
+# A decoded embedding is far larger and does not get a second pass.
+_FP16_FINGERPRINT_ELEMENTS = 1 << 22
+
+
+def _fingerprints(p):
+    """Of `p`; a load that casts bf16 to float16 afterwards also records the values after that rounding."""
+    found = (_tensor_fingerprint(p, p.dtype),)
+    if (
+        p.dtype == torch.bfloat16
+        and p.numel() <= _FP16_FINGERPRINT_ELEMENTS
+        and os.environ.get("UNSLOTH_FORCE_FLOAT32", "0") == "1"
+    ):
+        rounded = p.detach().to(torch.float16).to(torch.bfloat16)
+        if not torch.equal(rounded, p.detach()):
+            found += (_tensor_fingerprint(rounded, p.dtype),)
+    return found
+
+
 def dense_fingerprints(base):
     return {
-        name: (p.dtype, tuple(p.shape), _tensor_fingerprint(p, p.dtype))
-        for name, p in _dense_parameters(base)
+        name: (p.dtype, tuple(p.shape), _fingerprints(p)) for name, p in _dense_parameters(base)
     }
+
+
+def _holds(dtype, p):
+    """False when `p` has values that `dtype` would round: an edit that the fingerprint in `dtype` cannot see."""
+    parts = p.detach().reshape(-1).split(1 << 24)
+    return all(torch.equal(part.to(dtype).to(part.dtype), part) for part in parts)
 
 
 def _dense_edit(base):
@@ -463,12 +486,13 @@ def _dense_edit(base):
         if name not in recorded:
             continue
         missing.discard(name)
-        dtype, shape, fingerprint = recorded[name]
+        dtype, shape, fingerprints = recorded[name]
         if tuple(parameter.shape) != shape:
             return name
-        if not _same_fingerprint(
-            _tensor_fingerprint(parameter, dtype, fingerprint[0]), fingerprint
-        ):
+        if parameter.dtype != dtype and not _holds(dtype, parameter):
+            return name
+        now = _tensor_fingerprint(parameter, dtype, fingerprints[0][0])
+        if not any(_same_fingerprint(now, known) for known in fingerprints):
             return name
     return next(iter(sorted(missing)), None)
 

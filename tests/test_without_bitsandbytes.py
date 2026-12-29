@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Windows without bitsandbytes: each way a script asks for it runs on Unsloth's stand-in or ends
+"""Without bitsandbytes: each way a script asks for it runs on Unsloth's stand-in or ends
 in one line saying `pip install bitsandbytes`.
 """
 
@@ -16,16 +16,16 @@ from real_accelerator import has_real_cuda
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _package():
-    # Not find_spec: a conftest importing unsloth registered the stand-in.
-    return importlib.machinery.PathFinder.find_spec("bitsandbytes") is not None
+# The package may be installed where the tests run: Python's own finder does not see it there.
+HIDE = """
+import importlib.machinery as _m
+_find, _dists = _m.PathFinder.find_spec, _m.PathFinder.find_distributions
+_m.PathFinder.find_spec = lambda name, path = None, target = None: None if name == "bitsandbytes" and path is None else _find(name, path, target)
+_m.PathFinder.find_distributions = lambda *a, **k: (d for d in _dists(*a, **k) if "bitsandbytes" not in str(getattr(d, "_path", "")).lower().rsplit("site-packages", 1)[-1])
+"""
 
 
-pytestmark = [
-    pytest.mark.skipif(sys.platform != "win32", reason = "the package is left out on Windows only"),
-    pytest.mark.skipif(_package(), reason = "the package is installed"),
-    pytest.mark.timeout(900),
-]
+pytestmark = pytest.mark.timeout(900)
 
 
 TINY = """
@@ -51,13 +51,21 @@ def run(
     body,
     fails = False,
     path = ROOT,
+    hide = HIDE,
     **env,
 ):
     # No conftest switches: one turns off running without a graphics card.
     full = {k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_", "BNB_"))}
-    full.update(PYTHONPATH = path, PYTHONUTF8 = "1", HF_HUB_OFFLINE = "1", WANDB_DISABLED = "true", **env)
+    full.update(
+        PYTHONPATH = os.pathsep.join([path, os.environ.get("PYTHONPATH", "")]),
+        PYTHONUTF8 = "1",
+        HF_HUB_OFFLINE = "1",
+        WANDB_DISABLED = "true",
+        UNSLOTH_FORCE_GPU_PATH = "1",  # a Mac with MLX has a way of its own
+        **env,
+    )
     p = subprocess.run(
-        [sys.executable, "-c", body], env = full, cwd = tmp_path, capture_output = True,
+        [sys.executable, "-c", hide + body], env = full, cwd = tmp_path, capture_output = True,
         text = True, encoding = "utf-8", errors = "replace",
     )  # fmt: skip
     if fails:
@@ -74,15 +82,17 @@ CONFIGS = {
 }
 
 
-@pytest.mark.parametrize("order", ["unsloth first", "transformers and peft first"])
+EARLY = {
+    "unsloth first": "",
+    "transformers and peft first": "import accelerate, peft, transformers, trl\nfrom peft import LoraConfig\n",
+    "transformers' own module first": "import transformers.integrations.bitsandbytes\n",
+}
+
+
+@pytest.mark.parametrize("order", EARLY)
 @pytest.mark.parametrize("name", CONFIGS)
 def test_config_loads_trains_saves(tmp_path, name, order):
-    early = (
-        ""
-        if order == "unsloth first"
-        else "import accelerate, peft, transformers, trl\nfrom peft import LoraConfig\n"
-    )
-    body = f"""{early}import unsloth, json{TINY}{LORA}
+    body = f"""{EARLY[order]}import unsloth, json{TINY}{LORA}
 model = tiny(**{CONFIGS[name]!r})
 kind = type(model.model.layers[0].self_attn.q_proj).__name__
 model = lora(model); opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2); losses = []
@@ -96,7 +106,7 @@ from accelerate.utils import is_4bit_bnb_available, is_8bit_bnb_available
 print("OUT " + json.dumps([kind, losses, [bool(f()) for f in (is_bitsandbytes_available, is_bnb_available,
     is_bnb_4bit_available, is_4bit_bnb_available, is_8bit_bnb_available)]]))
 """
-    kind, losses, checks = run(tmp_path, body)
+    kind, losses, checks = run(tmp_path, body, UNSLOTH_BNB_SHIM_INT8 = "1")
     assert kind == ("Linear8bitLt" if name == "8bit" else "Linear4bit") and all(checks)
     assert losses[-1] < losses[0]
 
@@ -207,6 +217,22 @@ print("OUT " + json.dumps(out))
     } <= set(out)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or importlib.machinery.PathFinder.find_spec("bitsandbytes") is None,
+    reason = "Windows never uses the package, and elsewhere it has to be installed for this",
+)
+@pytest.mark.parametrize("order", ["import unsloth, bitsandbytes", "import bitsandbytes, unsloth"])
+def test_an_installed_package_keeps_serving(tmp_path, order):
+    body = f"""{order}
+import json, sys, importlib.metadata
+from unsloth import bnb_shim
+print("OUT " + json.dumps([bool(getattr(bitsandbytes, "__unsloth_shim__", False)), bnb_shim.is_active(),
+    any(getattr(f, "_unsloth_bnb_shim", False) for f in sys.meta_path), "bnb_shim" in bitsandbytes.__file__,
+    importlib.metadata.version("bitsandbytes") == bitsandbytes.__version__]))
+"""
+    assert run(tmp_path, body, hide = "") == [False, False, False, False, True]
+
+
 def test_package_imported_first_is_pythons_own_line(tmp_path):
     out = run(tmp_path, "import bitsandbytes", fails = True)
     assert "No module named 'bitsandbytes'" in out
@@ -236,7 +262,11 @@ print("OUT " + json.dumps([bnb.__unsloth_shim__]))
 def test_what_needs_the_package_says_how_to_get_it(tmp_path, code, extra):
     out = run(tmp_path, f"import unsloth{TINY}\n{code}", fails = True, **extra)
     last = [line for line in out.splitlines() if line.strip()][-6:]
-    assert any("pip install" in line and "bitsandbytes" in line for line in last), "\n".join(last)
+    if "Linear8bitLt" in code:
+        assert "UNSLOTH_BNB_SHIM_INT8=1" in last[-1]
+    hint = any("pip install" in line and "bitsandbytes" in line for line in last)
+    # Transformers 4.x says it its own way.
+    assert hint or "metadata was found for bitsandbytes" in last[-1], "\n".join(last)
 
 
 @pytest.mark.skipif(has_real_cuda(), reason = "a card keeps no decoded weights in RAM")
@@ -269,3 +299,75 @@ print("OUT " + json.dumps([held, first, bool(same), text, F._free_ram()]))
         and "UNSLOTH_BNB_SHIM=0" in text
     )
     assert free > 0
+
+
+LEND = f"""
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("shim", {os.path.join(ROOT, "unsloth", "bnb_shim", "__init__.py")!r})
+shim = importlib.util.module_from_spec(spec); spec.loader.exec_module(shim)  # not installed: nobody imported unsloth
+def seen():
+    from transformers.utils import is_bitsandbytes_available
+    from peft.import_utils import is_bnb_available
+    from accelerate.utils import is_bnb_available as accelerate_sees_it
+    try: import bitsandbytes; found = True
+    except ImportError: found = False
+    return [bool(is_bitsandbytes_available()), bool(is_bnb_available()), bool(accelerate_sees_it()), found,
+            any(m.split(".")[0] == "bitsandbytes" for m in sys.modules), os.environ.get("UNSLOTH_BNB_SHIM_CPU_CACHE")]
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "on Windows the stand-in always serves")
+@pytest.mark.parametrize("order", EARLY)
+def test_lent_for_one_block_and_gone_after_it(tmp_path, order):
+    body = f"""{EARLY[order]}{LEND}{TINY}
+before, kinds, during = seen(), [], []
+for again in range(2):
+    with shim.lend() as bnb:
+        model = tiny(load_in_4bit = True, bnb_4bit_quant_type = "nf4")
+        kinds.append(type(model.model.layers[0].self_attn.q_proj)); during.append(seen())
+        plain = type(model.dequantize().model.layers[0].self_attn.q_proj).__name__
+after = seen()
+try:
+    with shim.lend(): raise KeyError("a load that fails")
+except KeyError: pass
+print("OUT " + json.dumps([before, during, after, seen(), kinds[0] is kinds[1], kinds[0].__name__, plain]))
+"""
+    before, during, after, failed, same, kind, plain = run(tmp_path, body)
+    assert before == after == failed == [False] * 5 + [None]
+    assert during == [[True] * 5 + ["0"]] * 2
+    assert same and (kind, plain) == ("Linear4bit", "Linear")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "on Windows the stand-in always serves")
+def test_lend_keeps_the_package_and_the_switches(tmp_path):
+    body = f"""{LEND}
+def tried(*a, **env):
+    os.environ.update(env)
+    try:
+        with shim.lend(*a) as bnb: return bool(getattr(bnb, "__unsloth_shim__", False))
+    except ImportError as error: return str(error)
+out = [tried(True, UNSLOTH_BNB_SHIM_INT8 = "0"), tried(True, UNSLOTH_BNB_SHIM_INT8 = "1"), tried(UNSLOTH_BNB_SHIM = "0")]
+import types
+package = sys.modules["bitsandbytes"] = types.ModuleType("bitsandbytes")
+package.__file__, package.__spec__ = "x", importlib.util.spec_from_loader("bitsandbytes", None, origin = "x")
+print("OUT " + json.dumps(out + [tried(), sys.modules["bitsandbytes"] is package]))
+"""
+    refused, eight_bit, off, package, kept = run(tmp_path, body)
+    assert "UNSLOTH_BNB_SHIM_INT8=1" in refused and eight_bit is True and "No module named" in off
+    assert package is False and kept
+
+
+def test_kept_weights_take_a_quarter_of_the_computer_not_of_each_process(tmp_path):
+    body = """import unsloth, json, os, sys, types
+import bitsandbytes.functional as F
+F._CPU_DENSE_CHECK_SECONDS, out = 0, []
+real, F._free_ram = F._free_ram, lambda: 8000
+for processes in ("1", "2", "4", "x"):
+    os.environ["LOCAL_WORLD_SIZE"] = processes; out.append(F._cpu_dense_limit())
+sys.modules["unsloth_zoo.cpu.runtime"] = types.SimpleNamespace(available_ram = lambda: 100)
+out.append(real())
+print("OUT " + json.dumps(out))
+"""
+    *limits, container = run(tmp_path, body)
+    assert limits == [2000, 1000, 500, 2000]
+    assert container == 100 or sys.platform == "win32"
