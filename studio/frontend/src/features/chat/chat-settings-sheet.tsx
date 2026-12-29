@@ -141,10 +141,9 @@ import {
   clearInheritedSystemPrompt,
   isLocalModelPath,
   modelOnPage,
-  threadCapturesSampling,
   UNLIMITED_TOOL_CALLS,
 } from "./stores/chat-runtime-store";
-import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
+import { inheritedSystemPrompt, threadCapturesSampling, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
