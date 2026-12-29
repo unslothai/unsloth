@@ -8631,10 +8631,7 @@ def _linux_math_core_count(
     probe_affinity: Optional[bool] = None,
     halved: bool = True,
 ) -> Optional[int]:
-    """Physical core count as llama.cpp does it: no SMT siblings, only P-cores on hybrid Intel, all cores on AMD.
-
-    llama.cpp takes every P-core for two logical CPUs, which gives half of the P-cores of a Core Ultra 200 (no
-    hyper-threading). ``halved = False`` counts each P-core once."""
+    """Physical cores as llama.cpp counts them, which halves the P-cores of a hybrid Intel CPU."""
     if logical_cpus is not None and logical_cpus < 1:
         return None
 
@@ -8865,7 +8862,6 @@ def _spilled_decode_threads(
 
 
 def _cpu_restricted() -> bool:
-    """An affinity mask or cgroup quota leaves this process fewer CPUs than the PC has."""
     try:
         logical = os.cpu_count()
         if _restricted_cpu_count(len(os.sched_getaffinity(0)), logical) is not None:
@@ -8879,7 +8875,6 @@ def _cpu_restricted() -> bool:
 
 
 def _halved_p_cores(count: Callable[..., Optional[int]] = _linux_math_core_count) -> Optional[int]:
-    """The P-cores of this PC if llama.cpp starts threads for only half of them, else None."""
     if not _x86_64_linux() or not _env_switch(os.environ, _HYBRID_CPU_THREADS_ENV, True):
         return None
     cores = count(halved = False)
@@ -8887,7 +8882,6 @@ def _halved_p_cores(count: Callable[..., Optional[int]] = _linux_math_core_count
 
 
 def _studio_math_core_count() -> Optional[int]:
-    """The threads of a launch. With fewer CPUs than the PC has, Studio passes the count it always passed."""
     return (None if _cpu_restricted() else _halved_p_cores()) or _linux_math_core_count()
 
 
@@ -9063,7 +9057,6 @@ def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) 
 def _hybrid_cpu_default_threads(
     lib_dir: Callable[[], Optional[Path]], extra_args: Optional[Iterable[str]] = None
 ) -> Optional[int]:
-    """One thread per P-core of an Intel CPU without hyper-threading, where this llama.cpp starts half of them."""
     if _cpu_restricted():
         return None
     args = [str(arg) for arg in extra_args] if extra_args else []

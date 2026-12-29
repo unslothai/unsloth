@@ -591,7 +591,6 @@ def args_repeat(
         inherited = (os.environ.get(name) or "").strip()
         if inherited in ("", value) or (inherited, value) == ("-1", "auto"):
             has.setdefault(key, [value])
-    # -tb follows -t, and -t is the count when the command has none.
     if threads:
         has.setdefault(_THREAD_COUNTS[0], [str(threads)])
     if _THREAD_COUNTS[0] in has:

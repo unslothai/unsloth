@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server gets one thread per P-core on hybrid Intel processors, with and without hyper-threading."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ def _sys(
     siblings,
     p_cpus = None,
 ):
-    """siblings: per logical CPU, the CPUs of its core; p_cpus: the list in cpu_core/cpus, None without the PMU."""
     cpu, pmu = tmp_path / "cpu", tmp_path / "pmu"
     for i, group in enumerate(siblings):
         d = cpu / f"cpu{i}" / "topology"
@@ -76,7 +73,6 @@ def test_every_p_core_counts_once(tmp_path, host):
 
 
 def test_threads_numbered_far_apart_are_one_core(tmp_path):
-    """Some boards number the second threads after all first ones."""
     siblings = [(c % 6, c % 6 + 6) for c in range(12)] + _single(12, 8)
     cpu, pmu = _sys(tmp_path, siblings, range(12))
     args = dict(cpu_root = cpu, vendor_id = "GenuineIntel", event_source_root = pmu)
@@ -84,7 +80,6 @@ def test_threads_numbered_far_apart_are_one_core(tmp_path):
 
 
 def test_offline_threads_are_skipped(tmp_path):
-    """Hyper-threading switched off in Linux leaves holes in the numbers."""
     cpu, pmu = _sys(tmp_path, _pairs(8) + _single(16, 8), range(0, 16, 2))
     (cpu / "online").write_text("0,2,4,6,8,10,12,14,16-23", encoding = "utf-8")
     args = dict(cpu_root = cpu, vendor_id = "GenuineIntel", event_source_root = pmu)
@@ -92,7 +87,6 @@ def test_offline_threads_are_skipped(tmp_path):
 
 
 def test_the_recorded_files_of_a_core_ultra_7_265(tmp_path):
-    """8 P-cores and 12 E-cores; llama-server started with 4 threads on it."""
     got = json.loads((RECORDED / "core_ultra_7_265.json").read_text(encoding = "utf-8"))
     cpu, pmu = tmp_path / "cpu", tmp_path / "pmu"
     for i, mask in enumerate(got["thread_siblings"]):
@@ -129,7 +123,7 @@ def _host(
     "now, before, lib, args, want",
     [
         (8, 4, b"", None, 8),
-        (8, 4, b"LLAMA_CPU_HYBRID_TOPOLOGY", None, None),  # llama.cpp counts right by itself
+        (8, 4, b"LLAMA_CPU_HYBRID_TOPOLOGY", None, None),
         (8, 8, b"", None, None),
         (None, None, b"", None, None),
         (8, 4, b"", ["--threads", "3"], None),
@@ -197,7 +191,6 @@ CARDS = {
 
 @pytest.mark.xdist_group("hybrid_cpu_threads")
 def test_studios_own_count_switches_nothing_off(tmp_path):
-    """The launch equals that of 8 P-cores with hyper-threading, where Studio passes no count."""
     H.needs_fork()
     cells, profiles = [], {}
     for card, (vram_link, name, compute, width, total, free) in CARDS.items():
