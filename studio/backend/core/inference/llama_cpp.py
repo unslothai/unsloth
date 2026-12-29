@@ -19137,7 +19137,7 @@ class _WindowsRadeonRoom(NamedTuple):
     empty_card_mib: Optional[int] = None
 
 
-# Measured UD quants by card size in GB. The expert cache fills these, and buffers made later went to system RAM.
+# Measured per UD quant and card size in GB; less room sends later buffers to system RAM.
 _WINDOWS_RADEON_ROOMS = {
     "qwen4-35b-a3b-ud-q4_k_xl": {
         12: _WindowsRadeonRoom(608, 224, 352),
@@ -19179,7 +19179,6 @@ def _windows_radeon_room(
 def _qwen4_windows_radeon_small_card_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> dict[str, str]:
-    """Lends unused K/V to the expert cache to pay for the reserve."""
     out = {}
     if (
         _LM_WHOLE_MAX_ENV not in env
