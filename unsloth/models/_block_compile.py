@@ -868,10 +868,14 @@ except ValueError:
 
 
 # off: why graphs went off (None = on); ours / built: compile ids; managers: CUDA index to tree manager.
+# pool: pools released so far (a graphed region belongs to one pool); run: training runs so far; shapes: in this pool.
 def _new_cudagraph_state():
     return {
         "off": None,
         "release": None,
+        "pool": 0,
+        "run": 0,
+        "shapes": set(),
         "ours": set(),
         "built": set(),
         "managers": {},
@@ -1539,7 +1543,15 @@ def _block_backend(options, recomputed = False):
         if recomputed:
             from torch._inductor.compile_fx import compile_fx, compile_fx_inner
 
+        pool = _CUDAGRAPH_STATE["pool"]
+
         class _BlockInductor(torch._TorchCompileInductorWrapper):
+            graph_pool = pool
+
+            def __eq__(self, other):
+                # torch < 2.13: an equal backend gets the code compiled before, here for a released pool.
+                return super().__eq__(other) and getattr(other, "graph_pool", pool) == pool
+
             def __call__(
                 self,
                 *args,
@@ -1675,6 +1687,8 @@ def _release_graph_pool():
     devices = sorted(state["managers"])
     before = sum(torch.cuda.memory_reserved(d) for d in devices)
     cudagraph_trees.reset_cudagraph_trees()
+    state["pool"] += 1
+    state["shapes"].clear()
     torch.cuda.empty_cache()
     freed = before - sum(torch.cuda.memory_reserved(d) for d in devices)
     state["release"] = "done"
@@ -2237,7 +2251,7 @@ def _after_graphs_off(layer):
     ):
         # "kept" skips _pool_release_verdict's pending check: a pending backward still reads these addresses.
         session["kept"] = False
-        session["keep"](False)
+        _keep_gathered(session, False)
     if _CUDAGRAPH_STATE["release"] == "done" and "_unsloth_block_grad_hooks" in layer.__dict__:
         _drop_param_grad_hooks(layer)
 
@@ -3093,7 +3107,7 @@ def _run_pays_for_graphs():
 
 
 def _auto_restart_probe(auto):
-    for key in "detail saving launch careful shapes note pending late collated".split():
+    for key in "detail saving launch careful shapes note pending late collated wary".split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -3101,12 +3115,57 @@ def _auto_restart_probe(auto):
     _CUDAGRAPH_STATE["plan"] = _new_shape_plan()
 
 
+# Failures of the graph itself: the same blocks would fail again.
+_LASTING_OFF = ("ddp", "graph error", "graph compile")
+# The earlier run paid for recordings that did not last: the next one first watches _SHORT_RUN_PASSES passes.
+_COSTLY_OFF = ("shapes", "recorded again")
+
+
+def _graphs_on_again():
+    """Undoes _graphs_off once its pool is freed; the graphed regions compile anew for the next pool."""
+    state = _CUDAGRAPH_STATE
+    _release_graph_pool()
+    if state["release"] != "done":
+        return False
+    state["run"] += 1
+    state["off"] = None
+    state["release"] = None
+    state["ours"].clear()
+    state["notes"].difference_update({"off", "auto", "released"})
+    return True
+
+
+def _pool_is_crowded():
+    """Earlier runs left more shapes in the pool than one run may record, and it can be freed."""
+    state = _CUDAGRAPH_STATE
+    shapes = state["shapes"]
+    return (
+        len(shapes) > max(map(_shape_cap, shapes), default = 0)
+        and _pool_release_verdict(list(state["managers"].values()), state["ours"]) == "ok"
+    )
+
+
 def _auto_new_run():
-    """A too-short verdict binds one run, not the model's next (under DDP it stays: every rank agreed)."""
-    auto = _CUDAGRAPH_STATE["auto"]
-    if auto["phase"] == "off" and auto["why"] == _SHORT_RUN_WHY and not auto["ddp"]:
+    """A refusal binds one run, as in a new process: asking again costs a few timed passes."""
+    state = _CUDAGRAPH_STATE
+    auto = state["auto"]
+    if _CUDAGRAPH_MODE != "auto" or auto["ddp"]:
+        return
+    off = state["off"]
+    alone = _auto_world() <= 1
+    if not alone:
+        # Every rank agreed: only the too-short verdict ends with its run.
+        if off is not None or auto["why"] != _SHORT_RUN_WHY:
+            return
+    else:
+        state["run"] += 1
+    renew = off is not None or (alone and _pool_is_crowded())
+    if renew and (off in _LASTING_OFF or not _graphs_on_again()):
+        return
+    if renew or auto["phase"] == "off":
         _auto_restart_probe(auto)
         auto.update(phase = "probe", why = None)
+        auto["wary"] = off in _COSTLY_OFF
 
 
 def _auto_note(message):
@@ -3473,7 +3532,7 @@ def _auto_ddp_agree(auto, session, ddp, live):
             session["switching"] = True  # this forward's blocks check the probed shape once more
             if session.get("keep") is not None:
                 session["kept"] = True
-                session["keep"](True)
+                _keep_gathered(session, True)
             auto["pending"] = (
                 auto.get("note", "Unsloth: block CUDA graphs on.")
                 + f" (every {session.get('kind', 'DDP')} rank agreed)"
@@ -3517,6 +3576,14 @@ def _auto_fsdp2_local_reason(root):
     if _compiled_module(root):
         return "torch.compile of the FSDP2 model"
     return None
+
+
+def _keep_gathered(session, on):
+    keep = session["keep"]
+    if isinstance(keep, weakref.WeakMethod):
+        keep = keep()
+    if keep is not None:
+        keep(on)
 
 
 def _auto_fsdp2_enroll(
@@ -3568,6 +3635,9 @@ def _auto_fsdp2_enroll(
     except Exception:
         why = why or "FSDP2 layout unavailable"
         rank, vote = None, None
+    if isinstance(keep, types.MethodType):
+        keep = weakref.WeakMethod(keep)
+    # `groups` and a bound-method `keep` must be weak, or they keep the model this session is filed under alive.
     session = {
         "kind": "FSDP2",
         "owner": weakref.ref(root),
@@ -3578,7 +3648,7 @@ def _auto_fsdp2_enroll(
         "why": why,
         "device": device,
         "group": group,
-        "groups": groups,
+        "groups": [weakref.ref(g) for g in groups],
         "rank": rank,
         "vote": vote,
         "count": 0,
@@ -3620,7 +3690,7 @@ def _auto_fsdp2_post_forward(root, args, output):
 
 
 def _fsdp2_grad_sync(session):
-    return all(getattr(g, "reduce_grads", True) is not False for g in session["groups"])
+    return all(getattr(g(), "reduce_grads", True) is not False for g in session["groups"])
 
 
 @_DISABLE_DYNAMO
@@ -3947,7 +4017,9 @@ def _auto_settle(auto):
         if (len(plan["uses"]) == 1 or plan["seen"] >= _SHORT_RUN_PASSES) and _forwards_left():
             _auto_off(auto, _SHORT_RUN_WHY)
         return
-    if _quiet_probe() and plan["seen"] < _SHORT_RUN_PASSES and _SHAPE_PAYBACK > 0:
+    if (auto.get("wary") or _quiet_probe() and _SHAPE_PAYBACK > 0) and plan[
+        "seen"
+    ] < _SHORT_RUN_PASSES:
         return  # watching is free here; the shapes to come price the recording
     pool = _graph_pool_bytes(plan["uses"])
     if not pool and any(map(_moe_layer, plan["layers"])):
@@ -4339,6 +4411,17 @@ def _call_recompile_limit(cls, kinds, may_split, seen):
     if current == limit:
         return contextlib.nullcontext()
     return config.patch(recompile_limit = limit)
+
+
+def _room_for_another_pool(cls, seen):
+    """torch < 2.13: code compiled for released pools stays in the cache and counts toward the limit."""
+    if _ISOLATE_RECOMPILES:
+        return
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    limit = max(seen[0], getattr(config, name)) + max(8, 8 * _CLASS_KINDS.get(cls, 1))
+    seen[0] = limit
+    setattr(config, name, limit)
 
 
 def _env_recompile_limit():
@@ -6882,6 +6965,7 @@ def _wrap(
         plain = compiled
     # One region per caller kind: its own backward, or a plain recompute before it.
     graphed_box = [compiled if graphs else None, None]
+    graphed_pool = [_CUDAGRAPH_STATE["pool"]]
     # C++ wrapper: not with CUDA graphs, nor while auto mode times launches (thresholds assume Python wrapper).
     cpp = {
         "on": _CPP_WRAPPER_REASON is None and not graphs,
@@ -7024,6 +7108,11 @@ def _wrap(
 
     def graphed():
         recomputed = _in_nonreentrant_checkpoint()
+        if graphed_pool[0] != _CUDAGRAPH_STATE["pool"]:
+            # Their graphs lived in a released pool: calling them again fails.
+            graphed_pool[0] = _CUDAGRAPH_STATE["pool"]
+            graphed_box[:] = None, None
+            _room_for_another_pool(cls, limit_seen)
         if graphed_box[recomputed] is None:
             _watch_graph_captures()
             options = {**compile_options, "triton.cudagraphs": True}
@@ -7040,9 +7129,20 @@ def _wrap(
         return graphed_box[recomputed]
 
     graph_shapes = set()
+    shapes_run = [
+        _CUDAGRAPH_STATE["run"],
+        _CUDAGRAPH_STATE["pool"],
+        0,
+    ]  # of this run and pool; shapes recorded before it
     limit_seen = [0]
     kv_unread = [False]  # the running call's K/V are thrown away: no copy out of the graph pool
     keep_order = [False]
+
+    def count_shapes_for_this_run():
+        """The cap binds one run; shapes of earlier runs stay known while their pool lives."""
+        if shapes_run[1] != _CUDAGRAPH_STATE["pool"]:
+            graph_shapes.clear()
+        shapes_run[:] = _CUDAGRAPH_STATE["run"], _CUDAGRAPH_STATE["pool"], len(graph_shapes)
 
     def run(
         self,
@@ -7146,6 +7246,8 @@ def _wrap(
                         )
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
+                    if shapes_run[0] != _CUDAGRAPH_STATE["run"]:
+                        count_shapes_for_this_run()
                     shape = _graph_key(hidden_states, kwargs)
                     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(self):
                         _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
@@ -7158,7 +7260,7 @@ def _wrap(
                     elif _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
                     elif shape not in graph_shapes:
-                        if len(graph_shapes) >= _shape_cap(shape):
+                        if len(graph_shapes) - shapes_run[2] >= _shape_cap(shape):
                             _graphs_off("shapes", _SHAPES_NOTE.format(_CUDAGRAPH_MAX_SHAPES))
                         elif graph_shapes and not _graph_memory_ok(
                             hidden_states.device,
@@ -7169,6 +7271,7 @@ def _wrap(
                             _graphs_off("memory", _MEMORY_NOTE)
                         else:
                             graph_shapes.add(shape)
+                            _CUDAGRAPH_STATE["shapes"].add(shape)
                 # The flex check runs before the graphs_off read: it may set or clear it for this block.
                 flex = (
                     use_graphs
@@ -8332,12 +8435,7 @@ def patch_block_compile(model):
         same_run = _in_distributed_session(state, compiled_layers)
         if state["off"] == "ddp":
             # DDP veto (voting 0) ends with its run; once its pool frees, a new model decides.
-            _release_graph_pool()
-            if state["release"] == "done":
-                state["off"] = None
-                state["release"] = None
-                state["ours"].clear()
-                state["notes"].difference_update({"off", "auto", "released"})
+            _graphs_on_again()
         moe = any(map(_moe_layer, compiled_layers))
         if same_run:
             state["auto"].update(moe = moe, blocks = len(compiled_layers))

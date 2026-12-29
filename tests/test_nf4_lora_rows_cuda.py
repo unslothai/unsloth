@@ -361,6 +361,7 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
     monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89, 86, 90)[index])
     monkeypatch.setattr(L.torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(L, "_stand_in", lambda: False)
 
     def rows(
         index,
@@ -380,13 +381,20 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
             range(1, 65)
         )
         assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == list(range(2, 65))
-        assert rows(1) == list(range(2, 33)) and rows(1, lora = False) == rows(1, env = "0") == []
+        assert rows(1) == rows(1, lora = False) == list(range(2, 33))
+        assert rows(1, env = "0") == rows(1, False, "0") == []
         assert rows(5) == rows(5, lora = False) == []
         assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
         assert rows(1, env = "16") == rows(1, False, "16") == list(range(2, 17))
         # One row on an RTX 50: base and LoRA one by one are 1% faster. On a T4 it is no faster.
         assert rows(2, env = "16") == list(range(2, 17))
         assert rows(2, env = "all") == list(range(1, L.MAX_ROWS + 1))
+        beside = [rows(n, lora) for n in range(6) for lora in (True, False)]
+        monkeypatch.setattr(L, "_stand_in", lambda: True)
+        without = [rows(n, lora) for n in range(6) for lora in (True, False)]
+        # The A100 with the base alone is the only one the package decides.
+        assert [i for i in range(12) if beside[i] != without[i]] == [3] and without[3] == []
+        assert rows(1, False, "16") == list(range(2, 17))
     finally:
         L._least_rows.cache_clear()
 
@@ -964,6 +972,73 @@ def test_beside_bitsandbytes_the_next_token_takes_the_short_way(stand_in, monkey
         L._least_rows.cache_clear()
 
 
+@pytest.mark.parametrize("package", [True, False])
+@pytest.mark.parametrize("path", ["fast_linear_forward", "generic"])
+def test_every_layer_of_a_chain_on_an_a100(stand_in, monkeypatch, path, package):
+    """With the package 2 to 32 rows take the one launch. The stand-in under UNSLOTH_SHIM_ROWS=0 never does."""
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(U, "_nf4_lora_linear", L.nf4_lora_linear)
+    monkeypatch.setattr(U, "_nf4_lora_takes", L.takes)
+    monkeypatch.setattr(U, "_LARGE_LAYER", 0)
+    monkeypatch.setattr(L, "_ENV", "1")
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(L, "_stand_in", lambda: not package)
+    monkeypatch.setattr(L.C, "arch", lambda index: 80)
+    other = []
+
+    def bitsandbytes(x):
+        other.append(x.shape[0])
+        return _on_card(x.shape[0], 1, 128)
+
+    layers = [_nested_layer(128, 128) for _ in range(12)]
+    for _, state in layers:
+        state.dtype = torch.float16
+    if path == "generic":
+        zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
+        monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda layer, x, state: bitsandbytes(x))
+        monkeypatch.setattr(U, "_is_rocm_torch", lambda torch: False)
+        monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
+        monkeypatch.setattr(zoo, "_plain_eager", lambda x: True)
+        monkeypatch.setattr(zoo, "_on_current_cuda", lambda x: True)
+        monkeypatch.setattr(D, "_own_from", lambda device: D._NEVER)
+        monkeypatch.setattr(U, "_gemv_rows_cap", lambda device: 1)
+        assert D.install_generic_nf4_decode()
+
+        def step(x, w, state):
+            layer = SimpleNamespace(weight = w, bias = None, compute_dtype = torch.float16)
+            return zoo._bnb_4bit_direct(layer, x, state)
+
+    else:
+        monkeypatch.setattr(U, "_GEMV_MAX_ROWS", 1)
+        monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+        monkeypatch.setattr(U, "_bnb_gemm_4bit_ok", lambda *args: True)
+        monkeypatch.setattr(U._dequant_cache, "_is_bnb_nf4", lambda state: True)
+        monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: (*proj.kept, *[None] * 4))
+        monkeypatch.setattr(U, "fast_gemv", lambda X, *args, **kwargs: bitsandbytes(X))
+        product = SimpleNamespace(matmul_4bit = lambda X, *args, **kwargs: bitsandbytes(X))
+        monkeypatch.setattr(U, "bnb", product)
+
+        def step(x, w, state):
+            layer = torch.nn.Linear(1, 1)
+            layer.kept = w, state
+            return U.fast_linear_forward(layer, x)
+
+    L._least_rows.cache_clear()
+    try:
+        for rows in (1, 2, 8, 32, 33):
+            launched, ours = len(stand_in), package and 2 <= rows <= 32
+            other.clear()
+            for _ in range(3):
+                x = _on_card(rows, 1, 128)
+                for layer in layers:
+                    x = step(x, *layer)
+                    assert x.shape == (rows, 1, 128)
+            assert len(stand_in) - launched == (36 if ours else 0)
+            assert other == ([] if ours else [rows] * 36)
+    finally:
+        L._least_rows.cache_clear()
+
+
 @pytest.fixture
 def beside_bitsandbytes(monkeypatch):
     zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
@@ -992,6 +1067,10 @@ def _answered_before(rows, launches):
     return layer, state
 
 
+# The fixture's current_device() is None, and with a card torch.compile takes it as a list index.
+@pytest.mark.skipif(
+    has_real_cuda(), reason = "torch.compile needs the real current_device() with a card"
+)
 def test_a_compiled_forward_never_meets_the_kept_launch(beside_bitsandbytes):
     launches, x = [], torch.randn(8, 1, 128)
     layer, state = _answered_before(8, launches)

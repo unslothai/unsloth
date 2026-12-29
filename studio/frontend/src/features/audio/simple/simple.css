@@ -14,7 +14,7 @@
     )
     0 0 / 220% 100%
     color-mix(in srgb, var(--primary) 22%, var(--card));
-  animation: simple-sweep 1.5s linear infinite;
+  animation: simple-sweep 1.5s steps(45) infinite;
 }
 @keyframes simple-sweep {
   from {

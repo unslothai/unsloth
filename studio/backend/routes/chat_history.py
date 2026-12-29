@@ -11,6 +11,7 @@ import threading
 import unicodedata
 from functools import partial
 from typing import Annotated, Any, Iterator, Literal, Optional, Union
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -52,6 +53,7 @@ from utils.account_context import current_account_id, is_owner_context, via_api_
 from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
+    StoredJson,
     ChatForkActiveGenerationError,
     MAX_PINNED_CHAT_IDS,
     MAX_PINNED_CHAT_ID_LENGTH,
@@ -106,6 +108,8 @@ from storage.studio_db import (
     list_chat_legacy_imports,
     list_chat_settings,
     list_chat_messages,
+    list_chat_messages_page,
+    list_chat_messages_changed,
     list_chat_messages_for_threads,
     count_chat_messages_for_threads,
     list_chat_threads,
@@ -955,6 +959,8 @@ class ChatMessagesBatchRequest(BaseModel):
     threadIds: list[str]
     view: Literal["full", "search"] = "full"
     knownRevisions: Optional[dict[str, str]] = None
+    pageBytes: Optional[int] = Field(default = None, ge = 1)
+    after: Optional[str] = None
 
 
 class ChatMessagesBatchResponse(BaseModel):
@@ -998,6 +1004,7 @@ CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind"
 # Format: thread before,after,history before,after; read inside the write's transaction.
 CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision"
 CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source"
+CHAT_AFTER_HEADER = "X-Unsloth-Chat-After"
 
 
 def _set_revision_header(response: Optional[Response], probe: dict) -> None:
@@ -2140,8 +2147,6 @@ def read_project_file(
     folder: Optional[int] = Query(None, ge = 0, le = 999_999),
     current_subject: str = Depends(get_current_subject),
 ):
-    from urllib.parse import quote
-
     from core import project_files
     from core.inference.tools import _INTERNAL_SANDBOX_FILES
 
@@ -2404,7 +2409,16 @@ def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> No
     for i, message in enumerate(messages):
         if i:
             parts.append(b",")
-        parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
+        content = message.content
+        if not isinstance(content, StoredJson):
+            parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
+            continue
+        # Only strings and nulls precede it, with quotes escaped: the first match is the field.
+        around = _MESSAGE_JSON.dump_json(
+            message.model_copy(update = {"content": None}), by_alias = True
+        )
+        before, after = around.split(b',"content":null,', 1)
+        parts += [before, b',"content":', content.encode(), b",", after]
     parts.append(b"]")
 
 
@@ -2413,20 +2427,85 @@ def _json_response(parts: list[bytes]) -> Response:
     return Response(content = b"".join(parts), media_type = "application/json")
 
 
+def _messages_response(parts: list[bytes], source: str, revision: int) -> Response:
+    response = _json_response(parts)
+    response.headers[CHAT_REVISION_HEADER] = str(revision)
+    response.headers[CHAT_SOURCE_HEADER] = source
+    return response
+
+
 @router.get("/threads/{thread_id}/messages", response_model = ChatMessageListResponse)
-def get_thread_messages(thread_id: str, current_subject: str = Depends(get_current_subject)):
+def get_thread_messages(
+    thread_id: str,
+    page_bytes: Optional[int] = Query(default = None, alias = "pageBytes", ge = 1),
+    after: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    if page_bytes is not None:
+        # Old tabs ask with `after` here; ignoring it would make them ask forever.
+        return _messages_page(thread_id, after, page_bytes)
     # Read first so a concurrent write can only cause an extra read.
     source = chat_revision_source()
     revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
     _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
     parts.append(b"}")
-    response = _json_response(parts)
-    response.headers[CHAT_REVISION_HEADER] = str(revision)
-    response.headers[CHAT_SOURCE_HEADER] = source
+    return _messages_response(parts, source, revision)
+
+
+def _messages_page(thread_id: str, after: Optional[str], page_bytes: int) -> Response:
+    source = chat_revision_source()
+    page = list_chat_messages_page(thread_id, after, page_bytes)
+    parts = [b'{"messages":']
+    _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
+    parts.append(b"," + json.dumps({"digests": page.digests, "more": page.more}).encode()[1:])
+    response = _messages_response(parts, source, page.revision)
+    if page.more:
+        response.headers[CHAT_AFTER_HEADER] = quote(page.messages[-1]["id"], safe = "")
     return response
+
+
+class ChatMessagesAfterRequest(BaseModel):
+    after: str
+    pageBytes: int = Field(ge = 1)
+
+
+# Not a query of the GET: on Desktop every new address costs a preflight.
+@router.post("/threads/{thread_id}/messages:after")
+def get_thread_messages_after(
+    thread_id: str,
+    payload: ChatMessagesAfterRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """The pages after the first one, as GET answers with pageBytes."""
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    return _messages_page(thread_id, payload.after, payload.pageBytes)
+
+
+class ChatMessagesChangedRequest(BaseModel):
+    known: dict[str, str]
+    pageBytes: int = Field(ge = 1)
+
+
+@router.post("/threads/{thread_id}/messages:changed")
+def get_thread_messages_changed(
+    thread_id: str,
+    payload: ChatMessagesChangedRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """For a client that holds most of a long chat: only what it does not have, and the order of all."""
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    source = chat_revision_source()
+    page = list_chat_messages_changed(thread_id, payload.known, payload.pageBytes)
+    parts = [b'{"messages":']
+    _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
+    rest = {"digests": page.digests, "ids": page.ids, "more": page.more}
+    parts.append(b"," + json.dumps(rest).encode()[1:])
+    return _messages_response(parts, source, page.revision)
 
 
 # Must match extractText in use-chat-search-index.ts.
@@ -2594,13 +2673,18 @@ def batch_thread_messages(
     at their known revision have no list."""
     search_view = payload.view == "search"
     thread_ids = payload.threadIds
-    revisions = None
+    changed = None
     if payload.knownRevisions is None:
         messages = list_chat_messages_for_threads(thread_ids, include_metadata = not search_view)
     else:
-        revisions, thread_ids, messages = list_changed_chat_messages_for_threads(
-            thread_ids, payload.knownRevisions, include_metadata = not search_view
+        changed = list_changed_chat_messages_for_threads(
+            thread_ids,
+            payload.knownRevisions,
+            include_metadata = not search_view,
+            max_bytes = payload.pageBytes,
+            after = payload.after,
         )
+        thread_ids, messages = changed.changed, changed.messages
     by_thread: dict[str, list[ChatMessage]] = {tid: [] for tid in thread_ids}
     for m in messages:
         tid = m["threadId"]
@@ -2614,9 +2698,12 @@ def batch_thread_messages(
         parts.append(b":")
         _append_messages_json(parts, messages)
     parts.append(b"}")
-    if revisions is not None:
+    if changed is not None:
         parts.append(b',"revisions":')
-        parts.append(_REVISIONS_JSON.dump_json(revisions))
+        parts.append(_REVISIONS_JSON.dump_json(changed.revisions))
+    if changed is not None and payload.pageBytes is not None:
+        rest = {"rest": changed.rest, "after": changed.after}
+        parts.append(b"," + json.dumps(rest).encode()[1:-1])
     parts.append(b"}")
     return _json_response(parts)
 
