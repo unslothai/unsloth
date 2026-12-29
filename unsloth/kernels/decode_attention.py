@@ -47,7 +47,8 @@ if triton is not None:
         PRECISION: tl.constexpr,  # of the float32 products
     ):
         """Every PARTS-th block of a K/V head: sums of w V and w = exp(score - top), then top"""
-        part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
+        pid = tl.program_id(0)
+        part, head = pid % PARTS, (pid // PARTS).to(tl.int64)
         dims, rows, heads = tl.arange(0, D), tl.arange(0, BLOCK), tl.arange(0, PAD)
         q_at = q_ptr + (head * GROUPS + heads)[:, None] * D + dims[None, :]
         # Scaling Q first overflows later than (Q K^T) * scale
@@ -76,7 +77,7 @@ if triton is not None:
             acc = acc * fade[:, None] + tl.dot(p, v, input_precision = PRECISION)
             total = total * fade + tl.sum(p, 1)
             top = now
-        row = part_ptr + (tl.program_id(0) * PAD + heads) * (D + 2)
+        row = part_ptr + (pid.to(tl.int64) * PAD + heads) * (D + 2)
         tl.store(row[:, None] + dims[None, :], acc)
         tl.store(row + D, total)
         tl.store(row + D + 1, top)
@@ -90,7 +91,8 @@ if triton is not None:
         D: tl.constexpr,  # head dimension
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
     ):
-        head, group = tl.program_id(0) // GROUPS, tl.program_id(0) % GROUPS
+        pid = tl.program_id(0).to(tl.int64)
+        head, group = pid // GROUPS, pid % GROUPS
         dims, parts = tl.arange(0, D), tl.arange(0, PARTS)
         row = part_ptr + ((head * PARTS + parts) * PAD + group) * (D + 2)
         acc = tl.load(row[:, None] + dims[None, :])
@@ -98,7 +100,7 @@ if triton is not None:
         top = tl.load(row + D + 1)
         weight = tl.where(top > float("-inf"), tl.exp(top - tl.max(top, 0)), 0.0)
         out = tl.sum(acc * weight[:, None], 0) / tl.sum(total * weight, 0)
-        tl.store(out_ptr + tl.program_id(0) * D + dims, out.to(out_ptr.dtype.element_ty))
+        tl.store(out_ptr + pid * D + dims, out.to(out_ptr.dtype.element_ty))
 
 
 def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
