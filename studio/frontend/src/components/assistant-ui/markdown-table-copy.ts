@@ -5,11 +5,15 @@ import { formulaText } from "./formula-text.ts";
 
 const CITATION = '[data-slot="citation-ref"]';
 const MARK = "\uFFFF";
-const MARKS = String.raw`${MARK}\[\d+\](?:[ \t,;،、，&+/–-]*${MARK}\[\d+\])*`;
-const LABEL = String.raw`${MARKS}(?:[ \t]*[\p{L}\p{M}]+[ \t]*${MARKS})*`;
+const REF = String.raw`${MARK}\[\d+\]`;
+const SEP = String.raw`[ \t,;،、，&+/–—-]*`;
+const GROUP = String.raw`(?:\(${REF}(?:${SEP}${REF})*\)|${REF})`;
+const MARKS = String.raw`${GROUP}(?:${SEP}${GROUP})*`;
+const LABEL = String.raw`${MARKS}(?:[ \t]*[\p{L}\p{M}]+\.?[ \t]*${MARKS})*`;
+const INLINE = String.raw`[ \t]*${MARKS}`;
 const WORD = String.raw`[\p{LC}\p{M}\p{N}_]`;
 const MARKS_IN_CELL = new RegExp(
-  String.raw`(^[ \t]*\(?${LABEL})|(?<=${WORD})(${MARKS})(?=${WORD})|[ \t]*(?:\(${MARKS}\)|${MARKS})`,
+  String.raw`(^[ \t]*${LABEL}|^[ \t]*\(${LABEL}\))|(?<=${WORD})(${INLINE})(?=${WORD})|${INLINE}`,
   "gmu",
 );
 

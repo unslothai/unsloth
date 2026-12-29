@@ -270,6 +270,10 @@ test("source numbers of an answer from files don't stick to the copied cells", (
     "paid [1]-[2]": "paid",
     "£950 [1]-£980 [2]": "£950-£980",
     "£950 [1]per month": "£950 per month",
+    "12 <b>[1]</b>34": "12 34",
+    "annual <em>[1]</em>premium": "annual premium",
+    "12 ([1])34": "12 34",
+    "paid ([1]), ([2]).": "paid.",
     "payé [1]annuellement": "payé annuellement",
     "١٢ [1]٣٤": "١٢ ٣٤",
     "賃料[1]は950円": "賃料は950円",
@@ -296,6 +300,10 @@ test("a source number with no text before it stays readable", () => {
     "[1] अथवा [2]": "[1] अथवा[2]",
     "[1] и [2]": "[1] и[2]",
     "([1])": "([1])",
+    "([1]), ([2])": "([1]), ([2])",
+    "([1]) and ([2])": "([1]) and ([2])",
+    "[1] vs. [2]": "[1] vs.[2]",
+    "([1], [2])": "([1],[2])",
     "[1] Quiet hours [2].": "[1] Quiet hours.",
   };
   assert.deepEqual(pick("TSV", ...Object.keys(cases)), Object.values(cases));
