@@ -1199,6 +1199,101 @@ def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monk
     assert _media_ids(client) == []
 
 
+def test_moving_or_deleting_many_pictures_looks_up_each_chats_folder_once(client, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0)
+    images = [f"image:{_gallery_image(f'picture {index}')}" for index in range(6)]
+    for index in range(10):
+        _sandbox_chat("notes.txt", b"mine", thread = f"t-many-{index}")
+    folder = _folder(client, "F", None)
+    looked_up = _count_calls(monkeypatch, tools, "managed_workdir")
+    for image in images:
+        _patch(client, id = image, folderId = folder)
+        assert _delete(client, image) == 200
+    assert len(looked_up) == 10
+
+
+@pytest.mark.parametrize("fresh", [0.0, 3.0])
+@pytest.mark.parametrize("own_root", [False, True])
+def test_a_chat_copy_made_between_two_changes_is_never_missed(
+    client, monkeypatch, tmp_path, fresh, own_root
+):
+    import shutil
+
+    from core.inference import image_gallery, tools
+    from storage import studio_db
+
+    if own_root:
+        monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "mine"))
+    monkeypatch.setattr(library, "_FRESH_SECONDS", fresh)
+    image = _gallery_image("A red cat")
+    name = library.chat_copy_name("image", image)
+    copies = []
+
+    def chat(thread):
+        row = {"id": thread, "title": "T", "modelType": "base", "modelId": "m", "createdAt": 1}
+        studio_db.upsert_chat_thread(row)
+
+    def copied(session, directory):
+        shutil.copyfile(image_gallery.image_path(image), os.path.join(directory, name))
+        copies.append(f"sandbox:{session}:{name}")
+        assert set(library.overlay_ids(f"image:{image}")) == {f"image:{image}", *copies}
+
+    for thread in ("t-with", "t-without", "t-outside", "t-taken"):
+        chat(thread)
+    first = tools.get_sandbox_workdir("t-with")
+    taken = Path(tools.sandbox_root(), "t-taken")
+    taken.mkdir()
+    (taken / tools._SANDBOX_MARKER).write_text("another")
+    assert library.overlay_ids(f"image:{image}") == [f"image:{image}"]
+
+    copied("t-with", first)
+    copied("t-without", tools.get_sandbox_workdir("t-without"))
+    copied("t-taken", tools.get_sandbox_workdir("t-taken"))
+    chat("t-new")
+    copied("t-new", tools.get_sandbox_workdir("t-new"))
+    # Made by another process, which this one has no record of.
+    outside = Path(tools.sandbox_root(), "t-outside")
+    outside.mkdir()
+    (outside / tools._SANDBOX_MARKER).write_text("t-outside")
+    copied("t-outside", outside)
+    studio_db.upsert_chat_project({"id": "p-lib", "name": "P", "createdAt": 1, "updatedAt": 1})
+    copied("project-p-lib", tools.get_sandbox_workdir("project-p-lib"))
+
+    os.rename(first, f"{first}-moved")
+    copies.remove(f"sandbox:t-with:{name}")
+    assert set(library.overlay_ids(f"image:{image}")) == {f"image:{image}", *copies}
+    assert _delete(client, f"image:{image}") == 200
+    assert not list(Path(tools.sandbox_root()).glob(f"t-[!w]*/{name}"))
+
+
+@pytest.mark.parametrize("action", ["move", "delete"])
+def test_a_folder_that_stopped_being_the_chats_keeps_its_file(client, monkeypatch, action):
+    import shutil
+
+    from core.inference import image_gallery, tools
+
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0)
+    image = _gallery_image("A red cat")
+    name = library.chat_copy_name("image", image)
+    _sandbox_chat("notes.txt", b"mine", thread = "t-marker")
+    # As after a restart: the marker alone says whose folder it is.
+    tools._workdirs.clear()
+    tools._claimed_here.clear()
+    workdir = Path(tools.managed_workdir("t-marker"))
+    shutil.copyfile(image_gallery.image_path(image), workdir / name)
+    copy_id = f"sandbox:t-marker:{name}"
+    assert copy_id in library.overlay_ids(f"image:{image}")
+
+    (workdir / tools._SANDBOX_MARKER).write_text("another")
+    if action == "move":
+        assert library.overlay_ids(f"image:{image}") == [f"image:{image}"]
+    else:
+        assert _delete(client, f"image:{image}") == 200
+        assert (workdir / name).exists()
+
+
 def test_the_images_page_delete_and_clear_leave_the_chat_copy(client, monkeypatch):
     from core.inference import image_gallery
 

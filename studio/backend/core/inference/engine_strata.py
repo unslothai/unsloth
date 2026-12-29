@@ -544,8 +544,8 @@ def _count_message(message: dict) -> dict:
 
 
 FULL_INSTALL_REQUIRED = (
-    "Strata needs the full Unsloth install. In the desktop app, open "
-    "Settings > General > Install type > Upgrade to full install."
+    "Strata needs PyTorch, which this install does not have. To use it, upgrade to the full install: in the "
+    "desktop app, open Settings > General > Install type > Upgrade to full install."
 )
 
 
