@@ -2472,6 +2472,7 @@ class ChatMessagesAfterRequest(BaseModel):
     pageBytes: int = Field(ge = 1)
 
 
+# Not a query of the GET: on Desktop every new address costs a preflight.
 @router.post("/threads/{thread_id}/messages:after")
 def get_thread_messages_after(
     thread_id: str,

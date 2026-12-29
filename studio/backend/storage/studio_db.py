@@ -6569,6 +6569,7 @@ class StoredJson(str):
 
 def _chat_message_with_json_content(row: sqlite3.Row) -> dict:
     text = row["content_json"]
+    # Mostly \u escapes (Chinese): up to twice as long as the text itself.
     start = text[:20_000]
     if not row["content_valid"] or start.count("\\u") > len(start) // 20:
         return _chat_message_from_row(row)
@@ -6590,6 +6591,7 @@ def list_chat_messages_page(
         for key in _message_rows_after(conn, thread_id, after, "rowid"):
             if size >= max_bytes:
                 return ChatMessagesPage(messages, digests, True, revision)
+            # A cursor over whole rows would also load the first one of the next page.
             row = conn.execute(
                 "SELECT *, json_valid(content_json) AS content_valid FROM chat_messages WHERE rowid = ?",
                 (key[0],),

@@ -1867,12 +1867,14 @@ async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | nu
   let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
   for (;;) {
     const response = await asked;
+    // 405: the catch-all GET route of an older server.
     if (response.status === 404 || response.status === 405) {
       yield null;
       return;
     }
     const after = response.headers?.get(CHAT_AFTER_HEADER);
     const next = after ? askAfter(decodeURIComponent(after)) : undefined;
+    // This page may fail before anyone waits for the next one.
     next?.catch(() => undefined);
     const page = await parseMessagesPage<MessagesPage>(response);
     yield page;
@@ -1924,6 +1926,7 @@ async function readMessages(threadId: string): Promise<MessagesRead> {
   let same = true;
   for await (const page of messagePages(threadId)) {
     if (!page) return (first && (await fetchAllMessages(threadId))) ?? { messages: [] };
+    // An older server ignores the query and sends everything, without `more`.
     if (!first && !page.more) return page;
     first ??= page;
     hold(messages, page);
