@@ -10643,10 +10643,12 @@ def _unsloth_save_torchao_with_attached_config(
     with _torchao_hf_quantizer_attached(model):
         if push_to_hub:
             model.push_to_hub(save_directory, safe_serialization = safe_serialization, token = token)
-            tokenizer.push_to_hub(save_directory, token = token)
+            if tokenizer is not None:
+                tokenizer.push_to_hub(save_directory, token = token)
         else:
             model.save_pretrained(save_directory, safe_serialization = safe_serialization)
-            tokenizer.save_pretrained(save_directory)
+            if tokenizer is not None:
+                tokenizer.save_pretrained(save_directory)
 
 
 @contextmanager
@@ -10937,7 +10939,8 @@ def _unsloth_save_torchao_with_given_config(
         )
         if not isinstance(model, PeftModel) and not needs_16bit:
             model.save_pretrained(staging)
-            tokenizer.save_pretrained(staging)
+            if tokenizer is not None:
+                tokenizer.save_pretrained(staging)
         else:
             from .models._qat_lora_merged import nearest_merge_rounding
 
@@ -10968,7 +10971,8 @@ def _unsloth_save_torchao_with_given_config(
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
 
-        tokenizer = auto_processor.from_pretrained(staging)
+        if tokenizer is not None:
+            tokenizer = auto_processor.from_pretrained(staging)
         if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
             tokenizer = patch_saving_functions(tokenizer)
 
@@ -11002,12 +11006,14 @@ def _unsloth_save_torchao_with_given_config(
                 quantized_model.push_to_hub(
                     torchao_save_directory, safe_serialization = safe_serialization, token = token
                 )
-                tokenizer.push_to_hub(torchao_save_directory, token = token)
+                if tokenizer is not None:
+                    tokenizer.push_to_hub(torchao_save_directory, token = token)
             else:
                 quantized_model.save_pretrained(
                     torchao_save_directory, safe_serialization = safe_serialization
                 )
-                tokenizer.save_pretrained(torchao_save_directory, token = token)
+                if tokenizer is not None:
+                    tokenizer.save_pretrained(torchao_save_directory, token = token)
 
         finally:
             # Release here: if save_pretrained raises, the copy would still be resident while the original is restored.
@@ -11898,10 +11904,13 @@ def _unsloth_save_torchao(
                     f"Unsloth: {kept} layers already were in this format before training; rounded them so that the "
                     "LoRA is kept."
                 )
-        staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
+        staged_tokenizer = None
+        if tokenizer is not None:
+            staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
-        staged_tokenizer.save_pretrained(out_dir)
+        if staged_tokenizer is not None:
+            staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(
                 tokenizer, out_dir, token = token, source_class = source_tokenizer_class
