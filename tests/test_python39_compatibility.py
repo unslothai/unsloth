@@ -306,7 +306,7 @@ def test_studio_evaluated_unions_do_not_grow():
     studio = REPO_ROOT / "studio"
     if not studio.is_dir():
         pytest.skip("no studio/ directory in this checkout")
-    offenders = sorted(str(p.relative_to(REPO_ROOT)) for p in evaluated_union_files(studio))
+    offenders = sorted(p.relative_to(REPO_ROOT).as_posix() for p in evaluated_union_files(studio))
     # A swap keeps the count equal, so membership is checked too.
     added = [p for p in offenders if p not in STUDIO_UNION_DEBT_FILES]
     removed = [p for p in sorted(STUDIO_UNION_DEBT_FILES) if p not in offenders]

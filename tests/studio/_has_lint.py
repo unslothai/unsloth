@@ -174,8 +174,18 @@ def write_allowlist(found: list[str]) -> None:
     ALLOWLIST.write_text(head + "\n".join(sorted(set(found))) + "\n", encoding = "utf-8")
 
 
+def _branches(selector: str) -> set[str]:
+    # The CSS build can serialize the same rules separately or inside a single :is().
+    if selector.startswith(":is(") and _matching(selector, 4) == len(selector) - 1:
+        return {s for s in _split_top(selector[4:-1]) if non_subject_has(s)}
+    return {selector}
+
+
 def check(found: list[str]) -> tuple[list[str], list[str]]:
     allow = allowlist()
-    new = [s for s in found if s not in allow]
-    stale = sorted(allow - set(found))
+    branches = {s: _branches(s) for s in allow.union(found)}
+    permitted = {part for s in allow for part in branches[s]}
+    present = {part for s in found for part in branches[s]}
+    new = [s for s in found if not branches[s] <= permitted]
+    stale = sorted(s for s in allow if not branches[s] <= present)
     return new, stale

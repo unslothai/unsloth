@@ -457,7 +457,7 @@ def run(page, state: Runtime) -> None:
                 dtype = "bfloat16",
                 model_kind = "pipeline",
             ),
-            "flux · BF16 · cuda",
+            "BF16 Image · flux · cuda",
         ),
         (
             "Apple Silicon reports mps",
@@ -469,7 +469,7 @@ def run(page, state: Runtime) -> None:
                 dtype = "bfloat16",
                 model_kind = "pipeline",
             ),
-            "flux · BF16 · mps",
+            "BF16 Image · flux · mps",
         ),
         (
             "Intel XPU",
@@ -481,7 +481,7 @@ def run(page, state: Runtime) -> None:
                 dtype = "float16",
                 model_kind = "pipeline",
             ),
-            "flux · FP16 · xpu",
+            "FP16 Image · flux · xpu",
         ),
         # sd.cpp has no model_kind key and puts "gguf" in dtype.
         (
@@ -502,7 +502,9 @@ def run(page, state: Runtime) -> None:
         state.diffusion = dict(NOTHING_DIFFUSION, **payload)
         boot(page, state)
         page.wait_for_selector(CARD, timeout = 30_000)
-        check(name, expected in card_text(page), card_text(page).replace("\n", " | "))
+        # Precision sits beside the model name. The subtitle identifies the runtime and device.
+        text = card_text(page)
+        check(name, expected in " ".join(text.split()), text.replace("\n", " | "))
 
     state.diffusion = dict(NOTHING_DIFFUSION)
     state.chat = chat(active_model = "unsloth/gemma-3n-E4B-it", is_audio = True, audio_type = "audio_vlm")

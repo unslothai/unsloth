@@ -69,6 +69,7 @@ def main() -> None:
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
+        page.get_by_role("button", name = "Show all images", exact = True).click()
         tiles = page.locator("[data-wall-id] [data-open]")
         expect(tiles).to_have_count(2, timeout = 30_000)
         recipe = page.get_by_role("button", name = "Recipe", exact = True)

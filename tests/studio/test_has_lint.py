@@ -87,6 +87,22 @@ def test_new_rules_fail_and_gone_rules_are_reported(tmp_path, monkeypatch):
     assert lint.check(found) == ([".n:has(.m) > .k"], [".old:has(.x) .y"])
 
 
+def test_split_and_grouped_rules_preserve_every_flagged_branch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lint, "ALLOWLIST", tmp_path / "allow.txt")
+    a = '.a:has([data-test="one,two"]) .c'
+    b = r".b\,b:has(> .child) > .label"
+    group = f":is({a}, {b}, .plain:hover)"
+    lint.write_allowlist([group])
+    assert lint.check([a, b]) == ([], [])
+    assert lint.check([a]) == ([], [group])
+    lint.write_allowlist([a, b])
+    assert lint.check([group]) == ([], [])
+    added = f":is({a}, {b}, .new:has(.x) .y)"
+    assert lint.check([added]) == ([added], [])
+    scoped = f":is({a}, {b}) .outside:has(.p)"
+    assert lint.check([scoped])[0] == [scoped]
+
+
 def test_allowlist_is_well_formed():
     allow = lint.allowlist()
     assert allow, "has_subject_allowlist.txt is empty or missing"

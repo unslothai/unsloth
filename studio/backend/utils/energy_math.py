@@ -9,6 +9,8 @@ the settled part of each interval is billable. A book belongs to one account and
 session at a time. Private keys are volatile, never stored or sent to clients.
 """
 
+from __future__ import annotations
+
 import math
 from bisect import bisect_right
 from collections import deque
