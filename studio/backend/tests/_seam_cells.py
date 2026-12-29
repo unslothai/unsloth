@@ -362,6 +362,7 @@ def run_image(cell: Cell, mp: Any) -> Result:
     if strip_elems:
         mp.setattr(strips, "STRIP_ELEMS", int(strip_elems))
     if cell.route == "full_map_strips":
+        mp.setenv("UNSLOTH_VAE_MPS_STOCK_DECODE", "0")
         mp.setattr(
             vt,
             "_host_free_mib",
@@ -985,7 +986,7 @@ FAST = [c for c in matrix() if c.fast]
 
 
 ENGAGED = {
-    "full_map_strips": ("full_map_strips", "stock_whole_forward"),
+    "full_map_strips": ("full_map_strips",),
     "wide_tiles": ("wide_tiles",),
     "rows": ("rows",),
     "frame_cache": ("frame_cache",),
