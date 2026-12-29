@@ -126,7 +126,6 @@ def test_dora_rejects_evicted_weights_before_initializing_magnitudes():
 
 
 def _zoo_brings_layers_back(monkeypatch, block, real):
-    """What unsloth_zoo.block_swap puts around DoRA's read."""
     import functools
     from peft.tuners.lora.dora import DoraLinearLayer
 
@@ -167,10 +166,10 @@ def test_dora_reads_an_offloaded_layer_where_the_zoo_brings_it_back(monkeypatch)
         return LoraConfig(r = 2, target_modules = ["0"], use_dora = True, **options)
 
     zoo._LIVE_SWAPS = [object()]
-    with pytest.raises(ValueError, match = "DoRA"):  # not one of the zoo's
+    with pytest.raises(ValueError, match = "DoRA"):
         shaped(model, lora_config = config())
     zoo._LIVE_SWAPS = [swapper]
-    with pytest.raises(ValueError, match = "modules_to_save"):  # a copy would be of the placeholder
+    with pytest.raises(ValueError, match = "modules_to_save"):
         shaped(model, lora_config = config(modules_to_save = ["0"]))
     with shaped(model, lora_config = config()):
         layer = get_peft_model(model, config()).base_model.model[0]
@@ -207,8 +206,6 @@ def test_dora_sizes_every_conv1d_of_an_offloaded_layer(monkeypatch):
 
 
 class _Wrapper(torch.nn.Parameter):
-    """Like a torchao weight: the swap engine only knows the tensor inside it."""
-
     def __tensor_flatten__(self):
         return ["inner"], None
 
@@ -225,7 +222,7 @@ def test_a_wrapped_offloaded_weight_is_refused_too():
     dora = LoraConfig(r = 2, target_modules = ["0"], use_dora = True)
     with pytest.raises(ValueError, match = "DoRA"):
         shaped(model, lora_config = dora)
-    with shaped(model, lora_config = dora, loading_adapter = True):  # brings its own magnitudes
+    with shaped(model, lora_config = dora, loading_adapter = True):
         pass
     with pytest.raises(ValueError, match = "modules_to_save"):
         shaped(model, lora_config = LoraConfig(target_modules = ["1"], modules_to_save = ["0"]))

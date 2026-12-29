@@ -13669,7 +13669,6 @@ def _holds_swapped(
     swapped,
     wrapped = True,
 ):
-    """The swap engine holds the tensors inside a torchao weight, not the weight itself."""
     tensors = list(module.parameters())
     while tensors:
         t = tensors.pop()
@@ -13702,7 +13701,6 @@ def _block_swap_targets(
 
 
 def _dora_reads_offloaded_weights(swapper):
-    """unsloth_zoo puts an offloaded layer on the card while PEFT reads it for a DoRA magnitude."""
     try:
         from peft.tuners.lora.dora import DoraLinearLayer
         from unsloth_zoo.block_swap import _LIVE_SWAPS
