@@ -334,11 +334,17 @@ function belongsToText(
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
   const subscript = /^\[\d+(?:[ \t]*,|\])/.test(marks);
-  if (subscript && /[\p{L}\p{N}_-]$/u.test(before)) {
-    if (/^[ \t]*[+\-*/%&|^<>?:]{0,3}=/.test(after)) return true;
+  if (subscript) {
+    if (/(?:=|\breturn|\byield|["']:|\[)[ \t]*$/.test(before)) return true;
+    if (/[\p{L}\p{N}_-]$/u.test(before) && /^[ \t]*[+\-*/%&|^<>?:]{0,3}=/.test(after))
+      return true;
     const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
-    if (ext && (/^\.(?:[a-z0-9]|[A-Z]{2})/.test(ext) ||
-      attachmentFileKind("file" + ext, undefined) !== "file")) return true;
+    if (
+      ext &&
+      (/^\.(?:[a-z0-9]|[A-Z]{2})/.test(ext) ||
+        attachmentFileKind("file" + ext, undefined) !== "file")
+    )
+      return true;
   }
   const attached = subscript && /[\p{Script=Latin}\p{M}_]$/u.test(before);
   if (mixed && attached) return true;
@@ -432,14 +438,12 @@ export function withoutSourceMarks(
     const after = markdown.slice(to);
     const left = unknownMarks(marks, known);
     if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
-      const next = /^(?:[*_~`]+|!?\[)?([\p{L}\p{N}])/u.exec(after)?.[1];
+      const next = /^(?:[*_~`]*!?\[)?[*_~`]*([\p{L}\p{N}])/u.exec(after)?.[1];
       kept += markdown.slice(at, left || next ? from : line + before.trimEnd().length) + left;
-      if (
-        !left && next &&
-        /[\p{L}\p{M}]$/u.test(before) &&
-        !UNSPACED.test(before.slice(-1) + next)
-      )
-        kept += " ";
+      if (!left && next) {
+        const prev = /([\p{L}\p{M}\p{N}])(?:[*_~`]*\]\([^()\n]*\))?[*_~`]*$/u.exec(before)?.[1];
+        if (prev && !UNSPACED.test(prev + next)) kept += " ";
+      }
       at = to;
     }
   }
