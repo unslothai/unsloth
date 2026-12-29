@@ -14,7 +14,6 @@ _FOLDER = "/media/alice/photos"
 _READ = "def read(p):\n    return open(p).read()\n"
 
 _ASKS = [
-    # Functions
     _READ + f"print(read('{_FILE}'))",
     _READ + f"print(read(p = '{_FILE}'))",
     _READ + f"target = '{_FILE}'\nprint(read(target))",
@@ -40,11 +39,9 @@ _ASKS = [
     f"import subprocess\ndef sh(cmd):\n    return subprocess.run(cmd, shell = True)\nsh('cat {_FILE}')",
     f"import subprocess\ndef sh(*cmd):\n    return subprocess.run(cmd)\nsh('cat', '{_FILE}')",
     "import os\ndef files(root):\n    for r, d, names in os.walk(root):\n        print(names)\nfiles('/')",
-    # What a function gives back
     f"import os\ndef folder():\n    return '{_FOLDER}'\nprint(os.listdir(folder()))",
     f"import os\ndef full(n):\n    return os.path.join('{_FOLDER}', n)\nprint(open(full('a')).read())",
     f"def files():\n    yield '{_FILE}'\nfor p in files():\n    print(open(p).read())",
-    # Loops
     f"for p in ['{_FILE}', 'b.txt']:\n    print(open(p).read())",
     f"files = ['b.txt', '{_FILE}']\nfor p in files:\n    print(open(p).read())",
     f"import os\nbase = '{_FOLDER}'\nfor n in ['a', 'b']:\n    print(open(os.path.join(base, n)).read())",
@@ -62,13 +59,11 @@ _ASKS = [
     f"from operator import add\nadd(1, 2)\nfor p in ['{_FILE}']:\n    print(open(p).read())",
     f"add(1, 2)\nfor p in ['{_FILE}']:\n    print(open(p).read())\ndef add(a, b):\n    return a + b",
     f"parts = ['{_FILE}']\nfor p in [*parts, 'a.txt']:\n    print(open(p).read())",
-    # Functions called for us
     f"from threading import Thread\ndef work():\n    for p in ['{_FILE}']:\n        open(p)\nThread(target = work).start()",
     f"from threading import Thread\nclass Work(Thread):\n    p = '{_FILE}'\n    def run(self):\n        open(self.p)\nWork().start()",
     _READ + f"print(list(map(read, ['{_FILE}'])))",
     _READ + f"import threading\nthreading.Thread(target = read, args = ('{_FILE}',)).start()",
     _READ + f"from concurrent.futures import ThreadPoolExecutor as T\nT().submit(read, '{_FILE}')",
-    # Objects
     f"class Notes:\n    def __init__(self, p):\n        self.p = p\n    def read(self):\n        return open(self.p).read()\nNotes('{_FILE}').read()",
     f"class Notes:\n    def read(self, p):\n        return open(p).read()\nn = Notes()\nn.read('{_FILE}')",
     f"class Base:\n    def read(self):\n        return open(self.p).read()\nclass Notes(Base):\n    p = '{_FILE}'\nNotes().read()",
@@ -77,7 +72,6 @@ _ASKS = [
     f"import os\ncfg = {{'dir': '{_FOLDER}'}}\nprint(open(os.path.join(cfg['dir'], 'a')).read())",
 ]
 
-# These asked before values were followed.
 _ASKED_BEFORE = [
     f"def read(path):\n    return open(path).read()\npath = '{_FILE}'\nprint(read('a.txt'))",
     f"import os\nFOLDER = '{_FOLDER}'\ndef main():\n    print(os.listdir(FOLDER))\nmain()",
@@ -96,7 +90,6 @@ _QUIET = [
     "for path, name in [('/index.html', 'a.html'), ('/b.html', 'b.html')]:\n    print(path, open(name).read())",
     "for path, text in {'/index.html': 'a'}.items():\n    path = 'site' + path\n    print(open(path).read())",
     "for path in ['/users', '/posts']:\n    print(path)\nfor path in ['a.txt', 'b.txt']:\n    print(open(path).read())",
-    # Only the call that gets the path back opens it
     f"def same(p):\n    return p\nprint(same('{_FILE}'))\nprint(open(same('a.txt')).read())",
     f"def read(paths):\n    for p in paths[1:]:\n        print(open(p).read())\nread(['{_FILE}', 'a.txt'])",
     f"for p, name in zip(['a.txt', '{_FILE}'], ['a']):\n    print(name, open(p).read())",
@@ -105,7 +98,6 @@ _QUIET = [
     "def show(paths, mode):\n    for p in paths:\n        print(mode, p)\nshow(['/users', '/posts'], 'r')\nshow(['/about'], 'w')",
     "def file(p, mode = 'r'):\n    return open(p, mode)\nprint(file('/usr/share/doc/a').read())\nfile('a.txt', 'a')",
     "for p in ['/etc/hosts', '/etc/os-release']:\n    for mode in ['r', 'rb']:\n        open(p, mode).read()",
-    # A name used again further down
     "for path, title in [('index.html', 'Home')]:\n    print(open(path).read())\nfor path, title in {'/about': 'About'}.items():\n    print(path)",
     "path = input()\nprint(open(path).read())\nfor path in ['/about', '/blog']:\n    print(path)",
     "def page(path):\n    print(open(path).read())\n    for path in ['/about', '/blog']:\n        print(path)\npage('index.html')",
@@ -115,7 +107,6 @@ _QUIET = [
     "class Cache:\n    def open(self, key):\n        return key\ndef look(cache, key):\n    return cache.open(key)\nlook(Cache(), '/users/1')",
     "class Api:\n    def __init__(self, path = '/v1'):\n        self.path = path\n    def load(self, name):\n        return open(name).read(), self.path\nApi().load('a.json')",
     "def slug(p):\n    return p.replace('/', '-')\nfor p in ['/a b', '/c']:\n    print(open(slug(p)).read())",
-    # Whether something is there, as every search for a font or a tool asks.
     "import os\nfor p in ['/.dockerenv', '/opt/tool', '/home/linuxbrew/bin/tool']:\n    print(p, os.path.exists(p))",
     "for p in ['/usr/share/fonts/a.ttf', '/Library/Fonts/a.ttc', 'C:/Windows/Fonts/arial.ttf']:\n    print(len(open(p, 'rb').read()))",
 ]
@@ -146,7 +137,6 @@ _GRANTS = [
         f"    def go(self):\n        open(self.p, self.mode)\nF('{_A}', 'w').go()",
         {(_A, True)},
     ),
-    # Only what is called
     (
         f"class F:\n    def __init__(self, p):\n        self.p = p\n    def read(self):\n        open(self.p)\n"
         f"    def write(self):\n        open(self.p, 'w')\nF('{_A}').read()",

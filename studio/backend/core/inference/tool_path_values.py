@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# Follows the text a Python script writes down through its own functions, loops and classes.
-
 import ast
 import bisect
 import contextlib
@@ -32,7 +30,6 @@ _MIXES = frozenset({"sorted", "set", "frozenset"})
 _MOVES_ITEMS = frozenset("sort reverse shuffle insert append extend".split())
 _DROPS_ITEMS = frozenset({"pop", "remove"})
 _MAPS = frozenset({"map", "imap", "imap_unordered", "filter"})
-# A loop over places a font or tool may be in learns only whether it is there.
 _YES_OR_NO = frozenset(
     "exists lexists isfile isdir islink ismount is_file is_dir is_symlink realpath".split()
 )
@@ -57,7 +54,6 @@ class _Scope:
         self.node = node
         self.outer = outer
         self.is_class = isinstance(node, ast.ClassDef)
-        # A comprehension keeps its own names but runs with the code around it.
         self.runner = outer.runner if isinstance(node, _COMPREHENSIONS) else self
         self.takes_self = (
             isinstance(node, _FUNCTIONS)
@@ -65,12 +61,10 @@ class _Scope:
             and "staticmethod" not in [getattr(d, "id", "") for d in node.decorator_list]
         )
         self.names: "set[str]" = set()
-        # name -> [(from, to)]: where an assignment hides what the name held before.
         self.hidden: dict = {}
         # name -> {what filled it: (position, values)}. Names filled together have lists that line up.
         self.held: dict = {}
         self.defaults: dict = {}
-        # Each call seen, as the values of all parameters.
         self.rows: dict = {}
         self.readers: dict = {}
         self.steps: list = []
@@ -94,7 +88,6 @@ def _parameters(node) -> "list[str]":
     return [p.arg for p in (*node.args.posonlyargs, *node.args.args)]
 
 
-# Every value of every column at least once, unknown ones as None.
 def _rows(columns) -> list:
     return [
         tuple(values[min(i, len(values) - 1)] if values else None for values in columns)
@@ -122,7 +115,6 @@ def _is_text(items) -> bool:
     return bool(items) and all(isinstance(item, str) for item in items)
 
 
-# The items by their place in the list.
 def _placed(value) -> tuple:
     return tuple(map(_maybe, value)) if isinstance(value, _Mixed) else _items(value)
 
@@ -156,7 +148,6 @@ def _picked(
     return out
 
 
-# `first, *rest = items`: the items each target gets.
 def _spread(targets, items) -> list:
     star = next((i for i, t in enumerate(targets) if isinstance(t, ast.Starred)), len(targets))
     after = len(targets[star + 1 :])
@@ -221,7 +212,6 @@ class _Values:
         self._ranks: dict = {}
         self._seen: dict = {}
         self._scopes = {tree: _Scope(tree, None)}
-        # The lines that change a list in place, and those that may take an item off.
         self._changed: dict = {}
         self._shrunk: dict = {}
         self._collect(tree)
@@ -231,7 +221,6 @@ class _Values:
         self._filling: tuple = (None, False)
         classes = [scope.node.name for scope in self._scopes.values() if scope.is_class]
         self._quiet_bases = {*classes, "", "object", "ABC", "Enum", "NamedTuple", "BaseModel"}
-        # A function counts once it is called.
         self._run = {scope: None for scope in self._scopes.values() if self._runs_unasked(scope)}
         self._waiting = dict(self._run)
         self._follow()
@@ -411,7 +400,6 @@ class _Values:
         if value not in self._ranks:
             own, parts = 2, value
             if isinstance(value, str):
-                # The words too: a command asks for the paths it names.
                 own = _gate._approval_rank(value)
                 parts = filter(_gate._looks_absolute, (w.strip("\"'") for w in value.split()[1:]))
             self._ranks[value] = min([own, *map(self._rank, parts)])
@@ -446,7 +434,6 @@ class _Values:
             out = [_maybe(value) if isinstance(value, _Mixed) else value for value in out]
         return out
 
-    # What changes a list later doesn't touch what was done with it before.
     def _is_among(self, lines, since, until) -> bool:
         first = bisect.bisect_left(lines or (), since)
         return first < len(lines or ()) and lines[first] <= until
@@ -467,7 +454,6 @@ class _Values:
                 todo += [v for v in bases if v.is_class]
         return []
 
-    # Where a name is kept, and from which line to which what it was given counts here.
     def _window(self, node, scope) -> tuple:
         home, at = self._home(scope, node.id), _begin(node)
         hidden = home.hidden.get(node.id, ())
@@ -476,7 +462,6 @@ class _Values:
         since = next((begin for begin, stop in near if at <= stop), _START)
         return home, since, self._reach(home, at) if home is scope.runner else _NEVER
 
-    # The calls and loops that filled the names in `part`.
     def _filled_by(self, part, scope) -> set:
         found: set = set()
         for piece in ast.walk(part):
@@ -488,7 +473,6 @@ class _Values:
                 found.add(piece)
         return found
 
-    # `for i in range(len(files))` or `for key in table`: each item has its turn.
     def _in_turn(self, node, scope) -> bool:
         if not isinstance(node.slice, ast.Name):
             return False
@@ -573,7 +557,6 @@ class _Values:
             return [v if isinstance(v, str) else None for v in first]
         if name in _SAME_ITEMS:
             lists = [_items(v) if isinstance(v, tuple) else None for v in first]
-            # Several lists: one that was filled bit by bit.
             whole = len(lists) == 1 and all(map(_is_text, lists))
             if name == "sorted" and not node.keywords and whole:
                 return [tuple(sorted(v)) for v in lists]
@@ -593,7 +576,6 @@ class _Values:
             return [tuple(v if name == "items" else (item for _k, item in v)) for v in held]
         return self._texts(node, scope) if name in self._folds else []
 
-    # Only what this call sent in comes back, where the function's one `return` shows it.
     def _given_back(self, callee, node, scope) -> list:
         values = self._read(callee, "return", scope, _START, _NEVER)
         sent = self._sent.get((id(node), callee), [None])
@@ -647,7 +629,6 @@ class _Values:
             self._hand(callee, args, named, node, scope)
         if own:
             return
-        # Thread(target = f, args = (x,)), map(f, xs), pool.submit(f, x)
         for name, values in named.items():
             for value in (name == "target" and named.get("args")) or [()]:
                 for callee in values:
@@ -698,7 +679,6 @@ class _Values:
                         self._write_out(node, inner)
         return self._handed, self._unsure
 
-    # The place of the mode among the receiver, the arguments and the keywords.
     def _mode_at(self, node, on_path: bool) -> int:
         name = _name_of(node.func)
         if isinstance(node.func, ast.Name):
@@ -713,7 +693,7 @@ class _Values:
 
     def _is_sure(self, columns, parts, at: int, scope) -> bool:
         modes = columns[at]
-        # A mode nobody knows stays as it is written, and counts as writing.
+        # An unknown mode counts as writing.
         writes = any(_gate._mode_arg_writes(_as_code(mode)) for mode in modes)
         if not writes or len(set(modes)) < 2:
             return True
@@ -763,7 +743,6 @@ class _Values:
         return ast.Call(func, code[:count], keywords)
 
 
-# Calls with the values written in, and those where a value only may be the one.
 def calls_with_values(tree, ctors, joins, aliases) -> "tuple[list, list]":
     if all(_literal_call(node) for node in _gate._tree_nodes(tree) if isinstance(node, ast.Call)):
         return [], []

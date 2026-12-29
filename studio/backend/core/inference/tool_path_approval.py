@@ -2700,7 +2700,6 @@ def _capped_alternates(values) -> "list[str]":
 def _approval_rank(value: str) -> int:
     if _path_needs_approval(value):
         return 0
-    # Writing makes a difference to absolute paths only.
     return 1 if _looks_absolute(value) and _path_needs_approval(value, writing = True) else 2
 
 
@@ -2709,7 +2708,7 @@ _WINDOWS_OWN_ROOTS = tuple(
 )
 
 
-# A list of font folders names Windows' own on every system, and only Windows can reach them.
+# Windows' own folders: only a Windows host can reach them.
 def _windows_folder_elsewhere(text: str) -> bool:
     return os.sep == "/" and text.replace("/", "\\").lower().startswith(_WINDOWS_OWN_ROOTS)
 
@@ -3210,7 +3209,6 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
     return operands
 
 
-# The same check with what the script's own functions, loops and classes hand on.
 def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
     try:
         aliases = _python_path_aliases(tree)
