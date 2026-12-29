@@ -200,8 +200,9 @@ def single_file_packed_gb(
         if size and getattr(fam, "is_moe", False):
             # A dual-expert pick loads its partner too; count this file twice if the partner is unread.
             from .video_moe_pair import moe_partner_filename
+            from .video_release_files import local_partner
 
-            partner = moe_partner_filename(filename)
+            partner = local_partner(str(repo or ""), filename) or moe_partner_filename(filename)
             partner_size = _checkpoint_size(repo, partner)[0] if partner else 0
             size += partner_size or size
         if size:
