@@ -9777,6 +9777,7 @@ class DiffusionBackend:
                 kwargs.get("hf_token"),
                 allow_network = not local_files_only,
             )
+            gguf_name = kwargs.get("gguf_filename")
             shortfall = self.declared_footprint_shortfall(
                 fam,
                 kwargs["repo_id"],
@@ -9794,6 +9795,21 @@ class DiffusionBackend:
                 gpu_ordinal = kwargs.get("gpu_ordinal"),
                 memory_mode = kwargs.get("memory_mode"),
                 cpu_offload = bool(kwargs.get("cpu_offload")),
+                all_on_disk = lambda: all(
+                    self._hub_file_is_loadable(repo, name, None, size)
+                    for repo, name, size in (
+                        *(
+                            (kwargs["repo_id"] if name == gguf_name else fetch_base, name, size)
+                            for name, size in resident_sizes
+                        ),
+                        *fetch_te_files,
+                        *(
+                            ((dit_prequant[0], dit_prequant[1], int(dit_prequant[2] or 0)),)
+                            if dit_prequant is not None and kind == "pipeline"
+                            else ()
+                        ),
+                    )
+                ),
             )
             if shortfall is not None:
                 logger.error(
@@ -12164,6 +12180,7 @@ class DiffusionBackend:
                 gpu_ordinal = load_kwargs.get("gpu_ordinal"),
                 memory_mode = load_kwargs.get("memory_mode"),
                 cpu_offload = bool(load_kwargs.get("cpu_offload")),
+                all_on_disk = lambda: not entries and not plan_failures,
             )
             if incompatible is not None:
                 incompatible_code = UNIFIED_OVERSIZE_REFUSAL_CODE
@@ -19366,6 +19383,7 @@ class DiffusionBackend:
         gpu_ordinal: Optional[int] = None,
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
+        all_on_disk: Optional[Callable[[], bool]] = None,
     ) -> Optional[str]:
         """Check capacity before download, allowing for models this load will replace."""
         if fam is None or kind not in ("pipeline", "gguf"):
@@ -19433,8 +19451,13 @@ class DiffusionBackend:
             # As for video, credit the RAM a model being replaced can give back.
             from .diffusion_memory import replaceable_ram_mib
             plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
-        if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
+        if message is None or apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
+        # The load asks the memory free now. On Windows a download may still take some of it.
+        if sys.platform.startswith("linux") or (all_on_disk is not None and all_on_disk()):
+            now = replace(plan, device_memory = device_memory)
+            if apu_pool_takes(now, family = fam.name, logger = logger):
+                return None
         return message
 
     def _ideogram4_fp8_storage(
