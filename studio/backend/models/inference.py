@@ -4278,6 +4278,7 @@ class NetworkDecisionRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: str = Field(min_length = 1, max_length = 64)
     decision: Literal["allow", "always", "deny"]
+    clicked: bool = False
 
 
 class ToolApprovalStatusRequest(BaseModel):

@@ -26492,7 +26492,11 @@ async def network_decision(
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from exc
     if not network_requests.resolve_request(
-        body.request_id, body.decision, body.session_id, account_id
+        body.request_id,
+        body.decision,
+        body.session_id,
+        account_id,
+        clicked = body.clicked and not via_api_key_context(),
     ):
         raise HTTPException(status_code = 404, detail = "No pending network request")
     if body.decision == "always":

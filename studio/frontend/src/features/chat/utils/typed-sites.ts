@@ -3,10 +3,10 @@
 
 import { sentMessageTexts } from "./message-recall.ts";
 
-const LABEL = "[a-z0-9-]+(?:_+[a-z0-9-]+)*";
-const HOST = `${LABEL}(?:\\.${LABEL})*`;
-const ADDRESS = new RegExp(`(?:((?:^|https?:)//)(?:[^/@]*@)?)?(${HOST})(:\\d+)?`, "gi");
-const ONE_ADDRESS = new RegExp(`^(?:(?:https?:)?//(?:[^\\s/@]*@)?)?(${HOST})(?::\\d+)?(?:[/?#]\\S*)?$`, "i");
+const LABEL = String.raw`[\p{L}\p{M}\p{N}\p{So}-]+(?:[_‘’“”]+[\p{L}\p{M}\p{N}\p{So}-]+)*`;
+const HOST = `${LABEL}(?:[.。．｡]${LABEL})*`;
+const ADDRESS = new RegExp(`(?:((?:^|https?:)//)(?:[^/@]*@)?)?(${HOST})(:\\d+)?`, "giu");
+const ONE_ADDRESS = new RegExp(`^(?:(?:https?:)?//(?:[^\\s/@]*@)?)?(${HOST})(?::\\d+)?(?:[/?#]\\S*)?$`, "iu");
 const SIDE_CHARS = 24;
 const SHORT_MESSAGE_CHARS = 300;
 
@@ -15,14 +15,23 @@ const outside = new Map<string, Set<string>>();
 let byHand = "";
 
 const lines = (text: string) => text.replace(/\r\n?/g, "\n");
-const siteOf = (host: string) => host.toLowerCase().replace(/^www\./, "");
+function siteOf(host: string): string {
+  if (/\P{ASCII}/u.test(host)) {
+    try {
+      host = new URL(`https://${host}`).hostname;
+    } catch {
+      return host;
+    }
+  }
+  return host.toLowerCase().replace(/^www\./, "");
+}
 
 function addressesIn(text: string): Address[] {
   const found: Address[] = [];
-  for (const { 0: word, index: start } of text.matchAll(/[\w.~:/?#@!$&*+,;=%-]+/g)) {
-    if (!/[.:/]|localhost/i.test(word)) continue;
+  for (const { 0: word, index: start } of text.matchAll(/[\p{L}\p{M}\p{N}\p{So}‘’“”_.。．｡~:/?#@!$&*+,;=%-]+/gu)) {
+    if (!/[.。．｡:/]|localhost/i.test(word)) continue;
     for (const [, scheme, host, port] of word.matchAll(ADDRESS)) {
-      if (scheme || host.includes(".") || (port && /[a-z]/i.test(host)) || /^localhost$/i.test(host)) {
+      if (scheme || /[.。．｡]/.test(host) || (port && /[a-z]/i.test(host)) || /^localhost$/i.test(host)) {
         found.push({ site: siteOf(host), start, end: start + word.length });
       }
     }

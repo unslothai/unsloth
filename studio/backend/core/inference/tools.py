@@ -861,11 +861,14 @@ def _network_gate(
     output_callback,
     cancel_event,
     task = None,
+    agreed_site = None,
 ):
     if not firewalled:
         return None
     from .network_gate import NetworkGate
-    return NetworkGate(tool, session_id, thread_id, output_callback, cancel_event, task)
+    return NetworkGate(
+        tool, session_id, thread_id, output_callback, cancel_event, task, agreed_site
+    )
 
 
 def _watched_network(gate, env):
@@ -16729,6 +16732,7 @@ def execute_tool(
     page_out: dict | None = None,
     request_text: str = "",
     count_text = None,
+    agreed_site: "Callable[[str], bool] | None" = None,
 ) -> str:
     """disable_sandbox skips python/terminal checks, blocklist and caps; secrets stay stripped."""
     from state.tool_policy import require_tool_access
@@ -17131,6 +17135,7 @@ def execute_tool(
                 thread_id,
                 output_callback,
                 cancel_event,
+                agreed_site = agreed_site,
             )
         )
         try:
@@ -19939,6 +19944,8 @@ def _fetch_url_raw(
                 raw_bytes, current_url
             )
             if not refresh_url:
+                if meta_out is not None:
+                    meta_out["host"] = current_host
                 break
             current_url = refresh_url
             pending_post = None
@@ -20691,7 +20698,11 @@ def _fetch_page_text(
     page_out: dict | None = None,
 ) -> str:
     page = _download_page(
-        url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
+        url,
+        timeout = timeout,
+        cancel_event = cancel_event,
+        website_policy = website_policy,
+        page_out = page_out,
     )
     if page_out is not None:
         # The text of a page can itself start like an error.
@@ -20704,6 +20715,7 @@ def _download_page(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    page_out: dict | None = None,
 ):
     from .web_access_policy import check_url_access
 
@@ -20720,6 +20732,8 @@ def _download_page(
         return reason
     if refused := _page_refusal(_hostname):
         return refused
+    if page_out is not None:
+        page_out["host"] = _hostname
     deadline = None if timeout is None else time.monotonic() + timeout
     timeout = _search_read_timeout(timeout)
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
@@ -20775,7 +20789,7 @@ def _download_page(
     if transcript:
         return ("text", url, transcript)
 
-    meta: dict = {}
+    meta = page_out if page_out is not None else {}
     err, body, content_type = fetch(
         url,
         timeout = timeout,

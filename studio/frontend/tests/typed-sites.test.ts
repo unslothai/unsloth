@@ -61,6 +61,9 @@ test("an address the user typed needs no card, a lookalike still does", async ()
     "fetch https://www.iana.org/ for me",
     "get IANA.org.",
     "open (iana.org)",
+    "fetch ‘iana.org’",
+    "请阅读https://iana.org/",
+    "fetch https://iana。org/",
     "iana.org",
     "_iana.org_",
     "iana.org:8080",
@@ -74,12 +77,19 @@ test("an address the user typed needs no card, a lookalike still does", async ()
     "fetch https://iana.org.evil.test/",
     "fetch https://notiana.org/",
     "fetch https://data.iana.org/",
+    "fetch https://éiana.org/",
+    "fetch https://foo’iana.org/",
+    "fetch https://data。iana.org/",
+    "fetch https://iana.org．test/",
     "",
   ]) {
     assert.equal(page.asks("iana.org", text), true, text);
   }
   for (const [host, text] of [
     ["localhost", "curl localhost:3000"],
+    ["xn--bcher-kva.example", "read https://bücher.example/"],
+    ["xn--strae-oqa.de", "read https://straße.de/page"],
+    ["xn--53h.ws", "read https://☕.ws/"],
     ["nas", "curl http://nas/"],
     ["printer", "read printer:8080/status at 10:30"],
     ["my_host.example.com", "curl https://my_host.example.com/status"],
@@ -267,7 +277,10 @@ test("every way text gets in, is stored, opened again and judged is covered", ()
   assert.match(readSrc("components/assistant-ui/prompt-enhance-menu.tsx"), /noteOutsideText\(after, typedSitesIn\(before\) \?\? \[\]\)/);
   assert.match(readSrc("features/chat/utils/rich-paste.ts"), /notePastedText\(markdown, plain\)/);
   assert.match(readSrc("features/chat/utils/show-paste.ts"), /noteOutsideText\(text\)/);
-  assert.match(readSrc("features/chat/api/chat-adapter.ts"), /userTypedHost\(request\.host, survivingMessages\)/);
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /userTypedHost\(request\.host, survivingMessages\)/);
+  const save = adapter.slice(adapter.indexOf("await saveStoredChatMessage({"), adapter.indexOf("await createResearchRun({"));
+  assert.match(save, /metadata: \{ \.\.\.storedUserMessage\?\.metadata, \.\.\.userMessage\.metadata\?\.custom \}/);
 });
 
 test("Windows line ends in text from outside make no address the user's own", async () => {

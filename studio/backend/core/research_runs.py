@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import weakref
 from core.training.account_jobs import account_is_retired, account_key, job_accounts
-from utils.account_context import arun_as, current_account, run_as
+from utils.account_context import arun_as, current_account, current_account_id, run_as
 import asyncio
 import hashlib
 import json
@@ -23,6 +23,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from functools import partial
 from itertools import groupby, zip_longest
 from typing import Any, AsyncIterator, Callable, Iterable, NamedTuple
 
@@ -56,7 +57,11 @@ from core.inference.tools import (
     mcp_thread_scope,
     rag_autoinject_reaches_retrieval,
 )
-from core.inference.web_access_policy import check_url_access, website_policy_prompt
+from core.inference.web_access_policy import (
+    check_url_access,
+    hostname_allowed,
+    website_policy_prompt,
+)
 from core.research.parsing import (
     _closing_fence,
     _MAX_PREVIEW_LABELS,
@@ -108,6 +113,7 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
+from state import network_requests
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
@@ -394,6 +400,20 @@ def _extract_text(message: dict) -> str:
 
 def _typed_text(message: dict) -> str:
     return content_to_text(message.get("content")).strip()
+
+
+def _agreed_site(account_id: str, run: dict, refused: list[str], host: str) -> bool:
+    if network_requests.granted(account_id, run["threadId"], host, "clicked"):
+        return True
+    config = run["config"]
+    if "namedSites" in config and not config.get("viaApiKey"):
+        policy = config.get("websitePolicy") or {}
+        if host.removeprefix("www.") in config["namedSites"] or (
+            policy.get("allowedDomains") and hostname_allowed(host, policy)
+        ):
+            return True
+    refused.append(host)
+    return False
 
 
 def _research_question_context(
@@ -1880,6 +1900,15 @@ def _with_partly_read_note(
     return "\n\n".join([report, *notes])
 
 
+def _with_not_opened_note(report: str, sites: list[str]) -> str:
+    if not (report and sites):
+        return report
+    if fence := _closing_fence(report):
+        report += f"\n{fence}"
+    names = ", ".join(map(_as_literal_markdown, dict.fromkeys(sites)))
+    return f"{report}\n\n*Not opened, because of Settings > Security > Website access: {names}*"
+
+
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
     """The notice goes above, since a cut report can end in an unterminated fence."""
     return f"> **{lead}** {notice}\n\n{report.lstrip()}"
@@ -2051,6 +2080,9 @@ class ResearchSupervisor:
         tool_timeout: int,
         website_policy: dict | None,
         unread: dict[str, tuple[int, int]] | None = None,
+        agreed_site: Callable[[list[str], str], bool] | None = None,
+        not_opened: list[str] | None = None,
+        opened: list[str] | None = None,
     ) -> tuple[str, list[str]]:
         cap = max(0, min(limit, _AUTO_SCRAPE_TOP_K))
         if cap <= 0:
@@ -2066,6 +2098,7 @@ class ResearchSupervisor:
             return "", []
         cancel_event = self._cancel_event(run["id"])
         page_outs: list[dict] = [{} for _ in targets]
+        refusals: list[list[str]] = [[] for _ in targets]
         results = await asyncio.gather(
             *(
                 asyncio.to_thread(
@@ -2076,19 +2109,24 @@ class ResearchSupervisor:
                     timeout = tool_timeout,
                     website_policy = website_policy,
                     page_out = page_out,
+                    agreed_site = agreed_site and partial(agreed_site, refused),
                 )
-                for source, page_out in zip(targets, page_outs)
+                for source, page_out, refused in zip(targets, page_outs, refusals)
             ),
             return_exceptions = True,
         )
         pages = []
         fetched = []
         partly_read = {}
-        for source, result, page_out in zip(targets, results, page_outs):
+        for source, result, page_out, refused in zip(targets, results, page_outs, refusals):
             if isinstance(result, BaseException) or not isinstance(result, str):
                 continue
+            if opened is not None and page_out.get("read") and page_out.get("host"):
+                opened.append(page_out["host"])
             body = strip_result_for_model(result, "web_search")
             if is_tool_error(body) and not page_out.get("read"):
+                if not_opened is not None:
+                    not_opened.extend(refused)
                 continue
             body, read_to, total = _page_part(body)
             body = _clean_scraped_text(body)
@@ -3302,6 +3340,9 @@ class ResearchSupervisor:
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
+        agreed_site = partial(_agreed_site, current_account_id(), run)
+        not_opened: list[str] = []
+        opened: set[str] = set()
         changed: dict[tuple[str, str], str] = {}
         made: dict[str, str] = {}
         if not _external_provider_run(_run_inference_request(run)):
@@ -3356,6 +3397,8 @@ class ResearchSupervisor:
             for url, (read_to, total) in (result.get("partlyRead") or {}).items():
                 fetched.add((url, 0))
                 _mark_page_read(unread, url, read_to, total)
+            not_opened.extend(result.get("notOpened") or ())
+            opened.update(result.get("opened") or ())
             if step.get("status") != "completed":
                 step_error = _preferred_step_error(step_error, str(result.get("error") or ""))
                 continue
@@ -3635,6 +3678,8 @@ class ResearchSupervisor:
             mcp_sources = []
             page_part: dict[str, Any] = {}
             page_out: dict[str, Any] = {}
+            refused: list[str] = []
+            read_hosts: list[str] = []
             if action["action"] == "fetch":
                 fetched.add((argument, start))
                 page_part = {"start": start} if start else {}
@@ -3647,7 +3692,12 @@ class ResearchSupervisor:
                     website_policy = website_policy,
                     page_chars = _MAX_STEP_RESULT_CHARS,
                     page_out = page_out,
+                    agreed_site = partial(agreed_site, refused),
                 )
+                if page_out.get("read"):
+                    refused.clear()
+                    if page_out.get("host"):
+                        read_hosts.append(page_out["host"])
                 rag_result = ""
             else:
                 used_queries.add(argument)
@@ -3808,6 +3858,9 @@ class ResearchSupervisor:
                     tool_timeout = tool_timeout,
                     website_policy = website_policy,
                     unread = unread,
+                    agreed_site = agreed_site,
+                    not_opened = refused,
+                    opened = read_hosts,
                 )
                 fetched.update((url, 0) for url in scraped_urls)
                 partly_read = {url: unread[url] for url in scraped_urls if url in unread}
@@ -3856,10 +3909,14 @@ class ResearchSupervisor:
                     else {}
                 ),
                 **page_part,
+                **({"notOpened": refused} if refused else {}),
+                **({"opened": read_hosts} if read_hosts else {}),
                 **({"researchState": research_state} if research_state else {}),
                 # tool_failed too: a tool error that RAG rescued still records why.
                 **({"error": clean_result[:500]} if tool_failed or step_failed else {}),
             }
+            not_opened.extend(refused)
+            opened.update(read_hosts)
             await self._check_active(run["id"])
             written = await asyncio.to_thread(
                 db.upsert_execution_step,
@@ -4419,7 +4476,10 @@ class ResearchSupervisor:
                 and snippet in evidence_text
             )
             return _with_partly_read_note(
-                _validate_report(draft, sources, [*document_sources, *read_whole]),
+                _with_not_opened_note(
+                    _validate_report(draft, sources, [*document_sources, *read_whole]),
+                    [site for site in not_opened if site not in opened],
+                ),
                 sources,
                 unread,
                 *(name for text, name in attachments.items() if text not in attachment_text),

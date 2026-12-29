@@ -5583,6 +5583,7 @@ export function createOpenAIStreamAdapter(
                 : userMessageParentId,
             role: "user",
             content: userMessage.content,
+            metadata: { ...storedUserMessage?.metadata, ...userMessage.metadata?.custom },
             ...(userMessage.attachments?.length
               ? { attachments: userMessage.attachments }
               : {}),
