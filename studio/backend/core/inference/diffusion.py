@@ -801,6 +801,7 @@ from .diffusion_transformer_quant import (
 from .diffusion_native_quant import (
     keep_built_layers_on_card,
     native_quant_reason,
+    drop_dense_file_pages,
     quantise_host_linears_on,
 )
 from utils.paths.path_utils import (
@@ -16039,6 +16040,7 @@ class DiffusionBackend:
                                     with (
                                         int8_text_stream_scope(not keeps_resident),
                                         keep_built_layers_on_card(keeps_resident),
+                                        drop_dense_file_pages(streams_int8),
                                         quantise_host_linears_on(quant_device),
                                     ):
                                         scheme = quantize_transformer(
@@ -16064,6 +16066,8 @@ class DiffusionBackend:
                                     transformer_quant_engaged = cached_scheme
                                 elif engaged and len(engaged) == len(denoisers):
                                     transformer_quant_engaged = engaged[0]
+                                    if streams_int8:
+                                        diffusion_memory.mark_host_int8(pipe)
                                     with int8_text_stream_scope(not keeps_resident):
                                         pending_cache_write = self._save_pipeline_quant_to_cache(
                                             pipe,

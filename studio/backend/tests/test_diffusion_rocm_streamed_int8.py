@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import mmap
+import os
+import sys
+
 import pytest
 
 from core.inference import diffusion_memory as dm
@@ -65,11 +69,81 @@ def test_other_models_keep_the_rule_that_int8_stays_on_the_card(load):  # noqa: 
     assert (status["transformer_quant"], build) == (None, [])
 
 
-def test_only_int8_can_be_page_locked_in_a_pc_with_32_gb(monkeypatch):
-    """The limits of 109 loads on an RX 9060 XT PC with 31 GB of RAM: 7,834 to 23,391 MiB, median 21,986."""
-    monkeypatch.setattr(dm, "_pin_budget_mib", lambda *a, **k: 23_391)
+def _int8_model(layers = 6, width = 1024):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_native_quant as nq
+
+    model = torch.nn.Sequential(
+        *(torch.nn.Linear(width, width, bias = False, dtype = torch.bfloat16) for _ in range(layers))
+    )
+    nq.apply_native_weight_quant(
+        model, nq.NATIVE_INT8, filter_fn = lambda m, _n: hasattr(m, "weight"), act_int8 = True
+    )
+    return model
+
+
+def _pc_with_32_gb(monkeypatch, available):
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 31_415)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: available)
+    monkeypatch.setattr(dm, "_pin_available_mib", lambda mib: mib)
     monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm, "_is_wsl2_nvidia", lambda: False)
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a: True)
+    monkeypatch.setattr(dm.sys, "platform", "linux")
     monkeypatch.delenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", raising = False)
-    assert dm._streamed_pin_plan(25_081, 8_960) == (False, True)
-    assert dm._streamed_pin_plan(13_794, 8_960) == (True, True)
+
+
+def test_int8_built_in_ram_is_page_locked_in_a_pc_with_32_gb(monkeypatch):
+    """The numbers of a load on an RX 9060 XT: the int8 weights already take the RAM their locked copy replaces."""
+    _pc_with_32_gb(monkeypatch, available = 12_240 + 4_712)
+    assert dm._streamed_pin_plan(12_672, 4_128) == (False, True)
+    assert dm._streamed_pin_plan(12_672, 4_128, reclaimable_mib = 12_500) == (True, True)
+    # 16 bits come from a mapped file: nothing to free, and no room.
+    assert dm._streamed_pin_plan(25_081, 4_128) == (False, True)
+
+
+def test_only_int8_layers_in_ordinary_ram_count():
+    torch = pytest.importorskip("torch")
+    model = _int8_model()
+    dense = torch.nn.Linear(1024, 1024)
+    assert dm._host_int8_mib([dense]) == 0
+    assert 6 <= dm._host_int8_mib([model, dense]) <= 7
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "page-cache drop is Linux-only")
+@pytest.mark.parametrize("budget, dropped", [(1, True), (1 << 20, False)])
+def test_the_dense_file_leaves_the_ram_while_int8_is_built(monkeypatch, tmp_path, budget, dropped):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_native_quant as nq
+
+    from .test_background_pin_drops_copied_pages import _fs_drops_pages, _mincore_pages
+
+    if not _fs_drops_pages(tmp_path):
+        pytest.skip("this file system keeps its pages")
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda *a, **k: budget)
+    monkeypatch.setattr(nq._HostLinearMover, "_staging", lambda self, slot, nbytes: None)
+    monkeypatch.setattr(nq._HostLinearMover, "_shared_source", lambda self, tensor: None)
+    width, layers = 2048, 4
+    path = tmp_path / "dense.bin"
+    data = torch.randn(layers, width, width).to(torch.bfloat16)
+    with open(path, "wb") as fh:
+        fh.write(data.view(torch.int16).numpy().tobytes())
+        fh.flush()
+        os.fsync(fh.fileno())
+    storage = torch.UntypedStorage.from_file(str(path), False, data.numel() * 2)
+    mapped = torch.tensor([], dtype = torch.bfloat16).set_(storage).view(layers, width, width)
+    models = []
+    for weights in (mapped, data):
+        model = torch.nn.Sequential(*(torch.nn.Linear(width, width, bias = False) for _ in weights))
+        for layer, weight in zip(model, weights):
+            layer.weight = torch.nn.Parameter(weight, requires_grad = False)
+        with nq.drop_dense_file_pages(weights is mapped), nq.quantise_host_linears_on("cpu"):
+            nq.apply_native_weight_quant(
+                model, nq.NATIVE_INT8, filter_fn = lambda m, _n: hasattr(m, "weight"), act_int8 = True
+            )
+        models.append(model.state_dict())
+    whole = os.path.getsize(path) // mmap.PAGESIZE
+    left = _mincore_pages(str(path))
+    assert left <= whole // 8 if dropped else left >= whole * 0.9
+    assert all(torch.equal(models[0][k], models[1][k]) for k in models[1])
+    assert torch.equal(mapped, data)  # the file is only read again
