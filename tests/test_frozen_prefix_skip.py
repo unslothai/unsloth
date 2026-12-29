@@ -202,7 +202,6 @@ def test_explicit_no_checkpointing_drops_only_the_frozen_lookup_anchor():
     observer.remove()
     assert seen
 
-    # A later Trainer can turn checkpointing on; the first adapter must still train.
     for m in (baseline, model):
         m.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     _assert_same(_step(baseline), _step(model))
@@ -238,7 +237,6 @@ def test_every_frozen_layer_is_skipped_without_checkpointing(monkeypatch):
 
 
 def test_checkpointing_turned_on_by_a_later_pre_hook_keeps_the_adapters():
-    # The kept layers are sized in a pre-hook on the model, which runs after the skip has decided.
     def build(install):
         model = _without_checkpointing(install = install)
         layers = model.base_model.model.model.layers

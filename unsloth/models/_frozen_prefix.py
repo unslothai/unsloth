@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Skip the autograd graph of frozen bottom layers."""
 
 import os
 import weakref
@@ -142,7 +141,6 @@ def _embedding_anchor_dropper(stack):
         # Read again: a later pre-hook (kept layers resized per batch) can turn checkpointing back on.
         if _checkpointed(stack):
             return None
-        # enable_input_require_grads marks the frozen lookup as a leaf even without checkpointing.
         if isinstance(output, torch.Tensor) and output.is_leaf and output.requires_grad:
             return output.detach()
 
@@ -230,7 +228,6 @@ def install_frozen_prefix_skip(model):
                 return None
             if type(embedding) is not nn.Embedding or embedding.weight.requires_grad:
                 return None
-            # A user hook may consume this gradient or supply a differentiable input.
             if (
                 embedding._backward_hooks
                 or embedding._backward_pre_hooks
