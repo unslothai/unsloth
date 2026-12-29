@@ -156,6 +156,16 @@ def _rows_per_program(index):
     return 64 if capability[0] >= 8 else 32 if capability == (7, 5) else 0
 
 
+@functools.lru_cache(maxsize = None)
+def _least_inner_size():
+    """Least inner size of a float32 tl.dot on NVIDIA cards: 16 up to Triton 3.7, 8 from 3.8 on."""
+    try:
+        from triton.backends.nvidia.compiler import min_dot_size
+        return max(8, min_dot_size(None)(tl.float32, tl.float32)[2])
+    except Exception:
+        return 16
+
+
 _TYPES = {torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 
 
@@ -212,8 +222,7 @@ def dora_row_norm(
         block_n = min(block_n, rows)
     out = torch.empty((N,), dtype = dtype, device = device)
     partial = torch.empty((split, N), dtype = torch.float32, device = device) if split > 1 else out
-    # 8: the least inner size of a float32 tl.dot on NVIDIA cards.
-    block_r = min(block_r, max(8, 1 << (R - 1).bit_length()))
+    block_r = min(block_r, max(_least_inner_size(), 1 << (R - 1).bit_length()))
     steps = -(-K // (block_k * split))
     args = (weight, lora_A_weight, lora_B_weight, absmax, code2, absmax2, offset, code, partial)
     constexprs = dict(
