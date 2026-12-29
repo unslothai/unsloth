@@ -64,6 +64,7 @@ export interface MediaViewerActions {
 export interface ViewerEditor {
   read: () => Promise<Blob>;
   galleryId?: string;
+  unsent?: boolean;
   temporaryChat?: string;
   before?: () => Promise<Blob>;
   onEdited: (image: GalleryImage, show: boolean, from: string) => void;
@@ -355,7 +356,7 @@ export function MediaViewer({
     });
   }, [canZoom]);
   const editing = lightbox && media && noun === "image" && itemKey !== undefined ? editor : undefined;
-  const editKey = editing?.galleryId ?? itemKey;
+  const editKey = editing?.unsent ? itemKey : (editing?.galleryId ?? itemKey);
   const tool = useEditSession((state) => (editing ? state.mode : null));
   const shrink = useEditSession((state) => (editing ? state.shrink : 1));
   const rail = lightbox && gallery?.onPick && (gallery.items?.length ?? 0) > 1 ? gallery.items : undefined;

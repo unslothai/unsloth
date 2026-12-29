@@ -214,9 +214,9 @@ import {
 } from "./lib/apply-inference-status-to-store";
 import {
   type ComparePaneKey,
-  useCompareReasoningStore,
   withComparePaneReasoning,
 } from "./stores/compare-reasoning-store";
+import { setCompareThinking } from "./stores/compare-settings-store";
 import {
   resyncInferenceStatusAfterServerModelChange,
   syncModelCapabilities,
@@ -993,7 +993,7 @@ export function SharedComposer({
         ? externalProviders.find((p) => p.id === ext.providerId)
         : undefined;
       if (ext && kimiSearchExcludesThinking(provider?.providerType, ext.modelId)) {
-        useCompareReasoningStore.getState().setChoice(pane, { enabled: !searchOn });
+        setCompareThinking(draftId, pane, { enabled: !searchOn });
       }
     }
   };
@@ -2070,6 +2070,7 @@ export function SharedComposer({
                       ...reasoningCapsFromLoad(resp),
                     },
                     pane,
+                    draftId,
                   ).reasoningEnabled,
                 resp.gguf_variant ?? sel.ggufVariant,
               ),

@@ -1226,6 +1226,13 @@ _decode_graphs.register_attention(LlamaAttention_fast_forward_inference)
 torch_nn_functional_silu = torch.nn.functional.silu
 
 
+def narrow_scratch(scratch, width):
+    """Used up contiguous scratch as [rows, 1, width], rows packed: most 4-bit kernels copy inputs with gaps."""
+    if scratch.shape[1] == 1 and scratch.shape[0] > 1 and scratch.is_contiguous():
+        return scratch.as_strided((scratch.shape[0], 1, width), (width, width, 1))
+    return scratch[:, :, :width]
+
+
 def fast_swiglu_inference(
     self,
     X,
@@ -1248,7 +1255,7 @@ def fast_swiglu_inference(
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
     down = fast_linear_forward(
-        self.down_proj, gate, out = up[:, :, :hd] if up.shape[-1] >= hd else None
+        self.down_proj, gate, out = narrow_scratch(up, hd) if up.shape[-1] >= hd else None
     )
 
     if down_multiplier is not None:

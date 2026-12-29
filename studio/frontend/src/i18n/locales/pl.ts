@@ -1410,6 +1410,7 @@ export const pl = {
     cancel: "Anuluj",
     close: "Zamknij",
     delete: "Usuń",
+    discard: "Odrzuć",
     done: "Gotowe",
     error: "Błąd",
     export: "Eksportuj",
@@ -5139,7 +5140,7 @@ export const pl = {
         sectionTitle: "Kopia zapasowa i przywracanie",
         make: "Utwórz kopię teraz",
         makeDescription: "Zapisuje czaty, przesłane pliki, wyszukiwanie w dokumentach, Bibliotekę i ustawienia w jednym pliku.",
-        makeHint: "Modele, wyniki trenowania, foldery projektów, hasła i logowania nie są uwzględniane.",
+        makeHint: "Modele, wyniki trenowania, foldery projektów, umiejętności będące linkami, zainstalowane pakiety, hasła i logowania nie są uwzględniane.",
         makeAction: "Utwórz kopię",
         running: "Tworzenie kopii… {percent}%",
         checking: "Sprawdzanie… {percent}%",
@@ -5161,7 +5162,7 @@ export const pl = {
         automatic: "Automatyczna",
         restore: "Przywróć",
         restoreTitle: "Przywrócić tę kopię?",
-        restoreDescription: "Zastąpi Twoje czaty, pliki i ustawienia przy następnym uruchomieniu Unsloth. Pliki zostaną przywrócone do domyślnych folderów. Pliki w niestandardowych folderach pozostaną na swoim miejscu.",
+        restoreDescription: "Zastąpi Twoje czaty, pliki i ustawienia przy następnym uruchomieniu Unsloth. Pliki zostaną przywrócone do domyślnych folderów. Pliki w niestandardowych folderach pozostaną na swoim miejscu. Surowsze ograniczenia na tym komputerze, na przykład dotyczące zgód i stron internetowych, pozostaną.",
         pending: "Uruchom ponownie Unsloth, aby przywrócić {name}.",
         cancelRestore: "Anuluj przywracanie",
         restored: "Przywrócono {name}. Twoje wcześniejsze dane są w {folder}. Pliki z niestandardowych folderów nadal się w nich znajdują.",
@@ -5210,6 +5211,11 @@ export const pl = {
         label: "Nigdy nie uruchamiaj narzędzi na tym komputerze",
         description:
           "Jeśli zdalny Unsloth nie może uruchomić narzędzia, wiadomość nie zostanie wysłana.",
+      },
+      holdMcpTools: {
+        label: "Nie zmieniaj listy narzędzi MCP",
+        description:
+          "Dodaje nowo dopasowane narzędzia MCP po Twojej wiadomości, dzięki czemu serwer nie czyta ponownie całego czatu. Wyłącz, jeśli model pomija narzędzia lub wywołuje niewłaściwe.",
       },
       firstTokenWait: {
         useSettings: "Limit z ustawień",
@@ -6984,6 +6990,11 @@ export const pl = {
       knowledgeBaseHint: "Dokumenty, które nowe czaty przeszukują przed odpowiedzią.",
       noKnowledgeBase: "Brak",
       missingKnowledgeBase: "Baza wiedzy, która już nie istnieje",
+      folder: "Folder",
+      folderHint: "Nowe czaty współdzielą pliki, źródła i folder roboczy tego projektu.",
+      noFolder: "Brak",
+      newFolder: "Nowy folder",
+      missingFolder: "Folder, który już nie istnieje",
       replyLanguage: "Język odpowiedzi",
       replyLanguageHint: "Zostaw puste, aby odpowiadać w języku każdej wiadomości.",
       replyLanguagePlaceholder: "Na przykład: hiszpański",
@@ -8772,6 +8783,7 @@ export const pl = {
         "Gdy trwa odpowiedź lub działa kolejka promptów, do kolejki można dodawać tylko prompty tekstowe i gotowe załączniki.",
       modelLoading: "Trwa wczytywanie modelu",
       modelLoadingDescription: "Poczekaj na jego zakończenie albo najpierw je anuluj.",
+      changesKept: "Twoje zmiany dla {model} zostały zachowane i wrócą, gdy go wczytasz.",
       finishDictatingBeforeList: "Zakończ dyktowanie, zanim uruchomisz listę",
       waitForTranscriptionBeforeList:
         "Poczekaj na zakończenie transkrypcji, zanim uruchomisz listę",
@@ -8824,6 +8836,9 @@ export const pl = {
       retrySend: "Spróbuj wysłać ponownie.",
       waitingForResponse: "Oczekiwanie na zakończenie bieżącej odpowiedzi",
       waitingForImages: "Oczekiwanie na upuszczone obrazy",
+      waitingForPhoto: "Przygotowywanie zdjęcia…",
+      editedPhotoNotKept:
+        "Ta przeglądarka nie może zachować edytowanego zdjęcia. Wyślij wiadomość przed ponownym wczytaniem strony albo dołącz zdjęcie ponownie później.",
       waitingForAudio: "Oczekiwanie na upuszczone audio",
       waitingForVideo: "Oczekiwanie na upuszczone wideo",
       waitingForSettings: "Wczytywanie ustawień tego czatu",
@@ -10175,6 +10190,7 @@ export const pl = {
   chatExtras: {
     edits: {
       note: "Na podstawie wywołań edycji w czacie, nie odczytane z dysku",
+      scopeNote: "Pliki edytowane przez ten czat. Pliki zmienione tylko przez polecenia nie są wymienione.",
       filesOne: "1 plik",
       files: "Pliki: {count}",
       added: "Utworzony przez ten czat",
@@ -10200,6 +10216,7 @@ export const pl = {
       filter: "Filtruj pliki",
       noMatch: "Brak pasujących plików",
       binary: "Plik binarny, brak tekstu do porównania",
+      noLines: "Tej zmiany nie można pokazać wiersz po wierszu",
       loadFailed: "Nie udało się wczytać tej zmiany",
       firstFiles: "Wyświetlane pliki: pierwsze {count}",
       onlyRenamed: "Zmieniono tylko nazwę",
@@ -10463,6 +10480,7 @@ export const pl = {
         saved: "Zapisano dla tego modelu",
         unsaved: "Niezapisane zmiany",
         willForget: "Zapisane ustawienia zostaną zapomniane",
+        afterLoad: "Zostanie zapisane po wczytaniu modelu",
       },
     },
     browserUse: {

@@ -969,7 +969,7 @@ test("every export path strips the tokens, not just the clipboard", () => {
   assert.ok(saveSource.length > 0, "saveConversationAsProjectSource moved");
   assert.match(
     saveSource,
-    /stripSearchImageTokens\(messageToMarkdown\(msg\)\)/,
+    /stripSearchImageTokens\(\s*messageToMarkdown\(/,
     "a chat saved as a project source must strip the tokens",
   );
 });

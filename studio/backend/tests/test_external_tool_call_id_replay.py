@@ -44,6 +44,10 @@ def test_minted_frontend_id_is_restored_to_provider_id():
     assert output_id == ORIGINAL
 
 
+def test_an_id_minted_while_a_reload_followed_the_reply_is_restored_too():
+    assert _replayed_ids(f"{MINTED}:17", provider_type = "anthropic") == (ORIGINAL, ORIGINAL)
+
+
 def test_oversized_foreign_id_is_shortened_symmetrically():
     long_id = "x" * 80
     call_id, output_id = _replayed_ids(long_id)

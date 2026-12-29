@@ -1307,6 +1307,7 @@ export const de = {
     cancel: "Abbrechen",
     close: "Schließen",
     delete: "Löschen",
+    discard: "Verwerfen",
     done: "Fertig",
     error: "Fehler",
     export: "Exportieren",
@@ -4874,7 +4875,7 @@ export const de = {
         sectionTitle: "Sichern & Wiederherstellen",
         make: "Jetzt sichern",
         makeDescription: "Speichert Chats, hochgeladene Dateien, die Dokumentensuche, deine Bibliothek und die Einstellungen in einer Datei.",
-        makeHint: "Modelle, Trainingsergebnisse, Projektordner, Passwörter und Anmeldungen sind nicht enthalten.",
+        makeHint: "Modelle, Trainingsergebnisse, Projektordner, verknüpfte Fähigkeiten, installierte Pakete, Passwörter und Anmeldungen sind nicht enthalten.",
         makeAction: "Sichern",
         running: "Wird gesichert… {percent} %",
         checking: "Wird geprüft… {percent} %",
@@ -4896,7 +4897,7 @@ export const de = {
         automatic: "Automatisch",
         restore: "Wiederherstellen",
         restoreTitle: "Diese Sicherung wiederherstellen?",
-        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort.",
+        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort. Strengere Einschränkungen auf diesem Computer, etwa bei Genehmigungen und Websites, bleiben bestehen.",
         pending: "Starte Unsloth neu, um {name} wiederherzustellen.",
         cancelRestore: "Wiederherstellung abbrechen",
         restored: "{name} wurde wiederhergestellt. Deine früheren Daten liegen in {folder}. Dateien aus eigenen Ordnern sind weiterhin dort.",
@@ -5032,6 +5033,11 @@ export const de = {
         label: "Tools nie auf diesem Computer ausführen",
         description:
           "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
+      },
+      holdMcpTools: {
+        label: "MCP-Toolliste unverändert lassen",
+        description:
+          "Fügt neu gefundene MCP-Tools nach deiner Nachricht hinzu, damit der Server nicht den ganzen Chat neu liest. Schalte dies aus, wenn das Modell Tools übersieht oder das falsche aufruft.",
       },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",
@@ -6683,6 +6689,11 @@ export const de = {
       knowledgeBaseHint: "Dokumente, die neue Chats vor dem Antworten durchsuchen.",
       noKnowledgeBase: "Keine",
       missingKnowledgeBase: "Eine Wissensdatenbank, die nicht mehr existiert",
+      folder: "Ordner",
+      folderHint: "Neue Chats teilen sich die Dateien, Quellen und den Arbeitsordner dieses Projekts.",
+      noFolder: "Keiner",
+      newFolder: "Neuer Ordner",
+      missingFolder: "Ein Ordner, der nicht mehr existiert",
       replyLanguage: "Antwortsprache",
       replyLanguageHint: "Leer lassen, um in der Sprache der jeweiligen Nachricht zu antworten.",
       replyLanguagePlaceholder: "Zum Beispiel: Spanisch",
@@ -8405,6 +8416,7 @@ export const de = {
         "Während eine Antwort läuft oder die Warteschlange aktiv ist, können nur Textnachrichten und fertige Anhänge eingereiht werden.",
       modelLoading: "Ein Modell wird geladen",
       modelLoadingDescription: "Warte, bis es fertig ist, oder brich den Ladevorgang zuerst ab.",
+      changesKept: "Deine Änderungen für {model} bleiben erhalten und sind wieder da, wenn du es lädst.",
       finishDictatingBeforeList: "Beende das Diktat, bevor du eine Liste ausführst",
       waitForTranscriptionBeforeList:
         "Warte auf das Ende der Transkription, bevor du eine Liste ausführst",
@@ -8461,6 +8473,9 @@ export const de = {
       retrySend: "Bitte sende die Nachricht erneut.",
       waitingForResponse: "Warten, bis die aktuelle Antwort fertig ist",
       waitingForImages: "Warten auf abgelegte Bilder",
+      waitingForPhoto: "Dein Foto wird vorbereitet…",
+      editedPhotoNotKept:
+        "Dieser Browser kann dein bearbeitetes Foto nicht aufbewahren. Sende die Nachricht, bevor du die Seite neu lädst, oder füge das Foto später erneut an.",
       waitingForAudio: "Warten auf abgelegtes Audio",
       waitingForVideo: "Warten auf abgelegtes Video",
       waitingForSettings: "Einstellungen dieses Chats werden geladen",
@@ -9823,6 +9838,7 @@ export const de = {
   chatExtras: {
     edits: {
       note: "Aus den Bearbeitungsaufrufen des Chats, nicht von der Festplatte gelesen",
+      scopeNote: "Dateien, die dieser Chat bearbeitet hat. Nur durch Befehle geänderte Dateien sind nicht aufgeführt.",
       filesOne: "1 Datei",
       files: "{count} Dateien",
       added: "Von diesem Chat erstellt",
@@ -9848,6 +9864,7 @@ export const de = {
       filter: "Dateien filtern",
       noMatch: "Keine passenden Dateien",
       binary: "Binärdatei, kein Text zum Vergleichen",
+      noLines: "Diese Änderung lässt sich nicht zeilenweise anzeigen",
       loadFailed: "Diese Änderung konnte nicht geladen werden",
       firstFiles: "Die ersten {count} Dateien werden angezeigt",
       onlyRenamed: "Umbenannt, sonst nichts geändert",
@@ -10111,6 +10128,7 @@ export const de = {
         saved: "Für dieses Modell gespeichert",
         unsaved: "Nicht gespeicherte Änderungen",
         willForget: "Gespeicherte Einstellungen werden vergessen",
+        afterLoad: "Wird gespeichert, sobald das Modell geladen ist",
       },
     },
     browserUse: {

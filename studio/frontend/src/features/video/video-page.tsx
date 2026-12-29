@@ -951,7 +951,7 @@ function RecipePopover({
   active: boolean;
 }) {
   // PopoverContent portals to body, escaping the inert page wrapper.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => useCreateView.getState().recipeOpen);
   useEffect(() => {
     if (!active) setOpen(false);
   }, [active]);
@@ -964,6 +964,9 @@ function RecipePopover({
         align="end"
         side="top"
         collisionPadding={12}
+        onFocusOutside={(event) => {
+          if ((event.target as HTMLElement).matches("[role=menu], [role=dialog]")) event.preventDefault();
+        }}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-0 overflow-hidden p-0"
       >
         <div className="shrink-0 border-b border-border/60 px-4 py-2.5">
@@ -1455,6 +1458,10 @@ function VideoGenerator({
   const hostClass = useHostClass(mediaCard);
   const videoModels = useVideoModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
   const [pageMode, setPageMode] = useState<"create" | "restyle" | "train">("create");
+  const recipeOpen = useCreateView((s) => s.recipeOpen);
+  useEffect(() => {
+    if (active && recipeOpen) setPageMode("create");
+  }, [active, recipeOpen]);
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   // Restyle stays mounted: its poll saves finished restyles to the gallery.
