@@ -3600,6 +3600,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "        _unsloth_explicit_max_length = _unsloth_given_max_length\n"
                 "except Exception:\n"
                 "    _unsloth_explicit_max_length = None\n"
+                "_unsloth_vision_max_length = getattr(args, 'max_seq_length', None) or _unsloth_explicit_max_length\n"
             )
             model_length_default = (
                 "min(model.max_seq_length, _unsloth_explicit_max_length) "
@@ -4049,6 +4050,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    if hasattr(args, 'dataset_text_field'): args.dataset_text_field = ''\n"
             "    if hasattr(args, 'dataset_kwargs'): args.dataset_kwargs = {'skip_prepare_dataset': True}\n"
         )
+        if trainer_file == "sft_trainer":
+            # Vision rows skip TRL's preparation, which cuts text rows, so the collator cuts them.
+            data_collator_check += (
+                "    from unsloth.trainer import _collator_within\n"
+                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length)\n"
+            )
         extra_args += data_collator_check
 
         # Preference collators such as DPODataCollatorWithPadding are left alone: they handle their own columns.
