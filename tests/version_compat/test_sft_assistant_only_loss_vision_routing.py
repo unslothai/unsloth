@@ -13,6 +13,7 @@ os.environ.setdefault("ACCELERATE_MIXED_PRECISION", "no")
 
 import functools
 import importlib.util
+import pickle
 import re
 import sys
 from pathlib import Path
@@ -257,28 +258,44 @@ def test_responses_only_does_not_change_another_vision_trainer(tmp_path, from_zo
     collator = (vision_utils if from_zoo else unsloth_trainer).UnslothVisionDataCollator(
         model, processor
     )
+    collator.max_seq_length = 8192
 
-    def trainer(only = False):
+    def trainer(only = False, max_length = None):
+        args = _config(tmp_path, only)
+        args.max_length = max_length
         return SFTTrainer(
             model = model,
             processing_class = processor,
-            args = _config(tmp_path, only),
+            args = args,
             data_collator = collator,
             train_dataset = _vision_rows(),
         )
 
-    full, replies = trainer(), trainer()
+    full, replies = trainer(), trainer(max_length = 4096)
+    # SFTConfig's max_length already gave this trainer a copy, so the mask goes on a copy of a copy.
+    assert (replies.data_collator is collator) == from_zoo
     before = _first_batch(full)["labels"].tolist()
     parts = ("<start_of_turn>user\n", "<start_of_turn>model\n")
     train_on_responses_only(replies, *parts)
     kept = _kept(processor, _first_batch(replies))
     assert "It is red." in kept and "What color is it?" not in kept
     assert _first_batch(full)["labels"].tolist() == before
-    # A setting changed later still reaches the trainers that have their own collator.
     asked = trainer(True)
     collator.pad_to_multiple_of = 512
     for each in (full, replies, asked):
         assert _first_batch(each)["input_ids"].shape[1] == 512
+
+
+def test_a_number_set_on_the_trainers_own_collator_reaches_spawn_workers():
+    from unsloth.trainer import UnslothVisionDataCollator, _own_collator
+
+    collator = UnslothVisionDataCollator(*_load(VLMS[2]), max_seq_length = 2048)
+    own = _own_collator(collator)
+    own.max_seq_length = 4096
+    collator.pad_to_multiple_of = 512
+    own = pickle.loads(pickle.dumps(own))
+    assert own(_vision_rows())["input_ids"].shape[1] == 512
+    assert own.max_seq_length == 4096
 
 
 @pytest.mark.parametrize("max_length", [None, 4096])

@@ -170,7 +170,7 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         collator, seen = self._followed
         settings = _collator_settings(collator)
         for name, value in settings.items():
-            if name not in seen or value is not seen[name]:
+            if name not in seen or not _same_setting(value, seen[name]):
                 setattr(self, name, value)
         self._followed = (collator, settings)
 
@@ -294,6 +294,13 @@ def _collator_settings(collator):
     }
 
 
+def _same_setting(value, seen):
+    # Pickle does not keep the identity of numbers, so spawn workers compare them by value.
+    return value is seen or (
+        type(value) is type(seen) and type(value) in (int, float) and value == seen
+    )
+
+
 def _own_collator(collator):
     # Not copy.copy: a subclass may drop attributes in __copy__ or __getstate__.
     own = object.__new__(type(collator))
@@ -302,7 +309,6 @@ def _own_collator(collator):
             setattr(own, name, getattr(collator, name))
     if hasattr(collator, "__dict__"):
         own.__dict__ = collator.__dict__
-    # unsloth_zoo's own collator can follow too.
     if hasattr(type(own), "_followed") and getattr(own, "_followed", None) is None:
         own._followed = (collator, _collator_settings(collator))
     return own
