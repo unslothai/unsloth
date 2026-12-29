@@ -242,7 +242,8 @@ def test_without_pytorch_a_card_that_holds_the_model_or_cannot_be_read_goes_on(n
     assert v.h3_gguf_host_shortfall(REPO, Q3)
 
 
-def test_a_pc_without_a_card_is_still_priced_for_the_processor(no_torch):
+def test_a_pc_without_a_card_is_still_priced_for_the_processor(no_torch, monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
     no_torch("cpu", ram = 3.0)
     said = _refused_for_the_processor()
     assert "renders on the processor" in said and "PyTorch" not in said
@@ -250,11 +251,14 @@ def test_a_pc_without_a_card_is_still_priced_for_the_processor(no_torch):
     no_torch("cpu")
     assert _refused_for_the_processor() is None
     assert "renders on the processor" in _plan()["memory_notice"]
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert v.h3_gguf_host_fit(REPO, Q3) is None
 
 
 def _vulkan_card(monkeypatch, name, gb, shares_ram):
     from core.inference.llama_cpp import LlamaCppBackend
 
+    monkeypatch.setattr(v, "_h3_vulkan_rows_read", None)
     row = dict(name = name, total_mib = gb * 1024, is_igpu = shares_ram, type_known = True)
     monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda: [row]))
     monkeypatch.delenv(SD_CPP_MMAP_ENV)
@@ -306,12 +310,28 @@ def test_a_vulkan_card_that_cannot_be_read_or_holds_the_model_is_told_nothing(
 
     no_torch("vulkan")
     monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: True)
+    monkeypatch.setattr(v, "_h3_vulkan_rows_read", None)
     monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(list))
     assert v.h3_gguf_host_fit(REPO, Q3) is None
     _vulkan_card(monkeypatch, CARD, 8, False)
     monkeypatch.setattr(host_memory, "host_ram_capacity_mib", lambda: 64 * 1024)
     monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (60 * GIB, 0))
     assert v.h3_gguf_host_fit(REPO, Q3) is None
+
+
+def test_the_card_is_probed_once_and_a_failed_probe_is_asked_again(host, monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _vulkan_card(monkeypatch, CARD, 8, False)
+    row, answers, asked = LlamaCppBackend._run_vulkan_probe(), [[]], []
+
+    def probe():
+        asked.append(1)
+        return answers.pop() if answers else row
+
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(probe))
+    assert v._h3_vulkan_rows() == [] and v._h3_vulkan_rows() == row == v._h3_vulkan_rows()
+    assert len(asked) == 2
 
 
 @pytest.mark.parametrize(

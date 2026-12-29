@@ -2000,11 +2000,27 @@ class _H3VulkanCard(NamedTuple):
     total_bytes: int
 
 
+_H3_VULKAN_ROWS_TTL_S = 60.0
+_h3_vulkan_rows_read: Optional[tuple[float, list[dict]]] = None
+
+
+def _h3_vulkan_rows() -> list[dict]:
+    """One probe process serves the default file, the plan and the load; a failed probe is asked again."""
+    global _h3_vulkan_rows_read
+    from .llama_cpp import LlamaCppBackend
+
+    read = _h3_vulkan_rows_read
+    if read and time.monotonic() - read[0] < _H3_VULKAN_ROWS_TTL_S:
+        return read[1]
+    rows = [row for row in LlamaCppBackend._run_vulkan_probe() if row["type_known"]]
+    _h3_vulkan_rows_read = (time.monotonic(), rows) if rows else None
+    return rows
+
+
 def _h3_vulkan_card() -> Optional[_H3VulkanCard]:
     """The card a load would use, read before it; never waits for an install. None: cannot be read."""
     try:
         from . import sd_cpp_backend as sd
-        from .llama_cpp import LlamaCppBackend
         from .sd_cpp_args import gpu_offload_maps_weights, offload_flags, vulkan_pageable_offload
         from .sd_cpp_engine import find_sd_cpp_binary
         from .video_minimax_h3 import vulkan_device_is_amd
@@ -2013,7 +2029,7 @@ def _h3_vulkan_card() -> Optional[_H3VulkanCard]:
         binary = find_sd_cpp_binary()
         if binary and not sd.is_managed_binary(binary):
             return None
-        rows = [row for row in LlamaCppBackend._run_vulkan_probe() if row["type_known"]]
+        rows = _h3_vulkan_rows()
         row = next((row for row in rows if not row["is_igpu"]), rows[0] if rows else None)
         ours = binary and sd._installed_accelerator_of(binary) == "vulkan"
         if not ours or sd._tree_installing:
@@ -2159,10 +2175,10 @@ def _h3_no_gpu_package_notice(fam: Any, gpu_ordinal: Optional[int] = None) -> Op
     )
 
 
-def _h3_processor_refusal() -> Optional[str]:
+def _h3_processor_refusal(release_gb: float = 0.0) -> Optional[str]:
     from .video_cpu_host import cpu_video_host_shortfall
     fam = detect_video_family("MiniMax-H3", "minimax-h3")
-    return cpu_video_host_shortfall(fam, model_kind = "gguf")
+    return cpu_video_host_shortfall(fam, model_kind = "gguf", release_gb = release_gb)
 
 
 def _h3_processor_fit(refuse: bool = True, hint: str = "") -> Any:
@@ -2231,7 +2247,12 @@ def h3_gguf_host_fit(
             target = video_sd_cpp.h3_target(target)
         torchless = target.backend == "cpu" and h3_gguf_takes_vulkan_card(repo_id, gguf_filename)
         binary = find_sd_cpp_binary()
-        if not torchless and target.device == "cpu" and (not binary or is_managed_binary(binary)):
+        if (
+            not torchless
+            and target.device == "cpu"
+            and sys.platform != "darwin"
+            and (not binary or is_managed_binary(binary))
+        ):
             # No room there is refused before this check.
             return _h3_processor_fit(refuse = False)
         if not torchless and (
@@ -11250,7 +11271,8 @@ class VideoBackend:
         selected_card = selected_card_identity(gpu_ordinal)
 
         def on_processor(why: str) -> None:
-            if refusal := _h3_processor_refusal():
+            # The outgoing model is unloaded only at commit.
+            if refusal := _h3_processor_refusal(_resident_video_cpu_release_gb()):
                 raise RuntimeError(refusal)
             logger.warning("video.h3_vulkan_card: rendering on the processor: %s", why)
             self._run_load_h3_native(

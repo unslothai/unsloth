@@ -121,6 +121,8 @@ def _h3_larger_file_fits() -> bool:
 
 def _h3_larger_file_fits_vulkan(ram: float) -> bool:
     """A Radeon that PyTorch does not drive, or without PyTorch."""
+    if ram < _H3_LARGER_MAPPED_RAM_GIB:
+        return False
     from .video import _h3_vulkan_card
 
     card = _h3_vulkan_card()
@@ -130,7 +132,7 @@ def _h3_larger_file_fits_vulkan(ram: float) -> bool:
         return ram >= _H3_LARGER_SHARED_RAM_GIB
     if card.total_bytes < _H3_LARGER_CARD_GIB * 1024**3:
         return False
-    return ram >= _H3_LARGER_RAM_GIB or (ram >= _H3_LARGER_MAPPED_RAM_GIB and card.maps)
+    return ram >= _H3_LARGER_RAM_GIB or card.maps
 
 
 def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
