@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm reports the gfx version as the compute capability: a Radeon's 9, 10 and 12 are not Hopper and Blackwell."""
-
 import os
 import pathlib
 import subprocess

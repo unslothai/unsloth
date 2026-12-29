@@ -9641,7 +9641,7 @@ def check_vllm_torch_sm100_compatibility():
     try:
         import torch
 
-        # ROCm: the capability is the gfx version, so an RX 6000 or a Ryzen's built-in graphics is (10, 3).
+        # ROCm capabilities are gfx versions: RDNA2 (gfx103x) reads as (10, 3), which matches SM100.
         if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return
 
