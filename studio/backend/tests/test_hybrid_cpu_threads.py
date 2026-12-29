@@ -264,7 +264,6 @@ def test_a_saved_former_count_is_planned_as_auto_did_with_it(monkeypatch, tmp_pa
     for args in (None, ["-t", "6"], ["-t", "8"], ["-tb", "4"], ["-t", "4", "-t", "6"]):
         assert former(args) is None
     monkeypatch.setattr(llama_cpp._AS_AUTO_PLAN, "threads", 4)
-    # Also where llama.cpp would count 8 by itself.
     assert _hybrid_cpu_default_threads(lib_dir) == 4
     assert llama_cpp._server_thread_count() == 4
     assert not llama_cpp._threads_set_by_user(["llama-server", "--threads", "4"])

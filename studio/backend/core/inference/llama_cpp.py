@@ -848,7 +848,7 @@ class _AsAutoState(threading.local):
     held = None  # log lines of a plan that may still be replaced
     silent = False  # a trial: nothing is started, written, fetched or said
     cards = None  # what the user's own plan read of the cards, for the trials
-    threads = None  # see _former_auto_threads
+    threads = None
 
 
 _AS_AUTO_PLAN = _AsAutoState()
@@ -8955,7 +8955,7 @@ def _cpu_restricted() -> bool:
 
 
 def _former_auto_threads(args: Optional[Iterable[str]]) -> Optional[int]:
-    """The count Auto used before #28051, if the user saved it: the load then plans as Auto did with it."""
+    """The count Auto used before #28051, if the user saved it."""
     typed = _last_flag_value(args or (), _THREAD_OVERRIDE_FLAGS)
     if typed is None or _cpu_restricted() or not _halved_p_cores():
         return None
@@ -64696,7 +64696,6 @@ class LlamaCppBackend:
                     and (
                         explicit_ctx
                         or not (_lend_args := args_that_plan(extra_args))
-                        # -tb, -td or -tbd alone with the count from before #28051; -t: _former_auto_threads.
                         or (
                             _lend_old_counts := (
                                 _env_switch(os.environ, "UNSLOTH_QWEN4_LEND_THREADS", True)
