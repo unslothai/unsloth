@@ -43,9 +43,10 @@ _WINDOWS_RESERVED = re.compile(
 # Packages are built for one system, so a restored skill installs its own again.
 _PACKAGES = {"node_modules", "__pycache__"}
 _SIGN_IN_FILE = re.compile(
-    r"(auth|client_secret.*|cookies?|credentials?|secrets?|service[-_]account.*|token)\.json"
+    r"(auth|client_secret.*|cookies?|(application_default_)?credentials?|secrets?|token)\.json"
+    r"|(service[-_]account.*|serviceaccount([-_]?key)?)\.json"
     r"|(cookies?|credentials?|secrets?|token)(\.(txt|toml|ya?ml))?"
-    r"|id_(rsa|dsa|ecdsa|ed25519)|_?netrc|.*\.(env|p12|pfx|ppk|jks|keystore)",
+    r"|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|_?netrc|.*\.(env|p12|pfx|ppk|jks|keystore)",
     re.IGNORECASE,
 )
 
