@@ -94,35 +94,32 @@ def test_lora_init_uses_the_requested_seed(peft_calls, branch):
     assert [c["random_state"] for c in peft_calls] == [42]
 
 
+_DEFAULT_TARGETS = list(tmod._STUDIO_DEFAULT_TARGETS)
+
+
 @pytest.mark.parametrize(
-    "requested, expected",
+    "kwargs, expected",
     [
-        (None, None),
-        ([], None),
-        (list(tmod._STUDIO_DEFAULT_TARGETS), None),
-        (list(reversed(tmod._STUDIO_DEFAULT_TARGETS)), None),
-        (["q_proj", "v_proj"], ["q_proj", "v_proj"]),
-        (["all-linear"], "all-linear"),
+        ({}, None),
+        ({"target_modules": []}, None),
+        ({"auto_vision_targets": True, "target_modules": _DEFAULT_TARGETS}, None),
+        ({"auto_vision_targets": True, "target_modules": _DEFAULT_TARGETS[::-1]}, None),
+        ({"auto_vision_targets": True, "target_modules": ["q_proj"]}, ["q_proj"]),
+        ({"auto_vision_targets": True, "target_modules": ["all-linear"]}, "all-linear"),
+        ({"auto_vision_targets": False}, _DEFAULT_TARGETS),
+        ({"target_modules": _DEFAULT_TARGETS}, _DEFAULT_TARGETS),
     ],
 )
-def test_vision_lora_targets(peft_calls, requested, expected):
+def test_vision_lora_targets(peft_calls, kwargs, expected):
     t = tmod.UnslothTrainer()
     t.is_vlm = True
     t.model = types.SimpleNamespace(config = types.SimpleNamespace())
 
-    assert t.prepare_model_for_training(target_modules = requested, finetune_mlp_modules = False)
+    assert t.prepare_model_for_training(finetune_mlp_modules = False, **kwargs)
     (call,) = peft_calls
     assert call["target_modules"] == expected
     assert call["finetune_vision_layers"] is True
     assert call["finetune_mlp_modules"] is False
-
-
-def test_legacy_vision_resume_keeps_the_original_adapter_layout(peft_calls):
-    t = tmod.UnslothTrainer()
-    t.is_vlm = True
-    t.model = types.SimpleNamespace(config = types.SimpleNamespace())
-    assert t.prepare_model_for_training(auto_vision_targets = False)
-    assert peft_calls[0]["target_modules"] == list(tmod._STUDIO_DEFAULT_TARGETS)
 
 
 @pytest.mark.parametrize("checkpointing", ["none", "unsloth"])

@@ -2561,7 +2561,7 @@ class UnslothTrainer:
         modules_to_save: list = None,
         random_state: int = 3407,
         use_pissa: bool = False,
-        auto_vision_targets: bool = True,
+        auto_vision_targets: bool | None = None,
     ) -> bool:
         try:
             if self.model is None:
@@ -2642,7 +2642,9 @@ class UnslothTrainer:
                     use_pissa = use_pissa,
                 )
 
-            # LoRA/QLoRA. "all-linear" is a PEFT keyword targeting every linear layer.
+            # The CLI, unlike Studio, only sends a list for an explicit selection.
+            if auto_vision_targets is None:
+                auto_vision_targets = not target_modules
             if isinstance(target_modules, list) and "all-linear" in target_modules:
                 if len(target_modules) == 1:
                     target_modules = "all-linear"
