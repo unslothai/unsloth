@@ -274,6 +274,7 @@ test("a chat of a connected model opened while Studio looks for a running one do
   const scope = {
     useChatRuntimeStore: store,
     isExternalModelId,
+    // What it does today when any model gets selected before the server has answered.
     autoLoadSmallestModel: async (options: { skipAdoptServerModel?: boolean }) => {
       if (options.skipAdoptServerModel) loads += 1;
       else connectedSelected();
