@@ -6,6 +6,7 @@ import ctypes
 import functools
 import math
 import os
+import sys
 import threading
 
 import torch
@@ -282,13 +283,29 @@ def _balanced(rows, blocks, N, K, rank_tiles, processors):
     return best[1]
 
 
+def _stand_in():
+    """Without the bitsandbytes package our stand-in answers to its name."""
+    return bool(getattr(sys.modules.get("bitsandbytes"), "__unsloth_shim__", False))
+
+
+def _many_rows(rows):
+    """T4 without bitsandbytes, the base alone, 33 to 128 rows: up to 64 rows share an unpacked weight.
+    Heights 5, 6 and 8 only: fewer kernels."""
+    tall = -(rows // (rows // -8))
+    return (4 if tall == 5 else 2), 4, 0, 0, tall + (tall == 7)
+
+
 @functools.lru_cache(maxsize = 4096)
 def _layout(M, N, K, rank_tiles, capability, processors):
     """((column tiles, splits of K, read ahead, X @ A before, tiles of 8 rows), blocks of rows) for one shape."""
     rows = -(M // -8)
     blocks = -(rows // -4)
-    if capability >= 80:
+    if capability == 80 and rows > 8 and rank_tiles == 0:
+        config = 2, 8, 0, 0, -(rows // -blocks)  # A100: fewer, taller blocks than _balanced takes
+    elif capability >= 80:
         config = _balanced(rows, blocks, N, K, rank_tiles, processors)
+    elif 4 < rows <= 16 and rank_tiles == 0 and K > 1024 and _stand_in():
+        config = _many_rows(rows)
     else:
         config = *_config(N, K), -(rows // -blocks)
     tiles, split, ahead, before, tall = config

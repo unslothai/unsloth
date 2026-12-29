@@ -3,6 +3,7 @@
 
 import type { ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react";
 
+import { withoutClaudeSteps } from "../claude-steps";
 import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import {
@@ -15,6 +16,7 @@ import {
   orderParentsFirst,
   resolveSavedBranchHead,
 } from "./message-order";
+import { sameJson } from "./json-values";
 import { revisionOf, withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
@@ -48,9 +50,10 @@ function savedReplyStatistics(metadata: Record<string, unknown> | undefined): Re
   );
 }
 
-function contentProjectionKey(content: unknown): string {
-  const { raw, carried } = generationRawContent(content);
-  return `${raw}\0${JSON.stringify(carried)}`;
+function sameProjection(a: unknown, b: unknown): boolean {
+  const left = generationRawContent(a);
+  const right = generationRawContent(b);
+  return left.raw === right.raw && sameJson(left.carried, right.carried);
 }
 
 function runtimeCustom(
@@ -102,10 +105,8 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
   }
 
   if (storedRevision > runtimeRevision) return true;
-  const storedKey = contentProjectionKey(stored.content);
-  const runtimeKey = contentProjectionKey(runtime.content);
   return (
-    storedKey !== runtimeKey ||
+    !sameProjection(stored.content, runtime.content) ||
     readIncompleteInfo({ custom: storedMeta })?.reason !==
       readIncompleteInfo({ custom: runtimeMeta })?.reason
   );
@@ -139,10 +140,9 @@ export function reconcileOrdinarySavedMessagesInExport(
     const imported = edited
       ? stored.content
       : recoveredContentToImport(item.message.content, stored.content);
-    const runtimeKey = contentProjectionKey(item.message.content);
     if (
       imported === item.message.content &&
-      contentProjectionKey(stored.content) !== runtimeKey
+      !sameProjection(stored.content, item.message.content)
     ) {
       // The stored snapshot is behind the view; keep the newer reply and status.
       return item;
@@ -150,26 +150,29 @@ export function reconcileOrdinarySavedMessagesInExport(
 
     const incomplete = readIncompleteInfo({ custom: stored.metadata });
     const statusChanged = incomplete?.reason !== readIncompleteInfo({ custom })?.reason;
-    if (!edited && !statusChanged && contentProjectionKey(imported) === runtimeKey) {
+    if (!edited && !statusChanged && sameProjection(imported, item.message.content)) {
       return item;
     }
 
     changed = true;
     const savedReplay = stored.metadata?.geminiContinuationReplay;
+    const savedSteps = stored.metadata?.claudeSteps;
     const statistics = savedReplyStatistics(stored.metadata);
     const nextCustom = {
       ...custom,
       ...statistics,
       ...(statusChanged && { incomplete: incomplete ?? undefined }),
       ...(edited && { revision: storedRevision }),
+      ...(edited && savedSteps !== undefined && { claudeSteps: savedSteps }),
       ...(edited && savedReplay !== undefined && { geminiContinuationReplay: savedReplay }),
     };
     const status = restoredAssistantStatus({ custom: nextCustom });
-    const metadata = {
+    const nextMetadata = {
       ...item.message.metadata,
       custom: nextCustom,
       ...(statistics.timing ? { timing: statistics.timing } : {}),
     };
+    const metadata = edited && savedSteps === undefined ? withoutClaudeSteps(nextMetadata) : nextMetadata;
     return {
       ...item,
       message: {
@@ -321,7 +324,7 @@ export function reconcileOrdinarySavedMessagesInView(
     // A read begun mid-run predates its final save; the idle-gated watcher re-reads after.
     runningAtRead?: boolean;
   },
-): boolean {
+): boolean | undefined {
   if (options.runningAtRead || view.threadListItem().getState().remoteId !== threadId) {
     return false;
   }
@@ -369,7 +372,7 @@ export function reconcileOrdinarySavedMessagesInView(
     thread.import(regrown ?? topology ?? extended ?? patched);
     return true;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

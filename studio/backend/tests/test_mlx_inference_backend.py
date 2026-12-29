@@ -105,7 +105,10 @@ def mlx_inference_patches(monkeypatch, native_vlm_generation_context):
     module.inference_scopes = _stub_inference_scopes(module)
     module.__getattr__ = _neutral_zoo_helper
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.inference", module)
-    return module
+    _Undecided.used.clear()
+    yield module
+    used = sorted(set(_Undecided.used))
+    assert not used, f"this test used zoo's {used}: choose their answers in NEUTRAL_PLAIN_HELPERS"
 
 
 def _neutral_scope(
@@ -219,11 +222,57 @@ def _own_nodes(function):
             pending.extend(ast.iter_child_nodes(node))
 
 
+class _Undecided:
+    """A zoo name whose answer a person must pick: it imports, but any use of it fails the test."""
+
+    used: "list[str]" = []
+
+    def __init__(self, name):
+        object.__setattr__(self, "name", name)
+
+    def _use(self, *_args, **_kwargs):
+        self.used.append(self.name)
+        raise NotImplementedError(f"the stand-in has no answer for zoo's {self.name}")
+
+    def __getattr__(self, attribute):
+        if attribute.startswith("__"):
+            raise AttributeError(attribute)
+        self._use()
+
+
+# Python looks these up on the class, and one that is missing raises a TypeError that nobody records.
+for _operator in (
+    "call setattr delattr bool hash enter exit iter next len contains getitem setitem delitem "
+    "instancecheck subclasscheck index int float round eq ne lt le gt ge neg pos abs invert "
+    "add sub mul matmul truediv floordiv mod divmod pow lshift rshift and or xor "
+    "radd rsub rmul rmatmul rtruediv rfloordiv rmod rdivmod rpow rlshift rrshift rand ror rxor"
+).split():
+    setattr(_Undecided, f"__{_operator}__", _Undecided._use)
+
+
+def _names_bound(node):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return [alias.asname or alias.name.split(".")[0] for alias in node.names]
+    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+    return [t.id for t in targets if isinstance(t, ast.Name)]
+
+
 @functools.lru_cache(maxsize = 4)
 def _zoo_private_answers(inference_py):
-    """Do-nothing answers for zoo's private helpers that its source settles: a scope, or None where zoo itself returns it."""
-    answers = {}
-    for node in ast.parse(Path(inference_py).read_text(encoding = "utf-8")).body:
+    """Answers for zoo's private names: a scope, None where zoo itself returns it, or a plain constant.
+    Every other name is _Undecided."""
+    tree = ast.parse(Path(inference_py).read_text(encoding = "utf-8"))
+    answers = {
+        name: _Undecided(name)
+        for node in _own_nodes(tree)
+        for name in _names_bound(node)
+        if name.startswith("_") and not name.startswith("__")
+    }
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            answers.update((n, node.value.value) for n in _names_bound(node) if n in answers)
         if not isinstance(node, ast.FunctionDef) or not node.name.startswith("_"):
             continue
         if any(ast.unparse(d).endswith("contextmanager") for d in node.decorator_list):
@@ -246,19 +295,17 @@ def _zoo_mlx_folder():
     return Path(next(iter(spec.submodule_search_locations))) / "mlx"
 
 
-def _zoo_private_answer(name):
+def _zoo_answers():
     folder = _zoo_mlx_folder()
     if folder is None or not (folder / "inference.py").is_file():
-        return None
-    return _zoo_private_answers(str(folder / "inference.py")).get(name)
+        return {}
+    return _zoo_private_answers(str(folder / "inference.py"))
 
 
 def _neutral_zoo_helper(name):
     """fused_*, inference_scopes and warm_inference raise, so a test that deletes one still sees it missing."""
-    if name.startswith("_") and not name.startswith("__"):
-        answer = _zoo_private_answer(name)
-        if answer is not None:
-            return answer
+    if name.startswith("_") and not name.startswith("__") and name in _zoo_answers():
+        return _zoo_answers()[name]
     if (
         name.startswith("_")
         or name.startswith("fused_")
@@ -1005,11 +1052,54 @@ def test_a_private_zoo_helper_is_answered_only_where_its_source_settles_the_answ
         "def _declines(x):\n    if x:\n        return None\n    return x\n"
         "def _always(x):\n    def inner():\n        return None\n    return inner\n"
         "def _checks(x):\n    return False\n"
-        "_TABLE = {}\n",
+        "_TABLE = {}\n_ROWS = 17\n_UNSET = None\n"
+        "class _Request:\n    pass\n"
+        "try:\n    _fast = make()\nexcept Exception:\n    _fast = None\n",
         encoding = "utf-8",
     )
-    # _always, _checks and _TABLE need a person to pick the answer.
-    assert _zoo_private_answers(str(source)) == {"_scope": _neutral_scope, "_declines": _no_replay}
+    answers = dict(_zoo_private_answers(str(source)))
+    undecided = {name for name, answer in answers.items() if isinstance(answer, _Undecided)}
+    assert undecided == {"_always", "_checks", "_TABLE", "_Request", "_fast"}
+    assert {name: answers[name] for name in answers.keys() - undecided} == {
+        "_scope": _neutral_scope,
+        "_declines": _no_replay,
+        "_ROWS": 17,
+        "_UNSET": None,
+    }
+
+
+def _enter(scope):
+    with scope:
+        pass
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda x: x(),
+        lambda x: x.lane,
+        lambda x: setattr(x, "lane", 1),
+        lambda x: bool(x),
+        lambda x: 3 >= x,
+        lambda x: 1 + x,
+        lambda x: x == 3,
+        lambda x: isinstance(3, x),
+        lambda x: x["key"],
+        lambda x: list(x),
+        lambda x: _enter(x),
+        lambda x: issubclass(int, x),
+        lambda x: 1 | x,
+        lambda x: -x,
+        lambda x: {}.get(x),
+    ],
+)
+def test_a_zoo_name_without_an_answer_imports_but_no_use_of_it_goes_unseen(use):
+    name = _Undecided("_new_in_zoo")
+    with pytest.raises(NotImplementedError, match = "_new_in_zoo"):
+        use(name)
+    # The fixture reads this list, so a use that Studio's fallback swallows fails the test too.
+    assert _Undecided.used == ["_new_in_zoo"]
+    _Undecided.used.clear()
 
 
 def test_the_answers_read_from_zoo_agree_with_the_ones_chosen_by_hand():
@@ -1018,8 +1108,9 @@ def test_the_answers_read_from_zoo_agree_with_the_ones_chosen_by_hand():
         pytest.skip("unsloth_zoo source is not available")
     read = _zoo_private_answers(str(root / "inference.py"))
     chosen = {**PLAIN_HELPERS, **NEUTRAL_PLAIN_HELPERS, **PRIVATE_SCOPES}
-    assert {n: a for n, a in read.items() if n in chosen} == {
-        n: chosen[n] for n in read if n in chosen
+    settled = [n for n, a in read.items() if a is _neutral_scope or a is _no_replay]
+    assert {n: read[n] for n in settled if n in chosen} == {
+        n: chosen[n] for n in settled if n in chosen
     }
 
 
@@ -1053,6 +1144,8 @@ def test_the_stub_accepts_every_call_zoo_makes_to_an_inference_helper(mlx_infere
         args = [object() for _ in call.args]
         kwargs = {kw.arg: object() for kw in call.keywords if kw.arg}
         helper = getattr(mlx_inference_patches, call.func.id)
+        if isinstance(helper, _Undecided):
+            continue
         plain = call.func.id in PLAIN_HELPERS or call.func.id in NEUTRAL_PLAIN_HELPERS
         if plain or helper is _no_replay:
             helper(*args, **kwargs)

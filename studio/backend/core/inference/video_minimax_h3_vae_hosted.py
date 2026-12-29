@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 H3_HOSTED_VAE_ENV = "UNSLOTH_H3_HOSTED_VAE"
 # File size and tensor_digest of the hosted file.
 _BYTES = 5_207_808_496
@@ -239,9 +241,11 @@ def load_h3_hosted_vae(
         state = {}
         with safe_open(path, framework = "pt", **_reader(path)) as stored:
             for native in stored.keys():
+                raise_if_load_stopped()
                 for key, parts in h3_native_vae_parts(
                     {native: stored.get_tensor(native)}, heads
                 ).items():
+                    raise_if_load_stopped()
                     # diffusers' own rule for _keep_in_fp32_modules
                     to = torch.float32 if pinned.intersection(key.split(".")) else dtype
                     state[key] = _join(parts, to, empty)
@@ -252,11 +256,13 @@ def load_h3_hosted_vae(
         try:
             state = read(_PinnedRoom().empty)
         except RuntimeError as exc:  # the driver refused the memory
+            raise_if_load_stopped()
             if logger is not None:
                 logger.warning("video.h3_hosted_vae: read into ordinary RAM: %s", exc)
             in_pinned = False
     if not in_pinned:
         state = read()
+    raise_if_load_stopped()
     vae.load_state_dict(state, strict = True, assign = True)
     vae.requires_grad_(False)
     vae.eval()
