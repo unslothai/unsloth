@@ -169,6 +169,8 @@ import {
 } from "../model-config/resident-memory-request";
 import { useMemoryEstimate } from "../hooks/use-memory-estimate";
 import { ModelGenerationDefaults } from "./model-generation-defaults";
+import { ModelInfo } from "./model-info";
+import { hubRepoIdFor } from "./model-info-facts";
 import { usePrefillOptionAvailable } from "../hooks/use-int8-prefill-available";
 import {
   fetchLoadModelOverride,
@@ -1345,6 +1347,7 @@ function AdvancedSettingsToggle({
   hint?: string;
 }) {
   const t = useT();
+  const shownHint = label === undefined ? t("modelConfigPage.advanced.hint") : hint;
   return (
     <div className={ROW_CLASS}>
       <div className="flex min-w-0 items-center gap-1.5">
@@ -1361,9 +1364,7 @@ function AdvancedSettingsToggle({
             className={checked ? "size-3.5 shrink-0 transition-transform" : "size-3.5 shrink-0 -rotate-90 transition-transform rtl:rotate-90"}
           />
         </button>
-        <InfoHint>
-          {hint ?? t("modelConfigPage.advanced.hint")}
-        </InfoHint>
+        {shownHint ? <InfoHint>{shownHint}</InfoHint> : null}
       </div>
     </div>
   );
@@ -3532,6 +3533,8 @@ export function ModelConfigPage({
   const showAdvanced = advancedExpanded && !onManagedEngine;
   // Open where the page only saves (the Hub's model defaults), closed in the picker.
   const [samplingExpanded, setSamplingExpanded] = useState(saveOnly);
+  const [infoExpanded, setInfoExpanded] = useState(false);
+  const infoRepoId = hubRepoIdFor(target.id);
   const samplingCheckpointIds = useMemo(
     () => [...new Set([target.configId ?? target.id, target.id])],
     [target.configId, target.id],
@@ -5198,6 +5201,16 @@ export function ModelConfigPage({
                 variant={target.ggufVariant}
               />
             )}
+          </>
+        )}
+        {infoRepoId && (
+          <>
+            <AdvancedSettingsToggle
+              checked={infoExpanded}
+              onCheckedChange={setInfoExpanded}
+              label={t("runSettings.sections.information")}
+            />
+            {infoExpanded && <ModelInfo repoId={infoRepoId} />}
           </>
         )}
       </div>

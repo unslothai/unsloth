@@ -28,8 +28,6 @@ import {
   modelConfigTarget,
   residentModelConfigTarget,
   settingsKeyedPick,
-  ModelInfo,
-  hubRepoIdFor,
   useActiveModelConfig,
   useModelConfigHandoffStore,
   pinnedReasoningEffort,
@@ -5771,11 +5769,6 @@ export function ChatPage({
       </Tooltip>
     ) : null;
 
-  const modelInfoRepoId =
-    view.mode !== "compare" && activeModelConfig && !modelLoading
-      ? hubRepoIdFor(inferenceCheckpoint)
-      : null;
-
   return (
     <ChatActiveContext.Provider value={active}>
     <ChatComposerFocusableContext.Provider
@@ -6193,9 +6186,6 @@ export function ChatPage({
               onEdit={editRunSettings}
             />
           ) : null
-        }
-        modelInfo={
-          modelInfoRepoId ? <ModelInfo repoId={modelInfoRepoId} /> : null
         }
         isExternalModel={isExternalModel}
         providerCapabilities={activeProviderCapabilities}

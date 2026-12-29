@@ -60,21 +60,13 @@ test("only Hub repos are looked up: snapshot paths map back, other local paths d
   assert.equal(hubRepoIdFor("C:\\models\\my-finetune.gguf"), null);
 });
 
-test("Information is the last settings section, collapsed by default, for the loaded Hub model", () => {
-  const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
-  const info = sheet.indexOf(
-    '<CollapsibleSection label={t("runSettings.sections.information")} stateKey="Information">{modelInfo}</CollapsibleSection>',
-  );
-  assert.ok(info > 0, "Information section rendered");
-  assert.equal(
-    sheet.indexOf("<CollapsibleSection", info + 1),
-    -1,
-    "nothing after it",
-  );
-  const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /\? hubRepoIdFor\(inferenceCheckpoint\)\n\s*: null;/);
-  assert.match(
-    page,
-    /modelInfoRepoId \? <ModelInfo repoId=\{modelInfoRepoId\} \/> : null/,
-  );
+test("Information is Run settings' last section, collapsed, for any Hub model; the sidebar has none", () => {
+  const page = readSrc("features/model-picker/components/model-config-page.tsx");
+  assert.match(page, /const \[infoExpanded, setInfoExpanded\] = useState\(false\);\s*const infoRepoId = hubRepoIdFor\(target\.id\);/);
+  const info = page.indexOf('label={t("runSettings.sections.information")}');
+  assert.ok(info > page.indexOf('label={t("runSettings.sections.sampling")}'), "after Sampling");
+  assert.match(page.slice(info), /^[^]*?\{infoExpanded && <ModelInfo repoId=\{infoRepoId\} \/>\}/);
+  assert.equal(page.indexOf("<AdvancedSettingsToggle", info), -1, "nothing after it");
+  assert.doesNotMatch(readSrc("features/chat/chat-settings-sheet.tsx"), /sections\.information|modelInfo/);
+  assert.doesNotMatch(readSrc("features/chat/chat-page.tsx"), /<ModelInfo|modelInfoRepoId/);
 });

@@ -299,7 +299,6 @@ interface ChatSettingsPanelProps {
   actionsAfter?: ReactNode;
   modelConfig?: ReactNode;
   /** Rendered last, collapsed by default. */
-  modelInfo?: ReactNode;
   isExternalModel?: boolean;
   providerCapabilities?: ProviderCapabilities | null;
   activeExternalProvider?: ExternalProviderConfig | null;
@@ -366,7 +365,6 @@ export function ChatSettingsPanel({
   actionsBefore = null,
   actionsAfter = null,
   modelConfig = null,
-  modelInfo = null,
   isExternalModel = false,
   providerCapabilities = null,
   activeExternalProvider = null,
@@ -1726,9 +1724,6 @@ export function ChatSettingsPanel({
         </CollapsibleSection>
 
 
-        {modelInfo && (
-          <CollapsibleSection label={t("runSettings.sections.information")} stateKey="Information">{modelInfo}</CollapsibleSection>
-        )}
 
       </div>
       </div>
