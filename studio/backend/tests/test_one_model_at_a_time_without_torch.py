@@ -53,13 +53,31 @@ PICKS = {
 }
 
 
+class _Server:
+    def __init__(self, media):
+        self.media = media
+
+    def is_alive(self):
+        return self.media.process_up
+
+    weights_read = property(lambda self: self.media.weights_read)
+
+
+class _Slot:
+    def __init__(self, server):
+        self._server = server
+
+    launched_flags = property(lambda self: self._server.media.flags)
+
+
 class _Media:
     def __init__(self, real, engine):
         self._state = None
         self._real, self._engine = real, engine
 
     runs_off_torch_device = False
-    process_up = True
+    process_up = weights_read = True
+    flags = ()
     is_loaded = property(lambda self: self._state is not None)
 
     def __getattr__(self, name):
@@ -75,11 +93,11 @@ class _Media:
         return {"active": False}
 
     def begin_load(self, repo_id, **_k):
-        process = SimpleNamespace(is_alive = lambda: self.process_up)
+        server = _Server(self)
         held = (
-            {"pipe": SimpleNamespace(server_slot = process)}
+            {"pipe": SimpleNamespace(server_slot = _Slot(server))}
             if self._engine == "native"
-            else {"mode": "server", "server": process}
+            else {"mode": "server", "server": server, "offload_flags": self.flags}
         )
         self._state = SimpleNamespace(repo_id = repo_id, family = None, **held)
         return self.status()
@@ -283,19 +301,41 @@ def test_on_a_full_card_fit_replaces_and_always_refuses(studio, name, first, sec
 
 
 @pytest.mark.parametrize("name", ["windows-cuda", "linux-vulkan", "mac-metal"])
+@pytest.mark.parametrize("missing", ["process_up", "weights_read"])
 @pytest.mark.parametrize("first, second", [("video", "image"), ("image", "video")])
-def test_a_model_whose_engine_is_not_running_yet_still_needs_its_room(studio, name, first, second):
+def test_a_model_whose_weights_are_not_read_yet_still_needs_its_room(
+    studio, name, first, second, missing
+):
     studio.machine(name)
     # A picture model on a card also leaves the planner's reserve free.
     studio.memory(28_000 if second == "image" and name != "mac-metal" else 24_000)
     studio.mode("always")
     assert studio.load(first).status_code == 200
-    studio.media[first].process_up = False
+    setattr(studio.media[first], missing, False)
     assert gpu_residency.media_unallocated_mib() == gpu_residency.media_held_mib() != {}
     assert studio.load(second).status_code == 409
-    studio.media[first].process_up = True
+    setattr(studio.media[first], missing, True)
     assert studio.load(second).status_code == 200
     assert studio.loaded() == {first, second}
+
+
+def test_weights_parked_in_ram_reserve_the_headroom_and_free_nothing_when_replaced(studio):
+    studio.machine("windows-cuda")
+    studio.memory(24_000)
+    studio.mode("fit")
+    image = studio.media["image"]
+    image.flags, image.weights_read = ("--offload-to-cpu",), False
+    assert studio.load("image").status_code == 200
+    need = gpu_residency.media_held_mib()[0]
+    assert gpu_residency.media_unallocated_mib() == {0: 8192}
+    assert gpu_residency.media_owner_held_mib("diffusion") is None
+
+    def free_for_the_next_one():
+        return gpu_residency.can_load_alongside("diffusion", {0: 1})[1]["free_mib"][0]
+
+    assert free_for_the_next_one() == 24_000
+    image._state.offload_flags, image.weights_read = (), True
+    assert free_for_the_next_one() == 24_000 + need - 8192
 
 
 @pytest.mark.parametrize(
