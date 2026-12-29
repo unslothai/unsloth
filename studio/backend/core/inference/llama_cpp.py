@@ -47354,6 +47354,46 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
             logger.debug("Inkling 2 ROCm prompt kernel probe failed: %s", exc)
 
+    def _launch_cuda_cards(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+    ) -> tuple[dict, bool]:
+        """(id -> SM of the cards this launch may use, whether that is certain); else every card of the host."""
+        caps = self._cuda_compute_caps()
+        certain = (
+            bool(caps)
+            and self._GPU_IDS_ARE_PCI_INDICES is not False
+            and not self._visibility_mask_is_unmappable()
+        )
+        order = child_gpu_physical_ids
+        if order is None:
+            order = self._resolve_visible_physical_ids()
+        pinned = order is not None
+        if pinned and not any(i >= 0 for i in order):
+            return {}, True
+        order = list(caps if order is None else order)
+
+        named = self._effective_device_ids(cmd, env)
+        main = self._effective_main_gpu(cmd, env)
+        if certain and (named or main is not None):
+            tokens = named or [f"CUDA{i}" for i in range(len(order))]
+            if main is not None:
+                tokens = tokens[main : main + 1] if main >= 0 else []
+            tokens += (_extra_args_draft_device(cmd) or "").split(",")
+            at = [int(m.group(2)) for t in tokens if (m := _GPU_DEVICE_TOKEN_RE.match(t.strip()))]
+            # CUDA<n> counts in the child's order, which is nvidia-smi's only under PCI_BUS_ID.
+            certain = bool(at) and (pinned or env.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID")
+            order = [order[i] for i in at if i < len(order)]
+        if certain:
+            return {i: caps[i] for i in order if i in caps}, True
+
+        from utils.hardware import nvidia
+
+        host = nvidia.get_compute_capabilities()
+        return {i: major * 10 + minor for i, (major, minor) in host.items()}, False
+
     def _old_card_attention_spawn_env(
         self,
         cmd: Sequence[str],
@@ -47377,17 +47417,18 @@ class LlamaCppBackend:
             if "cuda" not in self._installed_ggml_backends(cmd[0]):
                 return None
             sms = self._installed_llama_cuda_sms(cmd[0])
-            caps = self._cuda_compute_caps()
+            cards, certain = self._launch_cuda_cards(cmd, env, child_gpu_physical_ids)
         except Exception as exc:  # noqa: BLE001 -- an unreadable build keeps llama.cpp's choice
             logger.debug("Old card attention probe failed: %s", exc)
             return None
-        ids = caps if child_gpu_physical_ids is None else child_gpu_physical_ids
+        # A card older than all of the package's code runs nothing, so it does not count.
         ran = [
-            max((s for s in sms if s <= caps[i]), default = 0) if sms else caps[i]
-            for i in ids
-            if caps.get(i) is not None
+            max(s for s in sms if s <= sm) if sms else sm
+            for sm in cards.values()
+            if not sms or min(sms) <= sm
         ]
-        if not ran or min(ran) >= _QSA_KV_ROWS_MIN_SM:
+        # One old card is enough, but only if the launch surely uses it.
+        if not ran or (min if certain else max)(ran) >= _QSA_KV_ROWS_MIN_SM:
             return None
         # A P100 also writes 6% slower with that kernel, and without it llama.cpp drops the lists by itself.
         # A GTX 1080 Ti (sm_61) writes as fast with the kernel, so only the lists go there and on Volta.

@@ -31,19 +31,46 @@ def _build(
     return str(binary)
 
 
+@pytest.fixture(autouse = True)
+def _plain_host(monkeypatch):
+    for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(LlamaCppBackend, "_MIG_DEVICE_SNAPSHOT", None, raising = False)
+
+
+def _smi(monkeypatch, sms):
+    """nvidia-smi rows, card i with uuid GPU-<i>; an SM of None is a card that reports no capability."""
+    from utils.hardware import nvidia
+
+    cap = {i: "[N/A]" if sm is None else f"{sm // 10}.{sm % 10}" for i, sm in sms.items()}
+
+    def rows(fields, **_kwargs):
+        value = {"index": str, "compute_cap": cap.get, "uuid": lambda i: f"GPU-{i}"}
+        return [[value[f](i) for f in fields.split(",")] for i in sms]
+
+    monkeypatch.setattr(nvidia, "query_rows", rows)
+    nvidia._uuid_mask_cache.clear()
+
+
 def _env(
     monkeypatch,
     binary,
-    caps,
+    sms,
     ids = None,
     env = None,
+    args = (),
     **kwargs,
 ):
-    monkeypatch.setattr(LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: caps))
+    _smi(monkeypatch, sms)
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
-    return backend._old_card_attention_spawn_env(
-        [binary, "-m", "m.gguf"], dict(env or {}), ids, **kwargs
-    )
+    env = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", **(env or {})}
+    got = backend._old_card_attention_spawn_env([binary, "-m", "m.gguf", *args], env, ids, **kwargs)
+    if got is None:
+        return None
+    assert got.pop("CUDA_DEVICE_ORDER") == env["CUDA_DEVICE_ORDER"]
+    return got
 
 
 def _sms(monkeypatch, sms):
@@ -118,6 +145,83 @@ def test_unknown_card_or_own_setting_is_left_alone(tmp_path, monkeypatch):
     assert _env(monkeypatch, binary, {0: 61}, env = KERNEL) is None
     on = {"GGML_CUDA_FA_VEC_Q": "1"}
     assert _env(monkeypatch, binary, {0: 60}, env = on) == {**on, **ROWS}
+
+
+def test_a_card_the_package_has_no_code_for_does_not_count(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    _sms(monkeypatch, [75, 80, 86, 89, 90, 120])
+    assert _env(monkeypatch, binary, {0: 61, 1: 86}) is None
+    assert _env(monkeypatch, binary, {0: 61}) is None
+
+
+@pytest.mark.parametrize("new", [75, 86, 120])
+def test_visible_devices_mask_names_the_cards(tmp_path, monkeypatch, new):
+    binary = _build(tmp_path)
+    _sms(monkeypatch, [61, 75, 86, 120])
+    cards = {0: new, 1: 61}
+    for mask, want in {"0": None, "1": ROWS, "1,0": ROWS, "GPU-0": None, "GPU-1": ROWS}.items():
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+        assert _env(monkeypatch, binary, cards) == want, mask
+    for mask in ("", "-1"):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+        assert _env(monkeypatch, binary, {0: 61}) is None
+
+
+@pytest.mark.parametrize("mask", ["0", "1", "0,1", "GPU-0", "GPU-1"])
+@pytest.mark.parametrize("ids", [None, (0,), (1,)])
+def test_mask_in_cuda_order_counts_only_when_every_card_is_old(tmp_path, monkeypatch, mask, ids):
+    binary = _build(tmp_path)
+    _sms(monkeypatch, [50, 60, 61, 75, 86])
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    env = {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}
+    assert _env(monkeypatch, binary, {0: 86, 1: 61}, ids, env = env) is None
+    assert _env(monkeypatch, binary, {0: 61, 1: 61}, ids, env = env) == ROWS
+    assert _env(monkeypatch, binary, {0: 60, 1: 60}, ids, env = env) == KERNEL
+
+
+def test_unreadable_mask_beside_a_new_card(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    _sms(monkeypatch, [61, 75, 86])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-gone")
+    assert _env(monkeypatch, binary, {0: 86, 1: 61}) is None
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "want"),
+    [
+        (["--device", "CUDA0"], {}, None),
+        (["--device", "CUDA1"], {}, ROWS),
+        (["--device", "CUDA0,CUDA1"], {}, ROWS),
+        ([], {"LLAMA_ARG_DEVICE": "CUDA0"}, None),
+        (["--split-mode", "none", "--main-gpu", "0"], {}, None),
+        (["--split-mode", "none", "--main-gpu", "1"], {}, ROWS),
+        (["--device", "CUDA1,CUDA0", "--split-mode", "none", "--main-gpu", "1"], {}, None),
+        (["--device", "CUDA0", "--spec-draft-device", "CUDA1"], {}, ROWS),
+        (["--device", "CUDA1"], {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}, None),
+        (["--device", "Other0"], {}, None),
+    ],
+)
+def test_named_device_beside_an_old_card(tmp_path, monkeypatch, args, env, want):
+    binary = _build(tmp_path)
+    _sms(monkeypatch, [61, 75, 86])
+    assert _env(monkeypatch, binary, {0: 86, 1: 61}, args = args, env = env) == want
+
+
+def test_named_device_counts_in_the_childs_order(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    _sms(monkeypatch, [61, 75, 86])
+    cards = {0: 86, 1: 61}
+    assert _env(monkeypatch, binary, cards, (1, 0), args = ["--device", "CUDA1"]) is None
+    assert _env(monkeypatch, binary, cards, (1, 0), args = ["--device", "CUDA0"]) == ROWS
+
+
+def test_card_without_a_reported_capability(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    _sms(monkeypatch, [61, 75, 86])
+    assert _env(monkeypatch, binary, {0: None}) is None
+    assert _env(monkeypatch, binary, {0: None, 1: 86}) is None
+    assert _env(monkeypatch, binary, {0: None, 1: 61}) == ROWS
 
 
 def test_both_launch_paths_ask():
