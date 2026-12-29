@@ -18231,6 +18231,7 @@ def _checkpoint_tensors(
     local_files_only = False,
     subfolder = None,
     variant = None,
+    transformers_weights = None,
 ):
     from safetensors import safe_open
     import json
@@ -18241,10 +18242,10 @@ def _checkpoint_tensors(
         stem, ext = filename.rsplit(".", 1)
         return f"{stem}.{variant}.{ext}"
 
-    def _get(filename):
+    def _get(filename, cached_only = False):
         if os.path.isdir(model_name):
             path = os.path.join(model_name, subfolder or "", filename)
-            return path if os.path.exists(path) else None
+            return path if os.path.isfile(path) else None
         from huggingface_hub import hf_hub_download
         try:
             return hf_hub_download(
@@ -18254,20 +18255,40 @@ def _checkpoint_tensors(
                 revision = revision,
                 token = token,
                 cache_dir = cache_dir,
-                local_files_only = local_files_only,
+                local_files_only = local_files_only or cached_only,
             )
         except Exception:
             return None
 
-    index = _get(_named("model.safetensors.index.json"))
+    # The file that transformers took for the other layers: a single file can lie beside the index of an earlier save.
+    single = _named("model.safetensors")
+    index_name = _named("model.safetensors.index.json")
+    if transformers_weights is not None:
+        from .loader_utils import _explicit_weights_filename
+
+        root = os.path.join(model_name, subfolder or "") if os.path.isdir(model_name) else None
+        explicit = _explicit_weights_filename(transformers_weights, root)
+        if not isinstance(explicit, str):
+            raise ValueError(
+                f"Unsloth: offload_layers cannot read transformers_weights = {transformers_weights!r} of {model_name}."
+            )
+        if explicit.endswith(".index.json"):
+            single, index_name = None, explicit
+        else:
+            single, index_name = explicit, None
+    # transformers has fetched its file already, so the Hub is not asked for a single file that the load did not use.
+    single_path = _get(single, cached_only = True) if single else None
+    index = _get(index_name) if index_name and single_path is None else None
     if index is not None:
         with open(index, "r", encoding = "utf-8") as f:
             shards = sorted(set(json.load(f)["weight_map"].values()))
+    elif single is not None:
+        shards = [single]
     else:
-        shards = [_named("model.safetensors")]
+        raise RuntimeError(f"Unsloth: offload_layers could not find {index_name} for {model_name}.")
     handles, tensors = [], {}
     for shard in shards:
-        path = _get(shard)
+        path = single_path or _get(shard)
         if path is None:
             raise RuntimeError(f"Unsloth: offload_layers could not find {shard} for {model_name}.")
         h = safe_open(path, framework = "pt", device = "cpu")
@@ -18351,7 +18372,10 @@ def attach_offload_layers(
     device = weight.device if weight is not None else next(layers[first - 1].parameters()).device
     if device.type != "cuda":
         device = torch.device("cuda", torch.cuda.current_device())
-    tensors, handles = _checkpoint_tensors(model_name, **hub_kwargs)
+    hub_kwargs["revision"] = getattr(config, "_commit_hash", None) or hub_kwargs.get("revision")
+    tensors, handles = _checkpoint_tensors(
+        model_name, transformers_weights = getattr(config, "transformers_weights", None), **hub_kwargs
+    )
     try:
         new = build_host_layers(
             lambda idx: layer_cls(config, idx),

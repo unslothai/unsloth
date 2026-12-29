@@ -7213,14 +7213,15 @@ def _checkpoint_index(name, kwargs):
 
     if os.path.isdir(name):
         root = os.path.join(name, sub)
+        # The single file first, as in transformers: it can lie beside the index of an earlier save.
+        single = os.path.join(root, "model.safetensors")
+        if os.path.isfile(single):
+            return keys_of(single)
         index = os.path.join(root, "model.safetensors.index.json")
         if os.path.isfile(index):
             with open(index, encoding = "utf-8") as f:
                 weight_map = json.load(f)["weight_map"]
             return {k: os.path.join(root, v) for k, v in weight_map.items()}
-        single = os.path.join(root, "model.safetensors")
-        if os.path.isfile(single):
-            return keys_of(single)
         raise ValueError(
             f"Unsloth: tensor parallel sharded loading needs a safetensors checkpoint; none in {root}."
         )
