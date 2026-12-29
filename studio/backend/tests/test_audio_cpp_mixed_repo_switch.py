@@ -155,7 +155,9 @@ def test_a_chat_after_speech_is_not_answered_by_the_speech_file(loads, hub, monk
         lambda name, **_kw: looked_up.append(name),
     )
     _ask(REPO, None)
-    assert looked_up == [REPO]
+    # The voice file's quant is the preferred one, and is still not the chat model.
+    assert looked_up == [f"{REPO}:Q4_K_M"]
+    assert inf._chat_file_ref(f"{REPO}:Kokoro/kokoro-q8_0") == f"{REPO}:Kokoro/kokoro-q8_0"
 
 
 def test_a_chat_goes_to_the_kept_chat_file(loads, hub, monkeypatch):  # noqa: F811

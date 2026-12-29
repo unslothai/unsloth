@@ -2216,11 +2216,11 @@ export function ModelsPage() {
     [scrollRef, sentinelRef, isLoadingMore],
   );
 
-  const { error: audioCppError, retry: retryAudioCpp } = audioCppModels;
+  const retryAudioCpp = audioCppModels.retry;
   const retrySearches = useCallback(() => {
-    if (searchError || !audioCppError) handleRetrySearch();
-    if (audioCppError) retryAudioCpp();
-  }, [searchError, audioCppError, handleRetrySearch, retryAudioCpp]);
+    handleRetrySearch();
+    retryAudioCpp();
+  }, [handleRetrySearch, retryAudioCpp]);
   const catalogHandlers = useMemo<ModelsCatalogHandlers>(
     () => ({
       onSelect: handleSelect,

@@ -13757,6 +13757,33 @@ def _audio_cpp_switch_target(
     return (model.id, model.variant.key, model.id, False, model.exact_file)
 
 
+def _chat_file_ref(requested: str) -> str:
+    """Named without a file, a repo of chat and audio files is its chat file, whatever its quant."""
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+    from hub.utils.gguf import extract_quant_label
+    from hub.utils.gguf_plan import is_companion_gguf_path
+    from utils.models.model_config import _pick_best_gguf
+
+    if not looks_like_audio_cpp(requested):
+        return requested
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or named or ref.variant_hint:
+        return requested
+    try:
+        model = resolve(requested, network = False)
+    except Exception:  # noqa: BLE001 - not readable from the cache: the name stands as it is
+        return requested
+    chats = [f.path for f in getattr(model, "others", ()) if not is_companion_gguf_path(f.path)]
+    best = _pick_best_gguf(chats) if chats else None
+    return f"{requested}:{extract_quant_label(best)}" if best else requested
+
+
 def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
     from core.inference.audio_cpp_models import (
         looks_like_audio_cpp,
@@ -14345,9 +14372,12 @@ async def _maybe_auto_switch_model(
                 requested_model,
                 asked_workflow,
             )
+            file_ref = requested_model
+            if resolved is None and not asked_workflow:
+                file_ref = await asyncio.to_thread(_chat_file_ref, requested_model)
             if resolved is None:
                 resolved = resolve_trusted_cached_local_gguf(
-                    requested_model,
+                    file_ref,
                     include_companion_scope = True,
                 )
             if resolved is not None:
@@ -14355,7 +14385,7 @@ async def _maybe_auto_switch_model(
             else:
                 resolved = await asyncio.to_thread(
                     resolve_local_gguf_for_switch,
-                    requested_model,
+                    file_ref,
                     include_companion_scope = True,
                 )
         if resolved is None:
