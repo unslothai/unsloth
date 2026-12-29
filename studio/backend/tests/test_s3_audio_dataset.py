@@ -131,6 +131,23 @@ def test_audio_files_download_beside_the_manifest_preserving_structure(monkeypat
     assert not (tmp_path / "notes.txt").exists()
 
 
+def test_training_manifest_can_share_a_held_out_clip(monkeypatch, tmp_path):
+    train = "datasets/train/rows.csv"
+    clip = "datasets/test/shared.wav"
+    client = _install(
+        monkeypatch,
+        [train, "datasets/test/rows.csv", clip, "datasets/test/unused.wav"],
+        contents = {train: "audio,text\n../test/shared.wav,hi\n"},
+    )
+    download = s3_dataset.prepare_s3_dataset_download(_cfg(), dest_dir = str(tmp_path))
+
+    assert [key for _, key, _ in client.downloaded] == [train, clip]
+    with open(download.files[0], encoding = "utf-8", newline = "") as f:
+        path = next(csv.DictReader(f))["audio"]
+    assert download.audio_paths == {path}
+    assert Path(path).is_file()
+
+
 def test_a_manifest_beside_audio_is_not_a_mixed_format_error(monkeypatch, tmp_path):
     _install(
         monkeypatch,
