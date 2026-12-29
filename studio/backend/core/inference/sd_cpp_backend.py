@@ -3454,6 +3454,8 @@ class _SdState:
     multi_gpu: Optional[dict[str, Any]] = None
     split_physical_gpu_id: Optional[int] = None
     vram_budget: Optional[str] = None
+    # Largest VAE tile beside weights that stay on an NVIDIA card; None when they do not.
+    kept_tile: Optional[int] = None
     # Set at load, so status polls never spawn a --help.
     weights_prompt: bool = True
 
@@ -4019,12 +4021,69 @@ def _weights_on_card(flags: Any) -> bool:
 
 
 def _weights_off_card(state: Any) -> Any:
-    """The offload a Vulkan load that keeps its weights on the card had without that; else the same object."""
+    """The offload a load that keeps its weights on the card had without that; else the same object."""
     flags = tuple(getattr(state, "offload_flags", ()) or ())
+    if getattr(state, "device", None) == "cuda" and flags[:3] == _CUDA_RESIDENT_START:
+        return replace(state, offload_flags = ("--offload-to-cpu", *flags), kept_tile = None)
     if getattr(state, "device", None) != "vulkan" or not _weights_on_card(flags):
         return state
     n = 1 if flags[:1] == _SHARED_GPU_FLAGS[:1] else 0
     return replace(state, offload_flags = ("--offload-to-cpu", *flags[:n], *flags[n + 2 :]))
+
+
+# Only an automatic offload plan without its first flag starts like this.
+_CUDA_RESIDENT_START = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA, "--vae-tiling", "--vae-tile-size")
+
+
+def _cuda_resident_flags(
+    offload: Sequence[str],
+    files: Any,
+    binary: Optional[str],
+    family: Optional[str],
+    ordinal: Optional[int],
+) -> Optional[tuple[tuple[str, ...], int]]:
+    """The offload plan without its copies, text encoder included, for an NVIDIA card with much room to spare,
+    and the largest tile that fits beside the weights: a larger picture is made with the weights in RAM.
+    Only while a chat load unloads the picture model anyway: beside a chat model the memory is worth more."""
+    from core.inference.diffusion_memory import _user_budget_reserve_mib
+    from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, TEXT_ENCODER_FIELDS, file_mib
+    from utils.multi_model_settings import get_multi_model_mode
+
+    flags = tuple(offload)
+    if (
+        (os.environ.get(KEEP_ON_CARD_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+        or flags[:4] != ("--offload-to-cpu", *_CUDA_RESIDENT_START)
+        or get_multi_model_mode() != "off"
+    ):
+        return None
+    free, total = _unmeasured_card_free_mib("cuda", None, ordinal)
+    dit, vae = (file_mib(getattr(files, f, None)) for f in ("diffusion_model", "vae"))
+    if free is None or not dit or _user_budget_reserve_mib(total or free) > 0:
+        return None
+    weights = dit + vae + sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
+    room = int(free) - CARD_RESERVE_MIB - weights
+    tile = sd_cpp_args_mod.gpu_vae_tile_size(
+        room + vae, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cuda", binary)
+    )
+    fits = room >= _CARD_RESIDENT_ROOM_MIB and tile is not None
+    logger.info(
+        "sd_cpp.placement: %s MiB of weights %s the %s MiB free on the graphics card",
+        weights,
+        "stay in" if fits else "are copied for each picture: too little room beside them in",
+        free,
+    )
+    return (flags[1:], int(tile)) if fits else None
+
+
+def _outgrows_kept_tile(
+    state: Any, width: int, height: int, ref_pngs: Optional[list[bytes]]
+) -> bool:
+    """Would this picture, or a reference, decode in smaller tiles than with the weights in RAM?"""
+    tile = getattr(state, "kept_tile", None)
+    if not tile:
+        return False
+    sizes = [struct.unpack(">II", png[16:24]) for png in ref_pngs or ()]
+    return max(width, height, *(side for size in sizes for side in size)) > tile
 
 
 def _card_ran_out(error_text: str) -> bool:
@@ -5075,9 +5134,13 @@ class SdCppDiffusionBackend:
                     return server_accelerator, server_binary
                 return engine_accelerator, getattr(engine, "binary", None)
 
+            kept_tile: Optional[int] = None
+
             def _placement(
                 run_accelerator: Optional[str], binary: Optional[str]
             ) -> tuple[str, tuple[str, ...]]:
+                nonlocal kept_tile
+                kept_tile = None
                 # SD_SERVER_PATH / SD_CLI_PATH builds carry no install record.
                 if run_accelerator is None and binary:
                     run_accelerator = sd_cpp_listed_device(binary)[0]
@@ -5093,14 +5156,16 @@ class SdCppDiffusionBackend:
                 if placed == "cpu":
                     return placed, ()
                 read = functools.lru_cache(maxsize = None)(_vulkan_card_row)
-                # Through CUDA the copies cost too little time to hold the card's memory for them.
                 automatic = (
                     unmeasured
-                    and klass == "vulkan"
                     and not cpu_offload
                     and (memory_mode or "").strip().lower() in ("", "auto")
                 )
-                if automatic and _igpu_reserved_holds_model(files, binary, read):
+                if (
+                    automatic
+                    and klass == "vulkan"
+                    and _igpu_reserved_holds_model(files, binary, read)
+                ):
                     return placed, _IGPU_RESIDENT_FLAGS
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
@@ -5123,11 +5188,13 @@ class SdCppDiffusionBackend:
                         read = read,
                     )
                 )
-                resident = (
-                    _card_resident_flags(flags, files, binary, fam.name, read)
-                    if automatic
-                    else None
-                )
+                resident = None
+                if automatic and klass == "cuda":
+                    # Through CUDA only the whole model on the card saves enough time for its memory.
+                    if kept := _cuda_resident_flags(flags, files, binary, fam.name, gpu_ordinal):
+                        resident, kept_tile = kept
+                elif automatic:
+                    resident = _card_resident_flags(flags, files, binary, fam.name, read)
                 return placed, resident or flags
 
             device, offload = _placement(*_running())
@@ -5251,7 +5318,10 @@ class SdCppDiffusionBackend:
                     server_accelerator = _installed_accelerator_of(server_binary)
                     engine_accelerator = _installed_accelerator_of(getattr(engine, "binary", None))
                     device, offload = _placement(*_running())
-                elif old_state is not None and _weights_on_card(old_state.offload_flags):
+                elif old_state is not None and (
+                    _weights_on_card(old_state.offload_flags)
+                    or getattr(old_state, "kept_tile", None)
+                ):
                     # The first reading counted the old model's weights as used.
                     device, offload = _placement(*_running())
                 # The old abort says nothing about a new checkpoint.
@@ -5439,6 +5509,7 @@ class SdCppDiffusionBackend:
                     offload_flags = committed_offload_flags,
                     vram_fraction = vram_fraction,
                     vram_cap = vram_cap,
+                    kept_tile = kept_tile,
                     threads = _default_threads(),
                     sampling_method = fam.sd_cpp_sampling_method,
                     flow_shift = fam.sd_cpp_flow_shift,
@@ -6537,6 +6608,12 @@ class SdCppDiffusionBackend:
         total = max(1, int(batch_size))
         # The server returns the final latent and torch decodes it (CPU-only FLUX.2 renders).
         out_w, out_h = hires_plan.target if hires_plan is not None else (int(width), int(height))
+        if _outgrows_kept_tile(state, out_w, out_h, ref_pngs):
+            server, in_ram = self._restart_server_off_card(state, None, cancel)
+            if server is not None:
+                old_server = state.server
+                state = replace(state, server = server, offload_flags = in_ram, kept_tile = None)
+                self._hand_over_replacement(state, server, old_server)
         torch_vae = {"on": sd_cpp_torch_vae.applies(state, layers = layers)}
         if torch_vae["on"] and not sd_cpp_torch_vae.fits_host_ram(
             out_w, out_h, file_mib(state.files.diffusion_model)
@@ -6748,7 +6825,7 @@ class SdCppDiffusionBackend:
                         if server is None:
                             server, in_ram = self._restart_server_off_card(state, str(exc), cancel)
                             if server is not None:
-                                state = replace(state, offload_flags = in_ram)
+                                state = replace(state, offload_flags = in_ram, kept_tile = None)
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -6930,21 +7007,27 @@ class SdCppDiffusionBackend:
         )
 
     def _restart_server_off_card(
-        self, state: _SdState, error_text: str, cancel: threading.Event
+        self, state: _SdState, error_text: Optional[str], cancel: threading.Event
     ) -> tuple[Optional[SdCppServer], tuple[str, ...]]:
-        """The card filled up after the load, or this picture needs more: the weights go back to RAM."""
+        """The card filled up after the load, or this picture needs more (known before it starts without an error):
+        the weights go back to RAM."""
         in_ram = _weights_off_card(state)
-        if in_ram is state or not _card_ran_out(error_text):
+        if in_ram is state or not (error_text is None or _card_ran_out(error_text)):
             return None, ()
         if self._cpu_backend_forced or state.server is None or cancel.is_set():
             return None, ()
         if not self._begin_replacement(state):
             return None, ()
-        logger.warning(
-            "sd-server ran out of graphics memory with the model kept on the card; restarting it with the model in "
-            "RAM. Details: %s",
-            error_text[:300],
-        )
+        if error_text is None:
+            logger.info(
+                "sd-server: this picture needs the card's memory; the model goes back to RAM"
+            )
+        else:
+            logger.warning(
+                "sd-server ran out of graphics memory with the model kept on the card; restarting it with the model in "
+                "RAM. Details: %s",
+                error_text[:300],
+            )
         state.server.stop()
         server = SdCppServer(state.server.binary)
         with self._lock:
@@ -7185,6 +7268,9 @@ class SdCppDiffusionBackend:
         from core.inference import diffusion_lora
 
         engine = self._resolve_engine()
+        if state.kept_tile:
+            # sd-cli reads the weights for each picture anyway.
+            state = _weights_off_card(state)
         extra_args: list[str] = []
         if state.vae_format:
             extra_args += ["--vae-format", state.vae_format]

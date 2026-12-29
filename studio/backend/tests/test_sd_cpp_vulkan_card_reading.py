@@ -380,8 +380,34 @@ def test_a_model_that_fits_its_card_is_not_copied_for_each_picture(own_card, mon
     assert [f for f in flags if f not in ("--params-backend", "te=cpu")] == list(before[1:])
 
 
-def test_an_nvidia_card_through_cuda_keeps_the_offload(own_card):
+@pytest.fixture
+def one_model(monkeypatch):
+    from utils import multi_model_settings
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
+
+
+def test_a_large_card_through_cuda_holds_the_whole_model(own_card, one_model, monkeypatch):
+    before = _offloaded(own_card, monkeypatch, 31_000, "cuda")
+    assert "--clip-on-cpu" not in before
+    assert own_card(31_000, "cuda") == before[1:]
+
+
+def test_through_cuda_the_room_beside_the_text_encoder_counts_too(own_card, one_model):
+    kept = [m for m in range(8_000, 31_000, 250) if "--offload-to-cpu" not in own_card(m, "cuda")]
+    assert kept == list(range(min(kept), 31_000, 250))
+    assert min(kept) - sum(KLEIN.values()) >= 8_192 + 1_024
+
+
+@pytest.mark.parametrize("mode", ["fit", "always"])
+def test_beside_other_models_an_nvidia_card_keeps_the_offload(own_card, monkeypatch, mode):
+    from utils import multi_model_settings
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: mode)
     assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
+
+
+@pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
+def test_an_offload_the_user_chose_stays_through_cuda(own_card, one_model, asked_for):
+    assert own_card(31_000, "cuda", **asked_for)[0] == "--offload-to-cpu"
 
 
 def test_a_card_without_the_room_keeps_the_offload(own_card, monkeypatch):
@@ -440,9 +466,17 @@ def test_a_chat_model_gets_the_card_of_a_kept_picture_model(monkeypatch):
 OUT_OF_MEMORY = "sd-server generation failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
 
 
-@pytest.mark.parametrize("flags", [RESIDENT, RESIDENT[1:]])
+CUDA_RESIDENT = ("--diffusion-fa", "--vae-tiling", "--vae-tile-size", "2048")
+
+
+@pytest.mark.parametrize(
+    "device, flags",
+    [("vulkan", RESIDENT), ("vulkan", RESIDENT[1:]), ("cuda", CUDA_RESIDENT)],
+)
 @pytest.mark.parametrize("error", [None, OUT_OF_MEMORY])
-def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(monkeypatch, flags, error):
+def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(
+    monkeypatch, device, flags, error
+):
     """The weights go back to RAM, then the memory limit is tried as for any model there."""
     from test_sd_cpp_backend import _VRAM_REFUSAL, _gen_kwargs, _vram_refusal_backend
 
@@ -454,7 +488,7 @@ def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(monkeypatc
             error = error or _VRAM_REFUSAL,
             planned_free_mib = {"Vulkan0": 20_000},
         )
-        backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = flags)
+        backend._state = dataclasses.replace(backend._state, device = device, offload_flags = flags)
         if error and refusals == 2:
             with pytest.raises(RuntimeError, match = "ErrorOutOfDeviceMemory"):
                 backend._generate_server(backend._state, **_gen_kwargs())
@@ -464,6 +498,39 @@ def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(monkeypatc
         assert [offload for _extra, offload in started] == [in_ram] * starts
         assert started[0][0] == ()
         assert backend._state.offload_flags == in_ram
+
+
+def _photo(side):
+    from io import BytesIO
+    from PIL import Image
+
+    out = BytesIO()
+    Image.new("RGB", (side, 64)).save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    "size, photo, moves",
+    [(1536, None, False), (2048, None, True), (1024, 1024, False), (1024, 2048, True)],
+)
+def test_a_picture_too_large_beside_the_weights_is_made_with_them_in_ram(
+    monkeypatch, size, photo, moves
+):
+    """Else it would be decoded in smaller tiles, so in other pixels, than without the weights there."""
+    from test_sd_cpp_backend import _gen_kwargs, _vram_refusal_backend
+
+    backend, events = _vram_refusal_backend(monkeypatch, refusals = 0)
+    backend._state = dataclasses.replace(
+        backend._state, device = "cuda", offload_flags = CUDA_RESIDENT, kept_tile = 1536
+    )
+    asked = {**_gen_kwargs(), "width": size, "height": size}
+    if photo:
+        asked["ref_pngs"] = [_photo(photo)]
+    assert backend._generate_server(backend._state, **asked)[0]
+    in_ram = ("--offload-to-cpu", *CUDA_RESIDENT)
+    assert [e[2] for e in events if e[0] == "start"] == ([in_ram] if moves else [])
+    assert backend._state.offload_flags == (in_ram if moves else CUDA_RESIDENT)
+    assert backend._state.kept_tile == (None if moves else 1536)
 
 
 @pytest.mark.parametrize("fits_in_ram", [True, False])
