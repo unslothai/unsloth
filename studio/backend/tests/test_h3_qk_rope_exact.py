@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The fused q/k RMSNorm + RoPE op is bit-identical to the eager chain: form selection, the per-device check and its
-fallbacks on CPU; the kernel forms against eager on CUDA (skipped without one)."""
-
 from __future__ import annotations
 
 import copy
@@ -30,7 +27,7 @@ def _skip_rocm_fp16(dtype):
         return
     if dtype == torch.float16:
         pytest.skip(reason = "ROCm admits bf16 only: fp16 takes the stock math (_triton_ok)")
-    # wave64 (CDNA) torch sums the row 64 lanes wide, the kernel 32: _check holds it to the oracle bound there
+    # wave64 torch sums rows 64 lanes wide, the kernel 32, so only the oracle bound applies.
     if getattr(torch.cuda.get_device_properties(0), "warp_size", 32) == 64:
         pytest.skip(
             reason = "bit-exactness is only claimed on wave32 ROCm; wave64 takes the oracle bound"
@@ -113,7 +110,7 @@ def test_fused_form_only_where_torch_takes_its_vectorized_row_kernel():
             None,
             True,
             "rope",
-        ),  # the race decides
+        ),
         ({"fused": True, "rope": True, "order": ["fused", "rope"]}, "rope", True, "rope"),
         ({"fused": True, "rope": True, "order": ["fused", "rope"]}, None, False, "rope"),
         (
@@ -122,7 +119,7 @@ def test_fused_form_only_where_torch_takes_its_vectorized_row_kernel():
             True,
             None,
         ),  # neither beat the stock chain
-        ({"fused": True, "rope": True, "order": []}, "fused", True, "fused"),  # forced, still exact
+        ({"fused": True, "rope": True, "order": []}, "fused", True, "fused"),
         ({"fused": True, "rope": False, "order": ["fused"]}, None, False, None),
         ({"fused": False, "rope": True, "order": ["rope"]}, "fused", True, None),
         ({"fused": False, "rope": False, "order": []}, None, True, None),
@@ -154,7 +151,7 @@ def test_check_runs_once_per_key_and_never_during_capture(monkeypatch):
     capturing["on"] = False
     assert Q.verdict(x, 96) == {"fused": True, "rope": True}
     capturing["on"] = True
-    assert Q.verdict(x, 96) == {"fused": True, "rope": True}  # cached: no new check while capturing
+    assert Q.verdict(x, 96) == {"fused": True, "rope": True}
     assert Q.verdict(x, 32) is None
     capturing["on"] = False
     Q.verdict(x, 32)
@@ -236,7 +233,7 @@ def test_a_failed_check_launch_fails_only_that_form(monkeypatch):
         "ms": {"stock": 1.0, "rope": 0.5},
     }
     monkeypatch.setattr(Q, "_race_ms", lambda form, *a, **k: {"stock": 1.0, "rope": 0.99}[form])
-    assert Q._check("cpu", torch.bfloat16, 128, 96)["order"] == []  # a tie keeps the stock chain
+    assert Q._check("cpu", torch.bfloat16, 128, 96)["order"] == []
     monkeypatch.setattr(Q, "_launch", real)
 
 
@@ -263,9 +260,6 @@ def test_rope_outranks_fused_only_by_a_clear_margin(monkeypatch, rope_ms, want):
     times = {"stock": 1.0, "fused": 0.41, "rope": rope_ms}
     monkeypatch.setattr(Q, "_race_ms", lambda form, *a, **k: times[form])
     assert Q._check("cpu", torch.bfloat16, 128, 96)["order"] == want
-
-
-# ------------------------------------------------------------------------------------------------------- CUDA
 
 
 def _forms(x, w, cos, sin, eps):
@@ -300,9 +294,9 @@ def test_edge_rows(dtype):
     _skip_rocm_fp16(dtype)
     x, w, cos, sin = _inputs("cuda", dtype, seq = 64, heads = 4)
     x[0, 0] = 0  # all-zero row: rstd = rsqrt(eps)
-    x[0, 1, 0] = torch.finfo(dtype).max / 64  # one huge element
+    x[0, 1, 0] = torch.finfo(dtype).max / 64
     x[0, 2, :, ::2] = 0
-    x[0, 3] = x[0, 3].sign() * torch.finfo(dtype).tiny * 4  # tiny but normal
+    x[0, 3] = x[0, 3].sign() * torch.finfo(dtype).tiny * 4
     ref = Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5)
     for form, got in _forms(x, w, cos, sin, 1e-5).items():
         assert torch.equal(got, ref), form
@@ -314,7 +308,7 @@ def test_the_device_check_picks_the_fused_form_and_a_perturbed_kernel_fails_it()
     passed = Q.verdict(x, 96)
     assert passed["rope"]
     assert passed["fused"] is Q.torch_fused_rms_norm_on_cuda()
-    assert passed["order"], passed["ms"]  # some exact form beats the stock chain on this card
+    assert passed["order"], passed["ms"]
     got = Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5)
     assert torch.equal(got, Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5))
     assert Q.STATS[passed["order"][0]] == 1
@@ -354,8 +348,7 @@ def test_strided_processor_on_cuda_is_bit_identical_and_engages():
 
 @pytest.mark.parametrize("dtype_name", ["float16", "bfloat16"])
 def test_probe_inputs_stay_finite_in_the_target_dtype(dtype_name):
-    """An fp16 probe past 65504 turns into inf, RMSNorm makes NaN on both sides, and torch.equal then rejects an
-    exact form; the cached verdict would switch the op off for every later finite input."""
+    """An fp16 probe past 65504 turns inf, then NaN, and torch.equal rejects an exact form."""
     dtype = getattr(torch, dtype_name)
     for seed in (0, 1):
         for x, w, cos, sin, _ in Q._probe_inputs(torch.device("cpu"), dtype, 128, 96, seed):
@@ -364,11 +357,8 @@ def test_probe_inputs_stay_finite_in_the_target_dtype(dtype_name):
             assert torch.isfinite(ref).all()
 
 
-# ------------------------------------------------------------------------------------- once (reference) rounding
-
-
 def _exact_rotation(x, w, cos, sin, eps):
-    """float64 rotation of normed bf16/fp16 values: the kernel's float32 fma rounds once."""
+    """float64 gives the once-rounded reference: the kernel's float32 fma rounds once."""
     import torch.nn.functional as F
 
     n = F.rms_norm(x, (x.shape[-1],), w, eps)
@@ -389,10 +379,9 @@ def test_once_rounding_is_the_correctly_rounded_rotation_and_eager_is_not(dtype)
     fast = Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5, Q.ROUNDING_ONCE)
     eager = Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5)
     assert torch.equal(once, exact)
-    # the float32 fallback differs from the fma only where a last float32 bit decides the rounding
+    # The float32 fallback differs from the fma only where a last float32 bit decides rounding.
     assert int((fast != exact).sum()) <= once.numel() // 10000
     assert int((eager != exact).sum()) > once.numel() // 20
-    # the pass-through dims are the normed values either way
     assert torch.equal(once[..., 96:], eager[..., 96:])
 
 

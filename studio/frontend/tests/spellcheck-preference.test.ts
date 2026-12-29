@@ -15,7 +15,6 @@ import {
 registerBundlerResolver();
 const { store, fireWindowEvent } = installLocalStorageFake();
 
-// Just enough <html> to read back what the preference wrote.
 const attrs = new Map<string, string>();
 Object.assign(globalThis.document, {
   documentElement: {
@@ -57,7 +56,7 @@ test("a toggle in another tab is applied here", () => {
   fireWindowEvent("storage", { key: SPELLCHECK_STORAGE_KEY });
   assert.equal(root(), "false");
   store.delete(SPELLCHECK_STORAGE_KEY);
-  fireWindowEvent("storage", { key: null }); // localStorage.clear()
+  fireWindowEvent("storage", { key: null });
   assert.equal(root(), null);
 });
 

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Reads the backend's frozensets so any alias the launch honours must be recognised here.
-// One-directional: the frontend lists are a superset by design.
+// The frontend alias lists are a superset of the backend's by design.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -23,7 +22,6 @@ const {
 
 const BACKEND = new URL("../../backend/", import.meta.url);
 
-/** Parsed, not imported (no Python runtime); a missing set fails rather than passing silently. */
 function frozensetLiterals(source: string, name: string): string[] {
   const start = source.indexOf(name);
   assert.ok(start >= 0, `${name} is gone from the backend; update this test`);
@@ -102,7 +100,7 @@ test("the three policies stay disjoint in intent", () => {
 });
 
 test("every drafter-selecting spelling makes the bar abstain", () => {
-  // Flags are last-wins, so any accepted spelling opens a drafter nothing priced.
+  // Flags are last-wins, so any accepted spelling can open an unpriced drafter.
   for (const name of ["_LOCAL_DRAFT_FLAGS", "_HF_DRAFT_FLAGS"]) {
     for (const flag of frozensetLiterals(LLAMA_CPP, name)) {
       assert.ok(
@@ -114,7 +112,7 @@ test("every drafter-selecting spelling makes the bar abstain", () => {
 });
 
 test("underscore spellings are classified like their dashed twins", () => {
-  // The backend normalises underscores to dashes, so check normalisation, not a list.
+  // The backend normalises underscores to dashes.
   const cases: [string, (a: string[]) => boolean][] = [
     ["--gpu_layers", extraArgsOwnPlacement],
     ["--ctx_size", extraArgsShapeKvCache],

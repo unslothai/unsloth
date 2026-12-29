@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO in Studio: the built-in reward library, the prompt-only dataset mapping and the RL metrics.
-
-Phase 1 runs only these rewards; a request never carries Python. Importing this module needs no torch,
-so the route validates with the same code the worker runs.
-"""
+"""Importable without torch, so the route validates with the same code the worker runs."""
 
 from __future__ import annotations
 
+import json
 import math
+from fractions import Fraction
+from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional
 
-try:  # transformers depends on `regex`, whose matcher takes a timeout; plain `re` is the fallback.
+try:  # `regex` matchers take a timeout; plain `re` is the fallback.
     import regex as _re
     _HAS_TIMEOUT = True
 except ImportError:  # pragma: no cover - transformers always brings it
@@ -20,16 +19,17 @@ except ImportError:  # pragma: no cover - transformers always brings it
     _HAS_TIMEOUT = False
 
 REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format")
-# Rewards that compare a completion with the dataset's answer column.
 ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
+DEFAULT_TOLERANCE = (
+    1e-6  # Absolute tolerance for numeric_match; must match the request model's default.
+)
 EXTRACT_MODES = ("auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number")
 LOSS_TYPES = ("grpo", "bnpo", "dr_grpo", "dapo")
 MAX_REWARDS = 8
-# A user pattern runs on every completion: a pathological one gives up and scores 0 instead of hanging the run.
+# A pathological user pattern gives up and scores 0 instead of hanging the run.
 REGEX_TIMEOUT_SECONDS = 0.25
 PROMPT_COLUMN_CANDIDATES = ("prompt", "question", "problem", "query", "input", "instruction")
 ANSWER_COLUMN_CANDIDATES = ("answer", "solution", "final_answer", "target", "output", "label")
-# Multi-process layouts Studio cannot plan for GRPO generation yet.
 SINGLE_PROCESS_MODES = (None, "auto", "single")
 
 
@@ -37,32 +37,193 @@ class GRPOConfigError(ValueError):
     """A GRPO request the worker cannot run; the route turns it into a 400."""
 
 
-# ---------------------------------------------------------------- answer extraction
+class EmptyPromptError(GRPOConfigError):
+    """One row without a prompt: it is left out, not a reason to refuse the dataset."""
+
+
+def _reply_text(message: dict) -> str:
+    """TRL may split off the reasoning; a reply cut inside it has no content."""
+    content = message.get("content")
+    text = _content_text(content)
+    for key in ("reasoning_content", "thinking", "reasoning"):
+        reasoning = message.get(key)
+        if isinstance(reasoning, str) and reasoning.strip() and "</think>" not in text:
+            return f"<think>{reasoning}" + (f"</think>{text}" if content else "")
+    return text
 
 
 def _completion_text(completion: Any) -> str:
-    """TRL passes a list of messages for conversational prompts and a string otherwise."""
+    """TRL passes a message list for conversational prompts, else a string."""
     if isinstance(completion, str):
         return completion
     if isinstance(completion, dict):
-        return _content_text(completion.get("content"))
+        return _reply_text(completion)
     if isinstance(completion, (list, tuple)):
-        return "".join(
-            _content_text(m.get("content")) if isinstance(m, dict) else str(m) for m in completion
-        )
+        return "".join(_reply_text(m) if isinstance(m, dict) else str(m) for m in completion)
     return "" if completion is None else str(completion)
+
+
+_THINK_TAGS = {
+    "<|channel>thought\n": "<think>",
+    "<|channel>": "<think>",
+    "<channel|>": "</think>",
+    "[THINK]": "<think>",
+    "[/THINK]": "</think>",
+    "<|content_thinking|>": "<think>",
+    "<|content_text|>": "</think>",
+}
+_HEADER_TOKENS = ("<|start|>", "<|channel|>", "<|message|>")
+_REASONING_TOKENS = {*_THINK_TAGS, "<think>", "</think>", *_HEADER_TOKENS}
+# GPT-OSS answers in the channel "final", Muse Glimmer with "to=user".
+_HEADER = _re.compile(
+    r"(?:^|<\|start\|>|(?=<\|channel\|>))([^<]*(?:<\|channel\|>[^<]*)?)(<\|message\|>|$)"
+)
+_ANSWER_HEADER = _re.compile(r"[^<]*<\|channel\|>\s*final\b[^<]*|\w*\s*(?:to=user\s*)?")
+
+
+def _with_think_tags(text: str, opened: bool = False) -> str:
+    if any(token in text for token in _HEADER_TOKENS):
+        parts = ["", "<|message|>", *_HEADER.split(text)]
+        messages = [
+            (_ANSWER_HEADER.fullmatch(header) is not None, body)
+            for header, sent, body in zip(parts[::3], parts[1::3], parts[2::3])
+            if sent and body.strip()
+        ]
+        thoughts = "\n".join(body for answers, body in messages if not answers)
+        final = [body for answers, body in messages if answers]
+        text = f"<think>{thoughts}" + (f"</think>{final[-1]}" if final else "")
+    for mark, tag in _THINK_TAGS.items():
+        text = text.replace(mark, tag)
+    if opened:  # an empty reasoning still shows that the one from the prompt has ended
+        return text
+    if text.startswith("</think>"):
+        text = text[len("</think>") :]
+    return _re.sub(r"<think>\s*</think>\s*", "", text)
+
+
+def _reasoning_reader(tokenizer: Any, opened: bool = False) -> Optional[Callable]:
+    """TRL decodes without special tokens, which glues the reasoning of some models to their answer."""
+    tok = getattr(tokenizer, "tokenizer", tokenizer)
+    added = getattr(tok, "added_tokens_decoder", None) or {}
+    special = {i: str(token) for i, token in added.items() if getattr(token, "special", False)}
+    if not opened and _REASONING_TOKENS.isdisjoint(special.values()):
+        return None
+    hidden = {i for i, token in special.items() if token not in _REASONING_TOKENS}
+    hidden |= {i for i in getattr(tok, "all_special_ids", ()) if i not in special}
+
+    last = [None, None]
+
+    def read(completion_ids) -> list[str]:
+        if last[0] is not completion_ids:  # every reward gets the same list: decode it once
+            kept = [[i for i in ids if i not in hidden] for ids in completion_ids]
+            texts = tok.batch_decode(kept, skip_special_tokens = False)
+            last[:] = completion_ids, [_with_think_tags(text, opened) for text in texts]
+        return last[1]
+
+    return read
+
+
+def _prompt_opens_reasoning(tokenizer: Any) -> bool:
+    try:
+        prompt = tokenizer.apply_chat_template(
+            [{"role": "user", "content": "x"}], tokenize = False, add_generation_prompt = True
+        )
+        return _with_think_tags(prompt).rstrip().endswith("<think>")
+    except Exception:
+        return False
+
+
+def _on_readable_replies(func: Callable, read: Callable, opened: bool) -> Callable:
+    def reward(
+        prompts = None,
+        completions = None,
+        completion_ids = None,
+        **kwargs,
+    ) -> list[float]:
+        replies = list(completions or [])
+        if completion_ids is not None and len(completion_ids) == len(replies):
+            replies = [
+                reply if isinstance(reply, (list, tuple)) and len(reply) > 1 else text
+                for reply, text in zip(replies, read(completion_ids))
+            ]
+        if opened:
+            texts = [_completion_text(reply) for reply in replies]
+            replies = [t if "think>" in t else f"<think>{t}" for t in texts]
+        return func(prompts = prompts, completions = replies, **kwargs)
+
+    return reward
+
+
+class _AutoReference(str):
+    """An automatic `ground_truth` column: only a cell with one answer counts."""
+
+
+class _AutoCompletion(str):
+    """A prompt-completion pair supplies one reply, never a whole dialogue."""
+
+
+def _single_answer(value: Any) -> Any:
+    if isinstance(value, dict):
+        # Arrow fills the fields a row does not have with null.
+        fields = {key: field for key, field in value.items() if field is not None}
+        value = fields["target"] if list(fields) == ["target"] else None
+    if isinstance(value, (list, tuple)):
+        value = value[0] if len(value) == 1 else None
+    if not isinstance(value, (str, int, float)) or not str(value).strip():
+        return None
+    return None if _holds_json_dicts(value) else value
+
+
+def _nested_answer(value: Any) -> Any:
+    for key in ("ground_truth", "answer", "target") if isinstance(value, dict) else ():
+        answer = value.get(key)
+        if answer is not None and str(answer).strip():
+            return _single_answer(answer)
+    return None
+
+
+def _holds_json_dicts(answer: Any) -> bool:
+    """Code tasks store their test cases as JSON text, which no completion can match."""
+    if not isinstance(answer, str) or not answer.lstrip().startswith(("{", "[")):
+        return False
+    try:
+        cases = json.loads(answer)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(cases, dict) or any(isinstance(case, dict) for case in cases)
+
+
+def _answer_text(value: Any, column: Any = None) -> str:
+    """The first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
+        return (_final_assistant(value) or "") if len(value) == 1 else ""
+    if isinstance(column, _AutoReference):
+        value = _single_answer(value)
+    if isinstance(value, dict) and value.get("content") is None:
+        answer = value.get("value")
+        if answer is None:
+            answer = value.get("text")
+        value = _nested_answer(value) if answer is None else answer
+    if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
+        value = next((v for v in value if v is not None and str(v).strip()), None)
+    if value is None:
+        return ""
+    return str(value) if isinstance(value, (int, float)) else _completion_text(value)
 
 
 def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
-    if isinstance(content, list):  # multimodal content parts
-        return "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+    if isinstance(content, list):
+        return "".join(
+            str(text)
+            for part in content
+            if isinstance(part, dict) and (text := part.get("text")) is not None
+        )
     return "" if content is None else str(content)
 
 
 def _boxed(text: str) -> Optional[str]:
-    """The last \\boxed{...}, braces balanced."""
     start = text.rfind("\\boxed{")
     if start < 0:
         return None
@@ -102,19 +263,86 @@ def _last_line(text: str) -> Optional[str]:
     return lines[-1] if lines else None
 
 
-_NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
-# A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
-# A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
-_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE][-+]?\d+)?")
+# "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-(?:\\?\$|[\u20ac\u00a3\u00a5])\s*$")
+_LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
+_UNICODE_GROUP_SPACE = r"[\u2009\u202f\u00a0]"
+_GROUP_SPACE = rf"(?:\\,|{_UNICODE_GROUP_SPACE})"
+_GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
+_TEX_ARGUMENT_SPACE = _re.compile(
+    r"((?:[_^]|\\sqrt(?:\s*\[[^\[\]]+\])?|\\[dt]?frac\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}|[^\s{}]))"
+    rf"\s*[+-]?\d+){_GROUP_SPACE}(?=\d)"
+)
+# Match the entire run so a malformed group cannot leave a valid-looking suffix.
+_SPACED_INTEGER = _re.compile(
+    rf"(?<![\d.])(?<!\d\\,)(?<!\d{_UNICODE_GROUP_SPACE})"
+    rf"\d{{1,3}}(?:{_GROUP_SPACE}(\d{{3}}))+(?!\d|{_GROUP_SPACE}\d)"
+)
+_BASE_DIGITS = r"(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
+_BASE_INNER = rf"\s*[+−-]?{_BASE_DIGITS}\s*"
+_BASE_ATOM = (
+    rf"(?:{_BASE_DIGITS}|(?:\\left\s*)?\({_BASE_INNER}(?:\\right\s*)?\)|\{{{_BASE_INNER}\}})"
+)
+_BASE_SUFFIX = r"\s*_\s*(?:\{\s*(\d{1,2})\s*\}|(\d{1,2})(?!\w))"
+_BASE_SUBSCRIPT = _re.compile(rf"(?<![\w.])({_BASE_ATOM}){_BASE_SUFFIX}")
+_BOXED_BASE = _re.compile(rf"(\\boxed\{{\s*[+−-]?{_BASE_ATOM})\s*\}}({_BASE_SUFFIX})")
+_EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
+_UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"
+_UNIT_SPACE = r"(?:~|\\[,:;! ]|\\(?:q?quad|enspace|(?:neg)?(?:thin|med|thick)space)\b)"
+_AFTER_QUANTITY = rf"(?:(?<=[\d}}π)$])|(?<=(?<![A-Za-z])pi))(?:\s|{_UNIT_SPACE})+"
+_UNIT = (
+    r"(?:[cdkmnµμ]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
+    r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|seconds?"
+    rf"|sec(?=(?:\s*\}})?{_UNIT_POWER}(?:[\s}}$.,;:!?)]|\\[)\]])*$))"
+)
+_UNIT_WRAPPER = r"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)"
+_UNIT_SYMBOL = r"(?:kg|g|[cdkmnµμ]?m|[sNJW]|ft|in)"
+_UNIT_FACTOR = (
+    rf"(?:{_UNIT_SYMBOL}|{_UNIT_WRAPPER}\s*\{{\s*{_UNIT_SYMBOL}(?:{_UNIT_POWER})?\s*\}})"
+    rf"(?:{_UNIT_POWER})?"
+)
+_UNIT_PAIR = rf"{_UNIT_FACTOR}\s*[/·*]\s*{_UNIT_FACTOR}(?![A-Za-z])"
+_UNIT_RATIO = rf"\\[dt]?frac\s*\{{\s*{_UNIT_FACTOR}\s*\}}\s*\{{\s*{_UNIT_FACTOR}\s*\}}"
+_UNIT_EXPONENT = _re.compile(
+    rf"(?:{_AFTER_QUANTITY}|(?<=[\d}}π$])|(?<=\\\())(?:{_UNIT_PAIR}|{_UNIT_RATIO})"
+    rf"|{_UNIT_WRAPPER}\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
+    rf"(?:\s*\}}{_UNIT_POWER}|{_UNIT_POWER}\s*\}})"
+    rf"|(?:(?<![A-Za-z\\]){_UNIT}"
+    rf"|{_AFTER_QUANTITY}[ms]"
+    rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms]){_UNIT_POWER}"
+)
+_UNIT_SPAN = _re.compile(
+    _AFTER_QUANTITY + r"(?:\$\$([^$\n]+)\$\$|\$([^$\n]+)\$|\\\(([^()\n]+)\\\)|\\\[([^\[\]\n]+)\\\])"
+)
+
+
+def _strip_unit_span(match) -> str:
+    inner = match[match.lastindex]
+    if "^" not in inner and "**" not in inner:
+        return match[0]
+    unit = inner.strip()
+    start = match.start(match.lastindex) + len(inner) - len(inner.lstrip())
+    power = _UNIT_EXPONENT.match(match.string, start)
+    if (power and power[0] == unit) or _re.fullmatch(rf"[ms]{_EXPONENT}", unit):
+        return " "
+    return match[0]
+
+
+def _without_unit_exponents(text: str) -> str:
+    if "^" not in text and "**" not in text:
+        return text
+    plain = _UNIT_SPAN.sub(_strip_unit_span, text) if "$" in text or "\\" in text else text
+    plain = _UNIT_EXPONENT.sub(lambda m: " " if "^" in m[0] or "**" in m[0] else m[0], plain)
+    return plain if _re.search(r"[\dπ]|\bpi\b", plain) else text
 
 
 def _last_number_text(text: str) -> Optional[str]:
-    found = _NUMBER.findall(text or "")
+    found = _NUMBER.findall(_without_unit_exponents(text or ""))
     return found[-1] if found else None
 
 
 def extract_answer(text: Any, mode: str = "auto") -> str:
-    """The part of a completion (or a dataset answer) that a reward compares."""
     text = _completion_text(text)
     if mode == "full":
         return text.strip()
@@ -128,7 +356,7 @@ def extract_answer(text: Any, mode: str = "auto") -> str:
         found = _last_line(text)
     elif mode == "last_number":
         found = _last_number_text(text)
-    else:  # auto: the most explicit marker in the final response wins
+    else:
         # The prompt may open <think>; drafts in the reasoning never override the final response.
         text = text.rpartition("</think>")[2]
         if "<think>" in text:
@@ -150,57 +378,311 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
     return value if case_sensitive else value.casefold()
 
 
-# A fraction is one number: grade it by its value, not by its denominator.
+# A fraction is one number: grade it by its value, not its denominator.
+_INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
+_FRAC_SHORTHAND = _re.compile(
+    rf"(\\[dt]?frac)\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d))"
+    rf"\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d)(?![.,]?\d))"
+)
+_TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
+# A number may touch these: \approx3 \times 10^8.
+_TEX_RELATION = _re.compile(
+    r"\\(?:approx|sim|simeq|cong|equiv|propto|asymp|pm|mp|ll|gg|neq?|[gl]eq?(?:slant)?"
+    r"|gtrsim|lesssim|to|Rightarrow|implies|q?quad)(?![A-Za-z])"
+)
 _FRACTION = _re.compile(
-    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
-    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+    rf"(?:(?:(?<![\w.,/^+-])|{_TEX_RELATION.pattern})(?P<whole>{_INTEGER})"
+    r"(?:[^\S\r\n]|~|\\[,:;! ])*)?"
+    rf"(?:(?:(?<![\w.,])|(?<=\\,))({_INTEGER})\s*/\s*({_INTEGER})"
+    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}})"
+)
+_POWER_OF_TEN = _re.compile(
+    r"(?:(?<![\w.,/^+-])|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))"
+    rf"(?:(?P<mantissa>{_FRACTION.pattern}|[+-]?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+))"
+    rf"{_TEX_SPACE}(?:\\times|\\cdot|\{{\\(?:times|cdot)\}}|[×·⋅*xX]){_TEX_SPACE}|(?P<sign>[+-]?))"
+    r"(?:10|(?<!\})\{\s*10\s*\})(?:\s*\^\s*|\*\*(?=[+\d-])|\s\*\*\s)"
+    r"(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
 )
 
 
-def _trailing_fraction(text: str, number_end: int):
-    """The value of a fraction whose denominator is the last number, else False."""
+def _expression_pattern(*, mixed = False):
+    opening = r"(?:[({\[|]|\\(?:\{|lbrack|lbrace|l?[vV]ert))" if mixed else r"[({]"
+    closing = r"|(?<!(?<!\w)\[[A-Za-z])\]|(?<=\S)\||\\(?:rbrack|rbrace|r?[vV]ert)" if mixed else ""
+    negated_group = rf"|-(?={_TEX_SPACE}(?:\\left)?{opening})" if mixed else ""
+    radicals = "√∛∜" if mixed else ""
+    index = r"\s*(?:_\s*(?:\w+|\{[^{}]+\})|\[[^\[\]]+\])" if mixed else r"_(?:\w+|\{\w+\})|\[\w+\]"
+    # A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number.
+    return _re.compile(
+        r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\}"
+        rf"{closing})"
+        r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
+        rf"|[/^×·⋅÷{radicals}]{negated_group}"
+        r"|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
+        rf"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:{index})?)"
+        rf"{_TEX_SPACE}(?:(?:\\left)?{opening}{_TEX_SPACE})*[+-]?$"
+    )
+
+
+_INSIDE_EXPRESSION = _expression_pattern()
+_MIXED_EXPRESSION = _expression_pattern(mixed = True)
+
+
+def _inside_expression(
+    text: str,
+    start: int,
+    pattern = _INSIDE_EXPRESSION,
+) -> bool:
+    digits = start + (text[start] in "+-")
+    return pattern.search(text, 0, digits) is not None
+
+
+def _fraction_value(match) -> tuple[int, Optional[Fraction]]:
+    whole, top, bottom, sign, latex_top, latex_bottom = match.groups()
+    start = match.start(2 if top is not None else 4)
+    top, bottom = top or latex_top, bottom or latex_bottom
+    try:
+        value = Fraction(int(top.replace(",", "")), int(bottom.replace(",", "")))
+    except (ValueError, ZeroDivisionError):
+        return start, None
+    if (
+        whole
+        and not sign
+        and top[0] not in "+-"
+        and bottom[0] not in "+-"
+        and 0 < value < 1
+        and not _inside_expression(match.string, match.start("whole"), _MIXED_EXPRESSION)
+    ):
+        value += abs(int(whole.replace(",", "")))
+        start, sign = match.start("whole"), whole[0]
+    return start, -value if sign == "-" else value
+
+
+def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
+    start = match.start()
+    exponent = match["braced"] or match["bare"]
+    fraction = match["mantissa"] and _FRACTION.fullmatch(match.string, *match.span("mantissa"))
+    try:
+        if not fraction:
+            mantissa = match["mantissa"] or f"{match['sign']}1"
+            return start, float(f"{mantissa.replace(',', '')}e{exponent}")
+        start, value = _fraction_value(fraction)
+        if value is None:
+            return start, None
+        power = int(exponent)
+        # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
+        if abs(power) > 5000:
+            return start, 0.0 if power < 0 or not value else None
+        return start, float(value * Fraction(10) ** power)
+    except (ValueError, OverflowError):
+        return start, None
+
+
+def _join_digit_groups(text: str) -> str:
+    text = _LATEX_GROUP_COMMA.sub(",", text)
+    if not _GROUP_SEPARATOR.search(text):
+        return text
+    if "^" in text or "_" in text or r"\sqrt" in text or "frac" in text:
+        text = _TEX_ARGUMENT_SPACE.sub(r"\1 ", text)
+    mixed = set()
+    if "/" in text:
+        for fraction in _FRACTION.finditer(text):
+            if not fraction["whole"] or not fraction[2]:
+                continue
+            if fraction[3][0] in "+-" or _SPACED_INTEGER.match(text, fraction.start(3)):
+                continue
+            try:
+                if 0 < int(fraction[2].replace(",", "")) < int(fraction[3].replace(",", "")):
+                    mixed.add(fraction.start(2))
+            except ValueError:
+                mixed.add(fraction.start(2))
+    return _SPACED_INTEGER.sub(
+        lambda m: m[0] if m.start(1) in mixed else _GROUP_SEPARATOR.sub(",", m[0]), text
+    )
+
+
+def _plain_math(text: str) -> str:
+    text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
+    text = _join_digit_groups(text)
+    if "_" in text:
+        text = _BASE_SUBSCRIPT.sub(r"\1", text)
+    return _FRAC_SHORTHAND.sub(
+        lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
+    )
+
+
+def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+    text = _plain_math(text)
+    text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
+    number_end = None
+    for last in _NUMBER.finditer(text):
+        number_end = last.start() + len(last.group().rstrip(","))
+    for match in _POWER_OF_TEN.finditer(text):
+        if match.end("braced" if match["braced"] else "bare") == number_end:
+            start, value = _power_of_ten_value(match)
+            if start != match.start() and not _POWER_OF_TEN.match(text, start):
+                return None
+            return None if _inside_expression(text, start) else (start, value)
+    return None
+
+
+def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Optional[float]]]:
     for match in _FRACTION.finditer(text):
-        top, bottom, sign, latex_top, latex_bottom = match.groups()
-        if match.end(2 if top is not None else 5) != number_end:
+        if match.end(match.lastindex) != number_end:
             continue
         try:
-            if top is not None:
-                return int(top) / int(bottom)
-            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
-        except (ValueError, OverflowError, ZeroDivisionError):
+            start, value = _fraction_value(match)
+            return start, None if value is None else float(value)
+        except (ValueError, OverflowError):
+            return match.start(), None
+    return None
+
+
+# Matched against a whole factor, so a subexpression never replaces a sum.
+_DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_ROOT_OR_PI = _re.compile(
+    rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
+    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*"
+    rf"(?:\{{\s*(-?{_DECIMAL})\s*\}}|\(\s*(-?{_DECIMAL})\s*\)|(-?{_DECIMAL})))"
+)
+
+
+def _root_or_pi_number(text: str):
+    """False for unsupported symbolic expressions, None for invalid real values."""
+    markers = ("sqrt", "√", "pi", "π")
+    if not any(mark in text for mark in markers):
+        return parse_number(text)
+    # Closing prose or a lone "\]" may follow the answer line.
+    text = text.replace("\N{MINUS SIGN}", "-")
+    plain = _without_unit_exponents(text)
+    lines = reversed(plain.splitlines())
+    answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    removed_unit = plain != text
+    if removed_unit:
+        answer = _re.sub(_UNIT_SPACE, " ", answer)
+    answer = answer.strip().rstrip(".,").strip()
+    if answer.endswith("</answer>"):
+        answer = answer[:-9].rpartition("<answer>")[2].strip()
+    answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
+    if not any(mark in answer for mark in markers):
+        return parse_number(text)
+    if len(answer) > 256:
+        return False
+    for left, right in (
+        ("$$", "$$"),
+        ("$", "$"),
+        (r"\(", r"\)"),
+        (r"\[", r"\]"),
+        (r"\boxed{", "}"),
+    ):
+        if answer.startswith(left) and answer.endswith(right):
+            answer = answer[len(left) : -len(right)].strip()
+    answer = answer.replace(r"\,", " ")
+    fraction = _re.fullmatch(r"([+-]?)\s*\\[dt]?frac\s*\{(.+)\}\s*\{(.+)\}", answer)
+    if fraction:
+        sign, top, bottom = fraction.groups()
+    else:
+        top, slash, bottom = answer.partition("/")
+        sign = ""
+        if not slash:
+            bottom = "1"
+    if removed_unit and not bottom.strip():
+        bottom = "1"
+
+    def factor(part):
+        part = part.strip()
+        if _re.fullmatch(rf"[+-]?{_DECIMAL}", part):
+            return float(part)
+        match = _ROOT_OR_PI.fullmatch(part)
+        if not match:
+            return False
+        prefix, scale, braced, parenthesized, bare = match.groups()
+        root = braced or parenthesized or bare
+        value = math.pi if root is None else math.sqrt(float(root))
+        return (-1 if prefix == "-" else 1) * float(scale or 1) * value
+
+    try:
+        a, b = factor(top), factor(bottom)
+        if a is False or b is False:
+            # Plain "pi" can also occur in prose ("spin", "pi is about 3.14").
+            if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+                return parse_number(text)
+            return False
+        if not b or not math.isfinite(b):
             return None
-    return False
+        value = (-a if sign == "-" else a) / b
+        return value if math.isfinite(value) else None
+    except ValueError:
+        return None
+
+
+def _numeric_answer(value: Any, mode: str) -> str:
+    text = _completion_text(value)
+    if "_" in text:
+        text = _join_digit_groups(text.replace("\N{MINUS SIGN}", "-"))
+        if r"\boxed{" in text:
+            text = _BOXED_BASE.sub(r"\1\2}", text)
+    return extract_answer(text, mode)
+
+
+def _answer_base(text: str) -> Optional[int]:
+    last = None
+    for last in _BASE_SUBSCRIPT.finditer(_without_unit_exponents(text)):
+        pass
+    if last and not _NUMBER.search(last.string, last.end()):
+        return int(last[2] or last[3])
+    return None
+
+
+def _numeric_values(reference: str, text: str):
+    if "_" in reference and "_" in text:
+        expected, actual = _answer_base(reference), _answer_base(text)
+        if expected is not None and actual is not None and expected != actual:
+            return None, None
+    # If either side is unsupported, both keep the last-number extraction so equal answers still match.
+    want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
+    if want is False or got is False:
+        return parse_number(reference), parse_number(text)
+    return want, got
 
 
 def parse_number(value: Any) -> Optional[float]:
-    """The last number in value: commas, a currency sign and a trailing % are tolerated."""
     text = _completion_text(value) if not isinstance(value, (int, float)) else value
     if isinstance(text, bool):
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _plain_math(text)
     last = None
     for last in _NUMBER.finditer(text):
         pass
     if last is None:
         return None
-    if "/" in text or "frac" in text:
-        fraction = _trailing_fraction(text, last.end())
-        if fraction is not False:
-            return fraction
-    try:
-        number = float(last.group().replace(",", ""))
-    except ValueError:
-        return None
-    if not last.group().startswith("-"):
-        sign = _MINUS_BEFORE_CURRENCY.search(text[: last.start()])
+    start, number = last.start(), None
+    if "^" in text or "**" in text:
+        power = _trailing_power_of_ten(text)
+        if power is not None:
+            start, number = power
+            if number is None:
+                return None
+    # Only a number right after "/" or "{" can be a denominator; skip the scan for the rest.
+    if number is None and text[: last.start()].rstrip().rstrip("+").rstrip().endswith(("/", "{")):
+        # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
+        number_end = last.start() + len(last.group().rstrip(","))
+        fraction = _trailing_fraction(text, number_end)
+        if fraction is not None:
+            start, number = fraction
+            if number is None:
+                return None
+    if number is None:
+        try:
+            number = float(last.group().replace(",", ""))
+        except ValueError:
+            return None
+    if text[start] != "-":
+        sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
         if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
             number = -number
     return number if math.isfinite(number) else None
-
-
-# ---------------------------------------------------------------- rewards
 
 
 def _answers(kwargs: dict, n: int) -> list:
@@ -233,9 +715,174 @@ def _exact_match(spec: dict) -> Callable:
     return reward
 
 
+def _uses_scientific_notation(text: str) -> bool:
+    """Only the number being graded counts, not earlier steps in the solution."""
+    last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
+    if last and "e" in last.lower():
+        return True
+    return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
+
+
+_COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
+_COORDINATES = _re.compile(rf"\s*{_COORDINATE}(?:\s*,\s*{_COORDINATE}){{1,7}}\s*")
+_ORDERED_ANSWER = _re.compile(rf"\(({_COORDINATES.pattern})\)")
+_THOUSANDS = _re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?!\d|,\d)")
+_MATH_LAYOUT = _re.compile(
+    r"\$|\\(?:[()\[\],;:! ]|q?quad\b|(?:left|right|[bB]igg?[lr]?)(?=\s*[()]))"
+)
+_ASSIGNED = _re.compile(r"\b[A-Za-z]\s*=")
+_AND = _re.compile(r"(?:,\s*)?(?:\\text\s*\{\s*and\s*\}|\band\b)")
+
+
+def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
+    """The numbers of an ordered answer such as (2, 3), else None."""
+    if "," not in text and "=" not in text:
+        return None
+    text = _MATH_LAYOUT.sub(" ", _plain_math(text))
+    if is_reference:
+        found = _ORDERED_ANSWER.fullmatch(text.strip(" ."))
+        inner = found[1] if found else ""
+    else:
+        plain, found = _ASSIGNED.sub("", text), None
+        for found in _ORDERED_ANSWER.finditer(plain):
+            pass
+        if found and not any(map(str.isdecimal, plain[found.end() :])):
+            inner = found[1]
+        else:
+            lines = reversed(text.splitlines())
+            line = next((line for line in lines if any(map(str.isdecimal, line))), "")
+            inner = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1]
+            first = _ASSIGNED.search(inner)
+            inner = _ASSIGNED.sub("", inner[first.start() :] if first else inner)
+            inner = _AND.sub(",", inner).strip(" .*")
+    if not _COORDINATES.fullmatch(inner):
+        return None
+    # A reference "(1,234)" is one number; a reply "(100,200)" may answer "(100, 200)".
+    grouped = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), inner)
+    if is_reference and "," not in grouped:
+        return None
+    if _re.search(r",\s", inner):
+        inner = grouped
+    values = [parse_number("".join(part.split())) for part in inner.split(",")]
+    return None if None in values else values
+
+
+_NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\w+|\{\w+\}))?"
+# The value must end there: "x = 2y" and "x = 2 + y" do not say that x is 2.
+_CONTINUED = (
+    r"\s*(?:[-+*/=^!%\d×·⋅÷√π²³¼½¾±<>≤≥≠]|\\(?!(?:text|end)\b)"
+    r"|(?:sqrt|pi|i|or|\(?mod|thousand|million|billion)\b)"
+)
+# Group 1 is an operator or factor: "p + q = 9", "2 q = 9" and "\sin q = 1" give no value to q.
+_NAMED = _re.compile(
+    r"([-+*/^×·⋅÷√±]\s*|[\d²³¼½¾](?:\s*\\?[!%])?\s*|\\[dt]?frac\s*(?:\{[^{}]*\}\s*){2}"
+    r"|\\(?:cdot|times|div|pm|sqrt|sin|cos|tan|log|ln)\s*)?"
+    rf"(?:(?<![\w)}}])(?<!\b[A-Za-z]\s)\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)(?!{_CONTINUED})"
+    rf"|(?<![\w\\^{{])({_NAME})\s*="
+    rf"(?:\s*({_COORDINATE})(?!\.?\w|[({{]|,\d|{_CONTINUED}))?)"
+)
+_ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
+_BULLET = _re.compile(r"^[ \t]*[-•][ \t]+", _re.M)
+_GROUPED_VALUE = _re.compile(rf"=\s*-?{_THOUSANDS.pattern}")
+
+
+def _name(text: str) -> str:
+    return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}\s]", "", text)
+
+
+def _names_in(line: str) -> list[tuple[str, Optional[float]]]:
+    """The names a line assigns; None is a value that is not read, such as \\sqrt{4}."""
+    pairs = []
+    for operator, names, numbers, name, number in _NAMED.findall(line):
+        if _re.search(r",\s", numbers):
+            numbers = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), numbers)
+        names, numbers = (names or name).split(","), (numbers or number).split(",")
+        if not operator and len(names) == len(numbers):
+            values = [parse_number("".join(number.split())) for number in numbers]
+            pairs += zip(map(_name, names), values)
+    return pairs
+
+
+def _named_values(text: str, is_reference: bool) -> dict[str, float]:
+    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else {}."""
+    if "=" not in text or (is_reference and len(text) > 500):
+        return {}
+    text = _plain_math(text).replace(r"\\", "\n").replace("&", "").replace(r"\boxed{", " ")
+    text = _BULLET.sub("", _MATH_LAYOUT.sub(" ", text))
+    text = _GROUPED_VALUE.sub(lambda m: m[0].replace(",", ""), text)
+    if is_reference:
+        pairs = _names_in(text)
+        # Prose, "or" and a name with two values are not one named answer.
+        rest = _AND.sub("", _NAMED.sub(lambda m: m[1] or "", text)).strip(" \n,;.()")
+        named = dict(pairs)
+        return (
+            named
+            if not rest and 1 < len(named) == len(pairs) and None not in named.values()
+            else {}
+        )
+    values = {}
+    # Only the last lines give the answer, and not if another number follows the names.
+    for line in reversed(text.splitlines()):
+        pairs = _names_in(line)
+        after = _NAMED.sub(lambda m: m[0] if m[1] else "\n", line).rpartition("\n")[2]
+        if pairs and (values or not any(map(str.isdecimal, after))):
+            for name, value in reversed(pairs):
+                values.setdefault(name, value)
+        elif any(map(str.isdecimal, line)) or (values and line.strip(" .*{}")):
+            break
+    return {name: value for name, value in values.items() if value is not None}
+
+
+def _all_close(found: list[float], values: list[float], tolerance: float) -> bool:
+    return len(found) == len(values) and all(
+        abs(got - want) <= tolerance for got, want in zip(found, values)
+    )
+
+
+def _named_match(
+    want: dict[str, float], text: str, completion: Any, mode: str, tolerance: float
+) -> Optional[bool]:
+    """Whether the reply gives each name its value; None if that cannot be told."""
+    text = text.rpartition("</think>")[2]
+    got = _named_values(text, False)
+    whole = _completion_text(completion).rpartition("</think>")[2]
+    if mode == "auto" and "<think>" in whole:  # A reply cut inside its reasoning has no answer.
+        return False
+    boxes = whole.count("\\boxed{") if mode in ("auto", "boxed") else 0
+    if boxes and want.keys() - got.keys() and (mode == "boxed" or "</answer>" not in whole):
+        # The names may stand outside the box: "x = \boxed{2} and y = \boxed{3}".
+        end = whole.find("\n", whole.rfind("\\boxed{"))
+        got = _named_values(whole[: end if end >= 0 else None], False) or got
+    if want.keys() - got.keys():
+        folded = [{name.casefold(): v for name, v in side.items()} for side in (want, got)]
+        if [len(side) for side in folded] == [len(want), len(got)]:
+            want, got = folded
+    if want.keys() & got.keys():
+        missing = {name.casefold() for name in want.keys() - got.keys()}
+        if missing:
+            # The value may be there in a form that is not read, such as "x = \sqrt{4} = 2".
+            lines = whole.splitlines() if mode == "last_line" else [text]
+            lines += [line for line in whole.splitlines() if "\\boxed{" in line or "####" in line]
+            seen = {_name(name).casefold() for name in _ANY_NAME.findall(" ".join(lines))}
+            return None if missing & seen else False
+        return all(abs(got[name] - value) <= tolerance for name, value in want.items())
+    found = _coordinates(text, False)
+    if found is None:
+        several = len(_NUMBER.findall(text)) >= len(want) or boxes > 1 or mode == "last_line"
+        return None if several else False
+    # A list without names has the order of the reference or of the alphabet.
+    values = list(want.values())
+    if any(
+        _all_close(found, v, tolerance) for v in (values, [want[name] for name in sorted(want)])
+    ):
+        return True
+    # The same values in another order may be a second solution: "(2, 3, 2) and (3, 2, 2)".
+    return None if _all_close(sorted(found), sorted(values), tolerance) else False
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
-    tolerance = float(spec.get("tolerance", 1e-6) or 0.0)
+    tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
 
     def reward(
         prompts = None,
@@ -245,25 +892,39 @@ def _numeric_match(spec: dict) -> Callable:
         completions = completions or []
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
-            want = parse_number(extract_answer(answer, "auto")) if answer is not None else None
-            # parse_number needs the text around the last number to see a fraction.
-            got = parse_number(
-                extract_answer(completion, "full" if mode == "last_number" else mode)
-            )
+            reference = _numeric_answer(answer, "auto") if answer is not None else ""
+            # last_number takes the full text: parse_number needs the context around the number.
+            text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            named = _named_values(reference, True) if mode != "last_number" else None
+            same = _named_match(named, text, completion, mode, tolerance) if named else None
+            if same is not None:
+                scores.append(1.0 if same else 0.0)
+                continue
+            pair = _coordinates(reference, True) if mode != "last_number" else None
+            if pair is not None:
+                found = _coordinates(text, False) or []
+                scores.append(1.0 if _all_close(found, pair, tolerance) else 0.0)
+                continue
+            want, got = _numeric_values(reference, text)
             if want is None or got is None:
                 scores.append(0.0)
                 continue
-            scores.append(1.0 if abs(got - want) <= tolerance else 0.0)
+            limit = tolerance
+            # Absolute, the default would accept 0 for 1.6 \times 10^{-19}; a wider tolerance stays absolute.
+            if 0 < abs(want) <= tolerance <= DEFAULT_TOLERANCE and (
+                _uses_scientific_notation(reference) or _uses_scientific_notation(text)
+            ):
+                limit = tolerance * abs(want)
+            scores.append(1.0 if abs(got - want) <= limit else 0.0)
         return scores
 
     return reward
 
 
 def compile_pattern(pattern: str):
-    """Raises GRPOConfigError with the compiler's message for an invalid pattern."""
     try:
         return _re.compile(pattern, _re.DOTALL | _re.MULTILINE)
-    except Exception as exc:  # re.error / regex.error
+    except Exception as exc:
         raise GRPOConfigError(f"Invalid regex_match pattern {pattern!r}: {exc}") from None
 
 
@@ -325,8 +986,7 @@ def _xml_format(spec: dict) -> Callable:
         + r"\s*$",
         _re.DOTALL,
     )
-    # Wildcards can swallow extra delimiters. Require the configured sequence,
-    # allowing only the first opening tag to come from the prompt.
+    # Wildcards can swallow delimiters, so require the marker sequence; only the first opening tag may be absent.
     expected = [marker for tag in tags for marker in (f"<{tag}>", f"</{tag}>")]
     marker_pattern = _re.compile("|".join(_re.escape(marker) for marker in expected))
     per_tag = 0.5 / (2 * len(tags))
@@ -363,7 +1023,6 @@ _BUILDERS = {
 
 
 def validate_rewards(rewards: Iterable[dict]) -> list[dict]:
-    """Checks a reward list (already typed by the request model); raises GRPOConfigError."""
     rewards = [dict(r) for r in rewards or []]
     if not rewards:
         raise GRPOConfigError(
@@ -397,7 +1056,6 @@ def validate_rewards(rewards: Iterable[dict]) -> list[dict]:
 
 
 def reward_names(rewards: Iterable[dict]) -> list[str]:
-    """Stable, unique names; TRL logs each reward as rewards/<name>/mean."""
     names, seen = [], {}
     for spec in rewards:
         kind = spec["type"]
@@ -406,11 +1064,18 @@ def reward_names(rewards: Iterable[dict]) -> list[str]:
     return names
 
 
-def build_reward_functions(rewards: Iterable[dict]) -> tuple[list[Callable], list[float]]:
+def build_reward_functions(
+    rewards: Iterable[dict], tokenizer: Any = None
+) -> tuple[list[Callable], list[float]]:
     rewards = validate_rewards(rewards)
     funcs, weights = [], []
+    opened = tokenizer is not None and _prompt_opens_reasoning(tokenizer)
+    read = _reasoning_reader(tokenizer, opened)
     for spec, name in zip(rewards, reward_names(rewards)):
         func = _BUILDERS[spec["type"]](spec)
+        in_answer = spec["type"] in ANSWER_REWARDS and (spec.get("extract") or "auto") == "auto"
+        if read is not None:
+            func = _on_readable_replies(func, read, opened and in_answer)
         func.__name__ = name
         func.__qualname__ = name
         funcs.append(func)
@@ -422,7 +1087,8 @@ def needs_answer_column(rewards: Iterable[dict]) -> bool:
     return any(spec.get("type") in ANSWER_REWARDS for spec in rewards or [])
 
 
-# ---------------------------------------------------------------- dataset
+def _default_prompt_column(columns: list[str]) -> Optional[str]:
+    return next((c for c in (*PROMPT_COLUMN_CANDIDATES, "messages") if c in columns), None)
 
 
 def resolve_columns(
@@ -441,9 +1107,7 @@ def resolve_columns(
             )
         prompt = prompt_column
     else:
-        prompt = next((c for c in PROMPT_COLUMN_CANDIDATES if c in columns), None)
-        if prompt is None and "messages" in columns:
-            prompt = "messages"
+        prompt = _default_prompt_column(columns)
         if prompt is None:
             raise GRPOConfigError(
                 "Could not find a prompt column; set grpo.prompt_column to one of: "
@@ -463,6 +1127,35 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
+    # Last, so a chat's own final answer still wins.
+    if answer is None:
+        names = [c for c in ("expected_answer", "answerKey") if c in columns]
+        reference = (first_row or {}).get("answers")
+        if isinstance(reference, dict) and "text" in reference:
+            names.append("answers")
+        # Only for rewards that need it: an answer column also adds `context` to the prompt.
+        if needs_answer_column(rewards):
+            if _single_answer((first_row or {}).get("ground_truth")) is not None:
+                names.append(_AutoReference("ground_truth"))
+            if _nested_answer((first_row or {}).get("reward_model")) is not None:
+                names.append("reward_model")
+            # A rollout next to a grading spec isn't a reference.
+            if (
+                prompt == "prompt"
+                and "completion" in columns
+                and not ("ground_truth" in columns or "reward_model" in columns)
+            ):
+                names.append(_AutoCompletion("completion"))
+            # AQuA-RAT keeps the letter of the right option in "correct".
+            if (
+                not prompt_column
+                and prompt == "question"
+                and "correct" in columns
+                and any(name in columns for name in _CHOICE_COLUMNS)
+                and any(r.get("type") == "exact_match" and r.get("weight", 1) for r in rewards)
+            ):
+                names.append("correct")
+        answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
             "exact_match and numeric_match compare completions with an answer column, and none was found; "
@@ -477,29 +1170,223 @@ def _message_text(message: dict) -> str:
     return _content_text(message.get("value") if content is None else content)
 
 
-def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
-    """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
-    if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
-        messages = [
+_REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
+_TOOL_FIELDS = ("name", "tool_call_id", "tool_calls")
+
+
+def _reasoning(message: dict, content: str) -> Optional[str]:
+    for key in _REASONING_KEYS:
+        text = message.get(key)
+        if isinstance(text, str) and text.strip():
+            return None if "</think>" in content and text.strip() in content else text
+    return None
+
+
+def _iso_text(value: Any) -> str:
+    """The JSON loader reads date strings as timestamps; write them back as dates."""
+    text = value.isoformat() if hasattr(value, "isoformat") else str(value)
+    return text.removesuffix("T00:00:00")
+
+
+def _tool_calls(calls: Any) -> list[dict]:
+    from utils.datasets.chat_templates import _drop_none_values, _json_cell
+
+    # Only a JSON string can hold a null the dataset wrote; Arrow adds nulls to loaded dicts.
+    clean = (lambda value: value) if isinstance(calls, str) else _drop_none_values
+    calls = _json_cell(calls)
+    out = []
+    for call in calls if isinstance(calls, list) else ():
+        function = (call.get("function") or call) if isinstance(call, dict) else None
+        if not isinstance(function, dict):
+            continue
+        arguments = function.get("arguments")
+        if not isinstance(arguments, str):
+            arguments = json.dumps(clean(arguments or {}), ensure_ascii = False, default = _iso_text)
+        out.append(
             {
-                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
-                "content": _message_text(m),
+                "id": call.get("id"),
+                "type": "function",
+                "function": {"name": function.get("name"), "arguments": arguments},
             }
-            for m in value
-        ]
-        messages = [
-            {**m, "role": {"human": "user", "gpt": "assistant"}.get(m["role"], m["role"])}
-            for m in messages
-        ]
-        # A conversation dataset's final assistant turn is the reference answer, not part of the prompt.
+        )
+    return out
+
+
+def _messages(value: Any) -> Optional[list[dict]]:
+    if not (isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value)):
+        return None
+    out = []
+    for m in value:
+        role = str(m.get("role") or m.get("from") or "user").strip().lower()
+        role = {"human": "user", "gpt": "assistant"}.get(role, role)
+        message = {"role": role, "content": _message_text(m)}
+        reasoning = _reasoning(m, message["content"]) if role == "assistant" else None
+        if reasoning:
+            # gpt-oss templates read only `thinking`, Qwen3 only `reasoning_content`.
+            message["reasoning_content"] = message["thinking"] = reasoning
+        if role == "assistant" and m.get("tool_calls"):
+            tool_calls = _tool_calls(m["tool_calls"])
+            if tool_calls:
+                message["tool_calls"] = tool_calls
+        if role == "tool":
+            for key in ("tool_call_id", "name"):
+                if m.get(key) not in (None, ""):
+                    message[key] = str(m[key])
+        out.append(message)
+    return out
+
+
+def _is_empty(message: dict) -> bool:
+    return not message["content"].strip() and not message.get("tool_calls")
+
+
+def _turn_keys(dataset, columns, wanted) -> set:
+    features = getattr(dataset, "features", None) or {}
+    found: set = set()
+    for name in columns:
+        column = features.get(name)
+        turn = (
+            column[0] if isinstance(column, list) and column else getattr(column, "feature", None)
+        )
+        # datasets 4.7+ reads turns with differing keys as Json, which TRL can't tokenize.
+        if "Json" in (type(column).__name__, type(turn).__name__):
+            return set(wanted)
+        if isinstance(turn, dict):
+            found.update(key for key in wanted if key in turn)
+    return found
+
+
+class _Row:
+    """A column is decoded only when read, so an unused image column costs nothing."""
+
+    __slots__ = ("batch", "index")
+
+    def __init__(self, batch, index: int):
+        self.batch, self.index = batch, index
+
+    def __getitem__(self, name):
+        return self.batch[name][self.index]
+
+    def get(
+        self,
+        name,
+        default = None,
+    ):
+        return self[name] if name in self.batch else default
+
+
+def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
+    """Examples that raise `empty` are left out; the schema is fixed because a batch can yield no rows."""
+    from datasets import Features
+
+    columns = list(dataset.column_names)
+
+    def _batch(batch, indices):
+        out = {name: [] for name in features}
+        output_columns = tuple(out.items())
+        for index in range(len(indices)):
+            try:
+                rows = rows_of(_Row(batch, index))
+            except empty:
+                continue
+            for row in rows:
+                for name, column in output_columns:
+                    column.append(row[name])
+        return out
+
+    mapped = dataset.map(
+        _batch,
+        batched = True,
+        with_indices = True,
+        remove_columns = columns,
+        desc = desc,
+        features = Features(features),
+    )
+    if len(dataset) and not len(mapped):
+        raise empty("No row is left to train on: the prompt or a response is empty in every row.")
+    return mapped
+
+
+def turn_features(dataset, columns, tool_keys) -> list:
+    from datasets import Value
+
+    text = Value("string")
+    turn = {"role": text, "content": text}
+    if _turn_keys(dataset, columns, _REASONING_KEYS):
+        turn.update(reasoning_content = text, thinking = text)
+    call = {"id": text, "type": text, "function": {"name": text, "arguments": text}}
+    for key in sorted(tool_keys):
+        turn[key] = [call] if key == "tool_calls" else text
+    return [turn]
+
+
+def _tool_keys_in_use(dataset, column: str) -> set:
+    """Read from the Arrow data, so no row is decoded."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if not _turn_keys(dataset, [column], _TOOL_FIELDS):
+        return set()
+    lists = (pa.ListArray, pa.LargeListArray)
+    for turns in dataset.data.column(column).chunks:
+        while isinstance(turns, lists):
+            turns = turns.flatten()
+        used = []
+        if isinstance(turns, pa.StructArray):
+            fields = {name: turns.field(name) for name in turns.type.names}
+            for name in {"role", "from"} & set(fields):
+                used.append(pc.match_substring_regex(fields[name].cast("string"), "(?i)^tool$"))
+            calls = fields.get("tool_calls")
+            if isinstance(calls, lists):
+                used.append(pc.greater(pc.list_value_length(calls), 0))
+            elif calls is not None:
+                used.append(calls.is_valid())
+        else:  # datasets 4.7+ keeps turns with differing keys as JSON text
+            tool_turn = r'(?i)"(role|from)"\s*:\s*"tool"|"tool_calls"\s*:\s*("|\[\s*[^\s\]])'
+            used.append(pc.match_substring_regex(getattr(turns, "storage", turns), tool_turn))
+        if any(pc.any(mask).as_py() for mask in used):
+            return set(_TOOL_FIELDS)
+    return set()
+
+
+def tools_cell(example: dict) -> Optional[str]:
+    """JSON text, because Arrow would give each function the parameter names of all the others."""
+    from utils.datasets.chat_templates import _row_tools
+
+    tools = _row_tools(example["tools"])
+    return json.dumps(tools, ensure_ascii = False) if tools else None
+
+
+def row_tools_kwargs(row: dict) -> dict:
+    return {"tools": json.loads(row["tools"])} if row.get("tools") else {}
+
+
+def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
+    if configured:
+        return configured
+    for name in ("system", "system_prompt", "system_instruction"):
+        if name not in used_columns:
+            value = example.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
+    """Ends on a user or tool turn, so TRL renders it with the chat template."""
+    messages = _messages(value)
+    if messages is not None:
+        # The final assistant turn is the reference answer, not prompt.
         while messages and messages[-1]["role"] == "assistant":
             messages.pop()
         if not messages:
             raise GRPOConfigError("A prompt row holds only assistant messages.")
+        if all(map(_is_empty, messages)):
+            raise EmptyPromptError("A prompt row is empty.")
     else:
         text = _content_text(value).strip()
         if not text:
-            raise GRPOConfigError("A prompt row is empty.")
+            raise EmptyPromptError("A prompt row is empty.")
         messages = [{"role": "user", "content": text}]
     if system_prompt and messages[0]["role"] != "system":
         messages = [{"role": "system", "content": system_prompt}] + messages
@@ -507,8 +1394,7 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
 
 
 def _final_assistant(value: Any) -> Optional[str]:
-    """The reference answer only when the conversation ends on an assistant turn; an earlier
-    assistant reply stays prompt history, not the answer."""
+    """An earlier assistant reply stays prompt history, not the answer."""
     if isinstance(value, (list, tuple)) and value:
         m = value[-1]
         if isinstance(m, dict):
@@ -519,6 +1405,149 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 
 _ALPACA_PROMPT = ("instruction", "input")
+_CONTEXT_QA = ("context", "question")
+_READING_PAIRS = (("passage", "question"), ("article", "question"))
+_PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
+_CHOICE_COLUMNS = ("choices", "options")
+
+
+class _ChoicePrompt(tuple):
+    labels = "text"
+
+
+def _choices(value: Any) -> tuple[Optional[list], list[str]]:
+    labels = None
+    if isinstance(value, dict) and isinstance(value.get("text"), list):
+        labels, value = value.get("label"), value["text"]
+    elif isinstance(value, dict):
+        # Arrow fills the letters a row does not have with null.
+        value = {k: v for k, v in value.items() if v is not None}
+        labels, value = list(value), list(value.values())
+    elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+        labels, value = [v.get("label") for v in value], [v.get("text") for v in value]
+    if not isinstance(value, list) or len(value) < 2:
+        return None, []
+    if not all(isinstance(v, (str, int, float)) and str(v).strip() for v in value):
+        return None, []
+    if labels is not None and (len(labels) != len(value) or None in labels):
+        labels = None
+    return labels and [str(label).strip() for label in labels], [str(v).strip() for v in value]
+
+
+def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Optional[list[str]]:
+    if kind == "text":
+        return texts
+    if kind == "own":
+        return labels
+    if kind == "letter":
+        return [chr(ord("A") + i) for i in range(len(texts))] if len(texts) <= 26 else None
+    return [str(i + int(kind)) for i in range(len(texts))]
+
+
+def _choice_labels(
+    dataset, column: str, answer_col: str, prompt_columns: tuple[str, ...]
+) -> Optional[str]:
+    """How answers name an option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
+
+    def key(value):
+        return _normalize_text(extract_answer(_answer_text(value)), False)
+
+    def rows():
+        fields = [column, answer_col, *prompt_columns]
+        for batch in dataset.select_columns(fields).iter(1000):
+            for options, answer, *prompts in zip(*(batch[c] for c in fields)):
+                if any(_content_text(p).strip() for p in prompts):
+                    yield options, answer
+
+    class_label = hasattr((getattr(dataset, "features", None) or {}).get(answer_col), "int2str")
+    kinds, found = ["text", "own", "letter", "0", "1"], False
+    for options, answer in rows():
+        (labels, texts), name = _choices(options), key(answer)
+        if not name or not texts:
+            continue
+        if not found and isinstance(answer, int):
+            kinds = ["0"] if class_label else ["own", "0", "1", "text"]
+        found = True
+        kinds = [
+            kind
+            for kind in kinds
+            if any(
+                name == (key(option) if kind == "text" else option.casefold())
+                for option in _option_names(kind, labels, texts) or ()
+            )
+        ]
+        if not kinds:
+            return None
+    # An answer 0 rules out "1" and an answer equal to the number of options rules out "0".
+    if not found or (kinds[0] == "0" and "1" in kinds):
+        return None
+    return kinds[0]
+
+
+@lru_cache(maxsize = 64)
+def _choice_prefix(name: str):
+    dot = r"\.(?!\d)" if name.isdecimal() else r"\."
+    sep = rf"(?:[ \t]*(?:[)\]][.:]?|:)|{dot}|[ \t]+(?:\.(?!\d)|-(?=[ \t]))|[ \t])"
+    return _re.compile(
+        r"(?im)^[ \t]*(?:[-*][ \t]+)?(?P<mark>\*{1,3}|_{1,3}|`{1,3}|)"
+        rf"(?:option[ \t]+)?[(\[]?{_re.escape(name)}(?:(?P=mark){sep}|{sep}(?P=mark))[ \t]*"
+    )
+
+
+_CHOICE_END = _re.compile(r"(?m)[ \t]*\r?$")
+
+
+def _lists_choice(prompt: str, name: str, text: str) -> bool:
+    return text in prompt and any(
+        prompt.startswith(text, m.end()) and _CHOICE_END.match(prompt, m.end() + len(text))
+        for m in _choice_prefix(name).finditer(prompt)
+    )
+
+
+def _with_choices(prompt: str, value: Any, kind: str) -> str:
+    labels, texts = _choices(value)
+    if not texts:
+        return prompt
+    names = _option_names(kind, labels, texts)
+    bullets = kind == "text" or names is None
+    if bullets or all(
+        _re.match(rf"\(?{_re.escape(name)}(?: *\)|[.:](?!\d))", text)
+        for name, text in zip(names, texts)
+    ):
+        body = prompt + "\n"
+        if all(f"{text}\n" in body for text in texts):
+            return prompt
+        lines = [f"- {text}" for text in texts] if bullets else texts
+    else:
+        if all(_lists_choice(prompt, name, text) for name, text in zip(names, texts)):
+            return prompt
+        lines = [f"{name}. {text}" for name, text in zip(names, texts)]
+    return "\n".join([f"{prompt.strip()}\n", *lines])
+
+
+def _first_prompt_row(dataset, column: str) -> Optional[dict]:
+    def usable(value):
+        if value is None or isinstance(value, str):
+            return bool(value and value.strip())
+        try:
+            prompt_messages(value, None)
+        except EmptyPromptError:
+            return False
+        return True
+
+    if not len(dataset):
+        return None
+    fields = {column, "answers", "ground_truth", "reward_model"}
+    fields.update(prefix for prefix, prompt in _PROMPT_PAIRS if prompt == column)
+    sample = dataset.select_columns([c for c in dataset.column_names if c in fields])
+    first = sample[0]
+    if usable(first[column]):
+        return first
+    batches = dataset.select_columns([column]).iter(1000)
+    for index, value in enumerate(v for batch in batches for v in batch[column]):
+        if usable(value):
+            return sample[index]
+    return None
 
 
 def build_prompt_dataset(
@@ -528,26 +1557,60 @@ def build_prompt_dataset(
     system_prompt: Optional[str] = None,
     rewards: Iterable[dict] = (),
 ):
-    """Map a Hugging Face Dataset to TRL's conversational prompt-only layout: prompt (+ answer)."""
     rewards = list(rewards)
     columns = list(getattr(dataset, "column_names", None) or [])
-    first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
-    alpaca = prompt_column == _ALPACA_PROMPT
-    prompt_col, answer_col = resolve_columns(
-        columns, "input" if alpaca else prompt_column, answer_column, rewards, first_row
-    )
-    if alpaca or (not prompt_column and prompt_col == "input" and answer_col == "output"):
-        text_pair = "instruction" in columns and all(
-            isinstance((first_row or {}).get(key), (str, type(None))) for key in _ALPACA_PROMPT
-        )
-        if alpaca and not text_pair:
+    choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
+    if choice:
+        prompt_column = choice[0] if len(choice) == 2 else tuple(choice[:-1])
+        if choice[-1] not in columns:
+            raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
+    pair = prompt_column if prompt_column in _PROMPT_PAIRS else None
+    source = pair[1] if pair else prompt_column
+    column = source or _default_prompt_column(columns)
+    first_row = _first_prompt_row(dataset, column) if column in columns else None
+    prompt_col, answer_col = resolve_columns(columns, source, answer_column, rewards, first_row)
+    if answer_col == prompt_col and _final_assistant((first_row or {}).get(prompt_col)) is not None:
+        answer_col = None
+    if not prompt_column:
+        if prompt_col == "input" and answer_col == "output":
+            pair = _ALPACA_PROMPT
+        elif prompt_col == "question" and answer_col not in (None, "context"):
+            pair = _CONTEXT_QA
+            if "context" not in columns:
+                sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
+                pair = sources[0] if len(sources) == 1 else None
+    if pair and not all(
+        key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
+    ):
+        if prompt_column:
             raise GRPOConfigError(
-                "Expected text instruction and input columns in the eval dataset."
+                f"Expected text {pair[0]} and {pair[1]} columns in the eval dataset."
             )
-        alpaca = text_pair
+        pair = None
+    if (
+        not prompt_column
+        and answer_col
+        and (pair == _ALPACA_PROMPT or isinstance((first_row or {}).get(prompt_col), str))
+    ):
+        prompt_columns = pair if pair == _ALPACA_PROMPT else (prompt_col,)
+        for name in _CHOICE_COLUMNS:
+            if name in columns and name not in (prompt_col, answer_col):
+                kind = _choice_labels(dataset, name, answer_col, prompt_columns)
+                if kind:
+                    choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
+                    choice.labels = kind
+                    break
+    if answer_col == "correct" and not answer_column:
+        # Often a grade (true, 1) of another column, so only strings count.
+        column = (getattr(dataset, "features", None) or {}).get(answer_col)
+        named = choice and choice.labels in ("letter", "own")
+        if not named or getattr(column, "dtype", None) not in ("string", "large_string"):
+            raise GRPOConfigError(
+                "exact_match compares completions with an answer column, and none was found: 'correct' does not "
+                "name one of the options by its letter in every row. Set grpo.answer_column."
+            )
     system_prompt = (system_prompt or "").strip() or None
-    # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
         answer_col is None
         and first_row is not None
@@ -556,34 +1619,85 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        if alpaca:
-            instruction = _content_text(example["instruction"]).strip()
-            context = _content_text(prompt).strip()
-            prompt = f"{instruction}\n\n{context}".strip()
-        out = {"prompt": prompt_messages(prompt, system_prompt)}
+        if pair == _ALPACA_PROMPT:
+            prefix = _content_text(example[pair[0]]).strip()
+            prompt = f"{prefix}\n\n{_content_text(prompt).strip()}".strip()
+        elif pair == _CONTEXT_QA:
+            prompt = _content_text(prompt).strip()
+        if choice and isinstance(prompt, str) and prompt.strip():
+            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
+        # The context can mention every option without listing its label.
+        if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
+            prefix = _content_text(example[pair[0]]).strip()
+            if prefix and (pair == _CONTEXT_QA or prefix not in example[prompt_col]):
+                prompt = f"{prefix}\n\n{prompt.strip()}"
+        system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
+        out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            value = example[answer_col]
-            out["answer"] = (
-                ""
-                if value is None
-                else _completion_text(value)
-                if not isinstance(value, (int, float))
-                else str(value)
-            )
+            # The keyword invalidates cached maps that dropped answers from null-padded structs.
+            out["answer"] = _answer_text(example[answer_col], column = answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
+        if keeps_tools:
+            out["tools"] = tools_cell(example)
         return out
 
-    mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
-    selector = _ALPACA_PROMPT if alpaca else prompt_col
+    from datasets import Value
+
+    text = Value("string")
+    tool_keys = _tool_keys_in_use(dataset, prompt_col)
+    features = {"prompt": turn_features(dataset, [prompt_col], tool_keys)}
+    if answer_col is not None or answer_from_messages:
+        features["answer"] = text
+    keeps_tools = "tools" in columns and "tools" not in (prompt_col, answer_col, *(choice or ()))
+    if keeps_tools:
+        features["tools"] = text
+    mapped = map_rows(
+        dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
+    )
+    selector = choice or pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 
 
-# ---------------------------------------------------------------- trainer arguments and metrics
+def check_answers(
+    dataset,
+    mapped,
+    prompt_col,
+    answer_col: Optional[str],
+    rewards: Iterable[dict],
+    most: float = 0.5,
+) -> Optional[str]:
+    """Warns when some rows have no answer; raises above the share `most`, as answer rewards would then be 0."""
+    import pyarrow.compute as pc
+
+    kinds = {r["type"] for r in rewards if float(r.get("weight", 1.0))} & ANSWER_REWARDS
+    if not kinds or "answer" not in mapped.column_names:
+        return None
+    blank = pc.sum(pc.equal(pc.utf8_trim_whitespace(mapped.data.column("answer")), "")).as_py()
+    if not blank:
+        return None
+
+    def text(cell):
+        if answer_col == prompt_col:
+            return _final_assistant(cell) or ""
+        return _answer_text(cell, answer_col)
+
+    cells = enumerate(row[answer_col] for row in dataset.select_columns([answer_col]))
+    row, cell = next((i, c) for i, c in cells if not text(c).strip())
+    cell = repr(cell)
+    message = (
+        f"{blank:,} of {len(mapped):,} rows have no answer in column {answer_col!r}, so they "
+        f"always score 0 on {' and '.join(sorted(kinds))} (for example row {row + 1}: "
+        f"{cell if len(cell) <= 120 else cell[:117] + '...'})."
+    )
+    if blank > most * len(mapped):
+        raise GRPOConfigError(
+            f"{message} Set another answer column, or remove the rewards that need one."
+        )
+    return message
 
 
 def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
-    """The GRPOConfig fields Studio sets; an unset optional keeps Unsloth's default."""
     kwargs: dict[str, Any] = {
         "num_generations": int(settings.get("num_generations") or 4),
         "max_completion_length": int(settings.get("max_completion_length") or 256),
@@ -595,7 +1709,6 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
     }
     max_prompt = settings.get("max_prompt_length")
     if max_prompt is None:
-        # Whatever the context leaves after the completion.
         max_prompt = max(8, int(max_seq_length) - kwargs["max_completion_length"])
     kwargs["max_prompt_length"] = int(max_prompt)
     for key in ("beta", "loss_type"):
@@ -608,17 +1721,35 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
     return kwargs
 
 
-def prompt_token_count(tokenizer, messages: list) -> int:
-    """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
-    text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
-    return len(tokenizer(text, add_special_tokens = False)["input_ids"])
+def text_token_count(tokenizer, text: str) -> int:
+    # A vision model's processor reads its first argument as images: use its inner tokenizer.
+    inner = getattr(tokenizer, "tokenizer", None)
+    ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
+    return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
+
+
+def prompt_token_count(tokenizer, messages: list, **template_kwargs) -> int:
+    try:
+        text = tokenizer.apply_chat_template(
+            messages, tokenize = False, add_generation_prompt = True, **template_kwargs
+        )
+    except Exception as exc:
+        if not any(m.get("role") == "tool" for m in messages):
+            raise
+        raise GRPOConfigError(
+            "This model's chat template cannot show tool results, which this dataset's prompts hold "
+            f"({exc}). Pick a model with tool calling, or a dataset without tool turns."
+        ) from exc
+    return text_token_count(tokenizer, text)
 
 
 def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):
-    """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front
-    (TRL's own advice); on older TRL nothing reaches its truncation. Returns (dataset, dropped)."""
+    """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front."""
     kept = dataset.filter(
-        lambda example: prompt_token_count(tokenizer, example["prompt"]) <= max_prompt_length,
+        lambda example: (
+            prompt_token_count(tokenizer, example["prompt"], **row_tools_kwargs(example))
+            <= max_prompt_length
+        ),
         desc = "Dropping GRPO prompts over max_prompt_length",
     )
     dropped = len(dataset) - len(kept)
@@ -662,7 +1793,6 @@ _RL_KEYS = {
 
 
 def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
-    """The GRPO numbers in one trainer log record, or None for a record without any (eval, summary)."""
     if not logs or ("reward" not in logs and not any(str(k).startswith("rewards/") for k in logs)):
         return None
     out: dict[str, Any] = {}
@@ -683,8 +1813,6 @@ def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
 
 
 def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
-    """The held-out GRPO numbers in an evaluation log record (TRL prefixes them `eval_`), keyed `eval_<name>`
-    (`eval_reward`, `eval_kl`, `eval_completion_length`, ..., `eval_rewards`), or None."""
     if not logs:
         return None
     stripped = {str(k)[len("eval_") :]: v for k, v in logs.items() if str(k).startswith("eval_")}
@@ -695,13 +1823,11 @@ def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
 
 
 def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
-    """Training and evaluation GRPO numbers of one log record in one dict, or None when it has neither."""
     out = {**(rl_metrics_from_logs(logs) or {}), **(eval_rl_metrics_from_logs(logs) or {})}
     return out or None
 
 
-# A GRPO evaluation generates num_generations completions for every eval prompt at each evaluation, so the
-# eval prompts are capped well below the automatic held-out split's 128 rows.
+# Each evaluation generates num_generations completions for every eval prompt, so prompts are capped.
 GRPO_EVAL_MAX_PROMPTS = 64
 
 

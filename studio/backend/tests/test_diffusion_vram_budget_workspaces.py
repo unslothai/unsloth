@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every runtime workspace Studio sizes from a live free-VRAM reading keeps the user's VRAM Budget reserve free."""
-
 from __future__ import annotations
 
 import types
@@ -25,7 +23,7 @@ def fraction(monkeypatch):
 
 @pytest.fixture
 def card(monkeypatch):
-    """A fake 24 GiB CUDA card: ``state["free"]`` driver free, 1 GiB idle allocator cache."""
+    """state["free"] is driver free; "cached" is idle allocator cache."""
     state = {"free": 20 * GIB, "total": 24 * GIB, "cached": 1 * GIB}
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a, **k: (state["free"], state["total"]))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a, **k: state["cached"])
@@ -53,7 +51,7 @@ def test_reserve_helper_is_zero_at_the_default_and_off_cuda(fraction):
 
 
 def test_image_vae_tile_budget_reads_free_less_the_reserve(fraction, card, monkeypatch):
-    """#14816 r8: a lowered budget prices the floor tile, so the runtime tile must not grow into the reserve."""
+    """#14816: the runtime tile must not grow into the reserve."""
     from core.inference import diffusion_vae_tiling as vt
 
     from . import test_diffusion_vae_tiling_general as G
@@ -143,7 +141,7 @@ def test_video_vae_free_bytes_less_the_reserve(fraction, card):
 
 
 def test_untiled_video_decode_stays_tiled_when_only_raw_free_fits(fraction, card):
-    """Codex #14816 r8: the request guard passed on budgeted room; the untiled gate must not re-read raw free."""
+    """#14816: the untiled gate must not re-read raw free VRAM."""
     from core.inference import video_vae_untiled as U
 
     family = sorted(U._BYTES_PER_LATENT_PIXEL)[0]
@@ -166,7 +164,7 @@ class _Rt:
 
 
 def test_h3_tiny_budgeted_room_is_refused_not_handed_to_sd_cpp_raw_reading():
-    """Codex #14816 r8: "-1" makes sd.cpp re-read RAW free; 0 GiB left inside the budget must not fall back to it."""
+    """#14816: "-1" makes sd.cpp re-read RAW free, so 0 GiB budgeted room must be refused."""
     import core.inference.video as V
     from core.inference.video_minimax_h3 import H3NativeMemoryRefusal
 
@@ -200,7 +198,7 @@ def test_h3_kill_switch_still_spares_the_reserve(monkeypatch):
 
 
 def test_h3_kill_switch_still_refuses_no_room_inside_the_budget(monkeypatch):
-    """Codex #14816 r10: the kill switch keeps "-1" but must still refuse a card (nearly) inside the reserve."""
+    """#14816: the kill switch keeps "-1" but must still refuse a card inside the reserve."""
     import core.inference.video as V
     from core.inference import sd_cpp_args as A
     from core.inference.video_minimax_h3 import H3NativeMemoryRefusal
@@ -262,7 +260,7 @@ def _two_card_h3_runtime(monkeypatch, devices):
 
 @pytest.mark.parametrize("explicit", [True, False])
 def test_unpinned_multi_card_h3_launch_keeps_every_cards_reserve(fraction, monkeypatch, explicit):
-    """An unpinned H3 load on a 24 GiB card (22 free) beside a 64 GiB one."""
+    """A 24 GiB card (22 free) beside a 64 GiB one."""
     import core.inference.video as V
     from core.inference import diffusion_memory as D
     from core.inference import sd_cpp_args
@@ -303,7 +301,7 @@ def test_unpinned_multi_card_h3_launch_keeps_every_cards_reserve(fraction, monke
 def test_unpinned_mixed_size_h3_small_reading_is_a_positive_cap(
     fraction, monkeypatch, explicit, small_used, want
 ):
-    """A scalar negative spare from the smallest card's reserve must not under-budget the larger card."""
+    """A scalar negative spare from the smallest card must not under-budget the larger one."""
     import core.inference.video as V
     from core.inference import diffusion_memory as D
     from core.inference import sd_cpp_args
@@ -326,7 +324,6 @@ def test_unpinned_mixed_size_h3_small_reading_is_a_positive_cap(
 
 @pytest.mark.parametrize("explicit", [True, False])
 def test_unpinned_multi_card_h3_refuses_unread_or_no_room(fraction, monkeypatch, explicit):
-    """Unpinned multi-card under a lowered Budget."""
     import core.inference.video as V
     from core.inference import diffusion_memory as D
     from core.inference import sd_cpp_args
@@ -347,7 +344,7 @@ def test_unpinned_multi_card_h3_refuses_unread_or_no_room(fraction, monkeypatch,
     fraction["value"] = 0.50
     with pytest.raises(H3NativeMemoryRefusal, match = "VRAM Budget"):
         V._h3_budgeted_launch_flags(runtime, flags)
-    devices[0]["vram_used_gb"] = None  # unread usage on one card
+    devices[0]["vram_used_gb"] = None
     with pytest.raises(H3NativeMemoryRefusal, match = "VRAM Budget"):
         V._h3_budgeted_launch_flags(runtime, flags)
     fraction["value"] = vram_budget_settings.VRAM_FRACTION_DEFAULT
@@ -404,14 +401,13 @@ def test_encoder_prefetch_window_reads_free_less_the_reserve(fraction, card):
 
 
 def test_encoder_prefetch_is_off_when_the_budget_leaves_under_the_floor(fraction, card):
-    """#14816 r9: the 128 MiB floor must not hand the worker a group the budgeted room cannot hold."""
     from core.inference import diffusion_small_host as S
 
     fraction["value"] = 0.50
     for room in (0, 100 * 1024**2, S._PREFETCH_MIN_BYTES - 1):
         card["free"] = 12 * GIB + room
         assert S._prefetch_budget_bytes(torch.device("cuda", 0)) == 0
-    card["free"] = 2 * GIB  # under the reserve: still nothing
+    card["free"] = 2 * GIB
     assert S._prefetch_budget_bytes(torch.device("cuda", 0)) == 0
     fraction["value"] = vram_budget_settings.VRAM_FRACTION_DEFAULT
     card["free"] = 64 * 1024**2
@@ -431,7 +427,7 @@ def test_rocm_flash_probe_room_charges_the_reserve(fraction, card):
 def test_segmenter_card_room_charges_the_reserve(fraction, card):
     from core.inference import diffusion_segment as seg
 
-    # driver free plus the 1 GiB reusable allocator cache, less the reserve
+    # Driver free plus 1 GiB reusable allocator cache, less the reserve.
     assert seg._cuda_free_mib(0) == (21 * 1024, 24 * 1024)
     fraction["value"] = 0.50
     assert seg._cuda_free_mib(0) == (9 * 1024, 24 * 1024)

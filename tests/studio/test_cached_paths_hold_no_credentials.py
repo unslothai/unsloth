@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cached path must never hold a credential the job configures, since PRs restore main's caches."""
+"""A cached path must never hold a configured credential, since PRs restore main's caches."""
 
 import re
 from pathlib import Path
@@ -13,11 +13,9 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 ACTIONS = REPO / ".github" / "actions"
 
-# Variables naming a directory a tool writes credentials into; values are for the message only.
 CREDENTIAL_HOMES = {
     # huggingface_hub writes $HF_HOME/token and, since 0.25, $HF_HOME/stored_tokens.
     "HF_HOME": "token, stored_tokens",
-    # HF_TOKEN_PATH names the token file directly, overriding the location above.
     "HF_TOKEN_PATH": "the token file itself",
     "NPM_CONFIG_USERCONFIG": ".npmrc auth tokens",
     "CARGO_HOME": "credentials.toml",
@@ -26,10 +24,9 @@ CREDENTIAL_HOMES = {
     "GOOGLE_APPLICATION_CREDENTIALS": "service account json",
 }
 
-# HUGGINGFACE_HUB_CACHE and TRANSFORMERS_CACHE are deliberately absent: model caches, not credential homes.
+# HUGGINGFACE_HUB_CACHE and TRANSFORMERS_CACHE are absent on purpose: they are model caches.
 
-# Default credential locations: caching one leaks credentials without any variable set.
-# Filenames are per variable; an empty tuple means the variable names the file itself.
+# An empty tuple means the variable names the credential file itself.
 CREDENTIAL_FILES = {
     "HF_HOME": ("token", "stored_tokens"),
     "HF_TOKEN_PATH": (),
@@ -41,7 +38,6 @@ CREDENTIAL_FILES = {
 }
 
 
-# Files each default home holds, so persisting the file itself is caught.
 DEFAULT_HOME_FILES = {
     "~/.cache/huggingface": ("token", "stored_tokens"),
     "~/.huggingface": ("token",),
@@ -62,8 +58,7 @@ DEFAULT_CREDENTIAL_HOMES = {
     "~/.config/gh": "gh CLI oauth token",
 }
 
-# Which variables override each default. Any one moves the credential away; HF_HOME and
-# HF_TOKEN_PATH both reach the Hugging Face default.
+# Setting any one of a default's owner variables moves the credential away from it.
 DEFAULT_OWNERS = {
     "~/.cache/huggingface": ("HF_HOME", "HF_TOKEN_PATH"),
     "~/.huggingface": ("HF_HOME", "HF_TOKEN_PATH"),
@@ -74,12 +69,10 @@ DEFAULT_OWNERS = {
     "~/.config/gh": (),
 }
 
-# Which homes each shell login writes into; `None` means any home. Both HF variables apply,
-# since huggingface_hub uses HF_TOKEN_PATH if set, else HF_HOME.
+# huggingface_hub uses HF_TOKEN_PATH if set, else HF_HOME, so both variables apply.
 _HF_HOMES = ("HF_HOME", "HF_TOKEN_PATH")
 
 LOGIN_PATTERN_HOMES = {
-    # Mapped explicitly so an HF login is not paired with unrelated homes like CARGO_HOME.
     r"\bhf\s+auth\s+login\b": _HF_HOMES,
     r"\bhuggingface-cli\s+login\b": _HF_HOMES,
     r"\bhf\s+login\b": _HF_HOMES,
@@ -112,9 +105,7 @@ LOGIN_PATTERNS = (
 )
 
 _CACHE_SAVE = ("actions/cache/save", "actions/cache@")
-# Actions that write credentials, mapped to the home variables they actually write so
-# unrelated pairings are not reported. `condition` names a required `with:` input
-# (setup-node only writes .npmrc when `registry-url` is set).
+# `condition` is a required `with:` input: setup-node writes .npmrc only with `registry-url`.
 LOGIN_ACTIONS = {
     "docker/login-action": {
         "vars": ("DOCKER_CONFIG",),
@@ -139,12 +130,11 @@ _PERSIST = _CACHE_SAVE + ("actions/upload-artifact",)
 
 
 def _on(doc):
-    """The `on:` mapping, which PyYAML parses as the boolean True."""
+    """PyYAML parses the `on:` key as the boolean True."""
     return doc.get(True) if True in doc else doc.get("on")
 
 
 def _docs():
-    """Every workflow and composite action, parsed, with its path."""
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         try:
             doc = yaml.safe_load(path.read_text(encoding = "utf-8"))
@@ -167,7 +157,6 @@ def _jobs(doc):
         for jid, job in jobs.items():
             if isinstance(job, dict):
                 yield jid, job
-    # A composite action has one implicit job: its `runs.steps`.
     runs = doc.get("runs")
     if isinstance(runs, dict) and isinstance(runs.get("steps"), list):
         yield "runs", {"steps": runs["steps"]}
@@ -179,7 +168,6 @@ def _steps(job):
 
 
 def _env_of(job, doc):
-    """Env visible to the job: workflow-level overlaid with job-level."""
     env = {}
     for source in (doc.get("env"), job.get("env")):
         if isinstance(source, dict):
@@ -188,7 +176,6 @@ def _env_of(job, doc):
 
 
 def _step_envs(job):
-    """Each step-level env block, merged over the job env, since a credential home is often set per step."""
     out = []
     for step in _steps(job):
         source = step.get("env")
@@ -202,9 +189,8 @@ def _expand(
     env: dict,
     inputs: dict | None = None,
 ) -> str:
-    """Expands env and inputs references first, since _normalise erases unexpanded expressions to empty."""
-    # Expand to a fixed point, since a variable may name another; bounded so mutual references
-    # cannot loop forever.
+    """Expand env and inputs first, since _normalise erases unexpanded expressions to empty."""
+    # Bounded so mutually referencing variables cannot loop forever.
     for _ in range(8):
         before = value
         value = re.sub(
@@ -224,7 +210,6 @@ def _expand(
 
 
 def _persisted_paths(job):
-    """Every path this job writes to a cache or an artifact."""
     out = []
     for step in _steps(job):
         uses = str(step.get("uses") or "").casefold()
@@ -248,7 +233,6 @@ def _reusable_jobs(
     env = None,
     inputs = None,
 ):
-    """A job calling a local reusable workflow has no steps, so its with: inputs must be carried through."""
     ref = str(job.get("uses") or "").strip().strip("'\"")
     if not ref.startswith("./"):
         return []
@@ -271,7 +255,6 @@ def _reusable_jobs(
                 passed[str(name)] = str(spec["default"])
     with_ = job.get("with")
     if isinstance(with_, dict):
-        # Resolved against the caller's env and inputs, as Actions does for forwarded `with:` values.
         passed.update({str(k): _expand(str(v), env or {}, inputs or {}) for k, v in with_.items()})
     out = []
     for _jid, inner in _jobs(doc):
@@ -286,7 +269,7 @@ def _units(
     inputs = None,
     depth = 0,
 ):
-    """Each job inside a called reusable workflow runs on its own runner, so their paths are not pooled."""
+    """Each job in a called reusable workflow has its own runner, so their paths are not pooled."""
     env = _env_of(job, doc) if env is None else env
     inputs = {} if inputs is None else inputs
     if depth > 8:
@@ -296,13 +279,12 @@ def _units(
         return [(job, env, inputs)]
     out = []
     for inner_job, inner_env, passed in inner:
-        # The called workflow's own env: GitHub passes only `with:` and `secrets:` to reusable workflows.
+        # GitHub passes only `with:` and `secrets:` to reusable workflows, not the caller's env.
         out.extend(_units(inner_job, doc, inner_env, passed, depth + 1))
     return out
 
 
 def _ref_candidates(uses: str):
-    """Every source-tree path a ./ action reference could name, including under a subdirectory checkout."""
     ref = uses.strip()
     if ref.startswith("./"):
         ref = ref[2:]
@@ -322,7 +304,7 @@ def _flat_steps(
     inputs = None,
     stack = None,
 ):
-    """Inlines composite steps under the invoking env and inputs; a visited set would skip later calls."""
+    """A visited set would skip a composite's later calls, which have their own env and inputs."""
     inherited = {} if inherited is None else inherited
     inputs = {} if inputs is None else inputs
     stack = () if stack is None else stack
@@ -342,7 +324,7 @@ def _flat_steps(
             if not cand.is_file():
                 continue
             if cand in stack:
-                break  # a cycle, not a sibling invocation
+                break
             try:
                 doc = yaml.safe_load(cand.read_text(encoding = "utf-8"))
             except yaml.YAMLError:
@@ -353,7 +335,6 @@ def _flat_steps(
             if isinstance(runs, dict) and isinstance(runs.get("steps"), list):
                 with_ = step.get("with")
                 passed = {}
-                # Declared input defaults apply when the caller omits the input.
                 declared = doc.get("inputs")
                 if isinstance(declared, dict):
                     for field, spec in declared.items():
@@ -361,7 +342,6 @@ def _flat_steps(
                             passed[str(field)] = str(spec["default"])
                 if isinstance(with_, dict):
                     for field, value in with_.items():
-                        # Resolved against the caller's env and inputs.
                         passed[str(field)] = _expand(str(value), env, inputs)
                 out.extend(
                     _flat_steps(
@@ -376,13 +356,11 @@ def _flat_steps(
 
 
 def _local_action_steps(job):
-    """The composite-provided steps only, for tests that assert flattening happened."""
     own = {id(s) for s in _steps(job)}
     return [step for step, _env, _in in _flat_steps(job) if id(step) not in own]
 
 
 def _persisted_with_env(job, doc):
-    """Pairs each persisted path with its declaring step's env, since Actions resolves path against it."""
     out = []
     for unit, job_env, unit_inputs in _units(job, doc):
         out.extend(_persisted_in_unit(unit, job_env, unit_inputs))
@@ -390,7 +368,6 @@ def _persisted_with_env(job, doc):
 
 
 def _persisted_in_unit(job, job_env, unit_inputs):
-    """The paths one runner persists. See `_units` for why that boundary matters."""
     out = []
     # The job's own env seeds the walk, or `${{ env.X }}` paths expand to empty.
     for step, inherited, inputs in _flat_steps(job, job_env, unit_inputs):
@@ -414,9 +391,7 @@ def _persisted_in_unit(job, job_env, unit_inputs):
 
 
 def _login_offenders(doc, job):
-    """Judges each login against its own step's env, including login actions with no shell body."""
     offenders = []
-    # A login is only paired with what its own runner persists.
     for unit, unit_env, unit_inputs in _units(job, doc):
         offenders.extend(_login_offenders_in_unit(unit, unit_env, unit_inputs))
     return offenders
@@ -431,7 +406,6 @@ def _login_offenders_in_unit(job, job_env, unit_inputs):
         body = str(step.get("run") or "")
         uses = str(step.get("uses") or "").strip().strip("'\"")
         action = uses.split("@")[0]
-        # GitHub treats owner/repo case-insensitively.
         spec = LOGIN_ACTIONS.get(action.casefold())
         if spec is not None:
             with_ = step.get("with")
@@ -485,12 +459,10 @@ def _login_offenders_in_unit(job, job_env, unit_inputs):
 
 
 def _raw_persisted(job, doc = None):
-    """Expanded persisted paths, including those declared inside local composites."""
     return [path for path, _step in _persisted_with_env(job, doc or {})]
 
 
 def _normalise(path: str) -> str:
-    """Strip expressions and separators so a path and an env value can be compared."""
     path = re.sub(r"\$\{\{[^}]*\}\}", "", path)
     path = path.replace("\\", "/").strip().strip("'\"")
     path = re.sub(r"^\$(HOME|\{HOME\})/", "~/", path)
@@ -500,14 +472,12 @@ def _normalise(path: str) -> str:
 
 
 def _glob_regex(pattern: str):
-    """A glob compiled with `/` respected: `**` crosses separators, `*` does not."""
     out = []
     i = 0
     pattern = pattern.replace("\\", "/")
     while i < len(pattern):
         ch = pattern[i]
         if pattern.startswith("**/", i):
-            # Zero directories included: `hf-cache/**/token` matches `hf-cache/token`.
             out.append("(?:[^/]+/)*")
             i += 3
             continue
@@ -544,7 +514,6 @@ def _glob_captures(
     home: str,
     files = None,
 ) -> bool:
-    """Whether a glob can capture the credential file, judged from the real pattern, not a guessed list."""
     home = _normalise(home).rstrip("/")
     if files is None:
         # Unknown variable: fall back to conservative containment, never turn a finding off.
@@ -556,7 +525,6 @@ def _glob_captures(
 
 
 def _deglob(path: str) -> str:
-    """The fixed leading part of a glob, all that matters for containment; cut at the first wildcard."""
     parts = []
     for segment in path.replace("\\", "/").split("/"):
         if any(ch in segment for ch in "*?["):
@@ -570,7 +538,6 @@ def _inside(
     outer: str,
     files = None,
 ) -> bool:
-    """Whether inner is outer or below it; a glob in outer is trimmed to its fixed directory first."""
     # Identical expressions are the same directory at run time; compare before normalising.
     if "${{" in inner and inner.strip() == outer.strip():
         return True
@@ -582,15 +549,12 @@ def _inside(
         return False
     if inner == outer or inner.startswith(outer + "/"):
         return True
-    # The persisted path may name the credential file itself.
     return any(outer == inner.rstrip("/") + "/" + f for f in (files or ()))
 
 
 def _default_home_hits(persisted: str, overridden: set) -> list:
-    """Default credential homes a persisted path reaches, unless an owner variable overrides them."""
     hits = []
     for default, creds in DEFAULT_CREDENTIAL_HOMES.items():
-        # An override moves the credential away from the default.
         if any(v in overridden for v in DEFAULT_OWNERS.get(default, ())):
             continue
         if _inside(default, persisted, DEFAULT_HOME_FILES.get(default, ())):
@@ -599,11 +563,9 @@ def _default_home_hits(persisted: str, overridden: set) -> list:
 
 
 def _offending_jobs():
-    """Yields jobs caching their own credential home, resolved via _units so called workflows count."""
     for path, doc in _docs():
         for jid, job in _jobs(doc):
             for unit, unit_env, unit_inputs in _units(job, doc):
-                # Via `_flat_steps`, so an env declared inside a composite counts.
                 scopes = [unit_env]
                 for step, inherited, _si in _flat_steps(unit, unit_env, unit_inputs):
                     own = step.get("env")
@@ -635,7 +597,6 @@ def _offending_jobs():
 
 
 def test_the_scan_finds_the_jobs_it_claims_to():
-    """A scan that matched nothing would pass every check below on an empty set."""
     found = {label for label, _, _, _ in _offending_jobs()}
     assert len(found) >= 5, (
         f"only found {len(found)} jobs that persist their own credential home; the scan is "
@@ -649,14 +610,12 @@ def test_the_scan_finds_the_jobs_it_claims_to():
 
 
 def test_the_inside_predicate_reads_the_path():
-    """The guard is only as good as this predicate, so the predicate is tested too."""
     cases = [
-        # (home, persisted, inside)
         ("hf-cache", "hf-cache", True),
         ("${{ github.workspace }}/hf-cache", "hf-cache", True),
         ("hf-cache/hub", "hf-cache", True),
         ("./hf-cache", "hf-cache", True),
-        ("hf-cache-vision", "hf-cache", False),  # prefix, not a child
+        ("hf-cache-vision", "hf-cache", False),
         ("other", "hf-cache", False),
         ("hf-cache", "hf-cache/hub", False),
         ("", "hf-cache", False),
@@ -681,7 +640,6 @@ def test_a_job_that_caches_its_credential_home_performs_no_login(label, var, per
     doc = yaml.safe_load(path.read_text(encoding = "utf-8"))
     job = dict(_jobs(doc)).get(jid) or {}
 
-    # Per step with that step's own env, including local composite steps; see _login_offenders.
     offenders = _login_offenders(doc, job)
 
     assert not offenders, (
@@ -700,17 +658,14 @@ def test_a_job_that_caches_its_credential_home_performs_no_login(label, var, per
 
 
 def test_expanding_an_env_reference_finds_the_path_the_expression_names():
-    """Env references must be expanded, or an unexpanded one normalises to empty and escapes the rule."""
     env = {"HF_HOME": "${{ github.workspace }}/hf-cache"}
     assert _expand("${{ env.HF_HOME }}", env) == "${{ github.workspace }}/hf-cache"
     assert _inside(_expand("${{ env.HF_HOME }}", env), "hf-cache") is True
-    # An undefined name expands to empty, as in Actions.
     assert _expand("${{ env.NOT_SET }}", env) == ""
     assert _expand("hf-cache", env) == "hf-cache"
 
 
 def test_a_subdirectory_of_a_credential_home_is_not_a_finding():
-    """Caching the hub subdirectory of a credential home is the recommended form; the token is a sibling."""
     assert _inside("~/.cache/huggingface/hub", "~/.cache/huggingface") is True
     assert _inside("~/.cache/huggingface", "~/.cache/huggingface/hub") is False
     home = "~/.cache/huggingface"
@@ -722,7 +677,6 @@ def test_a_subdirectory_of_a_credential_home_is_not_a_finding():
 
 
 def test_a_credential_home_set_on_a_step_is_seen():
-    """A credential home set on a single step must still be seen; job-level env alone misses it."""
     job = {
         "steps": [
             {"uses": "actions/cache/save@v4", "with": {"path": "hf-cache", "key": "k"}},
@@ -741,12 +695,9 @@ def test_a_credential_home_set_on_a_step_is_seen():
 
 
 def test_no_job_persists_a_default_credential_home():
-    """A job must not persist a default credential home like ~/.cache/huggingface, with no env var set."""
     offenders = []
     for path, doc in _docs():
         for jid, job in _jobs(doc):
-            # Override and persistence must come from the same runner: caller env does not reach a
-            # reusable callee.
             for unit, unit_env, unit_inputs in _units(job, doc):
                 env = unit_env
                 overridden = {v for v in CREDENTIAL_HOMES if v in env}
@@ -768,7 +719,6 @@ def test_no_job_persists_a_default_credential_home():
 
 
 def test_model_cache_variables_are_not_treated_as_credential_homes():
-    """HUGGINGFACE_HUB_CACHE and TRANSFORMERS_CACHE select a model cache, not a credential home."""
     for var in ("HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
         assert var not in CREDENTIAL_HOMES, (
             f"{var} names a model cache, not a credential home. The token is read from "
@@ -794,7 +744,6 @@ def test_model_cache_variables_are_not_treated_as_credential_homes():
 
 
 def test_a_login_is_judged_against_that_step_s_own_environment():
-    """A login is judged by its own step's environment, not a job-wide mix that flags safe steps."""
     safe = {
         "steps": [
             {"uses": "actions/cache/save@v4", "with": {"path": "hf-cache", "key": "k"}},
@@ -821,7 +770,6 @@ def test_a_login_is_judged_against_that_step_s_own_environment():
     assert offenders, "a login whose own HF_HOME is inside the cached path must be a finding"
     assert "hf-cache" in offenders[0] and "log in" in offenders[0], offenders
 
-    # The original job-level rule must still hold.
     job_level = {
         "env": {"HF_HOME": "hf-cache"},
         "steps": [
@@ -836,7 +784,6 @@ def test_a_login_is_judged_against_that_step_s_own_environment():
 
 
 def test_a_login_inside_a_local_composite_action_is_seen(tmp_path, monkeypatch):
-    """A composite's run steps execute in the calling job, so a login inside one counts against that job."""
     import sys
 
     module = sys.modules[__name__]
@@ -869,7 +816,6 @@ def test_a_login_inside_a_local_composite_action_is_seen(tmp_path, monkeypatch):
 
 
 def test_a_composite_invoked_with_a_credential_home_carries_that_env(tmp_path, monkeypatch):
-    """The invoking step's env: applies while a composite runs, so it must be carried along."""
     import sys
 
     module = sys.modules[__name__]
@@ -899,7 +845,6 @@ def test_a_composite_invoked_with_a_credential_home_carries_that_env(tmp_path, m
 
 
 def test_persistence_inside_a_local_composite_is_seen(tmp_path, monkeypatch):
-    """Persistence inside a local composite's cache save must be scanned, not just the caller's steps."""
     import sys
 
     module = sys.modules[__name__]
@@ -933,7 +878,6 @@ def test_persistence_inside_a_local_composite_is_seen(tmp_path, monkeypatch):
 
 
 def test_a_cached_path_is_expanded_with_its_own_step_s_environment():
-    """A cached path is expanded with its saving step's env, as Actions does, not another step's."""
     job = {
         "steps": [
             {
@@ -955,7 +899,6 @@ def test_a_cached_path_is_expanded_with_its_own_step_s_environment():
 
 
 def test_every_invocation_of_a_composite_is_flattened(tmp_path, monkeypatch):
-    """Each invocation of a composite is flattened separately, since each runs with its own environment."""
     import sys
 
     module = sys.modules[__name__]
@@ -987,7 +930,6 @@ def test_every_invocation_of_a_composite_is_flattened(tmp_path, monkeypatch):
 
 
 def test_a_composite_cached_path_given_by_input_is_resolved(tmp_path, monkeypatch):
-    """A composite's cache path given by an input resolves only through the caller's with: block."""
     import sys
 
     module = sys.modules[__name__]
@@ -1023,7 +965,6 @@ def test_a_composite_cached_path_given_by_input_is_resolved(tmp_path, monkeypatc
 
 
 def test_no_job_that_persists_anything_performs_a_login():
-    """Sweeps every job, independent of label discovery, so a gap in discovery cannot hide a login."""
     offenders = []
     for path, doc in _docs():
         for jid, job in _jobs(doc):
@@ -1041,7 +982,6 @@ def test_no_job_that_persists_anything_performs_a_login():
 
 
 def test_a_login_performed_by_an_action_is_seen():
-    """Logins can be actions: docker/login-action writes DOCKER_CONFIG with no shell pattern to match."""
     job = {
         "env": {"DOCKER_CONFIG": "docker-cache"},
         "steps": [
@@ -1064,7 +1004,6 @@ def test_a_login_performed_by_an_action_is_seen():
 
 
 def test_a_login_action_only_counts_against_what_it_writes():
-    """Login actions are judged only against the variables they write, not every credential home."""
     unrelated = {
         "env": {"HF_HOME": "hf-cache"},
         "steps": [
@@ -1104,7 +1043,6 @@ def test_a_login_action_only_counts_against_what_it_writes():
 
 
 def test_an_input_forwarded_between_composites_is_resolved(tmp_path, monkeypatch):
-    """A forwarded composite input must resolve to the outer caller's value, not erase to empty."""
     import sys
 
     module = sys.modules[__name__]
@@ -1137,7 +1075,6 @@ def test_an_input_forwarded_between_composites_is_resolved(tmp_path, monkeypatch
 
 
 def test_a_composite_input_default_is_applied(tmp_path, monkeypatch):
-    """Actions applies a composite's declared input default when the caller omits with: entirely."""
     import sys
 
     module = sys.modules[__name__]
@@ -1165,7 +1102,6 @@ def test_a_composite_input_default_is_applied(tmp_path, monkeypatch):
 
 
 def test_a_glob_path_still_contains_its_directory():
-    """A recursive glob like hf-cache/** still contains the token, but hf-cache/*.bin does not."""
     assert _deglob("hf-cache/**") == "hf-cache"
     assert _deglob("hf-cache/*.bin") == "hf-cache"
     assert _deglob("hf-cache") == "hf-cache"
@@ -1182,7 +1118,6 @@ def test_a_glob_path_still_contains_its_directory():
 
 
 def test_a_login_action_is_matched_case_insensitively():
-    """GitHub treats owner/repo case-insensitively; a capital letter is not an escape."""
     job = {
         "env": {"DOCKER_CONFIG": "docker-cache"},
         "steps": [
@@ -1197,7 +1132,6 @@ def test_a_login_action_is_matched_case_insensitively():
 
 
 def test_a_cached_path_resolves_against_job_level_env():
-    """The job's own env has to seed the walk, or a root-level call resolves to nothing."""
     job = {
         "env": {"CACHE_DIR": "hf-cache", "HF_HOME": "hf-cache"},
         "steps": [
@@ -1210,7 +1144,6 @@ def test_a_cached_path_resolves_against_job_level_env():
 
 
 def test_an_overridden_default_home_is_not_a_finding():
-    """A default home holds credentials only when nothing overrides it, e.g. CARGO_HOME moves them."""
     for default, owners in DEFAULT_OWNERS.items():
         for owner in owners:
             assert (
@@ -1221,7 +1154,6 @@ def test_an_overridden_default_home_is_not_a_finding():
 
 
 def test_a_reusable_workflow_job_is_flattened(tmp_path, monkeypatch):
-    """A job that delegates to a reusable workflow must be expanded, not scanned as an empty job."""
     import sys
 
     module = sys.modules[__name__]
@@ -1246,7 +1178,6 @@ def test_a_reusable_workflow_job_is_flattened(tmp_path, monkeypatch):
 
 
 def test_a_reusable_workflow_resolves_the_inputs_it_was_handed(tmp_path, monkeypatch):
-    """A forwarded with: value must resolve to the outer caller's concrete value, not to an empty input."""
     import sys
 
     module = sys.modules[__name__]
@@ -1279,7 +1210,6 @@ def test_a_reusable_workflow_resolves_the_inputs_it_was_handed(tmp_path, monkeyp
 
 
 def test_a_shell_login_only_counts_against_what_that_command_writes():
-    """A shell login is judged only against the variable its command writes, such as DOCKER_CONFIG."""
     safe = {
         "env": {"HF_HOME": "hf-cache", "DOCKER_CONFIG": "/tmp/docker"},
         "steps": [
@@ -1319,7 +1249,6 @@ def test_a_shell_login_only_counts_against_what_that_command_writes():
 
 
 def test_a_hugging_face_login_is_not_judged_against_an_unrelated_home():
-    """A Hugging Face login is judged only against the Hugging Face homes, not an unrelated CARGO_HOME."""
     safe = {
         "env": {"CARGO_HOME": "cargo-cache", "HF_HOME": "/tmp/hf"},
         "steps": [
@@ -1351,7 +1280,6 @@ def test_a_hugging_face_login_is_not_judged_against_an_unrelated_home():
 
 
 def test_two_jobs_of_a_reusable_workflow_are_not_one_runner(tmp_path, monkeypatch):
-    """Jobs in a reusable workflow are separate runners, so one path in two jobs is two directories."""
     import sys
 
     module = sys.modules[__name__]
@@ -1392,7 +1320,6 @@ def test_two_jobs_of_a_reusable_workflow_are_not_one_runner(tmp_path, monkeypatc
 
 
 def test_a_chain_of_environment_references_is_resolved():
-    """Environment references may chain through other variables, and Actions resolves the whole chain."""
     env = {"CACHE_ROOT": "hf-cache", "HF_HOME": "${{ env.CACHE_ROOT }}"}
     assert _expand("${{ env.HF_HOME }}", env) == "hf-cache"
 
@@ -1413,14 +1340,13 @@ def test_a_chain_of_environment_references_is_resolved():
 
 
 def test_a_reference_cycle_does_not_hang_the_expansion():
-    """Expansion is bounded, so mutually referencing variables terminate; the cycle stays an expression."""
+    """Expansion is bounded, so a reference cycle terminates and stays an expression."""
     env = {"A": "${{ env.B }}", "B": "${{ env.A }}"}
     out = _expand("${{ env.A }}", env)
     assert "${{" in out, f"an unresolvable cycle stays an expression, got {out!r}"
 
 
 def test_a_restrictive_glob_does_not_capture_a_token():
-    """A restrictive glob counts as non-capturing only if it excludes every known credential filename."""
     hf = CREDENTIAL_FILES["HF_HOME"]
     assert _glob_captures("hf-cache/**", "hf-cache", hf) is True
     assert _glob_captures("hf-cache/*", "hf-cache", hf) is True
@@ -1430,7 +1356,6 @@ def test_a_restrictive_glob_does_not_capture_a_token():
         is True
     )
     assert _glob_captures("cargo-home/*.toml", "cargo-home", CREDENTIAL_FILES["CARGO_HOME"]) is True
-    # A file-valued home is matched as the path it names.
     assert _glob_captures("creds/*.ini", "creds/my-profile.ini", ()) is True
     assert _glob_captures("creds/*.ini", "elsewhere/my-profile.ini", ()) is False
     assert _glob_captures("hf-cache/models/**", "hf-cache", hf) is False
@@ -1451,7 +1376,6 @@ def test_a_restrictive_glob_does_not_capture_a_token():
 
 
 def test_hf_token_path_overrides_the_home_when_both_are_set():
-    """HF_TOKEN_PATH overrides $HF_HOME/token when set, so a cached HF_HOME can hold no token."""
     safe = {
         "env": {"HF_HOME": "hf-cache", "HF_TOKEN_PATH": "/tmp/token"},
         "steps": [
@@ -1476,7 +1400,6 @@ def test_hf_token_path_overrides_the_home_when_both_are_set():
 
 
 def test_a_reusable_workflow_does_not_inherit_the_callers_env(tmp_path, monkeypatch):
-    """A reusable workflow does not inherit the caller's env: only with: inputs cross the boundary."""
     import sys
 
     module = sys.modules[__name__]
@@ -1515,7 +1438,6 @@ def test_a_reusable_workflow_does_not_inherit_the_callers_env(tmp_path, monkeypa
 
 
 def test_the_discovery_scan_reaches_a_reusable_workflow_unit(tmp_path, monkeypatch):
-    """Discovery must reach reusable-workflow jobs too, or the parametrized guard never runs for them."""
     import sys
 
     module = sys.modules[__name__]
@@ -1582,7 +1504,6 @@ def test_a_restrictive_glob_is_matched_against_the_real_credential_path():
 
 
 def test_hf_token_path_alone_moves_the_token_out_of_the_default_home():
-    """HF_TOKEN_PATH alone moves the token out of the default home, so that home may be cached."""
     assert DEFAULT_OWNERS["~/.cache/huggingface"] == ("HF_HOME", "HF_TOKEN_PATH")
     assert DEFAULT_OWNERS["~/.huggingface"] == ("HF_HOME", "HF_TOKEN_PATH")
     for default, owners in DEFAULT_OWNERS.items():
@@ -1591,7 +1512,6 @@ def test_hf_token_path_alone_moves_the_token_out_of_the_default_home():
 
 
 def test_a_globstar_matches_zero_directories():
-    """A globstar can match zero directories, so hf-cache/**/token must also match hf-cache/token."""
     hf = CREDENTIAL_FILES["HF_HOME"]
     assert _inside("hf-cache", "hf-cache/**/token", hf) is True
     assert _inside("hf-cache", "hf-cache/**/*", hf) is True
@@ -1617,8 +1537,6 @@ def test_a_globstar_matches_zero_directories():
 
 
 def test_the_discovery_scan_sees_an_env_declared_inside_a_composite(tmp_path, monkeypatch):
-    """Discovery must see an env declared inside a composite's step, or the parametrized guard never
-    runs."""
     import sys
 
     module = sys.modules[__name__]
@@ -1654,7 +1572,6 @@ def test_the_discovery_scan_sees_an_env_declared_inside_a_composite(tmp_path, mo
 
 
 def test_a_character_class_is_compiled_not_escaped():
-    """Character classes like [t] must be compiled as glob classes, not escaped as literal brackets."""
     hf = CREDENTIAL_FILES["HF_HOME"]
     assert _inside("hf-cache", "hf-cache/[t]oken", hf) is True
     assert _inside("hf-cache", "hf-cache/[a-z]oken", hf) is True
@@ -1674,7 +1591,6 @@ def test_a_character_class_is_compiled_not_escaped():
 
 
 def test_a_persisted_path_that_names_the_credential_file_is_caught():
-    """Persisting the credential file itself, e.g. hf-cache/token, is caught, not only its directory."""
     hf = CREDENTIAL_FILES["HF_HOME"]
     assert _inside("hf-cache", "hf-cache/token", hf) is True
     assert _inside("hf-cache", "hf-cache/stored_tokens", hf) is True
@@ -1694,7 +1610,6 @@ def test_a_persisted_path_that_names_the_credential_file_is_caught():
 
 
 def test_a_default_home_override_must_come_from_the_same_runner(tmp_path, monkeypatch):
-    """A caller-level env does not reach a called workflow, so it cannot exempt that workflow's cache."""
     import sys
 
     module = sys.modules[__name__]
@@ -1737,7 +1652,6 @@ def test_a_default_home_override_must_come_from_the_same_runner(tmp_path, monkey
 
 
 def test_a_composite_used_from_a_checkout_subdirectory_is_flattened(tmp_path, monkeypatch):
-    """A composite named ./unsloth/.github/actions/x is the same action and must still be flattened."""
     import sys
 
     module = sys.modules[__name__]
@@ -1765,7 +1679,6 @@ def test_a_composite_used_from_a_checkout_subdirectory_is_flattened(tmp_path, mo
 
 
 def test_a_default_credential_file_persisted_exactly_is_caught():
-    """Persisting an exact default credential file, such as ~/.cargo/credentials.toml, is caught."""
     assert DEFAULT_HOME_FILES["~/.cargo"] == ("credentials", "credentials.toml")
     assert _inside("~/.cargo", "~/.cargo/credentials.toml", DEFAULT_HOME_FILES["~/.cargo"]) is True
     assert _inside("~/.docker", "~/.docker/config.json", DEFAULT_HOME_FILES["~/.docker"]) is True
@@ -1782,7 +1695,6 @@ def test_a_default_credential_file_persisted_exactly_is_caught():
     assert _inside("~/.cargo", "~/.cargo/credentials.toml") is False
     for default in DEFAULT_CREDENTIAL_HOMES:
         assert default in DEFAULT_HOME_FILES, default
-    # Asserted by calling the rule, not by reading this file's source.
     assert _default_home_hits(
         "~/.cargo/credentials.toml", set()
     ), "persisting the exact default credential file has to be a finding"
@@ -1792,7 +1704,6 @@ def test_a_default_credential_file_persisted_exactly_is_caught():
 
 
 def test_two_identical_unresolved_expressions_are_the_same_directory():
-    """Identical unresolved expressions are one directory, so a login beside that cache is still flagged."""
     assert _inside("${{ matrix.path }}", "${{ matrix.path }}") is True
     assert _inside("${{ matrix.path }}", "${{ matrix.other }}") is False
 

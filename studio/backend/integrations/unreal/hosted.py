@@ -87,14 +87,7 @@ def configured() -> bool:
 
 
 def authorized() -> bool:
-    account = current_account()
-    return (
-        configured()
-        and get_tool_policy() is not False
-        and account.is_owner
-        and account.credential_gen is not None
-        and not account.via_api_key
-    )
+    return configured() and get_tool_policy() is not False and current_account().is_signed_in_owner
 
 
 def is_server(server: dict) -> bool:

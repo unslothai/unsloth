@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
 
@@ -149,7 +139,7 @@ def test_eval_inplace_write_and_compile(monkeypatch, weight_casts):
     _train(model, 2, False)
     layer = model[0]
     assert cache._ENTRY in layer.__dict__
-    # An in-place write under no_grad (load_state_dict, a manual edit) bumps the version: cast again.
+    # An in-place no_grad write bumps the version, so the weight is cast again.
     x = torch.randn(4, 64, 256, device = "cuda", dtype = torch.bfloat16)
     with torch.no_grad():
         layer.weight.mul_(0.5)
@@ -219,7 +209,7 @@ def _run(
 
 @pytest.mark.skipif(importlib.util.find_spec("bitsandbytes") is None, reason = "require bitsandbytes")
 def test_bitsandbytes_adamw8bit_updates_are_seen(monkeypatch):
-    """bitsandbytes' 8-bit AdamW writes weights without a version bump; the step count still invalidates the cache."""
+    """bitsandbytes 8-bit AdamW writes without a version bump; the step count still invalidates."""
     import bitsandbytes as bnb
     from unsloth.models import _float8_weight_cache as cache
 
@@ -238,7 +228,7 @@ def test_bitsandbytes_adamw8bit_updates_are_seen(monkeypatch):
 
 
 def test_in_backward_optimizer_is_never_cached(monkeypatch):
-    """Hooked weights (in-backward optimizers) keep torchao's cast: nothing written in backward is read stale."""
+    """Hooked weights (in-backward optimizers) keep torchao's cast."""
     from unsloth.models import _float8_weight_cache as cache
     from unsloth.optimizers import auto_fit as af
 
@@ -256,7 +246,7 @@ def test_in_backward_optimizer_is_never_cached(monkeypatch):
     for step, (w, g) in enumerate(zip(want, got)):
         assert all(torch.equal(a, b) for a, b in zip(w, g)), step
 
-    # Flip: if a hooked weight were cached, a rewrite in backward without a version bump would be read stale.
+    # A cached hooked weight would be read stale after a rewrite without a version bump.
     model = _convert(_mlp(), monkeypatch, "1")
     layer = model[0]
     monkeypatch.setitem(cache._STATE, "steps", 5)

@@ -15,6 +15,7 @@ import {
   isAudioCppUmbrellaRepo,
   macMlxSttRowIsRunnable,
   macTtsHubRowIsRunnable,
+  mlxSpeechRow,
   localAudioRowIsUndecodableGguf,
   speechGgufIsUndecodable,
   shouldDiscoverCommunityModels,
@@ -415,7 +416,7 @@ test("an on-device mlx-audio speech-to-text row is runnable on a Mac only", () =
 test("Chat-to-Audio handoff preserves the live Hub task", () => {
   assert.match(
     pickerSource,
-    /page === "audio"[\s\S]*audioPickSearch\(id, \{ \.\.\.meta, task: pickedTask \}\)/,
+    /page === "audio"[\s\S]*audioPickSearch\(id, \{\s*\.\.\.meta,\s*task: pickedTask,/,
   );
   assert.match(
     pickerSource,
@@ -838,12 +839,10 @@ test("music and audio-to-audio picks route only when the Audio page runs them", 
   );
 });
 
-test("the multi-model package repo, its forks and mirrors are never a runnable row", () => {
+test("the multi-model package repo is never a runnable row", () => {
   const umbrellas = [
     "audio-cpp/audio.cpp-gguf",
     "Audio-Cpp/Audio.cpp-GGUF",
-    "saxyZ/audio.cpp-gguf-fork",
-    "CaptainArni/audio.cpp-gguf",
   ];
   for (const id of umbrellas) {
     assert.equal(isAudioCppUmbrellaRepo(id), true, id);
@@ -873,6 +872,8 @@ test("the multi-model package repo, its forks and mirrors are never a runnable r
     "audio-cpp/VibeVoice-7B-GGUF",
     "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
     "someone/audiocpp-tools",
+    "saxyZ/audio.cpp-gguf-fork",
+    "CaptainArni/audio.cpp-gguf",
   ]) {
     assert.equal(isAudioCppUmbrellaRepo(id), false, id);
   }
@@ -926,7 +927,7 @@ test("audio Recommended has no sort control and keeps the fit toggle in the form
 test("search waits on the community search and shows its failure", () => {
   assert.match(
     pickerSource,
-    /const communitySearching =\s*communitySearchActive && communityQuerySearch\.isLoading;/,
+    /const communitySearching =\s*searchingMore \|\| \(communitySearchActive && communityQuerySearch\.isLoading\);/,
   );
   assert.match(
     pickerSource,
@@ -959,4 +960,14 @@ test("task pickers offer MLX only on a Mac and coerce a stale filter", () => {
     /const formatFilter = coerceFormatFilter\(\s*chosenFormatFilter,\s*offeredFormatFilters,\s*\);/,
   );
   assert.match(pickerSource, /options=\{formatFilterOptions\}/);
+});
+
+test("only complete MLX chat checkpoints advertising Speak belong in Audio", () => {
+  const row = { audio_type: "audio_vlm", audio_workflows: ["speak"] };
+  assert.equal(mlxSpeechRow(row, true), true);
+  assert.equal(mlxSpeechRow(row, false), false);
+  assert.equal(mlxSpeechRow({ ...row, partial: true }, true), false);
+  assert.equal(mlxSpeechRow({ audio_type: "audio_vlm" }, true), false);
+  assert.equal(mlxSpeechRow({ ...row, audio_type: "whisper" }, true), false);
+  assert.equal(audioPipelineTagFor("audio_vlm"), undefined);
 });

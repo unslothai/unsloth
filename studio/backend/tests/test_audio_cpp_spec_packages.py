@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio_cpp_spec_packages against real v0.9.5 model_specs kept in tests/fixtures."""
+"""Runs against real v0.9.5 model_specs kept in tests/fixtures."""
 
 from __future__ import annotations
 
@@ -35,7 +35,6 @@ def test_zonos3_packages_strip_prefix_and_primary():
         "gguf",
     )
     assert list(main.files) == ZONOS_PTQ
-    # The raw reference names two more GGUFs; the backbone is still the primary.
     assert main.primary == raw.primary == "gguf/backbone-ptq.gguf"
 
 
@@ -93,7 +92,6 @@ def test_files_outside_strip_prefix_or_escaping_drop_package():
 
 
 def test_licenses_and_checksums_are_not_package_files():
-    # Kitten TTS 2 lists LICENSE, NOTICE and SHA256SUMS beside its one GGUF: still a one-file package.
     packages = _parse(
         _pkg("a", ["a.gguf", "LICENSE", "NOTICE", "native/LICENSE", "SHA256SUMS", "README.md"]),
         _pkg("only_docs", ["LICENSE", "README.md"]),

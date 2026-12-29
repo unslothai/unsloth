@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unreadable scan folder must report denied, not look empty, since os.access misses macOS TCC."""
-
 import errno
 import os
 import stat
@@ -39,7 +37,6 @@ requires_posix_permissions = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _clean_registry():
-    """Each test starts with no remembered failures."""
     import utils.paths.scan_folder_health as health
 
     health._failed.clear()
@@ -71,7 +68,7 @@ def test_a_chmod_000_directory_fails_the_probe(tmp_path: Path):
 
 
 def test_the_probe_catches_what_os_access_misses(tmp_path: Path, monkeypatch):
-    """Mode bits say readable but opening is refused, the macOS TCC case the old os.access check missed."""
+    """The macOS TCC case: mode bits say readable but opening is refused."""
     (tmp_path / "model.gguf").write_bytes(b"stub")
     assert os.access(str(tmp_path), os.R_OK | os.X_OK) is True
 
@@ -152,7 +149,6 @@ def test_annotate_does_not_mutate_the_database_rows():
 
 
 def test_a_healthy_folder_costs_a_bounded_number_of_opens(tmp_path: Path, monkeypatch):
-    """The scan probes even when models are found, so the open budget is what keeps the probe bounded."""
     import utils.paths.scan_folder_health as health
 
     for i in range(health._PROBE_OPEN_LIMIT * 4):
@@ -173,11 +169,7 @@ def test_a_healthy_folder_costs_a_bounded_number_of_opens(tmp_path: Path, monkey
 
 @requires_posix_permissions
 def test_a_folder_with_one_denied_model_says_so(tmp_path: Path):
-    """Partial denial hides models without the list looking wrong.
-
-    The readable model makes the scan succeed, so nothing raises and nothing is
-    empty, yet the denied one is silently absent.
-    """
+    """The readable model makes the scan succeed, yet the denied one is silently absent."""
     good = tmp_path / "good"
     good.mkdir()
     (good / "model.gguf").write_bytes(b"stub")
@@ -193,7 +185,6 @@ def test_a_folder_with_one_denied_model_says_so(tmp_path: Path):
 
 @requires_posix_permissions
 def test_a_partial_folder_is_not_reported_as_unreadable(tmp_path: Path):
-    """The folder works, so the copy must not claim it cannot be read."""
     bad = tmp_path / "bad"
     bad.mkdir()
     bad.chmod(0o000)
@@ -261,7 +252,6 @@ def test_an_empty_folder_that_is_still_there_stays_ok(tmp_path: Path):
 
 @requires_posix_permissions
 def test_the_real_scan_records_a_folder_it_cannot_read(tmp_path: Path):
-    """End to end through collect_local_models, the scan behind the model list."""
     from routes.models import collect_local_models
 
     denied = tmp_path / "denied"
@@ -285,15 +275,15 @@ def test_the_real_scan_records_a_folder_it_cannot_read(tmp_path: Path):
     [
         (5, STATUS_PERMISSION_DENIED),  # ERROR_ACCESS_DENIED
         (65, STATUS_PERMISSION_DENIED),  # ERROR_NETWORK_ACCESS_DENIED
-        (21, STATUS_MISSING),  # ERROR_NOT_READY: nothing in the card reader
+        (21, STATUS_MISSING),  # ERROR_NOT_READY: empty card reader
         (53, STATUS_MISSING),  # ERROR_BAD_NETPATH
         (267, STATUS_MISSING),  # ERROR_DIRECTORY
-        (23, STATUS_UNREADABLE),  # ERROR_CRC: the drive is failing
+        (23, STATUS_UNREADABLE),  # ERROR_CRC: failing drive
         (31, STATUS_UNREADABLE),  # ERROR_GEN_FAILURE
     ],
 )
 def test_windows_errors_classify_from_the_native_code(winerror, expected):
-    """CPython maps many winerrors onto EACCES, so classify Windows errors from winerror, not errno."""
+    """CPython maps many winerrors onto EACCES, so classify from winerror, not errno."""
     error = OSError(errno.EACCES, "simulated")
     error.winerror = winerror
     assert classify_scan_error(error) == expected
@@ -307,7 +297,6 @@ def test_a_posix_error_is_unaffected_by_the_windows_branch():
 
 
 def test_a_model_deleted_mid_scan_does_not_condemn_the_folder(tmp_path: Path):
-    """A child that vanishes between listing and opening proves nothing about the folder itself."""
     folder = tmp_path / "models"
     keep = folder / "keep"
     keep.mkdir(parents = True)
@@ -355,13 +344,11 @@ def test_a_model_deleted_mid_scan_does_not_condemn_the_folder(tmp_path: Path):
 
 
 def test_the_folder_itself_disappearing_still_reports_missing(tmp_path: Path):
-    """The guard above must not swallow the case the feature exists for."""
     note_scan_folder_scanned(str(tmp_path / "never-existed"), found = False)
     assert scan_folder_status(str(tmp_path / "never-existed")) == STATUS_MISSING
 
 
 def test_the_hub_scan_probes_off_the_event_loop(tmp_path: Path):
-    """The folder probe opens directories, so it runs in asyncio.to_thread, not on the event loop."""
     import asyncio as _asyncio
 
     import hub.services.models.local_inventory as inventory
@@ -404,7 +391,6 @@ def test_the_hub_scan_probes_off_the_event_loop(tmp_path: Path):
 
 @requires_posix_permissions
 def test_the_hub_scan_records_a_folder_it_cannot_read(tmp_path: Path):
-    """Every local listing scans custom folders through the Hub inventory, and its status feeds the dialog."""
     from hub.services.models.local_inventory import (
         _LocalInventorySources,
         _collect_models_from_default_sources,
@@ -442,11 +428,7 @@ def test_the_hub_scan_records_a_folder_it_cannot_read(tmp_path: Path):
 
 @requires_posix_permissions
 def test_a_root_that_lists_but_hides_every_model_is_not_ok(tmp_path: Path):
-    """Mixed permissions: the root reads fine, the model under it does not.
-
-    The scanners skip an unreadable child silently, so this arrives as the same
-    empty list as a genuinely empty folder.
-    """
+    """Scanners skip an unreadable child silently, so the root looks merely empty."""
     denied_child = tmp_path / "modelA"
     denied_child.mkdir()
     (denied_child / "model.gguf").write_bytes(b"stub")
@@ -477,11 +459,7 @@ def test_the_real_scan_flags_a_folder_whose_models_are_all_denied(tmp_path: Path
 
 @requires_posix_permissions
 def test_a_denied_model_under_a_readable_publisher_is_not_ok(tmp_path: Path):
-    """The LM Studio shape: <root>/<publisher>/<model>, denied at the model.
-
-    Both levels above it list fine, so a probe that stops at the first level
-    reports ok while the scan returns nothing.
-    """
+    """LM Studio layout: <root>/<publisher>/<model>, denied only at the model."""
     model = tmp_path / "publisher" / "modelA"
     model.mkdir(parents = True)
     (model / "model.gguf").write_bytes(b"stub")
@@ -511,7 +489,7 @@ def test_the_real_scan_flags_a_denied_model_two_levels_down(tmp_path: Path):
 
 @requires_posix_permissions
 def test_the_deep_probe_finds_the_denial_in_a_few_opens(tmp_path: Path, monkeypatch):
-    """Depth first, so the whole-mount-denied case costs three opens, not a walk."""
+    """Depth first, so a whole-mount denial costs three opens."""
     denied = tmp_path / "publisher" / "modelA"
     denied.mkdir(parents = True)
     denied.chmod(0o000)
@@ -532,7 +510,6 @@ def test_the_deep_probe_finds_the_denial_in_a_few_opens(tmp_path: Path, monkeypa
 
 
 def test_this_file_can_be_collected_without_geteuid(monkeypatch):
-    """Windows has no os.geteuid, and a skipif condition runs at import time."""
     source = Path(__file__).read_text(encoding = "utf-8")
     monkeypatch.delattr(os, "geteuid", raising = False)
     monkeypatch.setattr(os, "name", "nt")
@@ -541,7 +518,6 @@ def test_this_file_can_be_collected_without_geteuid(monkeypatch):
 
 
 def test_the_child_probe_is_bounded(tmp_path: Path, monkeypatch):
-    """A folder with many readable children must not turn into a walk."""
     import utils.paths.scan_folder_health as health
 
     for i in range(health._PROBE_OPEN_LIMIT * 3):
@@ -560,7 +536,6 @@ def test_the_child_probe_is_bounded(tmp_path: Path, monkeypatch):
 
 
 def test_reopening_the_dialog_clears_a_folder_the_user_fixed(tmp_path: Path):
-    """Reopening the dialog must recheck the folder, since nothing rescans between inventory scans."""
     (tmp_path / "model.gguf").write_bytes(b"stub")
     rows = [{"id": 1, "path": str(tmp_path), "created_at": "2026-01-01"}]
     record_scan_failure(str(tmp_path), PermissionError(errno.EACCES, "Permission denied"))
@@ -593,8 +568,6 @@ def test_the_recheck_updates_a_status_that_changed(tmp_path: Path):
 
 
 def test_the_recheck_leaves_healthy_folders_alone(monkeypatch):
-    """No folder is marked bad, so the folder list must not open anything."""
-
     def _boom(*args, **kwargs):
         raise AssertionError("the folder list touched the filesystem")
 
@@ -632,11 +605,7 @@ def test_the_recheck_only_opens_the_folder_that_failed(tmp_path: Path, monkeypat
 
 @requires_posix_permissions
 def test_an_exhausted_budget_does_not_clear_a_known_failure(tmp_path: Path):
-    """Running out of budget proves nothing, so it must not report healthy.
-
-    The folder is too wide to finish probing, and the denied directory sits past
-    the cutoff, so a probe that treated exhaustion as ok would drop the warning.
-    """
+    """The denied directory sits past the probe budget; exhaustion must not read as ok."""
     import utils.paths.scan_folder_health as health
 
     for i in range(health._PROBE_OPEN_LIMIT * 3):
@@ -656,7 +625,6 @@ def test_an_exhausted_budget_does_not_clear_a_known_failure(tmp_path: Path):
 
 @requires_posix_permissions
 def test_a_wide_folder_still_clears_once_it_is_fixed(tmp_path: Path):
-    """The flip side: recovery cannot depend on the probe reaching the tail."""
     import utils.paths.scan_folder_health as health
 
     for i in range(health._PROBE_OPEN_LIMIT * 3):
@@ -671,7 +639,6 @@ def test_a_wide_folder_still_clears_once_it_is_fixed(tmp_path: Path):
 
 @requires_posix_permissions
 def test_a_partial_folder_that_disappears_reports_missing(tmp_path: Path):
-    """Deleting the folder outranks "some models could not be read"."""
     import shutil
 
     folder = tmp_path / "models"
@@ -690,7 +657,6 @@ def test_a_partial_folder_that_disappears_reports_missing(tmp_path: Path):
 
 
 def test_the_internal_unknown_status_never_reaches_the_api(tmp_path: Path):
-    """STATUS_UNKNOWN is a probe result, not something the UI can render."""
     import utils.paths.scan_folder_health as health
 
     for i in range(health._PROBE_OPEN_LIMIT * 3):
@@ -704,7 +670,6 @@ def test_the_internal_unknown_status_never_reaches_the_api(tmp_path: Path):
 
 
 def test_reading_status_never_touches_the_filesystem(monkeypatch):
-    """Reading a folder's status is a dict lookup and must never touch the filesystem."""
     record_scan_failure("/models/b", PermissionError(errno.EACCES, "Permission denied"))
 
     def _boom(*args, **kwargs):
@@ -726,12 +691,7 @@ def test_reading_status_never_touches_the_filesystem(monkeypatch):
 
 @requires_posix_permissions
 def test_a_denied_hf_snapshot_commit_directory_is_not_ok(tmp_path: Path):
-    """The HF cache keeps the files one level below <publisher>/<model>.
-
-    <root>/models--org--name/snapshots/<commit>/ is where the weights are; refuse
-    it and every directory above it still lists, so a depth that stops at
-    ``snapshots`` calls the folder healthy while the model is gone from the list.
-    """
+    """HF cache weights sit in snapshots/<commit>/, one level below <publisher>/<model> depth."""
     repo = tmp_path / "models--org--model"
     (repo / "blobs").mkdir(parents = True)
     (repo / "blobs" / "deadbeef").write_bytes(b"stub")
@@ -774,11 +734,7 @@ def test_a_denied_hf_snapshot_under_a_registered_hf_home_is_not_ok(tmp_path: Pat
 
 @requires_posix_permissions
 def test_the_snapshot_level_costs_nothing_on_a_plain_folder(tmp_path: Path, monkeypatch):
-    """Only a directory named ``snapshots`` buys the extra level.
-
-    A diffusers pipeline keeps component directories under each model, so raising
-    the depth for everything would spend the budget on <publisher>/<model>/<part>.
-    """
+    """Only `snapshots` gets an extra level; raising depth for all would spend the budget."""
     part = tmp_path / "publisher" / "model" / "transformer"
     part.mkdir(parents = True)
     (part / "denied").mkdir()
@@ -801,11 +757,6 @@ def test_the_snapshot_level_costs_nothing_on_a_plain_folder(tmp_path: Path, monk
 
 @requires_posix_permissions
 def test_a_partial_folder_whose_root_is_denied_stops_saying_partial(tmp_path: Path):
-    """Once the registered root refuses, nothing in it can be scanned.
-
-    Telling the user only some models could not be read sends them looking for
-    the one bad model in a folder none of which is readable.
-    """
     bad = tmp_path / "bad"
     bad.mkdir()
     bad.chmod(0o000)

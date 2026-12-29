@@ -24,8 +24,11 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { authFetch } from "@/features/auth";
 import {
   SANDBOX_FILE_TOOLS,
+  folderSession,
+  isLaterVersion,
   isSandboxToolResult,
   sandboxFilePath,
+  sideSession,
 } from "@/components/assistant-ui/sandbox-files";
 
 import {
@@ -35,6 +38,7 @@ import {
   searchTerms,
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
+import { translate } from "@/i18n";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
@@ -70,6 +74,7 @@ import {
 import { toast } from "sonner";
 import {
   type PromptEntry,
+  type PromptKind,
   type PromptListEntry,
   bulkSavePromptEntries,
   bulkSavePromptLists,
@@ -92,10 +97,9 @@ import { zipEntryPaths } from "../utils/export-file-names";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
-import {
-  settleThreadScopedSettingsForCopy,
-  threadScopedDefault,
-} from "../stores/chat-runtime-store";
+import { replyModel } from "../model-switch";
+import { threadScopedDefault } from "../stores/chat-runtime-store";
+import { settleThreadScopedSettingsForCopy } from "../stores/compare-settings-store";
 import { usePlusMenuPrefsStore } from "../stores/plus-menu-prefs-store";
 import type { ThreadRecord, MessageRecord } from "../types";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
@@ -132,12 +136,17 @@ import {
   type NamedConversationHtml,
   buildConversationHtmlBody,
   buildConversationHtmlDocument,
+  hasDrawnFormulas,
   isDataImage,
 } from "../utils/conversation-html";
 import { renderConversationPdf } from "../api/chat-export-api";
 import { planChatItemSources } from "../utils/project-source-plan";
+import { withoutProjectPassages } from "../utils/reply-source-markdown";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
-import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
+import {
+  filesOutsideProject,
+  saveMarkdownAsProjectSource,
+} from "@/features/rag/api/save-markdown-source";
 
 const promptHaystack = createHaystackCache((entry: PromptEntry) => [entry.name, entry.text]);
 const listHaystack = createHaystackCache((entry: PromptListEntry) => [entry.name, ...entry.items]);
@@ -331,8 +340,7 @@ function branchHeadId(
   liveBranch: string[] | null,
   raw: Array<{ id: string }>,
 ): string | null | undefined {
-  // an empty live branch means history has not refilled after a chat switch
-  // off-screen chats export the branch that reopening them would show
+  // An empty live branch means history has not refilled after a chat switch.
   if (!liveBranch?.length) return savedBranchHead(threadId, raw);
   const storedIds = new Set(raw.map((m) => m.id));
   return [...liveBranch].reverse().find((id) => storedIds.has(id)) ?? null;
@@ -367,7 +375,7 @@ function messageToText(msg: { content: unknown; attachments?: unknown }): string
 
 function messageToMarkdown(
   msg: { content: unknown; attachments?: unknown },
-  format: "markdown" | "pdf" = "markdown",
+  format: "markdown" | "html" | "pdf" = "markdown",
 ): string {
   const normalizeToolResult = toolResultModelText;
   const blocks = contentBlocksToMarkdownBlocks(msg.content, normalizeToolResult);
@@ -633,35 +641,48 @@ async function loadConversationForHtml(
 ): Promise<NamedConversationHtml | null> {
   const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
   if (!messages) return null;
-  const thread =
-    title === undefined || format === "pdf"
-      ? await getStoredChatThread(threadId).catch(() => undefined)
-      : undefined;
-  return {
-    title: title ?? (thread?.title?.trim() || "Conversation"),
-    model: format === "pdf" ? conversationModelLabel(thread?.modelId) || undefined : undefined,
-    messages: await Promise.all(messages.map(async (msg) => {
+  const thread = await getStoredChatThread(threadId).catch(() => undefined);
+  const side = thread?.pairId ? threadId : undefined;
+  const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
-        content: takeDataImages(await withSandboxImages(msg.content), images),
+        content: takeDataImages(await withSandboxImages(msg.content, side), images),
         attachments: msg.attachments?.map((attachment) => ({
           content: takeDataImages(attachment?.content, images),
         })),
       };
+      // Stored records hold what the live message keeps under metadata.custom.
+      const model =
+        msg.role === "assistant"
+          ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
+          : undefined;
       return {
         role: String(msg.role ?? ""),
         content: stripSearchImageTokens(
           msg.role === "user" || msg.role === "system"
             ? messageToText(rest)
-            : messageToMarkdown(rest, format === "pdf" ? "pdf" : "markdown"),
+            : messageToMarkdown(rest, format),
         ),
         images,
+        model: model?.name,
+        quant: model?.quant,
       };
-    })),
+    }));
+  // The chat's model is only its latest; once replies name their own, it would mislabel earlier ones.
+  const repliesNamed = converted.some(
+    (msg) => msg.model && (msg.content.trim() || msg.images.length > 0),
+  );
+  return {
+    title: title ?? (thread?.title?.trim() || "Conversation"),
+    model:
+      format === "pdf" && !repliesNamed
+        ? conversationModelLabel(thread?.modelId) || undefined
+        : undefined,
+    messages: converted,
   };
 }
 
-async function withSandboxImages(content: unknown): Promise<unknown> {
+async function withSandboxImages(content: unknown, side?: string): Promise<unknown> {
   if (!Array.isArray(content)) return content;
   const parts = await Promise.all(
     content.map(async (part) => {
@@ -674,11 +695,12 @@ async function withSandboxImages(content: unknown): Promise<unknown> {
       ) {
         return [part];
       }
-      const { sessionId, images } = result as { text: string; sessionId: string; images: unknown[] };
+      const { images } = result as typeof result & { images: unknown[] };
+      const session = side ? sideSession(folderSession(result), side) : folderSession(result);
       const pictures = await Promise.all(
         images
           .filter((name): name is string => typeof name === "string" && name.length > 0)
-          .map((name) => sandboxImageMarkdown(sessionId, name)),
+          .map((name) => sandboxImageMarkdown(session, name)),
       );
       return [part, ...pictures.map((text) => ({ type: "text", text }))];
     }),
@@ -691,11 +713,15 @@ const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
 async function sandboxImageMarkdown(sessionId: string, name: string): Promise<string> {
   const alt = name.replace(/[\\[\]]/g, "\\$&");
-  const blob = await authFetch(sandboxFilePath(sessionId, name))
-    .then((response) => (response.ok ? response.blob() : null))
-    .catch(() => null);
+  const textBlock = (label: string) => renderConversationBlocks([{ kind: "attachment", label }], "html");
+  const response = await authFetch(sandboxFilePath(sessionId, name)).catch(() => null);
+  const blob = response?.ok ? await response.blob().catch(() => null) : null;
   const src = blob && blob.size <= MAX_INLINE_IMAGE_BYTES ? await blobDataUrl(blob) : "";
-  return isDataImage(src) ? `![${alt}](${src})` : `[image: ${alt}]`;
+  if (!isDataImage(src)) return textBlock(`[image: ${name}]`);
+  const picture = `![${alt}](${src})`;
+  return response && isLaterVersion(response)
+    ? `${picture}\n\n${textBlock(translate("linkMenu.versionNotKept", { name }))}`
+    : picture;
 }
 
 function blobDataUrl(blob: Blob): Promise<string> {
@@ -719,6 +745,12 @@ function takeDataImages(content: unknown, images: string[]): unknown {
   });
 }
 
+async function htmlDocument(title: string, body: string): Promise<string> {
+  if (!hasDrawnFormulas(body)) return buildConversationHtmlDocument(title, body);
+  const { formulaCss } = await import("../utils/formula-css");
+  return buildConversationHtmlDocument(title, body, await formulaCss(body));
+}
+
 async function pdfBytes(title: string, body: string, model?: string): Promise<Uint8Array> {
   const pending = toast.loading("Rendering PDF...");
   try {
@@ -739,12 +771,12 @@ async function exportConversationDocument(
 ): Promise<void> {
   const conversation = await loadConversationForHtml(threadId, format, undefined, liveBranch);
   if (!conversation) return;
-  const body = buildConversationHtmlBody([conversation]);
+  const body = buildConversationHtmlBody([conversation], format === "html");
   if (!body) { toast.info("No exportable content."); return; }
   const basename = await conversationBasename(threadId);
   if (format === "html") {
     await downloadBlob(
-      buildConversationHtmlDocument(conversation.title, body),
+      await htmlDocument(conversation.title, body),
       `${basename}.html`,
       CONVERSATION_HTML_MIME_TYPE,
     );
@@ -780,11 +812,16 @@ async function saveConversationAsProjectSource(
     includeInstructions: false,
   });
   if (!messages) return "skipped";
+  const outsideProject = await filesOutsideProject(projectId, messages);
   const markdown = buildConversationMarkdown(
     messages.map((msg) => ({
       role: String(msg.role ?? ""),
-      // Project sources are retrieved into context, so strip renderer tokens.
-      content: stripSearchImageTokens(messageToMarkdown(msg)),
+      content: stripSearchImageTokens(
+        messageToMarkdown({
+          ...msg,
+          content: withoutProjectPassages(msg.content, outsideProject),
+        }),
+      ),
     })),
   );
   if (!markdown) {
@@ -967,12 +1004,12 @@ export async function exportBulkConversationsMerged(
       const conversation = await loadConversationForHtml(id, format, title);
       if (conversation) conversations.push(conversation);
     }
-    const body = buildConversationHtmlBody(conversations);
+    const body = buildConversationHtmlBody(conversations, format === "html");
     if (!body) { toast.info("No exportable content."); return; }
     const title = conversations.length === 1 ? conversations[0].title : basename;
     await downloadBlob(
       format === "html"
-        ? buildConversationHtmlDocument(title, body)
+        ? await htmlDocument(title, body)
         : await pdfBytes(title, body, conversations.length === 1 ? conversations[0].model : undefined),
       `${basename}.${format}`,
       exportMime(format),
@@ -1098,11 +1135,11 @@ export async function exportBulkConversationsSeparate(
     const path = paths.get(id) ?? `${id}.${ext}`;
     if (format === "html" || format === "pdf") {
       const conversation = await loadConversationForHtml(id, format);
-      const body = conversation ? buildConversationHtmlBody([conversation]) : "";
+      const body = conversation ? buildConversationHtmlBody([conversation], format === "html") : "";
       if (!conversation || !body) continue;
       files[path] =
         format === "html"
-          ? strToU8(buildConversationHtmlDocument(conversation.title, body))
+          ? strToU8(await htmlDocument(conversation.title, body))
           : await pdfBytes(conversation.title, body, conversation.model);
       continue;
     }
@@ -1155,19 +1192,6 @@ export async function bulkExportConversationsByScope(
       toast.error("Export failed.");
     }
   }
-}
-
-export async function exportProjectConversations(
-  threadIds: string[],
-  format: ConvExportFormat,
-  projectName: string,
-): Promise<void> {
-  const safe = projectName.replace(/[^a-z0-9_-]/gi, "_").slice(0, 40);
-  await exportBulkConversationsMerged(
-    threadIds,
-    format,
-    `project-${safe}-${exportTs()}`,
-  );
 }
 
 // One JSONL line per conversation, string-only content in system/user/assistant turns: the training tab detects this as ChatML natively and it works with train-on-completions masking. Reasoning, tool calls and images are dropped for clean SFT targets.
@@ -2049,6 +2073,7 @@ function PromptDetail({
         />
       ) : (
         <textarea
+          data-chat-prompt=""
           value={text}
           onChange={(e) => update({ text: e.target.value })}
           placeholder="Prompt text..."
@@ -2222,6 +2247,7 @@ function NewPromptForm({
         className="w-full shrink-0 rounded-full border-0 bg-background/80 px-3 py-2 text-sm font-medium ring-1 ring-border/60 outline-none focus:ring-ring transition-shadow"
       />
       <textarea
+        data-chat-prompt=""
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder="Write your prompt here..."
@@ -2573,16 +2599,25 @@ function NewPromptListForm({
 
 type Tab = "prompts" | "lists";
 
+const KIND_LABEL: Record<PromptKind, string> = {
+  image: "Image",
+  video: "Video",
+  audio: "Speech",
+  music: "Music",
+};
+
 export function PromptStorageDialog({
   open,
   onOpenChange,
   onUse,
   onRunList,
+  kind = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onUse: (text: string) => void;
   onRunList?: (items: string[]) => void;
+  kind?: PromptKind | null;
 }): ReactElement {
   const [activeTab, setActiveTab] = useState<Tab>("prompts");
   const [showNewPrompt, setShowNewPrompt] = useState(false);
@@ -2689,8 +2724,12 @@ export function PromptStorageDialog({
   );
 
   const refreshEntries = useCallback(async () => {
-    try { setPromptEntries(await listPromptEntries()); } catch {}
-  }, []);
+    try {
+      const entries = await listPromptEntries();
+      const away = (entry: PromptEntry) => Number((entry.kind ?? null) !== kind);
+      setPromptEntries(entries.sort((a, b) => away(a) - away(b)));
+    } catch {}
+  }, [kind]);
   const refreshLists = useCallback(async () => {
     try { setPromptLists(await listPromptLists()); } catch {}
   }, []);
@@ -2936,8 +2975,7 @@ export function PromptStorageDialog({
             </DialogDescription>
           </DialogHeader>
 
-          {/* relative z-10: on WebKit glass each dialog child is its own layer, so the inline
-              suggestions must ride a toolbar stacked above the editor grid that follows. */}
+          {/* WebKit glass: z-10 keeps inline suggestions above the editor grid. */}
           <div className="relative z-10 px-6 pt-4 pb-3 shrink-0 flex flex-col gap-3">
             <div className="flex items-center gap-1 self-start rounded-full bg-muted/60 p-1">
               {(["prompts", "lists"] as Tab[]).map((tab) => (
@@ -3018,6 +3056,7 @@ export function PromptStorageDialog({
                       key={entry.id}
                       title={entry.name}
                       preview={entry.text.replace(/\s+/g, " ").trim()}
+                      badge={entry.kind ? KIND_LABEL[entry.kind] : undefined}
                       selected={!showNewPrompt && entry.id === selectedPromptId}
                       current={entry.id === selectedPromptId}
                       dirty={promptDrafts.has(entry.id)}

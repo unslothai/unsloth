@@ -8,7 +8,9 @@ import json
 import os
 import secrets
 import sys
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Optional
@@ -304,6 +306,20 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://docs.stripe.com/mcp",
     ),
     _work(
+        "sentry",
+        "Sentry",
+        "Look into errors, traces and releases.",
+        "https://mcp.sentry.dev/mcp",
+        "https://docs.sentry.io/product/sentry-mcp/",
+    ),
+    _work(
+        "cloudflare",
+        "Cloudflare",
+        "Manage Workers, storage and DNS.",
+        "https://mcp.cloudflare.com/mcp",
+        "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+    ),
+    _work(
         "supabase",
         "Supabase",
         "Query and manage databases.",
@@ -347,8 +363,86 @@ _DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
 _DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}
 
 
-def describe_search_page(url: str, tool: str, structured: Any, body: str) -> str:
-    """Give chat an exact page count before truncation, leaving the provider payload intact."""
+# Long Drive tokens get short in-memory refs, scoped to chat, user, grant and listing.
+_drive_pages = deque(maxlen = 128)
+_drive_pages_lock = threading.Lock()
+_DRIVE_PAGE_PREFIX = "studio-page-"
+
+
+def drive_page_scope(url, tool, args, scope, oauth):
+    if (
+        url == _BY_ID["google-drive"].url
+        and tool in ("search_files", "list_recent_files")
+        and scope
+        and oauth.get("oauth_session")
+        and oauth.get("oauth_scopes")
+    ):
+        return (
+            _account(),
+            scope,
+            oauth["oauth_session"],
+            tool,
+            args.get("query"),
+            args.get("orderBy"),
+        )
+    return None
+
+
+def _remember_drive_page(scope, token: str, file_ids: tuple) -> str:
+    ref = _DRIVE_PAGE_PREFIX + secrets.token_hex(5)
+    with _drive_pages_lock:
+        _drive_pages.append((scope, ref, token, file_ids, time.monotonic() + 900))
+    return ref
+
+
+def resolve_drive_page(scope, args: dict) -> tuple[Optional[dict], tuple]:
+    ref = args.get("pageToken")
+    if not isinstance(ref, str) or not ref.startswith(_DRIVE_PAGE_PREFIX):
+        return args, ()
+    with _drive_pages_lock:
+        for owner, key, token, file_ids, expiry in reversed(_drive_pages):
+            if key == ref and owner == scope and time.monotonic() < expiry:
+                return {**args, "pageToken": token}, file_ids
+    return None, ()
+
+
+def _drive_id(row) -> Optional[str]:
+    value = row.get("id") if isinstance(row, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def drive_search_ids(result) -> tuple[tuple, bool]:
+    """File IDs and whether a next page exists, from structured or text-only JSON results."""
+    if result is None or getattr(result, "is_error", False):
+        return (), False
+    data = getattr(result, "structured_content", None)
+    if data is None:
+        texts = [
+            block.text
+            for block in getattr(result, "content", None) or ()
+            if getattr(block, "type", None) == "text" and isinstance(block.text, str)
+        ]
+        try:
+            data = json.loads(texts[0]) if len(texts) == 1 else None
+        except (ValueError, RecursionError):
+            data = None
+    rows = data.get("files") if isinstance(data, dict) and "error" not in data else None
+    if not isinstance(rows, list):
+        return (), False
+    ids = tuple(_drive_id(row) for row in rows)
+    token = data.get("nextPageToken")
+    return (ids if all(ids) else ()), isinstance(token, str) and bool(token)
+
+
+def describe_search_page(
+    url: str,
+    tool: str,
+    structured: Any,
+    body: str,
+    page_scope = None,
+    seen: tuple = (),
+) -> str:
+    """Keep page counts and Drive continuation tokens ahead of long file metadata."""
     if url == _BY_ID["google-drive"].url and tool in ("search_files", "list_recent_files"):
         provider, key, noun = "Google Drive", "files", "file"
     elif url == _BY_ID["notion"].url and tool == "notion-search":
@@ -356,22 +450,51 @@ def describe_search_page(url: str, tool: str, structured: Any, body: str) -> str
     else:
         return body
 
-    if structured is None:
+    parsed = None
+    if structured is None or key == "files":
         try:
-            structured = json.loads(body)
+            parsed = json.loads(body)
         except (ValueError, RecursionError):
-            return body
+            pass
+        if structured is None:
+            structured = parsed
     if not isinstance(structured, dict) or "error" in structured:
         return body
     items = structured.get(key)
-    # Drive omits the repeated files field on an empty page. Don't infer zero
-    # from an unknown envelope, an error message or a continuation token.
+    # Drive omits the files field on an empty page; do not infer zero from any other body.
     if key == "files" and not structured and body.strip() == "{}":
         items = []
     if not isinstance(items, list):
         return body
+    # Drive puts the token after the files, where a clipped result loses it.
+    hint = ""
+    if key == "files" and isinstance(parsed, dict) and "error" not in parsed:
+        token = parsed.get("nextPageToken")
+        if seen and parsed.get("files") == items:
+            fresh = [row for row in items if _drive_id(row) not in seen]
+            if items and not fresh and token:
+                return "Error: Drive repeated this page. Retry the search with a larger pageSize."
+            if len(fresh) != len(items):
+                items = fresh
+                parsed = {**parsed, "files": fresh}
+                body = json.dumps(parsed, ensure_ascii = False, separators = (",", ":"))
+        if isinstance(token, str) and token:
+            page = {"nextPageToken": token, **parsed}
+            if page_scope and 32 < len(token) <= 8192:
+                ids = ()
+                if tool == "search_files":
+                    recent = tuple(filter(None, map(_drive_id, items[-128:])))
+                    ids = (seen + recent)[-128:]
+                page["nextPageToken"] = _remember_drive_page(page_scope, token, ids)
+            body = json.dumps(page, ensure_ascii = False, separators = (",", ":"))
+            hint = (
+                " More files are available. If this page is cut off, retry it with a smaller "
+                "pageSize before using nextPageToken as pageToken."
+            )
     count = len(items)
-    return f"{provider} returned {count} {noun}{'' if count == 1 else 's'} on this page.\n{body}"
+    return (
+        f"{provider} returned {count} {noun}{'' if count == 1 else 's'} on this page.{hint}\n{body}"
+    )
 
 
 def google_connector(url: str) -> Optional[Connector]:
@@ -503,6 +626,22 @@ def google_rows(client_id: str, rows: list[dict]) -> list[dict]:
 def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
     saved = (row.get("oauth_client_secret") for row in google_rows(client_id, rows))
     return next(filter(None, saved), None)
+
+
+def saved_client_secret(connector_id: str, client_id: str, rows: list[dict]) -> Optional[str]:
+    if is_google(connector_id):
+        return saved_google_secret(client_id, rows)
+    return next(
+        (
+            row["oauth_client_secret"]
+            for row in rows
+            if row.get("oauth_client_secret")
+            and row.get("connector_id") == connector_id
+            and row.get("oauth_client_id") == client_id
+            and connector_for_row(row)
+        ),
+        None,
+    )
 
 
 def _configured_client(entry: Connector) -> bool:
@@ -814,8 +953,6 @@ async def start_sign_in(
                     "mcp_connectors.sign_in_failed", server_id = server["id"], error = str(exc)
                 )
                 flow.needs_client = registration_refused(exc)
-                # A Google sign-in contacts three different hosts. Only the last one
-                # is the configured MCP endpoint, which the user cannot edit.
                 if is_google(server.get("connector_id")) and server_unreachable(exc):
                     if flow.loading_tools:
                         reason = (
@@ -913,7 +1050,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         list_tools_async,
         oauth_client_kwargs,
         oauth_sign_in_state,
-        parse_server_headers,
+        connection_headers,
         probe_timeout,
     )
 
@@ -933,7 +1070,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     flow.loading_tools = True
     tools = await list_tools_async(
         url = url,
-        headers = parse_server_headers(server),
+        headers = connection_headers(server),
         # Consent already happened for scoped and native sign-ins: discovery is a plain probe.
         timeout = probe_timeout(url, True, OAUTH_FLOW_WEB)
         if scoped or native

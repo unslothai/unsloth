@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read progress under the reservation lock, or a handoff hands one account the successor's job."""
-
 from __future__ import annotations
 
 import pytest
@@ -52,7 +50,7 @@ BOB_FRESH = {
 
 
 class HandoffVideoBackend:
-    """Reserve for BOB right after ALICE's first read; generate_progress rechecks under one lock."""
+    """Hands the job to BOB right after ALICE's first read, the window under test."""
 
     def __init__(self, hand_off: bool = True):
         self._hand_off = hand_off
@@ -77,8 +75,6 @@ class HandoffVideoBackend:
 
 
 class SoloVideoBackend:
-    """A single-user backend with no reservation at all: the old path must be untouched."""
-
     def __init__(self):
         self.progress = dict(ALICE_TERMINAL)
 
@@ -127,7 +123,6 @@ PROGRESS = "/api/inference/video/generate-progress"
 
 
 def test_progress_does_not_follow_a_reservation_that_changed_hands(monkeypatch):
-    """BOB reserves after ALICE's poll passed authorization; ALICE must not get BOB's job."""
     backend = HandoffVideoBackend(hand_off = True)
     _install(monkeypatch, backend)
 
@@ -161,7 +156,6 @@ def test_a_hidden_poll_still_answers_the_shape_the_route_declares(monkeypatch):
 
 
 def test_progress_still_returns_the_owners_own_terminal_record(monkeypatch):
-    """No handoff: ALICE keeps seeing the completed clip the Video page merges."""
     backend = HandoffVideoBackend(hand_off = False)
     _install(monkeypatch, backend)
 

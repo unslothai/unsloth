@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.8-Flash-Next (qwen4_exp) under fast_inference: the vision-model gate lets it through only with an
-unsloth_zoo that can share its hyper-connection / PLE / QSA weights, bitsandbytes stays refused (sparse MoE), and its
-norms keep aliasing vLLM's bf16 weights instead of being copied to float32."""
-
 import ast
 import os
 import sys

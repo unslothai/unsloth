@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""playwright_chat_width.py picks the chat width options by position, so the component's value order is its contract,
-and opens one settings tab to reach the control, so that tab must still render it."""
+"""The driver picks width options by position, so their value order is a contract."""
 
 from __future__ import annotations
 
@@ -51,7 +50,6 @@ def _driver_presets():
 
 
 def _tab_files():
-    """settings-dialog.tsx lazy-loads each tab as `<id>` or `"<id>": () => import("./tabs/<file>")`."""
     source = (SETTINGS / "settings-dialog.tsx").read_text(encoding = "utf-8")
     found = {
         bare or quoted: name

@@ -1331,8 +1331,6 @@ def test_zero_based_shard_numbering_uses_complete_cache(tmp_path, shards, comple
     ],
 )
 def test_persisted_cache_path_starts_again_with_zero_based_shards(tmp_path, shards, persisted):
-    """From run two on Studio sends a modelLocalPath, so the preflight takes the local branch:
-    the persisted cache repo dir and a resolved snapshot must agree, and 1-based names must not move."""
     route = _load_route_module(f"training_route_persisted_{len(shards)}_{shards[0]}_{persisted}")
     snapshot = _model_repo_with_ref(tmp_path, "unsloth/test")
     for shard in shards:
@@ -2284,6 +2282,45 @@ def test_resume_resource_provenance_restores_model_structure():
 
 
 @pytest.mark.parametrize(
+    "plan, client, expected",
+    [
+        ({"mode": "ddp", "gpu_ids": [1, 3]}, {}, ("ddp", None, False, [1, 3])),
+        ({"mode": "ddp", "gpu_ids": [1, 3]}, {"gpu_ids": [0, 2]}, ("ddp", None, False, [0, 2])),
+        ({"mode": "custom", "spec": "dp=2,tp=2"}, {}, ("custom", "dp=2,tp=2", False, None)),
+        (
+            {"mode": "fsdp2", "env": {"UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING": "1"}},
+            {},
+            ("fsdp2", None, True, None),
+        ),
+        ({"mode": "ddp"}, {"parallel_mode": "single"}, ("single", None, False, None)),
+        ({"mode": "layer_split", "launcher": "single_process"}, {}, (None, None, False, None)),
+        (None, {}, (None, None, False, None)),
+    ],
+)
+def test_resume_keeps_the_multi_gpu_layout_of_the_source_run(plan, client, expected):
+    route = _load_route_module("training")
+    request = _request(resume_from_checkpoint = "/outputs/run", **client)
+    config = {
+        "model_name": request.model_name,
+        "training_type": request.training_type,
+        "hf_dataset": request.hf_dataset,
+    }
+    if plan is not None:
+        config["parallel"] = {"requested_mode": "auto", "launcher": "multi_process", **plan}
+
+    route._prepare_resume_resource_provenance(
+        request, {"model_name": request.model_name, "config_json": config}
+    )
+
+    assert (
+        request.parallel_mode,
+        request.parallel_spec,
+        request.fsdp2_row_sharded_embedding,
+        request.gpu_ids,
+    ) == expected
+
+
+@pytest.mark.parametrize(
     "stored, client, expected",
     [
         ({"lora_base_precision": "nvfp4", "load_in_4bit": False}, {}, ("nvfp4", None)),
@@ -3109,7 +3146,7 @@ def test_worker_security_consent_uses_exact_target_and_base():
     consent_targets: list[str] = []
     consent_kwargs: dict = {}
     file_decision = SimpleNamespace(blocked = False)
-    consent_decision = SimpleNamespace(blocked = False)
+    consent_decision = SimpleNamespace(blocked = False, code_files = ())
 
     def evaluate_consent(targets, **kwargs):
         consent_targets.extend(targets)
@@ -4003,8 +4040,7 @@ def test_numeric_eval_steps_still_accepted(value):
 
 
 def test_a_json_number_too_large_for_a_float_arrives_as_infinity():
-    """Pins the premise: `1e309` is a plain JSON number, not a non-standard `Infinity` literal,
-    and pydantic's non-strict `float` coerces it to inf."""
+    """Pins the premise: pydantic coerces the plain JSON number 1e309 to inf."""
     from pydantic import BaseModel
 
     class _Bare(BaseModel):
@@ -4063,8 +4099,7 @@ def test_a_usable_cadence_still_demands_a_separate_streaming_eval_split():
 
 @pytest.mark.parametrize("literal", ["1e309", "-1e309", "Infinity", "NaN"])
 def test_a_non_finite_cadence_is_stored_as_disabled(literal):
-    """json writes inf/NaN as the non-standard `Infinity` / `NaN` literals but Starlette renders
-    with `allow_nan = False`, so a config_json carrying one 500s the run's detail view."""
+    """Starlette renders with allow_nan=False, so a stored inf/NaN 500s the run's detail view."""
     request = TrainingStartRequest.model_validate_json(
         '{"model_name": "unsloth/test", "training_type": "LoRA/QLoRA", '
         '"format_type": "alpaca", "hf_dataset": "org/dataset", '

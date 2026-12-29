@@ -84,7 +84,6 @@ test("a scaled browser caps against the window in layout px", async () => {
   assert.equal(clampSidebarWidth(SIDEBAR_WIDTH_MAX), SIDEBAR_WIDTH_MAX);
 });
 
-// Reset only clears keys it lists.
 test("persisted panel widths are cleared by the preference reset", async () => {
   const source = await readSrcAsync("features/settings/tabs/general-tab.tsx");
   const keys = source.slice(

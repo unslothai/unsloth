@@ -43,6 +43,7 @@ import { memo, useDeferredValue, useMemo, useState } from "react";
 import { chatAboutTranslations } from "./chat-handoff";
 import { IconAction } from "./icon-action";
 import { findTranslateLanguage, translateLanguageLabel } from "./languages";
+import { offerUndo } from "./offer-undo";
 import {
   TRANSLATE_HISTORY_FILE_NAME,
   type TranslateHistoryEntry,
@@ -50,7 +51,7 @@ import {
   recentForChat,
   searchHistory,
 } from "./translate-history";
-import { useTranslateStore } from "./translate-store";
+import { replaceText, useTranslateStore } from "./translate-store";
 
 const ROW =
   "group/row relative flex cursor-pointer items-center gap-4 rounded-md pl-4 pr-6 transition-colors hover:bg-muted dark:hover:bg-muted/60";
@@ -246,7 +247,7 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
                       type="button"
                       className="flex min-w-0 flex-1 cursor-pointer items-center gap-4 rounded-md py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => {
-                        restore(entry);
+                        offerUndo(replaceText(() => restore(entry)));
                         window.scrollTo({ top: 0 });
                       }}
                     >

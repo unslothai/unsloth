@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows resident CUDA decode tuning: GGML_CUDA_KEEPALIVE for one discrete GPU, and the power throttling opt-out of the
-llama-server child (UNSLOTH_WIN_CUDA_KEEPALIVE / UNSLOTH_WIN_NO_POWER_THROTTLE)."""
 
 import ctypes
 import inspect
@@ -23,9 +21,9 @@ def keepalive(env, **over):
     return L._win_cuda_keepalive_value(env, **kw)
 
 
-def test_keepalive_default_on_for_one_windows_cuda_gpu():
-    assert L._WIN_CUDA_KEEPALIVE_DEFAULT is True
-    assert keepalive({}) == "1"
+def test_keepalive_is_off_until_asked_for():
+    assert keepalive({}) is None
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "auto"}) is None
 
 
 @pytest.mark.parametrize("value", ["0", "off", "OFF", "false", "no", " 0 "])
@@ -33,8 +31,8 @@ def test_keepalive_kill_switch(value):
     assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}) is None
 
 
-@pytest.mark.parametrize("value", ["", "1", "on", "yes", "garbage"])
-def test_keepalive_non_off_values_keep_default(value):
+@pytest.mark.parametrize("value", ["1", "on", "ON", "true", "yes", " 1 "])
+def test_keepalive_opt_in(value):
     assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}) == "1"
 
 
@@ -53,19 +51,14 @@ def test_keepalive_non_off_values_keep_default(value):
         dict(n_gpus = 2),
     ],
 )
-def test_keepalive_gates(over):
-    assert keepalive({}, **over) is None
+def test_keepalive_opt_in_keeps_the_other_gates(over):
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "1"}, **over) is None
 
 
 @pytest.mark.parametrize("user", ["0", "1", ""])
 def test_keepalive_user_value_wins(user):
-    assert keepalive({L._GGML_CUDA_KEEPALIVE_ENV: user}) is None
-
-
-def test_keepalive_default_off_switch(monkeypatch):
-    monkeypatch.setattr(L, "_WIN_CUDA_KEEPALIVE_DEFAULT", False)
-    assert keepalive({}) is None
-    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "1"}) == "1"
+    env = {L._GGML_CUDA_KEEPALIVE_ENV: user, L._WIN_CUDA_KEEPALIVE_ENV: "1"}
+    assert keepalive(env) is None
 
 
 def test_keepalive_wired_inside_windows_full_offload_block():
@@ -74,7 +67,7 @@ def test_keepalive_wired_inside_windows_full_offload_block():
     head = src.rindex('if sys.platform == "win32" and full_offload_tuning_active:', 0, block)
     call = src.index("_win_cuda_keepalive_value(\n", block)
     assert head < block < call
-    seg = src[block : call + 600]
+    seg = src[block : call + 1400]
     assert "backend = self._mtp_draft_gpu_backend(binary)" in seg
     assert "env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive" in seg
     # still inside the same Windows block: nothing dedents back to the block's own level in between
@@ -83,20 +76,101 @@ def test_keepalive_wired_inside_windows_full_offload_block():
     assert all(not ln.strip() or len(ln) - len(ln.lstrip()) > indent for ln in lines[1:])
 
 
+def _cuda_lib(
+    tmp_path,
+    *names,
+    lib = "ggml-cuda.dll",
+):
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    (tmp_path / lib).write_bytes(b"x\0" + b"".join(n.encode() + b"\0" for n in names))
+    return tmp_path
+
+
+@pytest.fixture
+def pause_lib(tmp_path):
+    return _cuda_lib(tmp_path, "GGML_CUDA_KEEPALIVE", L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV)
+
+
+def pause(env, lib_dir):
+    return L._win_cuda_keepalive_prompt_pause_value(env, lib_dir = lib_dir)
+
+
+def test_keepalive_prompt_pause_default_on_with_a_pause_build(pause_lib):
+    assert L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT is True
+    assert pause({}, pause_lib) == "1"
+
+
+@pytest.mark.parametrize("lib", ["ggml-cuda.dll", "libggml-cuda.so", "libggml-cuda.so.0"])
+def test_keepalive_prompt_pause_library_names(tmp_path, lib):
+    assert pause({}, _cuda_lib(tmp_path, L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, lib = lib)) == "1"
+
+
+def test_keepalive_prompt_pause_needs_the_build_to_read_it(tmp_path):
+    assert pause({}, _cuda_lib(tmp_path / "old", "GGML_CUDA_KEEPALIVE")) is None
+    # the name inside a longer string (a log line) is not the getenv literal
+    assert (
+        pause({}, _cuda_lib(tmp_path / "log", "(GGML_CUDA_KEEPALIVE_PROMPT_PAUSE=0 disables)"))
+        is None
+    )
+    wrong = _cuda_lib(tmp_path / "wrong", L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, lib = "llama.dll")
+    assert pause({}, wrong) is None
+    assert pause({}, None) is None
+    assert pause({}, tmp_path / "missing") is None
+
+
+@pytest.mark.parametrize("value", ["0", "off", "OFF", "false", "no", " 0 "])
+def test_keepalive_prompt_pause_kill_switch(pause_lib, value):
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: value}, pause_lib) is None
+
+
+@pytest.mark.parametrize("value", ["", "1", "on", "yes", "garbage"])
+def test_keepalive_prompt_pause_non_off_values_keep_default(pause_lib, value):
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: value}, pause_lib) == "1"
+
+
+@pytest.mark.parametrize("user", ["0", "1", ""])
+def test_keepalive_prompt_pause_user_value_wins(pause_lib, user):
+    assert pause({L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: user}, pause_lib) is None
+
+
+def test_keepalive_prompt_pause_default_off_switch(pause_lib, monkeypatch):
+    monkeypatch.setattr(L, "_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT", False)
+    assert pause({}, pause_lib) is None
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: "1"}, pause_lib) == "1"
+
+
+def test_keepalive_prompt_pause_is_off_by_default_on_qwen4(pause_lib):
+    value = lambda env: L._win_cuda_keepalive_prompt_pause_value(env, lib_dir = pause_lib, qwen4 = True)
+    assert value({}) is None
+    assert value({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: "1"}) == "1"
+
+
+def test_keepalive_prompt_pause_wired_only_with_our_keepalive():
+    src = inspect.getsource(L)
+    ours = src.index("env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive")
+    guard = src.rindex("if _win_keepalive is not None:", 0, ours)
+    call = src.index("_win_cuda_keepalive_prompt_pause_value(\n", ours)
+    put = src.index("env[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] = _win_ka_pause", call)
+    assert guard < ours < call < put
+    assert "lib_dir = _llama_lib_dir(binary) if binary else None" in src[call:put]
+    lines = src[guard:put].splitlines()
+    indent = len(lines[0]) - len(lines[0].lstrip())
+    assert all(not ln.strip() or len(ln) - len(ln.lstrip()) > indent for ln in lines[1:])
+    assert src.count("[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] =") == 1
+
+
 @pytest.mark.parametrize("platform", ["linux", "darwin", "cygwin"])
 def test_no_power_throttle_only_windows(platform):
     assert L._win_no_power_throttle_wanted({}, platform = platform) is False
 
 
 def test_no_power_throttle_default_and_switch(monkeypatch):
-    assert L._WIN_NO_POWER_THROTTLE_DEFAULT is False
-    assert L._win_no_power_throttle_wanted({}, platform = "win32") is False
+    assert L._WIN_NO_POWER_THROTTLE_DEFAULT is True
+    assert L._win_no_power_throttle_wanted({}, platform = "win32") is True
     assert (
         L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: "1"}, platform = "win32")
         is True
     )
-    monkeypatch.setattr(L, "_WIN_NO_POWER_THROTTLE_DEFAULT", True)
-    assert L._win_no_power_throttle_wanted({}, platform = "win32") is True
     for v in ("0", "off", "false", "no"):
         assert (
             L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: v}, platform = "win32")
@@ -116,10 +190,13 @@ def test_no_power_throttle_child_calls_helper_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_windows_disable_power_throttling", lambda p: calls.append(p) or 0x5)
     proc = types.SimpleNamespace(pid = 42)
     assert L._win_no_power_throttle_child(proc, {L._WIN_NO_POWER_THROTTLE_ENV: "1"}) == 0x5
+    assert L._win_no_power_throttle_child(proc, {}) == 0x5  # on by default
+    assert calls == [proc, proc]
+    monkeypatch.setattr(L, "_WIN_NO_POWER_THROTTLE_DEFAULT", False)
     assert L._win_no_power_throttle_child(proc, {}) == 0
-    assert calls == [proc]
+    assert calls == [proc, proc]
     assert L._win_no_power_throttle_child(proc, {L._WIN_NO_POWER_THROTTLE_ENV: "0"}) == 0
-    assert calls == [proc]
+    assert calls == [proc, proc]
 
 
 def test_no_power_throttle_child_never_raises(monkeypatch):
@@ -205,6 +282,35 @@ def test_helper_real_child_on_windows():
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         assert SC.windows_disable_power_throttling(child) in (0x5, 0x1)
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "real GetProcessInformation readback")
+def test_default_launch_opts_real_child_out_on_windows(monkeypatch):
+    import ctypes
+    import subprocess
+    from ctypes import wintypes
+
+    monkeypatch.delenv(L._WIN_NO_POWER_THROTTLE_ENV, raising = False)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert L._win_no_power_throttle_child(child, {}) in (0x5, 0x1)
+
+        class State(ctypes.Structure):
+            _fields_ = [(n, wintypes.ULONG) for n in ("Version", "ControlMask", "StateMask")]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error = True)
+        get_info = k32.GetProcessInformation
+        get_info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+        get_info.restype = wintypes.BOOL
+        state = State(1, 0, 0)
+        # ProcessPowerThrottling = 4
+        if get_info(
+            wintypes.HANDLE(int(child._handle)), 4, ctypes.byref(state), ctypes.sizeof(state)
+        ):
+            assert state.ControlMask & 0x1 and not state.StateMask & 0x1
     finally:
         child.kill()
         child.wait()

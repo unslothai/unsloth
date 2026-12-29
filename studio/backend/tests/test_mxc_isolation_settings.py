@@ -3,7 +3,9 @@
 
 """Settings > Sandbox switches for Windows MXC: env first, then the owner's saved choice."""
 
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 
@@ -59,6 +61,23 @@ def test_the_grants_environment_variable_decides_as_before(monkeypatch, value, e
     settings.set_persistent_grants_setting(not expected)
     monkeypatch.setenv(mxc_read_grants.PERSISTENT_GRANTS_ENV, value)
     assert mxc_read_grants.enabled() is expected
+
+
+def test_outside_the_backend_the_store_is_only_read(monkeypatch, tmp_path):
+    path = tmp_path / "studio.db"
+    monkeypatch.delitem(sys.modules, "storage.studio_db")
+    assert settings.dacl_fallback_setting() is False
+    assert not path.exists()
+
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value_json TEXT)")
+        conn.execute("INSERT INTO app_settings VALUES (?, 'true')", (settings.DACL_SETTING_KEY,))
+        conn.commit()
+    before = path.read_bytes()
+    settings.forget_cached_setting()
+    assert settings.dacl_fallback_setting() is True
+    assert path.read_bytes() == before
+    assert "storage.studio_db" not in sys.modules
 
 
 def test_an_unreadable_store_keeps_the_shipped_defaults(monkeypatch):
@@ -171,7 +190,7 @@ def test_the_remediation_names_the_same_host_prep_command(monkeypatch):
     assert command[1].endswith("install_mxc_prebuilt.py")
     advice = mxc_probe.host_prep_remediation()
     assert subprocess.list2cmdline(command) in advice
-    assert "Settings > Sandbox" in advice
+    assert "administrator PowerShell" in advice
 
 
 @pytest.fixture(autouse = True)

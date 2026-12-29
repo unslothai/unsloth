@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video listing scans the folder once per request and reads a sidecar again only after it
-changed, with the same records and order as a fresh read."""
-
 from __future__ import annotations
 
 import json
@@ -14,14 +11,13 @@ from pathlib import Path
 
 import core.inference.video_gallery as gallery
 from core.inference import gallery_flags
+from core.inference.sidecar_cache import SidecarCache
 
 import pytest
 
 
 def _clear_cache():
-    with gallery._sidecar_cache_lock:
-        gallery._sidecar_cache.clear()
-        gallery._sidecar_cache_chars = 0
+    gallery._sidecar_cache = SidecarCache()
 
 
 @pytest.fixture(autouse = True)
@@ -158,7 +154,7 @@ def test_unreadable_sidecar_is_not_kept(monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", flaky)
     assert gallery.list_videos() == []
-    assert str(directory / "a1.json") not in gallery._sidecar_cache
+    assert str(directory / "a1.json") not in gallery._sidecar_cache._items
     fail["on"] = False
     assert [r["id"] for r in gallery.list_videos()] == ["a1"]
 
@@ -177,8 +173,8 @@ def test_order_pages_and_flags_match_a_fresh_read():
     (directory / "folder.mp4").mkdir()
     (directory / "folder.json").write_text(json.dumps(_meta()), encoding = "utf-8")
     with gallery_flags.exclusive(directory):
-        gallery_flags.set_flags_locked(directory, "c03", pinned = True)
         gallery_flags.set_flags_locked(directory, "c07", archived = True)
+    gallery.move("c03", None)
     gallery.move("c00", "c03")
     for archived in (False, True):
         for limit, offset in ((None, 0), (4, 0), (4, 4), (51, 0), (3, 100)):
@@ -255,7 +251,7 @@ def test_only_the_requested_shelf_is_statted(monkeypatch):
     directory = gallery.gallery_dir()
     for i in range(4):
         _clip(directory, f"c{i}", 1_700_000_000 + i)
-    gallery_flags.set_flags_locked(directory, "c0", pinned = None, archived = True)
+    gallery_flags.set_flags_locked(directory, "c0", archived = True)
     real = os.scandir
     statted = []
 
@@ -303,16 +299,15 @@ def test_an_uppercase_name_keeps_the_full_check(monkeypatch):
 
 def test_cache_stays_within_its_budget(monkeypatch):
     directory = gallery.gallery_dir()
-    monkeypatch.setattr(gallery, "_SIDECAR_CACHE_MAX", 3)
+    monkeypatch.setattr(SidecarCache, "max_items", 3)
     for i in range(5):
         _clip(directory, f"c{i}", 1_700_000_000 + i)
-    _clip(
-        directory, "big", 1_699_000_000, _meta(prompt = "x" * (gallery._SIDECAR_CACHE_ITEM_MAX + 1))
-    )
+    _clip(directory, "big", 1_699_000_000, _meta(prompt = "x" * (SidecarCache.max_item_chars + 1)))
     assert len(gallery.list_videos()) == 6
-    assert len(gallery._sidecar_cache) == 3
-    assert str(directory / "big.json") not in gallery._sidecar_cache
-    assert gallery._sidecar_cache_chars == sum(len(v[1]) for v in gallery._sidecar_cache.values())
+    assert len(gallery._sidecar_cache._items) == 3
+    assert str(directory / "big.json") not in gallery._sidecar_cache._items
+    cache = gallery._sidecar_cache
+    assert cache._chars == sum(len(v[1]) for v in cache._items.values())
 
 
 def test_concurrent_writers_never_mix_records():

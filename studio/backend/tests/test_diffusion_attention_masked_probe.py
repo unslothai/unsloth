@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto attention asks torch's native dispatch the way a DiT's block attention really calls it: a DiT that masks every
-block call (Krea 2) is asked with a key-padding mask. Torch's FLASH takes no mask, so on A100 / L4 its native call runs
-mem-efficient attention and auto keeps the cuDNN pin; unmasked DiTs keep native flash."""
+"""Masked DiTs (Krea 2) are asked with a key-padding mask, which torch's FLASH cannot take."""
 
 from __future__ import annotations
 
@@ -42,7 +40,6 @@ def _target(dtype = torch.bfloat16):
 
 
 def _card(monkeypatch, cap, masked_pick):
-    """A card whose native dispatch picks FLASH (cap < 10) / CUDNN (Blackwell) unmasked and ``masked_pick`` masked."""
     att._NATIVE_DISPATCH_CACHE.clear()
     att._NATIVE_FLASH_CACHE.clear()
     monkeypatch.delenv(att.NATIVE_FLASH_ATTN_ENV, raising = False)
@@ -102,7 +99,6 @@ def test_an_unmasked_dit_still_runs_native_flash(monkeypatch, cap):
 
 
 def test_a_masked_dit_goes_native_once_torch_flash_takes_the_mask(monkeypatch):
-    # the rule follows torch: should native dispatch pick FLASH for the masked call, auto leaves it native
     _card(monkeypatch, (8, 9), FLASH)
     assert _auto(Krea2Transformer2DModel(128)) is None
 

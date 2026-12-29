@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drafter cost for the training coexistence guard; sees only repo listings, so it bounds the sidecar."""
+"""Drafter cost for training coexistence guard; sees only repo listings, so bounds the sidecar."""
 
 from typing import Callable, Mapping
 
@@ -15,8 +15,6 @@ def dflash_budget_bytes(
     *,
     require_full_sizes: bool = False,
 ) -> int:
-    """Over-estimate of the DFlash sidecar: largest candidate, whole shard sets; target_bytes drops ordinary weights; require_full_sizes drops partly sized families."""
-
     def _family(name: str, size: int) -> tuple[int, bool]:
         shards = list(extra_shards(sizes, name))
         total = size + sum(sizes.get(shard, 0) for shard in shards)

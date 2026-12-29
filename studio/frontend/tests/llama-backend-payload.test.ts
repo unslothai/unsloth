@@ -223,8 +223,7 @@ test("the selected backend stays listed even when it stops being installable", (
 });
 
 test("a selection with no options left is still listed, not rendered blank", () => {
-  // No options while resolution is pending or failed, or a job runs: the recorded choice
-  // still needs an item, and automatic names what the install runs on.
+  // The recorded choice needs an item without options.
   const status = parseLlamaBackendStatus({
     ...FULL_PAYLOAD,
     backend: "vulkan",

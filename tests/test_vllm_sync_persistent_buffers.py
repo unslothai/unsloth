@@ -41,8 +41,7 @@ _TF5 = int(transformers.__version__.split(".")[0]) >= 5
 
 
 def _assert_router_state(streamed, expected):
-    # transformers 5 fuses DeepSeek experts at load and vLLM's own loader handles that layout,
-    # so there only the buffers are compared; on 4.x the whole state must equal the checkpoint.
+    # transformers 5 fuses DeepSeek experts at load, so only buffers are compared there.
     if not _TF5:
         _assert_same_state(streamed, expected)
         return

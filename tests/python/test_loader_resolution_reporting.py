@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Exercise the loader's actual resolution blocks without loading GPU weights."""
 
 import ast
+import functools
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +14,7 @@ LOADER = ROOT / "unsloth/models/loader.py"
 
 
 def _mapper_function(name):
-    """A plain function from mapper.py, run for real (importing unsloth would pull in torch)."""
+    """Runs mapper.py's function for real; importing unsloth would pull in torch."""
     path = ROOT / "unsloth/models/mapper.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
@@ -23,15 +23,18 @@ def _mapper_function(name):
     return scope[name]
 
 
-# The -bf16 repo check moved into mapper.py in #18061; the blocks below call it.
 bf16_repo_loads_16bit = _mapper_function("bf16_repo_loads_16bit")
 
 
-def _is_bf16_check(test):
-    text = ast.unparse(test)
-    return text.startswith("bf16_repo_loads_16bit(") or text.startswith(
-        "model_name.lower().endswith"
-    )
+def _run(body, scope):
+    helpers = ("_config_get", "_config_wants_bitsandbytes", "_precision_flags_conflict")
+    helpers += ("_settle_repo", "_resolve_adapter_base")
+    tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in helpers]
+    for node in functions:
+        node.decorator_list = []
+    module = ast.Module(body = [*functions, *body], type_ignores = [])
+    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
 
 
 def _loader(cls):
@@ -78,16 +81,14 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
         _prefer_legacy_lowercase_cache = lambda name, *a: name,
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
-        # #22579: the mapper block reports a swapped FP8 checkpoint. Its wording is tested in
-        # tests/test_fp8_checkpoint_remap_warning.py; here only the call, and these names are not FP8.
+        # #22579: only the FP8 remap warning call is checked here; these names are not FP8.
         warn_fp8_checkpoint_remapped = lambda old, new, fp8: fp8_remaps.append((old, fp8)) and False,
         os = os,
         kwargs = {},
         revision = None,
         quantization_config = None,
     )
-    module = ast.Module(body = function.body[start:end], type_ignores = [])
-    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
+    _run(function.body[start:end], scope)
     expected = (
         "org/requested"
         if exact
@@ -98,7 +99,6 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
     assert reports == [expected]
     assert scope["model_name"] == expected
     assert mapping_calls == ([] if exact else ["org/requested"])
-    # Wherever the mapper runs, the FP8 remap check sees the requested name and the caller's load_in_fp8.
     assert fp8_remaps == ([] if exact else [("org/requested", False)])
 
 
@@ -108,27 +108,47 @@ def test_adapter_base_resolution_updates_report_before_base_config_load(cls):
     block = next(
         n for n in function.body if isinstance(n, ast.If) and ast.unparse(n.test) == "is_peft"
     )
-    end = next(
-        i for i, n in enumerate(block.body) if isinstance(n, ast.If) and _is_bf16_check(n.test)
-    )
     reports = []
+
+    class Probed(Exception):
+        pass
+
+    def base_config(name, *args):
+        assert reports == [name]
+        raise Probed
+
     scope = dict(
         fast_inference = False,
         peft_config = SimpleNamespace(base_model_name_or_path = "org/base"),
         use_exact_model_name = False,
         load_in_4bit = True,
+        load_in_8bit = False,
+        load_in_16bit = False,
         load_in_fp8 = False,
         token = None,
         trust_remote_code = False,
+        user_config = None,
         ALLOW_PREQUANTIZED_MODELS = True,
+        USE_MODELSCOPE = False,
         get_model_name = lambda *a, **k: "org/base-unsloth-bnb-4bit",
-        _prefer_legacy_lowercase_cache = lambda name, *a: name,
+        _adapter_base_is_mistral_format = lambda *a: False,
+        _adapter_base_config = base_config,
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
+        functools = functools,
+        os = os,
         kwargs = {},
+        full_finetuning = False,
+        text_only = False,
+        adapter_fp8_source = None,
+        # No load_in_fp8 here: the mapped name comes back as it is.
+        _adapter_base_in_fp8 = lambda base, mapped, *a, **k: (mapped, None),
+        _adapter_base_revision = lambda *a: None,
+        _vllm_will_load_weights = lambda *a: False,
+        is_vLLM_available = lambda: False,
     )
-    module = ast.Module(body = block.body[:end], type_ignores = [])
-    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
+    with pytest.raises(Probed):
+        _run(block.body, scope)
     assert reports == ["org/base-unsloth-bnb-4bit"]
 
 
@@ -206,6 +226,5 @@ def test_stripped_prequant_base_can_use_the_legacy_lowercase_cache(cls):
         revision = None,
         quantization_config = None,
     )
-    module = ast.Module(body = function.body[start:end], type_ignores = [])
-    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
+    _run(function.body[start:end], scope)
     assert reports == ["org/resolved"]

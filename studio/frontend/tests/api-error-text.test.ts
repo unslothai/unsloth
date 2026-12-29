@@ -29,6 +29,7 @@ const dictation = loadWithStubs<
     import.meta.url,
   ),
   {
+    "@/config/env": {},
     "@/features/auth": { authFetch },
     "@/lib/format-fastapi-error": formatFastApiError,
     "@/features/hub/lib/hub-token-header": { hubTokenHeader: () => ({}) },
@@ -48,6 +49,8 @@ const dictation = loadWithStubs<
     "./pcm-recorder": {},
     "./stt-errors": {},
     "./dictation-outcome": {},
+    "./dictation-progress": {},
+    "@/i18n": {},
     "./studio-web-speech-dictation-adapter": {},
   },
 );

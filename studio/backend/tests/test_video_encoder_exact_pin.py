@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Page-rounded video pin pricing and the late encoder prefix pin."""
-
 import types
 
 import pytest
@@ -43,7 +41,7 @@ class _Pipe:
 
 def _encoder():
     torch.manual_seed(0)
-    # 4,500,000 bytes of bf16 weight per Linear: 8 MiB as a power of two, 1099 pages registered
+    # 4,500,000 bytes per Linear: 8 MiB as a power of two, 1099 pages registered.
     return torch.nn.Sequential(*[torch.nn.Linear(1500, 1500) for _ in range(4)]).to(torch.bfloat16)
 
 
@@ -116,7 +114,6 @@ def test_the_late_cap_reads_the_budget_at_pin_start_less_what_earlier_pinners_ow
 
 
 def test_an_earlier_pinner_owes_its_unplaced_groups_once(monkeypatch):
-    """Placed groups already leave the unpinned sum: the cap must not subtract them a second time."""
     monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self: getattr(self, "_fake_pin", False))
     groups, srcs = [], []
     for _ in range(2):
@@ -126,14 +123,12 @@ def test_an_earlier_pinner_owes_its_unplaced_groups_once(monkeypatch):
         srcs.append(src)
     pinner = dm._GroupPinner(torch.nn.Module(), groups, torch.device("cpu"))
     assert pinner.outstanding_bytes() == 8 << 20
-    srcs[0]._fake_pin = True  # the first group is placed
+    srcs[0]._fake_pin = True
     pinner.pinned = 4 << 20
     assert pinner.outstanding_bytes() == 4 << 20
     capped = dm._GroupPinner(torch.nn.Module(), groups, torch.device("cpu"), byte_cap = 6 << 20)
     capped.pinned = 4 << 20
-    assert (
-        capped.outstanding_bytes() == 2 << 20
-    )  # what the cap has left, not the whole remaining group
+    assert capped.outstanding_bytes() == 2 << 20
 
 
 def test_a_callable_cap_is_read_when_the_pinner_runs(monkeypatch):
@@ -248,7 +243,7 @@ def test_the_streaming_tier_pins_a_video_encoder_that_fits_its_registered_bytes(
     x = torch.randn(4, 1500, dtype = torch.bfloat16, device = "cuda")
     with torch.no_grad():
         ref = _encoder().to("cuda")(x)
-    host(20)  # 18 MiB registered + a few KiB of blocks fit; the 32 MiB power-of-two price did not
+    host(20)
     pipe = _streaming_video_pipe()
     dm._apply_streaming_offload(pipe, "cuda", None)
     assert dm.start_background_pins(pipe) == 2
@@ -266,11 +261,11 @@ def test_the_streaming_tier_pins_the_prefix_free_at_pin_start(host, monkeypatch)
     x = torch.randn(4, 1500, dtype = torch.bfloat16, device = "cuda")
     with torch.no_grad():
         ref = _encoder().to("cuda")(x)
-    host(2)  # the plan: the blocks fit, the encoder does not
+    host(2)
     pipe = _streaming_video_pipe()
     dm._apply_streaming_offload(pipe, "cuda", None)
     assert not any(t.is_pinned() for t in _host_copies(pipe.text_encoder))
-    host(10)  # once the load returned: two 4.3 MiB weight groups (and their bias pages) fit
+    host(10)
     assert dm.start_background_pins(pipe) == 2
     dm.finish_background_pins(pipe)
     pinned = [t.is_pinned() for t in _host_copies(pipe.text_encoder)]
@@ -303,7 +298,6 @@ class _Writes:
 
 
 def _plan_only(monkeypatch, mib):
-    """CPU: run the pin plan of a video load with every device-side step stubbed; returns the deferred pins."""
     pytest.importorskip("diffusers.hooks")
     import sys
 
@@ -389,7 +383,7 @@ def test_a_first_load_writing_its_cast_cache_pins_the_encoder_prefix_late(monkey
     dm.note_cast_cache_writes(pipe, _Writes(finished = False))
     _plan_video(pipe, tier)
     caps = _te_deferrals(pipe, deferred)
-    # the cap is read when the pinner starts, against the host RAM free once the load has returned
+    # The cap is read at pinner start, against host RAM free once the load has returned.
     assert len(caps) == 1 and callable(caps[0])
 
 
@@ -401,9 +395,7 @@ def test_the_first_load_prefix_kill_switches(monkeypatch, tier, env):
     pipe = _streaming_video_pipe()
     dm.note_cast_cache_writes(pipe, _Writes(finished = False))
     _plan_video(pipe, tier)
-    assert (
-        _te_deferrals(pipe, deferred) == []
-    )  # the previous first load: the encoder streams unpinned
+    assert _te_deferrals(pipe, deferred) == []
 
 
 @pytest.mark.parametrize("tier", ["group", "streaming"])
@@ -435,7 +427,7 @@ def test_a_returning_load_pins_the_encoder_prefix(monkeypatch, tier, writes):
     else:
         dm._apply_streaming_offload(pipe, "cuda", None)
     caps = _te_deferrals(pipe, deferred)
-    assert len(caps) == 1 and callable(caps[0])  # the late prefix cap
+    assert len(caps) == 1 and callable(caps[0])
 
 
 def test_the_pending_write_gate_reads_done_and_survives_a_broken_record():

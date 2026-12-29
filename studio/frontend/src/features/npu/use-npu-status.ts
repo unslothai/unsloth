@@ -6,7 +6,7 @@ import { type NpuStatus, getNpuStatus } from "./api";
 
 let cached: NpuStatus | null = null;
 let pending: Promise<NpuStatus | null> | null = null;
-// Every mounted consumer, so enabling the NPU in one view updates the others (the live monitor).
+// Shared so enabling the NPU updates all views.
 const listeners = new Set<(status: NpuStatus) => void>();
 
 function publish(status: NpuStatus): void {

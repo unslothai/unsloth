@@ -62,8 +62,6 @@ export function GithubCrawlerEasyView({
   const localModelValue =
     modelValue.trim().toLowerCase() === "local" ? "" : modelValue;
 
-  // Local buffer so the field can sit empty or partial while typing; rows only advances on a
-  // valid positive integer, and blur restores a default when left empty.
   const [rowsText, setRowsText] = useState(String(rows));
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- keep the draft input in sync when the parent resets rows.
@@ -158,7 +156,6 @@ export function GithubCrawlerEasyView({
               className="nodrag"
               value={rowsText}
               onChange={(event) => {
-                // type=text avoids number-spinner backspace quirks; still parsed and clamped.
                 const raw = event.target.value.replace(/[^0-9]/g, "");
                 setRowsText(raw);
                 const next = Number.parseInt(raw, 10);

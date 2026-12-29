@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Export links must bind the minting account, so artifact_path is not resolved under the owner's root."""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +39,6 @@ def _redeem(
     account_lookup = None,
     monkeypatch = None,
 ):
-    """Run the dependency and report the account in force inside the handler's scope."""
     if account_lookup is not None:
         import auth.storage
         monkeypatch.setattr(auth.storage, "get_account_by_id", account_lookup)
@@ -59,7 +56,6 @@ def _redeem(
 
 
 def test_a_managed_account_link_is_redeemed_as_that_account(monkeypatch):
-    """The regression: this used to redeem as OWNER, under the owner's recipe root."""
     token = _mint_as(ALICE)
     seen = _redeem(
         token, lambda account_id: ALICE if account_id == ALICE.account_id else None, monkeypatch
@@ -74,7 +70,6 @@ def test_an_owner_link_is_redeemed_as_the_owner(monkeypatch):
 
 
 def test_a_managed_link_dies_with_its_account(monkeypatch):
-    """Assert on the resolver: a bare pytest.raises(Exception) also passes on an AttributeError."""
     token = _mint_as(ALICE)
     import auth.storage
 
@@ -83,7 +78,6 @@ def test_a_managed_link_dies_with_its_account(monkeypatch):
 
 
 def test_one_accounts_link_does_not_verify_for_another(monkeypatch):
-    """The account id is inside the signed payload, so it cannot be swapped."""
     token = _mint_as(ALICE)
     expiry, _account_id, signature = token.split(".", 2)
     forged = f"{expiry}.{'f' * 16}.{signature}"
@@ -91,7 +85,6 @@ def test_one_accounts_link_does_not_verify_for_another(monkeypatch):
 
 
 def test_the_owner_token_shape_is_not_accepted_for_a_managed_payload():
-    """An owner-shaped token must not open a managed account's artifact."""
     owner_token = _mint_as(OWNER)
     expiry, _empty, signature = owner_token.split(".", 2)
     forged = f"{expiry}.{ALICE.account_id}.{signature}"
@@ -105,9 +98,6 @@ def test_a_tampered_artifact_path_still_fails_the_mac():
 
 
 def test_the_account_lookup_is_offloaded_to_the_threadpool():
-    """get_account_by_id is synchronous SQLite under a 5s busy timeout, and the dependency that
-    redeems the link is async, so on the loop a contended auth database stalls unrelated requests.
-    The sibling RAG link avoids this by being a sync def that FastAPI offloads for us."""
     import inspect
 
     source = inspect.getsource(jobs._authorize_dataset_download)
@@ -116,14 +106,13 @@ def test_the_account_lookup_is_offloaded_to_the_threadpool():
 
 
 def test_a_non_ascii_signature_is_rejected_rather_than_raising():
-    """compare_digest raises TypeError on non-ASCII; MAC runs before expiry, so 500 not 401."""
+    """compare_digest raises TypeError on non-ASCII, which would become a 500."""
     for token in (f"{int(time.time()) + 60}.acct.ééé", "notanumber.acct.ééé"):
         assert jobs._download_link_account(token, **PARTS) is None
 
 
 def test_the_signed_payload_is_injective_across_field_boundaries():
-    """A bare separator join lets one signature authorize two different parameter sets: the
-    separator is legal inside artifact_path and filename, so the boundary can be moved."""
+    """A plain separator join is ambiguous: the separator is legal inside the fields."""
     shifted_left = jobs._download_link_payload(
         account_id = ALICE.account_id,
         job_id = "j",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Queued image generations wait on their own pool, not the default executor every other route uses."""
-
 from __future__ import annotations
 
 import ast
@@ -21,7 +19,6 @@ _ACCOUNT = contextvars.ContextVar("account", default = None)
 
 
 def _queued_renders_then_a_status_read(n_renders: int, workers: int) -> tuple[float, list]:
-    """``n_renders`` generations queued behind one held render slot, then a default-executor read (status)."""
     slot = threading.Lock()
     slot.acquire()
     seen = []
@@ -58,9 +55,7 @@ def test_queued_image_generations_leave_the_default_executor_free(monkeypatch):
     monkeypatch.delenv(ENV, raising = False)
     waited, seen = _queued_renders_then_a_status_read(n_renders = 4, workers = 4)
     assert waited < 0.25
-    assert all(
-        account == "acct" for _i, account, _t in seen
-    )  # the caller's context reaches the render
+    assert all(account == "acct" for _i, account, _t in seen)
     assert all(name.startswith("image-generate") for _i, _a, name in seen)
 
 

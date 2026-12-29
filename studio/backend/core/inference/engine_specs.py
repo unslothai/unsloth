@@ -27,6 +27,7 @@ class Launch:
     hub_cache: Optional[Path] = None
     model_data_dir: Optional[Path] = None
     cancelled: Optional[Callable[[], bool]] = None
+    by_hip_index: bool = False
 
 
 @dataclass
@@ -53,11 +54,11 @@ class ServerEngine:
     stop_timeout = 5.0
     exact_token_count = False
     fingerprint: tuple = ()
-    # Request fields a strict server rejects.
     body_omit: tuple = ()
     prompt_progress = False
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
+    rocm_gfx: tuple = ()
     picks_context = False
 
     def digest(self) -> str:
@@ -83,7 +84,7 @@ class ServerEngine:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
 
     def check_config(self, config: dict) -> None:
-        """Raise ValueError when the installed engine cannot read this config.json; nothing is unloaded before this."""
+        """Raise ValueError when the engine cannot read this config.json; nothing is unloaded before this."""
 
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError
@@ -95,7 +96,7 @@ class ServerEngine:
         return 0
 
     def owns_listener(self, workdir: Path, port: int) -> bool:
-        """True when this load's launcher recorded the process listening on port (it outlived the launcher)."""
+        """True when this load's launcher recorded the process listening on port."""
         return False
 
     def count_tokens(self, post: Callable[[str, dict], Any], model: str, body: dict) -> int:

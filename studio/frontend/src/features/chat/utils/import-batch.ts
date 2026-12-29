@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type ImportResult,
   type ImportSource,
   fileImportSource,
   importConversationsFromSource,
@@ -26,6 +27,8 @@ export interface ImportBatchResult {
   empty: number;
   unreadable: string[];
   partial: string[];
+  updated: number;
+  unchanged: number;
 }
 
 export function fileBatch(files: Iterable<File>): ImportBatchItem[] {
@@ -52,6 +55,8 @@ export async function importChatBatch(
     empty: 0,
     unreadable: [],
     partial: [],
+    updated: 0,
+    unchanged: 0,
   };
   for (const [index, item] of items.entries()) {
     onProgress?.({
@@ -60,7 +65,7 @@ export async function importChatBatch(
       imported: result.imported,
     });
     // A file that throws partway keeps what it saved: its last progress is the count.
-    let latest = { imported: 0, failed: 0 };
+    let latest: ImportResult = { imported: 0, failed: 0 };
     try {
       const before = result.imported;
       latest = await importConversationsFromSource(
@@ -77,7 +82,10 @@ export async function importChatBatch(
           },
         },
       );
-      if (latest.imported === 0 && latest.failed === 0) result.empty += 1;
+      const known = (latest.updated ?? 0) + (latest.unchanged ?? 0);
+      if (latest.imported + latest.failed + known === 0) result.empty += 1;
+      result.updated += latest.updated ?? 0;
+      result.unchanged += latest.unchanged ?? 0;
     } catch {
       (latest.imported > 0 ? result.partial : result.unreadable).push(
         item.name,

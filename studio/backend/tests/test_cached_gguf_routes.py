@@ -32,7 +32,6 @@ from hub.services.models import gguf_variants as GV
 
 
 def _variants(**kwargs):
-    """The GGUF-variant route response for ``org/repo``, run to completion as the test user."""
     return asyncio.run(
         models_route.get_gguf_variants(
             repo_id = "org/repo", hf_token = None, current_subject = "test-user", **kwargs
@@ -41,7 +40,6 @@ def _variants(**kwargs):
 
 
 def _pin_cache_roots(monkeypatch, active, tmp_path):
-    """Point every HF-cache root lookup at ``active`` so a scan cannot reach a real cache."""
     monkeypatch.setattr(
         "utils.hf_cache_settings.get_hf_cache_paths",
         lambda: SimpleNamespace(
@@ -56,21 +54,18 @@ def _pin_cache_roots(monkeypatch, active, tmp_path):
 
 
 def _scanned_repos(monkeypatch, *repos):
-    """Make the cache walk report exactly ``repos``, in one scan."""
     monkeypatch.setattr(
         models_route, "_all_hf_cache_scans", lambda: [SimpleNamespace(repos = list(repos))]
     )
 
 
 def _snapshot_repo(repo_id, repo_path, snapshot, files):
-    """A cache repo whose single revision holds ``files`` under ``snapshot``."""
     return _repo(
         repo_id, [], repo_path, revisions = [SimpleNamespace(files = files, snapshot_path = snapshot)]
     )
 
 
 def _stub_repo_scan(monkeypatch, repo, active):
-    """``_scanned_repos`` plus the task/partial classifiers stubbed out of the way."""
     monkeypatch.setattr(models_route, "_cached_repo_task", lambda repo_info, selected = None: None)
     monkeypatch.setattr(models_route, "_cached_repo_partial", lambda *args, **kwargs: False)
     _scanned_repos(monkeypatch, repo)
@@ -84,7 +79,6 @@ def _answer(
     default_variant = None,
     source = None,
 ):
-    """The (listing, source) pair the route consumes; *source* is the copy it came from."""
     return GV.VariantsAnswer(
         SimpleNamespace(
             repo_id = repo_id,
@@ -214,7 +208,6 @@ def test_collect_local_models_prefers_complete_previous_copy(monkeypatch, tmp_pa
         tmp_path / "models",
         sources = _empty_sources(tmp_path, known_hf_caches = (active, previous)),
     )
-    # The torn active copy stays listed as partial; the complete previous copy is the one to load.
     [row] = [row for row in rows if row.model_id == "Org/Model" and not row.partial]
     assert row.id == str(snapshot.resolve())
     assert row.partial is False
@@ -277,7 +270,6 @@ def test_legacy_custom_inventory_filters_registered_mtp_root(tmp_path, monkeypat
 
 
 def test_list_cached_gguf_reports_snapshot_load_id_for_inactive_cache(monkeypatch, tmp_path):
-    """Only a repo outside the active cache needs a snapshot load_id."""
     active = tmp_path / "active"
     snapshot = tmp_path / "legacy" / "models--Org--Away" / "snapshots" / "rev"
     snapshot.mkdir(parents = True)
@@ -303,8 +295,7 @@ def test_list_cached_gguf_reports_snapshot_load_id_for_inactive_cache(monkeypatc
 
 
 def test_list_cached_gguf_pins_a_snapshot_for_a_recovered_active_cache_repo(monkeypatch, tmp_path):
-    """Being in the active cache normally makes the repo id the load target, but not while refs/main
-    names a commit with no directory: an offline client would follow the dangling ref and fail."""
+    """Pin a snapshot when refs/main names a missing commit: an offline load would fail on it."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Recovered"
     snapshot = repo_dir / "snapshots" / ("a" * 40)
@@ -337,7 +328,6 @@ def test_list_cached_gguf_pins_a_snapshot_for_a_recovered_active_cache_repo(monk
 
 
 def test_list_cached_gguf_load_id_follows_snapshot_dir_mtime(monkeypatch, tmp_path):
-    """Pick the snapshot variant discovery reads: newest directory, not newest blob."""
     import os
 
     active = tmp_path / "active"
@@ -377,7 +367,7 @@ def test_list_cached_gguf_load_id_follows_snapshot_dir_mtime(monkeypatch, tmp_pa
 def test_list_cached_gguf_load_id_breaks_mtime_ties_like_variant_discovery(
     reverse, monkeypatch, tmp_path
 ):
-    """Equal snapshot mtimes must tie-break as variant discovery does, not by frozenset iteration order."""
+    """Equal snapshot mtimes tie-break as variant discovery does, not by set iteration order."""
     import os
 
     from hub.utils.gguf import iter_hf_cache_snapshots
@@ -414,7 +404,6 @@ def test_list_cached_gguf_load_id_breaks_mtime_ties_like_variant_discovery(
 
 
 def test_list_cached_gguf_load_id_skips_partial_split_snapshot(monkeypatch, tmp_path):
-    """A half-downloaded split quant must not beat an older snapshot that can load."""
     import os
 
     active = tmp_path / "active"
@@ -448,7 +437,6 @@ def test_list_cached_gguf_load_id_skips_partial_split_snapshot(monkeypatch, tmp_
 
 
 def test_list_cached_gguf_marks_partial_when_no_snapshot_is_complete(monkeypatch, tmp_path):
-    """With only a half-downloaded split quant, expose no loadable picker target."""
     active = tmp_path / "active"
     repo_dir = tmp_path / "legacy" / "models--Org--Torn"
     snapshot = repo_dir / "snapshots" / "rev"
@@ -477,7 +465,6 @@ def test_list_cached_gguf_marks_partial_when_no_snapshot_is_complete(monkeypatch
 
 
 def test_list_cached_gguf_load_id_takes_the_snapshot_holding_a_whole_quant(monkeypatch, tmp_path):
-    """Whole quant beside a partial one is a safe load target; the lister trims to completed."""
     import os
 
     active = tmp_path / "active"
@@ -513,7 +500,6 @@ def test_list_cached_gguf_load_id_takes_the_snapshot_holding_a_whole_quant(monke
     rows = asyncio.run(models_route.list_cached_gguf(current_subject = "test-user"))["cached"]
 
     assert rows[0].get("load_id") == str(newer)
-    # Every quant that offer advertises is on disk in the snapshot it pinned.
     from hub.utils.gguf import list_local_gguf_variants
     from hub.utils.inventory_scan import complete_snapshot_variants
 
@@ -525,8 +511,7 @@ def test_list_cached_gguf_load_id_takes_the_snapshot_holding_a_whole_quant(monke
 
 
 def test_a_zero_byte_first_gguf_leaves_the_quant_incomplete(tmp_path):
-    """The resolver takes the lexicographically first file per label, so skipping a zero-byte one
-    reads complete while loading an empty file."""
+    """The resolver takes the first file per label, so a zero-byte first file is incomplete."""
     from hub.utils.inventory_scan import complete_snapshot_variants
     from utils.models.model_config import _find_local_gguf_by_variant
 
@@ -544,8 +529,7 @@ def test_a_zero_byte_first_gguf_leaves_the_quant_incomplete(tmp_path):
 
 
 def test_a_snapshot_scope_from_another_repo_is_not_used(tmp_path):
-    """The response carries the requested repo's identity, so a local_path pointing into a
-    different repo's cache must not become the scope its files are counted in."""
+    """The response names the requested repo, so another repo's snapshot must not be its scope."""
     other = tmp_path / "models--Org--Other" / "snapshots" / ("a" * 40)
     mine = tmp_path / "models--Org--Quant" / "snapshots" / ("b" * 40)
     for path in (other, mine):
@@ -582,8 +566,7 @@ def test_a_snapshot_scope_from_another_repo_is_not_used(tmp_path):
 def test_the_local_default_variant_is_one_that_can_load(
     tmp_path, files, expected_default, expected_ready
 ):
-    """The picker re-checks only that default_variant fits in memory, never that it is downloaded,
-    so a quant short a shard gets recommended over a whole one sitting beside it."""
+    """The picker checks only that the default fits in memory, not that it is complete."""
     snapshot = tmp_path / "models--Org--Model" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents = True)
     for name, blob in files.items():
@@ -596,8 +579,7 @@ def test_the_local_default_variant_is_one_that_can_load(
 
 
 def test_variant_readiness_is_counted_in_the_snapshot_the_row_pinned(monkeypatch, tmp_path):
-    """A pinned row resolves inside one directory. Counting readiness across the repo offered a
-    quant living in a sibling revision, which the pinned load then cannot find."""
+    """Readiness counts only the pinned snapshot; a sibling revision's quant is unreachable by the pin."""
     import os
 
     active = tmp_path / "active"
@@ -631,8 +613,7 @@ def test_variant_readiness_is_counted_in_the_snapshot_the_row_pinned(monkeypatch
 
 
 def test_a_later_attempts_cancel_marker_does_not_break_the_pinned_quant(monkeypatch, tmp_path):
-    """A cancel marker has no revision and each attempt rewrites it, so it belongs to the newest
-    snapshot; variants must agree or the pinned loadable quant is hidden."""
+    """A cancel marker has no revision and belongs to the newest attempt, not the pinned one."""
     import os
 
     from hub.utils import download_manifest
@@ -678,8 +659,7 @@ def test_a_later_attempts_cancel_marker_does_not_break_the_pinned_quant(monkeypa
 
 
 def test_the_pins_excuse_covers_only_the_quants_it_holds(monkeypatch, tmp_path):
-    """The pinned snapshot excuses a revision-less marker only for the quant it holds whole; any
-    other quant is still the cancelled download, so it must not be hidden."""
+    """The pinned snapshot excuses a revision-less marker only for the quant it holds whole."""
     import os
 
     from hub.utils import download_manifest
@@ -719,8 +699,7 @@ def test_the_pins_excuse_covers_only_the_quants_it_holds(monkeypatch, tmp_path):
 
 
 def test_a_later_attempts_incomplete_blob_does_not_break_the_pinned_quant(monkeypatch, tmp_path):
-    """blobs/ is repo-wide and rewritten per attempt, so a retry's .incomplete belongs to the newest
-    snapshot; judging the pinned quant by it hid the loadable copy."""
+    """blobs/ is repo-wide, so a retry's .incomplete must not judge the pinned quant."""
     import os
 
     from hub.utils import download_registry
@@ -779,8 +758,7 @@ def test_a_later_attempts_incomplete_blob_does_not_break_the_pinned_quant(monkey
 
 
 def test_a_copy_that_loads_beats_a_bigger_one_that_does_not(monkeypatch, tmp_path):
-    """Two caches holding one repo are two directories, and only one of them loads. Keeping the
-    larger download put an unusable copy on the row while a whole one sat in the other cache."""
+    """Of two caches holding one repo only one may load; prefer the loadable copy over a larger one."""
     active, legacy = tmp_path / "active", tmp_path / "legacy"
     torn = active / "models--Org--Quant" / "snapshots" / ("d" * 40)
     whole = legacy / "models--Org--Quant" / "snapshots" / ("e" * 40)
@@ -820,8 +798,7 @@ def test_a_copy_that_loads_beats_a_bigger_one_that_does_not(monkeypatch, tmp_pat
 
 
 def test_list_cached_gguf_pins_a_snapshot_when_the_default_ref_quant_is_torn(monkeypatch, tmp_path):
-    """The repo id alone is not enough: refs/main can point at a revision with half a split while an
-    older one is whole, so a client follows the torn ref and fails beside a whole copy."""
+    """The repo id is not enough: refs/main may name a torn split while an older revision is whole."""
     import os
 
     active = tmp_path / "active"
@@ -872,8 +849,7 @@ def test_list_cached_gguf_pins_a_snapshot_when_the_default_ref_quant_is_torn(mon
 
 
 def test_vision_is_read_from_the_snapshot_the_row_pins(monkeypatch, tmp_path):
-    """A projector in a revision the row does not point at is one the loader never opens, so
-    advertising vision off it offers a capability the pinned copy cannot deliver."""
+    """Read vision from the pinned revision; the loader never opens a projector in another one."""
     import os
 
     active = tmp_path / "active"
@@ -934,8 +910,7 @@ def test_vision_is_read_from_the_snapshot_the_row_pins(monkeypatch, tmp_path):
 
 
 def test_vision_is_read_from_the_snapshot_a_repo_id_load_resolves(monkeypatch, tmp_path):
-    """A row that pins nothing still loads from one snapshot, the one the resolver returns. A
-    projector in a revision that resolution never reaches is not vision support either."""
+    """A row with no pin loads the snapshot the resolver returns, so vision is read from it."""
     import os
 
     active = tmp_path / "active"
@@ -990,8 +965,7 @@ def test_vision_is_read_from_the_snapshot_a_repo_id_load_resolves(monkeypatch, t
 
 
 def test_a_projector_at_the_snapshot_root_serves_a_quant_in_a_subdirectory(monkeypatch, tmp_path):
-    """Split quants live in a per quant subdirectory while the projector stays at the snapshot
-    root, so vision has to be judged on the snapshot rather than on the file's own directory."""
+    """Judge vision from the snapshot root, where the projector sits, not the quant's subdirectory."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Nested"
     snapshot = repo_dir / "snapshots" / ("d" * 40)
@@ -1034,12 +1008,10 @@ def test_a_projector_at_the_snapshot_root_serves_a_quant_in_a_subdirectory(monke
 
 
 def test_an_audio_only_projector_in_the_cache_is_not_vision(monkeypatch, tmp_path):
-    """ultravox, Voxtral and Qwen3-ASR ship a projector for audio input, so reading the row's
-    badge off the projector's presence claims an image button the model cannot honour."""
+    """Audio-input projectors (ultravox, Voxtral, Qwen3-ASR) do not make a model vision-capable."""
     import struct
 
     def _projector(path: Path, *keys: str) -> None:
-        """A minimal GGUF declaring the given ``clip.has_*_encoder`` bools, no tensors."""
         kvs = b"".join(
             struct.pack("<Q", len(key))
             + key.encode()
@@ -1091,8 +1063,7 @@ def test_an_audio_only_projector_in_the_cache_is_not_vision(monkeypatch, tmp_pat
 
 
 def test_vision_is_read_from_the_cache_root_holding_the_row(monkeypatch, tmp_path):
-    """The same repo can sit in several cache roots, and the row describes one copy: a duplicate
-    elsewhere is a download the load never reaches, so it cannot answer for this row's projector."""
+    """A duplicate in another cache root is never loaded, so it cannot supply this row's projector."""
     import os
 
     active = tmp_path / "active"
@@ -1128,7 +1099,6 @@ def test_vision_is_read_from_the_cache_root_holding_the_row(monkeypatch, tmp_pat
 
 
 def test_vision_is_not_invented_for_a_copy_that_ships_no_projector(monkeypatch, tmp_path):
-    """Control for the test above: scoping the lookup must not turn every row vision capable."""
     active = tmp_path / "active"
     legacy = tmp_path / "legacy"
     repo_dir = active / "models--Org--Plain"
@@ -1227,7 +1197,6 @@ def test_list_cached_gguf_matches_extension_case_insensitively(monkeypatch, tmp_
 
 
 def test_is_hidden_model_hides_validation_probe_everywhere():
-    """Every picker gates on _is_hidden_model; the probe must hide by repo id and by snapshot path."""
     assert models_route._is_hidden_model("ggml-org/models")
     assert models_route._is_hidden_model("ggml-org/models/tinyllamas/stories260K.gguf")
     assert models_route._is_hidden_model(
@@ -1301,7 +1270,7 @@ def test_list_cached_models_hides_custom_whisper_by_config(monkeypatch, tmp_path
 
 
 def test_is_hidden_model_matches_repo_ids_exactly(monkeypatch):
-    """Hide the custom embedder by exact repo id only; substring basename matching hid real chat models."""
+    """Match the custom embedder by exact repo id; substring matching hid real chat models."""
     from core.rag import config as rag_config
 
     monkeypatch.setattr(rag_config, "effective_embedding_model", lambda: "org/model")
@@ -1316,7 +1285,6 @@ def test_is_hidden_model_matches_repo_ids_exactly(monkeypatch):
 
 
 def test_is_hidden_model_matches_repo_derived_local_paths(monkeypatch):
-    """Match exact repo-derived cache and LM Studio paths."""
     from core.rag import config as rag_config
 
     monkeypatch.setattr(rag_config, "effective_embedding_model", lambda: "org/model")
@@ -1334,7 +1302,6 @@ def test_is_hidden_model_matches_repo_derived_local_paths(monkeypatch):
 
 
 def test_is_hidden_model_prefers_existing_relative_path(monkeypatch, tmp_path):
-    """Prefer an existing relative path over repo-id syntax."""
     from core.rag import config as rag_config
 
     embedder = tmp_path / "models" / "embedder"
@@ -1347,7 +1314,6 @@ def test_is_hidden_model_prefers_existing_relative_path(monkeypatch, tmp_path):
 
 
 def test_is_hidden_model_keeps_stale_default_embedder_hidden(monkeypatch):
-    """Keep default embedders hidden after a settings change."""
     from core.rag import config as rag_config
 
     monkeypatch.setattr(rag_config, "effective_embedding_model", lambda: "org/custom")
@@ -1363,7 +1329,6 @@ def test_is_hidden_model_keeps_stale_default_embedder_hidden(monkeypatch):
 
 
 def test_is_hidden_model_keeps_env_default_hidden_after_override(monkeypatch):
-    """A persisted override must not expose the deployment's env default."""
     from core.rag import config as rag_config
 
     monkeypatch.delenv("RAG_EMBED_GGUF_REPO", raising = False)
@@ -1379,7 +1344,7 @@ def test_is_hidden_model_keeps_env_default_hidden_after_override(monkeypatch):
 
 
 def test_hidden_models_importable_without_heavy_model_stack():
-    """is_hidden_model must import without utils.models, since the hub scanner imports it eagerly."""
+    """is_hidden_model must import without utils.models; the hub scanner imports it eagerly."""
     import os
     import subprocess
     import textwrap
@@ -1423,7 +1388,6 @@ def test_hidden_models_importable_without_heavy_model_stack():
 
 
 def test_list_cached_gguf_hides_llama_validation_probe(monkeypatch, tmp_path):
-    """llama-server stories260K probe sorts smallest and would be auto-selected; pickers must hide it."""
     probe = _repo(
         "ggml-org/models",
         [_file("tinyllamas/stories260K.gguf", 1_000)],
@@ -1544,7 +1508,6 @@ def test_list_cached_models_skips_non_suffix_repo_when_gguf_files_exist(monkeypa
 
 
 def test_list_cached_models_prefers_complete_over_larger_partial(monkeypatch, tmp_path):
-    # A larger PARTIAL copy must not shadow a smaller COMPLETE one in another root.
     complete = _repo(
         "Org/Dup",
         [_file("model.safetensors", 10_000)],
@@ -1574,7 +1537,6 @@ def test_list_cached_models_prefers_complete_over_larger_partial(monkeypatch, tm
 
 
 def test_list_cached_gguf_includes_mixed_repo_with_gguf_and_safetensors(monkeypatch, tmp_path):
-    """Mixed repo still surfaces in cached-gguf as a GGUF download."""
     mixed = _repo(
         "Org/MixedRepo",
         [
@@ -1601,8 +1563,7 @@ def test_list_cached_gguf_includes_mixed_repo_with_gguf_and_safetensors(monkeypa
 
 
 def test_list_cached_gguf_handles_none_size_on_disk(monkeypatch, tmp_path):
-    """``size_on_disk = None`` (partial download) is treated as zero, not a
-    TypeError from ``sum()`` that wipes the response."""
+    """size_on_disk None must count as zero, or sum() raises and wipes the response."""
     partial = _repo(
         "Org/PartialDownload",
         [_file("Q4_K_M.gguf", None), _file("Q6_K.gguf", 5_000)],
@@ -1626,8 +1587,6 @@ def test_list_cached_gguf_handles_none_size_on_disk(monkeypatch, tmp_path):
 
 
 def test_list_cached_gguf_skips_malformed_repo_without_wiping_response(monkeypatch, tmp_path):
-    """One repo raising during classification must not poison the response."""
-
     class _ExplodingRepo:
         repo_id = "Org/Broken"
         repo_type = "model"
@@ -1660,7 +1619,6 @@ def test_list_cached_gguf_skips_malformed_repo_without_wiping_response(monkeypat
 
 
 def test_list_cached_gguf_skips_repo_with_only_mmproj_gguf(monkeypatch, tmp_path):
-    """An mmproj-only repo is not a GGUF repo; mmproj is filtered out, leaving zero variants."""
     mmproj_only = _repo(
         "Org/MmprojOnly",
         [
@@ -1678,7 +1636,6 @@ def test_list_cached_gguf_skips_repo_with_only_mmproj_gguf(monkeypatch, tmp_path
 
 
 def test_list_cached_models_includes_repo_with_only_mmproj_gguf(monkeypatch, tmp_path):
-    """A safetensors repo with an auxiliary mmproj still lists as a normal cached model."""
     mmproj_aux = _repo(
         "Org/MmprojAux",
         [
@@ -1696,8 +1653,6 @@ def test_list_cached_models_includes_repo_with_only_mmproj_gguf(monkeypatch, tmp
 
 
 def test_list_cached_models_tags_diffusers_pipeline_as_text_to_image(monkeypatch, tmp_path):
-    """A cached diffusers pipeline repo (model_index.json present) is tagged
-    text-to-image so the chat picker hides it, while a plain checkpoint isn't."""
     diffusion = _repo(
         "Tongyi-MAI/Z-Image-Turbo",
         [
@@ -1734,9 +1689,7 @@ def test_list_cached_models_tags_diffusers_pipeline_as_text_to_image(monkeypatch
 
 
 def test_list_cached_models_marks_companion_only_pipeline_partial(monkeypatch, tmp_path):
-    """A companion-only prefetch (VAE / text-encoder / model_index.json but no transformer) carries
-    a root model_index.json yet is not a loadable pipeline, so it must be marked partial. A sibling
-    repo that DOES ship its transformer shards stays complete."""
+    """model_index.json alone does not make a diffusers pipeline complete."""
     companion_only = _repo(
         "black-forest-labs/FLUX.1-dev",
         [
@@ -1765,7 +1718,7 @@ def test_list_cached_models_marks_companion_only_pipeline_partial(monkeypatch, t
 
 
 def test_list_cached_gguf_includes_vision_repo_with_main_gguf_and_mmproj(monkeypatch, tmp_path):
-    """Vision GGUF repos stay GGUF; reported size is the main weight since mmproj is filtered."""
+    """Size is the main weight alone: the mmproj is filtered out."""
     vision_repo = _repo(
         "Org/VisionGguf",
         [
@@ -1792,7 +1745,6 @@ def test_list_cached_gguf_includes_vision_repo_with_main_gguf_and_mmproj(monkeyp
 
 
 def _gfile(name: str, size: int, mtime: float) -> SimpleNamespace:
-    """A cached file carrying a Hugging Face ``blob_last_modified`` timestamp."""
     return SimpleNamespace(
         file_name = name,
         size_on_disk = size,
@@ -1828,7 +1780,6 @@ def test_all_hf_cache_scans_uses_shared_inventory(monkeypatch, tmp_path):
 
 
 def test_list_cached_gguf_sorts_newest_first_grouping_by_latest_quant(monkeypatch, tmp_path):
-    """Downloaded sorts newest-first; multi-quant repos sort by their newest last_modified."""
     older = _repo(
         "Org/Older",
         [_gfile("Older-Q4_K_M.gguf", 5_000, 1_000.0)],
@@ -1853,7 +1804,6 @@ def test_list_cached_gguf_sorts_newest_first_grouping_by_latest_quant(monkeypatc
 
 
 def test_list_cached_gguf_dedupe_keeps_newest_timestamp(monkeypatch, tmp_path):
-    """Equal-size duplicates keep the newest last_modified, regardless of scan order."""
     older = _repo("org/dupe", [_gfile("dupe-Q4_K_M.gguf", 5_000, 1_000.0)], tmp_path / "a")
     newer = _repo("org/dupe", [_gfile("dupe-Q4_K_M.gguf", 5_000, 9_000.0)], tmp_path / "b")
     for scans in ([older, newer], [newer, older]):
@@ -1868,8 +1818,7 @@ def test_list_cached_gguf_dedupe_keeps_newest_timestamp(monkeypatch, tmp_path):
 
 
 def test_gguf_variants_mmproj_does_not_mark_quant_downloaded(monkeypatch, tmp_path):
-    """The per-quant downloaded flag comes from the real weight file in one snapshot; an mmproj
-    adapter matching a quant label must not mark that quant downloaded."""
+    """Only a real weight file marks a quant downloaded; an mmproj matching the label must not."""
     variants = [
         SimpleNamespace(
             filename = "model-Q4_K_M.gguf",
@@ -1943,6 +1892,43 @@ def test_gguf_variants_route_scopes_local_probe_to_selected_cache(monkeypatch, t
     assert result.context_length == 8192
 
 
+def test_gguf_variants_route_keeps_every_hub_field(monkeypatch):
+    """The Images picker sizes companions per dependency_key, so the route must keep it."""
+    from hub.schemas.inventory import EngramTableDetail, GgufVariantDetail, GgufVariantsResponse
+
+    listing = GgufVariantsResponse(
+        repo_id = "org/repo",
+        variants = [
+            GgufVariantDetail(
+                # In folders, as root files with one quant label are listed as a single row.
+                filename = f"{size}/klein-{size}-Q4_K_M.gguf",
+                quant = f"{size}/klein-{size}-Q4_K_M",
+                display_label = f"Q4_K_M · {size}",
+                size_bytes = 10,
+                download_size_bytes = 20,
+                partial = True,
+                partial_resumable = True,
+                dependency_key = f"flux.2-klein:{size}",
+            )
+            for size in ("4b", "9b")
+        ],
+        engram_tables = [EngramTableDetail(precision = "Q8_0", filename = "t", deletable = True)],
+    )
+
+    async def answer(repo_id, **kwargs):
+        return GV.VariantsAnswer(listing, None)
+
+    monkeypatch.setattr(GV, "get_gguf_variants_answer", answer)
+    monkeypatch.setattr(
+        models_route, "_read_native_context_length", lambda model, *, is_local: 8192
+    )
+
+    expected = listing.model_dump()
+    for row in (expected, *expected["variants"]):
+        row["context_length"] = 8192
+    assert _variants().model_dump() == expected
+
+
 def test_gguf_variants_route_reads_context_from_the_pinned_snapshot(monkeypatch, tmp_path):
     """Read context from the pinned snapshot, or the dialog offers a length it cannot serve."""
     snapshot = tmp_path / "active" / "models--org--repo" / "snapshots" / "rev"
@@ -1965,7 +1951,6 @@ def test_gguf_variants_route_reads_context_from_the_pinned_snapshot(monkeypatch,
 
 
 def test_gguf_variants_route_ignores_a_pin_naming_another_repo(monkeypatch, tmp_path):
-    """A pin naming another repo falls back to the repo id, not a stranger's metadata."""
     other = tmp_path / "active" / "models--org--other" / "snapshots" / "rev"
     other.mkdir(parents = True)
 
@@ -1986,7 +1971,6 @@ def test_gguf_variants_route_ignores_a_pin_naming_another_repo(monkeypatch, tmp_
 
 
 def test_gguf_variants_route_forwards_offline(monkeypatch):
-    """Parity with /api/hub/gguf-variants: forward offline or an unreachable Hub goes remote."""
     calls = []
 
     async def scoped_variants(repo_id, **kwargs):
@@ -2012,8 +1996,6 @@ def test_gguf_variants_route_forwards_offline(monkeypatch):
 
 
 def test_native_context_read_gives_up_when_the_cache_walk_drags(monkeypatch, tmp_path):
-    """Unbounded, this walk held the variant listing open, leaving the picker on
-    "Loading variants…" with no quant to click. It reports None and stops walking instead."""
     visited = []
 
     def dragging_walk(root, deadline = None):
@@ -2030,15 +2012,13 @@ def test_native_context_read_gives_up_when_the_cache_walk_drags(monkeypatch, tmp
     elapsed = time.monotonic() - started
 
     assert result is None
-    # A broad except would hide signature drift and pass the other asserts without walking.
     assert visited, "the walk never ran, so this proves nothing"
     assert elapsed < 2
     assert len(visited) < 200
 
 
 def test_native_context_read_budget_binds_on_a_walk_that_yields_nothing(monkeypatch, tmp_path):
-    """_iter_gguf_paths yields only .gguf files, so a large cache can walk a long time
-    yielding nothing. Checking the budget per yield alone would never check it at all."""
+    """The budget must also be checked while the walk yields nothing."""
     handed = []
 
     def walk(root, deadline = None):
@@ -2060,7 +2040,6 @@ def test_native_context_read_budget_binds_on_a_walk_that_yields_nothing(monkeypa
 
 
 def test_native_context_read_budget_is_checked_between_caches(monkeypatch, tmp_path):
-    """A repo present in several caches must not restart the budget per cache."""
     walked = []
 
     def walk(root, deadline = None):
@@ -2081,9 +2060,6 @@ def test_native_context_read_budget_is_checked_between_caches(monkeypatch, tmp_p
 
 
 def test_native_context_read_budget_covers_cache_discovery(monkeypatch, tmp_path):
-    """Cache enumeration touches the filesystem too. Started after it, the budget would hand
-    the walk a full fresh allowance on top of whatever discovery already cost."""
-
     def slow_discovery(_kind, _repo):
         time.sleep(0.4)
         return [tmp_path / "a", tmp_path / "b", tmp_path / "c"]
@@ -2103,11 +2079,8 @@ def test_native_context_read_budget_covers_cache_discovery(monkeypatch, tmp_path
 
 
 def test_gguf_variants_route_answers_when_a_header_read_never_returns(monkeypatch, tmp_path):
-    """One syscall that never returns cannot be interrupted from inside the walk, so the
-    route bounds it. Without that the listing waits on it and the picker has nothing to click."""
+    """A read that never returns cannot be interrupted, so the route must bound it."""
     (tmp_path / "model-Q4_K_M.gguf").write_bytes(b"x")
-    # Hung until the test is over, not for a flat 5 s: an abandoned read outlives the test, and
-    # a later test's _drain_context_threads() then sat waiting for this sleep to run out.
     release = threading.Event()
 
     def hung_read(_path):
@@ -2152,8 +2125,7 @@ def test_gguf_variants_route_answers_when_a_header_read_never_returns(monkeypatc
 
 
 def test_native_context_read_runs_on_a_daemon_thread(monkeypatch):
-    """Thread pool workers are joined at interpreter exit, so a read abandoned on a hung mount would
-    block shutdown; a daemon thread does not."""
+    """Pool threads are joined at exit, so an abandoned hung read would block shutdown."""
     observed = {}
     entered = threading.Event()
 
@@ -2179,14 +2151,12 @@ def _live_context_threads() -> int:
 
 
 def _drain_context_threads(timeout: float = 5.0) -> None:
-    """Reads abandoned by an earlier test outlive it, so wait them out before counting."""
     end = time.monotonic() + timeout
     while _live_context_threads() and time.monotonic() < end:
         time.sleep(0.02)
 
 
 def test_native_context_reads_stop_starting_once_every_slot_is_stranded(monkeypatch):
-    """Retries on a hung mount wait for a slot and give up in the bound, not start threads."""
     release = threading.Event()
 
     def stalled(model, *, is_local):
@@ -2217,8 +2187,7 @@ def test_native_context_reads_stop_starting_once_every_slot_is_stranded(monkeypa
 
 
 def test_concurrent_native_context_reads_all_keep_their_length(monkeypatch):
-    """Ordinary concurrency must queue for a slot, not skip the read. Giving up when no slot
-    was free on the spot dropped most lengths on a healthy cache (measured 4 of 64)."""
+    """Reads must queue for a slot; giving up when none is free drops lengths."""
     monkeypatch.setattr(
         models_route,
         "_read_native_context_length",
@@ -2234,8 +2203,7 @@ def test_concurrent_native_context_reads_all_keep_their_length(monkeypatch):
 
 
 def test_offline_reads_context_from_the_copy_the_variants_came_from(monkeypatch, tmp_path):
-    """The context length must come from the copy the listing came from; the service reports which
-    copy, since the HF cache answers before local_path."""
+    """Context must come from the copy the listing read; the HF cache answers first."""
     context_calls = []
 
     async def scoped_variants(repo_id, **kwargs):
@@ -2253,7 +2221,6 @@ def test_offline_reads_context_from_the_copy_the_variants_came_from(monkeypatch,
 
 
 def test_native_context_read_still_reports_a_length_within_budget(monkeypatch, tmp_path):
-    """Control: the bound only trims a walk that drags; a header reached in time still answers."""
     gguf = tmp_path / "model-Q4_K_M.gguf"
     gguf.write_bytes(b"x")
 
@@ -2264,7 +2231,6 @@ def test_native_context_read_still_reports_a_length_within_budget(monkeypatch, t
 
 
 def test_native_context_read_skips_online_only_file(monkeypatch, tmp_path):
-    """A cloud placeholder keeps its logical filename without being opened for metadata."""
     gguf = tmp_path / "model-Q4_K_M.gguf"
     gguf.write_bytes(b"placeholder")
     monkeypatch.setattr(models_route, "_iter_gguf_paths", lambda root, deadline = None: iter([gguf]))
@@ -2435,7 +2401,6 @@ def test_legacy_delete_delegates_to_shared_service(monkeypatch):
 
 
 def _hardware_detected(monkeypatch) -> None:
-    """These pin the post-detection contract: listing and loader share one buildability answer."""
     from utils.hardware import hardware as hw
 
     event = threading.Event()
@@ -2444,7 +2409,6 @@ def _hardware_detected(monkeypatch) -> None:
 
 
 def test_listing_before_detection_keeps_device_free_refusals(monkeypatch):
-    """Before detection only the device-dependent engine prediction is provisional."""
     from core.inference import diffusion_engine_router as router
     from core.inference.diffusion_families import detect_family
     from utils.hardware import hardware as hw
@@ -2471,7 +2435,6 @@ def test_listing_before_detection_keeps_device_free_refusals(monkeypatch):
 
 
 def test_krea2_gguf_is_an_image_model_not_chat(monkeypatch):
-    """krea2-arch GGUFs (molbal/krea2-gguf) are images, not chat RUN (#14474)."""
     for hints in (
         (),
         ("custom/my-mix-Q4_K_M.gguf",),
@@ -2480,7 +2443,6 @@ def test_krea2_gguf_is_an_image_model_not_chat(monkeypatch):
         assert models_route._arch_to_task("krea2", hints) == "text-to-image"
         assert models_route._arch_to_task("KREA2", hints) == "text-to-image"
 
-    # The arch alone names the family, so an unbuildable host hides even an uninformative name.
     import core.inference.diffusion_engine_router as router
 
     _hardware_detected(monkeypatch)
@@ -2525,7 +2487,7 @@ def test_arch_to_task_hides_unsupported_diffusion_from_chat():
     assert models_route._arch_to_task("flux") == "text-to-image"
     assert models_route._arch_to_task("z_image") == "text-to-image"
     assert models_route._arch_to_task("qwen_image") == "text-to-image"
-    # Qwen-Image-2.1 GGUFs that carry a header declare their own arch (#13328)
+    # Qwen-Image-2.1 GGUFs declare their own arch in the header (#13328).
     assert (
         models_route._arch_to_task("qwen_image21", ("abenzerps/Qwen-Image-2.1-Uncensored-GGUF",))
         == "text-to-image"
@@ -2552,7 +2514,6 @@ def test_arch_to_task_hides_unsupported_diffusion_from_chat():
         models_route._arch_to_task("wan", ("QuantStack/Wan2.2-T2V-A14B-GGUF",))
         == models_route._UNSUPPORTED_DIFFUSION_TASK
     )
-    # Drift guard: every diffusion arch llama.cpp rejects as a chat model must classify here as some non-chat task.
     from core.inference.llama_cpp import LlamaCppBackend
 
     classified = (
@@ -2592,7 +2553,7 @@ def test_arch_to_task_tags_speech_archs_as_speech():
 
 
 def test_arch_to_task_tags_the_h3_gguf_bundle_as_video():
-    # Published MiniMax-H3 GGUFs have kv_count 0 (no general.architecture); repo id must resolve.
+    # Published H3 GGUFs have no general.architecture, so the repo id must resolve.
     from core.inference.video_minimax_h3 import H3_GGUF_REPO
 
     for repo in (H3_GGUF_REPO, "leejet/MiniMax-H3-GGUF"):
@@ -2619,8 +2580,7 @@ def test_arch_to_task_resolves_z_image_gguf_tagged_lumina2():
 
 
 def test_arch_to_task_agrees_with_the_loader_on_ambiguous_archs():
-    # The picker and the loader must not disagree: whatever _arch_to_task advertises as loadable, validate_load_request
-    # must accept, and whatever it hides must be rejected. Otherwise the Images list hides a working model or offers a 400.
+    # Picker and loader must agree: listed rows must load, hidden ones must be refused.
     from core.inference.diffusion import DiffusionBackend
     from core.inference.diffusion_families import _FAMILIES
 
@@ -2640,7 +2600,6 @@ def test_arch_to_task_agrees_with_the_loader_on_ambiguous_archs():
 
 
 def _clear_chat_delete_guards(monkeypatch):
-    """Report chat + orchestrator idle so only the Images / Video guards can refuse a delete."""
     import core.inference as core_inference
     import routes.inference as routes_inference
 
@@ -3029,7 +2988,6 @@ def test_pipeline_scans_read_the_snapshot_the_loader_will_open(tmp_path):
     ids = ["dual-denoiser", "half-sharded"],
 )
 def test_both_cached_listings_agree_on_a_torn_pipeline(extra_files, manifest_extra, tmp_path):
-    # cached-models ORs the repo-wide helper; hub inventory uses the snapshot one. Must agree.
     import hub.utils.inventory_scan as scan
 
     manifest = {
@@ -3115,9 +3073,7 @@ def _pipeline_repo(repo_id: str, tmp_path: Path) -> SimpleNamespace:
 
 
 def test_cached_repo_task_gates_an_image_pipeline_on_the_load_path_trust_rule(tmp_path):
-    """Every advertised row must be loadable. A cached community pipeline has a model_index.json
-    like any other, so tagging it text-to-image put a row in the Images picker that the loader's
-    trust check refuses -- the pick 400s. Gate the tag on the same rule."""
+    """Tag only pipelines the loader's trust check accepts, or the Images pick 400s."""
     assert models_route._cached_repo_task(_pipeline_repo("unsloth/Qwen-Image", tmp_path)) == (
         "text-to-image"
     )
@@ -3127,10 +3083,7 @@ def test_cached_repo_task_gates_an_image_pipeline_on_the_load_path_trust_rule(tm
 
 
 def test_cached_repo_task_never_offers_an_sd_cpp_companion_repo_as_a_model(tmp_path):
-    """sd-cli text-encoder repos hold no denoiser, so none is an Images pick; as unsloth repos they
-    clear the trust gate, so a family id would list an unloadable row without the companion
-    check; every image VAE and encoder now comes from a vendor base or an unsloth encoder GGUF,
-    so the set is exactly those GGUFs."""
+    """sd-cli companion repos hold no denoiser, so never offer them as models."""
     from core.inference.diffusion_families import sd_cpp_companion_only_repo_ids
 
     companions = sd_cpp_companion_only_repo_ids()
@@ -3144,7 +3097,6 @@ def test_cached_repo_task_never_offers_an_sd_cpp_companion_repo_as_a_model(tmp_p
     for repo_id in companions:
         assert models_route._cached_repo_task(_pipeline_repo(repo_id, tmp_path)) is None, repo_id
 
-    # The vendor bases that now serve the VAEs / encoders are real bases and must stay loadable.
     for base in (
         "black-forest-labs/FLUX.1-schnell",
         "black-forest-labs/FLUX.2-dev",
@@ -3158,10 +3110,7 @@ def test_cached_repo_task_never_offers_an_sd_cpp_companion_repo_as_a_model(tmp_p
 
 
 def test_a_companion_mirror_is_listed_but_flagged_so_no_picker_offers_it(monkeypatch, tmp_path):
-    """A None task must not drop the companion row: unclassified chat repos carry None and the chat
-    picker would show it loadable, so keep it with a flag the pickers filter on; deleting it
-    would hide tens of GB. No companion ships .safetensors (encoder GGUFs are skipped), so a
-    synthetic VAE repo joins the set."""
+    """Companion rows stay listed but flagged: a None task alone looks like a loadable chat repo."""
     import core.inference.diffusion_families as families
 
     real = families.sd_cpp_companion_only_repo_ids
@@ -3186,18 +3135,14 @@ def test_a_companion_mirror_is_listed_but_flagged_so_no_picker_offers_it(monkeyp
         for r in asyncio.run(models_route.list_cached_models(current_subject = "test-user"))["cached"]
     }
 
-    # Listed, so it stays visible and deletable...
     assert companion_id in rows
-    # ...and flagged, which is the part a task of None could never express.
     assert rows[companion_id]["companion"] is True
     assert rows[companion_id]["task"] is None
-    # An ordinary chat repo carries the same task of None and must NOT be flagged.
     assert rows["unsloth/Qwen3-8B"].get("companion") is None
     assert rows["unsloth/Qwen3-8B"]["task"] is None
 
 
 def test_the_companion_set_never_hides_a_repo_that_is_a_real_chat_model(tmp_path):
-    """Real chat model borrowed as an sd.cpp encoder; companion set must never hide a GGUF-only repo."""
     from core.inference.diffusion_families import sd_cpp_companion_only_repo_ids
 
     assert "unsloth/qwen2.5-vl-7b-instruct-gguf" in sd_cpp_companion_only_repo_ids()
@@ -3217,8 +3162,7 @@ def test_the_companion_set_never_hides_a_repo_that_is_a_real_chat_model(tmp_path
 def test_cached_repo_task_hides_an_untrusted_video_repo_instead_of_listing_it_under_images(
     monkeypatch, tmp_path
 ):
-    """A detected video pipeline that fails the video trust rule used to fall through to the image
-    fallback and show up in the Images picker, where it is just as unloadable."""
+    """A video pipeline failing the trust rule must not fall to the image fallback."""
     import core.inference.video as video_mod
 
     repo = _pipeline_repo("someone/their-ltx-fork", tmp_path)
@@ -3234,8 +3178,7 @@ def test_cached_repo_task_hides_an_untrusted_video_repo_instead_of_listing_it_un
 
 
 def test_hub_cached_rows_carry_the_task_the_pickers_filter_on(monkeypatch, tmp_path):
-    """On Device rows come from the /api/hub inventory, so they need a task or the Images and Video
-    pickers drop them and chat diffusion routing never fires."""
+    """Hub inventory rows need a task, or the Images and Video pickers drop them."""
     from hub.schemas.inventory import CachedGgufRepo, CachedModelRepo
     from hub.services.models import cache_inventory, catalog_classification
 
@@ -3313,7 +3256,6 @@ def test_hub_cached_row_task_never_hides_a_row_when_classification_fails(monkeyp
 
 
 def test_hub_local_rows_are_tagged_with_their_task():
-    """/api/hub/local feeds the same pickers, including decoder provenance."""
     import inspect
 
     from hub.schemas.inventory import LocalModelInfo
@@ -3333,7 +3275,6 @@ def test_hub_local_rows_are_tagged_with_their_task():
 
 
 def test_pipeline_class_guard_fires_before_any_download():
-    # Validation must refuse before the checkpoint download, naming the version and the fix.
     import pytest
 
     from core.inference.diffusion_families import assert_pipeline_class_available
@@ -3352,7 +3293,6 @@ def test_pipeline_class_guard_fires_before_any_download():
     msg = str(excinfo.value)
     assert "z-image" in msg and "ZImagePipeline" in msg
     assert "0.36.0" in msg and "0.35.2" in msg
-    # 0.36.0 still supports Python 3.8, so the fix is upgrading diffusers, not Python.
     assert "3.10" not in msg
 
     sys.modules["diffusers"] = stub
@@ -3392,7 +3332,6 @@ def _skip_below_the_pinned_diffusers():
 
 
 def test_pipeline_class_guard_passes_every_shipped_family():
-    # Separate test so it can skip on CI images without diffusers.
     import pytest
 
     pytest.importorskip("diffusers")
@@ -3423,7 +3362,6 @@ def test_pipeline_class_guard_is_silent_when_diffusers_is_absent(monkeypatch):
 
 
 def test_pipeline_class_guard_is_silent_when_a_lazy_submodule_cannot_import(monkeypatch):
-    # Lazy submodule import can raise RuntimeError, which hasattr does not absorb.
     import types
 
     from core.inference.diffusion_families import assert_pipeline_class_available
@@ -3453,7 +3391,6 @@ def test_cached_pipeline_needs_a_detectable_image_family(monkeypatch):
 
 
 def test_cached_repo_task_agrees_with_the_image_loader(monkeypatch):
-    # Same invariant as the GGUF arch test: whatever the picker advertises as loadable, validate_load_request must accept.
     from core.inference.diffusion import DiffusionBackend
 
     monkeypatch.setattr(
@@ -3509,12 +3446,10 @@ def test_family_pipeline_available_fails_open_without_diffusers(monkeypatch):
 
 
 def _pretend_old_diffusers(monkeypatch, *, engine):
-    """Stubs diffusers at 0.36.0, the Python 3.9 ceiling with no Flux2KleinPipeline; checks stay real."""
     import core.inference.diffusion_engine_router as router
 
     monkeypatch.setitem(sys.modules, "diffusers", types.SimpleNamespace(__version__ = "0.36.0"))
     monkeypatch.setattr(router, "predict_engine", lambda fam, **kwargs: engine)
-    # A pinned engine is a post-detection answer.
     _hardware_detected(monkeypatch)
 
 
@@ -3570,7 +3505,7 @@ def test_the_loader_demands_the_diffusers_class_only_when_diffusers_loads_it(mon
             gguf_filename = "flux2-klein-4b-Q4_0.gguf",
             model_kind = "gguf",
         )
-    # /images/download-plan catches only ValueError/FileNotFoundError; RuntimeError became a 500.
+    # /images/download-plan catches only ValueError and FileNotFoundError; RuntimeError 500s.
     assert "Flux2KleinPipeline" in str(excinfo.value)
 
 
@@ -3586,7 +3521,6 @@ def test_the_video_picker_hides_a_family_this_diffusers_cannot_build(monkeypatch
 
 
 def test_every_shipped_video_family_resolves_on_this_diffusers():
-    # Drift guard: the video picker hides a family whose pipeline class the installed diffusers lacks, so a stale class name here would hide a working model.
     from core.inference.diffusion_families import family_pipeline_available
     from core.inference.video_families import _FAMILIES as _VIDEO_FAMILIES
 
@@ -3621,8 +3555,6 @@ def test_the_gguf_picker_and_the_image_loader_agree_on_an_old_diffusers(monkeypa
 
 
 def test_a_cancelled_siblings_resume_survives_the_local_listing(monkeypatch, tmp_path):
-    """A sibling cancelled before any file landed lives only in download state, which the disk-only
-    cache listing cannot see; the picker would collapse it and lose its resume."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Quant"
     snapshot = repo_dir / "snapshots" / ("d" * 40)
@@ -3651,8 +3583,6 @@ def test_a_cancelled_siblings_resume_survives_the_local_listing(monkeypatch, tmp
 
 
 def test_a_cancelled_sibling_survives_a_failed_remote_listing(monkeypatch, tmp_path):
-    """When the Hub cannot answer (offline or private), the fallback cache read misses a sibling
-    cancelled before any file landed, so its resume has nowhere else to surface."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Quant"
     snapshot = repo_dir / "snapshots" / ("d" * 40)
@@ -3678,8 +3608,7 @@ def test_a_cancelled_sibling_survives_a_failed_remote_listing(monkeypatch, tmp_p
 
 
 def test_a_cancelled_siblings_marker_shows_on_the_repo_row(monkeypatch, tmp_path):
-    """A sibling cancelled before any file landed changes neither bytes nor mtime and keeps its
-    partial flag false, so the row needs its own cancel signal."""
+    """Such a sibling changes no bytes or mtime, so the row needs its own cancel signal."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Quant"
     snapshot = repo_dir / "snapshots" / ("d" * 40)
@@ -3712,7 +3641,6 @@ def test_a_cancelled_siblings_marker_shows_on_the_repo_row(monkeypatch, tmp_path
 
 
 def test_identical_variant_scans_in_flight_run_once(monkeypatch):
-    """Identical scans in flight run once, since an aborted request cannot stop the scan already running."""
     scans = []
     release = threading.Event()
 
@@ -3742,7 +3670,6 @@ def test_identical_variant_scans_in_flight_run_once(monkeypatch):
 
 
 def test_variant_scans_for_different_requests_do_not_share(monkeypatch):
-    """Coalescing must key on everything that changes the answer."""
     scans = []
 
     def scan(path):
@@ -3763,8 +3690,7 @@ def test_variant_scans_for_different_requests_do_not_share(monkeypatch):
 
 
 def test_a_failed_variant_scan_is_not_pinned(monkeypatch):
-    """A failure must reach every waiter and leave nothing cached, or one bad scan would
-    answer for the rest of the session."""
+    """Failures must reach every waiter and never be cached, or one bad scan sticks."""
     attempts = []
 
     def failing_scan(path):
@@ -3784,8 +3710,6 @@ def test_a_failed_variant_scan_is_not_pinned(monkeypatch):
 
 
 def test_one_caller_giving_up_leaves_the_scan_for_the_others(monkeypatch):
-    """The picker abandons its request when the row collapses; the caller still waiting
-    must still get an answer."""
     release = threading.Event()
     scans = []
 
@@ -3815,8 +3739,6 @@ def test_one_caller_giving_up_leaves_the_scan_for_the_others(monkeypatch):
 
 
 def test_offline_context_follows_the_hf_cache_when_it_answers(monkeypatch, tmp_path):
-    """With both present the HF cache answers before local_path, so the length must come from it;
-    local_path on the offline flag alone would attach another copy's context."""
     cache_snapshot = tmp_path / "hub" / "models--org--repo" / "snapshots" / "rev"
     cache_snapshot.mkdir(parents = True)
     context_calls = []
@@ -3858,8 +3780,6 @@ def test_offline_context_follows_the_hf_cache_when_it_answers(monkeypatch, tmp_p
 
 
 def test_offline_context_follows_the_cache_the_variants_were_read_from(monkeypatch, tmp_path):
-    """A local_path under a non-active cache scopes the listing there, so the length must come from
-    it; the repo id fallback walks every cache and can attach another's context."""
     legacy_repo = tmp_path / "legacy" / "hub" / "models--org--repo"
     legacy_snapshot = legacy_repo / "snapshots" / "rev"
     legacy_snapshot.mkdir(parents = True)
@@ -3894,8 +3814,6 @@ def test_offline_context_follows_the_cache_the_variants_were_read_from(monkeypat
 
 
 def test_failed_hub_context_follows_the_cache_the_variants_were_read_from(monkeypatch, tmp_path):
-    """When the Hub request fails, the cache that supplied the variants must also supply their
-    context metadata; a repo id search could read a different cache copy first."""
     legacy_repo = tmp_path / "legacy" / "hub" / "models--org--repo"
     legacy_snapshot = legacy_repo / "snapshots" / "rev"
     legacy_snapshot.mkdir(parents = True)
@@ -3934,8 +3852,7 @@ def test_failed_hub_context_follows_the_cache_the_variants_were_read_from(monkey
 
 
 def test_switching_cache_storage_does_not_join_a_stuck_scan(monkeypatch, tmp_path):
-    """Pointing Unsloth at another cache has to start a fresh scan. Coalescing on the request
-    alone made the new request wait on the scan wedged against the old volume."""
+    """Coalescing key must include the cache root, or a new cache waits on a wedged scan."""
     import storage.studio_db as studio_db
     import utils.hf_cache_settings as hf_cache_settings
 
@@ -4008,7 +3925,6 @@ def _write_cached_gguf(
     revision: str = "rev",
     size: int = 36,
 ) -> Path:
-    """A real snapshot; mtime picks which one a repo walk sees, size tells revisions apart."""
     import os
 
     repo_dir = hub_cache / ("models--" + repo_id.replace("/", "--"))
@@ -4034,14 +3950,11 @@ def _pin_caches(monkeypatch, active: Path, roots: list[Path]) -> None:
             source = "test",
         ),
     )
-    # **kw so the stub keeps matching the real signature, which now takes scan_errors.
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **kw: list(roots))
 
 
 def _unreachable_hub(monkeypatch) -> None:
-    """Fail only the network call, so the real cache fallback inside the lister runs."""
     import huggingface_hub
-
     def _boom(self, *args, **kwargs):
         raise OSError("hub unreachable")
 
@@ -4049,7 +3962,6 @@ def _unreachable_hub(monkeypatch) -> None:
 
 
 def test_failed_hub_lists_the_selected_cache_not_another_one(monkeypatch, tmp_path):
-    """A pinned cache must list its own quants when the Hub is unreachable, not the active copy's."""
     active = tmp_path / "active" / "hub"
     selected = tmp_path / "selected" / "hub"
     active.mkdir(parents = True)
@@ -4074,7 +3986,6 @@ def test_failed_hub_lists_the_selected_cache_not_another_one(monkeypatch, tmp_pa
 
 
 def test_an_unreadable_cache_root_is_skipped_not_fatal(tmp_path):
-    """An unreadable cache root must be skipped, not raise, so the other roots still answer the walk."""
     from hub.utils.gguf import iter_hf_cache_snapshots, list_gguf_variants_from_hf_cache
 
     blocked_root = tmp_path / "blocked" / "hub"
@@ -4106,7 +4017,6 @@ def test_an_unreadable_cache_root_is_skipped_not_fatal(tmp_path):
 
 
 def test_another_caches_quant_is_offered_as_a_download_not_as_downloaded(monkeypatch, tmp_path):
-    """Another cache's quant stays a download target, not downloaded, for the request's pinned cache."""
     pinned_root = tmp_path / "pinned" / "hub"
     other_root = tmp_path / "other" / "hub"
     pinned_root.mkdir(parents = True)
@@ -4128,7 +4038,6 @@ def test_another_caches_quant_is_offered_as_a_download_not_as_downloaded(monkeyp
 
 
 def test_context_follows_the_answering_revision_not_a_sibling(monkeypatch, tmp_path):
-    """Context length comes from the answering snapshot; a repo-dir walk may pick a skipped revision."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir(parents = True)
     repo_dir = _write_cached_gguf(
@@ -4153,7 +4062,6 @@ def test_context_follows_the_answering_revision_not_a_sibling(monkeypatch, tmp_p
 
 
 def _point_ref_at(repo_dir: Path, revision: str) -> None:
-    """Widening needs this ref to name the answering revision."""
     refs = repo_dir / "refs"
     refs.mkdir(parents = True, exist_ok = True)
     (refs / "main").write_text(revision)
@@ -4186,7 +4094,6 @@ def _cached_repo_variants(
 
 
 def test_a_quant_only_an_older_revision_holds_is_still_listed(monkeypatch, tmp_path):
-    """The hidden quant is still cached and still loadable."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir()
     repo_dir = _write_cached_gguf(
@@ -4202,7 +4109,6 @@ def test_a_quant_only_an_older_revision_holds_is_still_listed(monkeypatch, tmp_p
 
 
 def test_merged_unlabelled_quants_are_told_apart(monkeypatch, tmp_path):
-    """Two revisions each hold the only unnamed quant they can see."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir()
     repo_dir = _write_cached_gguf(
@@ -4219,7 +4125,6 @@ def test_merged_unlabelled_quants_are_told_apart(monkeypatch, tmp_path):
 
 
 def test_a_quant_cached_twice_is_listed_once(monkeypatch, tmp_path):
-    """Described by the answering revision, the copy a load opens."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir()
     repo_dir = _write_cached_gguf(
@@ -4268,7 +4173,6 @@ def test_a_sibling_revisions_torn_quant_is_listed_but_not_ready(monkeypatch, tmp
 
 
 def test_a_whole_sibling_copy_replaces_a_torn_one(monkeypatch, tmp_path):
-    """A load skips the shard-short copy for the whole one, so the row must too."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir()
     repo_dir = _write_cached_gguf(
@@ -4292,7 +4196,6 @@ def test_a_whole_sibling_copy_replaces_a_torn_one(monkeypatch, tmp_path):
 
 
 def test_a_projector_alone_in_a_sibling_does_not_claim_vision(monkeypatch, tmp_path):
-    """A projector serves only its own revision's quants, and this sibling merges none."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir()
     repo_dir = _write_cached_gguf(
@@ -4343,7 +4246,6 @@ def test_a_merged_rows_projector_still_flags_vision(monkeypatch, tmp_path):
 
 
 def test_a_replaced_row_does_not_keep_its_donors_vision(monkeypatch, tmp_path):
-    """Its revision is superseded by a whole copy with no projector, so the flag goes too."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir()
     repo_dir = _write_cached_gguf(
@@ -4386,7 +4288,6 @@ def test_the_unreachable_hub_fallback_also_unions(monkeypatch, tmp_path):
 
 
 def test_a_repo_outside_the_active_cache_gains_no_siblings(monkeypatch, tmp_path):
-    """Such a row loads by the directory it names, not by id."""
     active = tmp_path / "active"
     other = tmp_path / "other"
     active.mkdir()
@@ -4403,7 +4304,6 @@ def test_a_repo_outside_the_active_cache_gains_no_siblings(monkeypatch, tmp_path
 
 
 def test_a_row_pinned_to_one_revision_gains_no_siblings(monkeypatch, tmp_path):
-    """A pinned row loads out of that directory alone, so nothing else may be offered on it."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir()
     repo_dir = _write_cached_gguf(
@@ -4420,7 +4320,6 @@ def test_a_row_pinned_to_one_revision_gains_no_siblings(monkeypatch, tmp_path):
 
 
 def test_a_case_variant_repo_dir_still_names_its_snapshot(monkeypatch, tmp_path):
-    """A repo_id with different case from the cached dir must still name its snapshot."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir(parents = True)
     repo_dir = _write_cached_gguf(hub_cache, "org/repo", "m-Q8_0.gguf")
@@ -4448,7 +4347,6 @@ def test_a_case_variant_repo_dir_still_names_its_snapshot(monkeypatch, tmp_path)
 
 
 def test_a_download_scope_is_not_listed_as_a_quant(monkeypatch, tmp_path):
-    """A scoped job must not list as a quant, or its .gguf appears twice; real cancelled quants stay."""
     repo_dir = tmp_path / "models--org--repo"
     (repo_dir / "snapshots" / "rev").mkdir(parents = True)
 
@@ -4505,9 +4403,7 @@ def test_a_download_scope_is_not_listed_as_a_quant(monkeypatch, tmp_path):
 
 
 def test_a_scope_alone_in_state_is_not_an_answer(monkeypatch, tmp_path):
-    """A scope reaching the state-only fallbacks is worse than a duplicate row: naming
-    no .gguf, it reconstructs as "@diffusion.gguf", a file never on disk. So scopes
-    alone must make the fallback decline and let the next answer through."""
+    """A scope alone must make the state fallback decline, or it rebuilds a never-on-disk file."""
     repo_dir = tmp_path / "models--org--repo"
     (repo_dir / "snapshots" / "rev").mkdir(parents = True)
 
@@ -4537,7 +4433,6 @@ def test_a_scope_alone_in_state_is_not_an_answer(monkeypatch, tmp_path):
 
 
 def test_a_cancelled_quant_beside_a_scope_still_answers_from_state(monkeypatch, tmp_path):
-    """A cancelled quant with no snapshot keeps its row and resume, even with scopes dropped."""
     repo_dir = tmp_path / "models--org--repo"
     (repo_dir / "snapshots" / "rev").mkdir(parents = True)
 
@@ -4574,7 +4469,7 @@ def test_a_cancelled_quant_beside_a_scope_still_answers_from_state(monkeypatch, 
 
 
 def test_a_standalone_h3_denoiser_gguf_is_recognised_by_its_filename():
-    """H3 GGUFs have no metadata keys, so a standalone denoiser is recognised by its filename prefix."""
+    """H3 GGUFs carry no metadata keys, so the filename prefix identifies them."""
     for name in (
         "minimax_h3_fl2va-Q4_K_M.gguf",
         "minimax_h3_ref2va-Q8_0.gguf",
@@ -4587,8 +4482,6 @@ def test_a_standalone_h3_denoiser_gguf_is_recognised_by_its_filename():
 
 
 def _arch_gguf(path: Path, architecture: str) -> Path:
-    """A minimal valid GGUF carrying just ``general.architecture``, as in
-    ``tests/test_llama_cpp_placement.py::_write_gguf``."""
     import struct
 
     def string(value: str) -> bytes:
@@ -4602,7 +4495,6 @@ def _arch_gguf(path: Path, architecture: str) -> Path:
 
 
 def _both_walk_orders(root: Path, monkeypatch, classify):
-    """Forces both rglob orders; patch _classification, as a routes alias leaves the real walk running."""
     paths = sorted(root.rglob("*.gguf"))
     answers = []
     for order in (paths, list(reversed(paths))):
@@ -4614,7 +4506,6 @@ def _both_walk_orders(root: Path, monkeypatch, classify):
 
 
 def test_a_mixed_gguf_repo_classifies_the_same_in_either_walk_order(tmp_path, monkeypatch):
-    """A mixed repo classifies the same in either walk order: the media task wins over the text encoder."""
     repo_dir = tmp_path / "models--BlackStone-Yu--Z-Image-Turbo-GGUF"
     _arch_gguf(repo_dir / "Qwen3-4B-UD-Q6_K_XL.gguf", "qwen3")
     _arch_gguf(repo_dir / "z_image_turbo-Q6_K.gguf", "lumina2")
@@ -4628,7 +4519,6 @@ def test_a_mixed_gguf_repo_classifies_the_same_in_either_walk_order(tmp_path, mo
 
 @pytest.mark.parametrize("active_copy", [False, True], ids = ["pinned", "bare-repo-id"])
 def test_cached_gguf_task_comes_from_the_snapshot_the_row_loads(monkeypatch, tmp_path, active_copy):
-    """A historical diffusion GGUF must not hide the selected text snapshot from Chat."""
     active = tmp_path / "active"
     cache_root = active if active_copy else tmp_path / "legacy"
     repo_dir = cache_root / "models--Org--Mixed-History-GGUF"
@@ -4694,7 +4584,6 @@ def test_cached_moss_gguf_is_listed_for_images(monkeypatch, tmp_path, variant):
     ("arch", "family"), [("moss_image", "moss-image"), ("krea2", "krea-2"), ("llama", None)]
 )
 def test_renamed_local_gguf_loads_as_the_family_its_arch_names(tmp_path, arch, family):
-    """The listing offers a renamed family-naming GGUF on Images from its arch alone; the loader must agree."""
     from core.inference.diffusion_families import detect_family_for_pick
 
     model = _arch_gguf(tmp_path / "custom" / "renamed-Q4_K_M.gguf", arch)
@@ -4703,9 +4592,7 @@ def test_renamed_local_gguf_loads_as_the_family_its_arch_names(tmp_path, arch, f
 
 
 def test_a_mixed_local_gguf_folder_classifies_the_same_in_either_walk_order(tmp_path, monkeypatch):
-    """The local twin, and the half that made an image model unfindable: with the encoder answering
-    first the folder is tagged ``text-generation``, which drops it out of the Images picker
-    (``taskMatchesFilter``) and offers a diffusion DiT in the chat one."""
+    """An encoder answering first tags the folder text-generation, hiding it from Images."""
     folder = tmp_path / "AI Models" / "flux-bundle"
     _arch_gguf(folder / "t5xxl-Q8_0.gguf", "t5encoder")
     _arch_gguf(folder / "flux1-dev-Q4_K_M.gguf", "flux")
@@ -4722,9 +4609,7 @@ def test_a_mixed_local_gguf_folder_classifies_the_same_in_either_walk_order(tmp_
 
 
 def test_a_pure_text_gguf_folder_is_never_promoted_to_a_media_task(tmp_path, monkeypatch):
-    """The guard on the fix. Preferring the media answer must not invent one: a repo with no
-    diffusion GGUF stays ``text-generation`` in both orders, or chat models land in the Images
-    picker, the direction #8406 was filed about."""
+    """Preferring media must not promote a text-only repo, or chat models land in Images (#8406)."""
     repo_dir = tmp_path / "models--unsloth--DeepSeek-V4-Flash-0731-GGUF"
     _arch_gguf(repo_dir / "DeepSeek-V4-Flash-0731-UD-Q4_K_XL.gguf", "deepseek4")
     _arch_gguf(repo_dir / "dspark-DeepSeek-V4-Flash-0731-Q8_0.gguf", "deepseek4")
@@ -4750,7 +4635,7 @@ def _saved_pipeline(root: Path, class_name: str) -> Path:
 
 
 def test_a_moved_image_pipeline_is_classified_from_its_saved_pipeline_class(tmp_path):
-    """Pipelines classify from model_index.json, since a commit-hash snapshot name carries no family."""
+    """Classified from model_index.json: a commit-hash snapshot name carries no family."""
     snapshot = _saved_pipeline(
         tmp_path / "N-AI-Models" / "0f3d1a2b4c5d6e7f8091a2b3c4d5e6f708192a3b", "FluxPipeline"
     )
@@ -4765,8 +4650,7 @@ def test_a_moved_image_pipeline_is_classified_from_its_saved_pipeline_class(tmp_
 
 
 def test_a_moved_pipeline_that_names_no_known_family_is_still_not_tagged(tmp_path):
-    """The guard on the fix above. The Images load path 400s AFTER evicting chat when no family is
-    supported, so a checkpoint whose class matches nothing in the registry stays untagged."""
+    """Leave unknown families untagged: the Images load evicts chat before its 400."""
     snapshot = _saved_pipeline(
         tmp_path / "N-AI-Models" / "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d", "SomeOtherPipeline"
     )
@@ -4781,7 +4665,6 @@ def test_a_moved_pipeline_that_names_no_known_family_is_still_not_tagged(tmp_pat
 
 
 def test_a_moved_image_pipeline_the_picker_shows_is_one_the_loader_accepts(tmp_path):
-    """Picker and loader must read the same evidence, since the loader gets only an opaque path."""
     from core.inference.diffusion import DiffusionBackend
 
     backend = DiffusionBackend.__new__(DiffusionBackend)
@@ -4822,7 +4705,6 @@ def test_a_moved_image_pipeline_the_picker_shows_is_one_the_loader_accepts(tmp_p
 
 
 def test_family_needles_recover_the_repo_id_from_the_hf_cache_directory(tmp_path):
-    """Repo id comes from models--org--name only on a strict snapshot path, not any parent directory."""
     snapshot = (
         tmp_path
         / "N-AI-Models"
@@ -4853,8 +4735,7 @@ def test_family_needles_recover_the_repo_id_from_the_hf_cache_directory(tmp_path
 
 
 def test_only_the_first_shard_of_a_split_gguf_is_read_to_classify_a_repo(tmp_path, monkeypatch):
-    """llama.cpp writes the full KV block into shard 1 only, so later shards are wrong to read
-    architecture from and costly; a 51-shard repo would cost 51 header reads."""
+    """llama.cpp puts the KV block only in shard 1, so later shards are not read."""
     repo_dir = tmp_path / "models--unsloth--Big-GGUF"
     _arch_gguf(repo_dir / "Big-Q4_K_M-00001-of-00003.gguf", "llama")
     for index in ("00002", "00003"):
@@ -4881,7 +4762,6 @@ def test_only_the_first_shard_of_a_split_gguf_is_read_to_classify_a_repo(tmp_pat
 
 
 def test_a_gguf_folder_walk_stops_on_its_budget_instead_of_holding_the_listing(tmp_path):
-    """Walk gets a deadline: a scan folder may be a slow mount or a huge unrelated subtree."""
     folder = tmp_path / "bundle"
     _arch_gguf(folder / "model-Q4_K_M.gguf", "qwen3")
 
@@ -4895,9 +4775,7 @@ def test_a_gguf_folder_walk_stops_on_its_budget_instead_of_holding_the_listing(t
 def test_a_slow_walk_cannot_hand_back_the_encoder_this_function_exists_to_avoid(
     tmp_path, monkeypatch
 ):
-    """The header reads get their own budget, started after the walk. Sharing one would let a
-    folder that was merely slow to enumerate stop after the encoder and answer ``text-generation``,
-    the #8406 bug by another road."""
+    """Header reads need their own budget after the walk, or a slow walk answers text-generation."""
     folder = tmp_path / "flux-bundle"
     _arch_gguf(folder / "t5xxl-Q8_0.gguf", "t5encoder")
     _arch_gguf(folder / "flux1-dev-Q4_K_M.gguf", "flux")
@@ -4907,15 +4785,11 @@ def test_a_slow_walk_cannot_hand_back_the_encoder_this_function_exists_to_avoid(
         time.sleep(models_route._TASK_CLASSIFY_WALK_SECONDS + 0.05)
         return iter(ordered)
 
-    # On _classification, where _gguf_folder_task resolves the name. Patching the routes
-    # alias instead leaves the real walk running, and the test passes on flux winning the
-    # ordinary sort rather than on the budget being honoured.
     monkeypatch.setattr(_classification, "_iter_gguf_paths", _slow_walk)
     assert models_route._gguf_folder_task(folder, ("someone/flux-bundle",)) == "text-to-image"
 
 
 def test_the_classify_order_is_the_same_wherever_the_folder_lives(tmp_path):
-    """Sort key is the posix path relative to the folder, so a moved folder or OS sorts the same."""
     key = models_route._task_classify_sort_key
     assert key(Path("/srv/models/Repo"), Path("/srv/models/Repo/a/b.gguf")) == key(
         Path("/mnt/elsewhere/Repo"), Path("/mnt/elsewhere/Repo/a/b.gguf")
@@ -4934,7 +4808,6 @@ def test_the_classify_order_is_the_same_wherever_the_folder_lives(tmp_path):
 
 
 def test_a_runnable_media_checkpoint_outranks_a_speech_gguf(tmp_path):
-    """Nothing loads llama-csm GGUFs, so speech must not hide a runnable denoiser beside it."""
     folder = tmp_path / "mixed-speech"
     _arch_gguf(folder / "csm-1b-Q4_0.gguf", "llama-csm")
     _arch_gguf(folder / "flux1-dev-Q4_K_M.gguf", "flux")
@@ -4948,8 +4821,7 @@ def test_a_runnable_media_checkpoint_outranks_a_speech_gguf(tmp_path):
 
 
 def test_a_runnable_chat_checkpoint_outranks_a_speech_gguf(tmp_path):
-    """Ranking speech with unsupported diffusion archs hid a runnable chat GGUF (fallback was
-    outranked); speech is now the last resort."""
+    """Speech ranks last: it must not hide a runnable chat GGUF beside it."""
     folder = tmp_path / "mixed-chat-speech"
     _arch_gguf(folder / "csm-1b-Q4_0.gguf", "llama-csm")
     _arch_gguf(folder / "qwen3-8b-Q4_K_M.gguf", "llama")
@@ -4965,7 +4837,6 @@ def test_a_runnable_chat_checkpoint_outranks_a_speech_gguf(tmp_path):
 
 
 def test_a_truncated_classification_never_answers_speech(tmp_path, monkeypatch):
-    """Speech hides a row, so it is answered only after the whole folder was walked, never truncated."""
     folder = tmp_path / "mixed-chat-speech"
     _arch_gguf(folder / "csm-1b-Q4_0.gguf", "llama-csm")
     _arch_gguf(folder / "qwen3-8b-Q4_K_M.gguf", "llama")
@@ -4998,9 +4869,8 @@ def test_a_truncated_classification_never_answers_speech(tmp_path, monkeypatch):
 
 
 def test_a_folder_trimmed_exactly_back_to_the_cap_never_answers_speech(tmp_path):
-    """A trim landing exactly on the cap looks like a complete folder, so speech must not be answered."""
+    """A trim landing exactly on the cap looks complete, so speech must not be answered."""
     cap = _classification._MAX_TASK_CLASSIFY_GGUFS
-    # 2*cap+1 trips the trim on its final candidate; the second size confirms it recurs.
     for total in (2 * cap + 1, 3 * cap + 2):
         folder = tmp_path / f"trimmed-{total}"
         for index in range(total - 1):
@@ -5010,7 +4880,7 @@ def test_a_folder_trimmed_exactly_back_to_the_cap_never_answers_speech(tmp_path)
 
 
 def test_a_sibling_whose_header_will_not_read_keeps_speech_off_the_folder(tmp_path):
-    """An unclassifiable candidate might be the runnable one, so the folder cannot be called complete."""
+    """An unreadable candidate might be the runnable one, so the folder is not complete."""
     for label, write_sibling in (
         ("truncated", lambda p: p.write_bytes(b"GGUF\x03\x00\x00\x00")),
         ("empty", lambda p: p.write_bytes(b"")),
@@ -5035,7 +4905,6 @@ def test_a_sibling_whose_header_will_not_read_keeps_speech_off_the_folder(tmp_pa
 
 
 def test_speech_gguf_classification_preserves_decoder_provenance(tmp_path):
-    """CSM and Orpheus both stay out of Chat, while Audio can distinguish them."""
     hints = ("unsloth/csm-1b-GGUF", "csm-1b-Q4_0.gguf", "sesame-csm", "text-to-speech")
     assert models_route._arch_to_task("llama-csm") == models_route._SPEECH_TASK
     for arch in (None, "", "llama", "qwen3", "flux"):
@@ -5054,10 +4923,7 @@ def test_speech_gguf_classification_preserves_decoder_provenance(tmp_path):
 
 
 def test_a_buildable_denoiser_outranks_an_arch_the_backend_cannot_assemble(tmp_path):
-    """``_UNSUPPORTED_DIFFUSION_TASK`` hides a row from the chat picker AND from the Images and
-    Video ones, so a folder holding both a checkpoint this backend can build and one it cannot has
-    exactly one answer that leads anywhere. Deciding on which name sorts first hides a model that
-    works, the same mistake as deciding on directory order."""
+    """_UNSUPPORTED_DIFFUSION_TASK hides a row from the chat, Images and Video pickers."""
     folder = tmp_path / "mixed"
     _arch_gguf(folder / "aura-flow-Q4_0.gguf", "aura")
     _arch_gguf(folder / "flux1-dev-Q4_K_M.gguf", "flux")
@@ -5078,7 +4944,7 @@ def test_a_buildable_denoiser_outranks_an_arch_the_backend_cannot_assemble(tmp_p
 
 
 def test_a_pipeline_index_this_listing_cannot_read_leaves_the_model_untagged(tmp_path):
-    """Tag a model only when detection succeeds; a failed Images load evicts the chat model first."""
+    """Tag only when detection succeeds; a failed Images load evicts the chat model first."""
     from core.inference.diffusion_families import pipeline_class_from_index
 
     def read(directory):
@@ -5106,7 +4972,6 @@ def test_a_pipeline_index_this_listing_cannot_read_leaves_the_model_untagged(tmp
 
 
 def test_a_remote_code_pipeline_class_is_not_read_out_of_its_list_form(tmp_path):
-    """A list-form pipeline class is remote code and is not read; those models are declined anyway."""
     from core.inference.diffusion_families import pipeline_class_from_index
 
     root = tmp_path / "9f3c1a2b"
@@ -5123,9 +4988,7 @@ def test_a_remote_code_pipeline_class_is_not_read_out_of_its_list_form(tmp_path)
 
 
 def test_a_trailing_shard_check_that_cannot_read_the_pattern_keeps_every_file(monkeypatch):
-    """The skip is an optimisation, so losing it costs the optimisation and nothing else. This runs
-    inside ``_gguf_folder_task``'s blanket except, where a raise would come back as no
-    classification for every GGUF folder at once."""
+    """Runs inside _gguf_folder_task's blanket except; a raise would unclassify every folder."""
     import builtins
 
     real_import = builtins.__import__
@@ -5140,7 +5003,6 @@ def test_a_trailing_shard_check_that_cannot_read_the_pattern_keeps_every_file(mo
 
 
 def test_a_pipelines_component_dirs_do_not_inherit_the_repo_id(tmp_path):
-    """Pipeline component dirs must not inherit the repo id, or each shows as a dead Images row."""
     snapshot = tmp_path / "hub" / "models--black-forest-labs--FLUX.1-dev" / "snapshots" / ("a" * 40)
     _saved_pipeline(snapshot, "FluxPipeline")
 
@@ -5194,8 +5056,6 @@ def test_a_pipeline_index_outranks_a_family_keyword_in_an_ancestor_directory(tmp
 
 
 def test_reading_the_index_first_leaves_remote_picks_and_overrides_alone(tmp_path):
-    """The index only ever answers for a local directory that saved one, so a remote repo id, an
-    explicit override and the local-GGUF filename fallback all behave exactly as before."""
     from core.inference import diffusion_families as families
 
     for repo_id in ("black-forest-labs/FLUX.1-dev", "Qwen/Qwen-Image"):
@@ -5213,7 +5073,7 @@ def test_reading_the_index_first_leaves_remote_picks_and_overrides_alone(tmp_pat
 
 
 def test_a_saved_inpaint_pipeline_is_not_tagged_as_its_base_family():
-    """An inpaint pipeline must not be tagged as its base family, or it loads through the wrong pipeline."""
+    """An inpaint pipeline must not be tagged as its base family; it loads the wrong one."""
     from core.inference import diffusion_families as families
 
     for base in ("FluxPipeline", "QwenImagePipeline", "StableDiffusionXLPipeline"):
@@ -5232,7 +5092,7 @@ def _listing_families():
     from core.inference.diffusion_families import detect_family, family_probe_class
     from core.inference.video_families import detect_video_family
 
-    z_image = detect_family("unsloth/Z-Image-Turbo")  # from 0.36.0
+    z_image = detect_family("unsloth/Z-Image-Turbo")
     h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
     assert z_image is not None and h3 is not None
     assert family_probe_class(h3) == "MiniMaxH3Transformer3DModel"
@@ -5240,7 +5100,6 @@ def _listing_families():
 
 
 def test_the_listing_probe_reads_the_installed_version_instead_of_importing_diffusers(monkeypatch):
-    """Listing models must not import diffusers' lazy pipeline modules."""
     import importlib.metadata
 
     from core.inference.diffusion_families import family_pipeline_available
@@ -5265,7 +5124,6 @@ def test_the_listing_probe_reads_the_installed_version_instead_of_importing_diff
 
 
 def test_the_listing_probe_fails_open_when_the_version_is_unknowable(monkeypatch):
-    """An unknown version must not hide models from listings."""
     import importlib.metadata
 
     from core.inference.diffusion_families import family_pipeline_available
@@ -5288,7 +5146,6 @@ def test_the_listing_probe_fails_open_when_the_version_is_unknowable(monkeypatch
 
 
 def test_the_listing_probe_still_judges_a_conventional_module_by_its_attributes(monkeypatch):
-    """A conventional module can still be checked by its exported attributes."""
     import importlib.metadata
 
     from core.inference.diffusion_families import family_pipeline_available
@@ -5327,7 +5184,7 @@ def test_the_listing_probe_never_touches_a_lazy_modules_attributes(monkeypatch):
             self.__version__ = version
             self.resolved: list[str] = []
 
-        def __getattr__(self, item):  # only reached for names not already in the namespace
+        def __getattr__(self, item):
             self.resolved.append(item)
             raise AttributeError(item)
 
@@ -5343,7 +5200,6 @@ def test_the_listing_probe_never_touches_a_lazy_modules_attributes(monkeypatch):
 
 
 def test_the_load_path_stays_the_authority_on_a_nonstandard_build(monkeypatch):
-    """The load path must reject a class omitted by a nonstandard build."""
     import pytest
 
     from core.inference.diffusion_families import (
@@ -5367,7 +5223,6 @@ def test_the_load_path_stays_the_authority_on_a_nonstandard_build(monkeypatch):
 
 
 def test_the_listing_probe_does_not_read_a_module_that_is_still_importing(monkeypatch):
-    """A partial module from a concurrent import must not hide model rows."""
     import importlib.metadata
     import importlib.util
 
@@ -5449,7 +5304,6 @@ def test_every_listing_probe_class_has_a_version_gate():
 
 
 def test_the_listing_probe_hides_a_class_the_installed_diffusers_predates(monkeypatch):
-    """A family whose class the install predates must not reach the picker."""
     import importlib.metadata
 
     from core.inference.diffusion_families import family_pipeline_available, family_probe_class
@@ -5501,7 +5355,6 @@ def test_cached_model_rows_pins_snapshot_load_id_for_inactive_cache(monkeypatch,
 
 
 def test_cached_model_rows_flags_adapter_repos(monkeypatch, tmp_path):
-    """LoRA repos must be labelled, or the no-adapters filter offers them as whole models."""
     active = tmp_path / "active"
     adapter_snap = active / "models--Org--Lora" / "snapshots" / "rev"
     adapter_snap.mkdir(parents = True)
@@ -5534,8 +5387,7 @@ def test_cached_model_rows_flags_adapter_repos(monkeypatch, tmp_path):
 
 
 def test_cached_model_rows_marks_encoder_only_repos_unchattable(monkeypatch, tmp_path):
-    """A cached embedding/CLIP repo has task None exactly like a chat repo, so without
-    the row's own classification every chat picker offers it as a model to talk to."""
+    """Embedding repos have task None like chat repos, so the row must flag them unchattable."""
     active = tmp_path / "active"
 
     def _cached(
@@ -5621,8 +5473,7 @@ def test_cached_model_rows_pins_the_snapshot_that_holds_the_weights(monkeypatch,
 
 
 def test_repo_model_can_chat_still_reads_a_metadata_only_snapshot(tmp_path):
-    """The classification must read whichever snapshot holds the config even though the
-    load id skips it: the metadata-only commit is exactly where config.json lives."""
+    """Config.json lives in the metadata-only commit, which the load id skips."""
     repo_dir = tmp_path / "models--Org--Embedder"
 
     weights_only = repo_dir / "snapshots" / "weights"
@@ -5748,7 +5599,6 @@ def test_cached_model_rows_pins_when_the_active_ref_cannot_serve_a_load(
 
 
 def test_cached_model_rows_scope_pipeline_partialness_to_the_pinned_snapshot(monkeypatch, tmp_path):
-    """A newer companion-only pipeline must not mark an older complete pinned copy partial."""
     active = tmp_path / "active"
     active.mkdir()
     repo_dir = active / "models--Org--Pipeline"
@@ -5819,8 +5669,7 @@ def test_cached_model_rows_scope_pipeline_partialness_to_the_pinned_snapshot(mon
 
 
 def test_active_cache_repo_with_a_serving_ref_keeps_its_bare_id(tmp_path):
-    """The pin is for refs that cannot serve: a healthy active-cache repo keeps its id,
-    and so does one with nothing better to offer."""
+    """The pin is for refs that cannot serve; a healthy active-cache repo keeps its id."""
     active = tmp_path / "active"
     active.mkdir()
 
@@ -5845,7 +5694,6 @@ def test_active_cache_repo_with_a_serving_ref_keeps_its_bare_id(tmp_path):
 
 
 def test_cached_model_rows_ignores_a_training_args_bin_when_pinning(monkeypatch, tmp_path):
-    """Only .bin files with a weight prefix count; training_args.bin beside a fine-tune must not pin it."""
     active = tmp_path / "active"
     active.mkdir()
     repo_dir = tmp_path / "legacy" / "models--Org--Tuned"
@@ -5884,9 +5732,7 @@ def test_cached_model_rows_ignores_a_training_args_bin_when_pinning(monkeypatch,
 
 
 def test_cached_model_rows_classifies_the_selected_revision_not_the_history(monkeypatch, tmp_path):
-    """push_to_hub_merged reuses the repo id, so one repo holds a LoRA revision and later a
-    merge. Classifying every snapshot lets the stale adapter_config.json label the whole
-    repo an adapter, and cached_entries drops the merged checkpoint it should offer."""
+    """Classify the selected revision; push_to_hub_merged reuses the repo id across revisions."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Tuned"
 
@@ -5924,7 +5770,6 @@ def test_cached_model_rows_classifies_the_selected_revision_not_the_history(monk
 
 
 def test_cached_model_rows_judge_chat_capability_on_the_selected_revision(monkeypatch, tmp_path):
-    """A stale encoder revision must not override an inconclusive selected config."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Repurposed"
     old = repo_dir / "snapshots" / "aaaold"
@@ -5957,7 +5802,6 @@ def test_cached_model_rows_judge_chat_capability_on_the_selected_revision(monkey
 
 
 def test_cached_model_rows_judge_diffusers_on_the_selected_revision(monkeypatch, tmp_path):
-    """A newer incomplete pipeline revision must not classify the older pinned LM as Diffusers."""
     active = tmp_path / "active"
     repo_dir = active / "models--Org--Repurposed"
     causal = repo_dir / "snapshots" / "causal"
@@ -6061,8 +5905,6 @@ def test_cached_model_rows_flag_a_selected_modular_pipeline_as_diffusers(monkeyp
 
 
 def test_cached_model_rows_flag_a_diffusion_repo_this_backend_cannot_load(monkeypatch, tmp_path):
-    """An untrusted or unrecognised diffusion repo has no task or can_chat config, like a chat repo;
-    without a flag the chat picker offered it as a chat model."""
     active = tmp_path / "active"
     repo_dir = active / "models--someuser--my-sdxl-finetune"
     snap = repo_dir / "snapshots" / "rev"
@@ -6109,7 +5951,6 @@ def test_cached_model_rows_pins_a_commit_pinned_repo_with_no_default_ref(monkeyp
 
 
 def test_cached_model_rows_keeps_a_recovered_repo_that_can_serve_a_load(monkeypatch, tmp_path):
-    """A recovery with a self-contained snapshot is listed and pinned; metadata-only ones stay dropped."""
     active = tmp_path / "active"
     active.mkdir()
 
@@ -6154,8 +5995,7 @@ _VOCODER_ARCH = "this model cannot be used as LLM, use it via --model-vocoder in
 
 
 def test_every_published_csm_spelling_classifies_as_speech():
-    """The gate keyed on "llama-csm" alone, which is one publisher's spelling. Every CSM GGUF
-    on the Hub uses a different one, so the chat picker offered all of them to llama-server."""
+    """Each CSM GGUF publisher spells the arch differently; all must classify as speech."""
     for arch in ("llama-csm", "csm", "csm-tts", "mimi", "LLAMA-CSM", " csm-tts "):
         assert models_route._arch_to_task(arch) == models_route._SPEECH_TASK, arch
     for arch in (_VOCODER_ARCH, "cannot be used as LLM"):
@@ -6165,9 +6005,7 @@ def test_every_published_csm_spelling_classifies_as_speech():
 
 
 def test_the_real_sesame_bundle_is_classified_as_speech(tmp_path):
-    """The repo this feature was written for. "kyutai-mimi" sorts before both "sesame-" files,
-    and its sentence-shaped architecture used to answer text-generation, which took `fallback`
-    and outranked the two llama-csm results: the whole bundle was offered as a chat model."""
+    """The Mimi file's sentence-shaped architecture must not answer text-generation and outrank the CSM files."""
     bundle = tmp_path / "sesame-csm-1b-GGUF"
     _arch_gguf(bundle / "kyutai-mimi.gguf", _VOCODER_ARCH)
     _arch_gguf(bundle / "sesame-csm-backbone.gguf", "llama-csm")
@@ -6188,7 +6026,6 @@ def test_the_real_sesame_bundle_is_classified_as_speech(tmp_path):
 
 
 def test_a_speech_arch_is_the_same_answer_in_every_layer():
-    """Listing, chat refusal and media preflight now share one speech-arch definition."""
     from core.inference.diffusion_compat import _SPEECH_GGUF_ARCHS as compat_archs
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.gguf_archs import SPEECH_GGUF_ARCHS
@@ -6198,8 +6035,7 @@ def test_a_speech_arch_is_the_same_answer_in_every_layer():
     assert LlamaCppBackend._SPEECH_ARCHES is SPEECH_GGUF_ARCHS
 
 
-# Moved into catalog_classification, or no longer imported from utils.gguf_archs. Each was
-# importable from routes.models before, so each may be held by something outside this repo.
+# Names once importable from routes.models; external code may still import them.
 MOVED_OUT_OF_ROUTES_MODELS = (
     "SPEECH_GGUF_ARCHS",
     "_H3_DENOISER_GGUF_PREFIXES",
@@ -6217,11 +6053,10 @@ MOVED_OUT_OF_ROUTES_MODELS = (
 
 @pytest.mark.parametrize("name", MOVED_OUT_OF_ROUTES_MODELS)
 def test_a_name_that_moved_out_of_routes_models_still_resolves_there(name):
-    """Keep old names importable after a move; a probe importing a lost name silently returns True."""
+    """Without this, a probe importing a lost name silently returns True."""
     assert hasattr(models_route, name)
 
 
 def test_the_video_page_probe_resolves_the_helper_it_imports():
-    """The exact import that broke, asserted at its own call site."""
     from routes.models import _video_family_buildable
     assert callable(_video_family_buildable)

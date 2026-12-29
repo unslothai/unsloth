@@ -200,12 +200,12 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("video", False),
     ("audio", False),
     ("train", True),
-    ("recipes", False),
-    ("export", False),
     ("api", False),
     ("tasks", False),
     ("translate", False),
     ("characters", False),
+    ("recipes", False),
+    ("export", False),
     ("monitor", False),
     ("assistants", False),
 ]
@@ -243,12 +243,12 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("images", True),
         ("audio", False),
         ("train", True),
-        ("recipes", False),
-        ("export", False),
         ("api", False),
         ("tasks", False),
         ("translate", False),
         ("characters", False),
+        ("recipes", False),
+        ("export", False),
         ("monitor", False),
         ("assistants", False),
     ]
@@ -430,6 +430,13 @@ def test_valid_avatar_and_shape():
         }
     )
     assert p.profile.avatarShape == "rounded"
+
+
+def test_uncropped_avatar_shape():
+    p = PersonalizationPayload.model_validate({"profile": {"avatarShape": "none"}})
+    assert p.profile.avatarShape == "none"
+    with pytest.raises(ValidationError):
+        PersonalizationPayload.model_validate({"profile": {"avatarShape": "square"}})
 
 
 def test_bundled_avatar_url_allowed():

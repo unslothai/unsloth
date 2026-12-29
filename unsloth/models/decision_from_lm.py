@@ -17,6 +17,8 @@ from typing import Optional
 
 import torch
 
+from ._compute_device import compute_device
+
 DECISION_HEADS = ("clef",)
 _SOURCE_FILES = ["*.json", "*.jinja", "LICENSE*", "*.txt", "*.model"]
 
@@ -206,7 +208,7 @@ def load_lm_as_decision_model(
         with torch.random.fork_rng(devices = []):
             torch.manual_seed(random_state)
             head = JointSchemaHead(**config)
-    device = next(backbone.parameters()).device
+    device = compute_device(backbone)
     model = ClefDecisionModel(backbone, head.to(device = device, dtype = torch.float32))
     model.decision_config = {
         "layout": "clef",

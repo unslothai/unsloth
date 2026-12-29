@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""studio_status image and video slots carry what an agent needs to call the generate tools right: workflows, the defaults an omitted value resolves to, the size multiple, the image cap, the prompt tip and the video controls."""
-
 import pytest
 
 from studio_mcp.outputs import ImageSlot, VideoSlot
@@ -102,7 +100,6 @@ def test_unloaded_slots_keep_their_defaults():
 
 
 def test_builders_still_use_media():
-    # _placed builds the slot with _media, then adds where the model ended up.
     for name, slot in (("image", ImageSlot), ("video", VideoSlot)):
         assert BUILDERS[name].func is _placed
         assert BUILDERS[name].args == (slot,)
@@ -119,3 +116,17 @@ def test_studio_status_reports_the_new_fields(monkeypatch):
     assert status["image"]["prompt_hint"] == "Refer to inputs as Image 1, Image 2."
     assert status["video"]["references"] is True
     assert status["video"]["size_presets"] == ["1280x720"]
+
+
+def test_status_lists_the_loras_the_loaded_image_model_takes(monkeypatch):
+    loras = {
+        "loras": [{"id": "pixel", "name": "Pixel", "weight": 0.8, "trigger": "pxl"}, {"id": 3}]
+    }
+    overrides = {
+        ("GET", "/api/inference/images/status"): {**IMAGE_STATUS, "supports_lora": True},
+        ("GET", "/api/inference/images/loaded-loras"): loras,
+    }
+    result, _studio = _status(monkeypatch, overrides)
+    assert result["structuredContent"]["image"]["loras"] == [
+        {"id": "pixel", "weight": 0.8, "trigger": "pxl"}
+    ]

@@ -10,7 +10,7 @@ import { loadMcpAccess } from "../api/mcp-access";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 
-/** Agent access status with a link to its settings at the end of Settings > Agents. Owner-only callers. */
+/** Owner-only callers. */
 export function UnslothStudioMcpRow(): ReactElement {
   const t = useT();
   const [enabled, setEnabled] = useState<boolean | null>(null);

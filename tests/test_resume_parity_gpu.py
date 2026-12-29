@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resume from a checkpoint must continue the run it was saved from.
-
-2N steps straight vs N steps + checkpoint + resume in a fresh process + N steps: per-step loss,
-grad norm and learning rate over the resumed half, and the final adapter weights, must match the
-straight run. The tolerance is set from an A/A pair of straight runs (run-to-run noise), with a
-small floor so a bit-exact A/A does not demand bit-exact resume.
-
-Each run is a subprocess (tests/_shared/tiny_sft_runner.py), so the resume really starts cold.
-"""
-
 import json
 import os
 import shutil
@@ -30,7 +20,7 @@ pytestmark = [
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _RUNNER = os.path.join(_ROOT, "tests", "_shared", "tiny_sft_runner.py")
 N = 6
-# max(floor, 4 x A/A noise); H100/B200 runs are bit-exact, so floors only absorb unseen noise.
+# max(floor, 4 x A/A noise)
 FLOOR = {"loss": 1e-4, "grad_norm": 1e-5, "learning_rate": 1e-12, "adapter": 1e-5}
 
 
@@ -105,7 +95,6 @@ def test_resume_matches_straight_run(runs):
 
 
 def test_comparison_catches_a_resume_without_optimizer_state(runs):
-    # Dropping optimizer state restarts Adam from zero moments; the comparison must flag it.
     broken = runs["base"] / f"checkpoint-{N}-no-optimizer"
     shutil.copytree(runs["ckpt"], broken)
     removed = [p for p in os.listdir(broken) if p.startswith("optimizer")]

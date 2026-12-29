@@ -1,4 +1,4 @@
-"""GRPO's MoE router-aux fail-fast lands on every known spelling of its anchor, offline."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from tests.version_compat._rl_anchors import RL_PY, _reject_aux_loss_opt_in
     ],
 )
 def test_the_aux_loss_fail_fast_lands_on_every_known_spelling(assignment: str):
-    """Offline: both spellings get the fail-fast at the assignment's indentation, and it runs."""
     src = (
         "class GRPOTrainer:\n"
         "    def __init__(self, args, is_moe, text_config):\n"
@@ -41,7 +40,7 @@ def test_the_aux_loss_fail_fast_lands_on_every_known_spelling(assignment: str):
 
 
 def test_rl_py_applies_the_anchor_it_defines():
-    """The contract tests exercise the constants; this holds rl.py to actually substituting with them."""
+    """Holds rl.py to actually substituting with the constants the tests exercise."""
     src = RL_PY.read_text("utf-8")
     use = src.index("_GRPO_AUX_LOSS_ENABLED_LINE,", src.index("_GRPO_AUX_LOSS_ENABLED_LINE =") + 1)
     call = src[src.rindex("re.sub(", 0, use) : use + 400]

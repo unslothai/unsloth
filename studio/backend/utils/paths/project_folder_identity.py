@@ -19,6 +19,11 @@ _ATTR_VOL_FSTYPENAME = 0x00100000
 _VOLUME_RESULT = struct.Struct("=I5I16siI")
 _FSTYPENAME_REFERENCE_OFFSET = _VOLUME_RESULT.size - 8
 
+_OVERLAYFS_MAGIC = 0x794C7630
+_AT_EMPTY_PATH = 0x1000
+_AT_HANDLE_FID = 0x200
+_MAX_HANDLE_SIZE = 128
+
 
 class _AttrList(ctypes.Structure):
     _fields_ = [
@@ -67,6 +72,32 @@ def _apfs_volume_uuid(fd: int) -> bytes | None:
     return uuid
 
 
+def _overlay_handle(fd: int) -> str | None:
+    """Overlayfs may renumber a directory's inode at any time; its handle stays (Linux 6.6+)."""
+    libc = ctypes.CDLL(None)
+    result = ctypes.create_string_buffer(4096)
+    try:
+        if (
+            libc.fstatfs(fd, result) != 0
+            or ctypes.c_long.from_buffer(result).value != _OVERLAYFS_MAGIC
+        ):
+            return None
+        struct.pack_into("=I", result, 0, _MAX_HANDLE_SIZE)
+        flags = _AT_EMPTY_PATH | _AT_HANDLE_FID
+        if libc.name_to_handle_at(fd, b"", result, ctypes.byref(ctypes.c_int()), flags) != 0:
+            return None
+    except AttributeError:
+        return None
+    size, kind = struct.unpack_from("=Ii", result)
+    return f"{kind}.{result.raw[8 : 8 + size].hex()}"
+
+
+def same_working_folder(saved: str, current: str) -> bool:
+    saved_id, _, saved_handle = saved.partition("@")
+    current_id, _, handle = current.partition("@")
+    return handle == saved_handle if handle and saved_handle else current_id == saved_id
+
+
 def project_working_folder_stable_identity(path: str, device_inode: tuple[int, int]) -> str | None:
     # Survives a new st_dev: the APFS volume UUID, or f_fsid (ext4 and Btrfs derive it from the UUID).
     darwin = sys.platform == "darwin"
@@ -82,9 +113,12 @@ def project_working_folder_stable_identity(path: str, device_inode: tuple[int, i
                 uuid = _apfs_volume_uuid(fd)
                 return f"apfs:{uuid.hex()}:{st.st_ino}:{st.st_birthtime.hex()}" if uuid else None
             fsid = os.fstatvfs(fd).f_fsid
+            handle = _overlay_handle(fd)
         finally:
             os.close(fd)
     except (AttributeError, OSError):
         return None
     # NFS reports no fsid: keep the st_dev check.
-    return f"fsid:{fsid:x}:{st.st_ino}" if fsid else None
+    if not fsid and not handle:
+        return None
+    return f"fsid:{fsid:x}:{st.st_ino}" + (f"@{handle}" if handle else "")

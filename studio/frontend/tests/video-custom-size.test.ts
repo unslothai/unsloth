@@ -7,10 +7,12 @@ import test from "node:test";
 import type { VideoGenerationDefaults } from "../src/features/video/api.ts";
 import {
   fitVideoSize,
+  heldVideoSize,
   isValidVideoSize,
   videoDimOptions,
   videoSizeLimits,
 } from "../src/features/video/video-size.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const LTX2_PRESETS: Array<[number, number]> = [
   [768, 512],
@@ -85,4 +87,17 @@ test("an extreme valid ratio stays near its shape instead of snapping to a prese
     assert.ok(isValidVideoSize(w, h, limits), `${w}x${h}`);
     assert.ok(w / h > 3.5, `${w0}x${h0} fitted to ${w}x${h}`);
   }
+});
+
+test("a size from the last visit waits as it is until the page knows the loaded model", () => {
+  const unknown = videoSizeLimits(null, LTX2_PRESETS.slice(0, 3));
+  // Fitted to the fallback presets it came back as 1216 x 672, was stored so, and stayed so for Wan.
+  assert.deepEqual(heldVideoSize(1280, 704, unknown), [1280, 704]);
+  assert.deepEqual(heldVideoSize(1920, 1088, unknown), [1920, 1088]);
+  const known = videoSizeLimits(ltx2Defaults(), LTX2_PRESETS);
+  assert.deepEqual(heldVideoSize(1920, 1080, known), fitVideoSize(1920, 1080, known));
+  const page = readSrc("features/video/video-page.tsx");
+  assert.match(page, /\(\) => heldVideoSize\(resolutionIntent\[0\], resolutionIntent\[1\], sizeLimits\)/);
+  assert.equal(page.match(/heldVideoSize\(params\.width, params\.height, sizeLimits\)/g)?.length, 2);
+  assert.match(page, /status\?\.defaults && !sourceSized && !isPresetSize\(/);
 });

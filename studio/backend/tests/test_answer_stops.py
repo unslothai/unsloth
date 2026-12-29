@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop strings end a reply's answer, never its reasoning: a character chat stops on other speakers'
-"\\nName:" labels, and a thought that drafts such a line used to end the reply inside the thought."""
-
 import contextlib
 import copy
 import json
@@ -155,6 +152,67 @@ def test_replies_that_cannot_reason_still_send_their_stops_to_llama_server(
 
     assert payloads[0]["stop"] == STOPS
     assert payloads[0].get("timings_per_token") is None
+
+
+def _effort_template(*levels):
+    return (
+        f"{{%- if reasoning_effort not in {list(levels)} %}}"
+        "{{- raise_exception('unsupported reasoning_effort') }}{%- endif %}"
+    )
+
+
+@pytest.mark.parametrize("run", [_plain, _tools])
+def test_thinking_off_still_spares_the_reasoning_of_a_model_with_no_off_level(monkeypatch, run):
+    stream = _reply_stream(["Good ramen.\nAlex: thanks"])
+    backend, payloads = _backend(monkeypatch, [stream])
+    backend._reasoning_style = "reasoning_effort"
+    backend._chat_template = _effort_template("low", "high")
+
+    text, meta = _final(run(backend, stop = STOPS, enable_thinking = False))
+
+    assert text == f"<think>{THOUGHT}</think>Good ramen."
+    assert "stop" not in payloads[0]
+    assert payloads[0]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert meta["stop_sequence"] == "\nAlex:"
+
+
+@pytest.mark.parametrize("run", [_plain, _tools])
+def test_an_effort_dial_with_an_off_level_sends_its_stops_to_llama_server(monkeypatch, run):
+    backend, payloads = _backend(monkeypatch, [[_sse({"content": "Hi."}), _DONE]])
+    backend._reasoning_style = "reasoning_effort"
+    backend._chat_template = _effort_template("none", "low", "high")
+
+    run(backend, stop = STOPS, enable_thinking = False)
+
+    assert payloads[0]["stop"] == STOPS
+
+
+@pytest.mark.parametrize("run", [_plain, _tools])
+@pytest.mark.parametrize(
+    "template,effort,sent",
+    [
+        (_effort_template("none", "low", "high"), "high", {"reasoning_effort": "high"}),
+        ("Reasoning: {{ reasoning_effort }}", "none", {"reasoning_effort": "none"}),
+        # A guard whose levels cannot be read: no effort is sent and the template keeps its default.
+        (
+            "{%- if reasoning_effort not in levels %}{{- raise_exception('bad') }}{%- endif %}",
+            None,
+            None,
+        ),
+    ],
+)
+def test_thinking_off_follows_the_effort_the_request_really_sends(
+    monkeypatch, run, template, effort, sent
+):
+    backend, payloads = _backend(monkeypatch, [_reply_stream(["Good ramen.\nAlex: thanks"])])
+    backend._reasoning_style = "reasoning_effort"
+    backend._chat_template = template
+
+    text, _ = _final(run(backend, stop = STOPS, enable_thinking = False, reasoning_effort = effort))
+
+    assert payloads[0].get("chat_template_kwargs") == sent
+    assert text == f"<think>{THOUGHT}</think>Good ramen."
+    assert "stop" not in payloads[0]
 
 
 def test_held_text_goes_out_before_a_structured_tool_call(monkeypatch):

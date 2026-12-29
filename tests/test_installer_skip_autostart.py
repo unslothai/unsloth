@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression tests for installer controls and process exits."""
 
 from __future__ import annotations
@@ -62,6 +63,22 @@ def test_posix_skip_autostart_value_parsing_with_no_torch(value: str, expected: 
     assert result.stdout == f"true {expected}"
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason = "POSIX shell is unavailable")
+@pytest.mark.parametrize(
+    "flags", [["--skip-autostart"], ["--local", "--skip-autostart"], ["--local"]]
+)
+def test_posix_reads_the_flag_its_header_names(flags):
+    source = INSTALL_SH.read_text(encoding = "utf-8")
+    loop = _extract(r'for arg in "\$@"; do\n.*?\ndone\n', source)
+    result = subprocess.run(
+        ["sh", "-c", f'_SKIP_AUTOSTART=false\n{loop}printf "%s" "$_SKIP_AUTOSTART"', "sh", *flags],
+        check = True,
+        capture_output = True,
+        text = True,
+    )
+    assert result.stdout == str("--skip-autostart" in flags).lower()
+
+
 def test_posix_skip_autostart_bypasses_only_the_interactive_prompt():
     source = INSTALL_SH.read_text(encoding = "utf-8")
     gate = 'if [ "$_SKIP_AUTOSTART" != true ] && [ -t 1 ]; then'
@@ -107,6 +124,31 @@ def test_windows_skip_autostart_value_parsing_with_no_torch(value: str, expected
         env = env,
     )
     assert result.stdout.strip() == f"True {expected}"
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
+@pytest.mark.parametrize(
+    "flags", [["--skip-autostart"], ["--local", "--skip-autostart"], ["--local"]]
+)
+def test_windows_reads_the_flag_its_header_names(flags):
+    source = INSTALL_PS1.read_text(encoding = "utf-8")
+    loop = _extract(
+        r"for \(\$i = 0; \$i -lt \$argList\.Count; \$i\+\+\) \{.*?\n    \}\r?\n", source
+    )
+    given = ", ".join(f"'{flag}'" for flag in flags)
+    result = run_pwsh(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f'$SkipAutostart = $false; $argList = @({given}); {loop}; "$SkipAutostart"',
+        ],
+        check = True,
+        capture_output = True,
+        text = True,
+    )
+    assert result.stdout.strip() == str("--skip-autostart" in flags)
 
 
 def test_windows_skip_autostart_bypasses_only_the_interactive_prompt():

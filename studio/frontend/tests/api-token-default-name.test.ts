@@ -8,7 +8,6 @@ import { readSrc } from "./helpers/kit.ts";
 
 const form = readSrc("features/settings/components/create-key-form.tsx");
 
-// The helper as written in the form, run here without pulling React into the test.
 const helperSource = form.slice(
   form.indexOf("export function nextDefaultTokenNumber("),
   form.indexOf("\nexport function CreateKeyForm("),
@@ -26,7 +25,7 @@ test("an unnamed token takes the number after every New Token N in use", () => {
   assert.equal(nextDefaultTokenNumber([], NEW_TOKEN), 1);
   assert.equal(nextDefaultTokenNumber(["production", "ci"], NEW_TOKEN), 1);
   assert.equal(nextDefaultTokenNumber(["New Token 1", "New Token 2"], NEW_TOKEN), 3);
-  // A gap is not refilled: a revoked "New Token 2" never comes back as a new token's name.
+  // A gap is not refilled, so a revoked token's name never comes back.
   assert.equal(nextDefaultTokenNumber(["New Token 1", "New Token 3"], NEW_TOKEN), 4);
   assert.equal(nextDefaultTokenNumber(["New Token 12x", "my New Token 9"], NEW_TOKEN), 1);
 });

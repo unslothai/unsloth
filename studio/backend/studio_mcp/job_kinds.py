@@ -220,8 +220,7 @@ async def _read_recipe(
             f"{RECIPE_ROUTES}/jobs/{quote(job_id, safe = '')}/dataset",
             params = {"limit": rows, "offset": offset},
         )
-        # 404 while no rows are written yet, 422 when the job ended without any (its detail names host
-        # paths): the status still answers, without rows.
+        # 404: no rows yet; 422: job ended with none.
         page = None if response.status_code in (404, 422) else raise_for_route(response)
         if isinstance(page, dict):
             data_rows = [row for row in page.get("dataset") or [] if isinstance(row, dict)]
@@ -492,7 +491,22 @@ register(
         takes_id = False,
     )
 )
-register(Kind("load", read = _read_load, poll_after_s = 10))
+
+
+async def _cancel_load(caller: Caller, job_id: Optional[str], _save: bool) -> Stop:
+    stopped, message = await loading.cancel_load(caller, job_id or "")
+    return Stop(stopped, message, job_id)
+
+
+register(
+    Kind(
+        "load",
+        read = _read_load,
+        cancel = _cancel_load,
+        poll_after_s = 10,
+        needs_id = "the job_id load_model returned",
+    )
+)
 register(
     Kind(
         "download",

@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ownAnsweringModel } from "@/features/characters/answering-model";
+import { resolveCharacterTurn } from "@/features/characters/chat-runtime";
+import {
+  restoreDisplacedChatModel,
+  speakerModelRun,
+} from "@/features/characters/speaker-model-run";
 import {
   pinnedCheckpoint,
   servedCheckpoint,
 } from "@/features/hub/lib/model-identity";
+import { getLocale, translate } from "@/i18n";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../lib/sync-across-windows.ts";
@@ -12,7 +19,8 @@ import { getInferenceStatus, streamChatCompletions } from "./api/chat-api";
 import { isExternalModelId } from "./external-providers";
 import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { buildTitleRequest } from "./utils/chat-title";
+import { buildShortRequest } from "./utils/chat-title";
+import { type DraftPart, isTypedPart } from "./utils/pasted-text";
 
 export type PromptEnhanceOption = {
   id: string;
@@ -130,17 +138,49 @@ export const usePromptEnhanceRun = create<{ running: boolean }>(() => ({
 
 export class PromptEnhanceError extends Error {}
 
-/** External ids as is; a local one only while it is served. */
 async function enhanceModel(
   signal: AbortSignal,
+  threadId?: string | null,
 ): Promise<{ model: string; windowSized: boolean }> {
+  const chat = useChatRuntimeStore.getState();
+  const turn = await resolveCharacterTurn({
+    threadId: (threadId === undefined ? chat.activeThreadId : threadId) ?? undefined,
+    messages: [],
+  });
+  const solo = turn?.cast.length === 1 ? turn : null;
+  const own = solo && ownAnsweringModel(solo.cast[0], chat);
+  const speaking =
+    solo &&
+    (await speakerModelRun(solo, chat, signal, chat.reasoningEnabled, false));
+  if (!speaking) {
+    const { checkpoint } = chat.params;
+    await restoreDisplacedChatModel(
+      checkpoint,
+      isExternalModelId(checkpoint) ? null : (chat.activeGgufVariant ?? null),
+      signal,
+    );
+  }
   const { params, loadedModels, activeGgufVariant } =
-    useChatRuntimeStore.getState();
+    speaking?.runtime ?? chat;
   const picked = params.checkpoint;
   if (!picked) throw new PromptEnhanceError("Load a model first.");
-  if (isExternalModelId(picked)) return { model: picked, windowSized: false };
-  const served = servedCheckpoint(loadedModels, picked, activeGgufVariant);
-  const status = await getInferenceStatus(signal, served || undefined);
+  if (isExternalModelId(picked)) {
+    // A reply may fall back from a local model to a connection; a draft or a diff must not.
+    if (solo && own && !isExternalModelId(own.id)) {
+      throw new PromptEnhanceError(
+        translate(
+          "characters.speakerModel.fallbackTitle",
+          { name: solo.cast[0].name },
+          getLocale(),
+        ),
+      );
+    }
+    return { model: picked, windowSized: false };
+  }
+  const served =
+    speaking?.served ??
+    servedCheckpoint(loadedModels, picked, activeGgufVariant);
+  const status = speaking?.status ?? await getInferenceStatus(signal, served || undefined);
   if (!status.active_model || status.is_audio || status.is_diffusion) {
     throw new PromptEnhanceError("Load a chat model first.");
   }
@@ -183,14 +223,16 @@ export function visibleRewrite(raw: string): string {
   return close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
 }
 
-export async function enhancePrompt(
-  draft: string,
-  instruction: string,
+export async function askChatModel(
+  system: string,
+  prompt: string,
+  length: number,
   signal: AbortSignal,
   onText: (text: string) => void,
+  threadId?: string | null,
 ): Promise<string> {
-  const { model, windowSized } = await enhanceModel(signal);
-  const base = await buildTitleRequest(model, "", SYSTEM_PROMPT);
+  const { model, windowSized } = await enhanceModel(signal, threadId);
+  const base = await buildShortRequest(model, "", system);
   if (!base)
     throw new PromptEnhanceError("This model is not available right now.");
   let raw = "";
@@ -198,13 +240,10 @@ export async function enhancePrompt(
   const stream = streamChatCompletions(
     {
       ...base,
-      max_tokens: enhanceMaxTokens(windowSized, base.max_tokens, draft.length),
+      max_tokens: enhanceMaxTokens(windowSized, base.max_tokens, length),
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        {
-          role: "user",
-          content: `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
-        },
+        { role: "system", content: system },
+        { role: "user", content: prompt },
       ],
     },
     signal,
@@ -224,6 +263,78 @@ export async function enhancePrompt(
     throw new PromptEnhanceError("The rewrite was cut off before it finished.");
   }
   return result;
+}
+
+const ATTACHED_NOTE =
+  "The draft is a request about a text that stays attached. Rewrite the request, in the language it is written in. Do not write what it asks for.";
+const PLACEHOLDER_NOTE =
+  "[pasted text 1] and the like in the draft stand for texts the user pasted there. Keep each in its place. Rewrite only the words around them, in the language they are written in, and do not write what they ask for.";
+
+export function enhancePrompt(
+  draft: string,
+  instruction: string,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+  {
+    system = SYSTEM_PROMPT,
+    note = "",
+    threadId,
+  }: { system?: string; note?: string; threadId?: string | null } = {},
+): Promise<string> {
+  return askChatModel(
+    system,
+    `${note}Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
+    draft.length,
+    signal,
+    onText,
+    threadId,
+  );
+}
+
+export async function enhanceTyped(
+  parts: readonly DraftPart[],
+  instruction: string,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+  threadId?: string | null,
+): Promise<string> {
+  const typed = parts.filter(isTypedPart);
+  const pastes = parts.filter((part) => part.pasted);
+  if (typed.length === 1 && parts.every((part) => part.pasted || part === typed[0] || !part.text.trim())) {
+    const own = typed[0].text.trim();
+    const inPlace = (rewrite: string) =>
+      parts.map((part) => (part === typed[0] ? part.text.replace(own, () => rewrite) : part.text)).join("");
+    return inPlace(
+      await enhancePrompt(own, instruction, signal, (text) => onText(inPlace(text)), {
+        system: `${SYSTEM_PROMPT} ${ATTACHED_NOTE}`,
+        threadId,
+      }),
+    );
+  }
+  // An earlier rewrite may have left such names in the typed text.
+  const taken = typed.flatMap(({ text }) => [...text.matchAll(/\[pasted text (\d+)\]/g)].map((match) => Number(match[1])));
+  const first = Math.max(0, ...taken) + 1;
+  const placeholders = pastes.map((_, index) => `[pasted text ${first + index}]`);
+  const draft = parts.map((part) => (part.pasted ? placeholders[pastes.indexOf(part)] : part.text)).join("");
+  // A paste that began its line does so again: text or an indent before it would shift only its first line.
+  const fill = (text: string) =>
+    text.replace(/([^\S\n]*)(\[pasted text \d+\])/g, (found, space, name, at) => {
+      const paste = pastes[placeholders.indexOf(name)];
+      if (!paste) return found;
+      const indent = /(?:^|\n)([^\S\n]*)$/.exec(draft.slice(0, draft.indexOf(name)))?.[1];
+      if (indent === undefined) return space + paste.text;
+      return (at === 0 || text[at - 1] === "\n" ? "" : "\n") + indent + paste.text;
+    });
+  const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
+    note: `${PLACEHOLDER_NOTE}\n\n`,
+    threadId,
+  });
+  const endsLine = (text: string, placeholder: string) => /^[^\S\n]*(\n|$)/.test(text.slice(text.indexOf(placeholder) + placeholder.length));
+  const kept = (rewrite.match(/\[pasted text \d+\]/g) ?? []).filter((name) => placeholders.includes(name));
+  return kept.join() === placeholders.join() &&
+    placeholders.every((placeholder) => endsLine(rewrite, placeholder) || !endsLine(draft, placeholder))
+    ? fill(rewrite)
+    : [rewrite, ...pastes.map(({ text }, index) => `${placeholders[index]}\n${text}`)].join("\n\n");
 }
 
 /** Small models sometimes echo the <draft> wrapper back. */

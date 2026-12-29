@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio UI chat streams that outlive their connection: the reply keeps generating into memory
-and the tab reattaches by byte offset. Nothing is persisted; only Stop or logout end the reply."""
+"""Chat replies outlive the connection in memory only; only Stop or logout end them."""
 
 from __future__ import annotations
 
 import asyncio
 import re
 import time
+from contextvars import ContextVar
 from typing import AsyncIterator, Optional
 
 from starlette.responses import StreamingResponse
@@ -27,7 +27,18 @@ ENDED = object()
 
 
 class _Stream:
-    __slots__ = ("owner", "data", "base", "done", "changed", "task", "finished_at", "cancelled")
+    __slots__ = (
+        "owner",
+        "data",
+        "base",
+        "done",
+        "changed",
+        "task",
+        "finished_at",
+        "cancelled",
+        "readers",
+        "left_at",
+    )
 
     def __init__(self, owner: tuple[str, str]) -> None:
         self.owner = owner
@@ -38,6 +49,8 @@ class _Stream:
         self.task: Optional[asyncio.Task] = None
         self.finished_at = 0.0
         self.cancelled = False
+        self.readers = 0
+        self.left_at = time.monotonic()
 
     @property
     def end(self) -> int:
@@ -67,6 +80,7 @@ class _Stream:
 
 
 _STREAMS: dict[str, _Stream] = {}
+_CURRENT: ContextVar[Optional[str]] = ContextVar("unsloth_resumable_stream", default = None)
 
 
 def valid_id(stream_id: object) -> bool:
@@ -83,14 +97,23 @@ def _sweep() -> None:
 
 
 def reserve(stream_id: object, owner: tuple[str, str]) -> bool:
-    """False for a malformed or taken id or a full table: the caller keeps cancel-on-disconnect."""
+    """On False the caller keeps cancel-on-disconnect."""
     if not valid_id(stream_id):
         return False
     _sweep()
     if stream_id in _STREAMS or sum(not s.done for s in _STREAMS.values()) >= _MAX_LIVE:
         return False
     _STREAMS[stream_id] = _Stream(owner)
+    _CURRENT.set(stream_id)
     return True
+
+
+def unread_s() -> float:
+    """How long nobody has read the reply that this context generates; 0 for any other reply."""
+    stream = _STREAMS.get(_CURRENT.get() or "")
+    if stream is None or stream.readers:
+        return 0.0
+    return time.monotonic() - stream.left_at
 
 
 def release(stream_id: Optional[str]) -> None:
@@ -136,15 +159,20 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None
 
 
 async def _follow(stream: _Stream, offset: int) -> AsyncIterator[bytes]:
-    while offset >= stream.base:
-        if offset < stream.end:
-            chunk = bytes(stream.data[offset - stream.base :])
-            offset += len(chunk)
-            yield chunk
-        elif stream.done:
-            return
-        else:
-            await stream.changed.wait()
+    stream.readers += 1
+    try:
+        while offset >= stream.base:
+            if offset < stream.end:
+                chunk = bytes(stream.data[offset - stream.base :])
+                offset += len(chunk)
+                yield chunk
+            elif stream.done:
+                return
+            else:
+                await stream.changed.wait()
+    finally:
+        stream.readers -= 1
+        stream.left_at = time.monotonic()
 
 
 def wrap(
@@ -152,7 +180,6 @@ def wrap(
     response,
     scope = None,
 ):
-    """Drive a reserved stream's body independently of its connection; anything else passes through."""
     if stream_id is None:
         return response
     if not isinstance(response, StreamingResponse):
@@ -170,12 +197,16 @@ def wrap(
         activity.start_admitted()
         llama_keepwarm.transfer_request_count(scope)
     stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
-    response.body_iterator = _follow(stream, 0)
-    return response
+    # Of its own class: the chat routes' responses notice a closed connection only at the next chunk.
+    follower = StreamingResponse(
+        _follow(stream, 0), status_code = response.status_code, background = response.background
+    )
+    follower.raw_headers = response.raw_headers
+    return follower
 
 
 def resume(stream_id: str, owner: tuple[str, str], offset: int):
-    """A follower from ``offset``, ENDED if read to its end, or None if unknown or no longer kept."""
+    """Returns a follower from offset, ENDED if the stream was read to its end, or None if unknown or not kept."""
     _sweep()
     stream = _STREAMS.get(stream_id)
     if stream is None or stream.owner != owner or not stream.base <= offset <= stream.end:

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HiDream grouped MoE (diffusion_regional_compile): each routed expert runs only on its own tokens through
-torch._grouped_mm (static shapes, device offsets). CPU here (torch._grouped_mm has a CPU kernel): the gate is opened by
-hand. The grouped result equals per-token expert math summed in the dense path's order (fp32: to 1e-6; bf16: rounding),
-traces fullgraph with no break, and every non-plain expert (LoRA, quantized subclass, hooks, fp32) keeps the dense
-path."""
-
 from __future__ import annotations
 
 import sys
@@ -42,9 +36,8 @@ def _route(n = 37, seed = 1):
 
 
 def _reference(m, x, idx, w):
-    """Per token: its two experts, each weighted, summed lower expert index first (the dense path's order)."""
     idx2, w2 = idx.view(-1, 2), w.view(-1, 2).to(x.dtype)
-    outs = torch.stack([e(x) for e in m.experts])  # [E, N, D]
+    outs = torch.stack([e(x) for e in m.experts])
     rows = torch.arange(x.shape[0])
     a = outs[idx2[:, 0], rows] * w2[:, :1]
     b = outs[idx2[:, 1], rows] * w2[:, 1:]
@@ -57,7 +50,6 @@ def _reference(m, x, idx, w):
 def opened(monkeypatch):
     monkeypatch.setattr(rc, "_grouped_supported", lambda *a: True)
     monkeypatch.delenv(rc.GROUPED_MOE_ENV, raising = False)
-    # CPU tensors: open the device / dtype part of the gate, keep the expert checks
     monkeypatch.setattr(
         rc,
         "_grouped_ready",
@@ -70,7 +62,6 @@ def opened(monkeypatch):
 def test_grouped_matches_per_token_math(opened, dtype, tol):
     m = _moe(dtype)
     if dtype is torch.float32:
-        # the plain-expert gate is bf16 only; fp32 checks the math itself
         out_fn = lambda x, i, w: rc._moe_infer_grouped(m, x, i, w)  # noqa: SLF001
     else:
         m.__dict__[rc._GROUPED_ATTR] = True  # noqa: SLF001
@@ -167,7 +158,6 @@ def test_whole_tiny_hidream_matches_dense(opened):
 
 
 def test_a_grouped_mm_that_raises_keeps_the_dense_experts(monkeypatch):
-    """torch 2.8 ships torch._grouped_mm but raises off sm90: the probe must turn the grouped path off."""
     import core.inference.diffusion_regional_compile as rc
 
     def boom(*a, **k):
@@ -197,4 +187,4 @@ def test_the_probe_touches_only_the_denoisers_card(monkeypatch):
     probed = []
     monkeypatch.setattr(rc, "_grouped_runs", lambda i: probed.append(i) or True)
     assert rc._grouped_supported(torch.nn.Linear(2, 2)) is True  # noqa: SLF001
-    assert probed == [3]  # a CPU-resident model: the current card only, never all eight
+    assert probed == [3]

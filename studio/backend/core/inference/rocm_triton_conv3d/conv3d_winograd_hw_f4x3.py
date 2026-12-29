@@ -3,7 +3,8 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/_triton_kernels/conv/conv3d_winograd_hw_f4x3.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: import paths only.
+# Changes: import paths; the spatial sizes are runtime arguments and row0 starts a strip of tile rows; one
+# batch item and no depth padding per launch, so a row of M reads its three rows of V at a fixed distance, without masks.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -29,21 +30,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""2.5D Winograd for 3x3x3 conv3d: F(4x4, 3x3) on the (H, W) plane with the
-depth axis handled as a direct 3-tap reduction.
-
-Pipeline (NCDHW, stride=1, pad, dilation=1):
-  1. input transform  : V[36, N*D*T_hw, C_pad] = Bᵀ d B on every input (H,W)
-                         plane of every input depth slice
-  2. batched GEMM      : M[36, N*OD*T_hw, K] = Σ_t Σ_c U[t] · V(depth-shifted),
-                         reducing over the 3 depth taps (id = od - pad_d + t,
-                         masked to [0, D)) and channels
-  3. output transform  : Y[N, K, OD, P, Q] = Aᵀ M A + bias/act per (n, od, tile)
-
-Winograd runs only on H,W (large dims); depth stays a direct fp32 sum, so the
-numerical amplification is the 2D F(4,3) level (~361x), not cubed. The 2D
-input and output transforms are shared with Conv2D.
-"""
+"""Winograd F(4x4, 3x3) on (H, W) only: depth is a direct 3-tap sum, so error growth stays 2D."""
 
 import triton
 import triton.language as tl
@@ -60,96 +47,72 @@ def _config_name(name_3d, fallback):
     return name_3d if has_conv_config(name_3d) else fallback
 
 
-def _get_config_input(
-    shape_key = None,
-    M = None,
-    variants = (),
-):
-    name = _config_name("CONV3D-WINO-HW-F4X3-INPUT", "CONV-WINO-F4X3-INPUT")
-    return get_conv_config(name, shape_key = shape_key, M = M, variants = variants)
+def _get_config_input():
+    return get_conv_config(_config_name("CONV3D-WINO-HW-F4X3-INPUT", "CONV-WINO-F4X3-INPUT"))
 
 
-def _get_config_gemm(shape_key = None, M = None):
-    name = _config_name("CONV3D-WINO-HW-F4X3-GEMM", "CONV-WINO-F4X3-GEMM")
-    return get_conv_config(name, shape_key = shape_key, M = M)
+def _get_config_gemm():
+    return get_conv_config(_config_name("CONV3D-WINO-HW-F4X3-GEMM", "CONV-WINO-F4X3-GEMM"))
 
 
-def _get_config_output(shape_key = None, M = None):
-    name = _config_name("CONV3D-WINO-HW-F4X3-OUTPUT", "CONV-WINO-F4X3-OUTPUT")
-    return get_conv_config(name, shape_key = shape_key, M = M)
+def _get_config_output():
+    return get_conv_config(_config_name("CONV3D-WINO-HW-F4X3-OUTPUT", "CONV-WINO-F4X3-OUTPUT"))
 
 
 _winograd_hw_f4x3_input_transform_kernel_repr = make_kernel_repr(
-    "_winograd_hw_f4x3_input_transform_kernel", ["BLOCK_C", "CBLOCKED"]
+    "_winograd_hw_f4x3_input_transform_kernel", ["BLOCK_T", "BLOCK_C"]
 )
 _winograd_hw_f4x3_batched_gemm_kernel_repr = make_kernel_repr(
     "_winograd_hw_f4x3_batched_gemm_kernel",
-    ["BLOCK_M", "BLOCK_N", "BLOCK_K", "GROUP_SIZE_M"],
+    ["TAPS", "BLOCK_M", "BLOCK_N", "BLOCK_K", "GROUP_SIZE_M"],
 )
 _winograd_hw_f4x3_output_transform_kernel_repr = make_kernel_repr(
     "_winograd_hw_f4x3_output_transform_kernel",
-    ["BLOCK_K", "HAS_BIAS", "ACTIVATION"],
+    ["BLOCK_T", "BLOCK_K", "HAS_BIAS", "ACTIVATION"],
 )
 
 
-@triton.jit(repr = _winograd_hw_f4x3_input_transform_kernel_repr)
+@triton.jit(
+    repr = _winograd_hw_f4x3_input_transform_kernel_repr,
+    do_not_specialize = ["D", "H", "W_in", "T_hw", "tile_W", "T_v", "row0"],
+)
 def _winograd_hw_f4x3_input_transform_kernel(
     X,
     V,
-    N,
     C: tl.constexpr,
     C_pad: tl.constexpr,
-    D: tl.constexpr,
-    H: tl.constexpr,
-    W_in: tl.constexpr,
-    tile_H: tl.constexpr,
-    tile_W: tl.constexpr,
-    T_v: tl.constexpr,
+    D,
+    H,
+    W_in,
+    T_hw,
+    tile_W,
+    T_v,
+    row0,
     pad_h,
     pad_w,
+    BLOCK_T: tl.constexpr,
     BLOCK_C: tl.constexpr,
-    Cb: tl.constexpr,
-    CBLOCKED: tl.constexpr,
 ):
-    """Apply BᵀdB to every (n, d) input plane."""
-    if CBLOCKED:
-        # X: NCDHWc [N, C_blocks, D, H, W_in, Cb]
-        stride_x_w: tl.constexpr = Cb
-        stride_x_h: tl.constexpr = W_in * Cb
-        stride_x_d: tl.constexpr = H * W_in * Cb
-        stride_x_cblock: tl.constexpr = D * H * W_in * Cb
-        stride_x_n: tl.constexpr = (C_pad // Cb) * D * H * W_in * Cb
-    else:
-        # X: NCDHW [N, C, D, H, W_in]
-        stride_x_w: tl.constexpr = 1
-        stride_x_h: tl.constexpr = W_in
-        stride_x_d: tl.constexpr = H * W_in
-        stride_x_c: tl.constexpr = D * H * W_in
-        stride_x_n: tl.constexpr = C * D * H * W_in
+    stride_x_w: tl.constexpr = 1
+    stride_x_h = W_in
+    stride_x_d = H * W_in
+    stride_x_c = D * H * W_in
 
-    tile_idx = tl.program_id(0)
+    pid = tl.program_id(0)
     c_block = tl.program_id(1)
+    d = tl.program_id(2)
+    blocks = tl.cdiv(tile_W, BLOCK_T)
+    th = pid // blocks
+    tw = (pid % blocks * BLOCK_T + tl.arange(0, BLOCK_T))[:, None]
+    tile_idx = d * T_hw + th * tile_W + tw
 
-    dtw = D * tile_H * tile_W
-    n = tile_idx // dtw
-    rem = tile_idx % dtw
-    d = rem // (tile_H * tile_W)
-    rem2 = rem % (tile_H * tile_W)
-    th = rem2 // tile_W
-    tw = rem2 % tile_W
-
-    h_start = th * 4 - pad_h
+    h_start = (row0 + th) * 4 - pad_h
     w_start = tw * 4 - pad_w
 
-    offs_c = c_block * BLOCK_C + tl.arange(0, BLOCK_C)
+    offs_c = (c_block * BLOCK_C + tl.arange(0, BLOCK_C))[None, :]
     c_mask = offs_c < C
 
-    if CBLOCKED:
-        cblock_idx = offs_c // Cb
-        c_local = offs_c % Cb
-        base = X + n * stride_x_n + d * stride_x_d + cblock_idx * stride_x_cblock + c_local
-    else:
-        base = X + n * stride_x_n + d * stride_x_d + offs_c * stride_x_c
+    base = X + d * stride_x_d + offs_c * stride_x_c
 
     _winograd_f4x3_input_transform(
         X,
@@ -158,7 +121,7 @@ def _winograd_hw_f4x3_input_transform_kernel(
         tile_idx,
         offs_c,
         c_mask,
-        n < N,
+        tw < tile_W,
         h_start,
         w_start,
         H,
@@ -167,41 +130,42 @@ def _winograd_hw_f4x3_input_transform_kernel(
         T_v,
         stride_x_h,
         stride_x_w,
+        BLOCK_T,
         BLOCK_C,
     )
 
 
-@triton.jit(repr = _winograd_hw_f4x3_batched_gemm_kernel_repr)
+@triton.jit(
+    repr = _winograd_hw_f4x3_batched_gemm_kernel_repr,
+    do_not_specialize = ["T_hw", "T_v", "T_out"],
+)
 def _winograd_hw_f4x3_batched_gemm_kernel(
     V,
     U,
     M_out,
-    N,
-    D: tl.constexpr,
-    OD: tl.constexpr,
-    T_hw: tl.constexpr,
-    T_v: tl.constexpr,
-    T_out: tl.constexpr,
+    T_hw,
+    T_v,
+    T_out,
     K_out: tl.constexpr,
     C_pad: tl.constexpr,
-    pad_d,
+    TAPS: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
     GROUP_SIZE_M: tl.constexpr,
 ):
-    """Reduce the three depth taps with a batched GEMM for each transform."""
-    # V: [36, T_v, C_pad]; U: [3, 36, K_out, C_pad]; M: [36, T_out, K_out]
+    # V: [36, T_v, C_pad]; U: [TAPS, 36, K_pad, C_pad]; M: [36, T_out, K_out]
+    K_pad: tl.constexpr = (K_out + BLOCK_N - 1) // BLOCK_N * BLOCK_N
     stride_v_c: tl.constexpr = 1
     stride_v_tile: tl.constexpr = C_pad
-    stride_v_alpha: tl.constexpr = T_v * C_pad
+    stride_v_alpha = T_v * C_pad
     stride_u_c: tl.constexpr = 1
     stride_u_k: tl.constexpr = C_pad
-    stride_u_alpha: tl.constexpr = K_out * C_pad
-    stride_u_tap: tl.constexpr = 36 * K_out * C_pad
+    stride_u_alpha: tl.constexpr = K_pad * C_pad
+    stride_u_tap: tl.constexpr = 36 * K_pad * C_pad
     stride_m_k: tl.constexpr = 1
     stride_m_tile: tl.constexpr = K_out
-    stride_m_alpha: tl.constexpr = T_out * K_out
+    stride_m_alpha = T_out * K_out
 
     pid = tl.program_id(0)
     alpha = tl.program_id(1)
@@ -219,29 +183,23 @@ def _winograd_hw_f4x3_batched_gemm_kernel(
     offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
     offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
     offs_k = tl.arange(0, BLOCK_K)
-
-    tile = offs_m % T_hw
-    od = (offs_m // T_hw) % OD
-    n = offs_m // (OD * T_hw)
+    # Loads need no mask: V ends in BLOCK_M spare rows, U is padded to whole blocks, and the store drops what is past the end.
 
     v_alpha = V + alpha * stride_v_alpha
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
 
-    for t in tl.static_range(3):
-        id_ = od - pad_d + t
-        row_valid = (id_ >= 0) & (id_ < D) & (offs_m < T_out)
-        v_row = n * (D * T_hw) + id_ * T_hw + tile
+    for t in tl.static_range(TAPS):
+        v_base = v_alpha + t * T_hw * stride_v_tile
         u_base = U + t * stride_u_tap + alpha * stride_u_alpha
 
         for k0 in range(0, C_pad, BLOCK_K):
             k_offs = k0 + offs_k
-            k_in = k_offs[None, :] < C_pad
 
-            v_ptrs = v_alpha + v_row[:, None] * stride_v_tile + k_offs[None, :] * stride_v_c
-            v_tile = tl.load(v_ptrs, mask = row_valid[:, None] & k_in, other = 0.0)
+            v_ptrs = v_base + offs_m[:, None] * stride_v_tile + k_offs[None, :] * stride_v_c
+            v_tile = tl.load(v_ptrs)
 
             u_ptrs = u_base + offs_n[:, None] * stride_u_k + k_offs[None, :] * stride_u_c
-            u_tile = tl.load(u_ptrs, mask = (offs_n[:, None] < K_out) & k_in, other = 0.0)
+            u_tile = tl.load(u_ptrs)
 
             acc = tl.dot(v_tile, tl.trans(u_tile), acc = acc)
 
@@ -255,51 +213,50 @@ def _winograd_hw_f4x3_batched_gemm_kernel(
     tl.store(m_ptrs, acc, mask = m_mask)
 
 
-@triton.jit(repr = _winograd_hw_f4x3_output_transform_kernel_repr)
+@triton.jit(
+    repr = _winograd_hw_f4x3_output_transform_kernel_repr,
+    do_not_specialize = ["OD", "P", "Q", "T_hw", "tile_W", "T_out", "row0"],
+)
 def _winograd_hw_f4x3_output_transform_kernel(
     M_in,
     BIAS,
     Y,
-    N,
     K_out: tl.constexpr,
-    OD: tl.constexpr,
-    P: tl.constexpr,
-    Q: tl.constexpr,
-    tile_H: tl.constexpr,
-    tile_W: tl.constexpr,
-    T_out: tl.constexpr,
+    OD,
+    P,
+    Q,
+    T_hw,
+    tile_W,
+    T_out,
+    row0,
+    BLOCK_T: tl.constexpr,
     BLOCK_K: tl.constexpr,
     HAS_BIAS: tl.constexpr,
     ACTIVATION: tl.constexpr,
 ):
-    """Apply AᵀMA with bias and activation to every output tile."""
     stride_m_tile: tl.constexpr = K_out
-    stride_m_alpha: tl.constexpr = T_out * K_out
+    stride_m_alpha = T_out * K_out
     # Y: NCDHW [N, K_out, OD, P, Q]
     stride_y_q: tl.constexpr = 1
-    stride_y_p: tl.constexpr = Q
-    stride_y_o: tl.constexpr = P * Q
-    stride_y_k: tl.constexpr = OD * P * Q
-    stride_y_n: tl.constexpr = K_out * OD * P * Q
+    stride_y_p = Q
+    stride_y_o = P * Q
+    stride_y_k = OD * P * Q
 
-    tile_idx = tl.program_id(0)
+    pid = tl.program_id(0)
     k_block = tl.program_id(1)
+    od = tl.program_id(2)
+    blocks = tl.cdiv(tile_W, BLOCK_T)
+    th = pid // blocks
+    tw = (pid % blocks * BLOCK_T + tl.arange(0, BLOCK_T))[:, None]
+    tile_idx = od * T_hw + th * tile_W + tw
 
-    otw = OD * tile_H * tile_W
-    n = tile_idx // otw
-    rem = tile_idx % otw
-    od = rem // (tile_H * tile_W)
-    rem2 = rem % (tile_H * tile_W)
-    th = rem2 // tile_W
-    tw = rem2 % tile_W
-
-    p_start = th * 4
+    p_start = (row0 + th) * 4
     q_start = tw * 4
 
-    offs_k = k_block * BLOCK_K + tl.arange(0, BLOCK_K)
+    offs_k = (k_block * BLOCK_K + tl.arange(0, BLOCK_K))[None, :]
     k_mask = offs_k < K_out
     m_base = M_in + tile_idx * stride_m_tile + offs_k
-    y_base = Y + n * stride_y_n + od * stride_y_o + offs_k * stride_y_k
+    y_base = Y + od * stride_y_o + offs_k * stride_y_k
 
     _winograd_f4x3_output_transform(
         BIAS,
@@ -307,7 +264,7 @@ def _winograd_hw_f4x3_output_transform_kernel(
         y_base,
         offs_k,
         k_mask,
-        n < N,
+        tw < tile_W,
         p_start,
         q_start,
         P,

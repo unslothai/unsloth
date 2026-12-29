@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Module-scope imports stay lean since every launch loads them; filelock alone pulls in asyncio."""
+"""Every launch loads these modules, and filelock alone pulls in asyncio."""
 
 import subprocess
 import sys
@@ -43,12 +43,10 @@ def _modules_after_importing(statement: str) -> set[str]:
     ids = ["prebuilt_core", "install_llama_prebuilt"],
 )
 def test_importing_an_installer_does_not_load_the_download_stack(statement):
-    """A marker read, a health check or a `--help` must not pay for filelock."""
     assert _modules_after_importing(statement) == set()
 
 
 def test_the_lock_still_uses_filelock_when_it_is_installed():
-    """Deferred, not dropped: the real lock is what makes concurrent installs safe."""
     sys.path.insert(0, str(STUDIO_DIR))
     import prebuilt_core
 
@@ -59,7 +57,6 @@ def test_the_lock_still_uses_filelock_when_it_is_installed():
 
 
 def test_a_missing_filelock_still_answers_with_the_pid_fallback(tmp_path, monkeypatch):
-    """The ImportError arm, through install_lock: the point is that it still locks."""
     sys.path.insert(0, str(STUDIO_DIR))
     import prebuilt_core
 
@@ -71,7 +68,6 @@ def test_a_missing_filelock_still_answers_with_the_pid_fallback(tmp_path, monkey
 
 
 def test_the_verdict_is_cached_so_a_missing_filelock_is_not_reimported(monkeypatch):
-    """An ImportError is not cheap to repeat, and install_lock is called per install."""
     sys.path.insert(0, str(STUDIO_DIR))
     import prebuilt_core
 
@@ -79,8 +75,6 @@ def test_the_verdict_is_cached_so_a_missing_filelock_is_not_reimported(monkeypat
     monkeypatch.delitem(sys.modules, "filelock", raising = False)
 
     class CountingBlocker:
-        """Refuses filelock and counts how many times it was asked."""
-
         def __init__(self):
             self.calls = 0
 
@@ -100,5 +94,4 @@ def test_the_verdict_is_cached_so_a_missing_filelock_is_not_reimported(monkeypat
 
     assert prebuilt_core.filelock_classes() == (None, None)
     assert prebuilt_core.filelock_classes() == (None, None)
-    # Twice asked, once attempted: the second call read the cache.
     assert blocker.calls == 1, blocker.calls

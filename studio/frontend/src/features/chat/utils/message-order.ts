@@ -29,7 +29,6 @@ export function createParentResolver(): (
   };
 }
 
-// assistant-ui import requires parents first, even when edited timestamps place replies earlier.
 export function orderParentsFirst<
   T extends {
     id: string;
@@ -61,6 +60,26 @@ export function orderParentsFirst<
     }
   }
   return ordered;
+}
+
+/** assistant-ui rejects lost or looping parents. */
+export function relinkLostParents<T extends ParentLinkedMessage>(messages: T[]): T[] {
+  const placed = new Set<string>();
+  const standIns = new Map<string, string | null>();
+  const relinked = new Map<string, string | null>();
+  let previousId: string | null = null;
+  for (const { id, parentId } of orderParentsFirst(messages)) {
+    if (parentId != null && !placed.has(parentId)) {
+      if (!standIns.has(parentId)) standIns.set(parentId, previousId);
+      relinked.set(id, standIns.get(parentId) ?? null);
+    }
+    placed.add(id);
+    previousId = id;
+  }
+  if (relinked.size === 0) return messages;
+  return messages.map((message) =>
+    relinked.has(message.id) ? { ...message, parentId: relinked.get(message.id) } : message,
+  );
 }
 
 export function compareStoredMessages(
@@ -95,7 +114,7 @@ export function orderBySelectedBranch<T extends ParentLinkedMessage>(
 
   const chain: T[] = [];
   const seen = new Set<string>();
-  // undefined follows the newest message; null is a live branch with nothing saved yet.
+  // undefined follows the newest message; null is an unsaved live branch.
   let currentId: string | null =
     headId === undefined ? (sorted.at(-1)?.id ?? null) : headId;
   while (currentId != null && !seen.has(currentId)) {
@@ -110,7 +129,7 @@ export function orderBySelectedBranch<T extends ParentLinkedMessage>(
   return chain.reverse();
 }
 
-// remote turns can extend a saved head; use the newest leaf because assistant-ui drops descendants.
+// Use the newest leaf under the saved head: assistant-ui drops descendants.
 export function resolveSavedBranchHead<T extends ParentLinkedMessage>(
   messages: T[],
   savedHeadId: string | null | undefined,
@@ -118,7 +137,7 @@ export function resolveSavedBranchHead<T extends ParentLinkedMessage>(
 ): string | undefined {
   if (!savedHeadId) return undefined;
   const sorted = messages.slice().sort(compareStoredMessages);
-  // Runtime links are already normalized; legacy inference would chain sibling roots.
+  // Legacy inference would chain sibling roots.
   const resolveParent = options.explicitParents
     ? (message: T) => message.parentId ?? null
     : createParentResolver();
@@ -152,7 +171,6 @@ export function resolveSavedBranchHead<T extends ParentLinkedMessage>(
   return headId;
 }
 
-// follow the newest parent chain because response slots can predate the next user message.
 export function orderByParentChain<T extends ParentLinkedMessage>(
   messages: T[],
   options: { includeSiblings?: boolean; headId?: string | null } = {},

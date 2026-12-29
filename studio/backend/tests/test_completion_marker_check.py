@@ -85,9 +85,11 @@ def test_family_markers_train_replies_and_end_of_turn_only(name):
 
     probe = build_marker_probe(tokenizer, tokenizer)
     assert probe is not None and probe["eot"]
-    chosen = calls[0]
     assert (
-        marker_problems(tokenizer, probe, chosen["instruction_part"], chosen["response_part"]) == []
+        marker_problems(
+            tokenizer, probe, calls[0].get("instruction_part"), calls[0].get("response_part")
+        )
+        == []
     )
 
     text, trained = _trained_text(tokenizer, trainer.mask)
@@ -102,7 +104,7 @@ def test_family_markers_train_replies_and_end_of_turn_only(name):
 
 
 def test_inkling_content_tag_is_dropped_from_corrected_auto_markers():
-    # unsloth_zoo 2026.11.13 auto-detection, which stops at the role token but keeps <|content_text|>.
+    # unsloth_zoo 2026.11.13 auto-detection stops at the role token but keeps <|content_text|>.
     fixed = ("<|message_user|><|content_text|>", "<|message_model|><|content_text|>")
     calls, notes, _ = _run(family_tokenizer(INKLING), INKLING, detect_fn = lambda p: fixed)
     assert calls == [ROLE_TOKENS]
@@ -135,7 +137,6 @@ def test_inkling_role_tokens_keep_reasoning_trained():
 
 
 def test_gpt_oss_glued_auto_markers_fall_back_to_correct_markers():
-    """Fails on main: the glued pair masked every non-final <|end|>, silently."""
     name = "unsloth/gpt-oss-20b"
     tokenizer = family_tokenizer(name)
     calls, notes, trainer = _run(tokenizer, name, detect_fn = lambda p: GPT_OSS_GLUED)
@@ -165,13 +166,40 @@ def test_unknown_template_with_glued_detection_gets_template_markers():
     assert trained.count("<|close|><|stop|>") == 3 and "question" not in trained
 
 
-def test_no_verified_pair_keeps_previous_choice_with_warning():
+def test_harmony_trains_assistant_call_and_answer_but_not_result(monkeypatch):
+    import sys
+    from core.training.token_preview_worker import _mask
+
+    tokenizer = family_tokenizer("unsloth/gpt-oss-20b")
+    tokenizer.add_tokens(["<|call|>"], special_tokens = True)
+    _, _, trainer = _run(tokenizer, "org/renamed")
+    call = {"type": "function", "function": {"name": "lookup", "arguments": {"id": 72}}}
+    text, trained = _trained_text(
+        tokenizer,
+        trainer.mask,
+        [
+            {"role": "user", "content": "My question"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "content": "External result"},
+            {"role": "assistant", "content": "My answer"},
+        ],
+    )
+    assert "72}<|call|>" in trained and "My answer<|return|>" in trained
+    assert "External result" not in trained and "My question" not in trained
+    monkeypatch.setitem(sys.modules, "unsloth.chat_templates", zoo)
+    batch = {"input_ids": [tokenizer(text, add_special_tokens = False)["input_ids"]]}
+    labels, info = _mask(tokenizer, "org/renamed", batch)
+    assert labels == trainer.mask(batch)["labels"]
+    assert (info["instruction_part"], info["response_part"]) == zoo.get_chat_template_parts(
+        tokenizer
+    )
+
+
+def test_roleless_chat_template_stops_when_no_pair_passes():
     template = "{% for m in messages %}<|msg|>{{ m.content }}<|end|>{% endfor %}"
     tokenizer = byte_level_tokenizer(template, ["<|msg|>", "<|end|>"], eos_token = "<|end|>")
-    calls, notes, _ = _run(tokenizer, "org/roleless", detect_fn = lambda p: ("<|msg|>", "<|end|>"))
-
-    assert calls == [{"instruction_part": "<|msg|>", "response_part": "<|end|>"}]
-    assert any("no marker pair passed" in w for w in _objective_warnings(notes))
+    with pytest.raises(ValueError, match = "no marker pair passed"):
+        _run(tokenizer, "org/roleless", detect_fn = lambda p: ("<|msg|>", "<|end|>"))
 
 
 def test_unrenderable_template_skips_the_check():
@@ -216,7 +244,7 @@ def test_end_of_turn_sharing_a_prefix_with_the_next_role_token_is_not_flagged():
 
 
 def _inkling_gguf_tokenizer():
-    # The Inkling 2 GGUF ships its template without a generation prompt: the model writes the header.
+    # The Inkling 2 GGUF template has no generation prompt: the model writes the header.
     tokenizer = family_tokenizer(INKLING)
     template = tokenizer.chat_template
     tail = '{%- if add_generation_prompt -%}\n    {{- "<|message_model|>" -}}\n{%- endif -%}'
@@ -273,14 +301,12 @@ def _inkling_gguf_labels(
     ],
 )
 def test_inkling_gguf_template_trains_the_reply_header_the_model_emits(detected):
-    """Fails before the fix: the prompt ends at the user's <|end_message|>, the header after it
-    was masked, so the only trained transition out of <|end_message|> was end-of-sequence."""
+    """The reply header must be trained, or <|end_message|> only ever leads to end-of-sequence."""
     tokenizer, ids, labels, prompt, prompt_len, calls, notes = _inkling_gguf_labels(
         lambda p: detected
     )
     assert prompt.endswith("<|end_message|>")
     assert ids[prompt_len] == tokenizer.convert_tokens_to_ids("<|message_model|>")
-    # The first token generated at inference is trained, and so is everything after it.
     assert all(label == token for token, label in zip(ids[prompt_len:], labels[prompt_len:]))
     assert all(label == -100 for label in labels[:prompt_len])
     assert any("no generation prompt" in message for _, message in notes)
@@ -319,7 +345,7 @@ _AUTO_PAIR = ("<|message_user|><|content_text|>", "<|message_model|><|content_te
 def test_inkling_gguf_template_trains_the_first_token_of_reasoning_and_tool_replies(
     reply, detected
 ):
-    """The text-reply header alone left <|message_model|> masked before reasoning or a tool call."""
+    """The header must also be trained before reasoning or a tool call."""
     conversation = [{"role": "user", "content": "Plan a trip"}, reply]
     if "tool_calls" in reply:
         conversation += [
@@ -340,7 +366,7 @@ def test_inkling_gguf_template_trains_the_first_token_of_reasoning_and_tool_repl
 
 
 def test_inkling_gguf_header_pass_keeps_labels_an_eval_split_brought():
-    """A pre-tokenized eval split that excludes the header keeps it excluded; train still learns it."""
+    """A pre-tokenized eval split that excludes the header must keep it excluded."""
     header_id = _inkling_gguf_tokenizer().convert_tokens_to_ids("<|message_model|>")
     tokenizer, ids, labels, _, prompt_len, _, _ = _inkling_gguf_labels(
         lambda p: _AUTO_PAIR,
@@ -353,6 +379,6 @@ def test_inkling_gguf_header_pass_keeps_labels_an_eval_split_brought():
 
 
 def test_inkling_gguf_header_notice_only_when_a_labels_column_was_edited():
-    """Collate-time maskers keep no labels column, so nothing claims the header is trained."""
+    """Collate-time maskers keep no labels column, so no header notice is due."""
     _, notes, _ = _run(_inkling_gguf_tokenizer(), INKLING, detect_fn = lambda p: _AUTO_PAIR)
     assert not any("no generation prompt" in message for _, message in notes)

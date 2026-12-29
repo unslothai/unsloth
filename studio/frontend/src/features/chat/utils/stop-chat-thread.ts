@@ -7,7 +7,6 @@ import {
 } from "../api/chat-generation-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 
-/** Registries die on reload but durable runs outlive the tab; ask the server, fire and forget. */
 function stopServerRunsForThread(threadId: string): void {
   void getActiveChatGenerationRuns(threadId)
     .then((runs) => {
@@ -16,11 +15,10 @@ function stopServerRunsForThread(threadId: string): void {
       }
     })
     .catch(() => {
-      // No durable-run endpoint or backend gone: nothing to do for a run with no handle.
+      // ok
     });
 }
 
-/** Returns true if a stop was sent; unresolved-id runs share "__default" and are all stopped. */
 export function stopChatThread(threadId: string | null | undefined): boolean {
   if (!threadId) return false;
   const { runningByThreadId, cancelByThreadId, serverCancelByThreadId } =
@@ -38,9 +36,9 @@ export function stopChatThread(threadId: string | null | undefined): boolean {
       stopped = true;
     }
   } catch {
-    // The run may have ended between the read above and this call.
+    // ignore
   }
-  // Also after cancelRun(): a proxy may swallow the fetch abort and leave the backend decoding.
+  // Proxies may swallow the abort: stop the backend.
   for (const serverCancel of serverCancels) {
     try {
       serverCancel();

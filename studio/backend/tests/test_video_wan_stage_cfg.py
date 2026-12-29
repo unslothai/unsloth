@@ -210,4 +210,22 @@ def test_video_render_enters_the_stage_gate_with_guidance_scale_2():
             break
     else:
         pytest.fail("no cfg2_kwarg branch in video.py")
-    assert source.count("_request_uses_cfg(fam, guidance, guidance_2)") == 2
+    # Check where both scales are used. A new consumer cannot mask a missing one.
+    consumers = {
+        (ast.unparse(call.func), kw.arg)
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        for kw in call.keywords
+        if kw.arg in ("cfg", "paired")
+        and any(
+            isinstance(expr, ast.Call)
+            and ast.unparse(expr) == "_request_uses_cfg(fam, guidance, guidance_2)"
+            for expr in ast.walk(kw.value)
+        )
+    }
+    assert {
+        ("video_stream_residency.calibration_key", "cfg"),
+        ("video_stream_residency.fit_for_request", "paired"),
+        ("_ltx25_denoise_price_mib", "cfg"),
+        ("_wan_ti2v_request_plan", "cfg"),
+    } <= consumers

@@ -437,9 +437,11 @@ def test_an_oom_with_blocks_kept_turns_keeping_off_for_the_session(h3i, monkeypa
     monkeypatch.setenv(h3i.DENOISE_KEEP_ENV, "5")
     pipe = _keep_pipe(h3i, h3i.PLACE_STREAM, _FakeKeepStreamer())
     job = {"stats": {"canvas": (2048, 2048)}, "ref_images": 0}
-    assert not pipe._keep_oom()
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
+    assert not pipe._keep_oom() and forgotten == []
     assert pipe._keep_for_denoise([job]) == 5
-    assert pipe._keep_oom() is True
+    assert pipe._keep_oom() is True and forgotten == ["diffusion"]
     assert pipe._keep_for_denoise([job]) == 0
 
 

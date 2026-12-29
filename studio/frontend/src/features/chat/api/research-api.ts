@@ -133,7 +133,7 @@ export const approveResearchRun = (
 ) => mutate(id, "approve", { planRevision, planHash });
 export const cancelResearchRun = (id: string, expectedAttempt?: number) =>
   mutate(id, expectedAttempt === undefined ? "cancel" : `cancel?expected_attempt=${expectedAttempt}`);
-// An early Stop predates the create response, which could already be an adopted retry.
+// An early Stop predates the create response, which could be an adopted retry.
 export const cancelResearchHandoff = (id: string, attempt: number) =>
   mutate(id, `cancel?expected_attempt=${attempt}&original_attempt_only=true`);
 export const retryResearchRun = (
@@ -182,7 +182,7 @@ export async function* streamResearchEvents(
   signal?: AbortSignal,
   silenceTimeoutMs?: number,
 ): AsyncGenerator<StreamResearchEvent> {
-  // POST, not GET: proxies hold a streamed GET until it closes. The route accepts both.
+  // POST, not GET: proxies hold a streamed GET until it closes.
   const response = await authFetch(
     `/api/chat/research-runs/${id}/events?after=${Math.max(0, after)}`,
     { method: "POST", headers: { accept: "text/event-stream" }, signal },
@@ -202,7 +202,6 @@ export async function* streamResearchEvents(
       const { done, value } = await reader.read();
       silence.touch();
       buffer += decoder.decode(value, { stream: !done });
-      // Normalize on the whole buffer so a CRLF split across chunks still frames.
       buffer = buffer.replace(/\r\n/g, "\n");
       let boundary = buffer.indexOf("\n\n");
       while (boundary >= 0) {
@@ -329,7 +328,7 @@ export async function* followResearchRun(
         options.silenceTimeoutMs,
       )) {
         cursor = Math.max(cursor, event.id);
-        // Delta-only events carry no run; reuse ours so ~12 deltas/s do not re-render every subscriber.
+        // Delta events carry no run; reusing ours avoids re-renders.
         const eventRun: ResearchRun = event.run ?? currentRun;
         const hydratedEvent: ResearchEvent = {
           ...event,

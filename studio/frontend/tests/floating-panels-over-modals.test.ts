@@ -28,3 +28,11 @@ test("floating monitors stay usable while Settings or another modal is open", ()
     );
   }
 });
+
+test("update cards on the corner rail stay clickable while Settings or another modal is open", () => {
+  // No modal-pe-live: clicks hit dialog overlay, closing Settings.
+  const provider = read("../src/app/provider.tsx");
+  const rails = provider.match(/className="pointer-events-none modal-pe-live fixed bottom-0 right-0 [^"]*"\s+data-testid="overlay-rail"/g) ?? [];
+  assert.equal(rails.length, 2);
+  assert.match(read("../src/index.css"), /:not\(\.modal-pe-live\):not\(\.modal-pe-live \*\)/);
+});

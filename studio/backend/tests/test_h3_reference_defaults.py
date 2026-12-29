@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video defaults follow the reference implementation's defaults.
-
-Each ``_ref_*`` helper is the reference implementation's code written out literally, and Studio's default is compared
-with it bit for bit: the output 8-bit quantisation, the dense time-embedding dtype, the AdaLN curve, the keyframe
-canvas when no size is given, the VAE decoder and the page defaults of the reference workflow templates.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -24,9 +17,6 @@ Image = pytest.importorskip("PIL.Image")
 from core.inference import video_minimax_h3_adaln as VA  # noqa: E402
 from core.inference import video_minimax_h3_sampling as VS  # noqa: E402
 from core.inference.video_families import detect_video_family  # noqa: E402
-
-
-# ---- the reference implementation, literally -------------------------------------------------------------------
 
 
 def _ref_save_bytes(frames):
@@ -61,9 +51,6 @@ def _ref_curve_rows(table, unique_t):
     return torch.lerp(table[i0], table[i0 + 1], (pos - i0).unsqueeze(1))
 
 
-# ---- output frames ---------------------------------------------------------------------------------------------
-
-
 def _processor_pipe():
     from diffusers.video_processor import VideoProcessor
     return types.SimpleNamespace(
@@ -82,7 +69,7 @@ def test_output_frames_are_truncated_like_the_reference_save():
     pytest.importorskip("diffusers")
     pipe = _processor_pipe()
     assert VS.install_h3_output_truncation(pipe)
-    assert VS.install_h3_output_truncation(pipe)  # idempotent: one wrapper
+    assert VS.install_h3_output_truncation(pipe)
     assert not hasattr(pipe.video_processor.postprocess.__wrapped__, "__wrapped__")
     video = _decoded()
     expect = _ref_save_bytes(video[0].permute(1, 2, 3, 0))
@@ -108,7 +95,7 @@ def test_truncation_is_in_place_and_idempotent():
     x = torch.rand(2, 3, 8, 8)
     expect = _ref_save_bytes(x)
     out = VS.h3_truncate_frames(x)
-    assert out.data_ptr() == x.data_ptr()  # no copy of the clip
+    assert out.data_ptr() == x.data_ptr()
     again = VS.h3_truncate_frames(out.clone())
     assert torch.equal(again, out) and torch.equal((out * 255).round().to(torch.uint8), expect)
     half = torch.rand(4, 4).half()
@@ -131,9 +118,6 @@ def test_the_on_device_uint8_export_keeps_the_truncation():
 
 def test_a_pipeline_without_a_processor_is_left_alone():
     assert not VS.install_h3_output_truncation(types.SimpleNamespace())
-
-
-# ---- dense time embedding --------------------------------------------------------------------------------------
 
 
 def _dense_pair(
@@ -209,9 +193,6 @@ def test_curve_adaln_interpolates_and_projects_like_the_reference():
         assert torch.equal(a, b)
 
 
-# ---- keyframe canvas, decoder and defaults ---------------------------------------------------------------------
-
-
 def _b64(size, seed = 0):
     img = Image.fromarray(
         np.random.default_rng(seed).integers(0, 256, (size[1], size[0], 3), dtype = np.uint8)
@@ -222,8 +203,10 @@ def _b64(size, seed = 0):
 
 
 @pytest.mark.parametrize("size", [(1200, 900), (900, 1600), (2400, 400), (1344, 768)])
-def test_keyframes_without_a_size_keep_the_reference_canvas(size):
+def test_keyframes_without_a_size_keep_the_reference_canvas_when_switched_off(size, monkeypatch):
     from core.inference.video import VideoBackend
+
+    monkeypatch.setenv("UNSLOTH_H3_START_SHAPE", "0")
     from core.inference.video_minimax_h3 import H3_ANCHOR_FIRST, H3_ANCHOR_LAST, fit_h3_keyframe
 
     h3 = detect_video_family("", override = "minimax-h3")
@@ -281,7 +264,7 @@ def test_status_reports_the_page_default_only_when_it_is_a_preset(monkeypatch):
 
 @pytest.mark.parametrize(
     "source, canvas, box",
-    [((1, 256), (None, None), (0, 127, 1, 129)), ((256, 1), (480, 864), (127, 0, 129, 1))],
+    [((1, 256), (1344, 768), (0, 127, 1, 129)), ((256, 1), (480, 864), (127, 0, 129, 1))],
 )
 def test_h3_last_frame_keeps_the_central_pair_for_a_subpixel_crop(monkeypatch, source, canvas, box):
     from core.inference.video import VideoBackend

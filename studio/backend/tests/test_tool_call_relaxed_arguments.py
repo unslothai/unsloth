@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model can sample a call's arguments in near-JSON (single quotes, a trailing comma, True/None, unquoted
-keys, raw newlines, an object encoded as a string). Healing reads the object it spells; anything ambiguous or
-cut off is not guessed, and a malformed object is never passed whole as a string argument."""
-
 from __future__ import annotations
 
 import json
@@ -69,7 +65,7 @@ def test_ambiguous_or_cut_off_arguments_are_not_turned_into_an_object(raw):
     assert coerced.arguments != WANT
     assert set(coerced.arguments) <= {"query", UNPARSED_ARGUMENTS_KEY}
     if "query" in coerced.arguments:
-        assert coerced.arguments["query"] == raw  # unchanged fallback: the old single-string heal
+        assert coerced.arguments["query"] == raw
 
 
 def test_plain_string_argument_heal_is_unchanged():
@@ -151,7 +147,7 @@ def test_well_formed_call_is_identical():
     ],
 )
 def test_auto_heal_off_does_not_repair(text):
-    # Auto-Heal off (allow_incomplete=False) is llama-server's strict path: near-JSON is not a call.
+    # allow_incomplete=False is llama-server's strict path: near-JSON is not a call.
     assert len(_parsed(text)) == 1
     assert (
         parse_tool_calls_from_text(text, enabled_tool_names = ENABLED, allow_incomplete = False) == []
@@ -164,7 +160,7 @@ def test_python_tag_unbalanced_braces_stay_linear():
     text = "<|python_tag|>" + "{" * 20000
     t0 = time.perf_counter()
     assert _parsed(text) == []
-    # Brace-matching every ``{`` to the end was O(n^2): about 150 s here, against well under a second.
+    # Brace-matching every `{` to the end was O(n^2).
     assert time.perf_counter() - t0 < 10
 
 

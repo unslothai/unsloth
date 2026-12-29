@@ -25,10 +25,10 @@ export function taskbarProgressFor(
   >,
 ): TaskbarProgress {
   if (state.phase === "error") {
-    // Full so the red bar shows even when a run fails before its first step.
+    // Full so early failures show red.
     return { status: "Error", progress: 100 };
   }
-  // Off the Train page only the status poll runs: it moves steps, not progressPercent.
+  // Off the Train page, polls move steps, not progressPercent.
   const percent = Math.min(
     100,
     Math.max(
@@ -66,7 +66,6 @@ export function useTrainingTaskbarProgress() {
     let shown = "";
     const publish = (state: TrainingRuntimeState) => {
       const next = taskbarProgressFor(state);
-      // Progress events arrive many times a second: skip IPC when unchanged.
       const key = `${next.status}:${next.progress ?? ""}`;
       if (key === shown) return;
       shown = key;

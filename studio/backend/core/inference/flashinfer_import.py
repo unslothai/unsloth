@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Import flashinfer, undoing its process-wide TRITON_PTXAS_BLACKWELL_PATH override (CUDA >= 13 ptxas on PATH)
-unless newer than Triton's bundled ptxas-blackwell (fixed upstream in flashinfer #10079); a preset value is kept."""
+"""Import flashinfer, undoing its TRITON_PTXAS_BLACKWELL_PATH override unless newer than Triton's bundled ptxas"""
 
 from __future__ import annotations
 
@@ -25,6 +24,14 @@ def parse_ptxas_release(text: str) -> Optional[tuple]:
 
 
 def ptxas_release(path: str) -> Optional[tuple]:
+    """Cached per ptxas file version; an unreadable answer is retried."""
+    from utils import binary_scan
+    return binary_scan.probe(
+        path, "ptxas_release", lambda: _probe_ptxas_release(path), keep = lambda r: r is not None
+    )
+
+
+def _probe_ptxas_release(path: str) -> Optional[tuple]:
     try:
         out = subprocess.run(
             [path, "--version"],
@@ -53,7 +60,6 @@ def bundled_blackwell_release() -> Optional[tuple]:
 
 
 def restore_triton_ptxas(before: Optional[str]) -> bool:
-    """Undo the variable an import just set unless newer than Triton's bundled ptxas. True when restored."""
     global _LOGGED
     if before:
         return False

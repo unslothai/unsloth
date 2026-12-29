@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as typedNumber from "../src/lib/typed-number.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 type Props = Record<string, unknown>;
@@ -42,6 +43,7 @@ function mount(props: Props) {
   }>(new URL("../src/features/model-picker/components/numeric-value-input.tsx", import.meta.url), {
     react,
     "react/jsx-runtime": stubJsxRuntime(),
+    "@/lib/typed-number": typedNumber,
     "@/lib/utils": { cn: (...c: unknown[]) => c.filter(Boolean).join(" ") },
   });
   const render = () => {
@@ -108,4 +110,75 @@ test("the imperative commit returns no pin for an unchanged number, and the edit
   changed.render();
   assert.equal(changed.handle().commit(), 8192);
   assert.deepEqual(calls, [8192]);
+});
+
+const temperature = { value: 1.3, min: 0, max: 2, step: 0.01 };
+const context = { value: 4096, min: 128, max: 2_000_000, step: 128 };
+const penalty = { value: 1.3, min: -2, max: 2, step: 0.01 };
+const budget = { value: 1.5, min: 0, max: 9_999_999, step: 0.5 };
+
+function typeInto(props: Props, text: string, lang = "en") {
+  const calls: number[] = [];
+  const view = mount({ ...props, onChange: (v: number) => calls.push(v) });
+  let input = view.render();
+  (input.onFocus as (e: unknown) => void)({ currentTarget: {} });
+  input = view.render();
+  for (let end = 1; end <= text.length; end++) {
+    (input.onChange as (e: unknown) => void)({ target: { value: `${end > 1 ? input.value : ""}${text[end - 1]}` } });
+    input = view.render();
+  }
+  if (text === "") (input.onChange as (e: unknown) => void)({ target: { value: "" } });
+  assert.deepEqual(calls, [], "committed while typing");
+  const shown = view.render().value;
+  const scope = globalThis as { document?: unknown };
+  scope.document = { documentElement: { lang } };
+  try {
+    (view.render().onBlur as () => void)();
+  } finally {
+    delete scope.document;
+  }
+  return { shown, committed: calls[0] ?? null };
+}
+
+const LANGUAGES = ["en", "de", "fr", "pt-BR"];
+
+test("the separators stay in the box while typing", () => {
+  for (const text of ["0,7", "16.384", "1.048.576", "1.234,5"]) {
+    assert.equal(typeInto(budget, text).shown, text);
+  }
+});
+
+test("a decimal box reads a decimal comma and a decimal dot in every language", () => {
+  for (const lang of LANGUAGES) {
+    for (const [text, want] of [["0,7", 0.7], ["0.7", 0.7], [",7", 0.7], [".7", 0.7], ["0,95", 0.95], ["1.000", 1], ["0,", 0], ["0.", 0], ["1,", 1]] as const) {
+      assert.equal(typeInto(temperature, text, lang).committed, want, `${lang} ${text}`);
+    }
+    assert.equal(typeInto(penalty, "-0,5", lang).committed, -0.5);
+    assert.equal(typeInto(budget, "1.234,5", lang).committed, 1234.5);
+    assert.equal(typeInto(budget, "1,234.5", lang).committed, 1234.5);
+    assert.equal(typeInto(budget, "1.048.576", lang).committed, 1048576);
+    assert.equal(typeInto(budget, "1,048,576", lang).committed, 1048576);
+    assert.equal(typeInto(budget, "1,31,072", lang).committed, 131072);
+    for (const text of ["", ",", "."]) assert.equal(typeInto(temperature, text, lang).committed, null);
+  }
+});
+
+test("1,000 in a decimal box follows the language", () => {
+  assert.equal(typeInto(budget, "1,000", "en").committed, 1000);
+  assert.equal(typeInto(budget, "1,000", "de").committed, 1);
+  assert.equal(typeInto(budget, "1,000", "pt-BR").committed, 1);
+});
+
+test("a whole-number box reads either separator as grouping in every language", () => {
+  for (const lang of LANGUAGES) {
+    for (const text of ["16384", "16,384", "16.384", "16 384", "16\u00a0384", "16\u202f384", "16.384,"]) {
+      assert.equal(typeInto(context, text, lang).committed, 16384, `${lang} ${text}`);
+    }
+    for (const text of ["1.048.576", "1,048,576"]) {
+      assert.equal(typeInto(context, text, lang).committed, 1048576, `${lang} ${text}`);
+    }
+    for (const text of ["1,000", "1.000"]) {
+      assert.equal(typeInto({ ...context, step: 1 }, text, lang).committed, 1000, `${lang} ${text}`);
+    }
+  }
 });

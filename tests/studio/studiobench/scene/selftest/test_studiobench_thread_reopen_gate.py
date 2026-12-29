@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""thread_reopen declines page.goto before it runs and waits on the readiness gate, not threadTotal."""
-
 from __future__ import annotations
 
 import sys
@@ -29,7 +27,7 @@ MARKER = "studiobench turn 8: continue with unit 3"
 
 @dataclass(frozen = True)
 class _Frame:
-    """One rebuild frame; setsize is published on the first frame, while mounted rows arrive later."""
+    """setsize is published on the first frame, while mounted rows arrive later."""
 
     mounted: int
     elements: int
@@ -48,7 +46,6 @@ REBUILD = (
     _Frame(mounted = 18, elements = 11_900, scroll_height = 12_400, spans = 8_940, marker = True),
 )
 
-#: A rebuild that never arrives: total declared as 18 but only 3 mounted.
 STALLED = (_Frame(mounted = 3, elements = 1_200, scroll_height = 2_000, spans = 0, marker = False),)
 
 #: Windowed rebuild; `full` conditions would refuse it forever.
@@ -60,8 +57,6 @@ WINDOWED = (
 
 
 class _ThreadPage:
-    """Fake page cycling thread, gone and rebuild phases; each click or goto is recorded."""
-
     def __init__(
         self,
         *,
@@ -90,7 +85,6 @@ class _ThreadPage:
         return {"thread": self.mounted, "gone": 0}.get(self.phase, self.frame.mounted)
 
     def _probe(self) -> dict:
-        """Mounted rows: ordinals setsize - mounted + 1 through setsize, anchored at the end."""
         self.probes += 1
         f = self.frame
         mounted = self.message_count()
@@ -185,7 +179,6 @@ def _ctx(
 
 
 def test_a_refused_reopen_leaves_the_thread_where_it_found_it():
-    """A refused reopen must leave the thread on screen, since later slots would run on an empty chat."""
     page = _ThreadPage(unclickable = {NEW_CHAT})
     result = A.thread_reopen(_ctx(page))
 
@@ -199,7 +192,6 @@ def test_a_refused_reopen_leaves_the_thread_where_it_found_it():
 
 
 def test_the_refusal_still_says_why_in_the_row_and_in_the_log():
-    """Declining the substitution must not make the refusal quieter than it was."""
     said: list[str] = []
     page = _ThreadPage(unclickable = {NEW_CHAT})
     result = A.thread_reopen(_ctx(page, said.append))
@@ -210,7 +202,6 @@ def test_the_refusal_still_says_why_in_the_row_and_in_the_log():
 
 
 def test_click_or_navigate_declines_the_substitute_when_the_caller_refuses_it():
-    """The contract the caller relies on: no goto, `ok = False`, and the click failure explained."""
     page = _ThreadPage(unclickable = {NEW_CHAT})
     got = A._click_or_navigate(_ctx(page), NEW_CHAT, NEW_CHAT_URL, allow_navigate = False)
 
@@ -222,8 +213,6 @@ def test_click_or_navigate_declines_the_substitute_when_the_caller_refuses_it():
 
 
 def test_refusing_the_substitute_does_not_refuse_the_click():
-    """`allow_navigate` governs the FALLBACK only. A control that can be clicked is still clicked,
-    which is the path every successful run takes."""
     page = _ThreadPage()
     got = A._click_or_navigate(_ctx(page), NEW_CHAT, NEW_CHAT_URL, allow_navigate = False)
 
@@ -233,7 +222,6 @@ def test_refusing_the_substitute_does_not_refuse_the_click():
 
 
 def test_the_default_still_navigates_for_every_other_caller():
-    """Other callers still navigate by default; thread_reopen needs it from a new chat."""
     page = _ThreadPage(unclickable = {NEW_CHAT})
     got = A._click_or_navigate(_ctx(page), NEW_CHAT, NEW_CHAT_URL)
 
@@ -243,7 +231,6 @@ def test_the_default_still_navigates_for_every_other_caller():
 
 
 def test_a_substituted_navigation_on_the_way_back_repairs_the_scene_but_is_not_timed():
-    """On the way back a substituted navigation repairs the scene but is still reported NOT RUN."""
     page = _ThreadPage(unclickable = {SIDEBAR_ROW})
     result = A.thread_reopen(_ctx(page))
 
@@ -255,8 +242,6 @@ def test_a_substituted_navigation_on_the_way_back_repairs_the_scene_but_is_not_t
 
 
 def test_the_scripted_rebuild_declares_its_total_before_it_has_built_anything():
-    """WITHOUT THIS THE TEST BELOW PROVES NOTHING. If the first frame did not already publish
-    `aria-setsize = 18`, the old condition would have waited too and both would pass."""
     first = REBUILD[0]
     assert first.setsize == TOTAL
     assert first.mounted == 3
@@ -264,7 +249,6 @@ def test_the_scripted_rebuild_declares_its_total_before_it_has_built_anything():
 
 
 def test_reopen_waits_for_the_thread_to_be_rebuilt_not_for_it_to_be_declared():
-    """Observations come after the wait, so they assert the rebuild outlasted the declaration."""
     page = _ThreadPage()
     result = A.thread_reopen(_ctx(page))
 
@@ -278,8 +262,6 @@ def test_reopen_waits_for_the_thread_to_be_rebuilt_not_for_it_to_be_declared():
 
 
 def test_the_row_carries_the_gate_the_timing_was_taken_against():
-    """`reopen_ms` means "until ready", so the row has to say which definition of ready and how it
-    was reached. Two arms in different modes are otherwise silently incomparable."""
     page = _ThreadPage()
     result = A.thread_reopen(_ctx(page))
 
@@ -292,7 +274,6 @@ def test_the_row_carries_the_gate_the_timing_was_taken_against():
 
 
 def test_a_thread_that_declares_its_total_and_never_rebuilds_gets_no_timing(monkeypatch):
-    """Declared but never rebuilt gets no timing and names the condition, not scored fast."""
     monkeypatch.setattr(A, "_REOPEN_READY_CEILING_S", 0.4)
     page = _ThreadPage(frames = STALLED)
     result = A.thread_reopen(_ctx(page))
@@ -308,7 +289,6 @@ def test_a_thread_that_declares_its_total_and_never_rebuilds_gets_no_timing(monk
 
 
 def test_a_windowed_arm_is_held_to_the_windowed_gate_and_not_to_a_full_mount():
-    """A windowed arm never mounts every message, so the mode is read off the mount it left."""
     page = _ThreadPage(frames = WINDOWED, mounted = 6, total = TOTAL)
     result = A.thread_reopen(_ctx(page))
 
@@ -324,9 +304,6 @@ def test_a_windowed_arm_is_held_to_the_windowed_gate_and_not_to_a_full_mount():
 
 
 def test_a_thread_whose_end_cannot_be_identified_is_refused_before_it_is_touched():
-    """No marker, no way to tell a rebuilt thread from a half-rebuilt one -- so the action refuses,
-    and refuses early enough that the thread it cannot verify is also one it has not disturbed."""
-
     class _NoMarker(_ThreadPage):
         def evaluate(
             self,
@@ -351,7 +328,7 @@ RETRY_MS = 400
 
 
 class _HoverRevealedPage(_ThreadPage):
-    """New chat is hover-revealed, so at rest every hit test misses it and only the hover path clicks."""
+    """New chat is hover-revealed: at rest every hit test misses it and only the hover path clicks."""
 
     def __init__(
         self,
@@ -404,7 +381,6 @@ class _HoverRevealedPage(_ThreadPage):
 
 
 def test_the_failed_click_retry_is_not_charged_to_the_close_or_the_rebuild():
-    """Close and reopen clocks start at the click that worked, so Playwright's hover retry is not timed."""
     page = _HoverRevealedPage(slow = {NEW_CHAT, SIDEBAR_ROW})
     result = A.thread_reopen(_ctx(page))
 
@@ -419,7 +395,6 @@ def test_the_failed_click_retry_is_not_charged_to_the_close_or_the_rebuild():
 
 
 def test_a_control_that_clicks_first_time_reports_no_retry_at_all():
-    """Control: ordinary path is unchanged and new fields read zero, not a plausible number."""
     page = _HoverRevealedPage()
     result = A.thread_reopen(_ctx(page))
 

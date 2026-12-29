@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 compute per llama.cpp build: #399 runs quantized K/V banded, older go dense (#18833)."""
-
 from __future__ import annotations
 
 import sys
@@ -32,26 +30,25 @@ from core.inference.llama_cpp import (
 MIB = 1024 * 1024
 OLD_CUDA = _Inkling2BandedSupport("cuda", False)
 NEW_CUDA = _Inkling2BandedSupport("cuda", True, True)
-# A #399 build on a pre-Turing (or unknown) card: no banded MMA, so no in-tile dequant.
+# Pre-Turing or unknown card: no banded MMA, so no in-tile dequant.
 NEW_CUDA_PRE_TURING = _Inkling2BandedSupport("cuda", True, False)
 NEW_HIP = _Inkling2BandedSupport("hip", True)
 # unslothai/llama.cpp b12649-mix on: several slots reserve the dense relative bias.
 MULTI_SEQ_CUDA = _Inkling2BandedSupport("cuda", True, True, True, True)
-# The same reserve assumed from an unreadable build number: priced, not identified.
+# Reserve assumed from an unreadable build number: priced, not identified.
 MULTI_SEQ_CUDA_UNKNOWN = _Inkling2BandedSupport("cuda", True, True, True, False)
 LOOP_MARKER = b"inkling2_loop: %zu cache slots exceed the maximum of %d"
-# The banded-position fix to that reserve: several slots and short ubatches run banded.
+# Fixed reserve: several slots and short ubatches run banded.
 BANDED_POS_CUDA = _Inkling2BandedSupport("cuda", True, True, True, True, True)
 BANDED_POS_CUDA_UNKNOWN = _Inkling2BandedSupport("cuda", True, True, True, False, True)
 BANDED_POS_MARKERS = b"\x00attn_inp_k_pos_swa\x00attn_inp_rel_shift_swa\x00"
 
-# Registration strings of the banded MMA kernel: #399 instantiates it per K/V tile type.
+# Registration strings of the banded MMA kernel; #399 has one per K/V tile type.
 NEW_KERNEL = b"_Z25flash_attn_ext_banded_mmaILi128ELi1EL9ggml_type8EEvPKcS2_S2_S2_PKhS2_PKfPfS7_fil"
 OLD_KERNEL = b"_Z25flash_attn_ext_banded_mmaILi128ELi1EEvPKcS1_S1_S1_PKhS1_PKfPfS6_fil"
 
 
 def _inkling2_mini(support = _INKLING2_BANDED_LEGACY) -> LlamaCppBackend:
-    """Inkling-2-Mini as _read_gguf_metadata leaves it (inkling2, 48 cache slots)."""
     b = LlamaCppBackend()
     b._architecture = "inkling2"
     b._context_length = 1048576
@@ -122,7 +119,7 @@ class TestBuildDecidesTheQuantizedPath:
 
     @pytest.mark.parametrize("ctx", [32768, 131072, 262144])
     def test_old_build_reports_q8_above_f16(self, ctx):
-        # The reported shape (#18833): what the shipped build really does, so it must stay.
+        # #18833: this is what the shipped build really does, so it must stay.
         b = _inkling2_mini(OLD_CUDA)
         assert _total(b, ctx, "q8_0") > _total(b, ctx, "f16")
 
@@ -171,7 +168,7 @@ class TestBuildDecidesTheQuantizedPath:
 
 
 class TestRuntimeComputeBuffer:
-    """CUDA0 MiB at exit, Inkling-2-Mini UD-IQ1_S, -np 4 --kv-unified, B200; old = b12602, new = #399."""
+    """CUDA0 MiB, Inkling-2-Mini UD-IQ1_S, -np 4 --kv-unified, B200; old = b12602, new = #399."""
 
     _MEASURED = [
         # (support, ub, n_ctx, kv, reserve MiB, runtime MiB)
@@ -184,11 +181,10 @@ class TestRuntimeComputeBuffer:
         (NEW_CUDA, 512, 32768, "f16", 257.6, 747.6),
         (NEW_CUDA, 512, 131072, "q8_0", 540.8, 837.3),
         (OLD_CUDA, 512, 32768, "f16", 541.1, 811.7),
-        # Studio's own 24 GiB launch for #18757 (ub 512, 162048 cells), slot 0 at 77K / 150K.
         (OLD_CUDA, 512, 162048, "f16", 1629.0, 1629.0),
         (NEW_CUDA, 512, 162048, "f16", 418.5, 885.0),
     ]
-    # Long context, slot 0 filled to only 0.125 n_ctx: the load-time reserve, a floor.
+    # Slot 0 is filled to only 0.125 n_ctx: the load-time reserve, a floor.
     _RESERVE = [
         (NEW_CUDA, 512, 524288, "f16", 1078.0),
         (NEW_CUDA, 512, 1048576, "f16", 2102.0),
@@ -238,10 +234,10 @@ class TestProbe:
         [
             ({0: 80}, None, True),
             ({0: 75, 1: 120}, None, True),
-            ({0: 61}, None, False),  # Pascal P40 / GTX 10xx
-            ({0: 70}, None, False),  # Volta: no Turing MMA either
-            ({0: 89, 1: 61}, None, False),  # one old card is enough
-            ({}, None, False),  # unknown fails closed
+            ({0: 61}, None, False),
+            ({0: 70}, None, False),
+            ({0: 89, 1: 61}, None, False),
+            ({}, None, False),
             ({0: 86}, frozenset({50, 61}), False),  # PTX-only bundle runs sm_61 code
             ({0: 86}, frozenset({61, 75, 86}), True),
         ],
@@ -257,6 +253,8 @@ class TestProbe:
             tile,
             False,
             False,
+            False,
+            None,
             False,
         )
 
@@ -283,6 +281,8 @@ class TestProbe:
             False,
             False,
             False,
+            None,
+            False,
         )
 
     def test_metal_build(self, tmp_path, monkeypatch):
@@ -296,6 +296,8 @@ class TestProbe:
             False,
             False,
             False,
+            False,
+            None,
             False,
         )
 
@@ -320,27 +322,23 @@ class TestProbe:
             dense,
             build is not None,
             False,
+            None,
+            False,
         )
 
     @pytest.mark.parametrize(
         "build,lib,expected",
         [
-            # The fix as built from ink-AB-combined: build 13010 (4f96ac056).
             (13010, LOOP_MARKER + BANDED_POS_MARKERS, BANDED_POS_CUDA),
-            # Its markers identify it without a build number.
             (None, LOOP_MARKER + BANDED_POS_MARKERS, BANDED_POS_CUDA_UNKNOWN),
-            # b12649-mix and ded02bdeb: the loader string alone.
             (12649, LOOP_MARKER, MULTI_SEQ_CUDA),
-            # Both inputs are needed: one alone is not the fix this prices.
             (13010, LOOP_MARKER + b"\x00attn_inp_k_pos_swa\x00", MULTI_SEQ_CUDA),
             (13010, LOOP_MARKER + b"\x00attn_inp_rel_shift_swa\x00", MULTI_SEQ_CUDA),
-            # A longer name is another input, not the marker.
             (
                 13010,
                 LOOP_MARKER + b"\x00attn_inp_k_pos_swa_x\x00attn_inp_rel_shift_swa\x00",
                 MULTI_SEQ_CUDA,
             ),
-            # b12631-mix's build gates the dense reserve, and the fix with it.
             (12631, LOOP_MARKER + BANDED_POS_MARKERS, NEW_CUDA._replace(build_known = True)),
         ],
     )
@@ -396,7 +394,6 @@ def _llama_cpp_chunk_rows(
     ub,
     n_head = 24,
 ):
-    """inkling2.cpp's query rows per dense-bias chunk (single stream, full cache)."""
     n_kv = (n_ctx + 255) // 256 * 256
     budget = (1 << 29) // (n_kv * n_head) // 64 * 64
     tiles = -(-ub // 64)
@@ -404,8 +401,7 @@ def _llama_cpp_chunk_rows(
 
 
 class TestMultiSlotDenseReserve:
-    """b12649-mix dense reserve. Measured CUDA0 MiB, Inkling-2-Mini UD-Q4_K_XL, --kv-unified,
-    flash attention, RTX 6000 Ada."""
+    """Measured CUDA0 MiB, Inkling-2-Mini UD-Q4_K_XL, --kv-unified, flash attention."""
 
     _MEASURED = [
         # (n_ctx, ub, slots, cache type, --swa-full, MiB)
@@ -423,7 +419,7 @@ class TestMultiSlotDenseReserve:
         (65536, 512, 2, "f16", False, 3791.87),
         (65536, 512, 4, "q8_0", False, 3801.78),
         (262144, 512, 4, "q8_0", False, 5526.03),
-        # The sliding layers chunk over their own cache: --swa-full or enough slots to fill it.
+        # Sliding layers chunk over their own cache: --swa-full or enough slots to fill it.
         (65536, 512, 4, "f16", True, 6461.28),
         (65536, 512, 4, "q8_0", True, 6465.03),
         (131072, 512, 4, "q8_0", True, 9340.53),
@@ -435,7 +431,6 @@ class TestMultiSlotDenseReserve:
         (98304, 512, 4, "f16", True, 7899.78),
         (196608, 512, 4, "q4_0", True, 12219.03),
         (274688, 512, 4, "q4_0", True, 17022.78),
-        # llama.cpp's allocation-free graph sizing on the same build.
         (524288, 512, 4, "q4_0", True, 32379.0),
         (196608, 512, 64, "q4_0", False, 7794.10),
         (274688, 512, 4, "q4_0", False, 5783.28),
@@ -448,7 +443,6 @@ class TestMultiSlotDenseReserve:
             b._estimate_compute_buffer_bytes(n_ubatch = ub, n_parallel = slots)
             + b._compute_buffer_ctx_bytes(ctx, ub, kv, n_parallel = slots, swa_full = swa_full)
         ) / MIB
-        # Highest at 8K ub=4096, where the sliding cache is the whole context: 1.77x.
         assert measured <= est <= measured * 1.8
 
     def test_a_sliding_cache_that_needs_chunks_adds_its_own_bias(self):
@@ -477,18 +471,17 @@ class TestMultiSlotDenseReserve:
     @pytest.mark.parametrize(
         "ctx,ub,rows",
         [
-            (32768, 512, 512),  # 682 rows fit the budget: one call
+            (32768, 512, 512),
             (65536, 512, 320),
             (131072, 512, 128),
             (262144, 512, 64),
-            (1048576, 512, 64),  # the 64-row floor
+            (1048576, 512, 64),
             (131072, 8192, 128),  # at most 64 chunks: 8192 / 64
         ],
     )
     def test_reference_chunk_rows(self, ctx, ub, rows):
         assert _llama_cpp_chunk_rows(ctx, ub) == rows
 
-    # One slot: the reserve holds a small ubatch's dense bias; 256K ub=512 adds the prompt's pool.
     _ONE_SLOT = [
         # (n_ctx, ub, cache type, MiB)
         (65536, 256, "f16", 357.02),
@@ -508,7 +501,6 @@ class TestMultiSlotDenseReserve:
         (262144, 2048, "q8_0", 3420.96),
     ]
 
-    # One slot with --swa-full: the sliding layers' per-cell inputs span the full cache.
     _ONE_SLOT_SWA_FULL = [
         (131072, 512, "q4_0", 1515.58),
         (262144, 512, "q4_0", 3011.58),
@@ -527,7 +519,6 @@ class TestMultiSlotDenseReserve:
             b._estimate_compute_buffer_bytes(n_ubatch = ub, n_parallel = 1)
             + b._compute_buffer_ctx_bytes(ctx, ub, kv, n_parallel = 1, swa_full = True)
         ) / MIB
-        # Highest at 131K ub=2048, where the per-ubatch terms dominate: 2.1x.
         assert measured <= est <= measured * 2.2
 
     @pytest.mark.parametrize("ctx,ub,kv,measured", _ONE_SLOT)
@@ -576,7 +567,6 @@ class TestMultiSlotDenseReserve:
         margin = unknown._inkling2_fit_regrowth_mib(ctx, ub, kv, n_parallel = slots)
         assert margin == banded._inkling2_fit_regrowth_mib(ctx, ub, kv, n_parallel = slots)
         if (ctx, slots) == (262144, 4):
-            # An RTX 3090 load with a build-1 llama-server reserved 5957 MiB here.
             assert margin == 600
 
     def test_banded_builds_keep_the_regrowth_margin_for_several_slots(self):
@@ -620,9 +610,7 @@ class TestMultiSlotDenseReserve:
 
 
 class TestBandedPositionReserve:
-    """The banded-position fix to #386 (ink-AB-combined, build 13010): the reserve holds the f16
-    KQ masks and a per-ubatch remainder, whatever the slots or K/V type. Measured CUDA0 MiB at load,
-    llama-server, Inkling-2-Mini UD-IQ1_S, flash attention, -b 2048, --kv-unified, B200."""
+    """Measured CUDA0 MiB at load, Inkling-2-Mini UD-IQ1_S, flash attention, -b 2048, B200."""
 
     _MEASURED = [
         # (n_ctx, ub, slots, cache type, --swa-full, MiB)
@@ -683,7 +671,6 @@ class TestBandedPositionReserve:
             b._estimate_compute_buffer_bytes(n_ubatch = ub, n_parallel = slots)
             + b._compute_buffer_ctx_bytes(ctx, ub, kv, n_parallel = slots, swa_full = swa_full)
         ) / MIB
-        # Highest with 64 slots at 64K, where the flat estimate's output rows lead: 1.25x.
         assert measured <= est <= measured * 1.26
 
     @pytest.mark.parametrize(
@@ -748,7 +735,7 @@ class TestBandedPositionReserve:
     @pytest.mark.parametrize("support", [BANDED_POS_CUDA, BANDED_POS_CUDA_UNKNOWN])
     @pytest.mark.parametrize("ub", [512, 2048])
     def test_fit_margin_is_only_the_pool(self, support, ub):
-        # 256 KiB per ub token; the markers identify the fix without a build number.
+        # 256 KiB per ub token.
         b = _inkling2_mini(support)
         for ctx, slots in ((32768, 4), (262144, 1), (1048576, 4)):
             assert b._inkling2_fit_regrowth_mib(ctx, ub, "q8_0", n_parallel = slots) == ub // 4

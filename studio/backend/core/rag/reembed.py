@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-embeds docs indexed under a different embedder (dense search skips them) from stored chunk
-text, keeping ids; one job per account; follows current model, so a mid-job switch is absorbed."""
-
 from __future__ import annotations
 
 from core.training.account_jobs import account_is_retired, account_key
@@ -39,7 +36,7 @@ class _Stopped(Exception):
 class _Job:
     def __init__(self, identity: str | None = None) -> None:
         self.id = str(uuid.uuid4())
-        # Set on automatic jobs: they write this vector space only and stop on a model switch or fallback.
+        # Set on automatic jobs: they stop on a model switch or fallback.
         self.identity = identity
         self.status = "running"
         self.done = 0
@@ -134,7 +131,6 @@ def _new_stale_documents(
 
 
 def _stale_document(conn, document_id: str, identity: str) -> dict | None:
-    """The one document as _stale_documents would list it, or None once it is not stale."""
     row = conn.execute(
         _DOCUMENT_SELECT + _COMPLETED_DOCUMENT + " AND d.id=?", (document_id,)
     ).fetchone()
@@ -148,7 +144,6 @@ def _stale_document(conn, document_id: str, identity: str) -> dict | None:
 
 
 def stale_counts() -> dict:
-    """How many uploaded documents and archived conversation turns need re-embedding."""
     identity = embeddings.embedding_identity(config.effective_embedding_model())
     conn = rag_db.get_connection()
     try:
@@ -196,12 +191,12 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         stored = conn.execute(
             "SELECT stored_path FROM documents WHERE id=?", (doc["id"],)
         ).fetchone()
-        # One partition scan per scope and job, not per document: vec0 does not index chunk_id.
+        # One partition scan per scope and job: vec0 does not index chunk_id.
         if doc["scope"] not in vec_rowids:
             vec_rowids[doc["scope"]] = store.vec_rowids_by_document(conn, doc["scope"])
     finally:
         conn.close()
-    # Per document: an ST failure can hand the model to llama-server, whose tokenizer and limit differ.
+    # Per document: an ST failure can hand the model to llama-server, whose limits differ.
     count, limit = embeddings.token_counter(model), embeddings.max_tokens(model)
     clips = embeddings.clip_many_to_limit([row["text"] for row in rows], count, limit)
     texts = [text for text, _ in clips]
@@ -362,7 +357,6 @@ def _run(job: _Job) -> None:
             except _Stopped:
                 raise
             except embeddings.EmbeddingModelDownloadRequiredError as exc:
-                # The model, not the document: every other document would fail the same way.
                 job.error = str(exc)
                 job.status = "failed"
                 return
@@ -387,7 +381,6 @@ def _run(job: _Job) -> None:
 
 
 def start(identity: str | None = None) -> dict:
-    """Start re-embedding this account's stale documents, or return the job already running."""
     if account_is_retired():
         raise RuntimeError("Account is retired")
     key = account_key("reembed")
@@ -402,7 +395,7 @@ def start(identity: str | None = None) -> dict:
         job.remaining = sum(stale_counts().values())
         job.thread = account_thread(target = _run, args = (job,), daemon = True)
         _jobs[key] = job
-        # Before the worker runs: a job that ends at once must still read as started to the client.
+        # Snapshot before the worker runs: a job ending at once must still read as started.
         started = job.snapshot()
         # Under the lock, so retirement never finds a registered job it cannot join yet.
         job.thread.start()
@@ -410,7 +403,6 @@ def start(identity: str | None = None) -> dict:
 
 
 def _upgraded_from_llama(stale: list[dict], identity: str) -> bool:
-    """Every stale document is this identity's model written by llama-server."""
     model = config.embedding_identity_model(identity)
     return all(
         d["embedding_model"].startswith("llama-server:")
@@ -420,8 +412,7 @@ def _upgraded_from_llama(stale: list[dict], identity: str) -> bool:
 
 
 def start_after_backend_change(identity: str) -> None:
-    """Re-embed on its own only after an upgrade moved the same model from llama-server to
-    sentence-transformers; a runtime fallback the other way must not overwrite the ST vectors."""
+    """Re-embed unasked only on a same-model llama-server to ST upgrade; a fallback must not overwrite ST vectors."""
     if not identity.startswith("sentence-transformers:"):
         return
     key = account_key("reembed")
@@ -457,7 +448,6 @@ def cancel() -> dict | None:
 
 
 def retire_account_reembed() -> None:
-    """Stop this account's job before its storage moves."""
     key = account_key("reembed")
     with _lock:
         job = _jobs.get(key)
