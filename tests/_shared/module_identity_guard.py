@@ -82,7 +82,9 @@ def _owners():
 
 def _from_unsloth(value) -> bool:
     value = getattr(value, "fget", None) or getattr(value, "__func__", value)
-    if isinstance(value, types.FunctionType):  # functools.wraps copies __module__, never the globals
+    if isinstance(
+        value, types.FunctionType
+    ):  # functools.wraps copies __module__, never the globals
         return str(value.__globals__.get("__name__")).split(".")[0] in OWN
     return issubclass(type(value), type) and str(value.__module__).split(".")[0] in OWN
 
