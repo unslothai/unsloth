@@ -18,7 +18,6 @@ interface PinEdit {
   list: PinList;
   kind: "add" | "remove" | "move";
   pin: string;
-  /** Orders edits from every tab. */
   at: number;
 }
 
@@ -123,7 +122,6 @@ function newEdit(list: PinList, kind: PinEdit["kind"], pin: string): PinEdit {
 
 /** The fewest pins whose move turns one order of the same pins into another. */
 function movedPins(was: readonly string[], now: readonly string[]): string[] {
-  // Pins outside the longest run that kept its order have moved.
   const at = now.map((pin) => was.indexOf(pin));
   const run = at.map(() => 1);
   for (let i = at.length - 1; i >= 0; i--) {
@@ -206,10 +204,7 @@ export function onPinsRestored(list: PinList, restore: () => void): void {
   restorers[list] = restore;
 }
 
-/**
- * Queues this browser's own pins once, as edits so a resend is as harmless as any other's.
- * The account keeps what it has: adding a pin that is there does nothing.
- */
+/** Queues this browser's own pins once. Adding a pin the account has does nothing. */
 function queueOwnPins(own: Partial<Record<PinList, readonly string[]>> = {}): void {
   try {
     if (localStorage.getItem(MERGED_KEY)) return;
@@ -239,7 +234,7 @@ export function mirrorPins(
   if (started) void syncPins();
 }
 
-/** Saves an edit onto the stored list, which another tab may have changed since `before`. Returns the list to show. */
+/** Saves an edit onto the stored list, which another tab may have changed since `before`. */
 export function savePins(
   list: PinList,
   before: readonly string[],

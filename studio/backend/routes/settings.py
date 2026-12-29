@@ -2694,6 +2694,7 @@ def _apply_pin_edits(
 
 def _pinned_models_response() -> PinnedModelsResponse:
     from storage.studio_db import get_app_settings
+
     stored = get_app_settings(
         [
             PINNED_MODELS_SETTING_KEY,
@@ -2737,7 +2738,7 @@ def update_pinned_models(
 def edit_pinned_models(
     payload: PinnedModelsPatch, current_subject: str = Depends(get_current_subject)
 ) -> PinnedModelsResponse:
-    """Applies one browser's edits once each, so an out-of-date browser cannot drop other devices' pins."""
+    """Applies each edit once, so an out-of-date browser cannot drop other devices' pins."""
     from storage.studio_db import edit_app_settings
 
     key = {
