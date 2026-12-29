@@ -7597,12 +7597,9 @@ class FastBaseModel:
                 if not _only_stacked_experts(error):
                     raise
                 # Transformers 4 has one Linear per expert; Mixtral names them w1, w2 and w3.
-                target_modules = native_expert_only_regex(
-                    model, ["gate_proj", "up_proj", "down_proj", "w1", "w2", "w3"]
-                )
-                if target_modules is None:
-                    _missing_mlp = str(error)
-                    target_modules = []
+                _missing_mlp = str(error)
+                _expert_leaves = ["gate_proj", "up_proj", "down_proj", "w1", "w2", "w3"]
+                target_modules = native_expert_only_regex(model, _expert_leaves) or []
             _target_modules_auto_regex = True
         else:
             assert type(target_modules) in (list, tuple, str)

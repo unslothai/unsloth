@@ -967,6 +967,18 @@ def test_expert_only_requests_keep_their_layers(name, target_modules, layers, mo
     assert trained and all(".layers.1.mlp.experts." in n for n in trained), trained
 
 
+@pytest.mark.parametrize("name", ["GptOss", "Qwen3Moe"])
+def test_a_layer_that_does_not_exist_still_stops(name, monkeypatch):
+    with pytest.raises(RuntimeError, match = "No layers to finetune"):
+        _get_peft_model(
+            _stacked_moe(name),
+            None,
+            monkeypatch,
+            finetune_attention_modules = False,
+            layers_to_transform = [99],
+        )
+
+
 @pytest.mark.parametrize(
     "target_modules, off",
     [
