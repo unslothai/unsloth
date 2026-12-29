@@ -5160,6 +5160,11 @@ export const id = {
         description:
           "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
       },
+      holdMcpTools: {
+        label: "Pertahankan daftar alat MCP",
+        description:
+          "Menambahkan alat MCP yang baru cocok setelah pesan Anda, sehingga server tidak membaca ulang seluruh obrolan. Matikan jika model melewatkan alat atau memanggil alat yang salah.",
+      },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",
         description: "Berapa lama koneksi ini boleh menunggu token pertamanya. Batas Pengaturan memakai batas waktu tunggu seluruh aplikasi dari Pengaturan.",

@@ -5204,6 +5204,11 @@ export const nl = {
         description:
           "Als de externe Unsloth een tool niet kan uitvoeren, wordt je bericht niet verzonden.",
       },
+      holdMcpTools: {
+        label: "MCP-toollijst ongewijzigd laten",
+        description:
+          "Voegt nieuw gevonden MCP-tools toe na je bericht, zodat de server niet de hele chat opnieuw leest. Zet dit uit als het model tools mist of de verkeerde aanroept.",
+      },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",
         description: "Hoe lang deze verbinding op het eerste token mag wachten. De limiet uit instellingen gebruikt de app-brede wachtlimiet uit Instellingen.",

@@ -36086,10 +36086,10 @@ async def _proxy_to_external_provider(
     _supports_vision = (
         managed.supports_vision if managed is not None else _pinfo.get("supports_vision", False)
     )
-    timeout_source = saved_provider_snapshot
-    if timeout_source is None and managed is None and payload.provider_id:
+    saved_row = saved_provider_snapshot
+    if saved_row is None and managed is None and payload.provider_id:
         # A browser-held key skips the saved row above, but its own limit still applies.
-        timeout_source = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
+        saved_row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
     client = await asyncio.to_thread(
         ExternalProviderClient,
         provider_type = provider_type,
@@ -36100,7 +36100,7 @@ async def _proxy_to_external_provider(
         **({"request_usage": True} if request_usage else {}),
         **({"extra_headers": extra_headers} if extra_headers else {}),
         **({"managed_loopback": True} if managed is not None else {}),
-        **_first_token_override(timeout_source, provider_type),
+        **_first_token_override(saved_row, provider_type),
     )
     from core.inference.tools import set_local_tokenizer_applies
 
@@ -36811,8 +36811,17 @@ async def _proxy_to_external_provider(
                     chat_messages, external_studio_tools, _mcp_listing_window
                 )
                 # Held even without a match: some providers require every callable tool to be declared.
-                if payload.thread_id and managed is None and client.supports_mcp_match_exchange:
+                if (
+                    payload.thread_id
+                    and managed is None
+                    and (
+                        client.supports_mcp_match_exchange
+                        or providers_db.holds_mcp_tools(saved_row)
+                    )
+                ):
                     mcp_exchange = mcp_match_exchange(chat_messages, external_studio_tools) or {}
+                    if not client.supports_mcp_match_exchange:
+                        mcp_exchange["may_drop_calls"] = True
                     if mcp_exchange.get("messages") and await _loses_thinking_after_tools(
                         payload, client, provider_type, model
                     ):

@@ -5159,6 +5159,11 @@ export const vi = {
         description:
           "Nếu Unsloth từ xa không thể chạy công cụ, tin nhắn của bạn sẽ không được gửi.",
       },
+      holdMcpTools: {
+        label: "Giữ nguyên danh sách công cụ MCP",
+        description:
+          "Thêm các công cụ MCP mới khớp vào sau tin nhắn của bạn, để máy chủ không phải đọc lại toàn bộ cuộc trò chuyện. Hãy tắt nếu mô hình bỏ sót công cụ hoặc gọi sai công cụ.",
+      },
       firstTokenWait: {
         useSettings: "Giới hạn trong Cài đặt",
         description: "Thời gian kết nối này được chờ token đầu tiên. Giới hạn trong Cài đặt dùng giới hạn chờ chung của ứng dụng trong Cài đặt.",

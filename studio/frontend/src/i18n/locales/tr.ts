@@ -5158,6 +5158,11 @@ export const tr = {
         description:
           "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
       },
+      holdMcpTools: {
+        label: "MCP araç listesini sabit tut",
+        description:
+          "Yeni eşleşen MCP araçlarını mesajınızdan sonra ekler, böylece sunucu tüm sohbeti yeniden okumaz. Model araçları atlıyor veya yanlış aracı çağırıyorsa bunu kapatın.",
+      },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",
         description: "Bu bağlantının ilk token için ne kadar bekleyebileceği. Ayarlar sınırı, Ayarlar'daki uygulama geneli bekleme sınırını kullanır.",

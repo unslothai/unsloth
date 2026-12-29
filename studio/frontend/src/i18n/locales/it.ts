@@ -4773,6 +4773,11 @@ export const it = {
         description:
           "Se l’Unsloth remoto non può eseguire uno strumento, il messaggio non viene inviato.",
       },
+      holdMcpTools: {
+        label: "Mantieni fisso l'elenco degli strumenti MCP",
+        description:
+          "Aggiunge i nuovi strumenti MCP trovati dopo il tuo messaggio, così il server non rilegge tutta la chat. Disattivalo se il modello ignora degli strumenti o chiama quello sbagliato.",
+      },
       firstTokenWait: {
         useSettings: "Limite delle impostazioni",
         description: "Quanto può attendere questa connessione il primo token. Il limite delle impostazioni usa il limite di attesa generale dell'app definito nelle Impostazioni.",

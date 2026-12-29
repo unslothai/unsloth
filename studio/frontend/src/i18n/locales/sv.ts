@@ -5153,6 +5153,11 @@ export const sv = {
         description:
           "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
       },
+      holdMcpTools: {
+        label: "Behåll MCP-verktygslistan oförändrad",
+        description:
+          "Lägger till nya matchande MCP-verktyg efter ditt meddelande, så att servern inte läser om hela chatten. Stäng av om modellen missar verktyg eller anropar fel verktyg.",
+      },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",
         description: "Hur länge den här anslutningen får vänta på sin första token. Gränsen från inställningar använder appens gemensamma väntegräns från Inställningar.",

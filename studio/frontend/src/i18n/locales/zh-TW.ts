@@ -4952,6 +4952,11 @@ export const zhTW = {
         description:
           "如果遠端 Unsloth 無法執行某個工具，你的訊息不會送出。",
       },
+      holdMcpTools: {
+        label: "保持 MCP 工具清單不變",
+        description:
+          "將新符合的 MCP 工具加在你的訊息之後，伺服器就不必重新讀取整個對話。如果模型漏用工具或呼叫了錯誤的工具，請關閉此選項。",
+      },
       firstTokenWait: {
         useSettings: "依照設定",
         description: "此連線等待首個 token 的最長時間。「依照設定」使用設定中適用於整個應用程式的等待上限。",
