@@ -34,6 +34,16 @@ def test_chunk_never_exceeds_max_with_overlap_carry():
     assert all(c.token_count <= 100 for c in chunks), [c.token_count for c in chunks]
 
 
+def test_overlap_keeps_whole_pieces_and_their_original_offsets():
+    text = "a. b c. d e. f g. h i j k. l."
+    chunks = chunk_pages([_page(text)], max_tokens = 5, overlap = 4, count = WORDS)
+    assert [(c.text, c.page_char_start, c.page_char_end) for c in chunks] == [
+        ("a. b c. d e.", 0, 12),
+        ("d e. f g.", 8, 17),
+        ("h i j k. l.", 18, 29),
+    ]
+
+
 def test_chunk_indices_are_sequential():
     chunks = chunk_pages([_page("alpha. " * 200)], max_tokens = 32, overlap = 0, count = WORDS)
     assert [c.chunk_index for c in chunks] == list(range(len(chunks)))
