@@ -60,8 +60,9 @@ test("a strip tile dropped on an image picker hands over the gallery file id", (
   const hook = readSrc("hooks/use-strip-reorder.ts");
   assert.match(readSrc("features/create/picture-thumbs.tsx"), /"data-drag-id": version.id/);
   assert.match(hook, /dataset.dragId \?\? id/);
-  assert.match(hook, /setData\(GALLERY_ITEM_DRAG_TYPE, dragData\(source\)\)/);
-  assert.equal(hook.match(/!event\.dataTransfer\.types\.includes\(GALLERY_ITEM_DRAG_TYPE\)/g)?.length, 2);
+  assert.match(hook, /dragType = GALLERY_ITEM_DRAG_TYPE/);
+  assert.match(hook, /setData\(dragType, dragData\(source\)\)/);
+  assert.equal(hook.match(/!event\.dataTransfer\.types\.includes\(dragType\)/g)?.length, 2);
   assert.match(hook, /dragData = \(id\) => id/);
 });
 
@@ -74,4 +75,19 @@ test("a move in the strip keeps the picture on the stage, not the new first one"
     page,
     /onReorder=\{\(\) => \{[\s\S]{0,200}if \(selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,
   );
+});
+
+test("the strip beside one large picture or clip can be dragged and reordered too", () => {
+  const stage = readSrc("features/create/single-stage.tsx");
+  assert.match(stage, /const axis = flat \? "x" : "y";/);
+  assert.match(stage, /noun === "images" \? GALLERY_ITEM_DRAG_TYPE : GALLERY_CLIP_DRAG_TYPE/);
+  assert.match(stage, /\{\.\.\.\(onMove && reorder\.stripProps\)\}/);
+  assert.match(stage, /<fieldset\s+key=\{stack\.item\.id\}\s+\{\.\.\.tile\}/);
+  assert.match(stage, /"data-drag-id": version\.id/);
+  const wall = readSrc("features/create/media-wall.tsx");
+  // New functions on each draw would redraw every thumbnail while a prompt is typed or a picture is made.
+  assert.match(wall, /const move = useCallback\(/);
+  assert.match(stage, /tile: kept\(tiles, id, \(\) => reorder\.tileProps\(id\)\)/);
+  assert.match(wall, /onMove=\{sortable \? move : null\}/);
+  assert.match(wall, /if \(!stack \|\| moving\.current\) return;/);
 });

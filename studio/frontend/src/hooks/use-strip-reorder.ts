@@ -11,6 +11,8 @@ export interface StripDropCue {
 
 // Custom type: drop targets see no file or link.
 export const GALLERY_ITEM_DRAG_TYPE = "application/x-unsloth-gallery-item";
+// Clips have their own, so a picture box does not offer to take one.
+export const GALLERY_CLIP_DRAG_TYPE = "application/x-unsloth-gallery-clip";
 
 /** Skips portalled menu and dialog events */
 function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
@@ -23,10 +25,12 @@ export function useStripReorder(
   {
     axis = "x",
     dragData = (id) => id,
+    dragType = GALLERY_ITEM_DRAG_TYPE,
   }: {
     axis?: "x" | "y";
     /** What an image drop target reads as the dragged item's id. */
     dragData?: (id: string) => string;
+    dragType?: string;
   } = {},
 ) {
   const vertical = axis === "y";
@@ -73,7 +77,7 @@ export function useStripReorder(
 
   const stripProps = {
     onDragOver: (event: React.DragEvent<HTMLElement>) => {
-      if (!dragIdRef.current || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
+      if (!dragIdRef.current || !event.dataTransfer.types.includes(dragType)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       const next = resolve(event.currentTarget, vertical ? event.clientY : event.clientX)?.cue ?? null;
@@ -88,7 +92,7 @@ export function useStripReorder(
     },
     onDrop: (event: React.DragEvent<HTMLElement>) => {
       const dragged = dragIdRef.current;
-      if (!dragged || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
+      if (!dragged || !event.dataTransfer.types.includes(dragType)) return;
       event.preventDefault();
       const drop = resolve(event.currentTarget, vertical ? event.clientY : event.clientX);
       end();
@@ -106,7 +110,7 @@ export function useStripReorder(
         setDraggingId(id);
         event.dataTransfer.effectAllowed = "copyMove";
         const source = (event.target as HTMLElement).dataset.dragId ?? id;
-        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, dragData(source));
+        event.dataTransfer.setData(dragType, dragData(source));
       },
       onDragEnd: end,
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {

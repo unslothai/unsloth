@@ -71,6 +71,14 @@ async function wall(extra: Props = {}, made = [picture("a", 1), picture("b", 2)]
       useLibraryPreviewUrl: () => ({}),
     },
     "@/hooks/use-gallery-keys": { useGalleryKeys: () => undefined },
+    "@/hooks/use-strip-reorder": {
+      useStripReorder: () => ({
+        stripProps: {},
+        tileProps: () => ({}),
+        cue: null,
+        draggingId: null,
+      }),
+    },
     "@/lib/gallery-flags": { subscribeGalleryChanged: () => () => undefined },
     "./example-marks": {
       useLoadedExampleMarks: () => ({ marks: {}, loaded: true }),

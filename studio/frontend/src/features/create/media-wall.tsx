@@ -142,6 +142,8 @@ export interface WallPending {
   ratio: number;
   label: string;
   progress: number | null;
+  /** Which of several runs this is, such as "Run 2/4". */
+  run?: string;
   steps?: readonly [done: number, total: number];
   left?: string;
   preview?: string;
@@ -174,7 +176,7 @@ export function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
-  const { progress, steps, left, preview, label } = tile;
+  const { progress, run, steps, left, preview, label } = tile;
   return (
     <div
       data-testid="wall-pending"
@@ -197,6 +199,12 @@ export function PendingTile({
         <span aria-hidden={true} className="min-w-0 truncate">
           {steps ? (
             <>
+              {run && (
+                <span className="@max-[20rem]/tile:hidden">
+                  <span className="inline-block max-w-56 truncate align-bottom">{run}</span>
+                  {" · "}
+                </span>
+              )}
               <span className="@max-[12rem]/tile:hidden">{`Step ${steps[0]} of ${steps[1]}`}</span>
               <span className="@min-[12rem]/tile:hidden">{steps.join("/")}</span>
               {left && ` · ${left}`}
@@ -1238,6 +1246,17 @@ export function MediaWall({
     () => inOwnOrder && new Set(order.map(wallMedia)).size === 1,
     [order, inOwnOrder],
   );
+  const moving = useRef(false);
+  const move = useCallback((id: string, afterId: string | null) => {
+    const stack = stacks.find(({ item }) => item.id === id);
+    if (!stack || moving.current) return;
+    moving.current = true;
+    void moveOnWall(tileMoves(stack, afterId, all))
+      .then(refresh)
+      .finally(() => {
+        moving.current = false;
+      });
+  }, [stacks, all, refresh]);
   const dragProps = (id: string) => ({
     draggable: true,
     onDragStart: (event: DragEvent<HTMLElement>) => {
@@ -1273,9 +1292,7 @@ export function MediaWall({
       const rest = order.filter((other) => other !== from);
       const at = rest.indexOf(cue.id) + (cue.after ? 1 : 0);
       if (cue.id === from || order[at] === from) return;
-      const stack = stacks.find(({ item }) => item.id === from);
-      if (!stack) return;
-      void moveOnWall(tileMoves(stack, rest[at - 1] ?? null, all));
+      move(from, rest[at - 1] ?? null);
     },
   });
 
@@ -1368,6 +1385,7 @@ export function MediaWall({
         onPick={pickOne}
         onExample={onExample && takeExample}
         onLeave={leaveOne}
+        onMove={sortable ? move : null}
         onRemove={() => {
           if (example) void removeExample(example.id);
           else if (item) void deleteFromWall(tileMembers(item, all));
