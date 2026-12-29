@@ -39,7 +39,7 @@ export async function refreshSubscriptionUsage(
   await Promise.all(
     ids.map(async (id) => {
       const started = Date.now();
-      if (started - (readAt.get(id) ?? Number.NEGATIVE_INFINITY) < maxAge) return;
+      if (started - (readAt.get(id) ?? 0) < maxAge) return;
       readAt.set(id, started);
       const windows = await fetchCodexUsage(id).catch(() => null);
       if (!windows || getAuthSessionEpoch() !== session) return;
