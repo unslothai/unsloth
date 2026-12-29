@@ -8814,6 +8814,7 @@ export const es419 = {
         "Mientras se genera una respuesta o la cola de mensajes está activa, solo se pueden poner en cola mensajes de texto y adjuntos ya listos.",
       modelLoading: "Se está cargando un modelo",
       modelLoadingDescription: "Espera a que termine o cancela antes la carga.",
+      changesKept: "Tus cambios para {model} se conservan y volverán cuando lo cargues.",
       finishDictatingBeforeList: "Termina de dictar antes de ejecutar una lista",
       waitForTranscriptionBeforeList:
         "Espera a que termine la transcripción antes de ejecutar una lista",
@@ -10458,6 +10459,7 @@ export const es419 = {
         saved: "Guardado para este modelo",
         unsaved: "Cambios sin guardar",
         willForget: "Se olvidará la configuración guardada",
+        afterLoad: "Se guardará cuando el modelo esté cargado",
       },
     },
     browserUse: {

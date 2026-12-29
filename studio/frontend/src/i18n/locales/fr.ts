@@ -8416,6 +8416,7 @@ export const fr = {
         "Seuls les messages texte et les pièces jointes prêtes peuvent être mis en file d'attente pendant qu'une réponse est en cours ou que la file d'attente des messages est active.",
       modelLoading: "Un modèle est en cours de chargement",
       modelLoadingDescription: "Attendez la fin du chargement ou annulez-le d'abord.",
+      changesKept: "Vos modifications pour {model} sont conservées et reviendront quand vous le chargerez.",
       finishDictatingBeforeList: "Terminez la dictée avant d'exécuter une liste",
       waitForTranscriptionBeforeList:
         "Attendez la fin de la transcription avant d'exécuter une liste",
@@ -10070,6 +10071,7 @@ export const fr = {
         saved: "Enregistré pour ce modèle",
         unsaved: "Modifications non enregistrées",
         willForget: "Les paramètres enregistrés seront oubliés",
+        afterLoad: "Sera enregistré une fois le modèle chargé",
       },
     },
     browserUse: {

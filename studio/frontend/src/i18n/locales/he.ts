@@ -8401,6 +8401,7 @@ export const he = {
         "בזמן שתשובה נוצרת או שתור ההנחיות פעיל, אפשר להוסיף לתור רק הנחיות טקסט וקבצים מצורפים מוכנים.",
       modelLoading: "מודל נטען כעת",
       modelLoadingDescription: "המתן לסיום הטעינה או בטל אותה תחילה.",
+      changesKept: "השינויים שלך עבור {model} נשמרו ויחזרו כשהוא ייטען.",
       finishDictatingBeforeList: "סיים את ההכתבה לפני הרצת רשימה",
       waitForTranscriptionBeforeList: "המתן לסיום התמלול לפני הרצת רשימה",
       removeAttachmentBeforeList: "הסר את הקובץ המצורף הממתין לפני הרצת רשימה",
@@ -10025,6 +10026,7 @@ export const he = {
         saved: "נשמר עבור המודל הזה",
         unsaved: "שינויים שלא נשמרו",
         willForget: "ההגדרות השמורות יישכחו",
+        afterLoad: "יישמר כשהמודל ייטען",
       },
     },
     browserUse: {

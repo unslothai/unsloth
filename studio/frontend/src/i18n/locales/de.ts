@@ -8405,6 +8405,7 @@ export const de = {
         "Während eine Antwort läuft oder die Warteschlange aktiv ist, können nur Textnachrichten und fertige Anhänge eingereiht werden.",
       modelLoading: "Ein Modell wird geladen",
       modelLoadingDescription: "Warte, bis es fertig ist, oder brich den Ladevorgang zuerst ab.",
+      changesKept: "Deine Änderungen für {model} bleiben erhalten und sind wieder da, wenn du es lädst.",
       finishDictatingBeforeList: "Beende das Diktat, bevor du eine Liste ausführst",
       waitForTranscriptionBeforeList:
         "Warte auf das Ende der Transkription, bevor du eine Liste ausführst",
@@ -10061,6 +10062,7 @@ export const de = {
         saved: "Für dieses Modell gespeichert",
         unsaved: "Nicht gespeicherte Änderungen",
         willForget: "Gespeicherte Einstellungen werden vergessen",
+        afterLoad: "Wird gespeichert, sobald das Modell geladen ist",
       },
     },
     browserUse: {

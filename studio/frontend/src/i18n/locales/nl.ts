@@ -8777,6 +8777,7 @@ export const nl = {
         "Terwijl een antwoord loopt of de promptwachtrij actief is, kun je alleen tekstprompts en gereedstaande bijlagen in de wachtrij zetten.",
       modelLoading: "Er wordt een model geladen",
       modelLoadingDescription: "Wacht tot het klaar is of annuleer het eerst.",
+      changesKept: "Je wijzigingen voor {model} blijven bewaard en komen terug wanneer je het laadt.",
       finishDictatingBeforeList: "Rond het dicteren af voordat je een lijst uitvoert",
       waitForTranscriptionBeforeList:
         "Wacht tot de transcriptie klaar is voordat je een lijst uitvoert",
@@ -10430,6 +10431,7 @@ export const nl = {
         saved: "Opgeslagen voor dit model",
         unsaved: "Niet-opgeslagen wijzigingen",
         willForget: "Opgeslagen instellingen worden vergeten",
+        afterLoad: "Wordt opgeslagen zodra het model is geladen",
       },
     },
     browserUse: {

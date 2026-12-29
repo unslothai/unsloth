@@ -8189,6 +8189,7 @@ export const zhCN = {
       queueTextAndReadyOnly: "回复生成中或消息队列运行时，只能排队文本消息和已就绪的附件。",
       modelLoading: "模型正在加载",
       modelLoadingDescription: "请等待加载完成，或先取消加载。",
+      changesKept: "你对 {model} 的更改已保留，加载该模型后会恢复。",
       finishDictatingBeforeList: "请先完成听写，再运行列表",
       waitForTranscriptionBeforeList: "请等待转录完成，再运行列表",
       removeAttachmentBeforeList: "请先移除待发送的附件，再运行列表",
@@ -9788,6 +9789,7 @@ export const zhCN = {
         saved: "已为此模型保存",
         unsaved: "未保存的更改",
         willForget: "已保存的设置将被清除",
+        afterLoad: "模型加载完成后将保存",
       },
     },
     browserUse: {

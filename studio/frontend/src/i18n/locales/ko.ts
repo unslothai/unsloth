@@ -8280,6 +8280,7 @@ export const ko = {
       queueTextAndReadyOnly: "응답이 생성 중이거나 메시지 대기열이 실행 중일 때는 텍스트 프롬프트와 준비된 첨부 파일만 대기열에 추가할 수 있습니다.",
       modelLoading: "모델을 로드하는 중입니다",
       modelLoadingDescription: "완료될 때까지 기다리거나 먼저 취소하세요.",
+      changesKept: "{model}에 대한 변경 사항은 유지되며, 모델을 로드하면 다시 적용됩니다.",
       finishDictatingBeforeList: "목록을 실행하기 전에 받아쓰기를 마치세요",
       waitForTranscriptionBeforeList: "목록을 실행하기 전에 전사가 끝날 때까지 기다려 주세요",
       removeAttachmentBeforeList: "목록을 실행하기 전에 추가해 둔 첨부 파일을 제거하세요",
@@ -9891,6 +9892,7 @@ export const ko = {
         saved: "이 모델에 저장됨",
         unsaved: "저장되지 않은 변경 사항",
         willForget: "저장된 설정이 삭제됩니다",
+        afterLoad: "모델이 로드되면 저장됩니다",
       },
     },
     browserUse: {

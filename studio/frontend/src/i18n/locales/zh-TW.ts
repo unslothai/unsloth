@@ -8360,6 +8360,7 @@ export const zhTW = {
       queueTextAndReadyOnly: "回應生成中或提示詞佇列執行時，只能將文字提示詞和已就緒的附件排入佇列。",
       modelLoading: "模型正在載入",
       modelLoadingDescription: "請等待載入完成，或先取消載入。",
+      changesKept: "你對 {model} 的變更已保留，載入該模型後會恢復。",
       finishDictatingBeforeList: "請先完成聽寫，再執行清單",
       waitForTranscriptionBeforeList: "請等待轉錄完成，再執行清單",
       removeAttachmentBeforeList: "請先移除待傳送的附件，再執行清單",
@@ -9959,6 +9960,7 @@ export const zhTW = {
         saved: "已為此模型儲存",
         unsaved: "未儲存的變更",
         willForget: "已儲存的設定將被清除",
+        afterLoad: "模型載入完成後將會儲存",
       },
     },
     browserUse: {

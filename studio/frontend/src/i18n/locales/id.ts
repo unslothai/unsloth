@@ -8721,6 +8721,7 @@ export const id = {
         "Hanya prompt teks dan lampiran yang sudah siap yang dapat diantrekan saat respons sedang berjalan atau antrean prompt aktif.",
       modelLoading: "Model sedang dimuat",
       modelLoadingDescription: "Tunggu hingga selesai atau batalkan terlebih dahulu.",
+      changesKept: "Perubahan Anda untuk {model} tetap tersimpan dan kembali saat Anda memuatnya.",
       finishDictatingBeforeList: "Selesaikan dikte sebelum menjalankan daftar",
       waitForTranscriptionBeforeList: "Tunggu transkripsi selesai sebelum menjalankan daftar",
       removeAttachmentBeforeList: "Hapus lampiran yang disiapkan sebelum menjalankan daftar",
@@ -10362,6 +10363,7 @@ export const id = {
         saved: "Tersimpan untuk model ini",
         unsaved: "Perubahan belum disimpan",
         willForget: "Pengaturan tersimpan akan dilupakan",
+        afterLoad: "Akan disimpan setelah model dimuat",
       },
     },
     browserUse: {

@@ -8773,6 +8773,7 @@ export const pl = {
         "Gdy trwa odpowiedź lub działa kolejka promptów, do kolejki można dodawać tylko prompty tekstowe i gotowe załączniki.",
       modelLoading: "Trwa wczytywanie modelu",
       modelLoadingDescription: "Poczekaj na jego zakończenie albo najpierw je anuluj.",
+      changesKept: "Twoje zmiany dla {model} zostały zachowane i wrócą, gdy go wczytasz.",
       finishDictatingBeforeList: "Zakończ dyktowanie, zanim uruchomisz listę",
       waitForTranscriptionBeforeList:
         "Poczekaj na zakończenie transkrypcji, zanim uruchomisz listę",
@@ -10414,6 +10415,7 @@ export const pl = {
         saved: "Zapisano dla tego modelu",
         unsaved: "Niezapisane zmiany",
         willForget: "Zapisane ustawienia zostaną zapomniane",
+        afterLoad: "Zostanie zapisane po wczytaniu modelu",
       },
     },
     browserUse: {

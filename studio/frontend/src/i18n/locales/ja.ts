@@ -8243,6 +8243,7 @@ export const ja = {
       queueTextAndReadyOnly: "応答の生成中またはメッセージキューの実行中は、テキストのプロンプトと準備済みの添付ファイルのみキューに追加できます。",
       modelLoading: "モデルを読み込み中です",
       modelLoadingDescription: "完了するまで待つか、先にキャンセルしてください。",
+      changesKept: "{model} に加えた変更は保持されており、読み込むと再び反映されます。",
       finishDictatingBeforeList: "リストを実行する前に音声入力を終了してください",
       waitForTranscriptionBeforeList: "リストを実行する前に文字起こしの完了をお待ちください",
       removeAttachmentBeforeList: "リストを実行する前に、追加済みの添付ファイルを削除してください",
@@ -9853,6 +9854,7 @@ export const ja = {
         saved: "このモデル用に保存済み",
         unsaved: "未保存の変更",
         willForget: "保存済みの設定は破棄されます",
+        afterLoad: "モデルの読み込み後に保存されます",
       },
     },
     browserUse: {

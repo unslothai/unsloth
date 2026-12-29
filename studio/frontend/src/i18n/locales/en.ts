@@ -8388,6 +8388,7 @@ export const en = {
         "Only text prompts and ready attachments can be queued while a response is running or the prompt queue is active.",
       modelLoading: "A model is loading",
       modelLoadingDescription: "Wait for it to finish or cancel it first.",
+      changesKept: "Your changes for {model} are kept and come back when you load it.",
       finishDictatingBeforeList: "Finish dictating before running a list",
       waitForTranscriptionBeforeList: "Wait for the transcription to finish before running a list",
       removeAttachmentBeforeList: "Remove the staged attachment before running a list",
@@ -9612,6 +9613,7 @@ export const en = {
         saved: "Saved for this model",
         unsaved: "Unsaved changes",
         willForget: "Saved settings will be forgotten",
+        afterLoad: "Will be saved when the model is loaded",
       },
     },
     browserUse: {

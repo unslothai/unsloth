@@ -1711,7 +1711,9 @@ function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | 
     return globalThreadScopedDefaults;
   }
   const own = getReplayedParams(true, rowsForQuant(state, state.paramsByModel, checkpoint), paramsUnderChatValues, checkpoint, true);
-  const remembered = THREAD_SCOPED_PARAM_KEYS.filter((key) => memory[key] !== undefined);
+  const remembered = THREAD_SCOPED_PARAM_KEYS.filter(
+    (key) => memory[key] !== undefined && !(loadEdits && key in loadEdits.before),
+  );
   return {
     ...globalThreadScopedDefaults,
     ...Object.fromEntries(remembered.map((key) => [key, own[key]])),
@@ -1764,8 +1766,9 @@ function withoutActiveThreadParams(
   if (receivedTokenLimit?.checkpoint === params.checkpoint && isExternalModelId(params.checkpoint)) {
     params = { ...params, maxTokens: receivedTokenLimit.value };
   }
+  const beforeEdits = params.checkpoint === state.params.checkpoint ? loadEdits?.before : undefined;
   if (threadScopedSettingsThreadId === null && pendingPairingThreadId === null) {
-    return params;
+    return { ...params, ...beforeEdits };
   }
   const remembered = params.checkpoint
     ? state.paramsByModel[params.checkpoint]
@@ -1784,7 +1787,7 @@ function withoutActiveThreadParams(
     }
     restored[key] = own;
   }
-  return hasKeys(restored) ? { ...params, ...restored } : params;
+  return { ...params, ...restored, ...beforeEdits };
 }
 
 function withoutCapturedThreadEdits(
@@ -2716,7 +2719,7 @@ function isHeldThreadScopedField(field: string): boolean {
   return heldThreadScopedEdits.some((edit) => edit.field === field);
 }
 
-function threadCapturesSampling(): boolean {
+export function threadCapturesSampling(): boolean {
   const threadId = settingsChatId();
   return (
     threadId !== null &&
@@ -4215,6 +4218,7 @@ function getParamsByModelAfterEdit(
   keepEditedSamplingFromForget(state, nextParams.checkpoint, changedParams);
   // After a preset pick file only edits: a snapshot would replay preset values later.
   if (
+    (nextParams.checkpoint !== state.params.checkpoint && nextParams.checkpoint === modelForEdits(state)) ||
     modelsShowingPresetPick.has(nextParams.checkpoint) ||
     modelsWithForgottenSampling.has(nextParams.checkpoint)
   ) {
@@ -4386,6 +4390,60 @@ function withSelectedPreset(
   return { ...params, ...Object.fromEntries(filled.map((key) => [key, owned[key]])) };
 }
 
+/** What the loaded model had before settings were changed for the one being loaded. */
+let loadEdits: {
+  before: PersistedInferenceParams;
+  presetPicked: boolean;
+  policy: Pick<ChatRuntimeStore, "activePresetSource" | "presetEditedKeys">;
+} | null = null;
+
+export let samplingEditVersion = 0;
+
+export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
+  const pick = state.loadingModelPick;
+  return pick && !pick.selectionSuperseded
+    ? withoutNamedQuant(pick.id, pick.ggufVariant)
+    : state.params.checkpoint;
+}
+
+function modelForEdits(state: ChatRuntimeStore): string {
+  return state.rememberParamsPerModel ? modelOnPage(state) : state.params.checkpoint;
+}
+
+function shownParams(state: ChatRuntimeStore, keys: string[]): PersistedInferenceParams {
+  return Object.fromEntries(keys.map((key) => [key, state.params[key as PersistedInferenceParamKey]]));
+}
+
+function noteLoadEdits(state: ChatRuntimeStore, edited: PersistedInferenceParams, presetPicked: boolean): void {
+  if (!loadEdits) return;
+  loadEdits.before = { ...shownParams(state, Object.keys(pickRememberedChanges(edited))), ...loadEdits.before };
+  loadEdits.presetPicked ||= presetPicked;
+}
+
+function undoLoadEdits(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+  const edits = loadEdits;
+  let undone: Partial<ChatRuntimeStore> = {};
+  if (edits && state.params.checkpoint && hasKeys(edits.before)) {
+    const { before, presetPicked, policy } = edits;
+    if (presetPicked) {
+      undone = { paramsByModel: forgetModelParams(state, null, state.params.checkpoint) ?? state.paramsByModel };
+    } else {
+      saveSettingsPatch({
+        inferenceParams: before,
+        activePresetSource: policy.activePresetSource,
+        presetEditedKeys: {
+          ...keptKeysMap(RECOMMENDED_SAMPLING_KEYS, false),
+          ...keptKeysMap(policy.presetEditedKeys, true),
+        },
+      });
+      noteThreadScopedDefaults(before);
+      undone = { ...policy, params: restoreThreadScopedParams({ ...state.params, ...before }) };
+    }
+  }
+  loadEdits = null;
+  return undone;
+}
+
 function rememberOutgoingModel(
   state: ChatRuntimeStore,
   outgoing: InferenceParams,
@@ -4398,11 +4456,13 @@ function rememberOutgoingModel(
     state.activePresetSource === "custom" ||
     modelsShowingPresetPick.has(outgoing.checkpoint)
   ) {
+    loadEdits = null;
     return null;
   }
   const picked = pickRememberedParams(
     withoutActiveThreadParams(state, outgoing),
   );
+  loadEdits = null;
   const forgotten = modelsWithForgottenSampling.has(outgoing.checkpoint);
   if (forgotten) for (const key of SAVED_SAMPLING_KEYS) delete picked[key];
   const snapshot = recordMaxTokensAsMax(
@@ -5997,10 +6057,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     }
   },
   setLoadingModelPick: (pick) =>
-    set({
-      loadingModelPick: pick
-        ? { ...pick, selectionSuperseded: false }
-        : null,
+    set((state) => {
+      const undone = undoLoadEdits(state);
+      const { activePresetSource, presetEditedKeys } = { ...state, ...undone };
+      if (pick) loadEdits = { before: {}, presetPicked: false, policy: { activePresetSource, presetEditedKeys } };
+      return {
+        ...undone,
+        loadingModelPick: pick
+          ? { ...pick, selectionSuperseded: false }
+          : null,
+      };
     }),
   clearLoadingModelPick: (expected) =>
     set((state) => {
@@ -6013,7 +6079,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       ) {
         return state;
       }
-      return { loadingModelPick: null };
+      return { ...undoLoadEdits(state), loadingModelPick: null };
     }),
   setModelRequiresTrustRemoteCode: (modelRequiresTrustRemoteCode) =>
     set({ modelRequiresTrustRemoteCode }),
@@ -6055,6 +6121,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         replayed,
         options?.maxTokensCap ?? (replayed ? externalDisplayCap(params.checkpoint) ?? undefined : undefined),
       );
+      if (fromModelDefaults && !checkpointChanged && loadEdits) {
+        Object.assign(nextParams, shownParams(state, Object.keys(loadEdits.before)));
+      }
       const effective = replayed
         ? restoreThreadScopedParams(nextParams)
         : nextParams;
@@ -6091,21 +6160,30 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
+      const editsModel = options?.persist !== false && !fromModelDefaults;
+      if (editsModel && !checkpointChanged && (fromPreset || SAVED_SAMPLING_KEYS.some((key) => key in changedParams))) {
+        samplingEditVersion++;
+      }
+      const editedModel =
+        editsModel && !checkpointChanged && options?.fromThinkingMode !== true
+          ? modelForEdits(state)
+          : nextParams.checkpoint;
+      if (editedModel !== nextParams.checkpoint) noteLoadEdits(state, sharedParams, fromPreset);
       const paramsByModel = fromPreset
-        ? forgetModelParams(state, outgoing, nextParams.checkpoint)
+        ? forgetModelParams(state, outgoing, editedModel)
         : getParamsByModelAfterEdit(
             state,
             outgoing,
-            nextParams,
+            { ...nextParams, checkpoint: editedModel },
             sharedParams,
-            options?.persist !== false && !fromModelDefaults,
+            editsModel,
           );
       if (persistingGlobally) {
         persistParamEdit(
           sharedParams,
           state,
           checkpointChanged || fromPreset ? null : paramsByModel,
-          nextParams.checkpoint,
+          editedModel,
           fromModelDefaults || options?.fromThinkingMode === true,
           fromPreset ? { values: nextParams, pinsSampling: options?.pinsSampling === true } : undefined,
         );
@@ -6241,7 +6319,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         setInferenceParam(values as InferenceParams, key, state.params[key]);
         if (key === "minP") values.minPMode = state.params.minPMode;
       }
-      broadcastParamEdit(state.params.checkpoint, values, releasedHolds);
+      broadcastParamEdit(modelForEdits(state), values, releasedHolds);
       return {
         receivedPreset: null,
         presetEditedKeys: state.presetEditedKeys.filter(

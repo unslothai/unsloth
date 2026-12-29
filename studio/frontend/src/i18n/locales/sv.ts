@@ -8559,6 +8559,7 @@ export const sv = {
         "Endast textuppmaningar och färdiga bilagor kan köas medan ett svar pågår eller uppmaningskön är aktiv.",
       modelLoading: "En modell läses in",
       modelLoadingDescription: "Vänta tills den är klar eller avbryt den först.",
+      changesKept: "Dina ändringar för {model} finns kvar och kommer tillbaka när du läser in den.",
       finishDictatingBeforeList: "Avsluta dikteringen innan du kör en lista",
       waitForTranscriptionBeforeList: "Vänta tills transkriberingen är klar innan du kör en lista",
       removeAttachmentBeforeList: "Ta bort den förberedda bilagan innan du kör en lista",
@@ -10202,6 +10203,7 @@ export const sv = {
         saved: "Sparad för den här modellen",
         unsaved: "Osparade ändringar",
         willForget: "Sparade inställningar kommer att glömmas",
+        afterLoad: "Sparas när modellen har lästs in",
       },
     },
     browserUse: {

@@ -8714,6 +8714,7 @@ export const vi = {
         "Chỉ có thể đưa lời nhắc dạng văn bản và tệp đính kèm đã sẵn sàng vào hàng đợi khi phản hồi đang chạy hoặc hàng đợi lời nhắc đang hoạt động.",
       modelLoading: "Một mô hình đang được nạp",
       modelLoadingDescription: "Hãy chờ nạp xong hoặc hủy trước.",
+      changesKept: "Các thay đổi của bạn cho {model} vẫn được giữ và sẽ trở lại khi bạn nạp mô hình này.",
       finishDictatingBeforeList: "Hãy đọc chính tả xong trước khi chạy danh sách",
       waitForTranscriptionBeforeList: "Hãy chờ chép lời xong trước khi chạy danh sách",
       removeAttachmentBeforeList: "Hãy xóa tệp đính kèm đang chờ trước khi chạy danh sách",
@@ -10355,6 +10356,7 @@ export const vi = {
         saved: "Đã lưu cho mô hình này",
         unsaved: "Thay đổi chưa lưu",
         willForget: "Cài đặt đã lưu sẽ bị quên",
+        afterLoad: "Sẽ được lưu khi mô hình nạp xong",
       },
     },
     browserUse: {

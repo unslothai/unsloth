@@ -50,6 +50,7 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
   NumericValueInput,
+  fetchTemplateReasoningSupport,
   isServedByLlamaCpp,
   presetLoadSettingNames,
   snapSliderToStep,
@@ -142,9 +143,10 @@ import {
 import {
   clearInheritedSystemPrompt,
   isLocalModelPath,
+  modelOnPage,
   UNLIMITED_TOOL_CALLS,
 } from "./stores/chat-runtime-store";
-import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
+import { inheritedSystemPrompt, samplingPlace, threadCapturesSampling, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -1675,6 +1677,10 @@ export function ChatSettingsPanel({
                   Checkbox={Checkbox}
                   defaults={DEFAULT_INFERENCE_PARAMS}
                   qwenThinking={resolveQwenThinkingParams}
+                  modelOf={modelOnPage}
+                  chatHoldsSampling={threadCapturesSampling}
+                  placeOf={samplingPlace}
+                  readsThinking={fetchTemplateReasoningSupport}
                 />
               </Suspense>
             ) : null}

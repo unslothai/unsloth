@@ -8714,6 +8714,7 @@ export const tr = {
         "Bir yanıt üretilirken veya istem sırası etkinken yalnızca metin istemleri ve hazır ekler sıraya alınabilir.",
       modelLoading: "Bir model yükleniyor",
       modelLoadingDescription: "Bitmesini bekleyin veya önce iptal edin.",
+      changesKept: "{model} için yaptığınız değişiklikler korunuyor ve modeli yüklediğinizde geri gelir.",
       finishDictatingBeforeList: "Liste çalıştırmadan önce dikteyi bitirin",
       waitForTranscriptionBeforeList:
         "Liste çalıştırmadan önce metne dönüştürmenin bitmesini bekleyin",
@@ -10351,6 +10352,7 @@ export const tr = {
         saved: "Bu model için kaydedildi",
         unsaved: "Kaydedilmemiş değişiklikler",
         willForget: "Kaydedilen ayarlar unutulacak",
+        afterLoad: "Model yüklenince kaydedilecek",
       },
     },
     browserUse: {

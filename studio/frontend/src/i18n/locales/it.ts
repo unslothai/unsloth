@@ -8396,6 +8396,7 @@ export const it = {
         "Mentre una risposta è in corso o la coda dei messaggi è attiva, si possono mettere in coda solo messaggi di testo e allegati pronti.",
       modelLoading: "Un modello è in caricamento",
       modelLoadingDescription: "Attendi che finisca oppure annullalo prima.",
+      changesKept: "Le tue modifiche per {model} sono conservate e torneranno quando lo caricherai.",
       finishDictatingBeforeList: "Termina la dettatura prima di eseguire un elenco",
       waitForTranscriptionBeforeList:
         "Attendi la fine della trascrizione prima di eseguire un elenco",
@@ -10045,6 +10046,7 @@ export const it = {
         saved: "Salvato per questo modello",
         unsaved: "Modifiche non salvate",
         willForget: "Le impostazioni salvate verranno dimenticate",
+        afterLoad: "Verrà salvato quando il modello sarà caricato",
       },
     },
     browserUse: {

@@ -8319,6 +8319,7 @@ export const ar = {
         "لا يمكن إضافة سوى الرسائل النصية والمرفقات الجاهزة إلى الطابور أثناء توليد رد أو أثناء عمل طابور الرسائل.",
       modelLoading: "يجري تحميل نموذج",
       modelLoadingDescription: "انتظر حتى ينتهي التحميل أو ألغِه أولًا.",
+      changesKept: "تغييراتك على {model} محفوظة وستعود عند تحميله.",
       finishDictatingBeforeList: "أنهِ الإملاء قبل تشغيل قائمة",
       waitForTranscriptionBeforeList: "انتظر حتى ينتهي التفريغ النصي قبل تشغيل قائمة",
       removeAttachmentBeforeList: "أزل المرفق المُجهَّز قبل تشغيل قائمة",
@@ -9946,6 +9947,7 @@ export const ar = {
         saved: "محفوظ لهذا النموذج",
         unsaved: "تغييرات غير محفوظة",
         willForget: "سيتم نسيان الإعدادات المحفوظة",
+        afterLoad: "سيتم الحفظ عند اكتمال تحميل النموذج",
       },
     },
     browserUse: {
