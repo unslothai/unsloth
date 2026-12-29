@@ -20116,6 +20116,19 @@ _QWEN4_VULKAN_ROOM_PINS = tuple(
     for room in _QWEN4_VULKAN_ROOMS
 )
 
+# Radeon cards and Qwen4 only, see _pin_opt_in_spawn_env. ROCm stops at 32 by itself.
+_QSA_ALLFIT_LIMIT_VULKAN = _PinOptIn(
+    _QSA_ALLFIT_LIMIT_ENV,
+    _QSA_ALLFIT_LIMIT_SWITCH,
+    _LLAMA_LIB_GLOBS,
+    _QWEN4_ARCHS,
+    backends = frozenset({"vulkan"}),
+    when = _several_chats_without_the_moe_cache,
+    value = "64",
+    off_value = "0",
+    gpu_only = True,
+)
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -21910,6 +21923,7 @@ _PIN_OPT_INS = (
         single_gpu = False,
         gpu_only = True,
     ),
+    _QSA_ALLFIT_LIMIT_VULKAN,
     # RTX 4090, one chat grown to 147K tokens while a second one wrote: 291 instead of 71 MiB stay free.
     _PinOptIn(
         "LLAMA_QSA_ALLFIT_MAX_TOKENS",
@@ -47159,8 +47173,13 @@ class LlamaCppBackend:
                 for r in rows
                 if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
             )
-        if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
-            rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
+        if _pin_backend() == "vulkan":
+            unmeasured = ()
+            if not self._vulkan_card_is_radeon(cmd[0]):
+                unmeasured = (*_QWEN4_VULKAN_ROOM_PINS, _QSA_ALLFIT_LIMIT_VULKAN)
+            elif not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"}))):
+                unmeasured = (_QSA_ALLFIT_LIMIT_VULKAN,)
+            rows = tuple(r for r in rows if r not in unmeasured)
         if (
             getattr(self, "_draft_count_set", False)
             or getattr(self, "_spec_draft_n_max", None) is not None

@@ -1163,6 +1163,32 @@ def test_chart_formats_date_marked_numeric_categories(
     assert office_formats._chart_lines(root) == [f"{a} | {b}" for a, b in zip(*rows)]
 
 
+def test_bubble_sizes_stay_with_their_series_and_point_index():
+    C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
+    pt = lambda i, v: f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
+    series = lambda name, sizes: (
+        f"<c:ser><c:tx><c:v>{name}</c:v></c:tx>"
+        f"<c:xVal><c:numLit>{pt(0, 10)}{pt(1, 20)}</c:numLit></c:xVal>"
+        f"<c:yVal><c:numLit>{pt(0, 6)}{pt(1, 8)}</c:numLit></c:yVal>"
+        f"<c:bubbleSize>{sizes}</c:bubbleSize></c:ser>"
+    )
+    east = f"<c:numRef><c:numCache>{pt(1, 42)}</c:numCache></c:numRef>"
+    west = f"<c:numLit>{pt(0, 0)}{pt(1, 17)}</c:numLit>"
+    root = ET.fromstring(
+        f"<c:bubbleChart {C}>{series('East', east)}{series('West', west)}</c:bubbleChart>"
+    )
+    assert office_formats._chart_lines(root) == [
+        "East",
+        "X | Y | Bubble size",
+        "10 | 6",
+        "20 | 8 | 42",
+        "West",
+        "X | Y | Bubble size",
+        "10 | 6 | 0",
+        "20 | 8 | 17",
+    ]
+
+
 def test_scatter_series_keep_their_own_x_values():
     C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
     pt = lambda i, v: f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
@@ -2304,6 +2330,14 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
         (rb"2024\u8211\endash 2026", "2024\u20132026"),
         (rb"\u8364{\b 5000}", "\u20ac5000"),
         (rb"\u8364\bin3 {x}5000", "\u20ac5000"),
+        (rb"Send to {\v Oldport or }{\v0 Pinehaven}", "Send to Pinehaven"),
+        (rb"A\v1 x\'e9\u233?\~\emdash{\v0 B}y\plain C", "ABC"),
+        (rb"A{\deleted\v0 x}{\v\deleted0 y{\chftn}{\footnote\plain Draft}}B", "AB"),
+        (
+            rb"A{\chftn}{\footnote First}B{\v{\v0\chftn}{\footnote Secret}}"
+            rb"C{\deleted{\deleted0\chftn}{\*\footnote Gone}}D{\chftn}{\footnote Last}",
+            "A[1]BCD[2]\n\nFootnotes\n[1] First\n[2] Last",
+        ),
         (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
         (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
         (
@@ -2315,6 +2349,10 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
         "control-word-fallback",
         "fallback-ends-at-group",
         "binary-fallback",
+        "hidden-run",
+        "hidden-nested-reset",
+        "hidden-and-deleted",
+        "skipped-footnote-references",
         "index-entries",
         "nested-cells",
         "deleted-footnote",
