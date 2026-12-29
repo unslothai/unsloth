@@ -262,7 +262,6 @@ class EncoderFill:
             and self._file_slots
             and not h3i._env_off("UNSLOTH_H3_IMAGE_EARLY_EDIT")
         ):
-            # As when RAM runs low: the thread ends its layer and publishes a shorter streamer.
             self._finish_early.set()
             try:
                 self.wait()  # Stop ends this wait; the copies then go on

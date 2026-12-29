@@ -663,7 +663,6 @@ def test_an_edit_during_the_host_copies_keeps_the_second_card(release, monkeypat
     from core.inference import diffusion as d
     from core.inference.diffusion_families import detect_family
 
-    # Keep the tiny reference out of the production 4 MP resize and its cache.
     monkeypatch.setenv(h3i.SOURCE_RESIZE_ENV, "0")
     monkeypatch.setattr(h3i, "H3_IMAGE_REFERENCE_SHORT_EDGE", (256, 256))
     monkeypatch.setattr(h3i, "H3_IMAGE_VISION_SHORT_EDGE", (256, 256))
@@ -690,7 +689,6 @@ def test_an_edit_during_the_host_copies_keeps_the_second_card(release, monkeypat
         backend._state = d._LoadState(
             pipe, detect_family(repo), repo, repo, "cpu", "float32", False, kind = "pipeline"
         )
-        # Hold the first fill at a layer boundary until the edit asks it to finish or close.
         copying = threading.Event()
         completed = []
         stream = cards.stream_encoder_layers
