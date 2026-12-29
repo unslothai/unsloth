@@ -81,6 +81,7 @@ from hub.utils.paths import (
 # Use the loader's path normalizer: the hub's disagrees on WSL about what the load opens.
 from utils.paths import normalize_path as _loader_normalize_path
 from utils.paths import is_unfinished_hf_local_dir
+from utils.hidden_models import is_audio_cpp_repo_id
 from utils.utils import hf_env_offline
 from utils.scan_memo import in_scan_memo
 from hub.services.models.common import (
@@ -2245,7 +2246,9 @@ async def get_gguf_variants_answer(
     # Umbrella and package-repo On Device rows send their row id as local_path.
     row_id = bool(local_path) and local_path.strip().lower() == (repo_id or "").strip().lower()
     umbrella = acm.is_umbrella_id(repo_id)
-    if not umbrella and not _is_valid_repo_id(repo_id or ""):
+    # The umbrella repo itself holds a model per folder, so no one family or tool list covers it.
+    whole_umbrella = is_audio_cpp_repo_id(repo_id)
+    if whole_umbrella or not (umbrella or _is_valid_repo_id(repo_id or "")):
         return await _listed_variants_answer(*request)
     if not (umbrella or row_id or not local_path) and not await listing_thread(
         True, _in_active_cache, repo_id, local_path

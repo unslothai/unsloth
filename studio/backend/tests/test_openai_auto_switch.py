@@ -5865,7 +5865,7 @@ def test_loaded_models_only_scope_routes_but_never_loads(monkeypatch):
     backend, rec = _wired(monkeypatch, _FakeBackend(None), ("/p/B", "Q8_0", "org/B-GGUF"))
     routed = []
 
-    async def route(requested):
+    async def route(requested, **_kw):
         routed.append(requested)
         return None
 

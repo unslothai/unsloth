@@ -406,7 +406,7 @@ def _native_audio_type(model_name: str) -> Optional[str]:
 
 def audio_cpp_audio_type(model_name: str) -> Optional[str]:
     """Looks only at umbrella, legacy or already-resolved ids, so ordinary model names cost nothing."""
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import is_chat_by_name, looks_like_audio_cpp, resolve
 
     if not looks_like_audio_cpp(model_name):
         return None
@@ -414,7 +414,9 @@ def audio_cpp_audio_type(model_name: str) -> Optional[str]:
         model = resolve(model_name, network = False)
     except Exception:  # noqa: BLE001 - a probe never fails its caller
         return None
-    return model.audio_type if model is not None else None
+    if model is None or is_chat_by_name(model, model_name):
+        return None
+    return model.audio_type
 
 
 def is_audio_cpp_audio_model(model_name: str) -> bool:
