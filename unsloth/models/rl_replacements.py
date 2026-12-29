@@ -10339,6 +10339,8 @@ def grpo_trainer_compute_loss(function_name, function):
             logit_scale_multiply, logit_scale_divide = _unsloth_resolve_logit_scales(model_config)
 
         max_left_pad = inputs.get("max_left_pad", 0)
+        # Of the rollout and its old scores. `args` can already hold that of the next trial.
+        temperature = self.temperature
         # importance_sampling_level is absent before TRL 0.20.0 (token level).
         importance_sampling_level = getattr(
             self,
@@ -10387,7 +10389,7 @@ def grpo_trainer_compute_loss(function_name, function):
                 epsilon_high = self.epsilon_high,
                 max_completion_length = self.args.max_completion_length,
                 delta = _loss_delta,
-                temperature = self.args.temperature,
+                temperature = temperature,
                 max_left_pad = max_left_pad,
                 logit_softcapping = logit_softcapping,
                 logit_scale_multiply = logit_scale_multiply,
@@ -10528,7 +10530,7 @@ def grpo_trainer_compute_loss(function_name, function):
                     epsilon_high = self.epsilon_high,
                     max_completion_length = self.args.max_completion_length,
                     delta = _loss_delta,
-                    temperature = self.args.temperature,
+                    temperature = temperature,
                     max_left_pad = max_left_pad,
                     logit_softcapping = logit_softcapping,
                     logit_scale_multiply = logit_scale_multiply,
@@ -10552,7 +10554,7 @@ def grpo_trainer_compute_loss(function_name, function):
                     old_logps = old_logps,
                     ref_logps = ref_logps,
                     n_chunks = self.args.unsloth_num_chunks,
-                    temperature = self.args.temperature,
+                    temperature = temperature,
                     logit_softcapping = logit_softcapping,
                     logit_scale_multiply = logit_scale_multiply,
                     logit_scale_divide = logit_scale_divide,
