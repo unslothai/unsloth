@@ -24,11 +24,11 @@ def seeder(name: str):
     return decorate
 
 
-def call_seeder(name: str, account, actor: str):
+def call_seeder(name: str, account, actor: str, *, app):
     function = SEEDERS[name]
-    if "actor" in inspect.signature(function).parameters:
-        return function(account, actor = actor)
-    return function(account)
+    parameters = inspect.signature(function).parameters
+    options = {"actor": actor, "app": app}
+    return function(account, **{k: v for k, v in options.items() if k in parameters})
 
 
 def format_path(path: str, params: dict) -> str:

@@ -452,7 +452,7 @@ function ElectricityForm({ server }: { server: boolean }) {
             />
             {t(server ? "electricity.serverTrack" : "electricity.track")}
           </label>
-          <p className="text-xs text-muted-foreground">
+          <p className="energy-track-hint text-xs text-muted-foreground">
             {t(server ? "electricity.serverHint" : "electricity.hint")}
           </p>
           <div className="energy-meter grid items-end gap-3">

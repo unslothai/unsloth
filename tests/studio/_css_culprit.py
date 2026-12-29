@@ -75,7 +75,7 @@ def css_rules() -> tuple:
                     if stripped and not stripped.startswith("@"):
                         line = text.count("\n", 0, start + len(prelude) - len(stripped)) + 1
                         for sel in split_top(stripped.strip()):
-                            rules.append((str(path.relative_to(REPO)), line, sel, norm(sel)))
+                            rules.append((path.relative_to(REPO).as_posix(), line, sel, norm(sel)))
                 start = i + 1
     return tuple(rules)
 

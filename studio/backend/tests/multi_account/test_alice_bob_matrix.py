@@ -87,7 +87,8 @@ def test_object_route_account_matrix(case, actor, request):
     auth_db = request.getfixturevalue("isolated_auth")
     factory = FACTORIES[case.key]
     initialize_workspaces(accounts)
-    params = seed_resource(factory, accounts["alice"], actor)
+    app = FastAPI()
+    params = seed_resource(factory, accounts["alice"], actor, app = app)
     before = snapshot_resource(accounts["alice"])
     username = {"owner": "unsloth", "right": "alice", "wrong": "bob", "deactivated": "alice"}.get(
         actor
@@ -99,7 +100,6 @@ def test_object_route_account_matrix(case, actor, request):
             conn.commit()
         policy.invalidate_account_cache()
 
-    app = FastAPI()
     app.include_router(case.router, prefix = "/matrix")
     with TestClient(app, raise_server_exceptions = False) as client:
         response = client.request(
@@ -132,8 +132,8 @@ def test_object_route_account_matrix(case, actor, request):
 def test_owner_can_still_use_own_resource(case, accounts):
     initialize_workspaces(accounts)
     factory = FACTORIES[case.key]
-    params = seed_resource(factory, accounts["unsloth"])
     app = FastAPI()
+    params = seed_resource(factory, accounts["unsloth"], app = app)
     app.include_router(case.router, prefix = "/matrix")
     with TestClient(app, raise_server_exceptions = False) as client:
         response = client.request(

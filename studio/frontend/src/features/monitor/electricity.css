@@ -178,13 +178,13 @@
   }
   /* In the two-panel settings layout the close control sits beside main.
      Keep room for the back button above the scrolling form. */
-  [data-stacked][data-energy-settings] > button:has(+ main) {
+  [data-stacked][data-energy-settings] > [data-settings-close] {
     inset-inline-end: 6px;
     top: max(0px, calc(27px * var(--ui-space-scale, 1) - 22px));
     width: 44px;
     height: 44px;
   }
-  [data-stacked][data-energy-settings] > main > div:has(+ [data-settings-main-scroll]) {
+  [data-stacked][data-energy-settings] > main > [data-settings-back] {
     min-height: 44px;
     padding-inline-end: 56px;
   }
@@ -196,7 +196,7 @@
   }
   [data-stacked][data-energy-settings]
     > main
-    > button:has(+ [data-settings-main-scroll]) {
+    > button[aria-label] {
     top: calc(
       -1 *
       (
@@ -244,7 +244,7 @@
   .energy-form {
     padding-top: 0;
   }
-  .energy-form > label:first-child + p {
+  .energy-form > .energy-track-hint {
     margin-top: 4px;
   }
   .energy-form .energy-prices .energy-rate > span {
@@ -365,7 +365,7 @@
   /* Keep the close button in the stationary rail, clear of scrolled fields. */
   [data-energy-settings]:not([data-stacked])
     > main
-    > button:has(+ [data-settings-main-scroll]) {
+    > button[aria-label] {
     inset-inline: -48px auto;
     top: 8px;
     width: 44px;
@@ -375,13 +375,13 @@
     padding-inline: var(--energy-title-padding, calc(var(--spacing) * 3) 44px);
     min-height: var(--energy-title-height, auto);
   }
-  [data-energy-settings]:not([data-stacked]) > button:has(+ main) {
+  [data-energy-settings]:not([data-stacked]) > [data-settings-close] {
     inset-inline: 6px auto;
     top: 8px;
     width: 44px;
     height: 44px;
   }
-  [data-energy-settings]:not([data-stacked]) > aside:has(+ button) {
+  [data-energy-settings]:not([data-stacked]) > [data-settings-sidebar] {
     --energy-title-padding: 48px 12px;
     --energy-title-height: 48px;
   }

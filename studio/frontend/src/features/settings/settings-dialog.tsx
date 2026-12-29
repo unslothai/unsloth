@@ -920,6 +920,7 @@ export function SettingsDialog() {
             className="group/settings relative flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
           >
             <aside
+              data-settings-sidebar=""
               hidden={!listShown}
               className={cn(
                 "font-heading flex w-[min(calc(248px*var(--ui-space-scale,1)),50%)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground px-2 py-2 dark:border-r-0 group-data-stacked/settings:min-h-0 group-data-stacked/settings:w-full group-data-stacked/settings:flex-1 group-data-stacked/settings:border-r-0",
@@ -1059,6 +1060,7 @@ export function SettingsDialog() {
 
             <button
               type="button"
+              data-settings-close=""
               onClick={closeDialog}
               className="absolute top-3 end-3 z-10 flex size-[calc(30px*var(--ui-space-scale,1))] items-center justify-center rounded-full text-[#383835] dark:text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-stacked/settings:top-2 group-data-stacked/settings:size-[calc(40px*var(--ui-space-scale,1))]"
               aria-label={t("settings.dialog.closeAriaLabel")}
@@ -1070,7 +1072,10 @@ export function SettingsDialog() {
               {/* Dropdowns on this page-coloured pane glow in --background, not the card colour. */}
               <DropdownGlowContext.Provider value={null}>
                 {stacked && (
-                  <div className="flex h-[calc(54px*var(--ui-space-scale,1))] shrink-0 items-center px-2">
+                  <div
+                    data-settings-back=""
+                    className="flex h-[calc(54px*var(--ui-space-scale,1))] shrink-0 items-center px-2"
+                  >
                     <button
                       ref={backRef}
                       type="button"
