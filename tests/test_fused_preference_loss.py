@@ -249,6 +249,10 @@ def _dpo_trainer(module, model, ref_model, fused, **overrides):
             if self.args.ld_alpha is not None and not is_ref_model:
                 # Legacy TRL splits LD-DPO at absolute positions; TRL 1.x counts within the completion.
                 out["chosen_logps"], out["rejected_logps"] = _trl1_ld_logps(self, model, batch)
+            if self.use_weighting:
+                # Legacy TRL mixes post-roll logps with unrolled lssp; TRL 1.x aligns both.
+                with torch.no_grad():
+                    out["policy_weights"] = _trl1_policy_weights(self, model, batch)
             return out
 
     trainer = Stub()
@@ -325,6 +329,28 @@ def _trl1_ld_logps(trainer, model, batch):
     rear = (logps * (mask & (pos > shared))).sum(dim = 1)
     out = front + trainer.args.ld_alpha * rear
     return out[:n], out[n:]
+
+
+def _trl1_policy_weights(trainer, model, batch):
+    from trl.trainer.utils import flush_left
+
+    cb = trainer.concatenated_inputs(batch, padding_value = PAD)
+    input_ids = torch.cat((cb["prompt_input_ids"], cb["completion_input_ids"]), dim = 1)
+    attention_mask = torch.cat(
+        (cb["prompt_attention_mask"], cb["completion_attention_mask"]), dim = 1
+    )
+    completion = torch.cat(
+        (torch.zeros_like(cb["prompt_attention_mask"]), cb["completion_attention_mask"]), dim = 1
+    )
+    attention_mask, input_ids, completion = flush_left(attention_mask, input_ids, completion)
+    logits = model(input_ids = input_ids, attention_mask = attention_mask).logits[:, :-1].double()
+    logprobs = torch.log_softmax(logits, dim = -1)
+    logps = logprobs.gather(-1, input_ids[:, 1:, None]).squeeze(-1)
+    lssp = torch.logsumexp(2 * logprobs, dim = -1)
+    mask = completion[:, 1:].bool()
+    weights = ((logps - lssp) * mask).sum(dim = 1) / mask.sum(dim = 1)
+    n = weights.shape[0] // 2
+    return torch.clamp(torch.exp(weights[:n] + weights[n:]), max = 1)
 
 
 def _run(trainer, model, batch):
@@ -456,7 +482,8 @@ def test_ld_dpo_prompt_longer_than_completion(dpo_module, monkeypatch, padding_f
 
 
 @pytest.mark.parametrize("key", ["rpo_alpha", "sft"])
-def test_nll_keeps_completion_token_id_zero(dpo_module, monkeypatch, key):
+@pytest.mark.parametrize("padding_free", [False, True])
+def test_nll_keeps_completion_token_id_zero(dpo_module, monkeypatch, key, padding_free):
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
     batch = _explicit_batch(
         prompt = [[5, 6], [7, 8, 9]],
@@ -465,7 +492,9 @@ def test_nll_keeps_completion_token_id_zero(dpo_module, monkeypatch, key):
     )
     model = _model(0)
     extra = dict(rpo_alpha = 0.5) if key == "rpo_alpha" else dict(loss_type = ["sigmoid", "sft"])
-    trainer = _dpo_trainer(dpo_module, model, _model(1), fused = True, **extra)
+    trainer = _dpo_trainer(
+        dpo_module, model, _model(1), fused = True, padding_free = padding_free, **extra
+    )
     out = trainer.concatenated_forward(model, batch)
     with torch.no_grad():
         logps, mask = _completion_logps(trainer, model, batch)
@@ -473,6 +502,56 @@ def test_nll_keeps_completion_token_id_zero(dpo_module, monkeypatch, key):
         want = -logps[:n][mask[:n]].mean()
     assert torch.isfinite(out["nll_loss"])
     torch.testing.assert_close(out["nll_loss"], want, rtol = 1e-9, atol = 1e-9)
+
+
+@pytest.mark.parametrize(
+    "padding_free, use_logits_to_keep",
+    [(False, False), (False, True), (True, False)],
+)
+def test_wpo_weighting_aligns_logps_and_lssp(
+    dpo_module, monkeypatch, padding_free, use_logits_to_keep
+):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _explicit_batch(
+        prompt = [[5, 6], [7, 8, 9]],
+        chosen = [[10, 11, 12], [13, 14]],
+        rejected = [[20, 21, 22, 23], [24]],
+    )
+    model = _model(0)
+    trainer = _dpo_trainer(
+        dpo_module,
+        model,
+        _model(1),
+        fused = True,
+        use_weighting = True,
+        padding_free = padding_free,
+        use_logits_to_keep = use_logits_to_keep,
+    )
+    out = trainer.concatenated_forward(model, batch)
+    with torch.no_grad():
+        want = _trl1_policy_weights(trainer, model, batch)
+    torch.testing.assert_close(out["policy_weights"], want, rtol = 1e-9, atol = 1e-9)
+
+
+@pytest.mark.parametrize("padding_free", [False, True])
+def test_ipo_averages_per_sequence(dpo_module, monkeypatch, padding_free):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _explicit_batch(
+        prompt = [[5, 6], [7, 8, 9]],
+        chosen = [[10, 11, 12], [13, 14]],
+        rejected = [[20, 21, 22, 23], [24]],
+    )
+    model = _model(0)
+    trainer = _dpo_trainer(
+        dpo_module, model, _model(1), fused = True, loss_type = "ipo", padding_free = padding_free
+    )
+    out = trainer.concatenated_forward(model, batch)
+    with torch.no_grad():
+        logps, mask = _completion_logps(trainer, model, batch)
+        avg = (logps * mask).sum(dim = 1) / mask.sum(dim = 1)
+        n = avg.shape[0] // 2
+    torch.testing.assert_close(out["chosen_logps"], avg[:n], rtol = 1e-9, atol = 1e-9)
+    torch.testing.assert_close(out["rejected_logps"], avg[n:], rtol = 1e-9, atol = 1e-9)
 
 
 def test_dpo_policy_equals_reference_gives_log2(dpo_module, monkeypatch):
