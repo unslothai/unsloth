@@ -4791,6 +4791,10 @@ export const cs = {
         keywords:
           "paměť pamatovat přizpůsobení profil předvolby poznámky fakta vlastní pokyny o mně memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md",
       },
+      messageTimestamps: {
+        label: "Sdělit modelu čas odeslání zpráv",
+        description: "Do pokynů odesílaných vybranému modelu zahrnout původní čas odeslání každé zprávy uživatele (UTC), včetně externích poskytovatelů.",
+      },
       currentDate: {
         label: "Sdělit modelu dnešní datum",
         description:

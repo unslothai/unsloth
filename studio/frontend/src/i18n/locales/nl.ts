@@ -4817,6 +4817,10 @@ export const nl = {
         keywords:
           "geheugen onthouden personalisatie profiel voorkeuren notities feiten aangepaste instructies over mij agents.md claude.md memory remember personalization preferences notes custom instructions",
       },
+      messageTimestamps: {
+        label: "Vertel het model wanneer berichten zijn verzonden",
+        description: "Neem de oorspronkelijke verzendtijd (UTC) van elk gebruikersbericht op in prompts naar het geselecteerde model, ook bij externe aanbieders.",
+      },
       currentDate: {
         label: "Het model de datum van vandaag vertellen",
         description:

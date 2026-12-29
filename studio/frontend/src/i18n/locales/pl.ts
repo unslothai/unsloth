@@ -4815,6 +4815,10 @@ export const pl = {
         keywords:
           "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md pamięć zapamiętaj personalizacja profil preferencje notatki fakty instrukcje o mnie",
       },
+      messageTimestamps: {
+        label: "Informuj model o czasie wysłania wiadomości",
+        description: "Dołącz pierwotny czas wysłania (UTC) każdej wiadomości użytkownika do promptów wysyłanych do wybranego modelu, także u zewnętrznych dostawców.",
+      },
       currentDate: {
         label: "Podawaj modelowi dzisiejszą datę",
         description:

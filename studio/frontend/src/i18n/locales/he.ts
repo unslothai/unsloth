@@ -4589,6 +4589,10 @@ export const he = {
         saveError: "שמירת הזיכרון נכשלה.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md זיכרון לזכור התאמה אישית פרופיל הערות",
       },
+      messageTimestamps: {
+        label: "להודיע למודל מתי נשלחו הודעות",
+        description: "לכלול את זמן השליחה המקורי (UTC) של כל הודעת משתמש בהנחיות הנשלחות למודל שנבחר, כולל ספקים חיצוניים.",
+      },
       currentDate: {
         label: "ספק למודל את התאריך של היום",
         description:

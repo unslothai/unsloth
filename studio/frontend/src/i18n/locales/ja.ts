@@ -4482,6 +4482,10 @@ export const ja = {
         saveError: "メモリーを保存できませんでした。",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md メモリー 記憶 覚える パーソナライズ プロフィール メモ",
       },
+      messageTimestamps: {
+        label: "メッセージの送信時刻をモデルに伝える",
+        description: "外部プロバイダーを含む選択したモデルへのプロンプトに、各ユーザーメッセージの元の送信時刻（UTC）を含めます。",
+      },
       currentDate: {
         label: "今日の日付をモデルに伝える",
         description:

@@ -4516,6 +4516,10 @@ export const ar = {
         saveError: "تعذّر حفظ الذاكرة.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md الذاكرة تذكر تخصيص ملف شخصي ملاحظات",
       },
+      messageTimestamps: {
+        label: "إبلاغ النموذج بوقت إرسال الرسائل",
+        description: "تضمين وقت الإرسال الأصلي (UTC) لكل رسالة مستخدم في المطالبات المرسلة إلى النموذج المحدد، بما في ذلك المزودون الخارجيون.",
+      },
       currentDate: {
         label: "إخبار النموذج بتاريخ اليوم",
         description:

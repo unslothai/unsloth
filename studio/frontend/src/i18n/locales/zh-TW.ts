@@ -4593,6 +4593,10 @@ export const zhTW = {
         keywords:
           "記憶 記住 個人化 個人檔案 偏好設定 筆記 事實 自訂指示 關於我 memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md",
       },
+      messageTimestamps: {
+        label: "告知模型訊息傳送時間",
+        description: "在傳送給所選模型（包括外部供應商）的提示中包含每則使用者訊息的原始傳送時間（UTC）。",
+      },
       currentDate: {
         label: "告知模型今天的日期",
         description: "加入今天的日期，讓搜尋和研究能找到最新的來源。",

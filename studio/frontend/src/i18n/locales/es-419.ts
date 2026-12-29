@@ -4823,6 +4823,10 @@ export const es419 = {
         keywords:
           "memoria recordar personalización perfil preferencias notas datos instrucciones personalizadas sobre mí memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md",
       },
+      messageTimestamps: {
+        label: "Indicar al modelo cuándo se enviaron los mensajes",
+        description: "Incluir la hora de envío original (UTC) de cada mensaje del usuario en los prompts enviados al modelo seleccionado, incluidos los proveedores externos.",
+      },
       currentDate: {
         label: "Indicarle al modelo la fecha de hoy",
         description:

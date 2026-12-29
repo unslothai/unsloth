@@ -4773,6 +4773,10 @@ export const tr = {
         keywords:
           "bellek hatırla kişiselleştirme profil tercihler notlar bilgiler özel talimatlar hakkımda agents.md claude.md memory",
       },
+      messageTimestamps: {
+        label: "Modeli mesajların gönderilme zamanı hakkında bilgilendir",
+        description: "Harici sağlayıcılar dahil, seçilen modele gönderilen istemlere her kullanıcı mesajının özgün gönderim zamanını (UTC) ekle.",
+      },
       currentDate: {
         label: "Modele bugünün tarihini bildir",
         description:

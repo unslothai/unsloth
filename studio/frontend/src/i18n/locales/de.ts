@@ -4568,6 +4568,10 @@ export const de = {
         saveError: "Gedächtnis konnte nicht gespeichert werden.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md gedächtnis erinnern merken personalisierung profil notizen",
       },
+      messageTimestamps: {
+        label: "Dem Modell die Sendezeit von Nachrichten mitteilen",
+        description: "Die ursprüngliche Sendezeit (UTC) jeder Nutzernachricht in Prompts an das ausgewählte Modell einfügen, auch bei externen Anbietern.",
+      },
       currentDate: {
         label: "Dem Modell das heutige Datum mitteilen",
         description:

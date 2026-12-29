@@ -4534,6 +4534,10 @@ export const ru = {
         saveError: "Не удалось сохранить память.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md память запомнить персонализация профиль заметки",
       },
+      messageTimestamps: {
+        label: "Сообщать модели время отправки сообщений",
+        description: "Включать исходное время отправки (UTC) каждого сообщения пользователя в запросы к выбранной модели, в том числе к внешним провайдерам.",
+      },
       currentDate: {
         label: "Сообщать модели сегодняшнюю дату",
         description:

@@ -4452,6 +4452,10 @@ export const zhCN = {
         saveError: "无法保存记忆。",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md 记忆 记住 个性化 个人资料 笔记",
       },
+      messageTimestamps: {
+        label: "告知模型消息发送时间",
+        description: "在发送给所选模型（包括外部提供商）的提示中包含每条用户消息的原始发送时间（UTC）。",
+      },
       currentDate: {
         label: "告诉模型今天的日期",
         description:

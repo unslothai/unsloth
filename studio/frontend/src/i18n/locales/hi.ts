@@ -4529,6 +4529,10 @@ export const hi = {
         saveError: "मेमोरी सेव नहीं हो सकी।",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md मेमोरी याद पर्सनलाइज़ेशन प्रोफ़ाइल नोट्स",
       },
+      messageTimestamps: {
+        label: "मॉडल को बताएं कि संदेश कब भेजे गए थे",
+        description: "चुने गए मॉडल, बाहरी प्रदाताओं सहित, को भेजे जाने वाले प्रॉम्प्ट में हर उपयोगकर्ता संदेश का मूल प्रेषण समय (UTC) शामिल करें।",
+      },
       currentDate: {
         label: "मॉडल को आज की तारीख बताएँ",
         description:

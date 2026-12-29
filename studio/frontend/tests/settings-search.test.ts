@@ -121,6 +121,7 @@ test("the current date prompt setting is searchable under Chat", () => {
   const index = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
   assert.ok(index.chat.includes(CURRENT_DATE_ENTRY));
+  assert.ok(index.chat.includes("settings.chat.messageTimestamps.label"));
 });
 
 test("desktop startup entries are absent from browser search", () => {

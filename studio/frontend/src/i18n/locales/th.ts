@@ -4627,6 +4627,10 @@ export const th = {
         keywords:
           "หน่วยความจำ จดจำ ปรับให้เป็นส่วนตัว โปรไฟล์ การกำหนดลักษณะ บันทึก ข้อเท็จจริง คำสั่งที่กำหนดเอง เกี่ยวกับฉัน memory remember personalization profile preferences notes custom instructions agents.md claude.md",
       },
+      messageTimestamps: {
+        label: "บอกโมเดลว่าข้อความถูกส่งเมื่อใด",
+        description: "รวมเวลาส่งเดิม (UTC) ของแต่ละข้อความของผู้ใช้ในพรอมต์ที่ส่งไปยังโมเดลที่เลือก รวมถึงผู้ให้บริการภายนอก",
+      },
       currentDate: {
         label: "บอกวันที่ปัจจุบันให้โมเดลทราบ",
         description: "ใส่วันที่ปัจจุบันเพื่อให้การค้นหาและการค้นคว้าพบแหล่งข้อมูลล่าสุด",

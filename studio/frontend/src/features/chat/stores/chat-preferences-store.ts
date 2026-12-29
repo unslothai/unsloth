@@ -79,6 +79,8 @@ export interface ChatPreferencesState {
   setShowTurnNavigation: (value: boolean) => void;
   richTextPaste: boolean;
   setRichTextPaste: (value: boolean) => void;
+  includeMessageTimestamps: boolean;
+  setIncludeMessageTimestamps: (value: boolean) => void;
   temporaryChatByDefault: boolean;
   setTemporaryChatByDefault: (value: boolean) => void;
 }
@@ -170,6 +172,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       setShowTurnNavigation: (showTurnNavigation) => set({ showTurnNavigation }),
       richTextPaste: true,
       setRichTextPaste: (richTextPaste) => set({ richTextPaste }),
+      includeMessageTimestamps: false,
+      setIncludeMessageTimestamps: (includeMessageTimestamps) =>
+        set({ includeMessageTimestamps }),
       temporaryChatByDefault: false,
       setTemporaryChatByDefault: (temporaryChatByDefault) =>
         set({ temporaryChatByDefault }),
@@ -226,6 +231,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
+          includeMessageTimestamps: saved?.includeMessageTimestamps === true,
           temporaryChatByDefault: saved?.temporaryChatByDefault === true,
           newChatComposerPosition: normaliseComposerPosition(
             saved?.newChatComposerPosition,

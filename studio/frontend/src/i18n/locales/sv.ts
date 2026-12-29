@@ -4681,6 +4681,10 @@ export const sv = {
         saveError: "Det gick inte att spara minnet.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md minne komma ihåg anpassning profil anteckningar",
       },
+      messageTimestamps: {
+        label: "Berätta för modellen när meddelanden skickades",
+        description: "Inkludera den ursprungliga sändningstiden (UTC) för varje användarmeddelande i prompter som skickas till den valda modellen, även externa leverantörer.",
+      },
       currentDate: {
         label: "Berätta dagens datum för modellen",
         description:

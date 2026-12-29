@@ -6,6 +6,7 @@ import test from "node:test";
 
 import ts from "./helpers/typescript.mjs";
 
+import { isHiddenRoleplayTurn } from "../src/features/characters/meta.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const adapterSource = readSrc("features/chat/api/chat-adapter.ts");
@@ -21,7 +22,8 @@ function liftAdapterFunction(opener: string): string {
 const serializeJs = ts.transpileModule(
   [
     "function modelVisibleMessage(message) { return message; }",
-    "function serializeAssistantReplayMessages() { throw new Error('not under test'); }",
+    "function serializeAssistantReplayMessages(message) { return [{ role: 'assistant', content: collectTextParts(message).join('\\n') }]; }",
+    "function fillStoppedAssistantReplay(_message, serialized) { return serialized; }",
     liftAdapterFunction("function collectTextParts("),
     liftAdapterFunction("function collectImageParts("),
     liftAdapterFunction("function buildReplayContent("),
@@ -31,9 +33,12 @@ const serializeJs = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
-const { toOpenAIMessages } = new Function(serializeJs)() as {
+const { toOpenAIMessages } = new Function("isHiddenRoleplayTurn", serializeJs)(isHiddenRoleplayTurn) as {
   toOpenAIMessages: (
     message: unknown,
+    includeReasoningContent?: boolean,
+    expandGeminiContinuations?: boolean,
+    includeMessageTimestamps?: boolean,
   ) => Array<{ role: string; content: unknown }>;
 };
 
@@ -112,4 +117,113 @@ test("a picture beside another file, or after one the chat already showed, stays
     content: [{ type: "tool-call", toolName: "view_image", result: { text: "Opened a.png.", images: [{ data: "aGk=", mimeType: "image/png" }] } }],
   };
   for (const shown of [drawn, opened]) assert.equal(lone([shown, asked("a", photo)]), undefined);
+});
+
+const sentAt = "2026-12-25T01:30:00.000Z";
+const datedUser = {
+  role: "user",
+  createdAt: new Date(sentAt),
+  content: [{ type: "text", text: "What did we decide yesterday?" }],
+};
+
+const timestamped = (message: unknown, enabled = true) =>
+  toOpenAIMessages(message, false, false, enabled)[0];
+
+test("user send times are opt-in and do not modify the original chat", () => {
+  const original = structuredClone(datedUser);
+  assert.equal(timestamped(datedUser, false).content, datedUser.content[0].text);
+  assert.equal(
+    timestamped(datedUser).content,
+    `[Sent at ${sentAt}]\n${datedUser.content[0].text}`,
+  );
+  assert.deepEqual(datedUser, original);
+});
+
+test("reloaded and retried messages retain their original timestamp across time zones", () => {
+  const reloaded = {
+    ...datedUser,
+    createdAt: new Date(datedUser.createdAt.getTime()),
+  };
+  const sameInstant = { ...datedUser, createdAt: new Date("2026-12-24T17:30:00-08:00") };
+  const before = [timestamped(datedUser)];
+  const after = [
+    timestamped(reloaded),
+    timestamped({ ...datedUser, createdAt: new Date("2026-12-26T01:30:00Z") }),
+  ];
+  assert.deepEqual(after.slice(0, 1), before);
+  assert.deepEqual(timestamped(sameInstant), before[0]);
+  assert.notEqual(after[1].content, before[0].content);
+  assert.match(String(before[0].content), /2026-12-25T01:30:00.000Z/);
+});
+
+test("unknown dates and synthetic roleplay turns are not assigned fabricated send times", () => {
+  const skipped = [
+    { ...datedUser, createdAt: undefined },
+    { ...datedUser, createdAt: new Date(NaN) },
+    { ...datedUser, createdAt: new Date(0) },
+    { ...datedUser, metadata: { custom: { roleplay: { kind: "opening" } } } },
+    { ...datedUser, metadata: { custom: { roleplay: { kind: "turn", speakerId: "character" } } } },
+    { ...datedUser, role: "system" },
+    { ...datedUser, role: "assistant" },
+  ];
+  for (const message of skipped) {
+    assert.deepEqual(timestamped(message), timestamped(message, false));
+  }
+});
+
+test("timestamped image and attachment messages keep their original media and text", () => {
+  const message = {
+    ...datedUser,
+    content: [{ type: "image", image: "https://example.com/image.jpg" }],
+    attachments: [{ content: [{ type: "text", text: "Attachment text" }] }],
+  };
+  const original = structuredClone(message);
+  assert.deepEqual(timestamped(message).content, [
+    { type: "text", text: `[Sent at ${sentAt}]\nAttachment text` },
+    { type: "image_url", image_url: { url: "https://example.com/image.jpg" } },
+  ]);
+  assert.deepEqual(message, original);
+  assert.deepEqual(timestamped({ ...message, attachments: [] }).content, [
+    { type: "text", text: `[Sent at ${sentAt}]` },
+    { type: "image_url", image_url: { url: "https://example.com/image.jpg" } },
+  ]);
+});
+
+test("local token counting serializes the same timestamped history as a chat send", async () => {
+  let enabled = false;
+  const buildCount = new Function(
+    "toOpenAIMessages",
+    "getIncludeMessageTimestamps",
+    ts.transpileModule(
+      [
+        "const useChatRuntimeStore = { getState: () => ({ params: {}, models: [] }) };",
+        "const useChatPreferencesStore = { getState: () => ({ includeMessageTimestamps: getIncludeMessageTimestamps() }) };",
+        "const localTargetReadsImages = () => true;",
+        "const compactingLlamaCppChat = () => false;",
+        "const boundMcpImageResults = (messages) => messages;",
+        "const pruneOutboundHistory = (messages) => messages;",
+        "const addNamedLines = () => {};",
+        "const prepareCharacterCountRun = async () => null;",
+        "const characterOutbound = (_run, messages) => messages;",
+        "const localCountChatInstructions = async () => '';",
+        "const studioToolHistoryRequestFieldsAfterReplay = () => ({});",
+        adapterSource.slice(
+          adapterSource.indexOf("async function buildLocalTokenCountHistory("),
+          adapterSource.indexOf("async function localCountChatInstructions("),
+        ),
+        "return buildLocalTokenCountHistory;",
+      ].join("\n"),
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText,
+  )(toOpenAIMessages, () => enabled) as (
+    messages: unknown[],
+    threadId?: string,
+  ) => Promise<{ messages: unknown[] }>;
+  assert.deepEqual((await buildCount([datedUser])).messages, [timestamped(datedUser, false)]);
+  enabled = true;
+  assert.deepEqual((await buildCount([datedUser])).messages, [timestamped(datedUser)]);
+  assert.match(
+    adapterSource,
+    /characterOutbound\(characterRun, renderedMessages\)[\s\S]*?isGeminiApiProviderType\(externalProvider\?\.providerType\),\s*includeMessageTimestamps,/,
+  );
 });

@@ -9,6 +9,8 @@ import {
   resolveCharacterTurn,
   type CharacterRun,
 } from "@/features/characters/chat-runtime";
+// eslint-disable-next-line no-restricted-imports -- Use the pure metadata helper without importing the characters barrel.
+import { isHiddenRoleplayTurn } from "@/features/characters/meta";
 import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import type { ModelStamp } from "../model-switch";
@@ -1951,6 +1953,7 @@ function toOpenAIMessages(
   message: RunMessage,
   includeReasoningContent = false,
   expandGeminiContinuations = false,
+  includeMessageTimestamps = false,
 ): SerializedMessage[] {
   message = modelVisibleMessage(message);
   if (
@@ -1971,7 +1974,20 @@ function toOpenAIMessages(
       : serialized;
   }
 
-  const textContent = collectTextParts(message).join("\n");
+  let textContent = collectTextParts(message).join("\n");
+  // Use the stored instant, not the current clock or local time zone, so
+  // replaying an unchanged history leaves its prompt prefix unchanged.
+  if (
+    includeMessageTimestamps &&
+    message.role === "user" &&
+    !isHiddenRoleplayTurn(message) &&
+    message.createdAt instanceof Date &&
+    Number.isFinite(message.createdAt.getTime()) &&
+    message.createdAt.getTime() > 0
+  ) {
+    const timestamp = `[Sent at ${message.createdAt.toISOString()}]`;
+    textContent = textContent ? `${timestamp}\n${textContent}` : timestamp;
+  }
   const imageParts = collectImageParts(message);
   return [
     {
@@ -2579,8 +2595,9 @@ export async function buildLocalTokenCountHistory(
   addNamedLines(survivingMessages);
   if (!localTargetReadsImages(runtimeState)) omitEarlierImages(survivingMessages);
   const characterRun = await prepareCharacterCountRun(rawMessages, threadId, survivingMessages);
+  const { includeMessageTimestamps } = useChatPreferencesStore.getState();
   const outboundMessages = characterOutbound(characterRun, survivingMessages)
-    .flatMap((message) => toOpenAIMessages(message, true))
+    .flatMap((message) => toOpenAIMessages(message, true, false, includeMessageTimestamps))
     .filter((message): message is NonNullable<typeof message> =>
       Boolean(message),
     );
@@ -6111,6 +6128,7 @@ export function createOpenAIStreamAdapter(
       const lonePicture = sideContext.some(({ pictures }) => pictures)
         ? undefined
         : firstLonePicture(survivingMessages, params.checkpoint);
+      const { includeMessageTimestamps } = useChatPreferencesStore.getState();
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
@@ -6125,6 +6143,7 @@ export function createOpenAIStreamAdapter(
             message,
             replayReasoning,
             isGeminiApiProviderType(externalProvider?.providerType),
+            includeMessageTimestamps,
           );
           const [turn] = serialized;
           if (lonePicture && message.id === lonePicture.id && Array.isArray(turn?.content)) {

@@ -4314,6 +4314,10 @@ export const it = {
         saveError: "Impossibile salvare la memoria.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memoria ricorda personalizzazione profilo note",
       },
+      messageTimestamps: {
+        label: "Indica al modello quando sono stati inviati i messaggi",
+        description: "Includi l’orario di invio originale (UTC) di ogni messaggio utente nei prompt inviati al modello selezionato, anche ai provider esterni.",
+      },
       currentDate: {
         label: "Comunica al modello la data di oggi",
         description:

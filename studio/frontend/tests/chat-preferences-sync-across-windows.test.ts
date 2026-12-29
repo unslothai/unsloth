@@ -66,3 +66,15 @@ test("chat settings reset in another window reset here too", () => {
   assert.equal(useChatPreferencesStore.getState().sendShortcut, "enter");
   assert.equal(useChatPreferencesStore.getState().filesPanelCollapsed, false);
 });
+
+test("user message timestamps default off and persist across windows", () => {
+  assert.equal(useChatPreferencesStore.getState().includeMessageTimestamps, false);
+  useChatPreferencesStore.getState().setIncludeMessageTimestamps(true);
+  assert.equal(stored().includeMessageTimestamps, true);
+  otherWindowWrites({ includeMessageTimestamps: false });
+  assert.equal(useChatPreferencesStore.getState().includeMessageTimestamps, false);
+  otherWindowWrites({ includeMessageTimestamps: true });
+  assert.equal(useChatPreferencesStore.getState().includeMessageTimestamps, true);
+  otherWindowWrites(null);
+  assert.equal(useChatPreferencesStore.getState().includeMessageTimestamps, false);
+});

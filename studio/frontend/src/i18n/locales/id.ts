@@ -4777,6 +4777,10 @@ export const id = {
         keywords:
           "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memori ingat personalisasi profil preferensi catatan instruksi kustom tentang saya",
       },
+      messageTimestamps: {
+        label: "Beri tahu model kapan pesan dikirim",
+        description: "Sertakan waktu pengiriman asli (UTC) setiap pesan pengguna dalam prompt yang dikirim ke model terpilih, termasuk penyedia eksternal.",
+      },
       currentDate: {
         label: "Beri tahu model tanggal hari ini",
         description:

@@ -4771,6 +4771,10 @@ export const vi = {
         keywords:
           "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md bộ nhớ ghi nhớ cá nhân hóa hồ sơ tùy chọn ghi chú chỉ dẫn tùy chỉnh về tôi",
       },
+      messageTimestamps: {
+        label: "Cho mô hình biết thời điểm gửi tin nhắn",
+        description: "Đưa thời gian gửi ban đầu (UTC) của từng tin nhắn người dùng vào lời nhắc gửi tới mô hình đã chọn, bao gồm các nhà cung cấp bên ngoài.",
+      },
       currentDate: {
         label: "Cho mô hình biết ngày hôm nay",
         description:

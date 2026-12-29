@@ -4489,6 +4489,10 @@ export const ko = {
         saveError: "메모리를 저장하지 못했습니다.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md 메모리 기억 개인화 프로필 메모",
       },
+      messageTimestamps: {
+        label: "메시지 전송 시각을 모델에 알리기",
+        description: "외부 제공업체를 포함한 선택된 모델에 전송되는 프롬프트에 각 사용자 메시지의 원래 전송 시각(UTC)을 포함합니다.",
+      },
       currentDate: {
         label: "모델에 오늘 날짜 알려주기",
         description:

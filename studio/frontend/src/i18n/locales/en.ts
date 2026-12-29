@@ -4539,6 +4539,10 @@ export const en = {
         saveError: "Failed to save custom instructions.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md",
       },
+      messageTimestamps: {
+        label: "Tell the model when messages were sent",
+        description: "Include each user message’s original send time (UTC) in prompts sent to the selected model, including external providers.",
+      },
       currentDate: {
         label: "Tell the model today's date",
         description:

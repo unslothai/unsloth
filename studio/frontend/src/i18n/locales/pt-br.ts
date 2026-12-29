@@ -4537,6 +4537,10 @@ export const ptBR = {
         saveError: "Falha ao salvar a memória.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memória lembrar personalização perfil notas",
       },
+      messageTimestamps: {
+        label: "Informar ao modelo quando as mensagens foram enviadas",
+        description: "Incluir o horário de envio original (UTC) de cada mensagem do usuário nos prompts enviados ao modelo selecionado, inclusive a provedores externos.",
+      },
       currentDate: {
         label: "Informar a data de hoje ao modelo",
         description:

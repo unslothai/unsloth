@@ -194,6 +194,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.modelSelection.fitOnDeviceOnly",
     "settings.chat.modelSelection.pickerExpandLoaded",
     "settings.chat.currentDate.label",
+    "settings.chat.messageTimestamps.label",
     "settings.chat.temporaryByDefault",
     "settings.general.autoTitleNewChats",
     "settings.chat.projectAttachments",
@@ -622,6 +623,7 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.memory.title": "settings.chat.memory.keywords",
   "settings.chat.memory.enable": "settings.chat.memory.keywords",
   "settings.chat.autoCompact": "settings.chat.autoCompactKeywords",
+  "settings.chat.messageTimestamps.label": "settings.chat.messageTimestamps.description",
   "settings.chat.autoCompactAt": "settings.chat.autoCompactKeywords",
   "settings.chat.keepRunningWhenTabClosed":
     "settings.chat.keepRunningWhenTabClosedKeywords",

@@ -469,6 +469,12 @@ export function ChatTab() {
   const setThinkingVisibility = useChatPreferencesStore(
     (state) => state.setThinkingVisibility,
   );
+  const includeMessageTimestamps = useChatPreferencesStore(
+    (state) => state.includeMessageTimestamps,
+  );
+  const setIncludeMessageTimestamps = useChatPreferencesStore(
+    (state) => state.setIncludeMessageTimestamps,
+  );
   const currentDate = useServerSetting({
     load: () => loadCurrentDatePrompt(t("settings.chat.currentDate.loadError")),
     loadError: t("settings.chat.currentDate.loadError"),
@@ -670,6 +676,19 @@ export function ChatTab() {
             checked={currentDate.settings?.enabled ?? false}
             disabled={!currentDate.settings || currentDate.saving}
             onCheckedChange={(enabled) => void saveCurrentDatePrompt(enabled)}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.messageTimestamps.label")}
+          description={t("settings.chat.messageTimestamps.description")}
+        >
+          <Switch
+            aria-label={t("settings.chat.messageTimestamps.label")}
+            checked={includeMessageTimestamps}
+            onCheckedChange={(enabled) => {
+              setIncludeMessageTimestamps(enabled);
+              void refreshContextUsage({ invalidate: true });
+            }}
           />
         </SettingsRow>
         <SettingsRow
