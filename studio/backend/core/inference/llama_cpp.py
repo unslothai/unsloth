@@ -4553,25 +4553,33 @@ except (KeyError, ValueError):
     _SLOT_SAVE_MAX_BYTES = 10 << 30
     _SLOT_SAVE_ROOMY_MAX_BYTES = 32 << 30
 
-# Seconds; bounded because the idle loop holds the lifecycle gate across a slot save.
+# Seconds; bounded because the idle loop holds the lifecycle gate across a slot save. The default is the
+# whole budget of the other callers (SWAP_KV_SAVE_BUDGET_S): a restored slot does not report its size.
 try:
-    _SLOT_SAVE_HTTP_TIMEOUT = float(os.environ.get("UNSLOTH_SLOT_SAVE_TIMEOUT") or 30.0)
+    _SLOT_SAVE_HTTP_TIMEOUT = float(os.environ.get("UNSLOTH_SLOT_SAVE_TIMEOUT") or 45.0)
 except ValueError:
-    _SLOT_SAVE_HTTP_TIMEOUT = 30.0
+    _SLOT_SAVE_HTTP_TIMEOUT = 45.0
 if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
-    _SLOT_SAVE_HTTP_TIMEOUT = 30.0
+    _SLOT_SAVE_HTTP_TIMEOUT = 45.0
 
 
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
 _SLOT_SAVE_MIN_TIMEOUT = 5.0
-# A save past _SLOT_SAVE_MAX_BYTES may take the whole budget of its caller (SWAP_KV_SAVE_BUDGET_S).
-_SLOT_LARGE_SAVE_TIMEOUT = 45.0
 # A restore cannot be cancelled, so giving up early only loses the file: allow for a slow disk.
 _SLOT_RESTORE_MIN_BYTES_PER_S = 50 << 20
 
 
-def _slot_save_cap(free: int) -> int:
+def _free_disk_bytes(path) -> Optional[int]:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def _slot_save_cap(free: Optional[int]) -> int:
+    if free is None:
+        return _SLOT_SAVE_MAX_BYTES
     return max(_SLOT_SAVE_MAX_BYTES, min(_SLOT_SAVE_ROOMY_MAX_BYTES, free // 2))
 
 
@@ -71764,11 +71772,9 @@ class LlamaCppBackend:
             if slot_tokens is None
             else sum(tokens for slot, tokens in slot_tokens.items() if slot not in skip)
         )
-        cap = _SLOT_SAVE_MAX_BYTES
-        save_timeout = _SLOT_SAVE_HTTP_TIMEOUT
+        free = _free_disk_bytes(save_dir)
+        cap = _slot_save_cap(free)
         try:
-            free = shutil.disk_usage(save_dir).free
-            cap = _slot_save_cap(free)
             context_total = (
                 self._kv_cache_context_total
                 or self._effective_context_length
@@ -71806,14 +71812,13 @@ class LlamaCppBackend:
                 )
                 return None
             if estimate > _SLOT_SAVE_MAX_BYTES:
-                save_timeout = max(save_timeout, _SLOT_LARGE_SAVE_TIMEOUT)
                 speed = rate or (self._prompt_tokens_per_s() if cached else None)
                 if speed and 2 * estimate / _SLOT_FILE_BYTES_PER_S > cached / speed:
                     logger.info("Skipping slot save: reading the chat again is quicker")
                     return None
             # The write has no size limit: need disk for the most the slots can hold, or the cap if unknown.
             most = kv_bytes(context_total, self._slot_ctx_checkpoints)
-            if free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
+            if free is not None and free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
                 logger.info("Skipping slot save: insufficient free disk")
                 return None
         except Exception:
@@ -71828,7 +71833,7 @@ class LlamaCppBackend:
                 break
             filename = f"resume-{token}-slot{slot}.bin"
             path = save_dir / filename
-            timeout = save_timeout
+            timeout = _SLOT_SAVE_HTTP_TIMEOUT
             if rate and slot_tokens.get(slot):
                 timeout = min(timeout, max(_SLOT_SAVE_MIN_TIMEOUT, slot_tokens[slot] / rate))
             try:

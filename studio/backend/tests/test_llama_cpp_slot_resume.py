@@ -1161,7 +1161,7 @@ def test_a_save_over_10_gib_must_beat_reading_the_chat_again(
 
     monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
     assert (backend.save_slots_for_resume() is not None) is saves
-    assert timeouts == ([llama_cpp._SLOT_LARGE_SAVE_TIMEOUT] if saves else [])
+    assert timeouts == ([llama_cpp._SLOT_SAVE_HTTP_TIMEOUT] if saves else [])
 
 
 def test_checkpoints_of_an_emptied_slot_do_not_count(monkeypatch, tmp_path):
@@ -1175,9 +1175,76 @@ def test_checkpoints_of_an_emptied_slot_do_not_count(monkeypatch, tmp_path):
     assert backend.save_slots_for_resume() is not None
 
 
-def test_large_save_timeout_is_the_budget_of_its_callers():
+@pytest.mark.parametrize("roomy", [32 << 30, 0])
+def test_a_large_save_gets_the_whole_budget_when_its_size_is_unknown(monkeypatch, tmp_path, roomy):
+    # A slot restored by the last reload reports no tokens; roomy = 0 is a cap the user set.
     from core.inference.chat_swap_kv import SWAP_KV_SAVE_BUDGET_S
-    assert llama_cpp._SLOT_LARGE_SAVE_TIMEOUT == SWAP_KV_SAVE_BUDGET_S
+
+    backend = _long_context_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 10 << 30 if roomy else 32 << 30)
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", roomy)
+    _fake_disk(monkeypatch)
+    _fake_slots(monkeypatch, [{"id": 0, "n_ctx": 262144}])
+    timeouts = []
+
+    def fake_post(url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return _Resp(200, {"n_saved": 105000})
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    assert backend.save_slots_for_resume() is not None
+    assert timeouts == [SWAP_KV_SAVE_BUDGET_S]
+
+
+def test_the_cap_still_applies_when_the_free_disk_is_unknown(monkeypatch, tmp_path):
+    backend = _long_context_backend(tmp_path, monkeypatch)
+    _default_cap(monkeypatch)
+    _fake_disk(monkeypatch)
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 200000}])
+    backend._prompt_tokens_per_s = lambda: 160.0
+
+    def fail(_path):
+        raise OSError("no such volume")
+
+    monkeypatch.setattr(llama_cpp.shutil, "disk_usage", fail)
+    posts = _record_posts(monkeypatch)
+    assert backend.save_slots_for_resume() is None
+    assert posts == []
+
+
+@pytest.mark.parametrize(
+    "free_gib, sizes_gib, kept",
+    [
+        (100, (1, 12), [0, 1]),
+        (100, (20, 14), [1]),
+        (5, (1, 12), [1]),
+        (None, (1, 12), [1]),
+    ],
+)
+def test_saves_of_other_models_stay_while_all_fit_the_cap(
+    monkeypatch, tmp_path, free_gib, sizes_gib, kept
+):
+    from core.inference import llama_keepwarm as kw
+
+    _default_cap(monkeypatch)
+
+    def disk_usage(_path):
+        if free_gib is None:
+            raise OSError("no such volume")
+        return SimpleNamespace(free = free_gib << 30)
+
+    monkeypatch.setattr(llama_cpp.shutil, "disk_usage", disk_usage)
+    monkeypatch.setattr(kw, "_unload_kv", [])
+    monkeypatch.setattr(kw, "_kv_resume", None)
+    paths = []
+    for i, size in enumerate(sizes_gib):
+        path = tmp_path / f"resume-{i}.bin"
+        with open(path, "wb") as f:
+            f.truncate(size << 30)
+        paths.append(path)
+        slots = [{"id": 0, "filename": path.name, "n_saved": 5}]
+        kw.stash_unload_kv({"dir": str(tmp_path), "gguf": f"/m/{i}.gguf", "slots": slots})
+    assert [i for i, path in enumerate(paths) if path.exists()] == kept
 
 
 @pytest.mark.parametrize("size_mib, timeout", [(None, 30.0), (100, 30.0), (3000, 60.0)])
