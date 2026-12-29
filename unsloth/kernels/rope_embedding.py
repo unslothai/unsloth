@@ -861,7 +861,7 @@ def _sync_if_split(Q):
 
 
 def _host_rope_embedding(Q, K, cos, sin, position_ids):
-    cos, sin = cos.squeeze(), sin.squeeze()
+    cos, sin = cos.reshape(-1, cos.shape[-1]), sin.reshape(-1, sin.shape[-1])
     if position_ids is None:
         cos, sin = cos[: Q.shape[2]][None, None], sin[: Q.shape[2]][None, None]
     else:
@@ -920,6 +920,7 @@ def decode_rope_inplace(Q, K, cos, sin, position_ids):
         return False
     if position_ids is None or position_ids.numel() != batch:
         return False
+    _check_shared_tables(cos, sin, batch, seq_len)
     cos2, sin2 = cos.squeeze(), sin.squeeze()
     if (
         cos2.dim() != 2
@@ -942,6 +943,33 @@ def decode_rope_inplace(Q, K, cos, sin, position_ids):
     return True
 
 
+def _check_shared_tables(cos, sin, batch, seq_len):
+    # The kernels squeeze cos / sin and read one [positions, head_dim] table for the whole batch.
+    for table in (cos, sin):
+        if table.dim() > 2 and table.shape[0] > 1:
+            one_row_each = table.numel() == table.shape[0] * table.shape[-1]
+            # [positions, 1, head_dim] is a shared table; [batch, 1, head_dim] at decode is not.
+            if one_row_each and not (table.shape[0] == batch and seq_len == 1):
+                continue
+            raise ValueError(
+                "Unsloth: cos and sin must be [positions, head_dim] tables shared by the batch, got "
+                f"{tuple(cos.shape)} and {tuple(sin.shape)}. For per-sequence positions, pass the "
+                "shared table and position ids."
+            )
+
+
+def sequence_rope_tables(position_embeddings, batch, seq_len):
+    """transformers' cos / sin of [batch or 1, seq_len, head_dim] as (cos, sin, row ids), else None."""
+    if not position_embeddings or position_embeddings[0].dim() != 3:
+        return None
+    cos, sin = position_embeddings
+    rows, seq, head_dim = cos.shape
+    if seq != seq_len or (rows != 1 and rows != batch):
+        return None
+    ids = torch.arange(rows * seq, dtype = torch.int32, device = cos.device).view(rows, seq)
+    return cos.reshape(-1, head_dim), sin.reshape(-1, head_dim), ids
+
+
 def _batch_position_ids(position_ids, batch, seq_len):
     # The kernels read one id per (batch, seq) row: [1, seq] ids would read past the tensor.
     if position_ids is not None and batch != 1 and position_ids.numel() == seq_len:
@@ -956,13 +984,7 @@ def fast_rope_embedding(
     sin,
     rope_embedding_indices = None,
 ):
-    # Every path squeezes cos / sin and reads them as one [positions, head_dim] table for the batch.
-    if (cos.dim() > 2 and cos.shape[0] > 1) or (sin.dim() > 2 and sin.shape[0] > 1):
-        raise ValueError(
-            "fast_rope_embedding: cos and sin must be [positions, head_dim] tables shared by the "
-            f"batch, got {tuple(cos.shape)} and {tuple(sin.shape)}. For per-sequence positions, "
-            "pass the shared table and rope_embedding_indices."
-        )
+    _check_shared_tables(cos, sin, Q.shape[0], Q.shape[2])
     rope_embedding_indices = _batch_position_ids(rope_embedding_indices, Q.shape[0], Q.shape[2])
     if Q.is_cpu:
         return _host_rope_embedding(Q, K, cos, sin, rope_embedding_indices)

@@ -263,7 +263,30 @@ def test_rope_rejects_per_sequence_tables(seq):
         ref, scale = _oracle(x, cos, sin, pos)
         _assert_rounding_close(got, ref, scale, torch.float32)
 
-    q, k = fast_rope_embedding(Q[:1].clone(), K[:1].clone(), cos[None], sin[None])
-    for got, x in ((q, Q[:1]), (k, K[:1])):
-        ref, scale = _oracle(x, cos, sin, None)
-        _assert_rounding_close(got, ref, scale, torch.float32)
+    # A shared table keeps working with singleton dims: only [batch, 1, head_dim] at decode is ambiguous.
+    for table in ((cos[None], sin[None]), (cos[:, None], sin[:, None])):
+        q, k = fast_rope_embedding(Q.clone(), K.clone(), *table, pos)
+        for got, x in ((q, Q), (k, K)):
+            ref, scale = _oracle(x, cos, sin, pos)
+            _assert_rounding_close(got, ref, scale, torch.float32)
+
+
+def test_fused_and_decode_rope_reject_per_sequence_tables():
+    from types import SimpleNamespace
+
+    from unsloth.kernels.qk_norm_rope import decode_qk_norm_rope, fast_qk_norm_rope
+    from unsloth.kernels.rope_embedding import decode_rope_inplace
+
+    b, h, kv, d = 3, 4, 2, 64
+    cos, sin = _cos_sin(32, d, torch.float32)
+    pos = torch.tensor([[5], [9], [13]], device = "cuda")
+    Q, K = torch.randn(b, h, 1, d, device = "cuda"), torch.randn(b, kv, 1, d, device = "cuda")
+    norm = SimpleNamespace(weight = torch.ones(d, device = "cuda"), variance_epsilon = 1e-6)
+    rows = (Q.transpose(1, 2), K.transpose(1, 2))
+    for call in (
+        lambda: decode_rope_inplace(Q, K, cos[pos], sin[pos], pos),
+        lambda: decode_qk_norm_rope(norm, norm, *rows, cos[pos], sin[pos], pos),
+        lambda: fast_qk_norm_rope(norm, norm, *rows, cos[pos], sin[pos]),
+    ):
+        with pytest.raises(ValueError, match = "shared by the batch"):
+            call()
