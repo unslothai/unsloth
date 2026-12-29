@@ -6,6 +6,7 @@
 import contextlib
 import math
 import os
+import platform
 import sys
 import threading
 import weakref
@@ -365,15 +366,55 @@ def install_rollout_stop_check():
     return True
 
 
-# Native Windows CUDA capture is unverified.
-_STUDIO_DEFAULT_OK = sys.platform != "win32"
+def _studio_default_ok():
+    """True or False, or None on Windows x64 with NVIDIA: the card decides, once a model is on it."""
+    if sys.platform != "win32":
+        return True
+    if torch.version.hip is not None or platform.machine().upper() != "AMD64":
+        return False
+    return None
+
+
+_STUDIO_DEFAULT_OK = _studio_default_ok()
+# Compute capabilities timed on Windows: RTX 50.
+_WINDOWS_TIMED = {(12, 0)}
+
+
+def _model_cards(model):
+    """CUDA devices that hold the model."""
+    places = getattr(model, "hf_device_map", None)
+    places = list(places.values()) if places else [getattr(model, "device", None)]
+    cards = set()
+    for place in places:
+        kind, _, index = str(place).partition(":")
+        if kind.isdigit():
+            cards.add(int(kind))
+        elif kind == "cuda":
+            cards.add(int(index) if index else torch.cuda.current_device())
+    return cards
+
+
+def default_on(model = None):
+    """Whether generate() records without being asked to. Without a model every visible card must be a timed one."""
+    if _STUDIO_DEFAULT_OK is not None:
+        return _STUDIO_DEFAULT_OK
+    if not torch.cuda.is_initialized():
+        # A model on a card has started CUDA; asking must not.
+        return False
+    cards = range(torch.cuda.device_count()) if model is None else _model_cards(model)
+    return bool(cards) and all(
+        tuple(torch.cuda.get_device_capability(card)) in _WINDOWS_TIMED for card in cards
+    )
 
 
 class studio_generation(rl_generation):
-    __slots__ = ("_entered",)
+    __slots__ = ("model", "_entered")
+
+    def __init__(self, model = None):
+        self.model = model
 
     def __enter__(self):
-        self._entered = _STUDIO_DEFAULT_OK
+        self._entered = default_on(self.model)
         return super().__enter__() if self._entered else self
 
     def __exit__(self, *exc):
@@ -624,10 +665,14 @@ def _allocator(device):
         )
 
 
+# Windows moves memory of a full card to the PC's memory instead of failing.
+_WINDOWS_RESERVE_BYTES = 256 * 1024 * 1024 if sys.platform == "win32" else 0
+
+
 def _free_bytes(device):
     free, _ = torch.cuda.mem_get_info(device)
     allocated, reserved, _ = _allocator(device)
-    return free + reserved - allocated
+    return max(0, free - _WINDOWS_RESERVE_BYTES) + reserved - allocated
 
 
 def _empty_cache():
