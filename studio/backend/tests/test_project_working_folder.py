@@ -924,7 +924,6 @@ def git_user(env, tmp_path, monkeypatch):
     )
     (home / "private").write_text("[credential]\n\thelper = secret\n")
     if sys.platform != "win32":
-        # Stands for a git whose built-in system file is this one.
         system, wrapper = tmp_path / "system", tmp_path / "bin" / "git"
         system.write_text("[include]\n\tpath = ~/private\n[core]\n\tabbrev = 11\n")
         wrapper.parent.mkdir()
@@ -961,7 +960,6 @@ def test_the_models_commits_carry_the_users_name(env, git_user, tmp_path, kind, 
     if isolated:
         _needs_isolation(kind)
         if sys.platform != "win32":
-            # The computer's own system settings: an isolated git cannot read the fixture's file.
             (tmp_path / "bin" / "git").unlink()
         studio_db.update_chat_project("p1", {"sandboxWorkingFolder": True})
     listing = ("config", "--system", "--includes", "--list")
@@ -996,7 +994,6 @@ def test_the_git_name_is_not_written_through_a_link_nor_for_another_account(
         patch.setenv("PATH", str(planted.parent), prepend = os.pathsep)
         assert env.tools._git_identity_env("git status", str(env.repo))
     assert not (tmp_path / "ran").exists()
-    # A folder of its own: what the sandbox may read holds nothing else and no command writes there.
     assert os.listdir(path.parent) == [path.name]
     assert str(path.parent) != env.tools._project_tool_temp_dir(str(env.repo))
     path.unlink()

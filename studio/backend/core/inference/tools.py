@@ -10653,7 +10653,6 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
 
 
 def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
-    """The user's git name and email for commits. HOME is repointed because their config can hold credentials."""
     if "git" not in source or not is_owner_context():
         return {}
     if sys.platform == "win32":
@@ -10671,7 +10670,6 @@ def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
         git = shutil.which("git", path = os.pathsep.join(trusted))
     if not git:
         return {}
-    # The commands do not get these either: they can point at a private file.
     hidden = ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
     host_env = {name: value for name, value in os.environ.items() if name not in hidden}
     fresh = None
@@ -10706,10 +10704,8 @@ def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
             value = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
             return f'"{value}"'
 
-        # As the system file, so the repository's own name and `git config --global` still win.
         lines = [f"[include]\n\tpath = {quoted(path)}\n" for path in included]
         lines += ["[user]\n", *(f"\t{key} = {quoted(value)}\n" for key, value in user.items())]
-        # Not the commands' own TMPDIR: the sandbox may read this folder (Windows grants all of it).
         temp_dir = _project_tool_temp_dir(workdir, "project-git-")
         fd, fresh = tempfile.mkstemp(prefix = "gitconfig-", dir = temp_dir)
         with os.fdopen(fd, "wb") as handle:
@@ -11635,7 +11631,6 @@ def _prepare_tool_launch(
     git_config = plan.env.get("GIT_CONFIG_SYSTEM")
     if git_config and plan.requested_mode not in ("full", "software"):
         if os_sandbox.overlaps_studio_state(git_config):
-            # Never granted, and git stops at a system file it may not read.
             env = {k: v for k, v in plan.env.items() if k != "GIT_CONFIG_SYSTEM"}
             plan = dataclasses.replace(plan, env = env)
         else:
