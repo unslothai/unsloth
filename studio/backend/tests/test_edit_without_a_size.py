@@ -17,7 +17,6 @@ from PIL import Image
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import diffusion_engine_router, image_gallery, sd_cpp_backend
-from core.inference.diffusion_conditioning import match_source_size
 from core.inference.diffusion_families import detect_family
 from routes import inference as routes
 
@@ -144,7 +143,10 @@ def _answer(app, **body):
 
 
 def _matched(repo, shape = PORTRAIT):
-    return match_source_size(detect_family(repo), shape, 1024)
+    """The photo's shape at about 1 MP, on the grid of the model."""
+    if detect_family(repo).dimension_multiple == 32:
+        return {PORTRAIT: (768, 1376), LANDSCAPE: (1248, 832)}[shape]
+    return {PORTRAIT: (768, 1360), LANDSCAPE: (1248, 832)}[shape]
 
 
 @pytest.mark.parametrize("named", [{}, {"workflow": "reference"}], ids = ["no workflow", "reference"])
@@ -165,6 +167,19 @@ def test_ideogram_edit_without_a_size_returns_the_photos_own_size(studio, fake_r
     app = studio(_pytorch(tmp_path, IDEOGRAM))
     assert _answer(app, init_image = _photo(PORTRAIT), workflow = "reference")[0] == PORTRAIT
     assert _answer(app, init_image = _photo(PORTRAIT))[0] == PORTRAIT
+
+
+def test_a_reference_never_grows_to_the_larger_edit_size(studio, fake_runtime, tmp_path):
+    h3, large = PYTORCH["minimax-h3-image"], (3000, 4000)
+    for backend in (_pytorch(tmp_path, h3), _native(tmp_path, NATIVE["minimax-h3-image"])):
+        app = studio(backend)
+        assert _answer(app, init_image = _photo(PORTRAIT))[0] == (768, 1376)
+        assert _answer(app, init_image = _photo(PORTRAIT), workflow = "edit")[0] == (1536, 2720)
+    app = studio(_pytorch(tmp_path, IDEOGRAM))
+    for named in ({}, {"workflow": "reference"}):
+        assert _answer(app, init_image = _photo(large), **named)[0] == (880, 1184)
+    width, height = _answer(app, init_image = _photo(large), workflow = "edit")[0]
+    assert width * height > 2 * 1024 * 1024
 
 
 @pytest.mark.parametrize("server", [False, True], ids = ["cli", "server"])

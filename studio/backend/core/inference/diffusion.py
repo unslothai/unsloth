@@ -188,6 +188,8 @@ from .diffusion_conditioning import (
     fit_photo_to_output,
     reference_request_pixels,
     match_source_size,
+    REFERENCE_OUTPUT_SIDE,
+    reference_output_size,
     qwen_edit_first_photo_size,
     qwen_edit_photo,
     qwen_edit_reads_at_output,
@@ -21801,9 +21803,14 @@ class DiffusionBackend:
                     if width is None or height is None:
                         if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
-                        if fam.name == IDEOGRAM46_FAMILY_NAME:
+                        reference = workflow == "reference"
+                        # Without a size a reference run stays at about 1 MP; only an edit takes the family's larger size.
+                        small = init_pil.width * init_pil.height <= REFERENCE_OUTPUT_SIDE**2
+                        if fam.name == IDEOGRAM46_FAMILY_NAME and (small or not reference):
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
                             ideogram46_source_size = True
+                        elif reference:
+                            width, height = reference_output_size(fam, init_pil.size)
                         else:
                             width, height = match_source_size(
                                 fam, init_pil.size, ref_resolution or 1024
