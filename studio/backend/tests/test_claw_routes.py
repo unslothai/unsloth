@@ -109,7 +109,7 @@ def test_an_api_key_and_a_non_owner_get_403_everywhere(client, monkeypatch):
             path = route.path.replace("{action}", "run").replace("{path:path}", "x")
             for method in route.methods:
                 answer = client.request(method, f"/api/claw{path}", json = {})
-                assert answer.status_code in (403, 422), (method, path, answer.status_code)
+                assert answer.status_code == 403, (method, path, answer.status_code)
 
     overrides = client.app.dependency_overrides
     overrides[authenticated_via_api_key] = lambda: True
