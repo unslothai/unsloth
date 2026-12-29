@@ -22,6 +22,7 @@ from urllib.parse import unquote
 from core.backup import BackupBusy, BackupError, archive, contents, limits
 from loggers import get_logger
 from storage import sqlite_gate
+from storage.db_repair import is_corruption_error
 from utils import backup_settings
 from utils.account_context import run_as
 from utils.paths.path_utils import same_path
@@ -307,7 +308,7 @@ def _copy_local_data(conn: sqlite3.Connection, database: Path) -> dict[str, tupl
         conn.execute("ATTACH DATABASE ? AS live", (database.resolve().as_uri() + "?mode=ro",))
         tables = dict(conn.execute("SELECT name, sql FROM live.sqlite_master WHERE type='table'"))
     except sqlite3.DatabaseError as exc:
-        if exc.sqlite_errorcode not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        if not is_corruption_error(exc):
             raise
         logger.warning("restore.current_settings_unreadable", error = str(exc))
         return {}
