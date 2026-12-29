@@ -141,6 +141,7 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    training_dropout,
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
@@ -1418,8 +1419,11 @@ def LlamaAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
+    dropout_p = training_dropout(self)
     backend = (
-        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+        SDPA
+        if attention_mask is not None or Q.is_cpu
+        else select_attention_backend(use_varlen, dropout_p)
     )
 
     config = AttentionConfig(
@@ -1428,7 +1432,7 @@ def LlamaAttention_fast_forward(
         n_groups = n_groups,
         flash_dense_kwargs = {"causal": True},
         flash_varlen_kwargs = {"dropout_p": 0.0, "causal": True},
-    )
+    ).with_dropout(dropout_p)
     # Raises when a PrefixGrouper seg table is combined with a KV cache or padding mask.
     _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
     context = AttentionContext(

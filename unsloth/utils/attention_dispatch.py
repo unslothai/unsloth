@@ -1693,6 +1693,20 @@ class AttentionConfig:
     sdpa_kwargs: Optional[dict[str, Any]] = None
     xformers_kwargs: Optional[dict[str, Any]] = None
 
+    def with_dropout(self, dropout_p):
+        """Every backend drops the same rate; 0 leaves the kwargs alone, which keep the fastest kernels."""
+        if dropout_p:
+            self.flash_dense_kwargs = {**(self.flash_dense_kwargs or {}), "dropout_p": dropout_p}
+            self.flash_varlen_kwargs = {**(self.flash_varlen_kwargs or {}), "dropout_p": dropout_p}
+            self.sdpa_kwargs = {**(self.sdpa_kwargs or {}), "dropout_p": dropout_p}
+            self.xformers_kwargs = {**(self.xformers_kwargs or {}), "p": dropout_p}
+        return self
+
+
+def training_dropout(attention):
+    """The module's mode, not the grad mode: a checkpointed forward runs without grad."""
+    return (getattr(attention, "attention_dropout", None) or 0.0) if attention.training else 0.0
+
 
 @dataclass
 class AttentionContext:

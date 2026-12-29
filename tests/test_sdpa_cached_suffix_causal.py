@@ -50,7 +50,11 @@ def _rope_tables(head_dim, n = 64):
     return emb.cos(), emb.sin()
 
 
-def _attention_module(arch, n_kv_heads):
+def _attention_module(
+    arch,
+    n_kv_heads,
+    dropout = 0.0,
+):
     torch.manual_seed(0)
     if arch == "llama":
         from transformers import LlamaConfig
@@ -79,6 +83,7 @@ def _attention_module(arch, n_kv_heads):
             vocab_size = 32,
         )
         forward = qwen3_module.Qwen3Attention_fast_forward
+    cfg.attention_dropout = dropout
     cfg._attn_implementation = "sdpa"
     attn = Attn(cfg, layer_idx = 0).double().eval()
     if not hasattr(attn, "num_key_value_groups"):
@@ -99,6 +104,39 @@ def cpu_kernels(monkeypatch):
     ad._WINDOW_MASK_CACHE.clear()
     yield
     ad._WINDOW_MASK_CACHE.clear()
+
+
+@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+def test_attention_dropout_is_training_only(cpu_kernels, arch):
+    attn, forward = _attention_module(arch, 2, dropout = 0.25)
+    x = torch.randn(2, 8, 32, dtype = torch.float64)
+    tables = _rope_tables(attn.head_dim)
+    pos = torch.arange(8).expand(2, -1)
+
+    def call(seed):
+        torch.manual_seed(seed)
+        return forward(attn, x, position_ids = pos, position_embeddings = tables)[0]
+
+    # Checkpointing can run the training forward under no_grad.
+    with torch.no_grad():
+        attn.train()
+        first = call(1)
+        torch.testing.assert_close(first, call(1))
+        assert not torch.equal(first, call(2))
+        attn.eval()
+        torch.testing.assert_close(call(1), call(2))
+
+
+def test_every_backend_gets_the_dropout_and_none_without():
+    config = ad.AttentionConfig(
+        backend = SDPA, n_kv_heads = 2, n_groups = 2, flash_dense_kwargs = {"causal": True}
+    )
+    assert config.with_dropout(0.0).flash_dense_kwargs == {"causal": True}
+    assert config.sdpa_kwargs is None and config.xformers_kwargs is None
+    config.with_dropout(0.1)
+    assert config.flash_dense_kwargs == {"causal": True, "dropout_p": 0.1}
+    assert config.flash_varlen_kwargs == config.sdpa_kwargs == {"dropout_p": 0.1}
+    assert config.xformers_kwargs == {"p": 0.1}
 
 
 @pytest.mark.parametrize("arch", ["llama", "qwen3"])
