@@ -194,6 +194,18 @@ def test_another_accounts_run_is_hidden(monkeypatch):
     assert not benchmark_routes._run_hidden_from(backend, bob)
 
 
+def test_status_of_another_accounts_run_says_only_that_it_runs_and_its_number(monkeypatch):
+    import asyncio
+
+    backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
+    backend.try_begin(AccountContext("alice-id", "alice"))
+    backend.finish(error = "alice's error")
+    monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
+    monkeypatch.setattr(benchmark_routes, "_run_hidden_from", lambda *_: True)
+    seen = asyncio.run(benchmark_routes.get_benchmark_status(via_api_key = False))
+    assert seen.model_dump(exclude_none = True) == {"is_benchmark_active": False, "last_op_seq": 1}
+
+
 def test_each_account_keeps_its_own_eval_history(monkeypatch, tmp_path):
     from storage import studio_db
 

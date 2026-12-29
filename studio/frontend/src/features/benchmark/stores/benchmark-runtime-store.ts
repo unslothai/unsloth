@@ -37,6 +37,8 @@ async function recoverViaStatus(
   const start = Date.now();
   let statusFails = 0;
   let sawActive = false;
+  // This run's number: the next one after the baseline, or the one running when there was no baseline.
+  let ours = baseline === null ? null : baseline + 1;
 
   while (Date.now() - start < RECOVERY_MAX_MS) {
     if (!isCurrent()) throw new Error("Benchmark run superseded");
@@ -57,14 +59,19 @@ async function recoverViaStatus(
       continue;
     }
 
+    const seq = st.last_op_seq ?? 0;
+    if (st.is_benchmark_active) ours ??= seq;
+    if (ours !== null && seq > ours) {
+      throw new Error(
+        "Lost track of this run and another has started since. If it finished, its score is in the history.",
+      );
+    }
     if (st.is_benchmark_active) {
       sawActive = true;
       continue;
     }
 
-    const seq = st.last_op_seq ?? 0;
-    const isOurs = sawActive || (baseline !== null && seq > baseline);
-    if (isOurs) {
+    if (sawActive || seq === ours) {
       if (st.last_op_status === "success") return;
       if (st.last_op_status === "cancelled") throw new BenchmarkCanceledError();
       throw new Error(st.last_op_error || "Benchmark failed");

@@ -86,3 +86,35 @@ test("signing out stops this tab's run first, then clears its log", async () => 
   assert.equal(store.getState().endSession(), false);
   assert.equal(store.getState().phase, "idle");
 });
+
+test("a run whose answer was lost never takes another run's result", { timeout: 15000 }, async () => {
+  const active = (last_op_seq: number) => ({ is_benchmark_active: true, last_op_seq });
+  const ended = (last_op_seq: number, last_op_status: string) => ({
+    is_benchmark_active: false,
+    last_op_seq,
+    last_op_status,
+  });
+  // The first status is the one read before the run is sent.
+  const outcome = async (...statuses: object[]) => {
+    const store = await setup({
+      isRecoverableTransportError: () => true,
+      getBenchmarkStatus: async () => (statuses.length > 1 ? statuses.shift() : statuses[0]),
+      runBenchmark: async () => {
+        throw new Error("connection lost");
+      },
+    });
+    await store.getState().run("m.gguf");
+    const { phase, error } = store.getState();
+    return error?.startsWith("Lost track of this run") ? "lost" : phase;
+  };
+  assert.deepEqual(
+    await Promise.all([
+      outcome(ended(4, "error"), active(5), ended(5, "success")),
+      outcome(ended(4, "error"), ended(5, "success")),
+      // Another tab's run, seen running, then seen only once it ended.
+      outcome(ended(4, "success"), active(6), ended(6, "success")),
+      outcome(ended(4, "success"), active(5), ended(6, "success")),
+    ]),
+    ["success", "success", "lost", "lost"],
+  );
+});
