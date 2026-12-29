@@ -8764,7 +8764,8 @@ def _prewarm_base_model_hub_cache(
         # Mirrors the zoo's shard listing, so the cached set covers what the merge looks up.
         shard_names = []
         total_size_in_bytes = 0
-        for x in HfFileSystem(token = token).ls(model_name, detail = True):
+        commit = getattr(model.config, "_commit_hash", None) if model_name == name_or_path else None
+        for x in HfFileSystem(token = token).ls(model_name, detail = True, revision = commit):
             if x["name"].endswith(".safetensors"):
                 shard_names.append((os.path.split(x["name"])[-1], int(x.get("size") or 0)))
         if any(name != "consolidated.safetensors" for name, _ in shard_names):
@@ -8780,6 +8781,7 @@ def _prewarm_base_model_hub_cache(
                     cache_dir = hub_cache_dir,
                     local_files_only = True,
                     token = token,
+                    revision = commit,
                 )
             return
         except Exception:
@@ -8795,6 +8797,7 @@ def _prewarm_base_model_hub_cache(
                     filename = "model.safetensors.index.json",
                     cache_dir = hub_cache_dir,
                     token = token,
+                    revision = commit,
                 )
                 with open(_idx, encoding = "utf-8") as _f:
                     _indexed = {
@@ -8858,6 +8861,7 @@ def _prewarm_base_model_hub_cache(
             + ["model.safetensors.index.json", "tokenizer.model"],
             cache_dir = hub_cache_dir,
             token = token,
+            revision = commit,
         )
     except Exception as e:
         print(

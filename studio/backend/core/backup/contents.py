@@ -45,6 +45,8 @@ _CLUTTER = {".DS_Store", "Thumbs.db", "desktop.ini"}
 _WINDOWS_RESERVED = re.compile(
     r'[<>:"|?*\x00-\x1f]|[. ]$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)', re.IGNORECASE
 )
+# The saved search index is tied to its rag.db's inode, so a copy is never used; Studio builds it again.
+_SKIPPED_FOLDERS = {"rag/rag_ann", "file_history/objects/tmp"}
 _PACKAGES = {"node_modules", "__pycache__"}
 _SIGN_IN_FILE = re.compile(
     r"(auth|client_secret.*|cookies?|(application_default_)?credentials?|secrets?|token)\.json"
@@ -231,7 +233,7 @@ def _walk(
             logger.warning("backup.skill_skipped", name = repr(child), error = str(exc))
             continue
         if stat.S_ISDIR(info.st_mode):
-            if not child.endswith("file_history/objects/tmp") and not is_junction(entry):
+            if split_account(child)[1] not in _SKIPPED_FOLDERS and not is_junction(entry):
                 yield from _walk(Path(entry.path), child, skill = skill)
         elif stat.S_ISREG(info.st_mode) and not _is_clutter(entry.name):
             inner = split_account(child)[1]
