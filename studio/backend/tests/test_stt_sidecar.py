@@ -181,7 +181,11 @@ def test_load_rejects_an_incomplete_stt_runtime(monkeypatch, missing):
         lambda _model: pytest.fail("runtime must be checked before the model cache"),
     )
 
+    monkeypatch.setattr(stt_sidecar_module, "torch_absent", lambda: False)
     with pytest.raises(SttUnavailableError, match = "needs PyTorch, Transformers, and PyAV"):
+        sidecar.load("small")
+    monkeypatch.setattr(stt_sidecar_module, "torch_absent", lambda: True)
+    with pytest.raises(SttUnavailableError, match = "needs PyTorch, which this install does not"):
         sidecar.load("small")
 
 

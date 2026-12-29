@@ -10,12 +10,12 @@ import secrets
 import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
-__all__ = ["SiteLinks", "html_to_markdown"]
+__all__ = ["SiteLinks", "footer_contact", "html_to_markdown"]
 
 _SKIP_TAGS = frozenset(
     {
@@ -90,6 +90,50 @@ def _is_hidden_element(attr_dict: dict) -> bool:
         return True
     style = attr_dict.get("style")
     return bool(style) and not tab_panel_shipped_hidden and _style_hides_element(style)
+
+
+_MAX_LABEL_CHARS = 200
+_LABEL_WRAPPERS = frozenset({"div", "span", "p", "h2", "h3", "h4", "h5", "h6"})
+_NEXT_PRODUCT = frozenset({"a", "article", "h1", "h2", "h3", "h4", "h5", "h6", "img", "li"})
+_NUMBER = re.compile(r"\d+(?:[.,]\d+|[\s'’]\d{3}(?!\d))*")
+
+
+def _numbers(text: str) -> set[str]:
+    return {re.sub(r"[.,]00$|\D", "", number) for number in _NUMBER.findall(text)}
+
+
+class _NumberLabel:
+    __slots__ = ("at", "cell", "text", "numbers", "read", "visible", "hidden", "link", "passed")
+
+    def __init__(self, at: int, cell: int, text: str, numbers: set[str], link: bool):
+        self.at = at
+        self.cell = cell
+        self.text = text
+        self.numbers = numbers
+        self.read: set[str] = set()
+        self.visible: list[str] = []
+        self.hidden: list[str] = []
+        self.link = link
+        self.passed = False
+
+    def missing(self, numbers: set[str]) -> bool:
+        if not numbers:
+            return False
+        if self.visible:
+            # A decimal point and its digits can arrive in separate text nodes.
+            self.read |= _numbers("".join(self.visible)) & self.numbers
+            self.visible.clear()
+        return not numbers <= self.read
+
+    def hidden_numbers(self) -> set[str]:
+        if not self.hidden:
+            return set()
+        if len(self.hidden) == 1:
+            numbers = _numbers(self.hidden[0])
+            return numbers if numbers <= self.numbers else set()
+        parts = [_numbers(text) for text in self.hidden]
+        joined = _numbers("".join(self.hidden)).difference(*parts) & self.numbers
+        return joined.union(*(numbers for numbers in parts if numbers <= self.numbers))
 
 
 _MATH_INVISIBLE = {0x2061: " ", 0x2062: None, 0x2063: None, 0x2064: None}
@@ -758,6 +802,7 @@ class _TableFrame:
     __slots__ = (
         "current_row",
         "cell_parts",
+        "cell_label",
         "cell_icons",
         "cell_marks",
         "in_cell",
@@ -776,6 +821,7 @@ class _TableFrame:
     def __init__(self, renderer: _MarkdownRenderer):
         self.current_row = renderer._current_row
         self.cell_parts = renderer._cell_parts
+        self.cell_label = renderer._cell_label
         self.cell_icons = renderer._cell_icons
         self.cell_marks = renderer._cell_marks
         self.in_cell = renderer._in_cell
@@ -1141,6 +1187,7 @@ class _MarkdownRenderer(HTMLParser):
         self._math_block: bool = False
 
         self._scope_tags = scope_tags
+        self._skipped = _SKIP_TAGS - (scope_tags or frozenset())
         self._scope_depth: int = 0
 
         # One boundary per top-level scope, so many tiny cards cannot clear the gate.
@@ -1156,6 +1203,11 @@ class _MarkdownRenderer(HTMLParser):
         self._open_at: dict[str, list[int]] = {}
         self._closable_open: int = 0
         self._hidden_marks: list[int] = []
+        self._drawn: bool = False
+        self._labels: list[_NumberLabel] = []
+        self._label_beside: _NumberLabel | None = None
+        self._hidden_parts: list[str] = []
+        self._cell_label: _NumberLabel | None = None
 
         self._strip_header = strip_header
         self._header_stack: list[_HeaderFrame] = []
@@ -1398,6 +1450,7 @@ class _MarkdownRenderer(HTMLParser):
         if self._in_table:
             self._table_stack.append(_TableFrame(self))
         self._in_table = True
+        self._cell_label = None
         self._current_row = []
         self._cell_parts = []
         self._cell_icons = []
@@ -1425,6 +1478,7 @@ class _MarkdownRenderer(HTMLParser):
         nested = "".join(frame.parts)
         self._current_row = frame.current_row
         self._cell_parts = frame.cell_parts
+        self._cell_label = frame.cell_label
         self._cell_icons = frame.cell_icons
         self._cell_marks = frame.cell_marks
         self._in_cell = frame.in_cell
@@ -1442,6 +1496,10 @@ class _MarkdownRenderer(HTMLParser):
     def _finish_cell(self) -> None:
         if not self._in_cell:
             return
+        self._label_beside = None
+        if self._cell_label is not None:
+            self._read_cell_hidden()
+            self._cell_label = None
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
         named_by_button = None in self._cell_icons
@@ -1592,6 +1650,20 @@ class _MarkdownRenderer(HTMLParser):
             self._seg_heading_texts.append(heading_text)
 
     def _truncate_open_tags(self, index: int) -> None:
+        if self._hidden_parts and self._hidden_marks[0] >= index:
+            self._read_hidden_parts()
+        while self._labels and self._labels[-1].at >= index:
+            label = self._labels.pop()
+            if label.missing(label.hidden_numbers()):
+                self._emit(f" {label.text} ")
+                label.read |= label.numbers
+            label.hidden.clear()
+            self._label_beside = label
+        if self._label_beside is not None and (
+            self._label_beside.at > index + 1
+            or (self._label_beside.at > index and self._open_tags[index] not in _LABEL_WRAPPERS)
+        ):
+            self._label_beside = None
         for name in self._open_tags[index:]:
             if positions := self._open_at.get(name):
                 positions.pop()
@@ -1800,7 +1872,11 @@ class _MarkdownRenderer(HTMLParser):
             if tag in _IMPLICIT_CLOSERS:
                 self._closable_open += 1
             if hidden:
-                self._hidden_marks.append(len(self._open_tags) - 1)
+                drawn = not _is_hidden_element({**attr_dict, "aria-hidden": None})
+                if not self._hidden_marks:
+                    self._drawn = drawn
+                if not self._hidden_marks or not drawn:
+                    self._hidden_marks.append(len(self._open_tags) - 1)
             if (
                 tag in _HEADING_TAGS
                 or tag == "hgroup"
@@ -1829,7 +1905,12 @@ class _MarkdownRenderer(HTMLParser):
                 )
         elif hidden:
             return False
-        if self._scope_tags is not None and tag in self._scope_tags:
+        if (
+            self._scope_tags is not None
+            and tag in self._scope_tags
+            # The footer of an article is its byline or a comment's, not the page's.
+            and (tag != "footer" or self._scope_depth or not self._open_at.get("article"))
+        ):
             self._flush_header_frames()
             if self._scope_depth == 0:
                 if self._page_span_left is not None:
@@ -1847,6 +1928,10 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth += 1
         if self._hidden_marks:
             return False
+        if (beside := self._label_beside) is not None and (
+            not beside.link or beside.at >= len(self._open_tags) or tag in _NEXT_PRODUCT
+        ):
+            beside.passed = True
         # a linked h1 is a logo; one in an aside is a sidebar's
         if tag == "h1" and "a" not in self._open_tags[-4:-1] and not self._open_at.get("aside"):
             self.h1_starts.append(self.getpos())
@@ -1876,8 +1961,12 @@ class _MarkdownRenderer(HTMLParser):
                 self._close_header_frames(i, own_tag = tag == "header")
             if closes_header:
                 self._finish_link_closed_at(i)
-        if self._scope_tags is not None and tag in self._scope_tags and self._scope_depth > 0:
-            self._scope_depth -= 1
+        if self._scope_depth > 0:
+            if "footer" in self._scope_tags:
+                # Without its end tag a footer ends with the element around it.
+                self._scope_depth = min(self._scope_depth, len(self._open_at["footer"]))
+            elif tag in self._scope_tags:
+                self._scope_depth -= 1
             if self._scope_depth == 0 and self._scope_seg_start is not None:
                 self.scope_segments.append("".join(self._out[self._scope_seg_start :]))
                 self.scope_dropped.append(self._dropped_chars - self._seg_dropped_start)
@@ -2080,7 +2169,7 @@ class _MarkdownRenderer(HTMLParser):
                 box.append(True)
             self.disclosure_kept = True
             self._disclosure_panels.update(disclosure)
-        if tag in _SKIP_TAGS and not (
+        if tag in self._skipped and not (
             (title_button and (self._heading_marks or self._in_cell))
             or (disclosure and not self._heading_marks)
         ):
@@ -2143,6 +2232,16 @@ class _MarkdownRenderer(HTMLParser):
                 self._link_had_heading = False
         if not entered:
             return
+
+        if (label := attr_dict.get("aria-label")) and tag not in _VOID_TAGS:
+            label = " ".join(label.split())
+            if len(label) <= _MAX_LABEL_CHARS and (numbers := _numbers(label)):
+                cell = self._cell_seq if self._in_cell else -1
+                if (part or tag) in _TABLE_CELL_TAGS:
+                    cell = self._next_cell_seq + 1
+                at = len(self._open_tags) - 1
+                self._labels.append(_NumberLabel(at, cell, label, numbers, tag == "a"))
+                self._label_beside = None
 
         if (
             (self.tab_labels or self.panel_labels or self.order_labels)
@@ -2362,7 +2461,7 @@ class _MarkdownRenderer(HTMLParser):
             self._clear_skip_tags()
             recovered_target = target
         # kept title buttons close through _exit_tag
-        elif tag in _SKIP_TAGS and tag != "button":
+        elif tag in self._skipped and tag != "button":
             return
 
         if tag == "form":
@@ -2518,11 +2617,74 @@ class _MarkdownRenderer(HTMLParser):
             return True
         return self._scope_tags is not None and self._scope_depth == 0
 
+    def _enclosing_label(self) -> _NumberLabel | None:
+        if not self._labels:
+            return None
+        label = self._labels[-1]
+        if not self._in_cell or label.cell == self._cell_seq:
+            return label
+        if self._cell_label is None:
+            self._cell_label = _NumberLabel(
+                label.at, self._cell_seq, label.text, label.numbers, False
+            )
+        return self._cell_label
+
+    def _match_labels(self, data: str) -> None:
+        if self._hidden_marks:
+            if self._drawn and len(self._hidden_marks) == 1 and not self._in_pre:
+                self._hidden_parts.append(data)
+            return
+        if self._cell_label is not None and self._cell_label.hidden and data.strip():
+            self._read_cell_hidden()
+        if self._label_beside is not None and data.strip():
+            self._label_beside.passed = True
+            self._label_beside.hidden = []
+        for label in (self._label_beside, self._enclosing_label()):
+            if label is not None:
+                label.visible.append(data)
+
+    def _read_hidden_parts(self) -> None:
+        parts, self._hidden_parts = self._hidden_parts, []
+        beside = self._label_beside
+        if beside is not None:
+            beside.hidden += (re.sub(r"\s+", " ", part) for part in parts)
+            drawn = "".join(beside.hidden)
+            full = len(drawn) > 40
+            drawn = " ".join(drawn.split())
+            whole = _numbers(drawn) == beside.numbers and drawn in beside.text
+            # Past other content the price can be the next product's, so only what is drawn is sure.
+            found = beside.hidden_numbers() if whole or not beside.passed else set()
+            if found or full:
+                beside.hidden = []
+            if found:
+                if beside.missing(found):
+                    self._emit(f" {drawn if whole else beside.text} ")
+                    beside.read |= beside.numbers
+                return
+        if (around := self._enclosing_label()) is not None:
+            around.hidden += parts
+
+    def _read_cell_hidden(self) -> None:
+        label = self._cell_label
+        if label is None or not label.hidden:
+            return
+        parts, label.hidden = label.hidden, []
+        joined = "".join(parts)
+        split = _numbers(joined) != set().union(*map(_numbers, parts))
+        for part in [joined] if split else parts:
+            numbers = _numbers(part)
+            if numbers <= label.numbers and label.missing(numbers):
+                text = " ".join(part.split())
+                self._emit(f" {label.text if split and text not in label.text else text} ")
+                label.read |= numbers
+
     def handle_data(self, data: str) -> None:
         if self._record is not None:
             self._record.append((2, data))
         if self._title_scan is not None:
             self._title_scan.data(data)
+        if (self._labels or self._label_beside is not None) and not self._skip_tags:
+            self._match_labels(data)
         if self._skip_tags or self._hidden_marks or self._text_suppressed():
             if self._svg_title is not None and self._skip_tags[1:] == ["title"]:
                 self._svg_title.append(data)
@@ -2577,6 +2739,10 @@ class _MarkdownRenderer(HTMLParser):
             if self._math_tex_at >= 0:
                 self._math[self._math_tex_at].clear()
             self._close_math(0)
+        starts = [self._link_depth] if self._in_link and self._link_depth >= 0 else []
+        starts += self._open_at.get("table", [])[:1] + [at for at, _ in self._aria_table_at[:1]]
+        if starts and min(starts) < len(self._open_tags):
+            self._truncate_open_tags(min(starts))
         # Headers first: a frame emits into the enclosing link or cell, which must still be open.
         self._flush_header_frames()
 
@@ -2594,6 +2760,9 @@ class _MarkdownRenderer(HTMLParser):
 
         if self._in_pre:
             self._drain_pre()
+
+        if self._open_tags:
+            self._truncate_open_tags(0)
 
         while self._bq_stack:
             content = "".join(self._bq_stack.pop())
@@ -3313,6 +3482,122 @@ def _place_streamed_parts(source_html: str) -> str:
     return "".join(out)
 
 
+def _prepared(source_html: str) -> str:
+    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
+    return _LONG_DECIMAL_REF.sub(_short_decimal_ref, _place_streamed_parts(source_html))
+
+
+_FOOTER_START = re.compile(r"<footer", re.IGNORECASE)
+_MAX_FOOTER_CHARS = 1_500
+_MAX_FOOTER_LINE_CHARS = 200
+_DASHES = "-‐-―−"
+_HOUR = r"(?:[01]?\d|2[0-4])"
+_HOUR_UNIT = r"\s?(?:[ap]\.?\s?m\b|[hu]\b|uhr\b|uur\b|[時时点點시صم])"
+_CLOCK = rf"{_HOUR}(?:\s?[:.hu]\s?[0-5]\d(?!\.?\d)|{_HOUR_UNIT})"
+# 3.50 | 4.50 are prices
+_CELL_CLOCK = rf"{_HOUR}(?:\s?[:hu]\s?[0-5]\d(?!\.?\d)|(?:\.[0-5]\d)?{_HOUR_UNIT})"
+_UNTIL = rf"[{_DASHES}~〜/]|to|till|until|bis|tot|à|as|às|al?|alle|do|до|至|到|から|إلى"
+_NOT_IN_A_NUMBER = r"(?<![\d.,:/$€£-])"
+_YEAR = r"(?:19|20)\d\d"
+_DATE = r"\d{1,4}(?P<by>[-./])\d{1,2}(?P=by)\d{1,4}(?!(?P=by)?\d)"
+_FOOTER_CONTACT = re.compile(
+    rf"{_NOT_IN_A_NUMBER}{_CLOCK}[^\d\n,;|]{{1,15}}{_CLOCK}"
+    rf"|{_NOT_IN_A_NUMBER}\d{{1,2}}\s?(?:{_UNTIL})\s?{_CLOCK}"
+    rf"|{_NOT_IN_A_NUMBER}{_CELL_CLOCK}[^\d\n,;|]{{0,9}}\|(?:[^\d\n,;|]{{0,9}}\|)?"
+    rf"[^\d\n,;|]{{0,4}}{_CELL_CLOCK}"
+    rf"|\b(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?s?|mo\s?[{_DASHES}]\s?(?:fr|sa|so))\b"
+    rf"[^\d\n]{{1,9}}{_HOUR}\s?(?:{_UNTIL})\s?{_HOUR}(?![\d.,:/{_DASHES}])"
+    r"|\bopen(?:ed)?\s24\s?(?:h\b|hrs?\b|hours\b|/\s?7\b)|\b24 hours a day\b"
+    rf"|tel:\+?\d|(?<![\w/=.-])(?!{_DATE}|{_YEAR}[{_DASHES}\s/]*{_YEAR})"
+    rf"(?=[{_DASHES}+\d\s()./]{{8,}}\d)"
+    rf"(?:\+\d|\(?\d{{2}}|\d[\s.-]\(?\d{{3}})(?:[{_DASHES}\s()./]{{0,3}}\d){{5,13}}(?!\w)"
+    r"|[\w.+-]+@[\w-]+\.\w+",
+    re.IGNORECASE,
+)
+_COPYRIGHT = re.compile(r"©|copyright|all rights reserved", re.IGNORECASE)
+_FOOTER_LINK = re.compile(r"\[(\[?[^\[\]]*\]?)\]\(((?:[^()]|\([^()]*\))*)\)")
+_BARE_HEADING = re.compile(r"#{1,6}\s\D*")
+
+
+def _ascii_digits(text: str) -> str:
+    if text.isascii():
+        return text
+    return re.sub(r"\d", lambda digit: str(int(digit[0])), unicodedata.normalize("NFKC", text))
+
+
+def _has_contact(text: str) -> bool:
+    return _FOOTER_CONTACT.search(_ascii_digits(text)) is not None
+
+
+def _footer_link_words(link: re.Match[str]) -> str:
+    scheme, _, contact = link[2].partition(":")
+    scheme = scheme.lower()
+    if scheme not in ("tel", "mailto"):
+        return link[1]
+    label = _ascii_digits(link[1][:_MAX_FOOTER_LINE_CHARS])
+    contact = unquote(contact.partition("?")[0])
+    if scheme == "tel":
+        number = re.sub(r"\D", "", contact)
+        printed = not re.search("[,;]", contact) and number[-6:] in re.sub(r"\D", "", label)
+    else:
+        printed = contact.strip().lower() in label.replace("\\", "").lower()
+    if printed and _has_contact(label):
+        return link[1]
+    return f"[{link[1]}]({link[2].partition('?')[0]})"
+
+
+def _footer_lines(segment: str, site_links: SiteLinks) -> Iterator[tuple[str, bool]]:
+    heading = ""
+    for marked in _strip_boilerplate_lines(_cleanup(segment), site_links).split("\n"):
+        line = site_links.clean(marked)
+        text = _FOOTER_LINK.sub(_footer_link_words, line).strip()
+        if len(text) > _MAX_FOOTER_LINE_CHARS or not re.search(r"\w", text):
+            continue
+        contact = _has_contact(unquote(text) if "](" in text else text)
+        if not contact:
+            menu = not re.search(r"\w", _FOOTER_LINK.sub("", line)) and (
+                line != marked or not re.search(r"\d", text)
+            )
+            if menu or _COPYRIGHT.search(text):
+                continue
+            if _BARE_HEADING.fullmatch(text):
+                heading = text
+                continue
+        if heading:
+            yield heading, False
+            heading = ""
+        yield text, contact
+
+
+def footer_contact(source_html: str, page_url: str) -> str:
+    if _FOOTER_START.search(source_html) is None:
+        return ""
+    site_links = SiteLinks(page_url)
+    renderer = _new_renderer(_prepared(source_html), frozenset({"footer"}), False, site_links)
+    rule = "\n\n---"
+    parts: list[str] = []
+    room = _MAX_FOOTER_CHARS - len(rule)
+    for segment in reversed(renderer.scope_segments):
+        kept = []
+        remaining = room - 1
+        has_contact = False
+        for line, contact in _footer_lines(segment, site_links):
+            remaining -= len(line) + 1
+            if remaining < 0:
+                break
+            kept.append(line)
+            has_contact |= contact
+        if not has_contact:
+            continue
+        part = "\n\n" + "\n".join(kept)
+        if part not in parts:
+            parts.insert(0, part)
+            room -= len(part)
+        if remaining < 0:
+            break
+    return rule + "".join(parts) if parts else ""
+
+
 def html_to_markdown(
     source_html: str,
     *,
@@ -3321,9 +3606,7 @@ def html_to_markdown(
     max_span_chars: int | None = None,
 ) -> str:
     """Convert HTML to Markdown; site_links records same-site links; max_span_chars caps generated cells."""
-    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
-    source_html = _place_streamed_parts(source_html)
-    source_html = _LONG_DECIMAL_REF.sub(_short_decimal_ref, source_html)
+    source_html = _prepared(source_html)
     span_limit = 2 * len(source_html)
     if max_span_chars is not None:
         span_limit = min(span_limit, max_span_chars)

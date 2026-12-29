@@ -265,10 +265,15 @@ function ModelSection() {
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <div
-            className="truncate text-ui-12 font-semibold leading-4 text-foreground"
-            title={now.name}
+            className="flex min-w-0 items-center gap-1.5 text-ui-12 font-semibold leading-4 text-foreground"
+            title={[now.name, ...now.others].join("\n")}
           >
-            {now.name}
+            <span className="truncate">{now.name}</span>
+            {now.others.length > 0 && (
+              <span className="shrink-0 rounded-full bg-muted px-1.5 text-ui-10 font-normal tabular-nums text-muted-foreground">
+                +{now.others.length}
+              </span>
+            )}
           </div>
           <div className="truncate text-ui-11 leading-4 text-muted-foreground">{status}</div>
         </div>

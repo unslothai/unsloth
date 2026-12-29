@@ -178,6 +178,7 @@ export const es419 = {
     modelReady: "{model} está listo para editar",
     failedModel: "No se pudo preparar {model}",
     moreModels: "Editar con todos los modelos y ajustes",
+    getAnother: "Descargar otro modelo",
     thisComputer: "Esta computadora",
     connected: "Conectado",
     addReference: "Agregar una imagen de referencia",
@@ -1409,6 +1410,7 @@ export const es419 = {
     cancel: "Cancelar",
     close: "Cerrar",
     delete: "Eliminar",
+    discard: "Descartar",
     done: "Listo",
     error: "Error",
     export: "Exportar",
@@ -3618,19 +3620,20 @@ export const es419 = {
       fullInstall: {
         label: "Tipo de instalación",
         description:
-          "Solo chat (GGUF). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
         descriptionMlx:
-          "Solo chat (GGUF/MLX). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF/MLX). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
         descriptionCpu:
-          "Solo chat (GGUF). No se encontró una GPU compatible, así que la instalación completa agrega entrenamiento en la CPU.",
+          "Instalación ligera (GGUF). No se encontró una GPU compatible, así que la instalación completa agrega entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
         confirmTitle: "¿Actualizar a la instalación completa?",
         confirmDescription:
-          "Esta instalación de solo chat ejecuta modelos GGUF. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
         confirmDescriptionMlx:
-          "Esta instalación de solo chat ejecuta modelos GGUF/MLX. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF/MLX. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
         confirmDescriptionCpu:
-          "Esta instalación de solo chat ejecuta modelos GGUF. No se encontró una GPU compatible en esta computadora, así que la instalación completa agrega PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF. No se encontró una GPU compatible en esta computadora, así que la instalación completa agrega PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+        runCommand: "Cierra Unsloth y luego ejecuta esto en la computadora donde está instalado:",
         confirmAction: "Actualizar",
         keywords:
           "full install upgrade tipo de instalación instalación completa actualizar solo chat chat only gguf entrenamiento entrenar train training fine-tune ajuste fino pytorch torch exportar export video generación de imágenes safetensors",
@@ -3643,8 +3646,6 @@ export const es419 = {
         confirmTitle: "¿Reparar esta instalación?",
         confirmDescription:
           "Detiene el servidor y vuelve a ejecutar el instalador, que reinstala PyTorch para la GPU de esta computadora en la versión compatible más reciente. Se conservan los chats y la configuración. Puede tardar varios minutos.",
-        confirmDescriptionChatOnly:
-          "Detiene el servidor y vuelve a ejecutar el instalador. Esta es una instalación de solo chat, así que el instalador también la actualiza a la instalación completa con PyTorch, varios gigabytes en total. Se conservan los chats y la configuración. Puede tardar varios minutos.",
         confirmAction: "Reparar ahora",
         recommendedTorch:
           "Se recomienda reparar: esta instalación tiene PyTorch {torch}, anterior al {managedTorch} administrado con el que se admiten las GPU de la serie RTX 50.",
@@ -5145,7 +5146,7 @@ export const es419 = {
         sectionTitle: "Copia de seguridad y restauración",
         make: "Crear copia ahora",
         makeDescription: "Guarda en un solo archivo los chats, los archivos subidos, la búsqueda en documentos, tu biblioteca y los ajustes.",
-        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las contraseñas ni los inicios de sesión.",
+        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las skills enlazadas, los paquetes instalados, las contraseñas ni los inicios de sesión.",
         makeAction: "Crear copia",
         running: "Creando copia… {percent} %",
         checking: "Comprobando… {percent} %",
@@ -5167,7 +5168,7 @@ export const es419 = {
         automatic: "Automática",
         restore: "Restaurar",
         restoreTitle: "¿Restaurar esta copia?",
-        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están.",
+        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están. Los límites más estrictos de esta computadora, como las aprobaciones y el acceso a sitios web, se mantienen.",
         pending: "Reinicia Unsloth para restaurar {name}.",
         cancelRestore: "Cancelar restauración",
         restored: "Se restauró {name}. Tus datos anteriores están en {folder}. Los archivos de las carpetas personalizadas siguen allí.",
@@ -5217,6 +5218,11 @@ export const es419 = {
         label: "Nunca ejecutar herramientas en esta computadora",
         description:
           "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
+      },
+      holdMcpTools: {
+        label: "Mantener fija la lista de herramientas MCP",
+        description:
+          "Agrega las nuevas herramientas MCP encontradas después de tu mensaje, para que el servidor no vuelva a leer todo el chat. Desactívalo si el modelo pasa por alto herramientas o usa la equivocada.",
       },
       firstTokenWait: {
         useSettings: "Límite de Configuración",
@@ -7017,6 +7023,11 @@ export const es419 = {
       knowledgeBaseHint: "Documentos que los chats nuevos consultan antes de responder.",
       noKnowledgeBase: "Ninguna",
       missingKnowledgeBase: "Una base de conocimiento que ya no existe",
+      folder: "Carpeta",
+      folderHint: "Los chats nuevos comparten los archivos, las fuentes y la carpeta de trabajo de este proyecto.",
+      noFolder: "Ninguna",
+      newFolder: "Carpeta nueva",
+      missingFolder: "Una carpeta que ya no existe",
       replyLanguage: "Idioma de respuesta",
       replyLanguageHint: "Déjalo vacío para responder en el idioma de cada mensaje.",
       replyLanguagePlaceholder: "Por ejemplo: español",
@@ -8372,7 +8383,7 @@ export const es419 = {
     checking: "Verificando...",
     installPrompt: "Para instalar Unsloth, haz clic en Empezar.",
     getStarted: "Empezar",
-    chatOnly: "Solo chat: instalación más ligera, sin entrenamiento",
+    includeTraining: "Instalar también el entrenamiento (unos 5 GB). Puedes agregarlo después.",
     installLocation: "Ubicación de instalación:",
     changeLocation: "Cambiar",
     useDefaultLocation: "Usar predeterminada",
@@ -8412,6 +8423,7 @@ export const es419 = {
         "Descargando PyTorch y sus bibliotecas para la GPU de esta computadora. Esto puede tardar varios minutos.",
       wontTakeLong: "No tardará mucho.",
       upgradeFailed: "No se pudo pasar a la instalación completa",
+      keepCurrent: "Seguir usando Unsloth sin esto",
       updateFailed: "Error en la actualización",
     },
     closing: "Cerrando Unsloth Desktop...",
@@ -8674,6 +8686,7 @@ export const es419 = {
       ram: "{size} GB de RAM",
       chat: "Chat",
       train: "Entrenamiento",
+      trainLater: "Entrenamiento (se agrega después)",
       image: "Imágenes",
       video: "Video",
     },
@@ -8809,6 +8822,7 @@ export const es419 = {
         "Mientras se genera una respuesta o la cola de mensajes está activa, solo se pueden poner en cola mensajes de texto y adjuntos ya listos.",
       modelLoading: "Se está cargando un modelo",
       modelLoadingDescription: "Espera a que termine o cancela antes la carga.",
+      changesKept: "Tus cambios para {model} se conservan y volverán cuando lo cargues.",
       finishDictatingBeforeList: "Termina de dictar antes de ejecutar una lista",
       waitForTranscriptionBeforeList:
         "Espera a que termine la transcripción antes de ejecutar una lista",
@@ -8864,6 +8878,9 @@ export const es419 = {
       retrySend: "Vuelve a enviarlo.",
       waitingForResponse: "Esperando a que termine la respuesta actual",
       waitingForImages: "Esperando las imágenes soltadas",
+      waitingForPhoto: "Preparando tu foto…",
+      editedPhotoNotKept:
+        "Este navegador no puede conservar tu foto editada. Envía el mensaje antes de volver a cargar la página o adjunta la foto de nuevo más tarde.",
       waitingForAudio: "Esperando el audio soltado",
       waitingForVideo: "Esperando el video soltado",
       waitingForSettings: "Cargando la configuración de este chat",
@@ -9942,6 +9959,7 @@ export const es419 = {
       noModels: "No hay modelos",
       ggufMlxOnly: "Este dispositivo solo ejecuta modelos GGUF y MLX.",
       ggufOnly: "Este dispositivo solo ejecuta modelos GGUF.",
+      needsFullInstall: "Esta instalación ejecuta modelos GGUF. Los modelos Safetensors necesitan la instalación completa.",
     },
     connections: {
       fallbackName: "Proveedor",
@@ -10165,6 +10183,7 @@ export const es419 = {
   chatExtras: {
     edits: {
       note: "De las llamadas de edición del chat, no leído del disco",
+      scopeNote: "Archivos que este chat editó. Los archivos modificados solo por comandos no aparecen.",
       filesOne: "1 archivo",
       files: "{count} archivos",
       added: "Creado por este chat",
@@ -10190,6 +10209,7 @@ export const es419 = {
       filter: "Filtrar archivos",
       noMatch: "Ningún archivo coincide",
       binary: "Archivo binario, no hay texto para comparar",
+      noLines: "Este cambio no se puede mostrar línea por línea",
       loadFailed: "No se pudo cargar este cambio",
       firstFiles: "Se muestran los primeros {count} archivos",
       onlyRenamed: "Renombrado, sin más cambios",
@@ -10453,6 +10473,7 @@ export const es419 = {
         saved: "Guardado para este modelo",
         unsaved: "Cambios sin guardar",
         willForget: "Se olvidará la configuración guardada",
+        afterLoad: "Se guardará cuando el modelo esté cargado",
       },
     },
     browserUse: {

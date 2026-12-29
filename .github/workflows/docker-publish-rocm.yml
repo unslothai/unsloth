@@ -38,6 +38,8 @@ on:
         default: ''
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   REGISTRY: docker.io
   IMAGE_NAME: unsloth/unsloth-rocm
   # The org name: Docker Hub authenticates org access tokens as the org.

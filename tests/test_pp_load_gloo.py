@@ -91,6 +91,10 @@ def _placeholders(model):
     return [p for p in model.parameters() if ppl.is_placeholder(p)]
 
 
+def _layers(model):
+    return next(m for n, m in model.named_modules() if n.endswith(".layers"))
+
+
 def _zero_stride(p):
     return all(s == 0 for s in p.stride()) and p.untyped_storage().nbytes() <= p.element_size()
 
@@ -218,9 +222,18 @@ def _case_load(
         and (weight_init or set(mine) == set(full_lora))
         and all(torch.equal(full_lora[n], p) for n, p in mine.items())
     )
+    import weakref
+
+    del mine, placeholders, after
+    model.base_model.model.__dict__["_unsloth_checkpointing_holders"] = [
+        (n, m) for n, m in model.base_model.model.named_modules() if m in set(_layers(model))
+    ]
+    adapter = [weakref.ref(p) for p in model.parameters() if p.requires_grad]
     pp = ppn.apply_pipeline_parallel(
         model, mesh, n_microbatches = n_mb, schedule = schedule, config = config
     )
+    own = {id(p) for p in model.parameters()}
+    left_behind = sum(p() is not None and id(p()) not in own for p in adapter)
     sharded_after = _storage_bytes(model)
     a, b = full.state_dict(), model.state_dict()
     diffs = sorted(set(a) ^ set(b)) + [k for k in a if k in b and not torch.equal(a[k], b[k])]
@@ -237,6 +250,7 @@ def _case_load(
             "after": sharded_after,
         },
         "placeholders_kept": placeholders_kept,
+        "left_behind": left_behind,
         "weight_init": weight_init,
         "skipped_lora_layers": len(skipped),
         "unsplit": unsplit,
@@ -426,6 +440,7 @@ def test_sharded_loading_matches_full_load_then_split(arch, world, schedule, v, 
         assert res["unsplit"] and "call apply_pipeline_parallel" in res["unsplit"], res["unsplit"]
         assert res["lora_equal"], "LoRA init differs from the full load"
         assert res["guards"] == 0
+        assert res["left_behind"] == 0, "the other stages' LoRA is still in memory"
         assert res["diffs"] == [], res["diffs"][:6]
         full_losses, full_grads = res["full"]
         losses, grads = res["sharded"]

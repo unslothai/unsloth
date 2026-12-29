@@ -10,6 +10,8 @@ import os
 import time
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 H3_IMAGE_RDNA_ENV = "UNSLOTH_H3_IMAGE_RDNA_W8A8"
 H3_IMAGE_RDNA_AUTO_ENV = "UNSLOTH_H3_IMAGE_RDNA_AUTO"
 H3_IMAGE_RDNA_GFX1201_ENV = "UNSLOTH_H3_IMAGE_RDNA_GFX1201"
@@ -319,6 +321,7 @@ def load_h3_image_rdna_transformer(
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
             raise
+        raise_if_load_stopped()
         from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 
@@ -403,6 +406,7 @@ def read_hosted_rdna_linears(
     dense_rotated: list = []
     native_count = 0
     for fqn in quantised:
+        raise_if_load_stopped()
         lin = modules[fqn]
         codes = state.pop(fqn + _QDATA)
         scale = state.pop(fqn + _SCALE).to(torch.float32).reshape(-1).contiguous()

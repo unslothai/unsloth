@@ -809,6 +809,7 @@ pub async fn native_path_leases_usable(
 }
 
 /// `force_installer` skips `studio update`, which keeps a CPU-only torch; only the installer re-selects it.
+/// `full_install` adds PyTorch to a light install; without it a repair keeps the recorded install type.
 #[tauri::command]
 pub async fn start_managed_repair(
     app: AppHandle,
@@ -818,11 +819,14 @@ pub async fn start_managed_repair(
     install_state: tauri::State<'_, install::InstallState>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
     force_installer: Option<bool>,
+    full_install: Option<bool>,
 ) -> Result<(), String> {
-    let force_installer = force_installer.unwrap_or(false);
+    let full_install = full_install.unwrap_or(false);
+    // `studio update` keeps the install type, so an upgrade always needs the installer.
+    let force_installer = force_installer.unwrap_or(false) || full_install;
     info!(
-        "start_managed_repair command called (force_installer={})",
-        force_installer
+        "start_managed_repair command called (force_installer={}, full_install={})",
+        force_installer, full_install
     );
 
     if install_state
@@ -958,6 +962,7 @@ pub async fn start_managed_repair(
             install_diagnostics,
             install_repair_group_id,
             force_installer,
+            full_install,
         )
     })
     .await

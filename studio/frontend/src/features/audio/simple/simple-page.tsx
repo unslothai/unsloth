@@ -5,7 +5,8 @@ import { type ReactNode, useEffect, useMemo } from "react";
 
 import type { LibraryItem } from "@/features/library/api";
 import { runSiblings } from "@/features/library/audio-items";
-import { useCreateView } from "@/features/create/create-store";
+import { panelShown, useCreateView } from "@/features/create/create-store";
+import { useRests } from "@/features/create/use-wall-stacks";
 import { inOrder, sizeOf } from "@/features/create/wall-sort";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
@@ -20,7 +21,7 @@ import { ClipList, type Waiting, clipsFound, members } from "./clip-list";
 import { Examples, useExamples } from "./examples";
 import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
-import { LINK, PAGE_TITLE, SOFT } from "./look";
+import { LINK, LoadFailed, PAGE_TITLE, SOFT } from "./look";
 import { Player } from "./player";
 import { type PageTool, pairOf, tabOf } from "./tools";
 import "./simple.css";
@@ -95,6 +96,7 @@ const GUTTER = "[scrollbar-gutter:stable_both-edges]";
 const GUTTER_ROOMY = "@min-[56rem]/simple:[scrollbar-gutter:stable]";
 
 export function SimplePage({
+  active,
   tool,
   favorite = false,
   tools,
@@ -111,6 +113,7 @@ export function SimplePage({
   changing = false,
   link,
 }: {
+  active: boolean;
   tool: PageTool;
   favorite?: boolean;
   tools: ReactNode;
@@ -134,7 +137,7 @@ export function SimplePage({
   const listed = tool !== "voices" && tool !== "transcribe";
   const every = useSimpleFilter((state) => state.every) || favorite;
   const sort = useCreateView((state) => state.sorts.audio);
-  const settingsOpen = useCreateView((state) => state.panelOpen);
+  const settingsOpen = useCreateView(panelShown);
   const gutter = cn(GUTTER, !settingsOpen && GUTTER_ROOMY);
   const starred = useCreateView((state) => state.starred) || favorite;
   const picking = useCreateView((state) => state.picked.on);
@@ -156,12 +159,15 @@ export function SimplePage({
   }, [made, starred, sort, favorites, all]);
   const query = useCreateView((state) => state.query);
   const found = useMemo(() => clipsFound(mine, query), [mine, query]);
+  const rests = useRests(active, made.length > 0);
   const lent = useExamples(
     tool,
-    listed && status === "ready" && made.length === 0 && waiting.length === 0,
+    listed && status === "ready" && made.length === 0 && waiting.length === 0 && !rests,
   );
   const anyClips = mine.length > 0 || lent.examples.length > 0;
-  useEffect(() => useSimpleFilter.setState({ anyClips }), [anyClips]);
+  useEffect(() => {
+    if (!rests) useSimpleFilter.setState({ anyClips });
+  }, [anyClips, rests]);
   const open =
     viewing && !picking
       ? (all.find(({ id, archived }) => id === viewing && !archived) ?? null)
@@ -266,18 +272,9 @@ export function SimplePage({
                   ) : status === "ready" ? (
                     <Examples {...lent} onUse={onUse} />
                   ) : status === "error" ? (
-                    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[20px] bg-wash-4 p-4">
-                      <p className="flex-1 text-ui-14 text-muted-foreground">
-                        Could not load your clips.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void useLibraryStore.getState().refresh()}
-                        className={SOFT}
-                      >
-                        Try again
-                      </button>
-                    </div>
+                    <LoadFailed onRetry={() => void useLibraryStore.getState().refresh()}>
+                      Could not load your clips.
+                    </LoadFailed>
                   ) : null
                 }
               />
