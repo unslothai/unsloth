@@ -21,6 +21,7 @@ const sentPhotos = new WeakSet<File>();
 export const isSentPhoto = (file: File): boolean => sentPhotos.has(file);
 
 type WaitingPhoto = { id: string; file?: File; mcpToolOnly?: boolean };
+const sentSources = new WeakMap<WaitingPhoto, Promise<File>>();
 type PhotoComposer = {
   getState: () => { attachments: readonly (WaitingPhoto & { name: string })[] };
   addAttachment: (file: File) => Promise<void>;
@@ -35,14 +36,29 @@ export async function replacePhoto(
 ): Promise<boolean> {
   const waiting = () => composer().getState().attachments.find((attachment) => attachment.id === id);
   let attachment = waiting();
-  const blob = attachment?.file ?? (await load());
-  const kept = !attachment && blob instanceof File ? draftFileNow(blob) : undefined;
-  if (kept) attachment = composer().getState().attachments.find(({ file }) => file === kept);
-  if (!attachment && !kept) return false;
+  let photo = attachment?.file;
+  if (!attachment) {
+    const blob = await load();
+    photo = blob instanceof File ? draftFileNow(blob) : undefined;
+    if (!photo) return false;
+    attachment = composer().getState().attachments.find(({ file }) => file === photo);
+  } else if (!photo) {
+    // The click and crop must share a File key even before the URL resolves.
+    const source = attachment;
+    let pending = sentSources.get(source);
+    if (!pending) {
+      pending = load().then((blob) => new File([blob], source.name, { type: blob.type }))
+        .finally(() => sentSources.delete(source));
+      sentSources.set(source, pending);
+    }
+    photo = await pending;
+    attachment = waiting();
+    if (!attachment) return false;
+    photo = attachment.file ?? photo;
+    sentPhotos.add(photo);
+  }
   id = attachment?.id ?? id;
   const mcpToolOnly = attachment ? Boolean(attachment.mcpToolOnly) : originalToolOnly;
-  const photo = kept ?? (blob instanceof File ? blob : new File([blob], attachment?.name ?? "", { type: blob.type }));
-  if (attachment && !attachment.file) sentPhotos.add(photo);
   const { name } = photo;
   const asJpeg = photo.type === "image/jpeg" && !cutout;
   const limit = mcpToolOnly ? 10 * 1024 * 1024 : MAX_CHAT_IMAGE_BYTES;

@@ -136,13 +136,13 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
   });
 
   const box = thread.composer as unknown as Composer;
-  const open = (composer = box) => {
+  const open = (composer = box, loadSent?: () => Promise<Blob>) => {
     let now = composer.getState();
     composer.subscribe(() => setTimeout(() => (now = composer.getState())));
     const shown = { getState: () => now, addAttachment: composer.addAttachment.bind(composer) };
     const pictures = now.attachments.map((attachment) => {
       const { id, file, content } = attachment;
-      const load = async () => file ?? new Blob([content![0]!.image.replace("image/png:", "")], { type: "image/png" });
+      const load = async () => file ?? loadSent?.() ?? new Blob([content![0]!.image.replace("image/png:", "")], { type: "image/png" });
       const replace: ViewerImage["replace"] = (edit) => photos.replacePhoto(() => shown, id, load, edit, deps.isMcpToolOnly(attachment));
       return { key: `composer:${id}`, title: "", fileName: "", unsent: true, load, replace };
     });
@@ -374,6 +374,28 @@ test("changing a sent question sends the edit as a file of its own and leaves th
   await settled();
   await send(again, "same photo");
   assert.deepEqual([questions()[0]![0]!.id, sent()], [cropped, ["image/png:table with a circle"]]);
+});
+
+test("a slow source read for a hold cannot replace the crop in a sent question", async (t) => {
+  const { box, open, hold, edit, send, sent, thread } = page(t);
+  await box.addAttachment(png("address"));
+  await send();
+  const message = thread.getMessageByIndex(0).composer as unknown as Composer;
+  message.beginEdit();
+  const original = new Blob(["address"], { type: "image/png" });
+  let finish = () => {};
+  let reads = 0;
+  open(message, async () => ++reads === 1 ? new Promise<Blob>((resolve) => (finish = () => resolve(original))) : original);
+  const release = hold(0);
+  const crop = edit(0, "cropped");
+  await settled();
+  finish();
+  await crop;
+  release(true);
+  await settled();
+  await send(message);
+  assert.deepEqual(sent(), ["image/png:cropped"]);
+  assert.equal(reads, 1);
 });
 
 test("an edited JPEG goes back as JPEG unless its background was cut out, and nothing goes over the limit", async (t) => {
