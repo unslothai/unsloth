@@ -202,7 +202,7 @@ def test_decode_plan_is_rebuilt_or_bypassed_when_inputs_change():
 def test_decode_plan_is_rebuilt_when_a_nested_input_is_replaced(field, bsz):
     utils = _utils_with_kernels()
     q, s = _quant(512, 256, torch.bfloat16)
-    X = torch.randn(bsz, 1, 256, dtype = torch.bfloat16, device = "cuda")
+    X = torch.randn(bsz, 1, 256, dtype = torch.bfloat16, device = DEVICE)
 
     def run():
         if bsz == 1:
@@ -771,6 +771,7 @@ def test_eager_decode_route_matches_dequantize_matmul(shape, dtype, nested):
         assert torch.equal(utils.fast_gemv(X, q, s), got)
 
 
+@needs_cuda
 @pytest.mark.parametrize("switch", [True, False], ids = ["on", "off"])
 def test_one_row_tile_is_for_one_row(switch, monkeypatch):
     monkeypatch.setattr(nf4_gemv, "_ONE_ROW_CARDS", {nf4_gemv._card(torch.cuda.current_device())})
