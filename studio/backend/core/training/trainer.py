@@ -6041,11 +6041,14 @@ class UnslothTrainer:
                         f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
                     )
 
+                grpo_args = build_training_args(GRPOConfig, **config_args)
+                # Studio, not the user, sized this eval batch; Unsloth may shrink it to save memory.
+                grpo_args._unsloth_eval_batch_is_chosen = False
                 self.trainer = GRPOTrainer(
                     model = self.model,
                     processing_class = self.tokenizer,
                     reward_funcs = reward_funcs,
-                    args = build_training_args(GRPOConfig, **config_args),
+                    args = grpo_args,
                     train_dataset = train_dataset,
                     eval_dataset = eval_dataset,
                 )
