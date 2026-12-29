@@ -443,7 +443,6 @@ def _revision_for_tokenizer_repo(
     model_revision,
     is_peft = False,
 ):
-    """An adapter-hosted tokenizer follows the adapter, not the base model."""
     repo = str(tokenizer_name if tokenizer_name else model_name).lower()
     if is_peft and repo == str(old_model_name).lower():
         return revision
@@ -3851,7 +3850,6 @@ class FastModel(FastBaseModel):
         is_peft = peft_config is not None
         adapter_commit = revision
         hub_adapter = None
-        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
         if is_peft and model_name == old_model_name:
             adapter_commit = adapter_revision = _probed_adapter_commit(
                 old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
