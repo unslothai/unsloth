@@ -1995,6 +1995,7 @@ def _te_prequant_pipe_kwargs(
     except (_CachedEncoderUnavailable, HostMemoryLoadError):
         raise
     except Exception as exc:  # noqa: BLE001 - injection is an optimisation, never a blocker
+        raise_if_load_stopped()
         _warn(logger, "pipe_kwargs", exc)
         return {}
     if refusal is not None:
