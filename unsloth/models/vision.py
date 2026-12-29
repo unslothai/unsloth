@@ -312,6 +312,7 @@ from .loader_utils import (
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
     _resolved_revision,
+    _checkpoint_tokenizer_dir,
     vlm_gradient_checkpointing_reentrant,
     set_deepspeed_moe_leaf_modules,
     fsdp2_requested,
@@ -6720,7 +6721,10 @@ class FastBaseModel:
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        if tokenizer_name is None or tokenizer_name == model_name:
+            tokenizer_name = _checkpoint_tokenizer_dir(
+                model_name, kwargs, auto_config, _revision, is_vlm
+            )
         # The loader normally resolves this; the fallback below covers a direct call.
         _tokenizer_revision = _tokenizer_revision_arg
         if _tokenizer_revision is None and tokenizer_name == _revision_repo:

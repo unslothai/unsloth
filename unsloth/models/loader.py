@@ -113,6 +113,7 @@ from .loader_utils import (
     _load_probe_memo_scope,
     _memo_config_probe,
     _resolved_revision,
+    _checkpoint_config_kwargs,
     _cached_missing_adapter_error,
     _probed_adapter_commit,
     _restore_load_scoped_env,
@@ -2127,6 +2128,7 @@ def _probe_checkpoint_configs(
                 revision = base_revision,
                 trust_remote_code = trust_remote_code,
                 local_files_only = local_files_only,
+                **_checkpoint_config_kwargs(model_name, kwargs, token, base_revision),
             )
         except ImportError:
             raise

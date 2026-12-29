@@ -81,6 +81,8 @@ from ._utils import (
 )
 from .loader_utils import (
     _resolved_revision,
+    _checkpoint_config_kwargs,
+    _checkpoint_tokenizer_dir,
     DEFAULT_DEVICE_MAP,
     set_deepspeed_fused_lora_leaf_modules,
     set_deepspeed_moe_leaf_modules,
@@ -4450,6 +4452,7 @@ class FastLlamaModel:
                     token = token,
                     attn_implementation = "sdpa",
                     revision = _resolved_revision(model_name, revision, token),
+                    **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
                 )
                 _checkpoint_quant = getattr(_checkpoint_config, "quantization_config", None)
                 if _checkpoint_quant is not None:
@@ -4460,6 +4463,7 @@ class FastLlamaModel:
                 token = token,
                 attn_implementation = "sdpa",
                 revision = _resolved_revision(model_name, revision, token),
+                **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
             )
         model_config.model_name = model_name
         _fp8_backfilled = backfill_fp8_modules_to_convert(
@@ -5200,7 +5204,8 @@ class FastLlamaModel:
             keep_fp8_scale_names_on_save(model)
 
         # Counteract saved tokenizers.
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        if tokenizer_name is None or tokenizer_name == model_name:
+            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, model_config, revision)
         _tokenizer_cache_kwargs = {}
         if kwargs.get("cache_dir") is not None:
             _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]

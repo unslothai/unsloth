@@ -7993,6 +7993,70 @@ def _offline_aware_load(fn):
     return _wrapper
 
 
+def _checkpoint_subfolder(kwargs):
+    """The subfolder of a full checkpoint, or None for a GGUF file or a path outside of the repo."""
+    value = kwargs.get("subfolder")
+    if not value or kwargs.get("gguf_file"):
+        return None
+    parts = str(value).replace("\\", "/").split("/")
+    if not parts[0] or ".." in parts or os.path.splitdrive(value)[0]:
+        return None
+    return value
+
+
+def _checkpoint_config_kwargs(model_name, kwargs, token, revision):
+    """Where AutoConfig reads the config beside the chosen weights; the root when there is none."""
+    subfolder = _checkpoint_subfolder(kwargs)
+    if not subfolder:
+        return {}
+    from transformers.utils import cached_file
+
+    offline = kwargs.get("local_files_only", False)
+    cache_dir = kwargs.get("cache_dir")
+    path = cached_file(
+        model_name,
+        "config.json",
+        subfolder = subfolder,
+        token = token,
+        revision = _resolved_revision(model_name, revision, token, offline, cache_dir),
+        local_files_only = offline,
+        cache_dir = cache_dir,
+        _raise_exceptions_for_missing_entries = False,
+        _raise_exceptions_for_connection_errors = False,
+    )
+    return dict(subfolder = subfolder, cache_dir = cache_dir) if path else {}
+
+
+def _checkpoint_tokenizer_dir(
+    model_name,
+    kwargs,
+    config,
+    revision,
+    require_processor = False,
+):
+    """The folder of the chosen weights when it holds a whole tokenizer, else model_name."""
+    subfolder = _checkpoint_subfolder(kwargs)
+    if not subfolder:
+        return model_name
+    if os.path.isdir(model_name):
+        folder = os.path.join(model_name, subfolder)
+    else:
+        folder = _resolve_hub_repo_local_dir(
+            model_name,
+            cache_dir = kwargs.get("cache_dir"),
+            revision = getattr(config, "_commit_hash", None) or revision,
+            filenames = (f"{subfolder}/tokenizer_config.json",),
+        )
+    if (
+        folder
+        and os.path.isfile(os.path.join(folder, "tokenizer_config.json"))
+        and _has_local_tokenizer_files(folder)
+        and (not require_processor or _has_local_processor_files(folder))
+    ):
+        return folder
+    return model_name
+
+
 def _has_tokenizer_files(has):
     """BPE vocab.json needs merges.txt; special_tokens_map.json is not required."""
     return (
