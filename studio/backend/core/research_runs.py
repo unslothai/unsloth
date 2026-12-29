@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -670,32 +671,46 @@ def _research_attachments(
     return dict(reversed(texts))
 
 
-def _thread_documents(run: dict, question: str) -> tuple[dict[str, list[dict]], bool]:
-    from core.rag import config
+def _thread_documents(
+    run: dict, question: str
+) -> tuple[dict[str, list[dict]], dict[str, tuple[str, int]]]:
+    from core.rag import config, store
     from core.rag.tool import whole_document_context
+    from storage import rag_db
 
-    scope = dict(run["config"].get("ragScope") or {})
-    if scope.get("autoinject") == "off":
-        scope["whole_doc"] = False
+    scope = run["config"]["ragScope"]
+    thread_id = scope.get("thread_id")
+    if thread_id != run["threadId"] or scope.get("autoinject") == "off":
+        return {}, {}
     asked = [{"role": "user", "content": question}]
     if config.WHOLE_DOC_MAX_TOKENS <= 0 or not rag_autoinject_reaches_retrieval(asked, scope)[1]:
-        return {}, False
-    thread_id = scope["thread_id"]
-    whole = whole_document_context(scope_thread_id = thread_id, max_tokens = sys.maxsize)
-    # Like chat: only a local model's context is filled, a connected one bills every token.
-    sendable = config.WHOLE_DOC_FILLS_CONTEXT
-    if not sendable or _external_provider_run(_run_inference_request(run)):
-        limit = config.WHOLE_DOC_MAX_TOKENS
-        sendable = bool(whole_document_context(scope_thread_id = thread_id, max_tokens = limit))
+        return {}, {}
+    limit = config.WHOLE_DOC_MAX_TOKENS
+    if config.WHOLE_DOC_FILLS_CONTEXT and not _external_provider_run(_run_inference_request(run)):
+        limit = sys.maxsize
+    whole = whole_document_context(scope_thread_id = thread_id, max_tokens = limit)
+    if not whole:
+        conn = rag_db.get_connection()
+        try:
+            files = store.list_documents(conn, store.thread_scope(thread_id))
+        finally:
+            conn.close()
+        return {}, {
+            doc["id"]: (doc["filename"], doc["num_chunks"])
+            for doc in reversed(files)
+            if doc["status"] == "completed" and doc["num_chunks"]
+        }
     documents: dict[str, list[dict]] = {}
-    for _, passages in groupby(whole[1] if whole else (), lambda source: source["documentId"]):
+    inventory = {}
+    for doc_id, passages in groupby(whole[1], lambda source: source["documentId"]):
         sources = list(passages)
-        pages = [list(page) for _, page in groupby(sources, _document_source_citation)]
-        text = _passages_text(
-            [{**page[0], "text": "\n".join(source["text"] for source in page)} for page in pages]
-        )
-        documents[text] = sources
-    return documents, sendable
+        inventory[doc_id] = sources[0]["filename"], len(sources)
+        pages = []
+        for _, chunks in groupby(sources, _document_source_citation):
+            page = list(chunks)
+            pages.append({**page[0], "text": "\n".join(chunk["text"] for chunk in page)})
+        documents[_passages_text(pages)] = pages
+    return documents, inventory
 
 
 def _research_pictures(run: dict) -> list[dict]:
@@ -1630,8 +1645,14 @@ def _fit_document(
         fitted = _fit_attachments(
             [text], room - _prompt_cost(_unlisted_citations(read, catalog)), 0
         )
-        shown = fitted.removesuffix("\n[Evidence truncated]")
-        read = [source for source in sources if _passages_text([{**source, "text": ""}]) in shown]
+        remaining = len(fitted.removesuffix("\n[Evidence truncated]"))
+        read = []
+        for source in sources:
+            remaining -= len(_passages_text([{**source, "text": ""}]))
+            if remaining <= 0:
+                break
+            read.append({**source, "text": source["text"][:remaining]})
+            remaining -= len(source["text"]) + 2
     return fitted, read
 
 
@@ -3782,11 +3803,12 @@ class ResearchSupervisor:
         no_evidence = f"No research step gathered any evidence. {step_error}".rstrip()
         pictures = await asyncio.to_thread(_research_pictures, run)
         documents: dict[str, list[dict]] = {}
-        sendable = False
-        try:
-            documents, sendable = await asyncio.to_thread(_thread_documents, run, question)
-        except Exception:
-            logger.warning("research.documents_unreadable run_id=%s", run["id"], exc_info = True)
+        inventory = {}
+        if (run["config"].get("ragScope") or {}).get("thread_id"):
+            try:
+                documents, inventory = await asyncio.to_thread(_thread_documents, run, question)
+            except Exception:
+                logger.warning("research.documents_unreadable run_id=%s", run["id"], exc_info = True)
         attachments_are_only_evidence = pictures_are_only_evidence = False
         documents_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
@@ -3801,7 +3823,7 @@ class ResearchSupervisor:
                 made.clear()
             if readable:
                 attachments_are_only_evidence = all(text in attachments for text in readable)
-            elif sendable and documents:
+            elif documents:
                 documents_are_only_evidence = True
             elif pictures and await asyncio.to_thread(_run_reads_pictures, run):
                 pictures_are_only_evidence = True
@@ -3868,7 +3890,7 @@ class ResearchSupervisor:
         window = _prompt_char_budget(
             synthesis_max_tokens,
             _run_inference_request(run),
-            published = await _published_context_length(run) if attachments or sendable else None,
+            published = await _published_context_length(run) if attachments or documents else None,
         )
         # The audit is written after attachments are fitted, then joins them in the report prompt.
         audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
@@ -3885,7 +3907,11 @@ class ResearchSupervisor:
             )
             // 2,
         )
-        attachment_room = (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments))
+        attachment_room = 0
+        if attachments or documents:
+            attachment_room = (
+                (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments))
+            )
         attachment_text = (
             _fit_attachments(list(attachments), attachment_room, attachment_floor)
             if attachments
@@ -3901,7 +3927,7 @@ class ResearchSupervisor:
 
         found_notes, found_catalog = notes, document_source_catalog
         texts, read_whole, cut_file = [], [], ()
-        if sendable:
+        if documents:
             unknown = window is None and _external_provider_run(_run_inference_request(run))
             document_room = math.inf if unknown else max(attachment_room, attachment_floor)
             document_room -= _prompt_cost(attachment_text)
@@ -3927,7 +3953,6 @@ class ResearchSupervisor:
             documents_block = _shield_untrusted(
                 f"\n\n### The user's documents\nKnowledge base:\n{documents_block}"
             )
-            # The passages found in these files would only repeat them.
             whole_ids = {source["documentId"] for source in read_whole}
             notes = [_without_documents(note, whole_ids) for note in notes]
 
@@ -4284,6 +4309,16 @@ class ResearchSupervisor:
 
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
+            read_ids = {source["documentId"] for source in read_whole}
+            covered = Counter(
+                source.get("documentId")
+                for source in document_sources
+                if source.get("documentId") in inventory
+                and source.get("documentId") not in read_ids
+                and (snippet := source.get("snippet"))
+                and not snippet.endswith("[Evidence truncated]")
+                and snippet in evidence_text
+            )
             return _with_partly_read_note(
                 _validate_report(draft, sources, [*document_sources, *read_whole]),
                 sources,
@@ -4296,10 +4331,9 @@ class ResearchSupervisor:
                     if made_block and text not in made_text and os.path.basename(name) in draft
                 ),
                 searched = [
-                    passages[0]["filename"]
-                    for text, passages in documents.items()
-                    if passages[0] not in read_whole
-                    and any(passage["text"].strip() not in evidence_text for passage in passages)
+                    name
+                    for doc_id, (name, count) in inventory.items()
+                    if doc_id not in read_ids and covered[doc_id] < count
                 ],
             )
 
