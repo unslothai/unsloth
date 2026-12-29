@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Kernels must build: Triton 3.3 and older read only the module's names, and tl.dot has a least inner size."""
-
 import ast
 import symtable
 from pathlib import Path
@@ -13,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1] / "unsloth"
 
 
 def _enclosed_names(source, name):
-    """(kernel, line, names) of every @triton.jit function whose body reads a name of the function around it."""
     kernels = {
         (node.name, node.lineno)
         for node in ast.walk(ast.parse(source))
@@ -60,7 +57,6 @@ def _least_inner_size():
 
 @pytest.mark.parametrize("triton_asks_for", [None, 8, 16])
 def test_dora_norm_of_mixed_ranks_keeps_the_kernel(triton_asks_for, monkeypatch):
-    """Two adapters over a chain of layers: one refused rank would turn the kernel off for every later layer."""
     pytest.importorskip("triton")
     import unsloth  # noqa: F401
     import torch
@@ -94,7 +90,7 @@ def test_dora_norm_of_mixed_ranks_keeps_the_kernel(triton_asks_for, monkeypatch)
     monkeypatch.setattr(dora, "_ROW_NORM", dora_norm.dora_row_norm)
     monkeypatch.setitem(dora.STATS, "one_pass", 0)
     weight = torch.zeros(128, 256, dtype = torch.bfloat16).as_subclass(OnCard)
-    chain = [(1, 16), (2, 8), (4, 5), (8, 3), (64, 1), (16, 4)]  # 64: above the limit, never tried
+    chain = [(1, 16), (2, 8), (4, 5), (8, 3), (64, 1), (16, 4)]
     for rank in (rank for layer in chain for rank in layer):
         A, B = torch.zeros(rank, 256), torch.zeros(128, rank)
         norm = dora._one_pass_norm(weight, A, B, weight, 1.0, torch.float32, None)

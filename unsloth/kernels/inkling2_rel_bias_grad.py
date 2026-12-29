@@ -6,7 +6,7 @@ import contextlib
 
 import torch
 
-# Module level: Triton 3.3 and older look up names of a kernel body in the module, not in the function around it.
+# Triton 3.3 and older resolve a kernel body's names at module level, not in the enclosing function.
 try:
     import triton
     import triton.language as tl

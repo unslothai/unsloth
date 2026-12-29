@@ -182,6 +182,6 @@ def test_rows_per_program_by_card_generation(monkeypatch, capability, rows):
         grid, constants = launched[0]
         assert constants["BLOCK_N"] == rows and grid[0] == 4096 // rows
     else:
-        assert out == [None, None] and not launched  # the caller takes the factored norm
+        assert out == [None, None] and not launched
     assert len(asked) == 1
     dora_norm._rows_per_program.cache_clear()

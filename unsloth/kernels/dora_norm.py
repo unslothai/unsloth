@@ -151,14 +151,14 @@ def _config(N, K, blocksize):
 
 @functools.lru_cache(maxsize = None)
 def _rows_per_program(index):
-    """64 rows ran up to 3x slower than the factored norm on a T4, 32 rows faster; 0: a V100 was never timed."""
+    """64 rows ran up to 3x slower than the factored norm on a T4, 32 faster; 0: a V100 was never timed."""
     capability = torch.cuda.get_device_capability(index)
     return 64 if capability[0] >= 8 else 32 if capability == (7, 5) else 0
 
 
 @functools.lru_cache(maxsize = None)
 def _least_inner_size():
-    """Least inner size of a float32 tl.dot on NVIDIA cards: 16 up to Triton 3.7, 8 from 3.8 on."""
+    """Least float32 tl.dot inner size on NVIDIA: 16 up to Triton 3.7, 8 from 3.8 on."""
     try:
         from triton.backends.nvidia.compiler import min_dot_size
         return max(8, min_dot_size(None)(tl.float32, tl.float32)[2])
