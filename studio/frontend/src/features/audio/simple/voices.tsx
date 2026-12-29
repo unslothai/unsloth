@@ -525,8 +525,8 @@ export function AddVoice({
               language: "",
             }}
             onCancel={onClose}
-            onSubmit={async (details) => {
-              const voice = await useAudioVoicesStore.getState().save({
+            onSubmit={(details) =>
+              useAudioVoicesStore.getState().save({
                 source:
                   value.kind === "input"
                     ? { input_id: value.id }
@@ -536,7 +536,9 @@ export function AddVoice({
                 language: details.language || null,
                 description: details.description || null,
                 tags: withGender([], details.gender ?? null),
-              });
+              })
+            }
+            onSaved={(voice) => {
               onClose();
               onAdded(voice);
             }}
