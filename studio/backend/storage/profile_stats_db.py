@@ -328,6 +328,12 @@ def _usage_source(raw: Optional[str]) -> Optional[str]:
     return _clean_str(data.get("usageSourceId")) if isinstance(data, dict) else None
 
 
+def _has_original(conn, source: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM chat_messages WHERE id = ?", (source,)).fetchone() is not None
+    )
+
+
 def _usage_json(raw: Optional[str]) -> Optional[str]:
     try:
         metadata = json.loads(raw) if raw else None
@@ -374,10 +380,13 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 if mid in clones:
                     inherited |= clones[mid][1]
                     continue
+                source = _usage_source(raw)
+                if source and source != mid and _has_original(conn, source):
+                    continue
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
                 yield (
-                    _usage_source(raw) or mid,
+                    source or mid,
                     tid,
                     pair,
                     _usage_role(role),
@@ -404,14 +413,26 @@ def _fold_messages(
     fold = _MessageFold()
     clones = _fork_clones(conn)
     attachments = chat_attachment_counts(conn)
-    # Native backups mint new message IDs, but their usage still belongs to the original response.
     restored = {}
+    archived_usage = {}
     for mid, raw in conn.execute(
         """SELECT id, metadata_json FROM chat_messages
-           WHERE instr(metadata_json, '"usageSourceId"') > 0 ORDER BY id"""
+           WHERE instr(metadata_json, '"usageSourceId"') > 0 ORDER BY thread_id, id"""
     ):
-        if mid not in clones and (source := _usage_source(raw)):
-            restored.setdefault(source, mid)
+        if mid in clones or not (source := _usage_source(raw)) or source in restored:
+            continue
+        if _has_original(conn, source):
+            restored[source] = source
+            continue
+        restored[source] = mid
+        # A backup taken mid-stream may lack the original's final counters.
+        saved = conn.execute(
+            """SELECT usage_json FROM chat_usage_history WHERE usage_id = ?
+               AND thread_id NOT IN (SELECT id FROM chat_threads)""",
+            (source,),
+        ).fetchone()
+        if saved and saved[0]:
+            archived_usage[mid] = saved[0]
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
@@ -489,7 +510,7 @@ def _fold_messages(
         metadata: Any = None
         if role == "assistant":
             fold.assistant_messages += 1
-            raw_metadata = row["metadata_json"]
+            raw_metadata = archived_usage.get(row["id"], row["metadata_json"])
             if raw_metadata:
                 try:
                     metadata = json.loads(raw_metadata)
