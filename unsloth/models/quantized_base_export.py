@@ -218,7 +218,6 @@ def refuse_packed_merge(
         and not _is_adapter_save_method(save_method)
         and "merged_4bit" not in save_method
     ):
-        # Refuses a checkpoint that cannot be merged.
         subfolder = _subfolder_merge_base(model, token)
     refuse = getattr(saving_utils, "_refuse_packed_quant_base", None)
     quant = _quantization_config(model)

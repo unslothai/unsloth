@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A model loaded with `subfolder = "checkpoint-1"` merges into that checkpoint, not into the one at the repo root."""
 
 import os
 
@@ -32,7 +31,6 @@ def _tiny(seed):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """The cache after an offline load: final weights at the root, an earlier checkpoint below."""
     for name in ("UNSLOTH_USE_MODELSCOPE", "UNSLOTH_PREWARM_HUB_CACHE"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
@@ -92,7 +90,6 @@ def test_a_missing_checkpoint_is_refused_before_anything_is_written(repo, tmp_pa
 
 
 def _no_hub(monkeypatch):
-    """Every download but one from the cache fails; returns the calls that asked the Hub."""
     from huggingface_hub import snapshot_download
 
     asked = []
@@ -145,7 +142,7 @@ def test_a_subfolder_outside_the_repo_is_refused(repo, tmp_path):
         (repo / "link").symlink_to(outside, target_is_directory = True)
         (repo / "best").symlink_to(repo / SUB, target_is_directory = True)
     except OSError:
-        pass  # Windows without the right to make links
+        pass
     else:
         names.append("link")
         model._unsloth_hub_subfolder = "best"
