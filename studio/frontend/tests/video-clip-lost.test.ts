@@ -19,7 +19,6 @@ type Answer = Partial<VideoGenerateProgress> | Error;
 const RUNNING: Answer = { active: true, phase: "denoise", step: 3, total: 10, video_id: "a" };
 const IDLE: Answer = {};
 
-/** Follows clip "a" with the page's own poll; each answer comes `every` ms after the one before it. */
 function follow({ jobs = [], gallery = [] }: { jobs?: Partial<VideoQueueJob>[]; gallery?: { id: string }[] } = {}) {
   const did: string[] = [];
   let now = 0;
@@ -98,7 +97,6 @@ test("one that is back in the queue is followed there", async () => {
 test("a slow server does not end a clip that still runs", async () => {
   const { answers, following } = follow();
   await answers(RUNNING, 20, 30_000);
-  // One empty answer between two clips of the queue, however late it comes.
   await answers(IDLE, 1, 60_000);
   assert.deepEqual(await answers(RUNNING, 20, 30_000), []);
   assert.equal(following(), true);
