@@ -50,6 +50,8 @@ const chatState = {
   engramPrecision: "Q8_0",
   loadedLlamaExtraArgs: null as string[] | null,
   kvCacheDtype: null as string | null,
+  customContextLength: null as number | null,
+  loadedCustomContextLength: null as number | null,
   speculativeType: "auto",
   gpuMemoryMode: "auto",
   gpuLayers: -1,
@@ -182,6 +184,7 @@ beforeEach(() => {
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
   chatState.loadedLlamaExtraArgs = null;
+  chatState.customContextLength = chatState.loadedCustomContextLength = null;
   status = {
     active_model: MODEL,
     gguf_variant: "Q4_K_M",
@@ -213,6 +216,21 @@ test("a model reloaded elsewhere is restored with its new settings, not the shee
   status = { ...status, cache_type_kv: "q8_0" };
   await run({ sweep: "context", variants: [{ label: "4K", load: { max_seq_length: 4096 } }] });
   assert.deepEqual(loads().map((c) => c.body.cache_type_kv), ["q8_0", "q8_0"]);
+});
+
+test("a context this tab forgot is restored, and one set back to Auto is not", async () => {
+  const restored = () => loads().at(-1)?.body.max_seq_length;
+  status = { ...status, requested_context_length: 4096, context_length: 4096 };
+  await run();
+  assert.equal(restored(), 4096);
+  status = { ...status, requested_context_length: 0 };
+  await run();
+  assert.equal(restored(), 0);
+  // An edit made on the page and not loaded yet.
+  chatState.loadedCustomContextLength = 4096;
+  status = { ...status, requested_context_length: 4096 };
+  await run();
+  assert.equal(restored(), 0);
 });
 
 test("another model runs without chat's template, and the restore still has it", async () => {
