@@ -200,7 +200,8 @@ def dora_row_norm(
     device = weight.device
     out = torch.empty((N,), dtype = dtype, device = device)
     partial = torch.empty((split, N), dtype = torch.float32, device = device) if split > 1 else out
-    block_r = min(block_r, max(4, 1 << (R - 1).bit_length()))
+    # 8: the least inner size of a float32 tl.dot on NVIDIA cards.
+    block_r = min(block_r, max(8, 1 << (R - 1).bit_length()))
     steps = -(-K // (block_k * split))
     args = (weight, lora_A_weight, lora_B_weight, absmax, code2, absmax2, offset, code, partial)
     constexprs = dict(
