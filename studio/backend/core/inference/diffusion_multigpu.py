@@ -1722,7 +1722,8 @@ def _whole_module_hook(module: Any) -> Any:
 
 
 class _PagedCall:
-    """Slots: accelerate copies a wrapped callable's ``__dict__``, which would pin a dropped replica."""
+    """In ``_old_forward``, below accelerate's hook, a router survives diffusers' re-hooking after every render.
+    Slots: accelerate copies a wrapped callable's ``__dict__``, which would pin a dropped replica."""
 
     __slots__ = ("router", "__signature__")
 

@@ -270,6 +270,46 @@ def test_clips_equal_one_card_and_the_replica_survives_the_rehooking(two_cards, 
     assert torch.equal(_clip(pipe, 0), want[0])
 
 
+@pytest.mark.parametrize("where", ["replica", "primary", "build"])
+def test_an_out_of_memory_in_a_clip_leaves_later_clips_right(two_cards, monkeypatch, where):
+    alone = _wan()
+    _place(alone, monkeypatch)
+    want = _clip(alone)
+    pipe = _wan()
+    _plan(pipe, monkeypatch)
+    _place(pipe, monkeypatch)
+    _on_cpu(monkeypatch)
+    assert mg.install_cfg_parallel(pipe, offload_policy = "model") is None
+    router = mg._CFG_ROUTERS[pipe]
+    if where != "build":
+        assert torch.equal(_clip(pipe), want)
+        mg.end_cfg_render(pipe)
+    owner, name = {
+        "replica": (router.replica, "forward"),
+        "primary": (router, "orig_forward"),
+        "build": (router, "replica_factory"),
+    }[where]
+    real, failed = getattr(owner, name), []
+
+    def full_once(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return real(*args, **kwargs)
+
+    setattr(owner, name, full_once)
+    if where == "primary":  # no other card can take that branch: the clip fails, as on one card
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            _clip(pipe)
+        dm.offload_after_failed_render(pipe, "model")
+    else:
+        assert torch.equal(_clip(pipe), want)
+    mg.end_cfg_render(pipe)
+    assert failed
+    assert (router.disabled_reason is None) is (where == "primary")
+    assert torch.equal(_clip(pipe), want)
+
+
 def test_an_image_load_under_whole_module_offload_is_unchanged(two_cards, monkeypatch):
     pipe = _wan()
     _place(pipe, monkeypatch)
