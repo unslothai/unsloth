@@ -7367,6 +7367,7 @@ def _keep_groups_resident(
                 logger,
             )
         for closure, need in chosen:
+            raise_if_load_stopped()
             undo: list = []
             arena: list = []
             try:
@@ -7483,6 +7484,7 @@ def _keep_groups_resident(
             )
         return kept >> 20
     except Exception as exc:  # noqa: BLE001 - streaming every group is the safe state
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning("diffusion.memory: partial residency skipped (%s)", exc)
         return 0

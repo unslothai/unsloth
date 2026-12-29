@@ -1554,6 +1554,41 @@ _BAD_HEADER_ERRORS = (
 )  # fmt: skip
 
 
+def file_stamp(path: Any) -> Optional[tuple[int, int]]:
+    """Size and mtime, not inode or ctime: network drives renumber inodes, and a new hard link moves ctime."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def replaced_files(read: Optional[dict], paths: Iterable[str]) -> set[str]:
+    changed = set()
+    for path in dict.fromkeys(paths):
+        then, now = (read or {}).get(path), file_stamp(path)
+        if then is None or now is None or tuple(then) == now:
+            continue
+        try:
+            header_len, header = _read_safetensors_header(path)
+            _tensor_data_end(header, os.path.getsize(path) - 8 - header_len)
+        except (OSError, *_BAD_HEADER_ERRORS) as exc:
+            raise LoraSelectionError(
+                f"The file of the LoRA {Path(path).stem} changed and is incomplete. If it is still being written, "
+                "generate again when that is done."
+            ) from exc
+        changed.add(path)
+    return changed
+
+
+def refuse_rewritten(read: Optional[dict]) -> None:
+    for path, then in (read or {}).items():
+        if file_stamp(path) not in (None, tuple(then)):
+            raise LoraSelectionError(
+                f"The file of the LoRA {Path(path).stem} was written while Studio read it. Generate again."
+            )
+
+
 def write_native_lora_copy(
     src: str,
     dst: Path,
@@ -1823,6 +1858,11 @@ def lora_unavailable_reason(
     if engine == "sd_cpp":
         if fam in NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
             return None
+        from .torch_free import torch_absent, torch_required_for
+
+        if torch_absent() and diffusers_lora_family_supported(fam):
+            # The page finds this refusal by the engine sentence, so it stays in front.
+            return f"The native sd.cpp engine cannot apply LoRAs to {name}. {torch_required_for('That')}"
         if fam == "minimax-h3-image":
             return (
                 f"The native sd.cpp engine cannot apply LoRAs to {name}. LoRAs need the diffusers engine: load "

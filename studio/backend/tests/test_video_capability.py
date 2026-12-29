@@ -299,7 +299,9 @@ def test_no_torch_install_with_a_gpu_points_at_the_full_install(monkeypatch):
     cap = hw.video_capability()
     assert cap["video_supported"] is False
     assert cap["video_unsupported_reason"] == "pytorch_not_installed"
-    assert "--no-torch" in cap["video_unsupported_message"]
+    said = cap["video_unsupported_message"]
+    assert "needs PyTorch, which this install does not have" in said
+    assert "Upgrade to the full install" in said and "--no-torch" not in said
     assert "Install PyTorch" not in cap["video_unsupported_message"]
     assert cap["video_cpu_opt_in_applicable"] is False
 
@@ -334,7 +336,9 @@ def test_apple_silicon_no_torch_install_points_at_the_full_install(monkeypatch):
     )
     cap = hw.video_capability()
     assert cap["video_unsupported_reason"] == "pytorch_not_installed"
-    assert "--no-torch" in cap["video_unsupported_message"]
+    said = cap["video_unsupported_message"]
+    assert "needs PyTorch, which this install does not have" in said
+    assert "Upgrade to the full install" in said and "--no-torch" not in said
 
 
 @pytest.mark.parametrize("apple", [True, False])

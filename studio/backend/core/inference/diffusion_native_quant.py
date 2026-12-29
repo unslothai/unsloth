@@ -34,6 +34,32 @@ _INT8PACK_PROBE_ROWS = 1024
 _INT8PACK_PROBED: dict = {}
 # torch._int_mm needs M > 16 and K, N multiples of 8.
 _INT_MM_MIN_ROWS = 17
+_TOKEN_HALVES = threading.local()
+
+
+@contextlib.contextmanager
+def token_halves():
+    previous = getattr(_TOKEN_HALVES, "on", False)
+    _TOKEN_HALVES.on = True
+    try:
+        yield
+    finally:
+        _TOKEN_HALVES.on = previous
+
+
+def short_token_half(x: Any) -> int:
+    """Tokens to pad a half run too short for the int8 GEMM but not its whole run; unpadded, the picture changes."""
+    if (
+        getattr(_TOKEN_HALVES, "on", False)
+        and not _thread_compiling()
+        and x.dim() == 3
+        and x.shape[0] == 1
+        and x.shape[1] < _INT_MM_MIN_ROWS <= 2 * x.shape[1]
+    ):
+        return int(x.shape[1])
+    return 0
+
+
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
@@ -1242,7 +1268,13 @@ def native_linear_class():
                 out = out + self.bias.to(out.dtype)
             return out.reshape(*x.shape[:-1], self.out_features)
 
+        def _short_half(self, x: Any) -> int:
+            return short_token_half(x) if self.act_int8 else 0
+
         def forward(self, x: Any) -> Any:
+            short = self._short_half(x)
+            if short:
+                return self.forward(F.pad(x, (0, 0, 0, short)))[:, :short]
             if (
                 self.act_int8
                 and self.bias is None

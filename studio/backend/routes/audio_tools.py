@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from starlette.background import BackgroundTask
 
 from auth.authentication import get_current_subject
-from core.inference import audio_gallery, audio_inputs, audio_process, audio_pronounce
+from core.inference import audio_gallery, audio_inputs, audio_pronounce
 from hub.services.models import account_access
 from loggers import get_logger
 from models.inference import _AUDIO_ID_PATTERN, AudioGalleryItem, AudioPronunciation
@@ -231,9 +231,9 @@ class AudioProcessRequest(BaseModel):
     fade_in_s: Optional[float] = Field(None, ge = 0, le = 60)
     fade_out_s: Optional[float] = Field(None, ge = 0, le = 60)
     effect: Optional[Literal["phone", "radio", "room", "hall", "far", "warm"]] = None
-    amount: float = Field(audio_process.DEFAULT_AMOUNT, ge = 0, le = 1)
+    amount: float = Field(audio_inputs.DEFAULT_AMOUNT, ge = 0, le = 1)
     background: Optional[Literal["rain", "cafe", "hum"]] = None
-    background_level: float = Field(audio_process.DEFAULT_BACKGROUND_LEVEL, ge = 0, le = 1)
+    background_level: float = Field(audio_inputs.DEFAULT_BACKGROUND_LEVEL, ge = 0, le = 1)
 
     @model_validator(mode = "after")
     def _ordered(self):
@@ -258,6 +258,8 @@ def _processed(
     spec: dict[str, Any],
     check: Callable[[], None] = lambda: None,
 ) -> tuple[Path, dict, dict]:
+    from core.inference import audio_process
+
     check()
     path, meta = _owned(audio_id)
     scratch = _scratch()
@@ -293,6 +295,7 @@ async def process_gallery_audio(
         raise HTTPException(status_code = 400, detail = "Choose something to change first.")
 
     def _save() -> dict:
+        from core.inference import audio_process
         scratch, meta, info = _processed(audio_id, spec)
         try:
             settings = dict(meta["settings"]) if isinstance(meta.get("settings"), dict) else {}
@@ -378,6 +381,8 @@ async def join_gallery_audio(
     """One clip from many, in order. The parts go only once the joined clip is saved."""
 
     def _join() -> dict:
+        from core.inference import audio_process
+
         parts, metas = [], []
         for number, line in enumerate(body.lines, 1):
             path, meta = _owned(
