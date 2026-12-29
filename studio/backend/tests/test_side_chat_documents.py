@@ -122,6 +122,23 @@ def test_a_named_long_file_of_the_main_chat_gives_more_than_its_opening(rag_conn
     assert 'source="handbook.txt"' in _found("What does handbook.txt conclude?")
 
 
+def test_the_trim_takes_extra_passages_before_it_drops_a_main_file(rag_conn):
+    for name, fact, hits in (("handbook.txt", "voucher voucher", 3), ("rota.txt", "voucher", 1)):
+        pages = [f"{fact if i < hits else ''} {text}" for i, text in enumerate(_long(""))]
+        _add(rag_conn, "main", name, name, *pages)
+    seen = set()
+    for words in range(0, 4_000, 100):
+        side = f"side{words}"
+        own = f"{GYM} {'word ' * words}."
+        _add(rag_conn, side, side, "gym.txt", own)
+        found = _found("What does a voucher cost?", {**SCOPE, "thread_id": side})
+        assert own in found
+        counts = tuple(found.count(f'source="{name}"') for name in ("handbook.txt", "rota.txt"))
+        assert sum(counts) < 2 or all(counts), (words, counts)
+        seen.add(sum(counts))
+    assert {0, 1, 2} <= seen
+
+
 @pytest.mark.parametrize("window", [8_192, 32_768])
 def test_files_too_long_to_send_whole_are_searched(rag_conn, window):
     _add(rag_conn, "main", "m", "handbook.txt", *_long(VOUCHER))

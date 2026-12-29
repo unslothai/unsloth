@@ -595,7 +595,6 @@ test("a queue in a chat with no row still waits on its project", () => {
     THREAD,
     /const queueProjectId = item\.target\.getQueueProjectId\(\);\s*const projectId = threadId\s*\?\s*await resolveProjectId\(threadId, undefined, \{\s*rethrowReadFailure: true,\s*composerProjectId: queueProjectId,\s*\}\)\s*:\s*queueProjectId;/,
   );
-  assert.match(THREAD, /if \(threadId && item\.target\.usesThreadDocuments\) \{/);
 });
 
 test("unlinking a folder announces for the project it was for", () => {
@@ -792,10 +791,14 @@ test("a prompt queued in a side chat waits for the main chat's files too", async
     usesThreadDocuments: true,
     knowledgeBaseIds: [],
   };
-  assert.equal(await probe({ target }), true);
-  assert.equal(await probe({ target: { ...target, usesThreadDocuments: false } }), false);
-  status = "completed";
-  assert.equal(await probe({ target }), false);
+  for (const own of ["side", null]) {
+    const queued = { ...target, getDocumentThreadId: () => own };
+    status = "running";
+    assert.equal(await probe({ target: queued }), true, `own id ${own}`);
+    assert.equal(await probe({ target: { ...queued, usesThreadDocuments: false } }), false);
+    status = "completed";
+    assert.equal(await probe({ target: queued }), false);
+  }
 });
 
 test("live indexing holds a queued prompt only for the knowledge base it was queued with", () => {

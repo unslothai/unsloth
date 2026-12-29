@@ -18188,6 +18188,10 @@ def _build_rag_autoinject(
                         )
                         if covered:
                             proj = (None, covered[0])
+                        if proj:
+                            # Every file's best passage first, so a trim takes the extras.
+                            best = {s["documentId"]: s["chunkId"] for s in reversed(proj[1])}
+                            proj[1].sort(key = lambda s: s["chunkId"] != best[s["documentId"]])
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("RAG retrieval beside a whole document failed: %s", exc)
                 if proj is not None:
