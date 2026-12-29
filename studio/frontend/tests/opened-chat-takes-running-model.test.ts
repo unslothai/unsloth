@@ -50,7 +50,6 @@ type Options = {
   selected?: { id: string; quant: string };
 };
 
-/** Runs selectModel's adopt block on the real store and status handler. */
 async function select(t: TestContext, options: Options = {}) {
   const { adoptOnly = true, status, reloadHint = false, config } = options;
   const selected = options.selected ?? { id: OTHER, quant: QUANT };
@@ -143,7 +142,6 @@ test("opening a chat takes its running model whatever settings it was loaded wit
   assert.equal(opened.adopted, true);
   assert.equal(opened.flagReads, 0);
   assert.equal((await select(t, { reloadHint: true })).adopted, true);
-  // A pick still loads its own settings.
   assert.equal((await select(t, { adoptOnly: false })).adopted, true);
   assert.equal((await select(t, { adoptOnly: false, status: otherSettings })).adopted, false);
   assert.equal((await select(t, { adoptOnly: false, reloadHint: true })).adopted, false);

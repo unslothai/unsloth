@@ -1606,7 +1606,6 @@ export function useChatModelRuntime() {
             ),
           ).catch(() => null);
         const residentStatus = await readPickStatus();
-        // A cold GPU cache passes the pick through unvalidated.
         const pickedGpuIds = pendingConfig?.selectedGpuIds;
         if (residentStatus && pickedGpuIds !== undefined) {
           await ensureGpuDeviceCache().catch(() => {});
@@ -1633,7 +1632,6 @@ export function useChatModelRuntime() {
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
         const runsPickedSettings = (status: InferenceStatusResponse) =>
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
-          // A repairable speculative fallback must reload to retry the drafter.
           !residentSpeculativeNeedsRepair(
             status,
             normalizeSpeculativeType(pendingConfig?.speculativeType) ??
@@ -1687,7 +1685,6 @@ export function useChatModelRuntime() {
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
           });
-        // A function so it can rerun: another tab may swap the resident during awaits.
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
           residentModelMatchesPick(status, {
@@ -1695,14 +1692,12 @@ export function useChatModelRuntime() {
             loadPath: adoptPath,
             ggufVariant,
           }) &&
-          // A pending audio probe needs /load, or audio stays undetected.
           status.audio_probe_pending !== true &&
-          // An opened chat takes its running model as it is, or its next message goes to another model.
+          // Only explicit picks can reload with different settings.
           (adoptOnly || runsPickedSettings(status));
         if (
           residentStatus &&
           adoptable(residentStatus) &&
-          // Server-wide settings saves must force a reload even for an identical pick.
           (adoptOnly || !(await readServerWideReloadHints()))
         ) {
           const confirmedStatus = await readPickStatus();
@@ -1730,10 +1725,8 @@ export function useChatModelRuntime() {
             }
             const previousGgufVariant =
               useChatRuntimeStore.getState().activeGgufVariant;
-            // Adopt this pick's own pin, or Apply would reload an earlier resident.
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
-              // The previous model's file access must not follow, or Reload opens that file.
               ...(modelId !== selectedCheckpoint ||
               (previousGgufVariant &&
                 previousGgufVariant !== (confirmedStatus.gguf_variant ?? null))
