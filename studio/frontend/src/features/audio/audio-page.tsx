@@ -57,6 +57,7 @@ import {
   sttModelSize,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
+import { useSteadyActions } from "@/hooks/use-steady-actions";
 import {
   subscribeModelDeleted,
   subscribeModelLifecycle,
@@ -1237,18 +1238,25 @@ export function AudioPage({
     arrive("choose");
     return true;
   };
+  const stepActions = useSteadyActions({
+    leave: () => setViewing(null),
+    again: handleUseTextAgain,
+    sayMore: handleSayMore,
+    longer: (song: AudioGalleryClip) => changeSong(song, "extend"),
+    saveVoice: handleSaveVoice,
+  });
+  const clipSteps = useCallback<RecordPage["steps"]>(
+    (_item, clip) =>
+      clip ? recordSteps(voicePart(clip, clips), { ...stepActions, send: sendHandlersFor }) : [],
+    [clips, stepActions, sendHandlersFor],
+  );
+  const clipById = useMemo(() => new Map(clips.map((clip) => [clip.id, clip])), [clips]);
+  const rowSteps = useCallback(
+    (item: Parameters<RecordPage["steps"]>[0]) => clipSteps(item, clipById.get(fileIdOf(item.id)) ?? null),
+    [clipById, clipSteps],
+  );
   const recordPage: RecordPage = {
-    steps: (_item, clip) =>
-      clip
-        ? recordSteps(voicePart(clip, clips), {
-            leave: () => setViewing(null),
-            again: handleUseTextAgain,
-            sayMore: handleSayMore,
-            send: sendHandlersFor,
-            longer: (song) => changeSong(song, "extend"),
-            saveVoice: handleSaveVoice,
-          })
-        : [],
+    steps: clipSteps,
     menu: (_item, clip) =>
       clip && (
         <div className="contents" onClick={() => setViewing(null)}>
@@ -3257,10 +3265,7 @@ export function AudioPage({
                 clips={clips}
                 waiting={simpleWaiting}
                 page={recordPage}
-                steps={(item) => {
-                  const clip = clips.find(({ id }) => id === fileIdOf(item.id));
-                  return clip ? recordPage.steps(item, clip) : [];
-                }}
+                steps={rowSteps}
                 viewing={viewing}
                 onView={setViewing}
                 onUse={(text) => {
