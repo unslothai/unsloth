@@ -389,6 +389,135 @@ def test_grpo_evaluates_with_an_explicit_eval_batch_size(tmp_path, num_generatio
     assert "eval_loss" in trainer.evaluate()
 
 
+_EVAL_OF_8 = dict(
+    per_device_train_batch_size = 2,
+    eval_strategy = "steps",
+    report_to = "none",
+    use_cpu = True,
+    fp16 = False,
+    bf16 = False,
+    optim = "adamw_torch",
+)
+
+
+def _preference_trainer(algo, args):
+    import trl
+    from datasets import Dataset
+
+    model, tok = _load_plain()
+    if algo in ("GRPO", "RLOO"):
+        rows = [{"prompt": "hi there"}] * 8
+        extra = dict(reward_funcs = [lambda completions, **k: [0.0 for _ in completions]])
+    elif algo == "DPO":
+        rows, extra = [{"prompt": "Hi", "chosen": " hello friend", "rejected": " go away"}] * 8, {}
+    else:
+        rows = [{"prompt": "Hi", "completion": " hello", "label": bool(i % 2)} for i in range(8)]
+        extra = {}
+    ds = Dataset.from_list(rows)
+    return getattr(trl, f"{algo}Trainer")(
+        model = model,
+        processing_class = tok,
+        args = args,
+        train_dataset = ds,
+        eval_dataset = ds,
+        **extra,
+    )
+
+
+def _eval_config(algo, tmp_path, source):
+    """A config whose evaluation batch is 8, from `source`. Only a hand-written Unsloth config made it a choice."""
+    import dataclasses
+    import warnings
+
+    import trl
+    from transformers import HfArgumentParser, TrainingArguments
+
+    cls = getattr(trl, f"{algo}Config")
+    options = dict(_EVAL_OF_8, output_dir = str(tmp_path / "eval_of_8"))
+    if algo in ("GRPO", "RLOO"):
+        options["num_generations"] = 2
+    if source.startswith("chosen"):
+        options["per_device_eval_batch_size"] = 8
+        if source == "chosen_set_later":
+            config = cls(**{**options, "per_device_eval_batch_size": 4})
+            config.per_device_eval_batch_size = 8
+            return config
+        if source == "chosen_auto_find":
+            config = cls(**options)
+            config.auto_find_batch_size = True
+            return config
+        return cls(**options)
+    if source == "plain":
+        return cls.__mro__[1](**options)
+    if source == "parser":
+        names = {field.name for field in dataclasses.fields(cls)}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            flags = [x for k, v in options.items() if k in names for x in (f"--{k}", str(v))]
+            return HfArgumentParser(cls).parse_args_into_dataclasses(flags)[0]
+    if source == "subclass":
+        child = dataclasses.make_dataclass("Child", [("note", str, "")], bases = (cls,))
+        return child(**options)
+    assert source == "training_arguments"
+    options.pop("num_generations", None)
+    if "train_sampling_strategy" in TrainingArguments.__dataclass_fields__:
+        options["train_sampling_strategy"] = "sequential"  # KTO refuses the random default
+    return TrainingArguments(**options)
+
+
+def _reloaded(config, tmp_path):
+    torch.save(config, tmp_path / "training_args.bin")
+    return torch.load(tmp_path / "training_args.bin", weights_only = False)
+
+
+@pytest.mark.parametrize("algo", ["GRPO", "RLOO", "DPO", "KTO"])
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("chosen", 8),
+        ("chosen_set_later", 8),
+        ("chosen_auto_find", 2),
+        ("plain", 2),
+        ("parser", 2),
+        ("subclass", 2),
+        ("training_arguments", 2),
+    ],
+)
+def test_only_a_chosen_eval_batch_of_8_is_kept(tmp_path, algo, source, expected):
+    """TRL's own default is 8 too: nobody chose that one, and it can run out of memory."""
+    if algo == "GRPO":
+        _skip_if_unsloth_refuses_grpo()
+    if algo == "RLOO":
+        _skip_if_rloo_takes_policies()
+    if source == "training_arguments" and algo in ("GRPO", "RLOO"):
+        pytest.skip("8 answers per prompt do not fit the training batch of 2")
+    config = _eval_config(algo, tmp_path, source)
+    assert config.per_device_eval_batch_size == 8
+    # What a resumed run or a script reads back from training_args.bin.
+    reloaded = None if source == "subclass" else _reloaded(config, tmp_path)
+    trainer = _preference_trainer(algo, config)
+    assert trainer.args.per_device_eval_batch_size == expected
+    # A second trainer on the same config.
+    assert _preference_trainer(algo, config).args.per_device_eval_batch_size == expected
+    if reloaded is not None:
+        assert _preference_trainer(algo, reloaded).args.per_device_eval_batch_size == expected
+
+
+def test_tensor_parallel_and_split_groups_do_not_keep_the_eval_batch(tmp_path, monkeypatch):
+    from unsloth.models.rl_config_compat import keeps_chosen_eval_batch
+
+    _skip_if_unsloth_refuses_grpo()
+    config = _eval_config("GRPO", tmp_path, "chosen")
+    model = torch.nn.Linear(1, 1)
+    assert keeps_chosen_eval_batch(config, model, 2)
+    assert not keeps_chosen_eval_batch(config, model, 3)
+    monkeypatch.setenv("UNSLOTH_TP_SIZE", "2")
+    assert not keeps_chosen_eval_batch(config, model, 2)
+    monkeypatch.delenv("UNSLOTH_TP_SIZE")
+    model._unsloth_tp = True
+    assert not keeps_chosen_eval_batch(config, model, 2)
+
+
 def _group_trainer(
     algo,
     tmp_path,
