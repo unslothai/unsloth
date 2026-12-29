@@ -116,6 +116,21 @@ const SENTENCES: Record<string, string[]> = {
     "ئەڭ يېقىن پويىز ئىستانسىسى قەيەردە؟ مەن بىلەت سېتىۋالماقچىمەن.",
     "كۆپ رەھمەت سىزگە",
   ],
+  ro: [
+    "Unde este cea mai apropiată gară? Vreau să cumpăr un bilet.",
+    "Mulțumesc foarte mult.",
+    "Mama mănâncă acasă.",
+  ],
+  bg: [
+    "Къде е най-близката гара? Искам да си купя билет.",
+    "Благодаря, всичко е добре.",
+    "Обичам да чета книги вечер, защото е тихо.",
+  ],
+  sr: [
+    "Где је најближа железничка станица? Желим да купим карту.",
+    "Хвала, све је добро.",
+    "Волим да читам књиге увече.",
+  ],
   hmn: [
     "Lub chaw nres tsheb ciav hlau nyob qhov twg? Kuv xav yuav ib daim pib.",
     "Nyob zoo, ua tsaug ntau.",
@@ -200,6 +215,35 @@ test("decomposed accents and uppercase links read like any other text", () => {
     ),
     "de",
   );
+});
+
+test("Romanian ă does not make a text Vietnamese, nor Vietnamese Romanian", () => {
+  assert.equal(
+    detectTranslateLanguage("Mâine plecăm la mare împreună cu toată familia."),
+    "ro",
+  );
+  assert.equal(detectTranslateLanguage("Năm nay tôi hai mươi tuổi."), "vi");
+  assert.equal(detectTranslateLanguage("Ăn sáng chưa?"), "vi");
+});
+
+test("Russian and Ukrainian keep the words and letters Bulgarian and Serbian share", () => {
+  const kept: [string, string][] = [
+    ["ru", "Объясните, как это сделать."],
+    ["ru", "У него есть это, и он хочет сделать всё сам."],
+    ["ru", "Есть много слов, которые я не понимаю."],
+    ["uk", "Подивися на той дім, він ще новий."],
+    ["uk", "Ти можеш піти, як хочеш."],
+  ];
+  for (const [code, text] of kept)
+    assert.equal(detectTranslateLanguage(text), code, text);
+});
+
+test("Macedonian, which is not offered, is not read as Serbian or Bulgarian", () => {
+  for (const text of [
+    "Каде е најблиската железничка станица? Сакам да купам билет.",
+    "Јас сум од Скопје и ќе одам дома.",
+  ])
+    assert.equal(detectTranslateLanguage(text), null, text);
 });
 
 test("only the start of a long text is read", () => {

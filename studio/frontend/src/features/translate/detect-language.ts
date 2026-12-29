@@ -68,6 +68,30 @@ const UKRAINIAN = words("що та це він вона як де дякую д�
 const RUSSIAN = words("что это как где он она и спасибо хорошо да от для");
 const MONGOLIAN = words("нь юм бол энэ вэ болон байна байгаа гэж юу бид тэр");
 
+// Words Russian and Ukrainian do not write; SOUTH_SLAVIC has the ones they share.
+const BULGARIAN = words(
+  "е са се си съм че това този тази тези които която който няма има имаш тя ние вие аз му го ги беше бъде мога какво къде кога защо защото още също към със във през повече всички всеки трябва искам благодаря",
+);
+const SERBIAN = words(
+  "је се си су није што шта али који која које ово ће бити био била смо сте сви још има овде колико желим желиш жели бих када зашто јер хвала",
+);
+const MACEDONIAN = words(
+  "е се си сум што кој која кои ова тоа ќе беше сме сте тој таа тие сè уште има кога каде зошто дека го ги му ја",
+);
+const SOUTH_SLAVIC = words(
+  "и да не на за од от с у или как како ми ти би може ще ли той много сам во со нема он она где",
+);
+
+/** Zero without a letter or word of its own. */
+function southSlavic(
+  tokens: readonly string[],
+  letters: number,
+  own: ReadonlySet<string>,
+): number {
+  const found = letters + hits(tokens, own);
+  return found > 0 ? found + hits(tokens, SOUTH_SLAVIC) : 0;
+}
+
 function cyrillic(text: string): string | null {
   if (countOf(text, "әғқңұһ") > 0) return "kk";
   // Kazakh and Mongolian share ө and ү; only Kazakh has і.
@@ -75,9 +99,22 @@ function cyrillic(text: string): string | null {
   const tokens = tokensOf(text);
   if (hits(tokens, MONGOLIAN) > hits(tokens, RUSSIAN)) return "mn";
   const ukrainian = countOf(text, "іїєґ") + hits(tokens, UKRAINIAN);
-  const russian = countOf(text, "ыъё") + hits(tokens, RUSSIAN);
-  if (ukrainian === russian) return null;
-  return ukrainian > russian ? "uk" : "ru";
+  // Russian writes ъ only before е ё ю я.
+  const russian =
+    countOf(text, "ыё") + count(text, /ъ(?=[еёюя])/gu) + hits(tokens, RUSSIAN);
+  const scores: [string, number][] = [
+    ["uk", ukrainian],
+    ["ru", russian],
+    ["bg", southSlavic(tokens, count(text, /ъ(?![еёюя])/gu), BULGARIAN)],
+    ["sr", southSlavic(tokens, countOf(text, "јљњџђћ"), SERBIAN)],
+  ];
+  const [best, second] = scores.sort((a, b) => b[1] - a[1]);
+  if (best[1] === second[1]) return null;
+  // Macedonian is not offered, so it is not read as Bulgarian or Serbian either.
+  return (best[0] === "bg" || best[0] === "sr") &&
+    southSlavic(tokens, countOf(text, "јљњџѓќѕ"), MACEDONIAN) > best[1]
+    ? null
+    : best[0];
 }
 
 const HINDI = words("है हैं और नहीं में था थे थी यह के का को से ने भी इस");
@@ -137,6 +174,12 @@ const LATIN: Record<string, [ReadonlySet<string>, string, RegExp?]> = {
       "il la di che e è un una non per sono con del della mi lo gli ho io ma come questo molto i le si più ha da nel al dei delle essere alla anche se cui nella stato dal hanno tra sul ciao grazie",
     ),
     "",
+  ],
+  ro: [
+    words(
+      "și este nu în că să se pe cu din mai sunt care pentru am ai are fost dar ce cum eu tu el ea noi voi lui lor ne vă îmi mă te foarte acest această sau prin după fi va vor fără când unde bine mulțumesc bună o a la de un",
+    ),
+    "ășțţ",
   ],
   tr: [
     words(
@@ -232,20 +275,21 @@ const VIETNAMESE = words(
   "tôi bạn anh chị em mẹ bố họ chúng ta mình nó bị gọi có không là và của các những một được này đó cho với để đã sẽ đang rất ngày hôm nay mai đi về làm biết muốn thì mà nhưng nhà người",
 );
 
-// Words on chat-only lists that Hy-MT2 languages also write.
+// Words of the NEEDS_OWN languages that other languages also write.
 const ELSEWHERE = words(
-  "tau ua pom lub cov zoo cas tom ces na ya ni za cha au tu je da shi mu ku sun ne ce yi ko ga har bayan game kan dai ba a ta aka ti si mo mi ka ha m maka site ma mana uma ee u la ay ah uu mid hal badan",
+  "am nu mai ai din fi vor tu cum are te ea va care unde pe cu bine noi voi lui tau ua pom lub cov zoo cas tom ces na ya ni za cha au tu je da shi mu ku sun ne ce yi ko ga har bayan game kan dai ba a ta aka ti si mo mi ka ha m maka site ma mana uma ee u la ay ah uu mid hal badan",
 );
 
-// A chat-only language needs a word only it writes, or its letters or word shape.
-const CHAT_ONLY = new Set(
-  TRANSLATE_LANGUAGES.filter((language) => language.chatOnly).map(
+// Chat-only languages and Romanian need a word only they write, or their letters or word shape.
+const NEEDS_OWN = new Set([
+  "ro",
+  ...TRANSLATE_LANGUAGES.filter((language) => language.chatOnly).map(
     (language) => language.code,
   ),
-);
-const HY_MT2_WORDS = new Set(
+]);
+const SHARED_WORDS = new Set(
   Object.entries(LATIN)
-    .filter(([code]) => !CHAT_ONLY.has(code))
+    .filter(([code]) => !NEEDS_OWN.has(code))
     .flatMap(([, [known]]) => [...known]),
 );
 
@@ -254,8 +298,11 @@ const CLOSE = [new Set(["id", "ms"]), new Set(["nl", "af"])];
 function latin(text: string): string | null {
   // Portuguese and French also write â ê ô, so those count only beside ẹ ị ọ ụ.
   const dotBelow = countOf(text, "ẹịọụ");
+  const unshared = count(text, /(?![ẹịọụ])[ơưđạ-ỹ]/gu);
   const vietnamese =
-    count(text, /(?![ẹịọụ])[ơưđăạ-ỹ]/gu) +
+    unshared +
+    // Romanian also writes ă.
+    (unshared + dotBelow > 0 ? countOf(text, "ă") : 0) +
     count(text, /[ẹịọụ](?:ch|c|ng|nh|p|t)(?![\p{L}\p{M}])/gu) +
     (dotBelow > 0 ? countOf(text, "âêô") : 0);
   if (vietnamese > 0 && vietnamese + dotBelow >= 2) return "vi";
@@ -269,12 +316,12 @@ function latin(text: string): string | null {
             (letters ? countOf(text, letters) : 0) +
             (shape ? tokens.filter((token) => shape.test(token)).length : 0);
           const own =
-            !CHAT_ONLY.has(code) ||
+            !NEEDS_OWN.has(code) ||
             marks > 0 ||
             tokens.some(
               (token) =>
                 known.has(token) &&
-                !HY_MT2_WORDS.has(token) &&
+                !SHARED_WORDS.has(token) &&
                 !ELSEWHERE.has(token),
             );
           return [code, own ? hits(tokens, known) + marks : 0];
