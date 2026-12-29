@@ -3565,6 +3565,7 @@ async def start_training(
                 ExactResumeResourcesUnavailable,
                 ManagedEngineStillRunning,
                 SegmenterStillRunningError,
+                BenchmarkRunningError,
             ) as exc:
                 _reject_start_request(backend, reserved_start_request_id, str(exc))
                 raise
