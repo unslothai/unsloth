@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import httpx
 
@@ -262,8 +262,9 @@ class SdCppServer:
         extra_args: Optional[list[str]] = None,
         rng: Optional[str] = None,
         metal_vae_conv_direct: bool = False,
+        user_args: Sequence[str] = (),
     ) -> None:
-        """extra_args go last so they win, which pins the CPU-backend restart off the GPU."""
+        """extra_args go last so they win, which pins the CPU-backend restart off the GPU; user_args win over both."""
         with self._lifecycle_lock:
             # A stop() that raced in before the lock already closed the client; do not leak a process.
             if self._stopped or self._abort.is_set():
@@ -286,6 +287,7 @@ class SdCppServer:
                 accelerator = binary_accelerator(self.binary),
                 rng = rng,
                 metal_vae_conv_direct = metal_vae_conv_direct,
+                user_args = user_args,
             )
             run_env = runtime_env(self.binary, child_env_without_native_path_secret())
             if files.clip_l:

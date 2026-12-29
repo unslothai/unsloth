@@ -15,7 +15,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, Optional, Sequence
 
 from utils.process_lifetime import (
     adopt_pid,
@@ -673,13 +673,14 @@ class SdCppEngine:
         on_log: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         metal_vae_conv_direct: bool = False,
+        user_args: Sequence[str] = (),
     ) -> Path:
         offload = list(offload or [])
         binary = self._require_binary()
         speed = speed_flags_without(
             native_speed_flags(
                 native_speed,
-                [*offload, *(extra_args or ())],
+                [*offload, *(extra_args or ()), *user_args],
                 binary_accelerator(binary),
                 binary,
                 metal_vae_conv_direct,
@@ -697,6 +698,7 @@ class SdCppEngine:
             threads = threads,
             verbose = verbose,
             extra_args = merged_extra,
+            user_args = user_args,
         )
         # A layered run writes numbered files, never output_path itself.
         expected = output_path
