@@ -3,6 +3,7 @@
 
 import importlib.util
 import math
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -429,7 +430,7 @@ def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
                 stopped = True
                 control.should_training_stop = True
 
-    original = _trainer(tmp_path)
+    original = _trainer(tmp_path, save_steps = 1)
     callback = attach_early_stopping(original, 2, user_stopped = lambda: stopped)
     original.add_callback(StopAfterSecondSave())
     original.train()
@@ -445,12 +446,48 @@ def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
         (checkpoint / es._EARLY_STOPPING_DIR / filename).rename(checkpoint / filename)
     assert original.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
 
-    resumed = _trainer(tmp_path)
+    # Trainer rotates checkpoint-2 before on_save. The best weights from step 1 must survive.
+    resumed = _trainer(tmp_path, save_strategy = "steps", save_steps = 1, save_total_limit = 1)
     restored = attach_early_stopping(resumed, 2, resume_from_checkpoint = checkpoint)
     resumed.train(resume_from_checkpoint = str(checkpoint))
     assert resumed.state.global_step == 3
+    assert not checkpoint.exists()
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
     assert restored.best_step == 1
     assert resumed.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 1))
+
+
+@pytest.mark.parametrize("disk_full", [False, True])
+def test_resume_works_on_a_drive_without_hard_links(tmp_path, monkeypatch, disk_full):
+    monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    checkpoint = tmp_path / "checkpoint-2"
+    checkpoint.mkdir()
+    args = SimpleNamespace(output_dir = str(tmp_path), save_total_limit = 1)
+    state = SimpleNamespace(global_step = 1, max_steps = 3, is_world_process_zero = True)
+    model = _Line()
+    callback = es.create_early_stopping_callback(2)
+    callback.on_evaluate(args, state, None, metrics = {"eval_loss": 1.0}, model = model)
+    state.global_step = 2
+    callback.on_save(args, state, None)
+    callback.release_best_weights()
+    with torch.no_grad():
+        model.w.fill_(5.0)
+
+    def refuse(*args):
+        raise OSError("refused")
+
+    monkeypatch.setattr(es.os, "link", refuse)
+    if disk_full:
+        monkeypatch.setattr(es.shutil, "copyfile", refuse)
+    resumed = es.create_early_stopping_callback(2, resume_from_checkpoint = checkpoint)
+    resumed.on_train_begin(args, state, None, model = model)
+    assert len(list(tmp_path.glob(".studio-early-stopping-*"))) == (0 if disk_full else 1)
+    if not disk_full:
+        shutil.rmtree(checkpoint)
+    state.global_step = 3
+    resumed.on_train_end(args, state, None, model = model)
+    assert resumed.restored and model.w.item() == 0.0
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
 
 
 @needs_unsloth
