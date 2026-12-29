@@ -3930,7 +3930,6 @@ def _ensure_xpu_triton() -> None:
     out = probe.stdout.decode(errors = "replace")
     spec = next((ln[5:].strip() for ln in out.splitlines() if ln.startswith("SPEC=")), "")
     generic = next((ln[8:].strip() for ln in out.splitlines() if ln.startswith("GENERIC=")), "")
-    # AMD's own index names its build plain `triton`: nothing to replace there.
     if not generic or family not in re.split(r"[=<>!~]", spec.lower())[0]:
         return
 
@@ -3944,7 +3943,6 @@ def _ensure_xpu_triton() -> None:
         )
         return
 
-    # Order: pip download (uv lacks it), uninstall, install; a later uninstall deletes the new files.
     tmp = tempfile.mkdtemp(prefix = "unsloth_triton_")
     try:
         _dl_cmd = [
@@ -3986,7 +3984,6 @@ def _ensure_xpu_triton() -> None:
             stderr = subprocess.DEVNULL,
         )
         if removed.returncode != 0:
-            # Installing over registered generic triton gets the new files deleted later.
             _safe_print(
                 _red(
                     f"   could not remove generic triton {generic}; leaving it in place -- "

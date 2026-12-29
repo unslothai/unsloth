@@ -290,8 +290,6 @@ class TestXpuTritonSwap:
 
 
 class TestRocmTritonSwap:
-    """torch 2.11.0+rocm7.2 brings triton-rocm 3.6.0; PyPI's triton 3.9.0 over it knows no RDNA2 card."""
-
     def _run(self, monkeypatch, tmp_path, **kw):
         kw = {"torch_label": "2.11.0+rocm7.2", "pinned": False, "generic": "3.9.0", **kw}
         mod, log = _load(monkeypatch, tmp_path, **kw)
@@ -312,7 +310,6 @@ class TestRocmTritonSwap:
         "kw",
         [
             {"spec": "triton-rocm==3.6.0", "generic": ""},
-            # AMD's own index: its ROCm build is called `triton`.
             {
                 "spec": "triton==3.8.0+rocm7.14.0",
                 "generic": "3.8.0+rocm7.14.0",
