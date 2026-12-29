@@ -117,6 +117,27 @@ def _moe_model():
     return transformers.Qwen3MoeForCausalLM(config).to(torch.bfloat16)
 
 
+def _computed_model():
+    """Its checkpoint form is computed, not only moved: rounding to bf16 first gives other values."""
+    from transformers.core_model_loading import ConversionOps, WeightConverter
+
+    class Compute(ConversionOps):
+        def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+            tensor = next(iter(input_dict.values()))
+            tensor = tensor[0] if isinstance(tensor, list) else tensor
+            return {target_patterns[0]: (tensor * 3 + 1) / 7}
+
+        @property
+        def reverse_op(self):
+            return self
+
+    model = _model(False)
+    model._weight_conversions = [
+        WeightConverter("mlp.up_ckpt.weight", "mlp.up_proj.weight", [Compute()])
+    ]
+    return model
+
+
 def _reverted(module, base, name, tensor):
     if hasattr(module, "_revert_weight_conversion"):
         return list(module._revert_weight_conversion(base, name, tensor))
@@ -125,11 +146,13 @@ def _reverted(module, base, name, tensor):
     return [(name, tensor)]
 
 
-def _model(peft, moe = False):
+def _model(peft, kind = None):
     import transformers
 
-    if moe:
+    if kind == "moe":
         return _moe_model()
+    if kind == "computed":
+        return _computed_model()
     config = transformers.LlamaConfig(
         vocab_size = 37,  # odd: rank 1 holds one row less of the embedding and lm_head
         hidden_size = 32,
@@ -305,15 +328,15 @@ def _cases(rank, world):
     for label, module, cls in _with_trl_1_21():
         client_module = importlib.import_module(module.WeightTransferClient.__module__)
         module.logger = client_module.logger = logging.getLogger("trl_sync_test")
-        for kind in ("full", "lora", "moe"):
-            peft, moe = kind == "lora", kind == "moe"
-            if moe and _transformers_major() < 5:
+        for kind in ("full", "lora", "moe", "computed"):
+            peft = kind == "lora"
+            if kind in ("moe", "computed") and _transformers_major() < 5:
                 continue
             case = f"{label}_{kind}"
             try:
                 arms = {}
                 for arm in ("trl", "unsloth"):
-                    model = _model(peft, moe)
+                    model = _model(peft, kind)
                     # TRL builds its manifest in __init__, before Accelerate's prepare upcasts to fp32.
                     manifest = {"names": [], "dtype_names": [], "shapes": []}
                     base = model.get_base_model() if peft else model
@@ -420,6 +443,8 @@ def test_sharded_async_sync_gathers_less_and_sends_the_same():
         if case == "TRL121_moe":
             # TRL 1.21 splits the stacked experts into their checkpoint entries: 2 layers x 4 experts x 3.
             assert uns0["experts"] == 24, uns0
+        if case == "TRL121_computed":
+            assert uns0["bytes"] > 0.9 * trl0["bytes"], (uns0, trl0)
         if case.endswith(("_full", "_moe")):
             # fp32 masters sent as bf16: about half the bytes, plus the odd vocab's padding row.
             assert uns0["bytes"] < 0.55 * trl0["bytes"], (uns0, trl0)

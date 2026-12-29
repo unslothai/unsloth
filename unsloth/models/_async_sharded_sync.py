@@ -46,6 +46,7 @@ def _digest_source(source):
     return hashlib.sha256(" ".join(kept).encode()).hexdigest()[:16]
 
 
+# Digests of the TRL code this module replaces: the walks of 1.19 and 1.20.
 _KNOWN_WALKS = frozenset(("b21d64571d7850c0", "7bc40c4c546f078e"))
 # TRL 1.21's walks (AsyncGRPO, AsyncDistillation) also send checkpoint names and layout.
 _REVERTING_WALKS = frozenset(("f56e1d2abece869e", "98ba1ad7d173f491"))
