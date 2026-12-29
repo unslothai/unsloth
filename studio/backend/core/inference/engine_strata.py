@@ -259,7 +259,6 @@ def _finished_shard(path: Path, size: int) -> bool:
 def _local_catalog_copy(
     roots: list[tuple[Path, Path]], env_path: Path, build: str
 ) -> tuple[Path, Path] | None:
-    # Manual launches can resume a partial download. Auto-load must keep looking.
     for data in dict.fromkeys(d for d, _ in roots):
         folder = data / "models" / _FAMILY
         first = folder / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
