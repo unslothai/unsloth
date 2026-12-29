@@ -354,3 +354,24 @@ test("a connected pin storage once refused stays removed when another browser re
   await syncPins();
   assert.deepEqual(server.connected, ["c", "a"]);
 });
+
+test("a connected pin a retry saved stays removed when another tab removes it", async (t) => {
+  reset();
+  const connected = () => usePinnedConnectedModelsStore.getState();
+  const { server } = serve({ connected: ["a"] });
+  await syncPins();
+  const acceptWrites = refuseStorageWrites(t);
+  connected().togglePinnedConnected("b");
+  await syncPins();
+  acceptWrites();
+  await syncPins();
+  assert.deepEqual(JSON.parse(store.get(CONNECTED) ?? "null"), ["b", "a"]);
+  // Another tab removes it and syncs.
+  server.connected = ["a"];
+  for (const key of [CONNECTED, "unsloth_pins_synced:connected"])
+    store.set(key, JSON.stringify(["a"]));
+  connected().togglePinnedConnected("c");
+  await syncPins();
+  assert.deepEqual(server.connected, ["c", "a"]);
+  assert.deepEqual(connected().pinned, ["c", "a"]);
+});

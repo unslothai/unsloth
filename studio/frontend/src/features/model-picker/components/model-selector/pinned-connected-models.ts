@@ -5,7 +5,7 @@
 
 import { create } from "zustand";
 
-import { mirrorPins, onPinsRestored } from "../../../../lib/pins-mirror.ts";
+import { mirrorPins, onPinsRestored, pinsStored } from "../../../../lib/pins-mirror.ts";
 
 const KEY = "unsloth_pinned_connected_models";
 
@@ -46,12 +46,12 @@ function storedRecord(): StoredRecord {
   }
 }
 
-let storageWritable = true;
 let unpersisted = new Set<string>();
 
 function writePinned(pinned: string[], added: string | null = null): void {
-  storageWritable = mirrorPins("connected", pinned);
-  if (storageWritable) {
+  // A sync may have stored them since.
+  if (pinsStored("connected")) unpersisted.clear();
+  if (mirrorPins("connected", pinned)) {
     unpersisted.clear();
     return;
   }
@@ -61,14 +61,14 @@ function writePinned(pinned: string[], added: string | null = null): void {
 }
 
 function ourPins(stored: readonly string[], present: readonly string[]): string[] {
-  if (storageWritable) return [];
+  if (pinsStored("connected")) return [];
   return [...unpersisted].filter(
     (id) => !stored.includes(id) && !present.includes(id),
   );
 }
 
 function isOurs(id: string): boolean {
-  return !storageWritable && unpersisted.has(id);
+  return !pinsStored("connected") && unpersisted.has(id);
 }
 
 function retirePersisted(stored: readonly string[]): void {
@@ -83,7 +83,7 @@ function persistedBase(fallback: readonly string[]): string[] {
   }
   const stored = record.ids;
   retirePersisted(stored);
-  if (storageWritable || unpersisted.size === 0) return stored;
+  if (pinsStored("connected") || unpersisted.size === 0) return stored;
   return rebaseOnStored(fallback);
 }
 
@@ -171,11 +171,7 @@ function reloadFromRecord(): void {
   });
 }
 
-onPinsRestored("connected", () => {
-  storageWritable = true;
-  unpersisted.clear();
-  reloadFromRecord();
-});
+onPinsRestored("connected", reloadFromRecord);
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {

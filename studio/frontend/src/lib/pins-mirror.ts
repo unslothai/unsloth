@@ -73,6 +73,11 @@ function saveSynced(
   return false;
 }
 
+/** False while the browser refuses to store the list, until a later write or sync stores it. */
+export function pinsStored(list: PinList): boolean {
+  return !unsaved.has(STORAGE_KEYS[list]);
+}
+
 async function request(init?: RequestInit): Promise<Response> {
   // Lazy so stores import where there is no auth module.
   const { authFetch } = await import("@/features/auth");
