@@ -248,7 +248,7 @@ def test_a_file_whose_download_broke_off_is_fetched_by_the_next_load(hub, monkey
         response = answer(request)
         if request.method == "HEAD" and request.url.path.endswith(name):
             size = str(len(hub.files[name]))
-            headers = {**response.headers, "x-linked-size": size, "etag": f'"{name}"'}
+            headers = {**response.headers, "x-linked-size": size, "etag": f'"{"2" * 64}"'}
             headers["location"] = "https://cdn.example/blob?signature=1"
             return httpx.Response(302, headers = headers, request = request)
         return response

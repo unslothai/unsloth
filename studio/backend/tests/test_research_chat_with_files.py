@@ -307,7 +307,7 @@ def test_connected_document_budget_precedes_reading_chunks(
     monkeypatch.setattr(config, "WHOLE_DOC_MAX_TOKENS", limit)
     monkeypatch.setattr(tool, "all_chunks_for_scope", load)
     prompts, run, _ = _run(monkeypatch, None, inference = CONNECTED)
-    assert loaded == [store.thread_scope("thread-1")] * reads
+    assert loaded == [[store.thread_scope("thread-1")]] * reads
     assert (WHOLE in _text(prompts, "synthesis")) == bool(reads)
     assert run["report"].endswith(LINE.format("`lease.pdf`")) == (not reads)
 
