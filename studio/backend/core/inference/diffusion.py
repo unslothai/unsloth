@@ -23227,6 +23227,7 @@ class DiffusionBackend:
                     pending = list(chunks)
                     solo_oom_retried = False
                     retry_eager = False
+                    stream_mib = rocm_card_room.NEW_KERNELS_MIB
                     while pending:
                         chunk = pending.pop(0)
                         # The one-image OOM retry runs eager: recapturing would take back the pools the reset freed.
@@ -23457,20 +23458,8 @@ class DiffusionBackend:
                                 and not cancel.is_set()
                                 and q21_host_prefix.give_up_room(state.pipe)
                             )
-                            whole_card = (
-                                not less_kept
-                                and oom
-                                and not cancel.is_set()
-                                and rocm_card_room.give_up(state.device)
-                            )
-                            if (
-                                less_kept
-                                or whole_card
-                                or (
-                                    oom
-                                    and not cancel.is_set()
-                                    and rocm_card_room.stream_more(state, logger)
-                                )
+                            if less_kept or (
+                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
                             ):
                                 from .image_request_batching import _drop_tracebacks
 
@@ -23497,8 +23486,6 @@ class DiffusionBackend:
                                     "and values in system memory"
                                     if less_kept
                                     else "diffusion.rocm_room: out of memory; once more on the whole card"
-                                    if whole_card
-                                    else "diffusion.rocm_room: out of memory; once more with fewer layers on the card"
                                 )
                                 continue
                             if not cancel.is_set() and _retry_single_after_graph_oom(
@@ -23530,6 +23517,36 @@ class DiffusionBackend:
                                 logger.warning(
                                     "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
+                                )
+                                continue
+                            if (
+                                oom
+                                and len(chunk) < 2
+                                and not cancel.is_set()
+                                and not batch_idle_race.racing()
+                                and rocm_card_room.stream_more(state, stream_mib, logger)
+                            ):
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                if cancel.is_set():
+                                    raise RuntimeError(DIFFUSION_CANCELLED_MSG) from None
+                                stream_mib *= 2
+                                whole_tier = (
+                                    None  # pinning it whole again would undo this without end
+                                )
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.rocm_room: out of memory; once more with fewer layers on the card"
                                 )
                                 continue
                             if (

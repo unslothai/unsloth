@@ -251,13 +251,17 @@ def _make_handles(index: int, logger: Any = None) -> None:
         (logger or logging.getLogger(__name__)).debug("diffusion.rocm_room: no handles (%s)", exc)
 
 
-def stream_more(state: Any, logger: Any = None) -> bool:
+def stream_more(
+    state: Any,
+    mib: int,
+    logger: Any = None,
+) -> bool:
     """After a render ran out of memory on the whole card too: some layers kept on the card stream from now on."""
     index = _state_card(state)
     if index is None:
         return False
     entry = _LIMITED.get(index)
-    if not _done(state)["whole"] and (entry is None or entry[1] or entry[2]):
+    if entry is not None and (entry[1] or entry[2]):
         return False
     from .diffusion_memory import release_resident_groups, resident_group_mib
 
@@ -265,9 +269,7 @@ def stream_more(state: Any, logger: Any = None) -> bool:
     before = resident_group_mib(pipe)
     if before <= 0:
         return False
-    release_resident_groups(
-        pipe, NEW_KERNELS_MIB, logger, reason = "a picture that ran out of memory"
-    )
+    release_resident_groups(pipe, mib, logger, reason = "a picture that ran out of memory")
     return resident_group_mib(pipe) < before
 
 
