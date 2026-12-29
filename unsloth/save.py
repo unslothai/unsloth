@@ -8804,7 +8804,7 @@ def _subfolder_merge_base(
         source = root = _merge_base_resolver(False)(name, load_in_4bit = False)
     from unsloth_zoo.saving_utils import _local_snapshot_is_complete
 
-    variant = getattr(model, "_unsloth_hub_variant", None) if picked else None
+    variant = picked if picked == getattr(model, "_unsloth_hub_variant", None) else None
 
     def picks(folder):
         return loaded_weights(model, folder) if picked and os.path.isdir(folder) else None

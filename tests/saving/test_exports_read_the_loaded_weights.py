@@ -188,6 +188,22 @@ def test_a_variant_without_safetensors_is_refused_before_anything_is_written(tmp
     assert not list(out.glob("*.safetensors"))
 
 
+def test_a_file_named_in_the_config_wins_over_the_variant(tmp_path):
+    folder, name = tmp_path / "base", "model.safetensors.index.json"
+    LOADED.save_pretrained(folder, max_shard_size = "10KB")
+    config = json.loads((folder / "config.json").read_text())
+    (folder / "config.json").write_text(json.dumps({**config, "transformers_weights": name}))
+    model = get_peft_model(_load(folder, "fp16"), LoraConfig(r = 2, target_modules = ["q_proj"]))
+    save.unsloth_generic_save(model, None, str(tmp_path / "out"), save_method = "merged_16bit")
+    OTHER.save_pretrained(folder, variant = "fp16")
+    save.unsloth_generic_save(model, None, str(tmp_path / "two"), save_method = "merged_16bit")
+    for out in ("out", "two"):
+        got = {}
+        for path in (tmp_path / out).glob("*.safetensors"):
+            got.update(load_file(path))
+        assert torch.equal(got[KEY], LOADED.state_dict()[KEY])
+
+
 def _variant_lora(folder):
     return get_peft_model(
         _load(folder, _checkpoint("variant", folder)), LoraConfig(r = 2, target_modules = ["q_proj"])

@@ -21,9 +21,9 @@ _AN_INDEX = re.compile(r"(model\.safetensors|pytorch_model\.bin)\.index(\.[^.]+)
 
 
 def names_other_weights(model):
-    """The variant or file name a load asked for instead of model.safetensors, else None."""
+    """The file name (it wins, as in transformers) or variant a load asked for, else None."""
     named = getattr(getattr(model, "config", None), "transformers_weights", None)
-    return getattr(model, "_unsloth_hub_variant", None) or named
+    return named or getattr(model, "_unsloth_hub_variant", None)
 
 
 def _shards(folder, index):
@@ -63,7 +63,7 @@ def loaded_weights(model, folder):
         return None
     variant = getattr(model, "_unsloth_hub_variant", None)
     named = getattr(getattr(model, "config", None), "transformers_weights", None)
-    tag = f".{variant}" if variant else ""
+    tag = f".{variant}" if variant and not named else ""
     choices = [
         (f"model{tag}.safetensors", "model.safetensors"),
         (f"model.safetensors.index{tag}.json", None),
