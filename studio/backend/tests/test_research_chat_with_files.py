@@ -451,8 +451,14 @@ def test_a_long_file_as_the_only_evidence_is_cut_only_for_a_local_model(
 @pytest.mark.parametrize(
     "filename, sentence",
     [
-        ("Annual report.pdf", "Revenue in the northern region rose by 12% while costs stayed flat. " * 26),
-        ("年度经济报告.pdf", "北部地区的收入增长了12%，而成本保持不变，因此建议继续执行现行政策。" * 25),
+        (
+            "Annual report.pdf",
+            "Revenue in the northern region rose by 12% while costs stayed flat. " * 26,
+        ),
+        (
+            "年度经济报告.pdf",
+            "北部地区的收入增长了12%，而成本保持不变，因此建议继续执行现行政策。" * 25,
+        ),
     ],
 )
 def test_only_the_pages_of_a_cut_book_that_were_read_can_be_cited(
