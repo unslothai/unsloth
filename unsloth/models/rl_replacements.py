@@ -691,7 +691,7 @@ RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_on_policy_ratio)
 def dpo_trainer_fix_columns(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_dpo = (
-            "if hasattr(train_dataset, 'column_names'):\n"
+            "if getattr(train_dataset, 'column_names', None) is not None:\n"
             "    column_names = set(train_dataset.column_names)\n"
             "    check = ['chosen', 'rejected', 'prompt', 'chosen_input_ids', 'chosen_attention_mask',\n"
             "             'chosen_labels', 'rejected_input_ids', 'rejected_attention_mask', 'rejected_labels',\n"
@@ -714,11 +714,11 @@ def dpo_trainer_fix_data_collator(call_args, extra_args):
         and "processing_class" in call_args
     ):
         fix_collator = (
-            "if hasattr(train_dataset, 'column_names'):\n"
-            "    column_names = set(train_dataset.column_names)\n"
+            "if isinstance(data_collator, TransformersDataCollatorForLanguageModeling) and hasattr(train_dataset, 'column_names'):\n"
+            "    column_names = set(_unsloth_dataset_column_names(train_dataset))\n"
             "    is_dpo_dataset = ({'chosen', 'rejected'}.issubset(column_names) or\n"
             "                      {'prompt_input_ids', 'chosen_input_ids', 'rejected_input_ids'}.issubset(column_names))\n"
-            "    if is_dpo_dataset and isinstance(data_collator, TransformersDataCollatorForLanguageModeling):\n"
+            "    if is_dpo_dataset:\n"
             "        data_collator = None\n"
             "    del is_dpo_dataset, column_names\n"
         )
