@@ -204,6 +204,38 @@ def test_the_host_ram_bound_of_the_spilled_context():
     assert b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, host_mib = 8 * 1024, **kw) == 8192
 
 
+def test_an_igpu_in_the_subset_counts_against_host_ram():
+    """A dGPU + iGPU subset: the iGPU's share of the budget is host RAM, not spare room."""
+    b = LlamaCppBackend(manages_processes = False)
+    b._n_experts = 256
+    b._gguf_tensor_scan = lambda _p: ("qwen4exp", {}, 20 * GIB)
+    per_token = 30_000
+    kw = dict(
+        subset_bytes = lambda _n, _s: 24 * GIB,
+        budget_mib = lambda _s: 16 * 1024,
+        kv_bytes = lambda c: c * per_token,
+        mtp_bytes = lambda c: 0,
+        cc_bytes = lambda c, n: 0,
+    )
+    subsets = [(2, [(0, 0), (1, 0)])]
+    host_mib = 20 * 1024
+    igpu_mib = 4 * 1024
+    discrete_only = b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, host_mib = host_mib, **kw)
+    mixed = b._spilled_moe_context(
+        "m.gguf", 8192, 1 << 22, subsets, host_mib = host_mib,
+        shared_budget_mib = lambda s: igpu_mib if (1, 0) in s else 0, **kw,
+    )
+    room = (
+        host_mib * lc._REASONING_SPILL_HOST_SHARE
+        - lc._LLAMA_SERVER_HOST_MIB
+        - lc._HOST_RAM_HEADROOM_MIB
+        - igpu_mib
+    ) * MIB
+    host_use = lambda c: 24 * GIB + c * per_token - 16 * GIB
+    assert 8192 < mixed < discrete_only
+    assert host_use(mixed) <= room < host_use(mixed + 256)
+
+
 def test_every_launch_gpu_holds_its_compute_reserve():
     """The smallest card must still hold its replicated compute scratch."""
     gib = 1024**3

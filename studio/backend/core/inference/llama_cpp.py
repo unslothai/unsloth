@@ -38028,6 +38028,7 @@ class LlamaCppBackend:
         lazy_bytes: int = 0,
         others_mib: int = 0,
         host_mib: Optional[int] = None,
+        shared_budget_mib: Optional[Callable[[Any], float]] = None,
     ) -> int:
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
@@ -38054,9 +38055,12 @@ class LlamaCppBackend:
                     - _LLAMA_SERVER_HOST_MIB
                     - _HOST_RAM_HEADROOM_MIB
                 ) * 1024 * 1024
+                # What an iGPU in the subset holds is host RAM too.
+                if shared_budget_mib is not None:
+                    room -= max(0.0, shared_budget_mib(subset)) * 1024 * 1024
 
-                def holds(c, _ctx_of = ctx_of, _l = launch_holds, _b = budget, _d = dense):
-                    return _d + experts + _ctx_of(c) - _b <= room and (_l is None or _l(c))
+                def holds(c, _ctx_of = ctx_of, _l = launch_holds, _b = budget, _d = dense, _r = room):
+                    return _d + experts + _ctx_of(c) - _b <= _r and (_l is None or _l(c))
 
             ctx = _spilled_moe_auto_ctx(
                 floor,
@@ -53021,6 +53025,10 @@ class LlamaCppBackend:
                                             host_mib = None
                                             if _ranked_all_shared(ranked)
                                             else self._host_ram_budget_mib(),
+                                            shared_budget_mib = lambda s: _pool_budget_mib(
+                                                [g for g in s if g[0] in _shared_gpu_ids],
+                                                pin_fraction,
+                                            ),
                                             # The launch keeps every GPU, so each must hold its compute reserve.
                                             launch_holds = lambda c, _g = tuple(ranked): (
                                                 self._every_gpu_holds_reserve(
