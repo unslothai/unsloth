@@ -239,12 +239,15 @@ class _Undecided:
             raise AttributeError(attribute)
         self._use()
 
-    __call__ = __setattr__ = __bool__ = __enter__ = __iter__ = __len__ = __contains__ = _use
-    __getitem__ = __setitem__ = __index__ = __int__ = __float__ = __instancecheck__ = _use
-    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = _use
-    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _use
-    __floordiv__ = __rfloordiv__ = __truediv__ = __rtruediv__ = __mod__ = __rmod__ = _use
-    __hash__ = object.__hash__
+
+# Python looks these up on the class, and one that is missing raises a TypeError that nobody records.
+for _operator in (
+    "call setattr delattr bool hash enter exit iter next len contains getitem setitem delitem "
+    "instancecheck subclasscheck index int float round eq ne lt le gt ge neg pos abs invert "
+    "add sub mul matmul truediv floordiv mod divmod pow lshift rshift and or xor "
+    "radd rsub rmul rmatmul rtruediv rfloordiv rmod rdivmod rpow rlshift rrshift rand ror rxor"
+).split():
+    setattr(_Undecided, f"__{_operator}__", _Undecided._use)
 
 
 def _names_bound(node):
@@ -1065,6 +1068,11 @@ def test_a_private_zoo_helper_is_answered_only_where_its_source_settles_the_answ
     }
 
 
+def _enter(scope):
+    with scope:
+        pass
+
+
 @pytest.mark.parametrize(
     "use",
     [
@@ -1078,6 +1086,11 @@ def test_a_private_zoo_helper_is_answered_only_where_its_source_settles_the_answ
         lambda x: isinstance(3, x),
         lambda x: x["key"],
         lambda x: list(x),
+        lambda x: _enter(x),
+        lambda x: issubclass(int, x),
+        lambda x: 1 | x,
+        lambda x: -x,
+        lambda x: {}.get(x),
     ],
 )
 def test_a_zoo_name_without_an_answer_imports_but_no_use_of_it_goes_unseen(use):
