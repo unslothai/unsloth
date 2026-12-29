@@ -245,3 +245,26 @@ def test_a_builder_failure_answers_503_without_its_text(client, monkeypatch):
     assert response.status_code == 503
     assert "Unsloth Studio could not list image and video models right now." in response.text
     assert "exploded" not in response.text
+
+
+def test_every_listed_model_passes_the_check_of_its_load(selectable, monkeypatch):
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.video import VideoBackend
+
+    # On a PC with an NVIDIA card and every library in place, no row may be refused.
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "1")
+    monkeypatch.setattr(diffusion_families, "family_pipeline_available", lambda _fam: True)
+    backends = {"image": DiffusionBackend(), "video": VideoBackend()}
+    refused = {}
+    for row in _rows():
+        file = (
+            "minimax_h3_fl2va-Q4_K_M.gguf" if row["family"] == "minimax-h3" else "model-Q4_K_M.gguf"
+        )
+        gguf = {"gguf_filename": file} if row["id"].endswith("-GGUF") else {}
+        kind = "gguf" if gguf else "pipeline"
+        try:
+            fam = backends[row["kind"]].validate_load_request(row["id"], model_kind = kind, **gguf)
+            assert fam.name == row["family"]
+        except Exception as exc:  # noqa: BLE001 - every wrong row in one run
+            refused[row["id"]] = str(exc)
+    assert refused == {}
