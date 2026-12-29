@@ -57,25 +57,41 @@ def _has_offloaded(model):
     return any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m))
 
 
-def refuse_training_offloaded_weights(model):
+def _runs_on_its_tied_half(hook, key, weight):
+    """accelerate runs a weight in RAM on its tied half where that one is on the GPU, so its gradient is kept."""
+    tied = getattr(hook, "tied_params_map", None) or {}
+    # Reading weights_map can load from disk, so only for a weight that can be tied.
+    if not any(half.shape == weight.shape for halves in tied.values() for half in halves.values()):
+        return False
+    value = hook.weights_map.get(key)
+    if value is None or value is not hook.weights_map.get(key):
+        return False  # each read from disk is a new tensor, whose address says nothing
+    halves = tied.get(value.data_ptr(), {})
+    device = torch.empty(0, device = hook.execution_device).device
+    return any(half.requires_grad and half.device == device for half in halves.values())
+
+
+def refuse_training_offloaded_weights(model, optimizer = None):
     """Each forward runs on a temporary copy of an offloaded weight, so its gradient is lost and it never changes."""
     if os.environ.get("UNSLOTH_REFUSE_OFFLOADED_TRAINING", "1") == "0":
         return
+    groups = getattr(optimizer, "param_groups", None)
+    if groups and not any(p.is_meta for group in groups for p in group["params"]):
+        return  # the caller's optimizer leaves the offloaded weights out
     names = [
         f"{name}.{key}" if name else key
         for name, module in model.named_modules()
-        if any(_is_offloading(hook) for hook in _hooks_of(module))
+        for hook in filter(_is_offloading, _hooks_of(module))
         for key, weight in module.named_parameters(recurse = False)
-        if weight.requires_grad and weight.is_meta
+        if weight.requires_grad and not _runs_on_its_tied_half(hook, key, weight)
     ]
     if not names:
         return
     more = f" and {len(names) - 3} more" if len(names) > 3 else ""
     raise ValueError(
-        "Unsloth: these weights are set to train, but the device_map keeps them in system RAM or on disk, "
-        f"where training cannot change them: {', '.join(names[:3])}{more}. Keep them on the GPU (device_map, "
-        "max_memory, or a smaller model), train with LoRA, which also works for offloaded layers, or freeze "
-        "them with requires_grad_(False) to train only the rest."
+        "Unsloth: the device_map keeps these weights in system RAM or on disk, where training cannot change "
+        f"them: {', '.join(names[:3])}{more}. Keep them on the GPU (device_map, max_memory or a smaller model), "
+        "train with LoRA, which works on offloaded layers, or freeze them with requires_grad_(False)."
     )
 
 

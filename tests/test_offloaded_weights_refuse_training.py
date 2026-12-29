@@ -16,7 +16,7 @@ from accelerate.utils import OffloadedWeightsLoader, offload_state_dict
 import unsloth  # noqa: F401
 
 
-def _tiny():
+def _tiny(tied = False):
     torch.manual_seed(0)
     return transformers.LlamaForCausalLM(
         transformers.LlamaConfig(
@@ -27,7 +27,7 @@ def _tiny():
             num_attention_heads = 4,
             num_key_value_heads = 2,
             max_position_embeddings = 64,
-            tie_word_embeddings = False,
+            tie_word_embeddings = tied,
         )
     )
 
@@ -52,7 +52,34 @@ def _offload(
     assert all(p.is_meta for p in module.parameters())
 
 
-def _trainer(model, folder):
+def _tied_model_with_offloaded_head(folder = None):
+    """As accelerate dispatches it: the head's hook knows the live embedding by the pointer of the copy in RAM."""
+    model = _tiny(tied = True)
+    live = model.model.embed_tokens.weight
+    host = live.detach().clone()
+    if folder is not None:
+        offload_state_dict(str(folder), {"weight": host})
+        weights = OffloadedWeightsLoader(save_folder = str(folder))
+    else:
+        weights = OffloadedWeightsLoader(state_dict = {"weight": host})
+    model.hf_device_map = {"": "cpu", "lm_head": "cpu" if folder is None else "disk"}
+    model.is_parallelizable = model.model_parallel = True
+    hooks.attach_align_device_hook(
+        model.lm_head,
+        execution_device = "cpu",
+        offload = True,
+        weights_map = weights,
+        tied_params_map = {host.data_ptr(): {"cpu": live}},
+    )
+    model.lm_head.weight = live
+    return model
+
+
+def _trainer(
+    model,
+    folder,
+    optimizer = None,
+):
     rows = [{"input_ids": [1, 2, 3, 4], "labels": [1, 2, 3, 4]}] * 4
     args = transformers.TrainingArguments(
         output_dir = str(folder / "out"),
@@ -62,7 +89,13 @@ def _trainer(model, folder):
         report_to = "none",
         save_strategy = "no",
     )
-    return transformers.Trainer(model = model, args = args, train_dataset = rows, eval_dataset = rows)
+    return transformers.Trainer(
+        model = model,
+        args = args,
+        train_dataset = rows,
+        eval_dataset = rows,
+        optimizers = (optimizer, None),
+    )
 
 
 @pytest.mark.parametrize("place", ["ram", "disk"])
@@ -74,6 +107,53 @@ def test_training_an_offloaded_layer_is_refused(place, tmp_path):
     assert trainer.evaluate()["eval_loss"] > 0
     with pytest.raises(ValueError, match = r"model\.layers\.1\..* and \d+ more"):
         trainer.train()
+
+
+@pytest.mark.parametrize("before", ["evaluate", "train"])
+def test_a_tied_head_in_ram_trains_on_the_live_embedding(before, tmp_path):
+    results = []
+    for model in (_tiny(tied = True), _tied_model_with_offloaded_head()):
+        trainer = _trainer(model, tmp_path)
+        getattr(trainer, before)()
+        trainer.train()
+        results.append(model.model.embed_tokens.weight.detach().clone())
+    assert torch.equal(*results)
+
+
+def test_training_a_tied_head_on_disk_is_refused(tmp_path):
+    model = _tied_model_with_offloaded_head(tmp_path / "weights")
+    with pytest.raises(ValueError, match = r"cannot change them: lm_head\.weight\."):
+        _trainer(model, tmp_path).train()
+
+
+def test_only_the_weights_of_the_callers_optimizer_count(tmp_path):
+    model = _tiny()
+    _offload(model, model.model.layers[1])
+    loaded = [p for p in model.parameters() if not p.is_meta]
+    before = loaded[0].detach().clone()
+    _trainer(model, tmp_path, torch.optim.AdamW(loaded, lr = 1e-2)).train()
+    assert not torch.equal(before, loaded[0].detach())
+    with pytest.raises(ValueError, match = "device_map keeps"):
+        _trainer(model, tmp_path, torch.optim.AdamW(model.parameters())).train()
+
+
+def test_a_second_offloaded_model_is_not_refused(tmp_path):
+    trainer = _trainer(_tiny(), tmp_path)
+    trainer.ref_model = _tiny()
+    _offload(trainer.ref_model, trainer.ref_model.model)
+    assert all(p.requires_grad for p in trainer.ref_model.parameters())
+    trainer.train()
+
+
+def test_ppo_with_its_own_train_is_refused(tmp_path):
+    trl = pytest.importorskip("trl")
+    if not hasattr(trl, "PPOTrainer"):
+        pytest.skip("this TRL has no PPOTrainer")
+    trainer = object.__new__(trl.PPOTrainer)
+    trainer.model = _tiny()
+    _offload(trainer.model, trainer.model.model.layers[1])
+    with pytest.raises(ValueError, match = "device_map keeps"):
+        type(trainer).train(trainer)
 
 
 def test_the_switch_turns_it_off(tmp_path, monkeypatch):

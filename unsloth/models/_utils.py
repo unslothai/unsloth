@@ -5271,7 +5271,7 @@ def _trainer_marking_wrapper(original, when):
             _mark_trainer_models(self)
             if isinstance(getattr(self, "model", None), torch.nn.Module):
                 from ._accelerate_onload import refuse_training_offloaded_weights
-                refuse_training_offloaded_weights(self.model)
+                refuse_training_offloaded_weights(self.model, getattr(self, "optimizer", None))
         output = original(self, *args, **kwargs)
         if when == "after":
             _mark_trainer_models(self)
