@@ -77,11 +77,11 @@ type OpenedChat = {
   onDevice: string[];
   loading: boolean;
   npuModels?: { model_path: string; downloaded: boolean }[] | null;
-  npuUnsupported?: boolean;
+  npuStatus?: { supported: boolean; ready: boolean; state: string };
 };
 
 function openedChat(first: OpenedChat, served = "", modelId = LOCAL) {
-  const effects = slice("useEffect(() => {\n    leaveConnectedModelRef.current = (own)", "\n\n  const inventoryRefreshStartedRef");
+  const effects = slice("const npuUnavailable =", "\n\n  const inventoryRefreshStartedRef");
   const store = { params: { checkpoint: CLOUD }, loadedModels: [], clearCheckpoint: () => (store.params.checkpoint = "") };
   const picks = { current: 0 };
   const seen: { deps: unknown[]; stop?: () => void }[] = [];
@@ -94,7 +94,7 @@ function openedChat(first: OpenedChat, served = "", modelId = LOCAL) {
     picksAtOpenRef: { current: 0 },
     userPickCountRef: picks,
   };
-  const render = async ({ listed, onDevice, loading, npuModels = null, npuUnsupported = false }: OpenedChat) => {
+  const render = async ({ listed, onDevice, loading, npuModels = null, npuStatus }: OpenedChat) => {
     if (onDevice.join() !== [...ids].join()) ids = new Set(onDevice);
     slot = 0;
     const scope = {
@@ -111,7 +111,7 @@ function openedChat(first: OpenedChat, served = "", modelId = LOCAL) {
       isExternalModelId: (id: string) => id.startsWith("external::"),
       isNpuModelId: (id: string) => id.startsWith("lemonade:"),
       npuModels,
-      npuUnsupported,
+      npuStatus,
       chatModelLoadedTarget,
       chatModelSelectableId,
       resolveChatModelSwitchTarget,
@@ -149,9 +149,16 @@ test("a changed NPU listing alone restores the connection unless the user picked
   const gone = { ...lists, npuModels: [{ model_path: id, downloaded: false }] };
   assert.equal(await openedChat(gone, "", id).opened, CLOUD);
   assert.equal(await openedChat({ ...lists, npuModels: [] }, "", id).opened, CLOUD);
-  const imported = openedChat(lists, "", id);
-  assert.equal(await imported.opened, "");
-  assert.equal(await imported.render({ ...lists, npuUnsupported: true }), CLOUD);
+  for (const [supported, state] of [[false, "idle"], [true, "idle"], [true, "failed"]] as const) {
+    const imported = openedChat(lists, "", id);
+    assert.equal(await imported.opened, "");
+    const npuStatus = { supported, state, ready: false };
+    if (supported) {
+      assert.equal(await imported.render({ ...lists, npuStatus: { ...npuStatus, state: "validating" } }), "");
+    }
+    assert.equal(await imported.render({ ...lists, npuStatus }), CLOUD);
+    assert.equal(await imported.render({ ...lists, npuStatus: { supported: true, state: "idle", ready: true } }), "");
+  }
   for (const npuModels of [null, present]) {
     const chat = openedChat({ ...lists, npuModels }, "", id);
     assert.equal(await chat.opened, "");
