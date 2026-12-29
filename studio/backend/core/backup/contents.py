@@ -40,7 +40,6 @@ _CLUTTER = {".DS_Store", "Thumbs.db", "desktop.ini"}
 _WINDOWS_RESERVED = re.compile(
     r'[<>:"|?*\x00-\x1f]|[. ]$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)', re.IGNORECASE
 )
-# Packages are built for one system, so a restored skill installs its own again.
 _PACKAGES = {"node_modules", "__pycache__"}
 _SIGN_IN_FILE = re.compile(
     r"(auth|client_secret.*|cookies?|(application_default_)?credentials?|secrets?|token)\.json"
@@ -148,7 +147,6 @@ def owner_folders(include_media: bool) -> dict[str, Path]:
     return {name: run_as(OWNER, _now, kind) or studio_root() / name for name, kind in kinds.items()}
 
 
-# The owner's skills folder where other programs use it too, so a restore only adds to it.
 def shared_skills(root: Path) -> Optional[Path]:
     from core.inference.skills import owner_skills_root
     try:
@@ -158,7 +156,6 @@ def shared_skills(root: Path) -> Optional[Path]:
         return None
 
 
-# Hidden files stay out of a skill's own export too.
 def left_out(entry: os.DirEntry) -> bool:
     name = entry.name
     if entry.is_symlink() or name.startswith(".") or name in _PACKAGES:
@@ -196,7 +193,7 @@ def _walk(
     try:
         entries = sorted(os.scandir(folder), key = lambda entry: entry.name)
         if skill:
-            # Windows and Mac take Notes and notes for one name: the last one stays, SKILL.md always.
+            # Keep SKILL.md on case-insensitive destinations.
             entries.sort(key = lambda entry: entry.name == "SKILL.md")
             entries = {e.name.casefold(): e for e in entries if not left_out(e)}.values()
     except (FileNotFoundError, NotADirectoryError):
@@ -242,13 +239,21 @@ def is_junction(entry: os.DirEntry) -> bool:
     return bool(check and check())
 
 
-def sources(root: Path, account_ids: list[str], include_media: bool) -> Iterator[Source]:
+def sources(
+    root: Path,
+    account_ids: list[str],
+    include_media: bool,
+    *,
+    include_skills: bool = True,
+) -> Iterator[Source]:
     from utils.paths.path_utils import is_path_within
 
     moved = owner_folders(include_media)
-    if (skills := shared_skills(root)) is not None:
+    if include_skills and (skills := shared_skills(root)) is not None:
         moved["skills"] = skills
     names = item_names(include_media)
+    if not include_skills:
+        names = tuple(name for name in names if name != "skills")
     for account_id in (None, *account_ids):
         prefix = account_prefix(account_id)
         workspace = root / prefix

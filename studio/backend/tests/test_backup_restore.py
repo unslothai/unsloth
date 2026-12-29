@@ -288,18 +288,24 @@ def test_skills_come_back_on_another_computer(root, tmp_path, monkeypatch, from_
 def test_a_restore_changes_no_skill_that_is_there(root):
     _setting("x")
     skills.create_skill("edited", "Old.", "Old text.")
+    skills.create_skill("local", "Old.", "Old text.")
+    skills.set_skill_enabled("local", False)
     skills.create_skill("deleted", "Old.", "Old text.")
     made = _back_up(root)
     skills.update_skill("edited", "New.", "New text.")
+    skills.set_skill_enabled("edited", False)
+    skills.set_skill_enabled("local", True)
     skills.delete_skill("deleted")
     shared = _skills_folder()
     (shared / "empty").mkdir()
     before = _files(shared)
+    settings = _personal()
     restore.stage(made)
     assert _restart()["ok"]
     after = _files(shared)
     assert before.items() <= after.items()
     assert set(after) - set(before) == {"deleted/SKILL.md"}
+    assert _personal() == {**settings, "deleted": True}
 
 
 def _layout(root, monkeypatch, layout):
@@ -360,7 +366,6 @@ def test_no_sign_in_of_a_skill_is_in_a_backup(root, tmp_path, monkeypatch, layou
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason = "needs links")
 @pytest.mark.parametrize("layout", ["docker", "managed"])
 def test_what_a_backup_leaves_out_of_a_skill_stays_when_it_is_restored(
     root, tmp_path, monkeypatch, layout
@@ -380,13 +385,16 @@ def test_what_a_backup_leaves_out_of_a_skill_stays_when_it_is_restored(
     _write(folder / "mine/added/notes.md", b"new")
     for name in (*stays, "mine/SKILL.md", "later/SKILL.md", "later/.env"):
         _write(folder / name, b"new")
-    (folder / "linked").symlink_to(_write(tmp_path / "linked/SKILL.md", b"x").parent)
+    if os.name != "nt":
+        (folder / "linked").symlink_to(_write(tmp_path / "linked/SKILL.md", b"x").parent)
     restore.stage(made)
     result = _restart()
     assert result["ok"]
     assert (folder / "mine/SKILL.md").read_bytes() == b"old"
     assert all((folder / name).read_bytes() == b"new" for name in stays)
-    assert (folder / "linked").is_symlink() and not (folder / "later").exists()
+    if os.name != "nt":
+        assert (folder / "linked").is_symlink()
+    assert not (folder / "later").exists()
     assert not (folder / "mine/added").exists()
     kept = Path(result["previous_data"]) / folder.relative_to(root)
     assert (kept / "mine/SKILL.md").read_bytes() == b"new" and (kept / "later/.env").exists()
@@ -443,7 +451,7 @@ def test_a_skill_with_names_other_systems_refuse_does_not_spoil_the_backup(root)
     _setting("x")
     shared = _skills_folder()
     if (_write(shared / "Notes/SKILL.md", b"upper").parent.parent / "notes").exists():
-        pytest.skip("names here ignore case")
+        pytest.skip(reason = "Case-insensitive filesystems cannot store both Notes and notes")
     names = ("notes/SKILL.md", "notes/skill.md", "notes/aux.js", "notes/a:b", "notes/end.")
     for name in names:
         _write(shared / name, b"lower")
@@ -504,7 +512,7 @@ def test_a_skill_that_cannot_be_added_is_named_and_the_rest_is_restored(
         shared.parent.write_text("in the way")
     elif problem == "link":
         if os.name == "nt":
-            pytest.skip("needs links")
+            pytest.skip(reason = "Windows symlinks require developer mode or elevated privileges")
         _write(tmp_path / "dotfiles/theirs/SKILL.md", b"x")
         shared.parent.mkdir()
         shared.symlink_to(tmp_path / "dotfiles")

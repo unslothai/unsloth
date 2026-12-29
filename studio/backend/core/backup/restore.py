@@ -305,14 +305,13 @@ def _keep_left_out(
     for entry in entries:
         place = restored / entry.name
         if not contents.left_out(entry):
-            # A folder with only left out files is not in the backup.
             wanted = place.is_dir() or (in_skill and not os.path.lexists(place))
             if wanted and entry.is_dir() and not contents.is_junction(entry):
                 _keep_left_out(Path(entry.path), place, staged, in_skill = True)
             continue
         if os.path.lexists(place):
             continue
-        # Copied aside first: after a crash, the next start takes what is in place for complete.
+        # Recovery treats an existing destination as complete.
         copy = staged / uuid.uuid4().hex
         try:
             if entry.is_dir(follow_symlinks = False):
@@ -383,9 +382,7 @@ class _Swap:
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
                     _keep_current_settings(conn, current, media)
                 _fold_log(current)
-            self._keep_switched_off(contents.account_prefix(account_id))
-            if not self._replaces_skills(account_id):
-                names.remove(contents.account_prefix(account_id) + "skills")
+            self._plan_skills(contents.account_prefix(account_id), names)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
         while os.path.lexists(self.root / kept):
@@ -404,27 +401,31 @@ class _Swap:
             new = [name for name in names if os.path.lexists(self.staged / name)],
         )
 
-    def _keep_switched_off(self, prefix: str) -> None:
-        name = prefix + "skill-overrides.json"
-        restored, folder = _switches(self.staged / name), self.staged / prefix / "skills"
-        off = {
-            skill: False
-            for skill, on in _switches(self.root / name).items()
-            if on is False and skill not in restored and not (folder / skill).is_dir()
-        }
-        if off:
-            _write_json(self.staged / name, {**restored, **off})
-
-    def _replaces_skills(self, account_id: Optional[str]) -> bool:
-        name = contents.account_prefix(account_id) + "skills"
-        # A backup without skills can come from a version that did not find them.
-        if not (self.staged / name).is_dir():
-            return False
-        if account_id is None and contents.shared_skills(self.root) is not None:
-            return False
-        if (self.root / name).is_dir():
-            _keep_left_out(self.root / name, self.staged / name, self.staged)
-        return True
+    def _plan_skills(self, prefix: str, names: list[str]) -> None:
+        name = prefix + "skills"
+        folder = self.staged / name
+        shared = None if prefix else contents.shared_skills(self.root)
+        switches = prefix + "skill-overrides.json"
+        current, saved = _switches(self.root / switches), _switches(self.staged / switches)
+        merged = saved.copy()
+        for skill, on in current.items():
+            if on is False and skill not in saved and not (folder / skill).is_dir():
+                merged[skill] = False
+        if not folder.is_dir():
+            names.remove(name)
+        elif shared is not None:
+            names.remove(name)
+            for skill in folder.iterdir():
+                if not os.path.lexists(shared / skill.name):
+                    continue
+                if skill.name in current:
+                    merged[skill.name] = current[skill.name]
+                else:
+                    merged.pop(skill.name, None)
+        elif (self.root / name).is_dir():
+            _keep_left_out(self.root / name, folder, self.staged)
+        if merged != saved:
+            _write_json(self.staged / switches, merged)
 
     def _set_aside(self, name: str, *, old_may_remain: bool) -> None:
         for part in _with_sidecars(name):
@@ -467,7 +468,6 @@ class _Swap:
             if skill.name.startswith(".") or not skill.is_dir() or os.path.lexists(place):
                 continue
             try:
-                # Studio never writes through a linked skills folder.
                 if _agents_root_linked(None):
                     raise OSError(f"{folder} is a link")
                 folder.mkdir(mode = 0o700, parents = True, exist_ok = True)

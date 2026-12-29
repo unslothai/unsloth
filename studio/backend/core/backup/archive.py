@@ -264,11 +264,9 @@ def create(
                         path.unlink()
                 if missing:
                     raise BackupError("The file history changed during backup. Try again.")
-                # Other programs write to skills too, and that must not stop a backup of the chats.
-                before, after = (
-                    (s for s in found if not s.database and not contents.is_skill(s.name))
-                    for found in (sources, contents.sources(root, account_ids, include_media))
-                )
+                before = (s for s in sources if not s.database and not contents.is_skill(s.name))
+                current = contents.sources(root, account_ids, include_media, include_skills = False)
+                after = (s for s in current if not s.database)
                 if any(a != b for a, b in zip_longest(before, after)):
                     raise BackupError(_CHANGED)
                 manifest = {
