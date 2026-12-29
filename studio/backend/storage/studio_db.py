@@ -6502,6 +6502,113 @@ def list_chat_messages(thread_id: str) -> list[dict]:
         conn.close()
 
 
+_MESSAGE_COLUMNS = (
+    "parent_id",
+    "role",
+    "created_at",
+    "content_json",
+    "attachments_json",
+    "metadata_json",
+)
+
+
+def _message_digest(row: sqlite3.Row) -> str:
+    """Changes with anything _chat_message_from_row returns."""
+    digest = hashlib.blake2b(digest_size = 12)
+    for column in _MESSAGE_COLUMNS:
+        value = row[column]
+        text = b"" if value is None else str(value).encode("utf-8", "surrogatepass")
+        digest.update(b"%d:" % (-1 if value is None else len(text)))
+        digest.update(text)
+    return digest.hexdigest()
+
+
+def _message_bytes(row: sqlite3.Row) -> int:
+    return sum(len(row[column] or "") for column in _MESSAGE_COLUMNS[3:])
+
+
+class ChatMessagesPage(NamedTuple):
+    messages: list[dict]
+    digests: list[str]
+    more: bool
+    revision: int
+    ids: list[str] = []
+
+
+def _chat_revision(conn: sqlite3.Connection, thread_id: str) -> int:
+    row = conn.execute(
+        "SELECT revision FROM chat_history_revisions WHERE scope = ?", (thread_id,)
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def list_chat_messages_page(
+    thread_id: str, after: Optional[str], max_bytes: int
+) -> ChatMessagesPage:
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN")
+        revision = _chat_revision(conn, thread_id)
+        where, values = "thread_id = ?", [thread_id]
+        if after is not None:
+            last = conn.execute(
+                "SELECT created_at FROM chat_messages WHERE thread_id = ? AND id = ?",
+                (thread_id, after),
+            ).fetchone()
+            if last is None:
+                # Deleted since the page before, which moved the revision.
+                return ChatMessagesPage([], [], False, revision)
+            where += " AND (created_at, id) > (?, ?)"
+            values += [last[0], after]
+        messages: list[dict] = []
+        digests: list[str] = []
+        size = 0
+        for row in conn.execute(
+            f"SELECT * FROM chat_messages WHERE {where} ORDER BY created_at ASC, id ASC", values
+        ):
+            size += _message_bytes(row)
+            if messages and size > max_bytes:
+                return ChatMessagesPage(messages, digests, True, revision)
+            messages.append(_chat_message_from_row(row))
+            digests.append(_message_digest(row))
+        return ChatMessagesPage(messages, digests, False, revision)
+    finally:
+        conn.close()
+
+
+def list_chat_messages_changed(
+    thread_id: str, known: Mapping[str, str], max_bytes: int
+) -> ChatMessagesPage:
+    conn = get_connection()
+    try:
+        ids: list[str] = []
+        messages: list[dict] = []
+        digests: list[str] = []
+        size = 0
+        more = False
+        conn.execute("BEGIN")
+        revision = _chat_revision(conn, thread_id)
+        for row in conn.execute(
+            "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+            (thread_id,),
+        ):
+            ids.append(row["id"])
+            if more:
+                continue
+            digest = _message_digest(row)
+            if known.get(row["id"]) == digest:
+                continue
+            size += _message_bytes(row)
+            if messages and size > max_bytes:
+                more = True
+                continue
+            messages.append(_chat_message_from_row(row))
+            digests.append(digest)
+        return ChatMessagesPage(messages, digests, more, revision, ids)
+    finally:
+        conn.close()
+
+
 def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
     conn = get_connection()
     try:

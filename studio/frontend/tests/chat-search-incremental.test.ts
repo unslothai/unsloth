@@ -108,7 +108,7 @@ class Server {
     if (url.startsWith("/api/chat/threads?")) {
       return Response.json({ threads: [...this.threads.values()] });
     }
-    const one = /^\/api\/chat\/threads\/([^/]+)(\/messages)?$/.exec(url);
+    const one = /^\/api\/chat\/threads\/([^/]+)(\/messages)?(?:\?pageBytes=\d+)?$/.exec(url);
     if (one) {
       const thread = this.threads.get(decodeURIComponent(one[1]));
       if (!thread) return Response.json({}, { status: 404 });
