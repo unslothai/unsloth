@@ -531,12 +531,21 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
+def h3_visible_cards(*, no_context: bool = True) -> list[dict[str, Any]]:
+    """Without PyTorch the hardware reading lists no card, so the NVIDIA cards come from nvidia-smi."""
+    from .diffusion_device import torchless_cuda_cards
+
+    cards = torchless_cuda_cards()
+    if cards is None:
+        from utils.hardware import get_visible_gpu_utilization
+        return get_visible_gpu_utilization(no_context = no_context).get("devices", [])
+    return [{**card, "vram_total_gb": card.get("memory_total_gb")} for card in cards]
+
+
 def _h3_gguf_fits_a_gpu() -> bool:
     """Auto renders from a GPU that holds the whole default GGUF pair, and needs no RAM for it."""
     try:
-        from utils.hardware import get_visible_gpu_utilization
-
-        devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+        devices = h3_visible_cards()
         need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + H3_NATIVE_VAE_PAIR_BYTES
         return any(float(d.get("vram_total_gb") or 0) * 1024**3 >= need for d in devices)
     except Exception:  # noqa: BLE001 - unreadable: judge by RAM alone
