@@ -5977,7 +5977,6 @@ def _wait_or_pause_bg_compile(
     # Group offload keeps the wait: an aborted forward would leave a block group on the card.
     if getattr(bg, "stopped", False) or (
         lora_beside
-        and bg.yields()
         and getattr(state, "offload_policy", OFFLOAD_NONE) in (OFFLOAD_NONE, OFFLOAD_MODEL)
     ):
         waited = bg.stop(cancel)

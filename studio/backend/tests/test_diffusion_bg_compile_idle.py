@@ -436,20 +436,28 @@ def test_only_a_lora_that_runs_uncompiled_ends_the_compile(yields, policy, lora_
     state = SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = policy)
     loras = [("a/lora", 1.0)]
     assert d._wait_or_pause_bg_compile(fake, state, loras, threading.Event(), lora_beside) is None
-    ends = stopped or (lora_beside and yields and policy != "group")
+    ends = stopped or (lora_beside and policy != "group")
     assert fake.calls == [("stop",) if ends else ("wait",)]
 
 
+@pytest.mark.parametrize("unet", [True, False])
 @pytest.mark.parametrize("idle", [True, False])
 @pytest.mark.parametrize("held", [False, True])
-def test_a_stop_takes_one_block_and_the_next_compile_ends_the_rest(monkeypatch, held, idle):
-    net, job, _state = _fake_job(monkeypatch, None, n = 6, compile_s = 0.4)
+def test_a_lora_waits_for_one_block_and_the_next_compile_ends_the_rest(
+    monkeypatch, held, idle, unet
+):
+    from core.inference import diffusion as d
+
+    net, job, state = _fake_job(monkeypatch, None, n = 6, compile_s = 0.4)
+    net._unsloth_bg_yield = unet  # only a U-Net parks between its blocks
     job.idle = idle
     if held:
         job.pause()
     else:
         job.finish(cancel = SimpleNamespace(is_set = lambda: bool(net.compiled_blocks)))
-    waited = job.stop()
+    t0 = time.perf_counter()
+    d._wait_or_pause_bg_compile(job, state, [("a/lora", 1.0)], threading.Event(), True)
+    waited = time.perf_counter() - t0
     assert waited < 1.2 and not job.compiling() and job.state == "failed" and job.stopped
     done = set(net.compiled_blocks)
     assert len(done) < 4

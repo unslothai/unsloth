@@ -1789,6 +1789,10 @@ class BackgroundCompile:
                 self._last_yield = end
 
     def _yield_point(self) -> None:
+        if self.stopped:
+            raise _Closed()
+        if not self.yields():
+            return  # a transformer never parks between its blocks, it is frozen instead
         self.yield_points += 1
         if self._closed.is_set():
             raise _Closed()
@@ -2011,7 +2015,7 @@ class BackgroundCompile:
     def _run(self) -> None:
         t0 = time.perf_counter()
         token = _NO_CAPTURE.set(True)
-        _ACTIVE.set(self if self.yields() else None)
+        _ACTIVE.set(self)
         self._tid = threading.get_ident()
         try:
             import torch
