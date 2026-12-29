@@ -12,6 +12,8 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
+import idna
+
 from utils import network_firewall
 
 _DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -29,6 +31,8 @@ def named_sites(text: str) -> set[str]:
     sites = set()
     for token in _SITE_SEPARATOR.split(text):
         token = token.rstrip(".!?。")
+        while len(token) > 2 and token[0] in "*_~" and token[-1] == token[0]:
+            token = token[1:-1]
         if not any(dot in token for dot in ".。．｡"):
             continue
         try:
@@ -74,7 +78,9 @@ def _normalize_domain(value: Any) -> str:
     ):
         raise ValueError("Non-canonical numeric IP hostnames are not allowed")
     try:
-        ascii_domain = domain.encode("idna").decode("ascii").lower()
+        ascii_domain = domain
+        if not domain.isascii():
+            ascii_domain = idna.encode(domain.replace("\u00ad", ""), uts46 = True).decode("ascii")
     except UnicodeError as exc:
         raise ValueError(f"Invalid website domain: {value!r}") from exc
     if len(ascii_domain) > 253 or not all(

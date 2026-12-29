@@ -186,18 +186,23 @@ def test_a_link_in_the_message_is_read(web, monkeypatch, typed):
     ]
 
 
-def test_a_site_named_without_a_link_is_read(web, monkeypatch):
-    _say("What does other.test say about survey tools?")
+@pytest.mark.parametrize("site", ["other.test", "**other.test**", "_other.test_"])
+def test_a_site_named_without_a_link_is_read(web, monkeypatch, site):
+    _say(f"What does {site} say about survey tools?", metadata = {"typedSites": ["other.test"]})
     _start()
     _work(monkeypatch, READ_OTHER)
     assert web.opened == ["other.test"]
 
 
-def test_a_link_in_another_script_is_read(web, monkeypatch):
-    _say("Was steht auf https://www.bücher.example/liste?")
-    _start("Was steht auf https://www.bücher.example/liste?")
+@pytest.mark.parametrize(
+    "site, mark", [("bücher.example", "xn--bcher-kva.example"), ("straße.de", "xn--strae-oqa.de")]
+)
+def test_a_link_in_another_script_is_read(web, monkeypatch, site, mark):
+    question = f"Was steht auf https://www.{site}/liste?"
+    _say(question, metadata = {"typedSites": [mark]})
+    _start(question)
     _work(monkeypatch)
-    assert web.opened == ["www.xn--bcher-kva.example"]
+    assert web.opened == ["www." + mark]
 
 
 def test_a_redirect_from_an_international_name_needs_its_own_approval(web, monkeypatch):
