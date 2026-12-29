@@ -75,24 +75,24 @@ test("short ones are decoded, and a clip that says its length may be large", asy
   assert.deepEqual((await read(song, null)).did, ["download", "decode"]);
 });
 
+const stubbed = (own: Record<string, unknown>) =>
+  new Proxy(own, { has: () => true, get: (from, name) => from[String(name)] ?? {} });
+
 async function player(item: Item, outline = true) {
   const { did, records, full } = sounds(item, 40, outline);
-  const { useTrackSound } = loadWithStubs<{
+  const simple = loadWithStubs<{
     useTrackSound: (track: object, item: unknown) => Sound.RecordSound | null;
   }>(
     new URL("../src/features/audio/simple/player.tsx", import.meta.url),
-    new Proxy({ react, "react/jsx-runtime": jsxRuntime, "../records/record-sound": records } as Record<string, unknown>, {
-      has: () => true,
-      get: (from, name) => from[String(name)] ?? {},
-    }),
+    stubbed({ react, "react/jsx-runtime": jsxRuntime, "../records/record-sound": records }),
   );
   let sound: Sound.RecordSound | null = null;
   const drawn = open(() => {
-    sound = useTrackSound({ id: item.id }, full);
+    sound = simple.useTrackSound({ id: item.id }, full);
     return null;
   });
   await drawn.settle();
-  return { did, sound: sound as Sound.RecordSound | null };
+  return { did, sound: sound as Sound.RecordSound | null, records, full, simple };
 }
 
 test("the player draws the outline and downloads the clip only without one", async () => {
@@ -106,4 +106,34 @@ test("the player draws the outline and downloads the clip only without one", asy
 
 test("a clip whose length nobody stored still says it in the player", async () => {
   assert.equal((await player({ id: "upload:note", sizeBytes: MB })).sound?.seconds, 3601);
+});
+
+test("the small player of the other pages reads the outline only, too", async () => {
+  const { did, records, full, simple } = await player({ id: "audio:song", sizeBytes: 50 * MB, media: { durationS: 240 } });
+  const { default: NowPlaying } = loadWithStubs<{ default: () => unknown }>(
+    new URL("../src/features/audio/records/now-playing.tsx", import.meta.url),
+    stubbed({
+      react: { ...react, useLayoutEffect: () => undefined },
+      "react/jsx-runtime": jsxRuntime,
+      "@tanstack/react-router": { useNavigate: () => undefined, useRouterState: () => "/library" },
+      "@/components/clear-corner-cards": { ClearCornerCards: "ClearCornerCards" },
+      "@/features/library/audio-playback": { usePlayback: () => ({ track: { id: "audio:song", item: full } }) },
+      "@/features/library/store": { useLibraryStore: () => [full] },
+      "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
+      "../components/waveform-peaks": { formatSeconds: String },
+      "./clock": { useClock: () => 0, useGoneAfterEnd: () => false },
+      "./use-record": {
+        recordTitle: () => "Song",
+        useRecord: () => ({ title: "Song", length: records.useItemSounds([full])[0]?.seconds }),
+      },
+      "../simple/clip-list": { ClipArt: "ClipArt" },
+      "../simple/look": { PlayMark: "PlayMark", SmallButton: "SmallButton", scaled: String },
+      "../simple/player": simple,
+      "../simple/wave": { Wave: "Wave" },
+    }),
+  );
+  const drawn = open(NowPlaying);
+  await drawn.settle();
+  assert.equal(drawn.find("Wave")[0].props.length, 240);
+  assert.deepEqual(did, ["outline"]);
 });
