@@ -64,6 +64,7 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
+from .diffusion_rocm_discrete import rocm_discrete_streams_int8
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
 from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
@@ -15816,6 +15817,7 @@ class DiffusionBackend:
                         else:
                             # Re-plan against the quantised steady size; the build peak remains bf16.
                             bf16_plan = plan
+                            streams_int8 = False
                             if plan.offload_policy != OFFLOAD_NONE:
                                 preview_scheme = native_scheme or select_transformer_quant_scheme(
                                     target,
@@ -15848,10 +15850,16 @@ class DiffusionBackend:
                                         ),
                                         text_encoder_quant = text_encoder_quant,
                                     )
+                                    streams_int8 = (
+                                        rdna_explicit_int8 is not None
+                                        and not plan_keeps_transformer_resident(replanned)
+                                        and rocm_discrete_streams_int8(fam, target, replanned)
+                                    )
                                     placed = (
                                         (
                                             replanned
-                                            if plan_keeps_transformer_resident(replanned)
+                                            if streams_int8
+                                            or plan_keeps_transformer_resident(replanned)
                                             else None
                                         )
                                         if native_scheme is not None
@@ -15886,7 +15894,11 @@ class DiffusionBackend:
                                     plan.offload_policy,
                                 )
                             inplace_decline = None
-                            if rdna_explicit_int8 is not None and not keeps_resident:
+                            if (
+                                rdna_explicit_int8 is not None
+                                and not keeps_resident
+                                and not streams_int8
+                            ):
                                 # The RDNA explicit int8 path is measured resident only; offloaded int8 keeps eager weight-only.
                                 rdna_explicit_int8 = None
                             if native_resident_hit and not keeps_resident:
@@ -15902,7 +15914,11 @@ class DiffusionBackend:
                                     f"auto int8 W8A8 on RDNA is resident-only; the '{plan.offload_policy}' "
                                     "offload keeps the bf16 transformer"
                                 )
-                            elif rocm_discrete_auto_int8 is not None and not keeps_resident:
+                            elif (
+                                rocm_discrete_auto_int8 is not None
+                                and not keeps_resident
+                                and not streams_int8
+                            ):
                                 # AUTO keeps bf16 here; its pick stays set so the pinned-precision refusal below still treats it as AUTO's.
                                 native_scheme = None
                                 plan = bf16_plan
