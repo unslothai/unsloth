@@ -614,14 +614,18 @@ def test_auto_with_gpu_needs_no_torch_metadata():
     assert out is True
 
 
-@pytest.mark.parametrize("card", ["timed", "not timed", "older unsloth_zoo"])
+@pytest.mark.parametrize("card", ["timed", "not timed", "older unsloth_zoo", "no vLLM"])
 def test_vllm_gate_and_int8_refusal(card):
     out = run(
         f"""
-        import types
+        import importlib.machinery, types
+        sys.modules["vllm"] = None
+        if {card!r} != "no vLLM":
+            sys.modules["vllm"] = types.ModuleType("vllm")
+            sys.modules["vllm"].__spec__ = importlib.machinery.ModuleSpec("vllm", None)
         nf4 = types.ModuleType("unsloth_zoo.vllm_nf4")
         if {card!r} != "older unsloth_zoo":
-            nf4.serves_without_bitsandbytes = lambda: {card == "timed"}
+            nf4.serves_without_bitsandbytes = lambda: {card in ("timed", "no vLLM")}
         sys.modules["unsloth_zoo"] = types.ModuleType("unsloth_zoo")
         sys.modules["unsloth_zoo.vllm_nf4"] = nf4
         shim.install()
@@ -637,6 +641,9 @@ def test_vllm_gate_and_int8_refusal(card):
             "bnb_config": g("org/model", False, False, False, False, {{"load_in_4bit": True}}),
             "8bit": g("unsloth/Qwen3-0.6B", False, True, False, False, None),
             "8bit_config": g("org/model", False, False, False, False, {{"load_in_8bit": True}}),
+            "8bit_name": g("org/model-bnb-8bit", True, False, False, False, None),
+            "16bit_4bit_name": g("org/model-bnb-4bit", False, False, True, False, None),
+            "full_ft_4bit_name": g("org/model-bnb-4bit", False, False, False, True, None),
             "16bit": g("unsloth/Qwen3-0.6B", True, False, True, False, None),
             "full_ft": g("unsloth/Qwen3-0.6B", True, False, False, True, None),
             "int8": int8,
@@ -649,6 +656,9 @@ def test_vllm_gate_and_int8_refusal(card):
         "bnb_config": card != "timed",
         "8bit": True,
         "8bit_config": True,
+        "8bit_name": True,
+        "16bit_4bit_name": True,
+        "full_ft_4bit_name": True,
         "16bit": False,
         "full_ft": False,
         "int8": "refused",

@@ -629,7 +629,12 @@ def refuse_int8(load_in_8bit):
 
 def _vllm_serves_4bit():
     """vLLM's 4-bit loader is content with the stand-in; its layers need Unsloth's kernels on this card."""
+    import importlib.util
     try:
+        if (
+            importlib.util.find_spec("vllm") is None
+        ):  # Windows: keep the switch to Unsloth inference
+            return False
         from unsloth_zoo.vllm_nf4 import serves_without_bitsandbytes
         return serves_without_bitsandbytes()
     except Exception:  # an older unsloth_zoo beside this unsloth
@@ -650,12 +655,9 @@ def vllm_blocked(
     else:
         four = getattr(config, "load_in_4bit", False)
         eight = getattr(config, "load_in_8bit", False)
-    if load_in_8bit or eight:
+    name = str(model_name).lower()
+    if load_in_8bit or eight or ("bnb" in name and "8bit" in name):
         return True
-    if (
-        four
-        or "bnb" in str(model_name).lower()
-        or (load_in_4bit and not load_in_16bit and not full_finetuning)
-    ):
-        return not _vllm_serves_4bit()
-    return False
+    if load_in_16bit or full_finetuning:
+        return bool(four or "bnb" in name)
+    return bool(four or load_in_4bit or "bnb" in name) and not _vllm_serves_4bit()
