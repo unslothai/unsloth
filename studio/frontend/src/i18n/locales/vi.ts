@@ -9734,6 +9734,7 @@ export const vi = {
       descending: "giảm dần",
       ascending: "tăng dần",
       ariaLabel: "Sắp xếp và lọc: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Sắp xếp và lọc: {sort} {direction}, {format}, chỉ mô hình có bản cập nhật",
     },
     filter: {
       format: "Định dạng",
@@ -9741,6 +9742,7 @@ export const vi = {
       ariaLabelFit: "Bộ lọc: {format}, chỉ mô hình vừa",
       fitOnly: "Chỉ hiện mô hình vừa",
       fitOnlyHint: "Ẩn các mô hình lớn hơn ngân sách bộ nhớ của thiết bị này. Mô hình đã tải xuống vẫn hiển thị.",
+      updatesOnly: "Chỉ hiện mô hình có bản cập nhật",
     },
     search: {
       discover: "Tìm mô hình để tải xuống",
@@ -9842,6 +9844,8 @@ export const vi = {
       noFavoritesHint: "Gắn sao cho một mô hình để giữ nó ở đây.",
       noDevice: "Không có mô hình nào trên thiết bị này",
       noDeviceHint: "Tải xuống mô hình từ Trung tâm mô hình",
+      noUpdates: "Không tìm thấy bản cập nhật",
+      noUpdatesHint: "Các mô hình đã tải xuống được kiểm tra trong nền khi bạn trực tuyến.",
       noModels: "Không có mô hình",
       ggufMlxOnly: "Thiết bị này chỉ chạy mô hình GGUF và MLX.",
       ggufOnly: "Thiết bị này chỉ chạy mô hình GGUF.",

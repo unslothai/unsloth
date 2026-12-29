@@ -9167,6 +9167,7 @@ export const zhCN = {
       descending: "降序",
       ascending: "升序",
       ariaLabel: "排序和筛选：{sort} {direction}，{format}",
+      ariaLabelUpdates: "排序和筛选：{sort} {direction}，{format}，仅有更新的模型",
     },
     filter: {
       format: "格式",
@@ -9174,6 +9175,7 @@ export const zhCN = {
       ariaLabelFit: "筛选：{format}，仅可运行的模型",
       fitOnly: "仅显示可运行的模型",
       fitOnlyHint: "隐藏超出此设备内存预算的模型。已下载的模型仍会显示。",
+      updatesOnly: "仅显示有更新的模型",
     },
     search: {
       discover: "搜索要下载的模型",
@@ -9275,6 +9277,8 @@ export const zhCN = {
       noFavoritesHint: "为模型加星标即可将其保留在这里。",
       noDevice: "此设备上没有模型",
       noDeviceHint: "从模型中心下载模型",
+      noUpdates: "未找到更新",
+      noUpdatesHint: "联网时会在后台检查已下载的模型。",
       noModels: "没有模型",
       ggufMlxOnly: "此设备仅能运行 GGUF 和 MLX 模型。",
       ggufOnly: "此设备仅能运行 GGUF 模型。",

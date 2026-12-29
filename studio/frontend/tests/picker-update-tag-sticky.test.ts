@@ -8,6 +8,7 @@ import {
   applyPickerUpdates,
   createPickerUpdates,
   pickerRowUpdates,
+  rowsWithUpdates,
   storedUpdates,
 } from "../src/components/assistant-ui/composer-model-picker/picker-updates.ts";
 
@@ -107,4 +108,60 @@ test("a folder listing leaves the root weights' verdict, age and failed check to
   assert.deepEqual([quants(), store.canScan(repo)], [[WHOLE_CHECKPOINT, "4-bit"], false]);
   store.record(repo, [folder, { ...root, update_available: false }], store.generation(repo));
   assert.deepEqual(quants(), ["4-bit"]);
+});
+
+test("the updates filter keeps tagged rows in order and drops one once its update starts", () => {
+  const store = createPickerUpdates({ getItem: () => null, setItem: () => undefined });
+  const rows = [
+    { id: "Org/Two-Quants" },
+    { id: "Org/Current" },
+    { id: "Org/Partial", partial: true },
+    { id: "Org/Unchecked" },
+    { id: "Org/One-Quant" },
+  ];
+  const disk = new Map([
+    ["Org/Two-Quants", [q4, q8]],
+    ["Org/Current", [q4]],
+    ["Org/Partial", [q4]],
+    ["Org/Unchecked", [q4]],
+    ["Org/One-Quant", [q8]],
+  ]);
+  const listed = () =>
+    rowsWithUpdates(rows, (row) =>
+      applyPickerUpdates(
+        disk.get(row.id) ?? [],
+        store.getSnapshot().answers.get(`gguf:${row.id.toLowerCase()}`),
+      ),
+    ).map((row) => row.id);
+  const scan = (id: string, stale: string[]) =>
+    store.beginScan(id)?.(
+      (disk.get(id) ?? []).map((v) => ({ ...v, update_available: stale.includes(v.quant) })),
+    );
+
+  assert.deepEqual(listed(), []);
+  scan("Org/One-Quant", ["Q8_0"]);
+  assert.deepEqual(listed(), ["Org/One-Quant"]);
+  scan("Org/Two-Quants", ["Q4_K_M", "Q8_0"]);
+  scan("Org/Current", []);
+  scan("Org/Partial", ["Q4_K_M"]);
+  assert.deepEqual(listed(), ["Org/Two-Quants", "Org/One-Quant"]);
+
+  store.forget("Org/One-Quant", "Q8_0");
+  store.forget("Org/Two-Quants", "Q4_K_M");
+  assert.deepEqual(listed(), ["Org/Two-Quants"]);
+  store.forget("Org/Two-Quants", "Q8_0");
+  assert.deepEqual(listed(), []);
+});
+
+test("the updates filter lists a whole MLX checkpoint by its stored answer", () => {
+  const store = createPickerUpdates({ getItem: () => null, setItem: () => undefined });
+  const rows: { id: string; partial?: boolean }[] = [{ id: repo }, { id: "Org/Other" }];
+  const listed = () =>
+    rowsWithUpdates(rows, (row) =>
+      storedUpdates(store.getSnapshot().answers.get(`gguf:${row.id.toLowerCase()}`)),
+    );
+  store.beginScan(repo)?.([{ quant: WHOLE_CHECKPOINT, downloaded: true, update_available: true }]);
+  assert.deepEqual(listed(), [{ id: repo }]);
+  store.forget(repo, WHOLE_CHECKPOINT);
+  assert.deepEqual(listed(), []);
 });

@@ -1438,6 +1438,30 @@ test("a partial quant beside loadable ones is listed with its delete menu", () =
   );
 });
 
+test("On Device can list only the models whose row shows the Update tag", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  // The tag and the filter read one source, so they cannot disagree.
+  assert.match(picker, /const updateCandidates = hubCached[\s\S]{0,120}: savedUpdatesOf\(row\);/);
+  assert.match(picker, /const updatesFilter = updatesOnly \? savedUpdatesOf : null;/);
+  assert.match(
+    picker,
+    /updatesFilter \? rowsWithUpdates\(inFormat, updatesFilter\) : inFormat,/,
+  );
+  assert.match(picker, /deviceSortDesc,\s+updatesFilter,\s+loadTimes,/);
+  // A dot on the button and its own empty text say why the list is short.
+  assert.match(picker, /\{updatesOnly \|\| deviceFormat !== "all" \? \(/);
+  assert.match(
+    picker,
+    /viewed === DEVICE_TAB && updatesOnly\) \{\s+return \{\s+title: t\("composerModelPicker\.empty\.noUpdates"\)/,
+  );
+  assert.equal(
+    enText("composerModelPicker.filter.updatesOnly"),
+    "Only show models with updates",
+  );
+});
+
 test("Discover filters from one menu, in On Device's style", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
@@ -2368,7 +2392,7 @@ test("a downloaded MLX repo checks its root weights beside its folders", () => {
     /background: true,\s*cached: row\.cached \?\? cachedModelById/,
     /recordOfferUpdates =\s*\(row\.kind === "gguf" \|\|\s*onDeviceMlx\(row\) \|\|/,
     /record\(row\.id, list, updateGeneration, onDeviceMlx\(row\)\)/,
-    /: onDeviceMlx\(row\)\s*\? storedUpdates\(/,
+    /savedUpdatesOf = useCallback\(\s*\(row: Row\) =>\s*onDeviceMlx\(row\)\s*\? storedUpdates\(/,
     /favoriteFolder = onDeviceMlx\(row\)/,
     /tracksUpdates =\s*row\.kind === "gguf" \|\|\s*onDeviceMlx\(row\) \|\|/,
     /startUpdate\(\s*row\.id,\s*variant,\s*row\.cached \?\? cachedModelById/,

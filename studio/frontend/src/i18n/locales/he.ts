@@ -9404,6 +9404,7 @@ export const he = {
       descending: "יורד",
       ascending: "עולה",
       ariaLabel: "מיון וסינון: {sort} {direction}, {format}",
+      ariaLabelUpdates: "מיון וסינון: {sort} {direction}, {format}, רק מודלים עם עדכונים",
     },
     filter: {
       format: "פורמט",
@@ -9411,6 +9412,7 @@ export const he = {
       ariaLabelFit: "סינון: {format}, רק מודלים שנכנסים",
       fitOnly: "הצג רק מודלים שנכנסים",
       fitOnlyHint: "מסתיר מודלים גדולים מתקציב הזיכרון של המכשיר הזה. מודלים שהורדו נשארים גלויים.",
+      updatesOnly: "הצג רק מודלים עם עדכונים",
     },
     search: {
       discover: "חפש מודלים להורדה",
@@ -9512,6 +9514,8 @@ export const he = {
       noFavoritesHint: "סמן מודל בכוכב כדי לשמור אותו כאן.",
       noDevice: "אין מודלים במכשיר הזה",
       noDeviceHint: "הורד מודלים ממאגר המודלים",
+      noUpdates: "לא נמצאו עדכונים",
+      noUpdatesHint: "מודלים שהורדו נבדקים ברקע כשיש חיבור לאינטרנט.",
       noModels: "אין מודלים",
       ggufMlxOnly: "המכשיר הזה מריץ מודלי GGUF ו-MLX בלבד.",
       ggufOnly: "המכשיר הזה מריץ מודלי GGUF בלבד.",

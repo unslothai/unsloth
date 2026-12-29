@@ -9581,6 +9581,7 @@ export const sv = {
       descending: "fallande",
       ascending: "stigande",
       ariaLabel: "Sortera och filtrera: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Sortera och filtrera: {sort} {direction}, {format}, endast modeller med uppdateringar",
     },
     filter: {
       format: "Format",
@@ -9588,6 +9589,7 @@ export const sv = {
       ariaLabelFit: "Filter: {format}, endast modeller som får plats",
       fitOnly: "Visa endast modeller som får plats",
       fitOnlyHint: "Döljer modeller som är större än enhetens minnesbudget. Nedladdade modeller förblir synliga.",
+      updatesOnly: "Visa endast modeller med uppdateringar",
     },
     search: {
       discover: "Sök modeller att ladda ned",
@@ -9689,6 +9691,8 @@ export const sv = {
       noFavoritesHint: "Stjärnmarkera en modell för att behålla den här.",
       noDevice: "Inga modeller på den här enheten",
       noDeviceHint: "Ladda ned modeller från Modellhub",
+      noUpdates: "Inga uppdateringar hittades",
+      noUpdatesHint: "Nedladdade modeller kontrolleras i bakgrunden när du är online.",
       noModels: "Inga modeller",
       ggufMlxOnly: "Den här enheten kör endast GGUF- och MLX-modeller.",
       ggufOnly: "Den här enheten kör endast GGUF-modeller.",

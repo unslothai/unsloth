@@ -252,6 +252,7 @@ import {
   applyPickerUpdates,
   createPickerUpdates,
   pickerRowUpdates,
+  rowsWithUpdates,
   storedUpdates,
 } from "./picker-updates";
 import { useAnimatedListHeight } from "./animated-height";
@@ -2137,6 +2138,16 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
     return next;
   }, [diskQuants, answers]);
+  const savedUpdatesOf = useCallback(
+    (row: Row) =>
+      onDeviceMlx(row)
+        ? storedUpdates(
+            answers.get(`gguf:${row.id}`.toLowerCase()),
+            row.sizeBytes,
+          )
+        : (deviceQuants.get(row.inventoryKey ?? row.key) ?? NO_QUANTS),
+    [answers, deviceQuants],
+  );
   const [devicePartials, setDevicePartials] = useState<
     ReadonlyMap<string, GgufVariantDetail[]>
   >(() => new Map());
@@ -3322,6 +3333,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   );
   const [deviceSort, setDeviceSort] = useState<DeviceSort>("recent");
   const [deviceSortDesc, setDeviceSortDesc] = useState(DEVICE_SORT_DESC.recent);
+  const [updatesOnly, setUpdatesOnly] = useState(false);
+  // Null while off, so a background update check does not re-sort the list.
+  const updatesFilter = updatesOnly ? savedUpdatesOf : null;
   const loadTimes = useModelLoadTimes(
     loadStampId(checkpoint, isExternalModelId(checkpoint) || source?.loaded),
   );
@@ -3446,8 +3460,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     if (viewed !== DEVICE_TAB) {
       return found;
     }
+    const inFormat = found.filter((row) => matchesFormat(row, deviceFormat));
     const sorted = sortDeviceRows(
-      found.filter((row) => matchesFormat(row, deviceFormat)),
+      updatesFilter ? rowsWithUpdates(inFormat, updatesFilter) : inFormat,
       deviceSort,
       lastLoaded,
       deviceSortDesc,
@@ -3466,6 +3481,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     deviceFormat,
     deviceSort,
     deviceSortDesc,
+    updatesFilter,
     loadTimes,
     fitOnDeviceOnly,
     hubFit,
@@ -4518,6 +4534,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         hint: t("composerModelPicker.empty.noFavoritesHint"),
       };
     }
+    if (viewed === DEVICE_TAB && updatesOnly) {
+      return {
+        title: t("composerModelPicker.empty.noUpdates"),
+        hint: t("composerModelPicker.empty.noUpdatesHint"),
+      };
+    }
     if (viewed === DEVICE_TAB) {
       return {
         title: t("composerModelPicker.empty.noDevice"),
@@ -5070,12 +5092,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         : undefined;
     const updateCandidates = hubCached
       ? (deviceQuants.get(`gguf:${hubCached.repo_id}`) ?? NO_QUANTS)
-      : onDeviceMlx(row)
-        ? storedUpdates(
-            answers.get(`gguf:${row.id}`.toLowerCase()),
-            row.sizeBytes,
-          )
-        : onDisk;
+      : savedUpdatesOf(row);
     const partials = partialsOf(row);
     const manyQuants = onDisk.length + partials.length > 1;
     const wholeQuant = onDisk.length === 1 ? onDisk[0].quant : null;
@@ -6279,6 +6296,41 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       </DropdownMenuRadioGroup>
     </>
   );
+  const filterCheck = (
+    checked: boolean,
+    onToggle: () => void,
+    label: string,
+  ) => (
+    <DropdownMenuItem
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      onSelect={(event) => {
+        event.preventDefault();
+        onToggle();
+      }}
+      className={cn(MENU_ITEM, "gap-1.5 pr-2.5 pl-1.5")}
+    >
+      <span
+        aria-hidden={true}
+        className={cn(
+          "grid size-[calc(11px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full border",
+          checked
+            ? "border-primary bg-primary !text-primary-foreground"
+            : "border-[color-mix(in_oklab,var(--foreground)_calc(30%*var(--contrast-edge-gain,1)),transparent)]",
+        )}
+      >
+        {checked ? (
+          <HugeiconsIcon
+            icon={Tick02Icon}
+            strokeWidth={2.5}
+            // !, on every element: the menu item's hover rule recolours each descendant.
+            className="size-2 !text-primary-foreground [&_*]:!text-primary-foreground"
+          />
+        ) : null}
+      </span>
+      {label}
+    </DropdownMenuItem>
+  );
   const viewedTab = tabs.find((t) => t.value === viewed);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `viewed` is the trigger; the DOM holds the selection.
   useEffect(() => {
@@ -6647,15 +6699,20 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                     <button
                       ref={ref}
                       type="button"
-                      aria-label={t("composerModelPicker.sort.ariaLabel", {
-                        sort: t(DEVICE_SORT_LABEL[deviceSort]),
-                        direction: t(
-                          deviceSortDesc
-                            ? "composerModelPicker.sort.descending"
-                            : "composerModelPicker.sort.ascending",
-                        ),
-                        format: t(FORMAT_FILTER_LABEL[deviceFormat]),
-                      })}
+                      aria-label={t(
+                        updatesOnly
+                          ? "composerModelPicker.sort.ariaLabelUpdates"
+                          : "composerModelPicker.sort.ariaLabel",
+                        {
+                          sort: t(DEVICE_SORT_LABEL[deviceSort]),
+                          direction: t(
+                            deviceSortDesc
+                              ? "composerModelPicker.sort.descending"
+                              : "composerModelPicker.sort.ascending",
+                          ),
+                          format: t(FORMAT_FILTER_LABEL[deviceFormat]),
+                        },
+                      )}
                       className="relative grid size-[calc(24px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground data-[state=open]:bg-sidebar-accent max-md:size-8"
                     >
                       <HugeiconsIcon
@@ -6663,7 +6720,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                         strokeWidth={1.75}
                         className="size-4 -translate-y-[0.5px]"
                       />
-                      {deviceFormat !== "all" ? (
+                      {updatesOnly || deviceFormat !== "all" ? (
                         <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary" />
                       ) : null}
                     </button>
@@ -6726,6 +6783,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   </DropdownMenuRadioGroup>
                   <DropdownMenuSeparator />
                   {formatGroup(deviceFormat, hasGenerationModels)}
+                  <DropdownMenuSeparator />
+                  {filterCheck(
+                    updatesOnly,
+                    () => setUpdatesOnly(!updatesOnly),
+                    t("composerModelPicker.filter.updatesOnly"),
+                  )}
                 </NonModalDropdownMenu>
               ) : null}
               {source && viewed === CONNECTED_TAB ? (
@@ -6782,35 +6845,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                     label={t("composerModelPicker.filter.fitOnlyHint")}
                     side="left"
                   >
-                    <DropdownMenuItem
-                      role="menuitemcheckbox"
-                      aria-checked={fitOnDeviceOnly}
-                      onSelect={(event) => {
-                        event.preventDefault();
+                    {filterCheck(
+                      fitOnDeviceOnly,
+                      () => {
                         setFitOnDeviceOnly(!fitOnDeviceOnly);
-                      }}
-                      className={cn(MENU_ITEM, "gap-1.5 pr-2.5 pl-1.5")}
-                    >
-                      <span
-                        aria-hidden={true}
-                        className={cn(
-                          "grid size-[calc(11px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full border",
-                          fitOnDeviceOnly
-                            ? "border-primary bg-primary !text-primary-foreground"
-                            : "border-[color-mix(in_oklab,var(--foreground)_calc(30%*var(--contrast-edge-gain,1)),transparent)]",
-                        )}
-                      >
-                        {fitOnDeviceOnly ? (
-                          <HugeiconsIcon
-                            icon={Tick02Icon}
-                            strokeWidth={2.5}
-                            // !, on every element: the menu item's hover rule recolours each descendant.
-                            className="size-2 !text-primary-foreground [&_*]:!text-primary-foreground"
-                          />
-                        ) : null}
-                      </span>
-                      {t("composerModelPicker.filter.fitOnly")}
-                    </DropdownMenuItem>
+                      },
+                      t("composerModelPicker.filter.fitOnly"),
+                    )}
                   </Hint>
                 </NonModalDropdownMenu>
               ) : null}

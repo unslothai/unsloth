@@ -101,6 +101,17 @@ export function pickerRowUpdates<T extends VariantUpdate>(
   return visible.filter((variant) => variant.update_available);
 }
 
+/** The rows that carry the Update tag; a partial copy is tagged Partial instead. */
+export function rowsWithUpdates<T extends { partial?: boolean }>(
+  rows: readonly T[],
+  candidatesOf: (row: T) => readonly VariantUpdate[],
+): T[] {
+  return rows.filter(
+    (row) =>
+      !row.partial && pickerRowUpdates(candidatesOf(row), undefined).length > 0,
+  );
+}
+
 export function createPickerUpdates(
   storage: StorageAccess = {
     getItem: (key) => localStorage.getItem(key),

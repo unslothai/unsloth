@@ -9755,6 +9755,7 @@ export const cs = {
       descending: "sestupně",
       ascending: "vzestupně",
       ariaLabel: "Řazení a filtr: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Řazení a filtr: {sort} {direction}, {format}, jen modely s aktualizací",
     },
     filter: {
       format: "Formát",
@@ -9762,6 +9763,7 @@ export const cs = {
       ariaLabelFit: "Filtr: {format}, jen modely, které se vejdou",
       fitOnly: "Zobrazit jen modely, které se vejdou",
       fitOnlyHint: "Skryje modely větší, než dovoluje paměťový rozpočet tohoto zařízení. Stažené modely zůstanou viditelné.",
+      updatesOnly: "Zobrazit jen modely s aktualizací",
     },
     search: {
       discover: "Hledat modely ke stažení",
@@ -9863,6 +9865,8 @@ export const cs = {
       noFavoritesHint: "Označte model hvězdičkou a bude zde.",
       noDevice: "V tomto zařízení nejsou žádné modely",
       noDeviceHint: "Stáhněte modely z Centra modelů",
+      noUpdates: "Žádné aktualizace nenalezeny",
+      noUpdatesHint: "Stažené modely se kontrolují na pozadí, když jste online.",
       noModels: "Žádné modely",
       ggufMlxOnly: "Toto zařízení spouští jen modely GGUF a MLX.",
       ggufOnly: "Toto zařízení spouští jen modely GGUF.",

@@ -9821,6 +9821,7 @@ export const en = {
       descending: "descending",
       ascending: "ascending",
       ariaLabel: "Sort and filter: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Sort and filter: {sort} {direction}, {format}, only models with updates",
     },
     filter: {
       format: "Format",
@@ -9828,6 +9829,7 @@ export const en = {
       ariaLabelFit: "Filter: {format}, only models that fit",
       fitOnly: "Only show models that fit",
       fitOnlyHint: "Hides models larger than this device's memory budget. Downloaded models stay visible.",
+      updatesOnly: "Only show models with updates",
     },
     search: {
       discover: "Search models to download",
@@ -9929,6 +9931,8 @@ export const en = {
       noFavoritesHint: "Star a model to keep it here.",
       noDevice: "No models on this device",
       noDeviceHint: "Download models from Model hub",
+      noUpdates: "No updates found",
+      noUpdatesHint: "Downloaded models are checked in the background while you are online.",
       noModels: "No models",
       ggufMlxOnly: "This device runs GGUF and MLX models only.",
       ggufOnly: "This device runs GGUF models only.",

@@ -9439,6 +9439,7 @@ export const th = {
       descending: "จากมากไปน้อย",
       ascending: "จากน้อยไปมาก",
       ariaLabel: "เรียงลำดับและกรอง: {sort} {direction}, {format}",
+      ariaLabelUpdates: "เรียงลำดับและกรอง: {sort} {direction}, {format}, เฉพาะโมเดลที่มีอัปเดต",
     },
     filter: {
       format: "รูปแบบ",
@@ -9446,6 +9447,7 @@ export const th = {
       ariaLabelFit: "ตัวกรอง: {format}, เฉพาะโมเดลที่ใส่ได้พอดี",
       fitOnly: "แสดงเฉพาะโมเดลที่ใส่ได้พอดี",
       fitOnlyHint: "ซ่อนโมเดลที่ใหญ่กว่างบหน่วยความจำของอุปกรณ์นี้ โมเดลที่ดาวน์โหลดแล้วจะยังแสดงอยู่",
+      updatesOnly: "แสดงเฉพาะโมเดลที่มีอัปเดต",
     },
     search: {
       discover: "ค้นหาโมเดลเพื่อดาวน์โหลด",
@@ -9547,6 +9549,8 @@ export const th = {
       noFavoritesHint: "ติดดาวโมเดลเพื่อเก็บไว้ที่นี่",
       noDevice: "ไม่มีโมเดลในอุปกรณ์นี้",
       noDeviceHint: "ดาวน์โหลดโมเดลจากฮับโมเดล",
+      noUpdates: "ไม่พบอัปเดต",
+      noUpdatesHint: "ระบบจะตรวจสอบโมเดลที่ดาวน์โหลดแล้วในเบื้องหลังขณะที่คุณออนไลน์",
       noModels: "ไม่มีโมเดล",
       ggufMlxOnly: "อุปกรณ์นี้รันได้เฉพาะโมเดล GGUF และ MLX",
       ggufOnly: "อุปกรณ์นี้รันได้เฉพาะโมเดล GGUF",

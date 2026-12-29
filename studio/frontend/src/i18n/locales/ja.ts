@@ -9232,6 +9232,7 @@ export const ja = {
       descending: "降順",
       ascending: "昇順",
       ariaLabel: "並べ替えとフィルター: {sort} {direction}、{format}",
+      ariaLabelUpdates: "並べ替えとフィルター: {sort} {direction}、{format}、更新があるモデルのみ",
     },
     filter: {
       format: "形式",
@@ -9239,6 +9240,7 @@ export const ja = {
       ariaLabelFit: "フィルター: {format}、収まるモデルのみ",
       fitOnly: "収まるモデルのみ表示",
       fitOnlyHint: "このデバイスのメモリ予算より大きいモデルを非表示にします。ダウンロード済みのモデルは引き続き表示されます。",
+      updatesOnly: "更新があるモデルのみ表示",
     },
     search: {
       discover: "ダウンロードするモデルを検索",
@@ -9340,6 +9342,8 @@ export const ja = {
       noFavoritesHint: "モデルにスターを付けると、ここに表示されます。",
       noDevice: "このデバイスにモデルはありません",
       noDeviceHint: "モデルハブからモデルをダウンロードしてください",
+      noUpdates: "更新は見つかりませんでした",
+      noUpdatesHint: "ダウンロード済みのモデルは、オンライン中にバックグラウンドで確認されます。",
       noModels: "モデルはありません",
       ggufMlxOnly: "このデバイスでは GGUF と MLX のモデルのみ実行できます。",
       ggufOnly: "このデバイスでは GGUF モデルのみ実行できます。",

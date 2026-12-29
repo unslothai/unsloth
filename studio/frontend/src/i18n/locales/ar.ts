@@ -9325,6 +9325,7 @@ export const ar = {
       descending: "تنازليًا",
       ascending: "تصاعديًا",
       ariaLabel: "الترتيب والتصفية: {sort} {direction}، {format}",
+      ariaLabelUpdates: "الترتيب والتصفية: {sort} {direction}، {format}، النماذج التي لها تحديثات فقط",
     },
     filter: {
       format: "التنسيق",
@@ -9332,6 +9333,7 @@ export const ar = {
       ariaLabelFit: "التصفية: {format}، النماذج التي تتسع فقط",
       fitOnly: "عرض النماذج التي تتسع فقط",
       fitOnlyHint: "يخفي النماذج الأكبر من ميزانية ذاكرة هذا الجهاز. تبقى النماذج المُنزَّلة ظاهرة.",
+      updatesOnly: "عرض النماذج التي لها تحديثات فقط",
     },
     search: {
       discover: "ابحث عن نماذج لتنزيلها",
@@ -9433,6 +9435,8 @@ export const ar = {
       noFavoritesHint: "ضع نجمة على نموذج لإبقائه هنا.",
       noDevice: "لا توجد نماذج على هذا الجهاز",
       noDeviceHint: "نزّل النماذج من مركز النماذج",
+      noUpdates: "لم يُعثر على تحديثات",
+      noUpdatesHint: "يجري التحقق من النماذج المنزَّلة في الخلفية أثناء اتصالك بالإنترنت.",
       noModels: "لا توجد نماذج",
       ggufMlxOnly: "يشغّل هذا الجهاز نماذج GGUF وMLX فقط.",
       ggufOnly: "يشغّل هذا الجهاز نماذج GGUF فقط.",
