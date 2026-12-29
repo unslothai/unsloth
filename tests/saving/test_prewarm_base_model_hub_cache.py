@@ -471,7 +471,6 @@ def test_prewarm_keeps_all_shards_when_index_matches(monkeypatch, tmp_path):
 
 
 def _zoo_rule():
-    """The merge's own rule, read from the installed unsloth_zoo without importing it."""
     spec = importlib.util.find_spec("unsloth_zoo")
     if spec is None or spec.origin is None:
         pytest.skip(reason = "needs unsloth_zoo, whose merge picks the files")
