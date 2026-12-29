@@ -84,3 +84,68 @@ test("awaitFirstSave keeps its short-budget behaviour", async () => {
   assert.ok(Date.now() - start >= 200, "waits for the first save up to its budget");
   assert.ok(Date.now() - start < 1000);
 });
+
+// --- Reply-save methods (preserved from the inline handle upstream added) ---
+
+test("saveReply invokes every registered reply saver", async () => {
+  const calls: string[] = [];
+  const off1 = ThreadAutosaveHandle.registerReplySave((threadId) => {
+    calls.push(`a:${threadId}`);
+  });
+  const off2 = ThreadAutosaveHandle.registerReplySave((threadId) => {
+    calls.push(`b:${threadId}`);
+  });
+  await ThreadAutosaveHandle.saveReply("t-reply");
+  assert.deepEqual(calls.sort(), ["a:t-reply", "b:t-reply"]);
+  off1();
+  off2();
+});
+
+test("saveReply is a no-op for an undefined threadId", async () => {
+  let called = false;
+  const off = ThreadAutosaveHandle.registerReplySave(() => {
+    called = true;
+  });
+  await ThreadAutosaveHandle.saveReply(undefined);
+  assert.equal(called, false, "must not invoke savers without a threadId");
+  off();
+});
+
+test("unsubscribing a reply saver removes it", async () => {
+  const calls: string[] = [];
+  const off = ThreadAutosaveHandle.registerReplySave((threadId) => {
+    calls.push(threadId);
+  });
+  off();
+  await ThreadAutosaveHandle.saveReply("t-gone");
+  assert.deepEqual(calls, [], "an unsubscribed saver must not run");
+});
+
+// --- Admission-race integration: the actual fix ---
+// A queued save must be awaited before the run-creation path proceeds, so
+// create_run never sees a non-persisted userMessageId.
+
+test("the run-creation wait does not resolve until a queued save settles", async () => {
+  const save = deferred();
+  ThreadAutosaveHandle.registerSave("t-race", save.promise);
+
+  let proceeded = false;
+  const waiting = ThreadAutosaveHandle.awaitPendingSaves("t-race", 1000).then(() => {
+    proceeded = true;
+  });
+
+  await tick();
+  assert.equal(proceeded, false, "must not proceed while the save is pending");
+
+  save.resolve();
+  await waiting;
+  assert.equal(proceeded, true, "proceeds once the save settles");
+});
+
+test("the run-creation wait proceeds on budget even if a save hangs", async () => {
+  const hang = deferred();
+  ThreadAutosaveHandle.registerSave("t-hang", hang.promise);
+  const start = Date.now();
+  await ThreadAutosaveHandle.awaitPendingSaves("t-hang", 50);
+  assert.ok(Date.now() - start < 500, "must proceed on budget expiry, not hang");
+});
