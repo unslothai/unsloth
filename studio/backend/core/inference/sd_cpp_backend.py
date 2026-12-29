@@ -3608,7 +3608,7 @@ def _image_vram_cap(
             readings = torchless_cuda_cards()
             if not readings:
                 if not hardware._cuda_order_matches_smi():
-                    cards = ()  # a reading cannot be matched to its CUDA ordinal
+                    cards = ()
                 readings = get_visible_gpu_utilization(no_context = True).get("devices", [])
         for entry in readings:
             total = entry.get("vram_total_gb", entry.get("memory_total_gb"))

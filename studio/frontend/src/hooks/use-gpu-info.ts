@@ -222,10 +222,7 @@ function mediaCardsOf(
   });
 }
 
-/**
- * `gpu` lists what PyTorch sees: nothing without it, though the native engines run on the card.
- * A chip that shares the computer's memory has no memory of its own: the free RAM stays its budget.
- */
+/** A chip that shares the computer's memory has no memory of its own: the free RAM stays its budget. */
 function mediaInventory(data: SystemInfoResponse | null) {
   if (!data?.native_media_gpu || data.gpu?.available) return data?.gpu;
   const inventory = data.inference_gpu;
@@ -528,7 +525,6 @@ export function isEngineGpuDevice(device: SystemGpuDevice): boolean {
   return device.diffusionPinnable && !device.nativeOnly;
 }
 
-/** Without PyTorch only the CUDA engine caps its memory. */
 export function takesVramBudget(device: SystemGpuDevice): boolean {
   return !device.nativeOnly || device.diffusionPinnable;
 }

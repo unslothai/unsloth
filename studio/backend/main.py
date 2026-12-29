@@ -3279,12 +3279,11 @@ def _probe_native_media_gpu() -> bool:
     try:
         from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
         return native_engine_on_gpu_beside_cpu_torch()
-    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _refresh_native_media_gpu() -> bool:
-    """Without PyTorch: do pictures and video run on the card in ``inference_gpu``? Probed like the Vulkan answer above."""
     global _native_media_gpu, _native_media_gpu_probed_at
     from core.inference.torch_free import torch_absent
 
