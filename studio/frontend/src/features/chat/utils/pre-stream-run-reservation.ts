@@ -87,6 +87,16 @@ export function localPickOfPreStreamRun(
   return token ? reservations.get(token)?.localPick : undefined;
 }
 
+export function ownsLocalPick(
+  pick: LocalPick,
+  threadIds: readonly string[],
+  activeThreadId: string | null,
+): boolean {
+  return pick.threadId === null
+    ? activeThreadId === null || localPickOfPreStreamRun(threadIds)?.at === pick.at
+    : threadIds.includes(pick.threadId);
+}
+
 export function hasPreStreamRunReservation(
   threadIds: Iterable<string | null | undefined>,
 ): boolean {

@@ -426,6 +426,7 @@ import {
   discardQueuedChatRunSettings,
   discardQueuedChatRunSettingsForThread,
   hasPreStreamRunReservation,
+  ownsLocalPick,
   localPromptQueueModelBoundary,
   notifyPromptQueueRunFailed,
   planLocalPromptQueueStop,
@@ -4682,6 +4683,7 @@ const Composer: FC<{
       : [];
     let deferModelResolution =
       (chatStateAtQueueStart.localPick?.state === "loading" &&
+        ownsLocalPick(chatStateAtQueueStart.localPick, initialRunningThreadIds, chatStateAtQueueStart.activeThreadId) &&
         parseExternalModelId(chatStateAtQueueStart.params.checkpoint) !== null) ||
       (chatStateAtQueueStart.modelLoading &&
         parseExternalModelId(
@@ -5075,7 +5077,8 @@ const Composer: FC<{
           const pickBeingChecked =
             currentQueueSettings.localPick?.state === "loading" &&
             !currentQueueSettings.modelLoading &&
-            parseExternalModelId(currentQueueSettings.params.checkpoint) !== null;
+            parseExternalModelId(currentQueueSettings.params.checkpoint) !== null &&
+            target && ownsLocalPick(currentQueueSettings.localPick, target.getRunningThreadIds(), currentQueueSettings.activeThreadId);
           const modelBoundaryInvalidated = target
             ? pickBeingChecked ||
               shouldAbortPendingQueueForModelBoundary({

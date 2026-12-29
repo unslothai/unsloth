@@ -4,7 +4,7 @@
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import { ggufVariantsMatch, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { isExternalModelId } from "../external-providers";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { loadedModelParams, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
 import { persistChatModelSelection } from "./chat-model-selection-persistence";
 
@@ -16,6 +16,12 @@ export type LocalPick = {
   intent: number;
   state: "loading" | "loaded" | "failed";
 };
+
+const loadedRuntimes = new WeakMap<LocalPick, ChatRuntime>();
+
+export function runtimeForPick(pick: LocalPick): ChatRuntime | undefined {
+  return loadedRuntimes.get(pick);
+}
 
 export async function trackLocalPick(
   { id, ggufVariant, adoptOnly }: { id: string; ggufVariant?: string; adoptOnly?: boolean },
@@ -43,11 +49,16 @@ export async function trackLocalPick(
   const isSelected = ({ params, activeGgufVariant }: Pick<ChatRuntime, "params" | "activeGgufVariant">) =>
     isModel(params.checkpoint) && !(switchesQuant && activeGgufVariant === before.activeGgufVariant);
   useChatRuntimeStore.setState({ localPick: pick });
-  // At once: the page can select another chat's model right after the load.
+  const loaded: LocalPick = { ...pick, state: "loaded" };
+  const remember = (state: ChatRuntime) => {
+    loadedRuntimes.set(loaded, { ...state, localPick: loaded, params: loadedModelParams(state.params) });
+    return loaded;
+  };
+  // The page can restore another chat's model before attachment preparation finishes.
   const unsubscribe = useChatRuntimeStore.subscribe((state) => {
-    if (state.localPick === pick && isSelected(state)) {
-      useChatRuntimeStore.setState({ localPick: { ...pick, state: "loaded" } });
-    }
+    if ((state.localPick !== pick && state.localPick !== loaded) || !isSelected(state)) return;
+    remember(state);
+    if (state.localPick === pick) useChatRuntimeStore.setState({ localPick: loaded });
   });
   try {
     await load();
@@ -58,7 +69,7 @@ export async function trackLocalPick(
       if (localPick !== pick) return {};
       const gaveWay = loadingModelPick !== null && loadingModelPick === before.loadingModelPick;
       if (gaveWay) return { localPick: before.localPick };
-      return { localPick: { ...pick, state: isSelected(state) ? "loaded" : "failed" } };
+      return { localPick: isSelected(state) ? remember(state) : { ...pick, state: "failed" } };
     });
   }
 }

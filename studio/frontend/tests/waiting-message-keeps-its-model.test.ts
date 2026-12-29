@@ -106,6 +106,7 @@ const send = new Function(...Object.keys(deps), js)(...Object.values(deps)) as (
 ) => Promise<string>;
 
 const CLOUD = "external::provider::cloud";
+const { trackLocalPick, endLocalPick } = picks as typeof import("../src/features/chat/utils/local-pick.ts");
 const OLD = "unsloth/old-GGUF";
 const NEW = "unsloth/new-GGUF";
 const checkpoint = () => store.getState().params.checkpoint;
@@ -165,15 +166,17 @@ test("a load that works answers, also when the page has gone back to a connected
   for (const goesTo of [null, CLOUD]) {
     store.getState().setCheckpoint(CLOUD);
     store.setState({ ...pick("loading"), activeThreadId: "chat-a", modelLoading: true });
-    later(() => {
+    const sent = send();
+    await trackLocalPick({ id: NEW }, async () => {
+      await new Promise<void>(later);
       store.getState().setCheckpoint(NEW);
-      store.setState({ ...pick("loaded"), modelLoading: false });
+      store.setState({ modelLoading: false });
       if (!goesTo) return;
       store.setState({ activeThreadId: null });
       store.getState().setCheckpoint(OLD);
       store.getState().setCheckpoint(goesTo);
     });
-    assert.equal(await send(), NEW);
+    assert.equal(await sent, NEW);
   }
   assert.equal(checkpoint(), CLOUD, "the chat on screen keeps its model");
 });
@@ -184,14 +187,16 @@ test("a connected chat's overrides do not replace the waiting model's defaults",
   store.setState({ settingsHydrated: true });
   apply("chat-a", { topP: 0.7 });
   try {
-    later(() => {
+    const sent = send({ sampling: true });
+    await trackLocalPick({ id: NEW }, async () => {
+      await new Promise<void>(later);
       store.setState({ activeThreadId: "chat-b" });
       apply("chat-b", { temperature: 1.1, topP: 0.5 });
       setParams({ ...store.getState().params, checkpoint: NEW, temperature: 0.31, topP: 0.41 }, { fromModelDefaults: true });
-      store.setState({ ...pick("loaded"), modelLoading: false });
+      store.setState({ modelLoading: false });
       store.getState().setCheckpoint(CLOUD);
     });
-    assert.deepEqual(await send({ sampling: true }), [NEW, 0.31, 0.7]);
+    assert.deepEqual(await sent, [NEW, 0.31, 0.7]);
     assert.equal(checkpoint(), CLOUD);
   } finally {
     apply(null, null);
@@ -325,13 +330,27 @@ test("a connected model picked by hand in this chat meanwhile gets the message, 
   }
 });
 
+test("a load that finishes during attachment preparation is still available after a chat switch", async () => {
+  let pickAtSend;
+  await trackLocalPick({ id: NEW }, async () => {
+    pickAtSend = store.getState().localPick;
+    store.getState().setCheckpoint(NEW);
+    store.setState({ modelLoading: false, activeThreadId: "chat-b" });
+    store.getState().setCheckpoint(CLOUD);
+  });
+  assert.equal(await send({ pickAtSend, shownThreadId: "chat-a" }), NEW);
+  assert.equal(checkpoint(), CLOUD);
+});
+
 test("a message sent before a quick Cancel is still for the cancelled model", async () => {
-  const { localPickOfPreStreamRun, reservePreStreamRun } = await import(
+  const { localPickOfPreStreamRun, reservePreStreamRun, releasePreStreamRunReservation } = await import(
     "../src/features/chat/utils/pre-stream-run-reservation.ts"
   );
-  reservePreStreamRun(["chat-a"], { usesLocalModel: false, localPick: store.getState().localPick as never });
+  const token = reservePreStreamRun(["chat-a"], { usesLocalModel: false, localPick: store.getState().localPick as never });
+  assert.ok(token);
   store.setState({ ...pick("failed"), modelLoading: false });
   await assert.rejects(send({ pickAtSend: localPickOfPreStreamRun(["chat-a"]) }), /Not sent/);
+  releasePreStreamRunReservation(token);
   store.getState().setCheckpoint(CLOUD);
   assert.equal(await send(), CLOUD, "a message sent after it goes where the box says");
 });
@@ -472,13 +491,24 @@ test("queued and Compare messages bring their own model", async () => {
   assert.equal(await send({ options: { pairId: "pair", modelType: "model1" } }), CLOUD);
 });
 
-test("a second question queued while the pick is still being checked is for that model too", () => {
-  const [, defers] = readSrc("components/assistant-ui/thread.tsx").match(/let deferModelResolution =([\s\S]*?);\n/) ?? [];
-  const forLocal = new Function("chatStateAtQueueStart", "parseExternalModelId", `return (${defers})`);
+test("queued follow-ups defer and stop for preflight only in the chat that picked the model", async () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const [, defers] = thread.match(/let deferModelResolution =([\s\S]*?);\n/) ?? [];
+  const [, stops] = thread.match(/const pickBeingChecked =([\s\S]*?);\n/) ?? [];
+  const scope = {
+    parseExternalModelId,
+    ...await import("../src/features/chat/utils/pre-stream-run-reservation.ts"),
+    initialRunningThreadIds: ["chat-a"],
+    target: { getRunningThreadIds: () => ["chat-a"] },
+  };
+  const check = new Function(...Object.keys(scope), "chatStateAtQueueStart", "currentQueueSettings",
+    `return [${defers}, ${stops}]`);
   store.setState({ modelLoading: false });
-  assert.equal(forLocal(store.getState(), parseExternalModelId), true);
-  store.setState(pick("failed"));
-  assert.equal(forLocal(store.getState(), parseExternalModelId), false);
+  for (const threadId of ["chat-b", "chat-a", null]) {
+    store.setState(pick("loading", { threadId }));
+    const own = threadId === "chat-a";
+    assert.deepEqual(check(...Object.values(scope), store.getState(), store.getState()), [own, own]);
+  }
 });
 
 test("Retry beside New chat ignores its restored default until an explicit pick", async () => {
@@ -496,7 +526,6 @@ test("Retry beside New chat ignores its restored default until an explicit pick"
 });
 
 test("a second click on the same model belongs to the second chat", async () => {
-  const { trackLocalPick } = picks as typeof import("../src/features/chat/utils/local-pick.ts");
   store.setState({ activeThreadId: "chat-b", modelLoading: false });
   await trackLocalPick({ id: NEW }, async () => {
     assert.equal((store.getState().localPick as { threadId: string }).threadId, "chat-b");
@@ -511,9 +540,6 @@ test("a pick counts from the click on, and every way out of the click's own chec
   const click = ts.transpileModule(`return (value, meta) => {\n${page.slice(from, page.indexOf("\n    },\n    [\n", from))}\n};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
-  const { trackLocalPick } = picks as unknown as {
-    trackLocalPick: (pick: { id: string; ggufVariant?: string }, load: () => Promise<void>) => Promise<void>;
-  };
   const picksMade = { current: 0 };
   const run = (stageOrLoad: () => Promise<void>, readThread = async (): Promise<unknown> => null, meta: object = {}) => {
     store.getState().setCheckpoint(CLOUD);
@@ -600,9 +626,6 @@ test("a pick counts from the click on, and every way out of the click's own chec
 });
 
 test("another quant of the loaded model counts as loaded only once it is the one selected", async () => {
-  const { trackLocalPick } = picks as unknown as {
-    trackLocalPick: (pick: { id: string; ggufVariant?: string }, load: () => Promise<void>) => Promise<void>;
-  };
   const select = store.getState().setCheckpoint as (id: string, variant?: string | null) => void;
   for (const [variant, works] of [["Q8_0", false], ["Q8_0", true]] as const) {
     select(OLD, "Q4_K_M");
@@ -621,10 +644,6 @@ test("another quant of the loaded model counts as loaded only once it is the one
 });
 
 test("a pick keeps what came of its load, and a newer pick or a running load wins over it", async () => {
-  const { trackLocalPick } = picks as unknown as {
-    trackLocalPick: (pick: { id: string; adoptOnly?: boolean }, load: () => Promise<void>) => Promise<void>;
-  };
-  const { endLocalPick } = picks as unknown as { endLocalPick: () => void };
   const state = () => (store.getState().localPick as { id: string; state: string } | null)?.state;
   await trackLocalPick({ id: NEW }, async () => {
     assert.equal(state(), "loading");

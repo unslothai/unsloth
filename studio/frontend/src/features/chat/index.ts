@@ -366,6 +366,7 @@ export {
   cancelPreStreamRunForThreadIds,
   findPreStreamRunReservation,
   hasPreStreamRunReservation,
+  ownsLocalPick,
   preStreamRunThreadIdsForAdapter,
   preStreamRunThreadIdsForRuntime,
   releasePreStreamRunForThreadIds,

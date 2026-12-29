@@ -232,7 +232,7 @@ import {
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
 import { persistChatModelSelection, unsentChatId } from "../utils/chat-model-selection-persistence";
-import { afterModelWait, awaitsLocalPick, keepsConnectedModel, unsavedChat, type LocalPick } from "../utils/local-pick";
+import { afterModelWait, awaitsLocalPick, keepsConnectedModel, runtimeForPick, unsavedChat, type LocalPick } from "../utils/local-pick";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -408,7 +408,6 @@ import {
   awaitPendingQwenDefaultsMigration,
   flushPendingChatSettings,
   codeToolsOn,
-  loadedModelParams,
   withChatOwnedSettings,
   withDeepResearchSpent,
   withLoadedModelOverrides,
@@ -3040,17 +3039,6 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
   });
 }
 
-function watchLocalRuntime() {
-  let loaded: ChatRuntimeState | null = null;
-  const unsubscribe = useChatRuntimeStore.subscribe((state) => {
-    const { localPick, params } = state;
-    if (localPick?.state === "loaded" && params.checkpoint === localPick.id) {
-      loaded = { ...state, params: loadedModelParams(params) };
-    }
-  });
-  return { unsubscribe, forPick: (pick: LocalPick) => loaded?.localPick === pick ? loaded : null };
-}
-
 // Retry reuses the user message, but New chat can restore its connected default.
 const refusedMessageIntents = new Map<string, number>();
 
@@ -5662,7 +5650,6 @@ export function createOpenAIStreamAdapter(
       // Waits below let the user open another chat, whose settings fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
-      const observed = waits ? watchLocalRuntime() : null;
       if (waits) {
         toast.info("Waiting for model to finish loading…");
         try {
@@ -5670,8 +5657,6 @@ export function createOpenAIStreamAdapter(
         } catch (error) {
           clearSelectedImageEditReference();
           throw error;
-        } finally {
-          observed?.unsubscribe();
         }
       }
 
@@ -5812,9 +5797,7 @@ export function createOpenAIStreamAdapter(
             params: { ...runtimeAtSend.params, ...found.sampling, checkpoint: found.checkpoint },
             models: mergeQueuedModelCapabilities(runtimeAtSend.models, found.checkpoint, found.modelCapabilities),
           }
-        : pick?.state === "loaded"
-          ? observed?.forPick(pick)
-          : null;
+        : pick && runtimeForPick(pick);
       if (loaded && isUnpicked(runtime)) {
         runtime = withChatFullAccess(
           withLoadedModelOverrides(withRunThreadScopedSettings(loaded, chatOwnedAtSend), loaded),
