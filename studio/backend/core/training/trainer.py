@@ -2764,6 +2764,18 @@ class UnslothTrainer:
                 logger.info(f"  - Finetune language layers: {finetune_language_layers}")
                 logger.info(f"  - Finetune attention modules: {finetune_attention_modules}")
                 logger.info(f"  - Finetune MLP modules: {finetune_mlp_modules}\n")
+                # The default list holds Llama leaf names; vision towers (qkv/proj) and Qwen4's
+                # linear attention never match it, so let the finetune_* flags pick the targets.
+                if isinstance(target_modules, list) and set(target_modules) == {
+                    "q_proj",
+                    "k_proj",
+                    "v_proj",
+                    "o_proj",
+                    "gate_proj",
+                    "up_proj",
+                    "down_proj",
+                }:
+                    target_modules = None
 
                 self.model = FastVisionModel.get_peft_model(
                     self.model,
