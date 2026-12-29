@@ -92,3 +92,38 @@ test("CSV cannot combine revoked, corrupt, incomplete or repeated archive pages"
     await assert.rejects(archiveCsv(archive,allDates,async n=>n ? change(rows(n)) : rows(0)));
   }
 });
+
+test("an unreadable day exports no placeholder numbers and leaves other dates usable", async () => {
+  const page = rows(0, 2);
+  Object.assign(page.days[0], { damaged:true });
+  const result = await archiveCsv(archive, allDates, async () => page);
+  const [header, broken, known] = (await result.text()).split("\r\n");
+  assert.equal(header.split(",").at(-1), "damaged");
+  assert.deepEqual(broken.split(","), ["2026-12-31","RUB","","","","","","","","","true"]);
+  assert.deepEqual(known.split(","), ["2026-12-30","RUB","0.3","0.05","0.02","0.03","0","0","1","","false"]);
+  Object.assign(page.days[0], { damaged:"false" });
+  await assert.rejects(archiveCsv(archive, allDates, async () => page), /server/);
+});
+
+test("an unavailable summary is isolated without accepting malformed financial fields", async () => {
+  const { validArchive } = await import("../src/features/monitor/energy-archive.ts");
+  const unavailable = { id:archive.id, revision:1, source:"currency", damaged:true };
+  assert.ok(validArchive(unavailable));
+  assert.ok(validArchive({...archive, damaged:true}));
+  assert.ok(!validArchive({...unavailable, damaged:false}));
+  assert.ok(!validArchive({...unavailable, id:"../unsafe"}));
+  assert.ok(!validArchive({...archive, damaged:true, currency:"=1"}));
+  assert.ok(!validArchive({...archive, damaged:"yes"}));
+});
+
+test("a damaged day on a later page flags earlier CSV rows without dropping them", async () => {
+  const csv = await archiveCsv(archive, allDates, async offset => {
+    const page = rows(offset, 101);
+    if (offset) Object.assign(page.days[0], {damaged:true});
+    return page;
+  });
+  const lines = (await csv.text()).trim().split("\r\n");
+  assert.equal(lines.length, 102);
+  assert.ok(lines.every(row => row.split(",").length === 11));
+  assert.ok(lines[1].endsWith(",false") && lines[101].endsWith(",true"));
+});

@@ -50,6 +50,8 @@ Settings and date-range deletions carry the revision seen by the editor. After a
 
 Open the archives section under Electricity cost. Select a ledger and optionally set both date bounds. The table loads 100 days per page, newest first. Open **User activity** on a recorded day to see its per-user totals as the owner. Export CSV covers the full selected range and includes daily totals, CPU and GPU kWh, prices, output tokens, unpriced energy and missing seconds. This archive export omits account names and the per-user activity table. The separate activity CSV is available for the current ledger only. Each archive has its own revision. A concurrent change invalidates a stale deletion or export.
 
+An unreadable summary is marked unavailable. An archive with a damaged day still shows its readable dates. When a selected day cannot be read, the CSV adds a `damaged` column and leaves the unavailable measurements empty. Healthy exports keep the existing columns. If the archive's identifier, revision or source is invalid, the server logs a warning and omits that archive. The stored data remains in place. Keep a backup before attempting repairs.
+
 Archive deletion permanently removes the selected days after confirmation. Export the range first if you need a copy of the daily meter totals. Old per-name SQLite records are registered in place on first startup. Deleting dates from those archives also removes those dates from the original rows.
 
 ## Hardware and coverage
@@ -97,6 +99,8 @@ An older backend that returns HTTP 404 or 405 on the initial probe uses browser 
 Browser collection scopes its keys and locks to the account ID when available. With a server too old to identify accounts it may use a login-specific key. Only the owner can start the browser sampler. An access denial never starts local tracking. Server archives and the owner's activity table require the updated backend.
 
 ## Recovery and report freshness
+
+A failed daily read leaves the previous sample and event cursors available for retry. The meter publishes the affected days and per-user activity together. The host uses the same observed tariff and date boundaries across accounts, including when a completion arrives between a sensor reading and a poll of the request log. The selected GPU window uses the hardware timeline where available. A faster clock sync can move the displayed window without changing the duration of a measured burst.
 
 When tracking starts, the writer creates a small file named `electricity.pending` beside its SQLite database. A clean shutdown removes it. If the last write still fails after a retry, Studio tries to save the affected daily rows in that file. On restart the writer checks the meter revision and the last committed sample before applying the rows once. A later edit or deletion takes precedence. Keep this file with the database and protect both as local usage data. Older versions do not replay pending rows. Let this version recover and shut down cleanly before rolling back.
 

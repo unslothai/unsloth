@@ -422,6 +422,7 @@ def _checkpoint(source, checked, delete_range):
             weights,
             tz,
             (),
+            tail.get("edges", {}),
         )
     # Never extend the observed time beyond the last poll.
     for q in sorted(later, key = lambda q: q["start"]):
@@ -726,7 +727,7 @@ class EnergyStore:
                                 original = json.loads(raw).get("_damaged")
                             except (ValueError, AttributeError, RecursionError):
                                 original = None
-                            day["_damaged"] = original or raw.hex()
+                            day["_damaged"] = original if isinstance(original, str) else raw.hex()
                     self.save(
                         scope,
                         disk,
@@ -806,8 +807,20 @@ class EnergyStore:
         *args,
         people = None,
     ):
+        from utils.energy_usage import public_rows
+
+        labels = [] if callable(people) else None
         with self._transaction() as db:
-            return energy_archives.page(db, account, *args, people = people)
+            data = energy_archives.page(
+                db, account, *args, people = None if labels is not None else people, labels = labels
+            )
+        if labels:
+            # Resolve names once after closing the energy snapshot. Never hold
+            # a read transaction while opening the separate user database.
+            directory = people()
+            for item, usage in labels:
+                item["rows"] = public_rows(usage, directory)
+        return data
 
     def delete_archive(self, account, *args):
         with self.batch() as db:

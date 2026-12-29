@@ -12,6 +12,8 @@ export const fr = {
     hostHint: "Si des requêtes d’un même utilisateur se chevauchent, la durée commune compte une seule fois.",
     activeTime: "Durée des requêtes actives",
     lastSaved: "Dernier enregistrement",
+    archiveDamaged: "Certains relevés sont illisibles. Les totaux ne comprennent que les données disponibles.",
+    archiveUnavailable: "Impossible de lire le récapitulatif de cette archive.",
     damaged: "Les totaux sont incomplets. Impossible de lire les données de ces dates.",
     unclean: "La session précédente s’est arrêtée de façon inattendue. Certaines mesures peuvent manquer.",
     saveDelayed: "Enregistrement en retard",

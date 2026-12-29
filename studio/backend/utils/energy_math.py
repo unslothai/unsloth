@@ -312,9 +312,10 @@ def _package_curve(points, t, x, additions, estimates):
 def _resume_package(points, estimates, trace, start, end, watts, polled):
     # A failed poll does not invalidate independently covered spans on
     # either side. Each new run begins with an explicit discontinuity.
-    if watts is not None and end > start and trace:
+    if end > start and trace:
         knots = [(ts, w) for ts, w in trace if start <= ts < end]
-        knots.append((end, watts))
+        if watts is not None:
+            knots.append((end, watts))
         covered = False
         for (t, x), (u, y) in zip(knots, knots[1:]):
             if u - t > _CPU_MAX_STEP:
@@ -337,7 +338,7 @@ def _package(book, a, z, tail, finalize):
     if type(t) not in (int, float) or not 0 <= a["t"] - t <= 8000:
         t, x = a["t"], None
     if type(u) not in (int, float) or not 0 <= z["t"] - u <= 8000:
-        y = None
+        u, y = z["t"], None
     points = list(tail.get("cpu", [])) or [(t, x)]
     estimates = dict(tail.get("cpuEstimates", {}))
     trace = _sensor_trace(book, a, z, "cpuTrace", "_cpuHistory", 32)
@@ -364,7 +365,8 @@ def _package(book, a, z, tail, finalize):
         # Hold only one poll. An absent CPU at startup never delays billing.
         return _Curve(points, estimates), int(t), (t, x)
     if x is None or y is None or u < t:
-        return _resume_package(points, estimates, trace, a["t"], u, y, z["t"])
+        start = t if x is not None and y is None else a["t"]
+        return _resume_package(points, estimates, trace, start, u, y, z["t"])
     additions = [(ts, w) for ts, w in trace if t < ts < u]
     if u > t:
         additions.append((u, y))
@@ -916,7 +918,75 @@ def _number(x):
     return str(int(x)) if int(x) == x else str(x)
 
 
-def _supplement(book, field, curve, left, end, weights, tz):
+def _minute_edge(a, z, events, host, edges):
+    """Project a tariff/date boundary once for the entire machine.
+
+    Between two polls a small clock correction can put wall and elapsed time
+    on different sides of a minute. Bracket the boundary with the closest
+    actual observations across all accounts. Keep only the cut, never IDs.
+    """
+    t, u = a["t"], z["t"]
+    minute = (t // 60000 + 1) * 60000
+    if minute > u or z.get("mono") is None or a.get("mono") is None:
+        return
+    if z["mono"] - a["mono"] == u - t:
+        return
+    before, after = (t, t), (u, u)
+
+    def anchor(projected, wall):
+        nonlocal before, after
+        if wall is None or projected is None or not t < projected < u:
+            return
+        if wall < minute:
+            before = max(before, (projected, wall))
+        else:
+            after = min(after, (projected, wall))
+
+    if host:
+        for row in host:
+            if row.get("started_monotonic") is None:
+                continue
+            start, end = request_window(row, a, z)
+            anchor(start, row["started_at"] * 1000)
+            if end is not None:
+                anchor(end, row["finished_at"] * 1000)
+    else:
+        # Single-account collectors can lack a shared activity feed.
+        for q in events:
+            anchor(q["start"], q.get("opened"))
+            if q["done"]:
+                anchor(q["end"], q.get("completed"))
+    l, lo = before
+    r, hi = after
+    if l < r:
+        cut = l + (minute - lo) * (r - l) / (hi - lo)
+        if cut != minute:
+            edges[minute] = cut
+
+
+def _calendar(at, edges):
+    # Sensor curves stay on their original axis. Resolve the local day and
+    # the price together, including delayed observations on a later poll.
+    for minute, cut in edges.items():
+        if cut <= at < minute:
+            return minute
+        if minute <= at < cut:
+            return minute - 1
+    return at
+
+
+def _supplement(
+    book,
+    field,
+    curve,
+    left,
+    end,
+    weights,
+    tz,
+    edges = None,
+):
+    if edges is None:
+        edges = {}
     # In single-device mode the other sensor's diagnostics can lag billing.
     # Revisit only that component; never add billed kWh or seconds twice.
     start_at, end_at = _span(book)
@@ -926,6 +996,9 @@ def _supplement(book, field, curve, left, end, weights, tz):
             index += 1
         through, scale, _ = weights[index]
         right = min(end, through, (left // 60000 + 1) * 60000)
+        for cut in edges.values():
+            if left < cut < right:
+                right = cut
         stop = bisect_right(curve.stops, left)
         if stop < len(curve.stops):
             right = min(right, curve.stops[stop])
@@ -936,14 +1009,14 @@ def _supplement(book, field, curve, left, end, weights, tz):
         left = _after_deletion(book, left, right, tz)
         amount = curve.energy(left, right)
         if amount is not None:
-            for s in _rows(book, left, tz):
+            for s in _rows(book, _calendar(left, edges), tz):
                 s[field] += amount * scale
             if start_at <= left and right <= end_at:
                 book["generation"][field] += amount * scale
         left = right
 
 
-def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, boundaries):
+def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, boundaries, edges):
     """Sweep request edges once. Overlapping generations share a single charge."""
     prior = set(book.get("running", ())) if book.get("pending") else set()
     lost = prior.difference(q.get("id") for q in events)
@@ -954,6 +1027,7 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
     cuts.update(edit["at"] for edit in edits if left < edit["at"] < right)
     cuts.update(at for at, _, _ in weights if left < at < right)
     cuts.update(at for at in boundaries if left < at < right)
+    cuts.update(at for at in edges.values() if left < at < right)
     cuts.update(at for at in cpu.stops if left < at < right)
     cuts.update(at for at in gpu.stops if left < at < right)
     limit = _deletion_limit(book)
@@ -965,7 +1039,6 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
     coverage_start = left
     lost_cpu = lost_gpu = False
     starts, ends, instants = {}, {}, {}
-    calendars = {}
     for q in events:
         start, end = q["start"], q["end"] if q["done"] else right
         if q["done"] and (end <= left or end < start):
@@ -978,48 +1051,29 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             cuts.update((start, end))
             starts.setdefault(start, []).append(q)
             ends.setdefault(end, []).append(q)
-            # Projection preserves elapsed time. The observed calendar still
-            # determines the tariff if a clock correction moved a request
-            # across a minute boundary. Leave the host's sensor curve alone.
-            opened, completed = q.get("opened"), q.get("completed")
-            if (
-                completed is not None
-                and opened is not None
-                and 0 < completed - opened <= _MAX_GAP
-                and (opened != q["start"] or completed != q["end"])
-                and (
-                    opened // 60000 != q["end"] // 60000
-                    or completed // 60000 != q["start"] // 60000
-                )
-            ):
-                ratio = (completed - opened) / (q["end"] - q["start"])
-                calendars[id(q)] = q["start"], opened, ratio
-                boundary = (opened // 60000 + 1) * 60000
-                if boundary < completed:
-                    cut = q["start"] + (boundary - opened) / ratio
-                    if start < cut < end:
-                        cuts.add(cut)
     active = set()
-    live_calendars = {}
     carry = set()
-    minute, tariff, targets = None, None, None
+    minute, rate, targets = None, None, None
     pos = weight = 0
     l = left
     for r in sorted(cuts)[1:]:
         while pos < len(edits) and edits[pos]["at"] <= l:
             pos += 1
         current = edits[pos]["before"] if pos < len(edits) else plan
-        if minute != (l // 60000, pos):
-            minute = (l // 60000, pos)
+        calendar = _calendar(l, edges) if edges else l
+        if minute != (calendar // 60000, pos):
+            minute = (calendar // 60000, pos)
             # All the request edges in this minute share the same daily
             # rows and rate. Resolve the local calendar once per minute.
-            current_date, targets = _day(l, tz), None
+            current_date, targets = _day(calendar, tz), None
             signature = "%s/%s/%s" % (
                 current["mode"],
                 _number(current["extra"]),
                 _number(current["efficiency"]),
             )
-            tariff = _tariff(current, l, tz) if current["currency"] == plan["currency"] else None
+            rate = (
+                _tariff(current, calendar, tz) if current["currency"] == plan["currency"] else None
+            )
         while weight + 1 < len(weights) and weights[weight][0] <= l:
             weight += 1
         _, factor, uncertain = weights[weight]
@@ -1038,8 +1092,6 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         g = book["generation"]
         for q in opening:
             active.add(id(q))
-            if id(q) in calendars:
-                live_calendars[id(q)] = calendars[id(q)]
             if q.get("partial") or (q["start"] < left and q.get("id") not in prior):
                 g["incomplete"] = True
         if active:
@@ -1078,12 +1130,6 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             if missing:
                 reason = "both" if no_cpu and no_gpu else "cpu" if no_cpu else "gpu"
                 _gap(book["days"][current_date], l, r, seconds, reason)
-            # Both totals price this same measured slice. A later clock
-            # adjustment must not shift only the host across a tariff edge.
-            rate = tariff
-            if live_calendars and current["currency"] == plan["currency"]:
-                origin, wall, ratio = next(iter(live_calendars.values()))
-                rate = _tariff(current, wall + ((l + r) / 2 - origin) * ratio, tz)
             for s in targets:
                 _charge(
                     s, cpu_part, gpu_part, seconds, current, rate, signature, estimated, missing
@@ -1107,8 +1153,6 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         credited = None
         for q in finishing:
             active.remove(id(q))
-            if live_calendars:
-                live_calendars.pop(id(q), None)
             if not q["done"] or q["end"] > r:
                 carry.add(q.get("id"))
                 continue
@@ -1143,6 +1187,7 @@ def record(
     edits = (),
     tz = None,
     finalize = False,
+    host_observations = (),
 ):
     """Consume one pair of observations and one delta of request completions.
 
@@ -1239,12 +1284,21 @@ def record(
         return
     edits = [*tail.get("edits", ()), *edits]
     weights = [*tail.get("weights", ()), (u, elapsed / dt, uncertain)]
+    edges = dict(tail.get("edges", {}))
+    _minute_edge(a, z, requests, host_observations, edges)
     cpu, cpu_end, cpu_wait = _package(book, a, z, tail, finalize)
     gpu, gpu_end = _device(book, a, z, tail)
     for field, curve, through in (("cpu", cpu, cpu_end), ("gpu", gpu, gpu_end)):
         if field in tail.get("diagnostics", {}):
             _supplement(
-                book, field, curve, tail["diagnostics"][field], min(left, through), weights, tz
+                book,
+                field,
+                curve,
+                tail["diagnostics"][field],
+                min(left, through),
+                weights,
+                tz,
+                edges,
             )
     need_cpu = plan["mode"] != "gpu" or any(e["before"]["mode"] != "gpu" for e in edits)
     need_gpu = plan["mode"] != "cpu" or any(e["before"]["mode"] != "cpu" for e in edits)
@@ -1265,6 +1319,7 @@ def record(
             weights,
             tz,
             (cpu_end, gpu_end),
+            edges,
         )
     else:
         # Even with no new sensor timestamp, a late completion can fall
@@ -1287,6 +1342,7 @@ def record(
             "gpuStart": min(end, gpu_end),
             "edits": [e for e in edits if e["at"] > end],
             "weights": [row for row in weights if row[0] > start],
+            "edges": {m: cut for m, cut in edges.items() if max(m, cut) > start},
             "requests": [q for q in events if q["done"] and q["end"] > end],
             "diagnostics": {},
         }

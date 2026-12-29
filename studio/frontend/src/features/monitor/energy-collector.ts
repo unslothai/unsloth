@@ -13,8 +13,8 @@ import {
 import { getApiPort, isTauri } from "@/lib/api-base";
 import { create } from "zustand";
 import {
-  type Archive, type ArchiveDates, type ArchivePage, type HostUsage,
-  checkPage, pageSize, validDates, validUsage,
+  type Archive, type ArchiveSummary, type ArchiveDates, type ArchivePage, type HostUsage,
+  checkPage, pageSize, validArchive, validDates, validUsage,
 } from "./energy-archive.ts";
 import { type MeterHealth, checkGaps, validHealth } from "./energy-health.ts";
 import { type UsageFilter, sameUsage, sameUsers, usageQuery } from "./energy-usage.ts";
@@ -55,7 +55,7 @@ function write<T>(fn: () => T) {
     return fn();
   });
 }
-type Summaries = {health?: MeterHealth; archives?: Archive[]; host?: HostUsage; ownerOnly?: boolean};
+type Summaries = {health?: MeterHealth; archives?: ArchiveSummary[]; host?: HostUsage; ownerOnly?: boolean};
 type Snapshot = Disk & Summaries & {
   initialized: boolean;
   canImport: boolean;
@@ -117,16 +117,7 @@ function isTotal(s: Sum | undefined) {
       .every(n => Number.isFinite(n) && n >= 0);
 }
 function validSummaries({archives, host}: Summaries) {
-  return (archives === undefined || (Array.isArray(archives) && archives.every(a =>
-    a && [a.cost, a.kwh, a.unpriced, a.missing].every(n => Number.isFinite(n) && n >= 0) &&
-    (a.estimated === undefined || typeof a.estimated === "boolean") &&
-    typeof a.currency === "string" && /^[A-Z]{3}$/.test(a.currency) &&
-    typeof a.timezone === "string" && Number.isSafeInteger(a.tokens) && a.tokens >= 0 &&
-    typeof a.id === "string" && /^[a-f0-9]{32}$/.test(a.id) &&
-    Number.isSafeInteger(a.revision) && a.revision >= 0 && (a.label === undefined || typeof a.label === "string") &&
-    ((a.first === undefined && a.last === undefined) ||
-      (typeof a.first === "string" && typeof a.last === "string" && validDates({first:a.first,last:a.last}))) &&
-    ["legacy","currency","zone"].includes(a.source)))) &&
+  return (archives === undefined || (Array.isArray(archives) && archives.every(validArchive))) &&
     (host === undefined || (host && validUsage(host.rows, host.incomplete)));
 }
 
@@ -185,7 +176,8 @@ function display(s: Snapshot) {
   const samePlan = current.source === "server" && current.session === s.session &&
     current.revision === s.revision && current.ownerOnly === ownerOnly;
   const sameArchives = current.session === s.session && current.archives?.length === s.archives?.length &&
-    s.archives?.every((a,i) => a.id === current.archives?.[i].id && a.revision === current.archives[i].revision);
+    s.archives?.every((a,i) => a.id === current.archives?.[i].id && a.revision === current.archives[i].revision &&
+      a.damaged === current.archives[i].damaged && ("currency" in a) === ("currency" in current.archives[i]));
   const sameHost = samePlan && current.today === s.today && current.usageZone === s.timezone &&
     sameUsage(current.host, s.host);
   usePower.setState({
@@ -397,17 +389,18 @@ async function ownerReport(
   return data;
 }
 
-export function guardArchive(archive: Archive) {
+export function guardArchive(archive: ArchiveSummary): asserts archive is Archive {
   const s = usePower.getState();
   if (s.source !== "server" || serverMark !== getAuthSessionMark() ||
-      !s.archives?.some(a => a.id === archive.id && a.revision === archive.revision))
+      !("currency" in archive) || !s.archives?.some(a => a.id === archive.id && a.revision === archive.revision &&
+        "currency" in a && a.damaged === archive.damaged))
     throw Error("revision");
 }
 
 // Archive reads must not cancel live polls. Pin them to this session and
 // archive revision independently, including while a CSV export is running.
 export async function readArchive(
-  archive: Archive, range: ArchiveDates, offset: number, signal: AbortSignal,
+  archive: ArchiveSummary, range: ArchiveDates, offset: number, signal: AbortSignal,
 ) {
   if (!validDates(range) || !Number.isSafeInteger(offset) || offset < 0) throw Error("invalid");
   const epoch = getAuthSessionEpoch();
@@ -438,7 +431,7 @@ export async function readArchive(
   return page;
 }
 
-export async function removeArchiveDays(archive: Archive, range: ArchiveDates) {
+export async function removeArchiveDays(archive: ArchiveSummary, range: ArchiveDates) {
   guardArchive(archive);
   if (!validDates(range)) throw Error("invalid");
   await mutate(archive.revision, `/archive/${archive.id}/delete`, {

@@ -12,6 +12,8 @@ export const ko = {
     hostHint: "같은 사용자의 여러 요청이 겹치는 시간은 한 번만 계산합니다.",
     activeTime: "요청 활성 시간",
     lastSaved: "마지막 저장",
+    archiveDamaged: "일부 기록을 읽을 수 없습니다. 합계에는 사용 가능한 데이터만 포함됩니다.",
+    archiveUnavailable: "이 보관 자료의 요약을 읽을 수 없습니다.",
     damaged: "합계가 불완전합니다. 다음 날짜의 기록을 읽을 수 없습니다.",
     unclean: "이전 세션이 예기치 않게 종료되어 일부 측정값이 누락되었을 수 있습니다.",
     saveDelayed: "저장이 지연되고 있습니다",

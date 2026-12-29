@@ -12,7 +12,8 @@ import sqlite3
 import threading
 import time
 import uuid
-from copy import deepcopy
+from collections import ChainMap
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -365,6 +366,8 @@ class EnergyService:
         self.final_sampler = final_sampler or sampler
         self.session = uuid.uuid4().hex
         self.lock = threading.RLock()
+        # Bound concurrent cold reads without keeping a lock for every account.
+        self._read_locks = tuple(threading.Lock() for _ in range(8))
         self.meters = {}
         self.closed = threading.Event()
         self.wakeup = threading.Event()
@@ -404,7 +407,7 @@ class EnergyService:
                 # and the handover. Never start from a pre-lease snapshot.
                 interrupted = self.store.recover_session()
                 self.active = set(self.store.active())
-                self.meters.clear()
+                self.meters = {}
                 if self.directory:
                     self.people = self.directory()
                     self.active = self.store.open_ledgers(self.people)
@@ -509,23 +512,41 @@ class EnergyService:
                 self.monitor.release_energy_idle(self.wakeup)
             self.lease.close()
 
+    def _load(self, scope):
+        disk = self.store.load(scope, recover = True, lazy = True)
+        if disk is None:
+            disk = dict(plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book())
+        if self._owner_only(scope):
+            # Preserve old managed ledgers and rates without starting a second meter.
+            disk["plan"]["enabled"] = False
+        # Commit any recovered dates at the next checkpoint.
+        return _Meter(
+            disk, dirty = disk["history"].pop("_dirty", set()), last_commit = self.monotonic()
+        )
+
     def _get(self, scope):
         if scope not in self.meters:
-            disk = self.store.load(scope, recover = True, lazy = True)
-            if disk is None:
-                disk = dict(
-                    plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book()
-                )
-            if self._owner_only(scope):
-                # Older releases allowed a second meter per managed account. Preserve
-                # its ledger and rates, but never start or advance it, even on an edit.
-                disk["plan"]["enabled"] = False
-            # Recovery only mutates our snapshot. Commit the affected dates with
-            # the next checkpoint, even if the new session has no settled sample.
-            self.meters[scope] = _Meter(
-                disk, dirty = disk["history"].pop("_dirty", set()), last_commit = self.monotonic()
-            )
+            self.meters[scope] = self._load(scope)
         return self.meters[scope]
+
+    def _warm_inactive(self, scope):
+        # A legacy managed ledger cannot be advanced by the sampler. Load its
+        # multi-year history outside the sampling lock, then publish only if
+        # no edit, deletion or writer handover has superseded this read.
+        with self.lock:
+            if scope in self.meters:
+                return
+        with self._read_locks[hash(scope) % len(self._read_locks)]:
+            with self.lock:
+                meters = self.meters
+                if scope in meters:
+                    return
+            meter = self._load(scope)
+            meter.archives = self.store.archives(scope[0])
+            meter.totals(_day(self.now(), get_timezone(meter.disk["timezone"])), self.session)
+            with self.lock:
+                if meters is self.meters:
+                    meters.setdefault(scope, meter)
 
     def _subscribe(self, scope, meter):
         # Subscribe before reading the hardware. A short completion can arrive
@@ -567,15 +588,20 @@ class EnergyService:
         name = self.people.get(scope[0], scope[1:])[0]
         reader = getattr(self.monitor, "account_energy_snapshot", self.monitor.energy_snapshot)
         snapshot = run_as(AccountContext(scope[0], name), reader, name, meter.cursor)
+        cursor = snapshot["cursor"]
         host_snapshot = None
+        host = meter.host
         if (
             scope[0] == OWNER_ACCOUNT_ID
             and self.directory
             and hasattr(self.monitor, "host_energy_snapshot")
         ):
-            if meter.host is None:
-                meter.host = energy_usage.HostUsage()
-            host_snapshot = self.monitor.host_energy_snapshot(meter.host.cursor)
+            # observe replaces running/future but appends to these two collections.
+            # Keep both cursors intact if either ledger fails to advance.
+            host = copy(host) if host is not None else energy_usage.HostUsage()
+            host.clock = host.clock.copy()
+            host.recent = host.recent.copy()
+            host_snapshot = self.monitor.host_energy_snapshot(host.cursor)
         if self.loop and not self.loop.is_closed() and snapshot["logging_enabled"]:
             self.loop.call_soon_threadsafe(self.monitor.schedule_energy_expiry, self.loop)
         uncertain = snapshot["partial"] or not snapshot["logging_enabled"] or meter.cursor is None
@@ -585,8 +611,8 @@ class EnergyService:
         if finalize or continuing:
             rows = _final_rows(rows, sample, continuing = continuing)
             if host_snapshot is not None:
-                host_rows = [*meter.host.future, *host_snapshot["entries"]]
-                meter.host.future = []
+                host_rows = [*host.future, *host_snapshot["entries"]]
+                host.future = []
                 host_snapshot = dict(
                     host_snapshot,
                     entries = list(_final_rows(host_rows, sample, continuing = continuing)),
@@ -620,6 +646,20 @@ class EnergyService:
         book = disk["history"]
         tz = get_timezone(disk["timezone"])
         if previous:
+            # One lazy read can fail after another day has already settled.
+            # Stage only writable rows and mutable counters, never walk or copy
+            # the full day index. Sensor tails and previous windows are read-only.
+            days = book["days"]
+            updates = {}
+            book = dict(book, days = ChainMap(updates, days), _sharedDays = days)
+            for key in ("generation", "_seen", "_quotes"):
+                if key in book:
+                    book[key] = book[key].copy()
+            # Account events include completions held past the previous
+            # hardware sample. Use the same anchors for all users' tariffs.
+            observations = host_snapshot["entries"] if host_snapshot else ()
+            if host_snapshot and host.future:
+                observations = [*host.future, *observations]
             record(
                 book,
                 disk["plan"],
@@ -631,14 +671,26 @@ class EnergyService:
                 tz = tz,
                 finalize = finalize,
                 edits = edits,
+                host_observations = observations,
             )
         if host_snapshot is not None:
-            meter.host.observe(host_snapshot, book, sample, previous, tz)
+            host.observe(host_snapshot, book, sample, previous, tz)
+        waiting = not finalize and _waiting_for_group(book, events, future)
         if previous:
+            days.update(updates)
+            book["days"] = days
+            # An outer edit can still revoke a quote on another day after
+            # this poll. Preserve its copy-on-write boundary until commit.
+            if "_sharedDays" in disk["history"]:
+                book["_sharedDays"] = disk["history"]["_sharedDays"]
+            else:
+                del book["_sharedDays"]
+            disk["history"] = book
             meter.dirty.update(book["_dirty"])
             if any(k != meter.cache.get("day") for k in book["_dirty"]):
                 meter.cache = {}
-        meter.waiting = not finalize and _waiting_for_group(meter.disk["history"], events, future)
+        meter.host = host
+        meter.waiting = waiting
         quiet = (
             previous is not None
             and not uncertain
@@ -652,7 +704,7 @@ class EnergyService:
         meter.quiet = min(2, meter.quiet + 1) if quiet else 0
         meter.point, meter.cursor, meter.busy, meter.future = (
             sample,
-            snapshot["cursor"],
+            cursor,
             busy,
             future if not finalize or continuing else [],
         )
@@ -730,6 +782,9 @@ class EnergyService:
                 except (ValueError, TypeError, Conflict, sqlite3.IntegrityError) as exc:
                     conn.execute("ROLLBACK TO meter")
                     meter.error = True
+                    # A storage constraint can reject a valid delta. Preserve it for
+                    # shutdown recovery if the final sensor/API read also fails.
+                    meter.retry_write = isinstance(exc, sqlite3.IntegrityError)
                     _log.warning("Invalid electricity checkpoint (%s)", type(exc).__name__)
                 else:
                     successful.append((scope, meter, saved_at, commit))
@@ -1148,6 +1203,8 @@ class EnergyService:
         skip_report = False,
     ):
         scope = self._identity(scope)
+        if self._owner_only(scope):
+            self._warm_inactive(scope)
         with self.lock:
             meter = self._get(scope)
             if meter.archives is None:
@@ -1188,7 +1245,7 @@ class EnergyService:
                 damaged = sorted(
                     day
                     for day in book.get("_damaged", ())
-                    if book["days"].get(day, {}).get("_damaged")
+                    if "_damaged" in book["days"].get(day, {})
                 )
                 if damaged:
                     host["health"]["damaged"] = damaged

@@ -9,6 +9,8 @@ export const en = {
     hostHint: "Overlapping requests from the same user count once toward active time.",
     activeTime: "Active request time",
     lastSaved: "Last saved",
+    archiveDamaged: "Some records could not be read. Totals exclude unavailable data.",
+    archiveUnavailable: "This archive summary could not be read.",
     damaged: "Totals are incomplete. Records for these dates could not be read.",
     unclean: "The previous session ended unexpectedly. Some readings may be missing.",
     saveDelayed: "Saving is delayed",

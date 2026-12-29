@@ -12,6 +12,8 @@ export const tr = {
     hostHint: "Aynı kullanıcının eşzamanlı isteklerinde çakışan süre yalnızca bir kez sayılır.",
     activeTime: "Etkin istek süresi",
     lastSaved: "Son kayıt",
+    archiveDamaged: "Bazı kayıtlar okunamadı. Toplamlara yalnızca erişilebilen veriler dahil edildi.",
+    archiveUnavailable: "Bu arşivin özeti okunamadı.",
     damaged: "Toplamlar eksik. Bu tarihlere ait kayıtlar okunamadı.",
     unclean: "Önceki oturum beklenmedik şekilde sona erdi. Bazı ölçümler eksik olabilir.",
     saveDelayed: "Kaydetme gecikti",

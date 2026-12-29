@@ -460,6 +460,20 @@ test("the server owns accounting, migration and revisions", async (t) => {
       await changeUser();
     }
   });
+  await t.test("a bad archive summary leaves the live meter available but cannot be read or deleted", async () => {
+    const broken = { id:"d".repeat(32), revision:1, source:"currency", damaged:true };
+    respond = () => Response.json({...snapshot(3), archives:[broken]});
+    await advance();
+    assert.equal(state().source, "server");
+    assert.equal(state().revision, 3);
+    const archived = state().archives![0];
+    assert.deepEqual(archived, broken);
+    const dates = {first:"2026-01-02", last:"2026-01-03"};
+    const sent = calls.length;
+    await assert.rejects(readArchive(archived, dates, 0, new AbortController().signal), /revision/);
+    await assert.rejects(removeArchiveDays(archived, dates), /revision/);
+    assert.equal(calls.length, sent);
+  });
   await t.test("archive deletion uses its own revision, handles a conflict and leaves the active plan intact",async()=>{
     const archive={id:"e".repeat(32),revision:7,source:"legacy",currency:"RUB",timezone:"UTC",kwh:1,cost:8,unpriced:0,missing:0,tokens:100};
     respond=()=>Response.json({...snapshot(3),archives:[archive]});

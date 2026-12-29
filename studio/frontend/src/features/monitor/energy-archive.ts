@@ -16,6 +16,7 @@ export function validUsage(rows: HostRow[], incomplete?: boolean) {
       Number.isFinite(r.seconds) && r.seconds >= 0);
 }
 export type Archive = {
+  damaged?: boolean;
   id: string;
   source: "legacy" | "currency" | "zone";
   revision: number;
@@ -31,7 +32,8 @@ export type Archive = {
   missing: number;
   tokens: number;
 };
-export type ArchiveDay = Pick<Archive, "kwh" | "cost" | "estimated" | "unpriced" | "missing" | "tokens"> & Partial<HostUsage> & {
+export type ArchiveSummary = Archive | (Pick<Archive, "id" | "source" | "revision"> & { damaged: true });
+export type ArchiveDay = Pick<Archive, "damaged" | "kwh" | "cost" | "estimated" | "unpriced" | "missing" | "tokens"> & Partial<HostUsage> & {
   day: string;
   cpu: number;
   gpu: number;
@@ -50,14 +52,34 @@ export function validDates({first, last}: ArchiveDates) {
   return dateOnly(first) && dateOnly(last) && first <= last;
 }
 
+export function validArchive(value: unknown): value is ArchiveSummary {
+  if (!value || typeof value !== "object") return false;
+  const a = value as Archive;
+  if (typeof a.id !== "string" || !/^[a-f0-9]{32}$/.test(a.id) ||
+      !Number.isSafeInteger(a.revision) || a.revision < 0 ||
+      !["legacy","currency","zone"].includes(a.source) ||
+      (a.damaged !== undefined && typeof a.damaged !== "boolean")) return false;
+  // Only an explicitly unavailable summary may omit the financial fields.
+  if (a.damaged && !("currency" in a))
+    return Object.keys(a).every(k => ["id", "revision", "source", "damaged"].includes(k));
+  return [a.cost, a.kwh, a.unpriced, a.missing].every(n => Number.isFinite(n) && n >= 0) &&
+    (a.estimated === undefined || typeof a.estimated === "boolean") &&
+    typeof a.currency === "string" && /^[A-Z]{3}$/.test(a.currency) &&
+    typeof a.timezone === "string" && Number.isSafeInteger(a.tokens) && a.tokens >= 0 &&
+    (a.label === undefined || typeof a.label === "string") &&
+    ((a.first === undefined && a.last === undefined) ||
+      (typeof a.first === "string" && typeof a.last === "string" && validDates({first:a.first,last:a.last})));
+}
+
 export function checkPage(
-  page: ArchivePage, archive: Archive, range: ArchiveDates, offset: number,
+  page: ArchivePage, archive: Pick<Archive, "revision">, range: ArchiveDates, offset: number,
 ) {
   if (page?.revision !== archive.revision) throw Error("revision");
   if (!Number.isSafeInteger(page.count) || page.count < 0 ||
       !Array.isArray(page.days) || page.days.length !== Math.max(0, Math.min(pageSize, page.count - offset)) ||
       !page.days.every(d => d && dateOnly(d.day) && d.day >= range.first && d.day <= range.last &&
         validUsage(d.rows === undefined ? [] : d.rows, d.incomplete) &&
+        (d.damaged === undefined || typeof d.damaged === "boolean") &&
         (d.estimated === undefined || typeof d.estimated === "boolean") &&
         Number.isSafeInteger(d.tokens) && d.tokens >= 0 &&
         [d.kwh, d.cpu, d.gpu, d.cost, d.unpriced, d.missing].every(n => Number.isFinite(n) && n >= 0)))
@@ -70,7 +92,8 @@ export async function archiveCsv(
   archive: Archive, range: ArchiveDates,
   read: (offset: number) => Promise<ArchivePage>,
 ) {
-  const chunks = ["date,currency,cost,kwh,cpu_kwh,gpu_kwh,unpriced_kwh,missing_seconds,output_tokens,estimated\r\n"];
+  const chunks = ["date,currency,cost,kwh,cpu_kwh,gpu_kwh,unpriced_kwh,missing_seconds,output_tokens,estimated"];
+  let damaged = false;
   const days = new Set<string>();
   let total: number | undefined;
   for (let offset = 0; ; offset += pageSize) {
@@ -81,9 +104,19 @@ export async function archiveCsv(
     for (const d of page.days) {
       if (days.has(d.day)) throw Error("revision");
       days.add(d.day);
-      chunks.push([d.day, archive.currency, d.cost, d.kwh, d.cpu, d.gpu,
-        d.unpriced, d.missing, d.tokens, d.estimated ?? ""].join(",") + "\r\n");
+      if (d.damaged) {
+        // Preserve the usual schema for healthy exports, even across pages.
+        if (!damaged) {
+          chunks[0] += ",damaged";
+          for (let i = 1; i < chunks.length; i++) chunks[i] += ",false";
+          damaged = true;
+        }
+        chunks.push([d.day, archive.currency, "", "", "", "", "", "", "", "", "true"].join(","));
+      } else {
+        chunks.push([d.day, archive.currency, d.cost, d.kwh, d.cpu, d.gpu,
+          d.unpriced, d.missing, d.tokens, d.estimated ?? ""].join(",") + (damaged ? ",false" : ""));
+      }
     }
-    if (days.size === total) return new Blob(chunks, { type: "text/csv;charset=utf-8" });
+    if (days.size === total) return new Blob([chunks.join("\r\n"), "\r\n"], { type: "text/csv;charset=utf-8" });
   }
 }

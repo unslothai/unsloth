@@ -12,6 +12,8 @@ export const id = {
     hostHint: "Waktu yang tumpang tindih untuk permintaan dari pengguna yang sama hanya dihitung sekali.",
     activeTime: "Waktu permintaan aktif",
     lastSaved: "Terakhir disimpan",
+    archiveDamaged: "Beberapa catatan tidak dapat dibaca. Total hanya mencakup data yang tersedia.",
+    archiveUnavailable: "Ringkasan arsip ini tidak dapat dibaca.",
     damaged: "Total tidak lengkap. Catatan untuk tanggal berikut tidak dapat dibaca.",
     unclean: "Sesi sebelumnya berakhir tiba-tiba. Sebagian pengukuran mungkin hilang.",
     saveDelayed: "Penyimpanan tertunda",

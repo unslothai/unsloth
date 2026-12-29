@@ -33,13 +33,18 @@ class _Reader:
         self.running = False
         self.expires = self.retry = 0.0
 
-    def snapshot(self):
+        self.device = None
+        self.epoch = 0
+
+    def snapshot(self, device = None):
         with self.lock:
             now = time.monotonic()
-            if now < self.retry:
-                return []
+            if self.device != device:
+                self.samples.clear()
+                self.device = device
+                self.epoch += 1
             self.expires = now + 10
-            if not self.running:
+            if not self.running and now >= self.retry:
                 self.running = True
                 try:
                     threading.Thread(target = self._run, name = "gpu-power", daemon = True).start()
@@ -55,8 +60,9 @@ class _Reader:
             return list(self.samples)
 
     def _stop(self):
+        # Back off new probes independently of the already collected prefix.
+        # snapshot() continues to enforce freshness and device identity.
         self.running = False
-        self.samples.clear()
         self.retry = time.monotonic() + 60
 
     def _run(self):
@@ -75,6 +81,7 @@ class _Reader:
                 self._stop()
 
     def _collect(self, driver):
+        epoch = self.epoch
         count = ct.c_uint()
         handle = ct.c_void_p()
         # A visible CUDA ordinal may not be a physical NVML index.
@@ -90,7 +97,7 @@ class _Reader:
         last = 0
         while True:
             with self.lock:
-                if time.monotonic() >= self.expires:
+                if epoch != self.epoch or time.monotonic() >= self.expires:
                     self.running = False
                     self.samples.clear()
                     return
@@ -105,6 +112,9 @@ class _Reader:
             )
             if rc == 0 and kind.value == 1:  # TOTAL_POWER_SAMPLES, UNSIGNED_INT
                 with self.lock:
+                    if epoch != self.epoch:
+                        self.running = False
+                        return
                     for sample in batch[: count.value]:
                         if last < sample.timestamp <= now + 500_000:
                             last = sample.timestamp
@@ -124,5 +134,20 @@ _reader = _Reader()
 
 def history(gpu):
     if gpu.get("available") and gpu.get("backend") == "cuda" and len(gpu.get("devices") or []) == 1:
-        return _reader.snapshot()
+        card = gpu["devices"][0]
+        device = (
+            gpu.get("backend_cuda_visible_devices"),
+            *(
+                card.get(k)
+                for k in (
+                    "uuid",
+                    "index_kind",
+                    "index",
+                    "visible_ordinal",
+                    "name",
+                    "memory_total_gb",
+                )
+            ),
+        )
+        return _reader.snapshot(device)
     return []

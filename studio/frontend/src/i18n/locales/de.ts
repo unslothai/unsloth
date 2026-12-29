@@ -12,6 +12,8 @@ export const de = {
     hostHint: "Bei gleichzeitigen Anfragen derselben Person zählt die gemeinsame Zeit nur einmal.",
     activeTime: "Aktive Anfragezeit",
     lastSaved: "Zuletzt gespeichert",
+    archiveDamaged: "Einige Einträge sind nicht lesbar. Die Summen enthalten nur verfügbare Daten.",
+    archiveUnavailable: "Die Zusammenfassung dieses Archivs konnte nicht gelesen werden.",
     damaged: "Die Summen sind unvollständig. Die Einträge für diese Tage konnten nicht gelesen werden.",
     unclean: "Die letzte Sitzung endete unerwartet. Messwerte können fehlen.",
     saveDelayed: "Speicherung verzögert",

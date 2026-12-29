@@ -115,7 +115,12 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
       {page && page.count > 0 && !changed && (
         <>
           <div className="max-h-56 divide-y overflow-y-auto" ref={list} tabIndex={0}>
-            {page.days.map(row => (
+            {page.days.map(row => row.damaged ? (
+              <div key={row.day} className="space-y-1 py-2">
+                <time className="font-medium tabular-nums">{row.day}</time>
+                <p>{t("electricity.archiveDamaged")}</p>
+              </div>
+            ) : (
               <div key={row.day} className="space-y-1 py-2 tabular-nums">
                 <div className="flex flex-wrap justify-between gap-1 font-medium">
                   <time>{row.day}</time>
@@ -172,7 +177,11 @@ export function ArchiveCosts({ onDeleted }: { onDeleted: () => void }) {
   return (
     <details className="energy-archives" onToggle={e => setOpen(e.currentTarget.open)}>
       <DisclosureSummary>{t("electricity.archives")} ({archives.length})</DisclosureSummary>
-      {open && archives.map((archive, i) => (
+      {open && archives.map((archive, i) => !("currency" in archive) ? (
+        <p key={archive.id} className="mt-2 border-t pt-2 text-xs">
+          #{i + 1} · {t("electricity.archiveUnavailable")}
+        </p>
+      ) : (
         <div key={archive.id} className="mt-2 space-y-1 border-t pt-2 text-xs">
           <button type="button" className={button + " w-full text-left tabular-nums"}
             aria-expanded={archive.id === selected}
@@ -191,6 +200,7 @@ export function ArchiveCosts({ onDeleted }: { onDeleted: () => void }) {
               <span>{kwh(archive.kwh)}</span>
             </span>
           </button>
+          {archive.damaged && <p role="status">{t("electricity.archiveDamaged")}</p>}
           <p className="text-muted-foreground">
             {t("electricity.tokens")} {fmt(archive.tokens)}
             {archive.unpriced > 0 && " · " + t("electricity.unpriced") + " " + kwh(archive.unpriced)}

@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from operator import itemgetter
 
-from utils.energy_math import _dated_rows, _day, _deleted
+from utils.energy_math import _dated_rows, _day, _deletion_limit
 
 
 def _add(amounts, account, tokens, seconds):
@@ -58,12 +58,33 @@ def _window(row, clock):
     return row["started_at"] * 1000, end * 1000 if end is not None else None, False
 
 
+class _Cutoffs:
+    """One deletion scan per batch and one per affected date, including old completions."""
+
+    def __init__(self, book):
+        self.latest = _deletion_limit(book)
+        self.ranges = book.get("_deleted", ())
+        self.days = {}
+
+    def on(self, day):
+        if day not in self.days:
+            self.days[day] = max(
+                (at for first, last, at in self.ranges if first <= day <= last),
+                default = float("-inf"),
+            )
+        return self.days[day]
+
+    def deleted(self, at, tz):
+        return at <= self.latest and at <= self.on(_day(at, tz))
+
+
 def _calendar(
     row,
     start,
     end,
     book,
     tz,
+    cutoffs,
     pending = None,
 ):
     """Keep the request's calendar separate from the poll's elapsed-time axis."""
@@ -76,7 +97,7 @@ def _calendar(
     if span < 0 or abs(span - elapsed) > 2:
         dates = set()
         for at in (wall, wall + span, start, end):
-            if not _deleted(book, at, tz, completion = True):
+            if not cutoffs.deleted(at, tz):
                 dates.add(_day(at, tz))
         if len(dates) > 1:
             for day in dates:
@@ -88,19 +109,22 @@ def _calendar(
     return wall, origin, span / elapsed if span else 1.0
 
 
-def _duration(windows, left, right, book, tz, clock):
+def _duration(windows, left, right, cutoffs, tz, clock):
     """Union concurrent windows for each account independently, splitting at local midnight."""
     grouped = defaultdict(list)
     for account, start, end, calendar in windows:
-        a = max(start, left)
-        b = min(end, right)
-        if a < b:
-            grouped[account].append((a, b, calendar))
+        # Sort on the original endpoints. Clipping two overlapping starts to
+        # the replay boundary first can switch which calendar owns midnight.
+        if start < right and end > left:
+            grouped[account].append((start, end, calendar))
     totals = defaultdict(float)
     for account, spans in grouped.items():
         through = left
-        for start, end, calendar in sorted(spans, key = itemgetter(0, 1)):
+        for start, end, calendar in sorted(
+            spans, key = lambda span: (span[0], span[2] is None, span[1])
+        ):
             start = max(start, through)
+            end = min(end, right)
             if start >= end:
                 continue
             through = end
@@ -111,9 +135,8 @@ def _duration(windows, left, right, book, tz, clock):
                 start = wall + (_convert(clock, start, 0) - origin) * scale
                 end = wall + (_convert(clock, end, 0) - origin) * scale
             for day, a, b in _daily(start, end, tz):
-                for first, last, until in book.get("_deleted", ()):
-                    if first <= day <= last:
-                        a = max(a, until)
+                if a < cutoffs.latest:
+                    a = max(a, cutoffs.on(day))
                 if b > a:
                     if calendar:
                         totals[day, account] += (b - a) / scale
@@ -159,20 +182,21 @@ class HostUsage:
         latest = now
         seen = set()
         clock = self.clock or [(now, point["mono"])]
+        cutoffs = _Cutoffs(book)
         for row in self.future:
             account = row.get("account_id")
             if not account or row["id"] in seen:
                 continue
             seen.add(row["id"])
             completed = row["finished_at"] * 1000
-            if _deleted(book, completed, tz, completion = True):
+            if cutoffs.deleted(completed, tz):
                 continue
             _tokens(rows.setdefault(_day(completed, tz), {}), row)
             start, end, timed = _window(row, clock)
-            calendar = _calendar(row, start, end, book, tz, rows) if timed else None
+            calendar = _calendar(row, start, end, book, tz, cutoffs, rows) if timed else None
             windows.append((account, start, end, calendar))
             latest = max(latest, end)
-        for (day, account), ms in _duration(windows, now, latest, book, tz, clock).items():
+        for (day, account), ms in _duration(windows, now, latest, cutoffs, tz, clock).items():
             _add(rows.setdefault(day, {}).setdefault("usage", {}), account, 0, ms / 1000)
         return rows
 
@@ -212,6 +236,7 @@ class HostUsage:
             if len(self.clock) > 4096:
                 self.clock = self.clock[-2048:]
                 self.floor = max(self.floor, self.clock[0][0])
+        cutoffs = _Cutoffs(book)
         running, finished = {}, {}
         left = before
         for row in entries:
@@ -224,7 +249,7 @@ class HostUsage:
                 if jump and not timed:
                     # A legacy wall-only row cannot supply trustworthy elapsed
                     # time across the jump. Never move a future row backwards.
-                    if end <= now and not _deleted(book, end, tz, completion = True):
+                    if end <= now and not cutoffs.deleted(end, tz):
                         _tokens(_row(book, _day(end, tz)), row)
                         finished[key] = (account, now, now, None)
                     continue
@@ -244,7 +269,7 @@ class HostUsage:
                 running[key] = (account, start, now, None)
                 continue
             left = min(left, max(self.floor, end))
-            calendar = _calendar(row, start, end, book, tz) if timed else None
+            calendar = _calendar(row, start, end, book, tz, cutoffs) if timed else None
             if calendar and key in self.running:
                 # Only replay the provisional allocation if a day boundary
                 # could move. Ordinary completions need no lookback.
@@ -253,7 +278,7 @@ class HostUsage:
                 if _day(floor, tz) != _day(ceiling, tz):
                     left = min(left, max(self.floor, start))
             finished[key] = (account, start, end, calendar)
-            if not _deleted(book, completed, tz, completion = True):
+            if not cutoffs.deleted(completed, tz):
                 _tokens(_row(book, _day(completed, tz)), row)
 
         # A dropped running row is known only up to the last successful observation.
@@ -262,7 +287,7 @@ class HostUsage:
             finished[key] = self.running[key]
         if partial:
             for day, a, _ in _daily(before, now, tz):
-                if not _deleted(book, a, tz):
+                if a >= cutoffs.latest or a >= cutoffs.on(day):
                     _row(book, day)["usageIncomplete"] = True
 
         # In the common case only the new interval needs a sweep. On late callbacks
@@ -271,10 +296,15 @@ class HostUsage:
         windows = [*finished.values(), *running.values()]
         if left < before:
             old = _duration(
-                [*self.recent.values(), *self.running.values()], left, before, book, tz, self.clock
+                [*self.recent.values(), *self.running.values()],
+                left,
+                before,
+                cutoffs,
+                tz,
+                self.clock,
             )
             windows.extend(self.recent.values())
-        current = _duration(windows, left, now, book, tz, self.clock)
+        current = _duration(windows, left, now, cutoffs, tz, self.clock)
         for day, account in old.keys() | current.keys():
             delta = current[day, account] - old.get((day, account), 0)
             if delta:

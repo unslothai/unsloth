@@ -934,3 +934,66 @@ test("repeated cached GPU power cannot settle an unmeasured NVML tail", () => {
   assert.ok(Math.abs(windowEnergy(c,0).energyTotals["0"] * 3600 - 500) < 1e-8);
   assert.ok(windowEnergy(c,2900).estimatedGpus?.has("0"));
 });
+
+test("a faster clock sync cannot replay or skip a measured GPU burst", () => {
+  for (const skew of [-150, 150]) {
+    let rows: MonitorSample[] = [];
+    for (const t of [0, 1000, 2000, 3000]) {
+      const offset = t <= 1000 ? skew : 0;
+      const trace = Array.from({length: 1 + t / 50}, (_, i): [number, number] =>
+        [i * 50 + offset, i === 18 ? 320 : 20]);
+      rows = appendSample(rows, {
+        ...sample(t, 20), mono:t, gpuTime: Math.min(t, t + offset),
+        gpuStamp:t, gpuOffset:offset, breakBefore:t === 0,
+      }, 60000, t ? trace : undefined);
+    }
+    // 60 J at idle, plus a triangular 300 W pulse of width 100 ms.
+    for (const [cut, joules] of [[0, 75], [900, 49.5], [1000, 40]]) {
+      const energy = windowEnergy(rows, cut);
+      assert.ok(Math.abs(3600 * energy.energyTotals["0"] - joules) < 1e-8, String(skew));
+      assert.equal(energy.estimatedGpus, undefined);
+    }
+  }
+});
+
+test("GPU fallback uses the hardware interval when network clock correction changes", () => {
+  const rows = [0, 1000, 2000].map(t => ({
+    ...sample(t + 300, 100), gpuStamp: t, gpuOffset:t < 2000 ? 150 : 0,
+    gpuTime:t + (t < 2000 ? 150 : 0),
+  }));
+  assert.ok(Math.abs(3600 * windowEnergy(rows, 0).energyTotals["0"] - 200) < 1e-8);
+});
+
+test("a faster device clock does not drop the part of a translated interval inside the window", () => {
+  let rows: MonitorSample[] = [];
+  for (const t of [0, 1000, 2000, 3000]) {
+    const trace = Array.from({length: 1 + t / 50}, (_, i): [number, number] =>
+      [i * 50 + 150, i === 18 ? 320 : 20]);
+    rows = appendSample(rows, {
+      ...sample(t, 20), mono:t, gpuTime:t, gpuStamp:t, gpuOffset:150, breakBefore:t === 0,
+    }, 60000, t ? trace : undefined);
+  }
+  // [1000, 3000] on screen is [850, 2850] on the device. It includes the full burst.
+  for (const [cut, joules] of [[999, 55.02], [1000, 55], [1050, 46.5]]) {
+    assert.ok(Math.abs(3600 * windowEnergy(rows, cut).energyTotals["0"] - joules) < 1e-8);
+  }
+});
+
+test("an empty CPU publication keeps the measured prefix and leaves a real break", async () => {
+  const { packageChart } = await import("../src/features/monitor/live-history.ts");
+  let rows: MonitorSample[] = [];
+  for (const t of [0,4000,6000,8000]) {
+    rows = appendSample(rows, {
+      ...sample(t), cpuTime:t, cpuPowerW:t === 4000 ? null : 100,
+      cpuTrace:t === 4000 ? [[0,100],[2000,300]] : undefined,
+    });
+  }
+  assert.ok(Math.abs(3600 * windowEnergy(rows, 0).cpuWh! - 600) < 1e-8);
+  assert.ok(Math.abs(3600 * windowEnergy(rows, 1000).cpuWh! - 450) < 1e-8);
+  assert.deepEqual(packageChart(rows).map(s => [s.t, s.cpuPowerW]),
+    [[0,100], [2000,300], [4000,null], [6000,100], [8000,100]]);
+  for (const trace of [[[3500,300]], [[2000,-10]], [[2000,300],[1000,200]]]) {
+    const bad = {...rows[1],cpuTrace:trace as [number,number][]};
+    assert.equal(windowEnergy([rows[0],bad], 0).cpuWh, null);
+  }
+});

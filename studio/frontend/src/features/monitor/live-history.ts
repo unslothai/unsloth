@@ -67,6 +67,7 @@ export interface GpuSample {
 }
 
 interface GpuEnergy {
+  serverTime: boolean;
   key: string;
   previous: number;
   from: number;
@@ -190,14 +191,22 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
   const x = primaryGpu(a), y = primaryGpu(b);
   if (!x || !y || x.key !== y.key || x.powerW == null || y.powerW == null ||
       !Number.isFinite(x.powerW) || !Number.isFinite(y.powerW) || x.powerW < 0 || y.powerW < 0) return null;
-  const prev = a.gpuEnergy;
+  // Never splice a translated ring into an older, provisional client epoch.
+  // Hardware knots and the retained tail share the server clock. A later
+  // clock sync only moves the display window, never a measured interval.
+  const serverTime = a.gpuStamp != null && b.gpuStamp != null && b.gpuOffset != null;
+  const prev = a.gpuEnergy?.serverTime === serverTime ? a.gpuEnergy : undefined;
   // Only cards that actually supplied a ring need a driver fallback.
   if (!trace && !prev) return null;
-  const from = prev?.through ?? (a.gpuTime ?? a.t);
+  const left = serverTime ? a.gpuStamp! : a.gpuTime ?? a.t;
+  const right = serverTime ? b.gpuStamp! : b.gpuTime ?? b.t;
+  const offset = serverTime ? b.gpuOffset! : 0;
+  const from = prev?.through ?? left;
   const carry = prev ? unpack(prev.points, from) : undefined;
   const { points, through } = gpuInterval([
-    { t: a.t, gpu: x.powerW, sampledAt: a.gpuTime },
-    { t: b.t, gpu: y.powerW, sampledAt: b.gpuTime, gpuTrace: trace },
+    { t: a.t - offset, gpu: x.powerW, sampledAt: left },
+    { t: Math.max(right, b.t - offset), gpu: y.powerW, sampledAt: right,
+      gpuTrace: trace, traceOffset: offset },
   ], from, carry, true);
   // A repeated endpoint cannot close an unsettled NVML tail. Keep just
   // the knots bracketing the cut until a real measurement arrives.
@@ -211,7 +220,7 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
     packed[i*2] = points[i].at;
     packed[i*2+1] = points[i].watts!;
   }
-  return { key: y.key, previous: a.t, from, through, wh, points: packed, estimatedUntil };
+  return { key: y.key, previous: a.t, serverTime, from, through, wh, points: packed, estimatedUntil };
 }
 
 // Keep the package chart on the same timeline as its integral. Only expand
@@ -230,10 +239,10 @@ export function packageChart(samples: readonly MonitorSample[]): MonitorSample[]
       if (!seriesBreak && row.cpuPowerW != null) continue;
       while (points.length && points[points.length - 1].t >= at) points.pop();
     }
-    if (!seriesBreak && row.cpuPowerW != null && row.cpuTrace?.length) {
+    if (!seriesBreak && row.cpuTrace?.length) {
       const prior = previous ? { at: previous.t, watts: previous.cpuPowerW ?? null } : edge?.prior;
       if (prior?.watts != null && at > prior.at && at - prior.at <= 15000) {
-        const curve = packagePoints(prior, { at, watts: row.cpuPowerW }, row.cpuTrace, row.cpuOffset);
+        const curve = packagePoints(prior, { at, watts: row.cpuPowerW ?? null }, row.cpuTrace, row.cpuOffset);
         for (let i = 1; i < curve.length - 1; i++) {
           points.push({ ...row, gpus: noDevices, t: curve[i].at, cpuPowerW: curve[i].watts });
         }
@@ -884,6 +893,10 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
   // Keep the leading trapezoid, including any repeated sensor readings.
   const first = Math.max(0, firstIndex(raw, start - 15000) - 1);
   let prior = raw[first];
+  // Use one display offset per uninterrupted run, even for an old window
+  // boundary. A pause or a clock jump starts a new independent epoch.
+  let runEnd = first;
+  let gpuOffset: number | undefined;
   let gpuFloor = prior?.breakBefore ? Math.max(start, prior.t) : start;
   let floor = prior?.breakBefore ? Math.max(start, prior.t) : start;
 
@@ -896,6 +909,13 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
     }
     const at = b.cpuTime ?? b.t, pt = prior.cpuTime ?? prior.t;
     if (b.cpuPowerW == null || prior.cpuPowerW == null) {
+      if (prior.cpuPowerW != null && b.cpuTrace?.length && at > pt && at - pt <= 15000) {
+        const points = packagePoints({at:pt, watts:prior.cpuPowerW}, {at, watts:null},
+          b.cpuTrace, b.cpuOffset);
+        const left = Math.max(pt, floor), right = Math.min(points[points.length - 2].at, end);
+        const wh = left < right ? integral(points, left, right) : null;
+        if (wh != null) cpuWh = (cpuWh ?? 0) + wh * timeScale(prior,b);
+      }
       prior = b;
       floor = Math.max(start, b.t);
     } else if (at > pt) {
@@ -906,23 +926,37 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
       if (wh != null && at > floor && end > pt) cpuWh = (cpuWh ?? 0) + wh * timeScale(prior,b);
       prior = b;
     }
-    if (b.t <= start) continue;
+    // A translated knot can be inside the window even when the response
+    // itself predates the cut. Only skip it on a purely local clock.
+    if (!b.gpus.length || (b.t <= start && b.gpuStamp == null)) continue;
+    if (i > runEnd && b.gpuStamp != null) {
+      runEnd = i;
+      while (runEnd + 1 < raw.length && !raw[runEnd + 1].breakBefore &&
+        raw[runEnd + 1].t > raw[runEnd].t && raw[runEnd + 1].t - raw[runEnd].t <= 15000) runEnd++;
+      gpuOffset = raw[runEnd].gpuOffset;
+    }
     const scale = timeScale(a,b);
+    // All cards in one inventory have the same timestamp.
+    const hardware = a.gpuStamp != null && b.gpuStamp != null && gpuOffset != null;
+    const left = hardware ? a.gpuStamp! + gpuOffset! : a.gpuTime ?? a.t;
+    const right = hardware ? b.gpuStamp! + gpuOffset! : b.gpuTime ?? b.t;
+    const cached = b.gpuEnergy?.previous === a.t ? b.gpuEnergy : undefined;
+    const shift = cached?.serverTime ? gpuOffset ?? b.gpuOffset ?? 0 : 0;
+    const lo = gpuFloor - shift, hi = end - shift;
     let index: Map<string, number | null> | undefined;
     for (let j = 0; j < b.gpus.length; j++) {
       const gpu = b.gpus[j], same = a.gpus[j]?.key === gpu.key;
       if (!same && !index) index = new Map(a.gpus.map(g => [g.key, g.powerW]));
       const watts = same ? a.gpus[j].powerW : index?.get(gpu.key);
-      const segment = b.gpuEnergy;
-      const wh = segment?.key === gpu.key && segment.previous === a.t
-        ? gpuFloor >= segment.through || segment.through <= segment.from ? null
-          : gpuFloor <= segment.from ? segment.wh
-          : integral(unpack(segment.points), gpuFloor, segment.through)
-        : clippedWh(a.gpuTime ?? a.t, b.gpuTime ?? b.t, watts, gpu.powerW, gpuFloor);
+      const segment = cached?.key === gpu.key ? cached : undefined;
+      const wh = segment
+        ? lo >= segment.through || hi <= segment.from || segment.through <= segment.from ? null
+          : lo <= segment.from && hi >= segment.through ? segment.wh
+          : integral(unpack(segment.points), Math.max(lo, segment.from), Math.min(hi, segment.through))
+        : clippedWh(left, right, watts, gpu.powerW, gpuFloor, end);
       if (wh != null) {
         energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh * scale;
-        if (segment?.key === gpu.key && segment.previous === a.t &&
-            segment.estimatedUntil != null && gpuFloor < segment.estimatedUntil)
+        if (segment?.estimatedUntil != null && lo < segment.estimatedUntil)
           (estimatedGpus ??= new Set()).add(gpu.key);
       }
     }

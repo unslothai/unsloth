@@ -35,7 +35,7 @@ export function sensorClock(now: number, stamp: number | null | undefined, age: 
 // estimated describes only the preceding edge, so a nearby measured burst
 // can still be priced normally even if the poll contains a driver outage.
 export type Point = { at: number; watts: number | null; estimated?: true };
-type GpuReading = { t: number; sampledAt?: number; gpu: number | null; gpuTrace?: [number, number][] };
+type GpuReading = { t: number; sampledAt?: number; gpu: number | null; gpuTrace?: [number, number][]; traceOffset?: number };
 
 // The server already converts NVML timestamps to milliseconds. Shift the epoch once.
 export function translateGpuTrace(history: unknown, offset?: number): [number, number][] | undefined {
@@ -82,8 +82,8 @@ function gpuHistory(sequence: GpuReading[], from: number, carry: Point[] | undef
   const points: Point[] = [];
   for (const pair of trace) {
     if (!Array.isArray(pair) || pair.length !== 2) return null;
-    const [at, watts] = pair;
-    if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0 ||
+    const at = pair[0] - (end.traceOffset ?? 0), watts = pair[1];
+    if (!Number.isFinite(pair[0]) || !Number.isFinite(at) || !Number.isFinite(watts) || watts < 0 ||
         at <= previous || at > end.t + 500) return null;
     // Validate the entire ring, even if the poll ends between its last knots.
     if (previous >= end.t) {
@@ -187,7 +187,7 @@ export function syncClock(prior: ClockSync | undefined, received: number, latenc
 // History uses the same server clock as the CPU stamp (including on a remote host).
 export function packagePoints(x: Point, y: Point, history?: [number, number][], offset = 0): Point[] {
   const endpoints = [x, y];
-  if (!Array.isArray(history) || history.length > 32 || x.watts == null || y.watts == null) return endpoints;
+  if (!Array.isArray(history) || history.length > 32 || x.watts == null) return endpoints;
   const points = [x];
   for (const pair of history) {
     if (!Array.isArray(pair) || pair.length !== 2) return endpoints;
@@ -195,7 +195,11 @@ export function packagePoints(x: Point, y: Point, history?: [number, number][], 
     const watts = pair[1];
     if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0) return endpoints;
     if (at <= x.at || at >= y.at) continue;
-    if (at <= points[points.length - 1].at) return endpoints;
+    const elapsed = at - points[points.length - 1].at;
+    if (elapsed <= 0) return endpoints;
+    // A failed endpoint must not erase the already published CPU prefix.
+    // Stop at the first hole, as with the server's 3 s package limit.
+    if (y.watts == null && elapsed > 3000) break;
     points.push({ at, watts });
   }
   points.push(y);

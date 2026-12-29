@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 
@@ -32,6 +33,8 @@ def _summary(currency, timezone, days, recovery):
     first, last = min(recovery, default = _LAST), max(recovery, default = _FIRST)
     for day, row in days:
         first, last = min(day, first), max(day, last)
+        if "_damaged" in row:
+            result["damaged"] = True
         result["estimated"] |= row["sum"].get("estimated") is True
         for field in _TOTALS:
             result[field] += row["sum"][field]
@@ -65,6 +68,17 @@ def refresh_estimates(db):
             db.execute("UPDATE energy_archives SET summary=? WHERE id=?", (json.dumps(data), key))
 
 
+def _read_day(raw):
+    """Quarantine corrupt data in memory. Never replace the original archived bytes."""
+    from utils.energy_store import _dict, _summary as validate_sum
+    try:
+        row = _dict(json.loads(raw))
+        validate_sum(row.get("sum"))
+        return row
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return dict(sum = empty_sum(), _damaged = True, usageIncomplete = True)
+
+
 def register_legacy(db, scope):
     """Keep the original day rows, even when a pending checkpoint spans midnight."""
     from utils.energy_store import LIVE, _scope
@@ -84,8 +98,10 @@ def register_legacy(db, scope):
         raise LookupError("Meter unavailable")
     currency = json.loads(row[0])["currency"]
     recovery = json.loads(row[2]).get("_recovery", {}).get("days", {})
-    days = db.execute("SELECT day, totals FROM energy_days WHERE account=? AND subject=?", scope)
-    summary = _summary(currency, row[1], ((day, json.loads(raw)) for day, raw in days), recovery)
+    days = db.execute(
+        "SELECT day,CAST(totals AS BLOB) FROM energy_days WHERE account=? AND subject=?", scope
+    )
+    summary = _summary(currency, row[1], ((day, _read_day(raw)) for day, raw in days), recovery)
     # A null summary is a tombstone. Even after full deletion the same scope
     # will never be mistaken for an unregistered meter at startup.
     db.execute(
@@ -119,17 +135,54 @@ def archive(db, account, disk, source):
     )
 
 
+def _read_summary(raw):
+    """Return only public, validated fields, including for archives from older builds."""
+    from utils.energy_store import _boolean, _check, _day, _dict, _number, _text, _uint
+
+    data = _dict(json.loads(raw))
+    result = dict(
+        currency = _text(data.get("currency"), re.compile("[A-Z]{3}"), 3),
+        timezone = _text(data.get("timezone"), re.compile("[A-Za-z0-9_+./:-]+"), 128),
+        label = "",
+        first = _day(data.get("first")),
+        last = _day(data.get("last")),
+        estimated = _boolean(data.get("estimated", False)),
+    )
+    _check(result["first"] <= result["last"])
+    for field in _TOTALS:
+        result[field] = (_uint if field == "tokens" else _number)(data.get(field))
+    if _boolean(data.get("damaged", False)):
+        result["damaged"] = True
+    return result
+
+
 def summaries(db, account):
     if not isinstance(account, str) or not account:
         raise ValueError("Invalid archive account")
-    return [
-        dict(json.loads(summary), id = key, revision = revision, source = source)
-        for key, revision, source, summary in db.execute(
-            "SELECT id,revision,source,summary FROM energy_archives "
-            "WHERE account=? AND summary IS NOT NULL ORDER BY rowid DESC",
-            (account,),
-        )
-    ]
+    result = []
+    for key, revision, source, raw in db.execute(
+        "SELECT id,revision,source,CAST(summary AS BLOB) FROM energy_archives "
+        "WHERE account=? AND summary IS NOT NULL ORDER BY rowid DESC",
+        (account,),
+    ):
+        # No safe route or concurrency check exists for corrupt identifiers.
+        # Keep the original in SQLite and avoid poisoning every live response.
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch("[0-9a-f]{32}", key)
+            or type(revision) is not int
+            or not 0 <= revision <= 2**53 - 1
+            or source not in ("legacy", "zone", "currency")
+        ):
+            logging.getLogger(__name__).warning("Invalid electricity archive metadata")
+            continue
+        try:
+            item = _read_summary(raw)
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            # One bad snapshot must not turn a committed settings edit into an error.
+            item = dict(damaged = True)
+        result.append(dict(item, id = key, revision = revision, source = source))
+    return result
 
 
 def _lookup(db, account, key, first, last):
@@ -162,7 +215,7 @@ def _lookup(db, account, key, first, last):
         disk = {"history": json.loads(original[0])}
     else:
         disk = json.loads(snapshot)
-    return revision, subject, json.loads(summary), disk
+    return revision, subject, _read_summary(summary), disk
 
 
 def page(
@@ -175,6 +228,7 @@ def page(
     limit,
     *,
     people = None,
+    labels = None,
 ):
     from utils.energy_usage import public_rows
     from utils.energy_store import _recover_usage, _restore_usage, _uint
@@ -187,11 +241,11 @@ def page(
     revision, subject, _, disk = _lookup(db, account, archive_id, first, last)
     recovery = disk["history"].get("_recovery", {}).get("days", {})
     if subject is None:
-        query = "SELECT day,totals FROM energy_archive_days WHERE archive=? AND day BETWEEN ? AND ?"
+        query = "SELECT day,CAST(totals AS BLOB) FROM energy_archive_days WHERE archive=? AND day BETWEEN ? AND ?"
         params = (archive_id, first, last)
     else:
         query = (
-            "SELECT day,totals FROM energy_days "
+            "SELECT day,CAST(totals AS BLOB) FROM energy_days "
             "WHERE account=? AND subject=? AND day BETWEEN ? AND ?"
         )
         params = (account, subject, first, last)
@@ -207,19 +261,23 @@ def page(
     rows = db.execute(query + " ORDER BY day DESC LIMIT ? OFFSET ?", (*params, limit, offset))
     days = []
     for day, raw in rows:
-        row = json.loads(raw) if raw else {}
+        row = _read_day(raw) if raw is not None else {}
         values = row["sum"] if row else empty_sum()
         missing, tokens = recovery.get(day, (0, 0))
         values["missing"] += missing
         values["tokens"] += tokens
         item = dict(day = day, **{key: values[key] for key in _FIELDS})
         item["estimated"] = bool(values.get("estimated"))
-        if people is not None:
+        if "_damaged" in row:
+            item["damaged"] = True
+        if people is not None or labels is not None:
             _restore_usage(row)
             pending = disk["history"].get("_recovery", {}).get("usage", {})
             _recover_usage(row, pending.get(day, {}) if isinstance(pending, dict) else None)
             usage = row.get("usage", {})
-            if usage:
+            if usage and labels is not None:
+                labels.append((item, usage))
+            elif usage:
                 item["rows"] = public_rows(usage, people)
             if row.get("usageIncomplete") or row.get("split"):
                 item["incomplete"] = True
@@ -237,10 +295,10 @@ def delete(db, account, archive_id, first, last, expected):
         raise Conflict("Archive changed")
     history = disk["history"]
     if subject is None:
-        query = "SELECT day,totals FROM energy_archive_days WHERE archive=?"
+        query = "SELECT day,CAST(totals AS BLOB) FROM energy_archive_days WHERE archive=?"
         params = (archive_id,)
     else:
-        query = "SELECT day,totals FROM energy_days WHERE account=? AND subject=?"
+        query = "SELECT day,CAST(totals AS BLOB) FROM energy_days WHERE account=? AND subject=?"
         params = (account, subject)
     days = history["days"] = {}
     tz = get_timezone(summary["timezone"])
@@ -267,11 +325,14 @@ def delete(db, account, archive_id, first, last, expected):
         for day, raw in db.execute(query, params):
             if first <= day <= last:
                 if not found:
-                    days[day] = json.loads(raw)
+                    days[day] = {}
                     found = True
                 continue
-            row = json.loads(raw)
-            if day > last and ('"crossing"' in raw or '"carriedTokens"' in raw):
+            row = _read_day(raw)
+            if day > last and any(
+                isinstance(part, dict) and ("crossing" in part or "carriedTokens" in part)
+                for part in (row["sum"], row.get("run"))
+            ):
                 days[day] = row
             yield day, row
 

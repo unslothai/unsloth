@@ -12,6 +12,8 @@ export const zhCN = {
     hostHint: "同一用户多个请求的重叠时段只计算一次。",
     activeTime: "请求活跃时间",
     lastSaved: "上次保存",
+    archiveDamaged: "部分记录无法读取。合计仅包含可用数据。",
+    archiveUnavailable: "无法读取此存档的摘要。",
     damaged: "汇总不完整。无法读取以下日期的记录。",
     unclean: "上次会话意外结束，部分测量数据可能缺失。",
     saveDelayed: "保存延迟",

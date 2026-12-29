@@ -12,6 +12,8 @@ export const cs = {
     hostHint: "Doba souběžných požadavků stejného uživatele se započítává jen jednou.",
     activeTime: "Doba aktivních požadavků",
     lastSaved: "Poslední uložení",
+    archiveDamaged: "Některé záznamy nelze přečíst. Součty zahrnují jen dostupná data.",
+    archiveUnavailable: "Souhrn tohoto archivu nelze přečíst.",
     damaged: "Součty nejsou úplné. Záznamy pro tyto dny se nepodařilo načíst.",
     unclean: "Předchozí relace skončila neočekávaně. Některá měření mohou chybět.",
     saveDelayed: "Ukládání se zpožďuje",

@@ -228,7 +228,7 @@ def archive_page(
 ):
     service, scope, owner = access
     try:
-        people = service.directory() if owner and service.directory else None
+        people = service.directory if owner else None
         data = service.store.archive_page(
             scope[0], archive_id, first, last, offset, limit, people = people
         )

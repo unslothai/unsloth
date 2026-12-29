@@ -363,10 +363,9 @@ class _PackageHistory:
     def add(self, stamp, watts):
         if self.samples and stamp < self.samples[-1][0]:
             self.samples.clear()
-        if watts is None:
-            self.samples.clear()
-            return
-        if not self.samples or stamp > self.samples[-1][0]:
+        # A missing publication leaves a cadence gap. Preserve valid
+        # readings before it so already measured requests can still settle.
+        if watts is not None and (not self.samples or stamp > self.samples[-1][0]):
             self.samples.append((stamp, watts))
         while self.samples and self.samples[0][0] < stamp - 16000:
             self.samples.popleft()
@@ -429,7 +428,7 @@ def cpu_telemetry(history: bool = False) -> dict:
                 "sample_age_ms": age,
                 "sampled_at_ms": sampled_at,
             }
-            if history and watts is not None:
+            if history:
                 values["power_history"] = _package_history.snapshot(sampled_at, watts)
             return values
     else:
