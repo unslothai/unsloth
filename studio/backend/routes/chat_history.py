@@ -1004,7 +1004,6 @@ CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind"
 # Format: thread before,after,history before,after; read inside the write's transaction.
 CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision"
 CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source"
-# On a page that is not the last: its last message id, percent-encoded.
 CHAT_AFTER_HEADER = "X-Unsloth-Chat-After"
 
 
@@ -2414,7 +2413,7 @@ def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> No
         if not isinstance(content, StoredJson):
             parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
             continue
-        # Only strings come before it, and their quotes are escaped: the first match is the field.
+        # Only strings and nulls come before it, with their quotes escaped: the first match is the field.
         around = _MESSAGE_JSON.dump_json(
             message.model_copy(update = {"content": None}), by_alias = True
         )

@@ -1856,7 +1856,7 @@ async function fetchAllMessages(threadId: string): Promise<MessagesPage | null> 
   return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
 }
 
-/** Asks for the next page while one still arrives. Null: no such chat, or not on this server. */
+/** Null: no such chat, or not on this server. */
 async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | null> {
   const url = `/api/chat/threads/${encodeURIComponent(threadId)}/messages`;
   const askAfter = (after: string) =>
