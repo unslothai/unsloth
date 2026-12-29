@@ -412,6 +412,7 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
 
     from utils.security.hub_data_files import install as guard_hub_data_files
     from utils.security.dataset_media import install as guard_dataset_media
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     guard_hub_data_files()
     guard_dataset_media()
@@ -441,6 +442,8 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
             _skip_fingerprint_hashing()
         except Exception:  # noqa: BLE001 - the request that needs them reports the failure
             pass
+        finally:
+            restore_after_unsloth_import()
 
     while True:
         try:

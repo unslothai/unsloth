@@ -27,7 +27,7 @@ const {
   invalidateProjectSources,
   subscribeProjectSourcesUpdated,
 } = await import("../src/features/rag/api/rag-api.ts");
-const { failedIngestions, saveMarkdownAsProjectSource } = await import(
+const { failedIngestions, filesOutsideProject, saveMarkdownAsProjectSource } = await import(
   "../src/features/rag/api/save-markdown-source.ts"
 );
 
@@ -257,4 +257,41 @@ test("the panel's list refetches once per change, and does not resurrect a row i
     /invalidateProjectSources\(projectId\);\n\s*await remove\(documentId\);/,
     "the delete path no longer invalidates before its own mutation",
   );
+});
+
+test("saving a chat without file searches never lists uploads", async () => {
+  let requests = 0;
+  setAuthFetchHandler(() => {
+    requests++;
+    return json({ documents: [] });
+  });
+  await filesOutsideProject("p6", [
+    { content: "plain text" },
+    { content: [{ type: "tool-call", toolName: "web_search" }] },
+  ]);
+  assert.equal(requests, 0);
+});
+
+test("files outside a project are those it holds no copy of", async () => {
+  const messages = [{ content: [{ type: "tool-call", toolName: "search_knowledge_base" }] }];
+  const file = (id: string, projectId: string | null, filename = `${id}.md`, sha256?: string) => ({ id, projectId, filename, sizeBytes: 9, sha256 });
+  setAuthFetchHandler((input) =>
+    input.endsWith("/api/rag/documents")
+      ? json({
+          documents: [
+            file("own", "p6", "lease.md", "rent-950"),
+            file("same-file-in-chat", null, "lease.md", "rent-950"),
+            file("same-file-renamed", null, "lease (1).md", "rent-950"),
+            file("edited-in-chat", null, "lease.md", "rent-850"),
+            file("other-project", "p7", "notes.md", "notes"),
+            file("own-without-hash", "p6", "old.md"),
+            file("chat-without-hash", null, "old.md"),
+          ],
+        })
+      : json({}, 404),
+  );
+  assert.deepEqual([...(await filesOutsideProject("p6", messages))], ["edited-in-chat", "other-project", "chat-without-hash"]);
+
+  setAuthFetchHandler(() => json({ detail: "unavailable" }, 503));
+  assert.deepEqual([...(await filesOutsideProject("p6", messages))], []);
 });

@@ -17,7 +17,7 @@ from . import diffusion_flux3_step_kernels as _step
 from . import diffusion_int8_gemm as _gemm
 from . import diffusion_merged_quant_linear as _mql
 from .diffusion_flux3_qk_rope import is_qk_processor, qk_norm_rope
-from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_compiling import is_compiling as _thread_compiling, one_wrapper
 
 FLUX_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
 FLUX3_SPAN_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED"
@@ -773,7 +773,7 @@ def _patch_f1_single(cls: Any) -> bool:
     if not addcmul and not _has(current, "f1_single"):
         return False
     _STOCK[(cls, "forward")] = current
-    cls.forward = _make_f1_single_forward(current, addcmul)
+    cls.forward = one_wrapper(_make_f1_single_forward, current, addcmul)
     return True
 
 
@@ -834,7 +834,7 @@ def _make_f1_projections(stock: Any) -> Any:
     return _get_projections
 
 
-def _patch(owner: Any, attr: str, key: str, make: Any) -> bool:
+def _patch(owner: Any, attr: str, key: str, make: Any, *args: Any) -> bool:
     current = getattr(owner, attr, None)
     if current is None:
         return False
@@ -843,7 +843,7 @@ def _patch(owner: Any, attr: str, key: str, make: Any) -> bool:
     if not _has(current, key):
         return False
     _STOCK[(owner, attr)] = current
-    setattr(owner, attr, make(current))
+    setattr(owner, attr, one_wrapper(make, current, *args))
     return True
 
 
@@ -864,7 +864,7 @@ def _patch_span_single(cls: Any, mod: Any) -> bool:
         if not _has(stock, "f3_single"):
             return False
         _SPAN_STOCK[cls] = stock
-        registry[cls] = _make_f3_single_forward(stock, mod)
+        registry[cls] = one_wrapper(_make_f3_single_forward, stock, mod)
     _SPAN_MOD[0] = mod
     cond.JOINT_ATTN_FF = _span_attn_ff
     return True
@@ -917,16 +917,14 @@ def _install_patches(logger: Any = None) -> dict:
             )
             ff = getattr(mod, ff_cls, None)
             if ff is not None and swiglu in _CLS:
-                done[f"{prefix}_ff"] = _patch(
-                    ff, "forward", "ff", lambda s, c = swiglu: _make_ff_forward(s, c)
-                )
+                done[f"{prefix}_ff"] = _patch(ff, "forward", "ff", _make_ff_forward, swiglu)
                 if done[f"{prefix}_ff"]:
                     _CLS[ff_cls] = ff
         if f2 is not None and "Flux2SwiGLU" in _CLS:
             proc = getattr(f2, "Flux2ParallelSelfAttnProcessor", None)
             if proc is not None:
                 done["f2_parallel"] = _patch(
-                    proc, "__call__", "f2_parallel", lambda s: _make_f2_parallel_call(s, f2)
+                    proc, "__call__", "f2_parallel", _make_f2_parallel_call, f2
                 )
         if f3 is not None and "Flux3FeedForward" in _CLS:
             proc, attn_cls = (
@@ -949,7 +947,7 @@ def _install_patches(logger: Any = None) -> dict:
                 ):
                     cls = getattr(f3, cls_name, None)
                     if cls is not None:
-                        done[key] = _patch(cls, "forward", key, lambda s, m = make: m(s, f3))
+                        done[key] = _patch(cls, "forward", key, make, f3)
                         if key == "f3_single" and not done[key] and span_single_enabled():
                             done[key] = _patch_span_single(cls, f3)
     if logger is not None:
@@ -1232,6 +1230,12 @@ def _arm_cards(transformer: Any, logger: Any = None) -> list:
             cards,
         )
     return cards
+
+
+def arm_after_placement(transformer: Any, logger: Any = None) -> list:
+    if not (producer_probe_expected(transformer) or gelu_probe_expected(transformer)):
+        return []
+    return _arm_cards(transformer, logger) if _rotated_count(transformer) else []
 
 
 def producer_probe_expected(transformer: Any) -> bool:

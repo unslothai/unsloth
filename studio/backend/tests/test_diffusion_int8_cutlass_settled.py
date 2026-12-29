@@ -13,6 +13,7 @@ from core.inference import diffusion_int8_gemm as g8
 
 torch = pytest.importorskip("torch")
 
+from . import _int8_race_code as race_code
 from .test_diffusion_int8_cutlass_defer_lost import _call, _clean, _env, _held, _key, _rec  # noqa: E402, F401
 
 (_SMALL, *_), (_LARGE, _NEXT, *_) = cut._SETTLED[(8, 6)]
@@ -104,7 +105,26 @@ def test_the_shipped_tables_of_other_cards_still_match():
         g8._RACE_SOURCES["diffusion_int8_cutlass"]
     )
     assert not names & {"_settle", "settles", "settled_tiles", "settled_entry", "_SETTLED"}
+    moved = race_code.moved(g8._code, g8._RACE_SOURCES, race_code.RACE)
+    assert not moved, f"{', '.join(moved)}: {race_code.ADVICE}"
     assert {doc["race_code"] for _p, doc in pre.tables().values()} == {g8._sources_digest(None)}
+
+
+def test_the_stored_step_checks_still_match():
+    moved = race_code.moved(g8._code, g8._STEP_SOURCES, race_code.STEP)
+    assert not moved, f"{', '.join(moved)}: {race_code.ADVICE}"
+
+
+def test_an_edit_there_is_named(tmp_path):
+    edited = tmp_path / "edited.py"
+
+    def code(path, names):
+        source = open(path, encoding = "utf-8").read()
+        edited.write_text(source.replace("free, _total = ", "free, _all = "), encoding = "utf-8")
+        return g8._code(str(edited), names)
+
+    moved = race_code.moved(code, g8._RACE_SOURCES, race_code.RACE)
+    assert [m.partition("=")[0] for m in moved] == ["diffusion_int8_gemm._huge_race_fits"]
 
 
 @pytest.mark.parametrize("off", [False, True])

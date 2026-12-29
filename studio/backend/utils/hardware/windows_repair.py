@@ -22,7 +22,7 @@ def _dist_version(name: str) -> Optional[str]:
     try:
         from importlib.metadata import version
         return version(name)
-    except Exception:  # noqa: BLE001 -- not installed or unreadable
+    except Exception:  # missing or unreadable
         return None
 
 
@@ -35,7 +35,7 @@ def _capabilities() -> dict:
     try:
         from utils.hardware.nvidia import get_compute_capabilities
         return get_compute_capabilities()
-    except Exception:  # noqa: BLE001 -- unreadable counts as no card
+    except Exception:  # unreadable counts as no card
         return {}
 
 
@@ -65,8 +65,7 @@ _UV_INDEX_LINE = re.compile(
 )
 
 
-# The mirror the installers switch to by themselves; a Studio they start inherits the variable, with
-# _UNSLOTH_MIRROR_PROBED "1", or "user" when the index was the user's.
+# The installers' own mirror; _UNSLOTH_MIRROR_PROBED is "1", or "user" for the user's.
 _INSTALLER_PYPI_MIRROR = "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple"
 
 

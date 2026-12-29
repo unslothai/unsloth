@@ -251,12 +251,14 @@ def _state_card(state: Any) -> Optional[int]:
 
 
 def _offloaded_parts_mib(state: Any) -> tuple[int, int]:
+    from .diffusion_memory import _storage_nbytes
+
     pipe = getattr(state, "pipe", None)
     held = largest = 0
     for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
         module = getattr(pipe, name, None)
         if callable(getattr(module, "parameters", None)):
-            sizes = [(p.numel() * p.element_size(), p.device.type) for p in module.parameters()]
+            sizes = [(sum(_storage_nbytes(p)), p.device.type) for p in module.parameters()]
             held += sum(size for size, device in sizes if device == "cpu")
             largest = max(largest, sum(size for size, _device in sizes))
     return held >> 20, largest >> 20

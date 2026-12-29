@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from hub.utils.hf_tokens import (
     ANONYMOUS_CACHE_IDENTITY,
@@ -34,6 +34,7 @@ from core.inference.diffusion_families import (
     gguf_flux2_inner_dim_from_header,
     resolve_local_gguf_child,
 )
+from utils.utils import hf_env_offline
 
 _GGUF_HEADER_BYTES = 256 * 1024
 _HEADER_TIMEOUT_SECONDS = 15
@@ -243,6 +244,8 @@ def _read_gguf_header(
         from huggingface_hub import hf_hub_url
         from huggingface_hub.utils import build_hf_headers, get_session
     except Exception:  # noqa: BLE001 — an unexpected hub layout leaves today's behaviour
+        return b""
+    if hf_env_offline():
         return b""
     max_bytes = _GGUF_HEADER_BYTES if max_bytes is None else max_bytes
     timeout_seconds = _HEADER_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
@@ -651,8 +654,9 @@ def single_file_pick_refusal(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
     *,
-    widens_plain_fp8: bool = False,
+    widens_plain_fp8: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
+    """``widens_plain_fp8`` may import diffusers, which takes seconds: asked only for a file that would be refused."""
     if not repo_id or not str(filename or "").lower().endswith(".safetensors"):
         return None
     from .diffusion_comfy_quant import foreign_quant_error
@@ -660,8 +664,10 @@ def single_file_pick_refusal(
     header, metadata = _safetensors_header_for_pick(repo_id, filename, hf_token, allow_network)
     name = Path(str(filename)).name
     reason = foreign_quant_error(header, name, metadata)
-    if reason is None and widens_plain_fp8:
+    if reason is None and widens_plain_fp8 is not None:
         reason = _plain_fp8_ram_refusal(name, header)
+        if reason is not None and not widens_plain_fp8():
+            return None
     return reason
 
 

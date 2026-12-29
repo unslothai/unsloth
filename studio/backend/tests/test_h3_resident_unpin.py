@@ -202,7 +202,7 @@ def test_the_conditioner_top_up_copies_only_what_is_still_mapped(monkeypatch):
 
     holder = _TE()
     holder.model = torch.nn.Module()
-    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (65536, 65536))
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda keep_mib = 0: (65536, 65536))
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 0)
     assert te.top_up_h3_te_resident(holder) == 0  # not managed by a load yet

@@ -110,7 +110,7 @@ def _oracle(rpf, mask, new, old, adv, exclude, prompt):
     keep = []
     for g in groups:
         g = g[~torch.isnan(g)]
-        keep.append(not exclude or len(g) < 2 or float(g.std()) > 1e-6)
+        keep.append(not exclude or (len(g) > 1 and float(g.std()) > 1e-6))
     per_row = (_per_token(new, old, adv) * mask).sum(-1).view(-1, G)
     tokens = mask.sum(-1).double().view(-1, G).sum(-1)
     kept = [i for i, k in enumerate(keep) if k]
@@ -288,7 +288,9 @@ def test_exclusion_follows_normalize_then_sum(monkeypatch):
 
 
 @pytest.mark.parametrize("trl_version", [None, "1.5.1", "1.6.0"])
-def test_group_with_one_scored_completion_is_kept(monkeypatch, trl_version):
+def test_group_with_one_scored_completion_is_dropped_where_trl_gives_it_no_advantage(
+    monkeypatch, trl_version
+):
     trl = pytest.importorskip("trl")
     from packaging.version import Version
 
@@ -299,11 +301,15 @@ def test_group_with_one_scored_completion_is_kept(monkeypatch, trl_version):
     rpf[0] = torch.tensor([1.0, 0.0])
     rpf[G:] = torch.tensor([[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [0.0, 0.0]])
     trainer = _trainer("dapo", None)
-    # TRL < 1.6 scores unscored rows 0, so normalize_then_sum excludes this group.
+    # TRL < 1.6 scores unscored rows 0, which gives this group variance.
     trainer.multi_objective_aggregation = "sum_then_normalize"
-    assert _kept_groups(trainer, rpf, monkeypatch) == [True, True]
+    assert _kept_groups(trainer, rpf, monkeypatch) == [not masks_unscorable, True]
     trainer.multi_objective_aggregation = "normalize_then_sum"
-    assert _kept_groups(trainer, rpf, monkeypatch) == [masks_unscorable, True]
+    assert _kept_groups(trainer, rpf, monkeypatch) == [False, True]
+    rpf[0] = torch.nan
+    for aggregation in ("sum_then_normalize", "normalize_then_sum"):
+        trainer.multi_objective_aggregation = aggregation
+        assert _kept_groups(trainer, rpf, monkeypatch) == [False, True]
 
 
 def test_unscored_completion_counts_as_zero_on_trl_before_1_6(monkeypatch):

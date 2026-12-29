@@ -251,3 +251,46 @@ def test_what_bash_runs_of_random_lines_is_what_asks(tmp_path):
             risky_runs += 1
             assert _asks(command), (command, risky)
     assert risky_runs > 100
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("${f#*:}", "${f##*:}", "${f%%*:}", "${f/*:/}", "${f//[^0-9]/}"),
+        *("${f:-${g#*:}}", "${f#${g}*}", "${f[0]}", "${f[$i]}"),
+    ],
+)
+def test_a_pattern_inside_an_expansion_is_no_file_pattern(name):
+    command = f"for f in a:1,2 b:3,4; do sed -n {name}p a.txt; done"
+    assert _asks(command)
+    assert not tools._find_blocked_commands(command, posix = True)
+    assert tools._find_blocked_commands(f"sed -n {name}p* a.txt", posix = True) == {"sed"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *("sed ${a:-*}", "sed ${a+*} f", "sed ${a/x/*} f", "sed ${a#x}* f", "sed ${!-*}"),
+        *("sed '${p' a; sed *", "echo '${'; sed *", "echo \\${; sed *", "echo ${; sed *"),
+        *("echo $${; sed * }", "echo ${a#{}; sed *", "echo ${a#'{'}; sed *", "cat ${a#<(sed *)}"),
+        *("sed ${a#*'}'} f", "sed ${a:-'q'${b[*]}} f", "sed '${'${b[*]} f", "echo a#b '${'; sed *"),
+    ],
+)
+def test_a_file_pattern_beside_an_expansion_still_counts(command):
+    assert tools._find_blocked_commands(command, posix = True) == {"sed"}
+
+
+def test_the_mark_for_a_hash_is_not_taken_for_one_of_the_users():
+    for body in ("'echo \x05 ; rm y'", "$'echo \\005 ; rm y'"):
+        command = f"echo a#b; bash -c {body}"
+        assert _asks(command)
+        assert "rm" in tools._find_blocked_commands(command, posix = True)
+    assert _asks("echo a#b; sed 's\x05a\x05r#x\x05e' f")
+    assert tools._find_blocked_commands("echo x#y; s[e#]d *", posix = True) == {"s[e#]d"}
+
+
+def test_a_hash_that_is_text_leaves_the_later_words_readable():
+    line = "for r in 1,2; do sed -n ${r}p a.txt; done"
+    assert _asks(line)
+    assert _asks(f"x=${{y#z}}; {line}")
+    assert not _asks("x=${y#z}; sed -n 3p a.txt")

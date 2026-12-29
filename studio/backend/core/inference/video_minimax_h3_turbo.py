@@ -44,13 +44,13 @@ class H3RenoiseRecipe(NamedTuple):
         return len(self.knots) - 1
 
 
-# fl2va/manifest.json and ref2va/manifest.json of Pika-Labs/Pika-H3-Flex, for its files that come without one.
+# From both manifests of Pika-Labs/Pika-H3-Flex.
 _PIKA_FLEX = H3RenoiseRecipe((1.0, 0.75, 0.5, 0.25, 0.1, 0.04, 0.0), 12.0)
 _PIKA_FLEX_FILE = re.compile(r"pika[-_]h3[-_]flex[-_](?:fl2va|ref2va)(?![a-z0-9])", re.IGNORECASE)
 _PIKA_FLEX_REPO = re.compile(r"pika-labs/pika-h3-flex(?::|$)", re.IGNORECASE)
 _MANIFEST_MAX_BYTES = 65536
 _MANIFEST_MAX_STEPS = 50
-# The sound's shift is the family's own; no published adapter asks for another.
+# The sound's shift is the family's own.
 _AUDIO_SHIFT = 3.0
 
 
@@ -125,7 +125,7 @@ def h3_turbo_recipe(pipe: Any) -> Optional[H3TurboRecipe | H3RenoiseRecipe]:
         return None
     ids = [str(i) for (i, _w) in getattr(pipe, video_lora.BAKED_SPECS_ATTR, ()) or ()]
     paths = [Path(str(path)) for (_name, path, weight) in applied if weight]
-    # A LoRA that names its steps goes first: a fast LoRA stacked on Pika's keeps its own sampler.
+    # One that names its steps goes first: a fast LoRA on Pika's keeps its own sampler.
     named = next((r for r in map(recipe_of_name, [*(p.name for p in paths), *ids]) if r), None)
     if named is not None:
         return named

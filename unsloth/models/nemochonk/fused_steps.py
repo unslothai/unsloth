@@ -12,8 +12,7 @@ import torch.nn.functional as F
 from torch.autograd import Function
 from torch.autograd.function import once_differentiable
 
-from ...rocm_build import is_rocm_torch
-from .frozen_experts import clamped_relu2_bwd, clamped_relu2_fwd
+from .frozen_experts import clamped_relu2_bwd, clamped_relu2_fwd, kernels_fit
 
 __all__ = [
     "fused",
@@ -649,7 +648,7 @@ def _close(got, want, dtype):
 @functools.lru_cache(maxsize = None)
 def _kernels_ok(index, dtype):
     """The kernels compile on this card and give the torch forms' values."""
-    if triton is None or is_rocm_torch(torch) or torch.cuda.get_device_capability(index)[0] < 8:
+    if triton is None or not kernels_fit(index):
         return False
     try:
         rng = torch.Generator().manual_seed(0)

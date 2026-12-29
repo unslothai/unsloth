@@ -45,6 +45,8 @@ _LIBRARY = re.compile(
 )
 _STRING = re.compile(rb"[\x20-\x7e]{5,300}(?=\0)")
 _VARIABLE = re.compile(rb"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
+# Found as Studio finds it: a printable byte of the data before a name does not hide it.
+_NAME = re.compile(rb"(?:GGML|LLAMA)(?:_[A-Z0-9]+)+(?=\0)")
 _WIDE = re.compile(rb"(?:[A-Z0-9_]\0){8,}\0\0")  # a variable a DLL reads with _wgetenv
 _NEEDED = re.compile(rb"lib[\w-]+\.so[.\d]*|[\w-]+\.dll")
 _STAMP = b"Cuda compilation tools"
@@ -104,6 +106,7 @@ def names_in(data, wanted):
         for s in set(_STRING.findall(data))
         if (len(s) >= 8 and _VARIABLE.fullmatch(s)) or _NEEDED.fullmatch(s) or _STAMP in s
     }
+    kept.update(s for s in _NAME.findall(data) if len(s) >= 8)
     for pattern in wanted:
         seen = set()
         for m in pattern.finditer(data):

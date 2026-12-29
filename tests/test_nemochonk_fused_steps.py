@@ -4,6 +4,7 @@
 
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -15,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import unsloth  # noqa: E402,F401
 import _nemochonk_reference as reference  # noqa: E402
 
-from unsloth.models.nemochonk import fused_steps, modeling  # noqa: E402
+from unsloth.models.nemochonk import frozen_experts, fused_steps, modeling  # noqa: E402
 from unsloth.models.nemochonk.configuration import config_from_params  # noqa: E402
 
 
@@ -210,8 +211,33 @@ def test_left_alone_off_a_card_and_with_a_trained_norm(monkeypatch):
     assert not fused_steps.fused(x, frozen)
 
 
+@pytest.mark.parametrize(
+    "rocm, arch, capability, takes",
+    [
+        (False, None, 8, True),
+        (False, None, 7, False),
+        (True, "gfx1201", 12, True),
+        (True, "gfx1201:xnack-", 12, True),
+        (True, "gfx1200", 12, False),
+        (True, "gfx1151", 11, False),
+        (True, None, 12, False),
+    ],
+)
+def test_which_cards_take_the_kernels(monkeypatch, rocm, arch, capability, takes):
+    monkeypatch.setattr(frozen_experts, "triton", object())
+    monkeypatch.setattr(frozen_experts, "is_rocm_torch", lambda _torch: rocm)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: (capability, 0))
+    card = types.SimpleNamespace(**({} if arch is None else {"gcnArchName": arch}))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: card)
+    assert frozen_experts.kernels_fit(0) == takes
+
+
+def _on_a_card_with_the_kernels():
+    return has_real_cuda() and frozen_experts.kernels_fit(0)
+
+
 @pytest.mark.gpu
-@pytest.mark.skipif(not has_real_cuda(), reason = "the kernels run on NVIDIA cards")
+@pytest.mark.skipif(not _on_a_card_with_the_kernels(), reason = "needs a card with the kernels")
 @pytest.mark.parametrize("block", _blocks())
 def test_the_kernels_are_at_least_as_close_to_float32_as_the_separate_operations(
     monkeypatch, block
@@ -241,7 +267,7 @@ def test_the_kernels_are_at_least_as_close_to_float32_as_the_separate_operations
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not has_real_cuda(), reason = "the kernels run on NVIDIA cards")
+@pytest.mark.skipif(not _on_a_card_with_the_kernels(), reason = "needs a card with the kernels")
 @pytest.mark.parametrize("block", _blocks())
 def test_the_kernels_are_as_close_to_float32_with_a_cache(monkeypatch, block):
     """A prompt of 32 tokens, then 32 single ones."""

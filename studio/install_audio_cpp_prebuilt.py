@@ -900,7 +900,7 @@ def _fetch_model_specs(repo: str, commit: Optional[str], dest_dir: Path) -> bool
         tmp = core.make_staging_dir(dest_dir, ".model_specs-")
         for name, data in blobs.items():
             (tmp / name).write_bytes(data)
-        os.replace(tmp, dest)
+        core.replace_with_retry(tmp, dest)
         tmp = None
     except Exception as exc:  # noqa: BLE001 - offline, 404, rate limit, bad blob: install goes on
         log(f"model specs at {commit[:12]} not fetched ({exc})")
@@ -960,7 +960,7 @@ def _sweep_retired_trees(target: Path) -> None:
 def _retire_tree(target: Path, retired: Path) -> None:
     """Copies aside on EXDEV: overlayfs cannot rename a Docker image layer dir (#17638)."""
     try:
-        os.replace(target, retired)
+        core.replace_with_retry(target, retired)
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV or target.is_symlink():
@@ -971,7 +971,7 @@ def _retire_tree(target: Path, retired: Path) -> None:
     shutil.rmtree(copying, ignore_errors = True)
     try:
         shutil.copytree(target, copying, symlinks = True)
-        os.replace(copying, retired)
+        core.replace_with_retry(copying, retired)
     except BaseException:
         shutil.rmtree(copying, ignore_errors = True)
         raise
@@ -981,7 +981,7 @@ def _retire_tree(target: Path, retired: Path) -> None:
         # A half-removed tree is no install: put the copy back.
         shutil.rmtree(target, ignore_errors = True)
         if not target.exists():
-            os.replace(retired, target)
+            core.replace_with_retry(retired, target)
         raise
 
 
@@ -1416,10 +1416,10 @@ def _swap_in(tree: Path, target: Path) -> Optional[Path]:
         retired = target.with_name(target.name + f".old-{os.getpid()}")
         _retire_tree(target, retired)
     try:
-        os.replace(tree, target)
-    except OSError:
-        if retired is not None:
-            os.replace(retired, target)
+        core.replace_with_retry(tree, target)
+    except BaseException:  # also Ctrl+C during a wait
+        if retired is not None and not target.exists():
+            core.replace_with_retry(retired, target)
         raise
     return retired
 
@@ -1726,7 +1726,7 @@ def _keep_full_beside(target: Path, retired: Path, existing: dict, full_tag: str
     if not keep or not source.is_dir():
         return
     try:
-        os.replace(source, target / FULL_DIR)
+        core.replace_with_retry(source, target / FULL_DIR)
     except OSError as exc:
         log(
             f"the full package was not kept beside the slim one ({exc}); it is downloaded when needed"
@@ -2097,6 +2097,34 @@ def _install_locked(
     return installed
 
 
+def _report_denied(exc: PermissionError, target: Path) -> int:
+    try:
+        in_use = _tree_in_use(target)
+        kept = _intact_install(target, read_install_record(target)) is not None
+    except OSError:
+        in_use = kept = False
+    if in_use:
+        print(
+            f"error: the audio.cpp runtime is in use ({exc}); stop Unsloth Studio and retry",
+            file = sys.stderr,
+        )
+        return EXIT_BUSY
+    if kept:
+        # setup.sh and setup.ps1 match this line.
+        print("audio.cpp: update failed; keeping the installed runtime", flush = True)
+    cause = (
+        " Another program, such as a virus scanner, may hold the files."
+        if sys.platform == "win32"
+        else ""
+    )
+    print(
+        f"error: the audio.cpp runtime could not be installed ({exc}).{cause} "
+        "Try again, or run: unsloth studio update",
+        file = sys.stderr,
+    )
+    return EXIT_FAILED
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(description = "Install a prebuilt audiocpp_server (audio.cpp).")
     p.add_argument(
@@ -2154,11 +2182,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"error: another audio.cpp install is running ({exc})", file = sys.stderr)
         return EXIT_BUSY
     except PermissionError as exc:
-        print(
-            f"error: the audio.cpp runtime is in use ({exc}); stop Unsloth Studio and retry",
-            file = sys.stderr,
-        )
-        return EXIT_BUSY
+        return _report_denied(exc, (install_dir or default_install_dir()).resolve())
     except (RuntimeError, OSError) as exc:
         print(f"error: {exc}", file = sys.stderr)
         return EXIT_FAILED

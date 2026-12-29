@@ -13,6 +13,7 @@ import {
   useDownloadManagerStore,
 } from "@/features/hub/download-manager";
 import { useT } from "@/i18n";
+import { errorMessage } from "@/lib/error-message";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import {
   type RerankerSettings,
@@ -35,15 +36,11 @@ export function RerankerRow(): ReactElement {
       setSettings(await loadRerankerSettings());
       setError(null);
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : t("settings.general.rag.rerank.loadError"),
-      );
+      setError(errorMessage(cause));
     } finally {
       setBusy(false);
     }
-  }, [t]);
+  }, []);
 
   const job = useDownloadManagerStore((state) =>
     settings
@@ -92,11 +89,7 @@ export function RerankerRow(): ReactElement {
       setSettings(next);
       if (on && !next.downloaded) await startDownload(next);
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : t("settings.general.rag.rerank.saveError"),
-      );
+      setError(errorMessage(cause));
     } finally {
       setBusy(false);
     }

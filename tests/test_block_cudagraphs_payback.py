@@ -129,6 +129,18 @@ def test_compile_time_counts_against_a_short_run(monkeypatch):
     assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
 
 
+def test_a_warm_compile_cache_does_not_hide_the_cost_of_another_region(monkeypatch):
+    # 2 blocks save 2.4 ms a pass: 1.9 s over 800, less than the 2000 launches of 2 ms a new region takes.
+    for steps, expected in ((800, "off"), (4000, "on")):
+        monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+        _trainer(monkeypatch, steps)
+        bc._GRAPH_COSTS["compile"] = 0.5
+        layers, calls = _blocks(monkeypatch)
+        for _ in range(5):
+            _step(layers, calls)
+        assert bc._CUDAGRAPH_STATE["auto"]["phase"] == expected
+
+
 def test_every_shape_is_recorded_once_graphs_are_on(monkeypatch):
     # A shape left without graphs would need plain memory next to the graph pool.
     trainer = _trainer(monkeypatch, 600)

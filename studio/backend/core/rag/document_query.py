@@ -39,6 +39,12 @@ def picked_kb_ids(rag_scope: dict) -> list[str]:
     return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))[:_MAX_PICKED_KBS]
 
 
+def searched_threads(rag_scope: dict) -> str | list[str] | None:
+    given = (rag_scope.get("thread_id"), rag_scope.get("main_thread_id"))
+    ids = list(dict.fromkeys(str(i) for i in given if i))
+    return ids if len(ids) > 1 else next(iter(ids), None)
+
+
 def requested_document_set_size(query: str, *, project: bool = False) -> int | None:
     """Number of files requested, 0 for an unspecified group, or None for ordinary search."""
     request = _DOCUMENT_OVERVIEW.match(query)

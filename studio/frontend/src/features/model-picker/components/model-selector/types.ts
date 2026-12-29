@@ -36,6 +36,7 @@ export interface ExternalModelOption extends ModelOption {
   providerId: string;
   providerName: string;
   providerType: string;
+  order?: number;
 }
 
 export interface ModelSelectorChangeMeta {

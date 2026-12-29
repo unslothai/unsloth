@@ -899,10 +899,15 @@ def _save_clef(
 ) -> None:
     import shutil
 
+    from .fsdp2_save import writes_off_rank0
+
     output = Path(save_directory)
     config, weights = _clef_head_weights(self, exact)
     source = Path(getattr(self, "_unsloth_source_folder", "") or output)
-    with _staging(output) as staging:
+    dist = torch.distributed
+    rank = dist.get_rank() if dist.is_available() and dist.is_initialized() else 0
+    # transformers 5 writes weights on rank 0 only; the cleanup of another rank would then delete them.
+    with _staging(output) as staging, writes_off_rank0(self.encoder, rank):
         encoder = self.encoder
         if hasattr(encoder, "save_pretrained_merged"):
             # Unsloth's merge dequantizes a 4-bit base and writes the processor files too.
@@ -1286,6 +1291,9 @@ class DecisionTrainer(Trainer):
     ):
         if not getattr(self.model, "is_clef", False):
             return super()._save(output_dir, state_dict)
+        # transformers >= 5.23 calls _save on every process.
+        if not self.args.should_save:
+            return
         # Adapters plus the head, not one state dict holding the (shared-weight) backbone.
         output = Path(self.args.output_dir if output_dir is None else output_dir)
         tokenizer = self.processing_class or self.model._saved_temp_tokenizer

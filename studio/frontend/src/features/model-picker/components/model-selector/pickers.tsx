@@ -293,6 +293,7 @@ import {
   loadScopedGpu,
   withMediaLoadRam,
   matchesFormatFilter,
+  leadRows,
   orderRecommendedRows,
   paramsFromId,
   pickerSearchMatches,
@@ -1273,6 +1274,8 @@ interface ModelRowProps {
   showVision?: boolean;
   quantChip?: string | null;
   tags?: string[];
+  note?: ReactNode;
+  about?: string;
   alignMeta?: "device" | "hub";
   showSize?: boolean;
   memory?: ModelMemorySource;
@@ -1302,6 +1305,8 @@ const ModelRowView = memo(function ModelRowView({
   showVision,
   quantChip,
   tags,
+  note,
+  about,
   alignMeta,
   showSize,
   memory,
@@ -1479,7 +1484,12 @@ const ModelRowView = memo(function ModelRowView({
               <span className="shrink-0 text-muted-foreground/80">/</span>
             </span>
           ) : null}
-          <span className="min-w-0 flex-1 truncate">
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              about ? "w-[calc(172px*var(--ui-space-scale,1))] shrink-0" : "flex-1",
+            )}
+          >
             <span
               ref={nameRef}
               onPointerEnter={onNameEnter}
@@ -1516,6 +1526,14 @@ const ModelRowView = memo(function ModelRowView({
               {tags.map((tag) => (
                 <QuantChip key={tag} label={tag} />
               ))}
+            </span>
+          ) : null}
+          {about ? (
+            <span className="ml-2 min-w-0 flex-1 truncate text-ui-12 text-muted-foreground">{about}</span>
+          ) : null}
+          {note ? (
+            <span className="ml-2 min-w-0 shrink-[99] truncate text-ui-11 text-muted-foreground">
+              {note}
             </span>
           ) : null}
         </span>
@@ -3915,6 +3933,8 @@ export function HubModelPicker({
   mediaCards,
   npu,
   rowFilter,
+  rowNote,
+  leadIds,
   moreModels,
   cpuLoad = false,
 }: {
@@ -3950,6 +3970,8 @@ export function HubModelPicker({
   mediaCards?: MediaListCards;
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   moreModels?: {
     label: string;
     models: (ModelOption & {
@@ -4913,7 +4935,7 @@ export function HubModelPicker({
       );
     };
     const pinned = catalog && pinnedGroupsFor(catalog, hostClass, smallSharedGpu);
-    const unslothRows = orderRecommendedRows({
+    const unslothRows = leadRows(leadIds, orderRecommendedRows({
       seeds: smallSharedGpu ? ggufFirst(catalogSeedRows, (r) => r.isGguf === true) : catalogSeedRows,
       results: recommendedSearch.results,
       keep,
@@ -4927,7 +4949,7 @@ export function HubModelPicker({
         ?.filter((g) => g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
       tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
-    });
+    }));
     if (!communityRecommendedEnabled) return unslothRows;
     const above = new Set(unslothRows.map((r) => r.id.toLowerCase()));
     // A vendor repo whose unsloth mirror is listed above is the same files.
@@ -4945,6 +4967,7 @@ export function HubModelPicker({
     return [...unslothRows, ...communityRows];
   }, [
     rowFilter,
+    leadIds,
     budgetFraction,
     diffusionLoad,
     recommendedSearch.results,
@@ -6561,7 +6584,11 @@ export function HubModelPicker({
     const groups = [...byProvider.values()]
       .map((group) => ({
         ...group,
-        models: group.models.sort((a, b) => a.name.localeCompare(b.name)),
+        models: group.models.sort(
+          (a, b) =>
+            (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER) ||
+            a.name.localeCompare(b.name),
+        ),
       }))
       .sort((a, b) => a.providerName.localeCompare(b.providerName));
     if (connectedSort === "provider") return groups;
@@ -7146,6 +7173,7 @@ export function HubModelPicker({
           <ModelRow
             label={more?.name ?? name}
             tags={tags}
+            note={rowNote?.(id)}
             hubUrl={hubRepoUrl(id)}
             tooltipText={
               more?.description ? (
@@ -7415,12 +7443,13 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={model.name}
+            about={model.description}
             tooltipText={
-              headless ? (
+              headless || model.description ? (
                 <>
                   {providerModelId}
                   <span className="block text-ui-10 mt-1">
-                    {model.providerName}
+                    {model.description ?? model.providerName}
                   </span>
                 </>
               ) : (
@@ -7981,10 +8010,10 @@ export function HubModelPicker({
           : inferenceGpu.unifiedLoadBudgetGb) ?? null
       }
     >
-      <div className="relative space-y-2">
+      <div className="relative flex min-h-0 flex-col gap-2">
         <div
           className={cn(
-            "flex items-center gap-2 pb-1",
+            "flex shrink-0 items-center gap-2 pb-1",
             hasConnected ? "pr-0" : "pr-2",
           )}
         >
@@ -7997,7 +8026,9 @@ export function HubModelPicker({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={
-                section === "downloaded"
+                showConnected
+                  ? "Search connected models"
+                  : section === "downloaded"
                   ? "Search local models"
                   : communityDiscoveryEnabled
                     ? "Search models"
@@ -8033,7 +8064,7 @@ export function HubModelPicker({
 
         <div
           className={cn(
-            "flex flex-wrap items-center gap-2",
+            "flex shrink-0 flex-wrap items-center gap-2",
             hasConnected ? "-mr-4" : "-mr-2",
           )}
         >
@@ -8093,7 +8124,7 @@ export function HubModelPicker({
           ref={scrollRef}
           onScroll={(e) => updateListFades(e.currentTarget)}
           className={cn(
-            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5",
+            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] min-h-0 flex-[0_1_auto] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5",
             listScrolled && "is-scrolled",
             listMoreBelow && "is-bottom-faded",
           )}
@@ -9169,7 +9200,7 @@ function FineTunedRows({
                           exportType: "gguf",
                           ggufVariant: quant,
                         });
-                        await repinExportedGgufAfterDelete(adapter.id);
+                        await repinExportedGgufAfterDelete(adapter.id, quant);
                         onModelsChange?.({
                           id: adapter.id,
                           ggufVariant: quant,

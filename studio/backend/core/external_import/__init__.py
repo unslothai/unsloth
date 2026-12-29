@@ -880,6 +880,7 @@ def _drop_emptied_projects(project_ids: set[str]) -> None:
         if (
             project
             and not (project.get("instructions") or "").strip()
+            and not project.get("instructionsFile")
             and not studio_db.list_chat_threads(project_id = project_id)
         ):
             studio_db.delete_chat_project(project_id)

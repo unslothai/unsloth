@@ -19,6 +19,7 @@ from starlette.requests import Request
 
 from core.inference.llama_keepwarm import InferenceActivityReservation
 from core.inference.sse import SSEDecoder
+from core.inference.usage_cap import REACHED, TokenLimitReached
 from core.training.account_jobs import sweepable_job_accounts
 from utils.account_context import current_account_id, run_as
 from utils.first_token_timeout import FirstTokenWait, track_first_token_wait
@@ -123,6 +124,14 @@ def _chunk_error(chunk: dict[str, Any]) -> str | None:
     if error:
         return str(error)[:1000]
     return None
+
+
+_TOKEN_LIMIT_CHUNK = {"choices": [], "token_limit": True}
+
+
+def _is_token_limit_error(chunk: dict[str, Any]) -> bool:
+    error = chunk.get("error")
+    return isinstance(error, dict) and error.get("code") == REACHED
 
 
 async def _close_iterator(iterator: AsyncIterator[Any] | None) -> None:
@@ -698,6 +707,7 @@ class ChatGenerationSupervisor:
         # Sent on its own chunk, since the finish chunk still reads `stop`.
         quote_cut = False
         repeating = False
+        token_limit = False
         saw_done = False
         # Read as each chunk lands: the provider proxy sets the shared event in its own teardown.
         stopped = False
@@ -873,11 +883,15 @@ class ChatGenerationSupervisor:
                         continue
                     if not isinstance(chunk, dict):
                         continue
+                    if _is_token_limit_error(chunk):
+                        chunk = _TOKEN_LIMIT_CHUNK
+                        finish_reason = "length"
                     pending.append(("chunk", chunk, db.now_ms()))
                     finish_reason = _chunk_finish_reason(chunk) or finish_reason
                     error = _chunk_error(chunk) or error
                     quote_cut = quote_cut or chunk.get("quote_cut") is True
                     repeating = repeating or chunk.get("repeating") is True
+                    token_limit = token_limit or chunk.get("token_limit") is True
                 if saw_done or raw is None:
                     break
 
@@ -915,6 +929,7 @@ class ChatGenerationSupervisor:
                 pending_events = pending,
                 quote_cut = quote_cut,
                 repeating = repeating,
+                token_limit = token_limit,
             )
             pending = []
         except asyncio.CancelledError:
@@ -933,6 +948,19 @@ class ChatGenerationSupervisor:
                 )
             pending = []
             raise
+        except TokenLimitReached:
+            await settle_write()
+            pending.append(("chunk", _TOKEN_LIMIT_CHUNK, db.now_ms()))
+            await asyncio.to_thread(
+                db.finish_run,
+                run_id,
+                worker_token = worker_token,
+                status = "completed",
+                finish_reason = "length",
+                pending_events = pending,
+                token_limit = True,
+            )
+            pending = []
         except Exception as exc:
             await settle_write()
             if worker_token is not None:

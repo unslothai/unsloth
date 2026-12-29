@@ -16,7 +16,8 @@ import pytest
 
 from auth import storage
 from core.backup import BackupBusy, BackupError, archive, contents, restore
-from storage import credential_secrets, providers_db, rag_db, studio_db
+from core.inference import skills
+from storage import credential_secrets, providers_db, rag_db, sqlite_gate, studio_db
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account, run_as
 from utils.paths import relocations
 
@@ -174,18 +175,412 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert _restart() is None, "applied once"
 
 
+def _skills_folder():
+    return skills._skill_roots()[0][1]
+
+
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX file permissions")
 def test_restore_keeps_only_skill_scripts_executable(root):
     _setting("saved")
     home = root / "accounts" / _account("alice").account_id
-    scripts = (home / "skills/mine/scripts/run", root / "skills/mine/run.sh")
-    data = (root / "skills/mine/SKILL.md", root / "library/upload")
+    shared = _skills_folder()
+    scripts = (home / "skills/mine/scripts/run", shared / "mine/run.sh")
+    data = (shared / "mine/SKILL.md", root / "library/upload")
     for path in (*scripts, *data):
         _write(path, b"file").chmod(0o755)
-    restore.stage(_back_up(root))
+    made = _back_up(root)
+    shutil.rmtree(shared)
+    restore.stage(made)
     assert _restart()["ok"]
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in scripts)
     assert all(not path.stat().st_mode & 0o111 for path in data)
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX file permissions")
+@pytest.mark.parametrize("layout", ["ordinary", "other drive", "docker", "managed"])
+def test_only_the_owner_can_open_a_restored_skill(root, monkeypatch, layout):
+    _setting("x")
+    folder = _layout(root, monkeypatch, layout)
+    skill = folder / "mine"
+    _write(skill / "SKILL.md", b"text")
+    _write(skill / "references/deep/notes.md", b"text")
+    made = _back_up(root)
+    shutil.rmtree(skill)
+    if layout == "other drive":
+        real = os.rename
+
+        def rename(source, target):
+            if folder in Path(target).parents and folder not in Path(source).parents:
+                raise OSError(18, "Invalid cross-device link")
+            real(source, target)
+
+        monkeypatch.setattr(restore.os, "rename", rename)
+    usual = os.umask(0o022)
+    try:
+        restore.stage(made)
+        assert _restart()["ok"]
+    finally:
+        os.umask(usual)
+    folders = (skill, skill / "references", skill / "references/deep")
+    assert [oct(stat.S_IMODE(path.stat().st_mode)) for path in folders] == ["0o700"] * 3
+
+
+def _personal():
+    return {s["name"]: s["enabled"] for s in skills.list_skills() if s["source"] == "agents"}
+
+
+def _files(folder):
+    return {
+        path.relative_to(folder).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+def _saved_skills(made):
+    names = zipfile.ZipFile(made).namelist()
+    return sorted(n.partition("skills/")[2] for n in names if "skills/" in n)
+
+
+def test_skill_backups_do_not_include_previous_backups(root):
+    from utils import backup_settings
+
+    skills.create_skill("mine", "A skill.", "Do this.")
+    skill = _skills_folder() / "mine"
+    _write(skill / "assets.zip", b"example")
+    folder = skill / "backups"
+    folder.mkdir()
+    backup_settings.save({"folder": str(folder)})
+    for _ in range(3):
+        made = _back_up(root, backup_settings.folder_in_use())
+        assert _saved_skills(made) == ["mine/SKILL.md", "mine/assets.zip"]
+
+
+def _other_computer(
+    tmp_path,
+    monkeypatch,
+    *,
+    docker = False,
+):
+    home = (tmp_path / "other").resolve()
+    _use_home(home, monkeypatch)
+    storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    (tmp_path / "other-user").mkdir()
+    monkeypatch.setattr(skills, "_owner_home", lambda: tmp_path / "other-user")
+    monkeypatch.delenv("UNSLOTH_STUDIO_SKILLS_HOME", raising = False)
+    if docker:
+        monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(home / "skills"))
+    return home
+
+
+@pytest.mark.parametrize("to_docker", [False, True])
+@pytest.mark.parametrize("from_docker", [False, True])
+def test_skills_come_back_on_another_computer(root, tmp_path, monkeypatch, from_docker, to_docker):
+    _setting("mine")
+    if from_docker:
+        monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(root / "skills"))
+    for name in ("mine", "unused"):
+        skills.create_skill(name, "What it is for.", "Do this.")
+    skills.set_skill_enabled("unused", False)
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch, docker = to_docker)
+    if not to_docker:
+        for name in ("theirs", "off-here"):
+            skills.create_skill(name, "Another one.", "Keep.")
+        skills.set_skill_enabled("off-here", False)
+    before = _files(_skills_folder())
+    for _ in range(2):
+        restore.stage(made)
+        result = _restart()
+        assert result["ok"] and not result.get("warning")
+        theirs = {} if to_docker else {"theirs": True, "off-here": False}
+        assert _personal() == {"mine": True, "unused": False, **theirs}
+        assert before.items() <= _files(_skills_folder()).items()
+        assert (home / "skills").exists() == to_docker
+
+
+def test_a_restore_changes_no_skill_that_is_there(root):
+    _setting("x")
+    skills.create_skill("edited", "Old.", "Old text.")
+    skills.create_skill("local", "Old.", "Old text.")
+    skills.set_skill_enabled("local", False)
+    skills.create_skill("deleted", "Old.", "Old text.")
+    made = _back_up(root)
+    skills.update_skill("edited", "New.", "New text.")
+    skills.set_skill_enabled("edited", False)
+    skills.set_skill_enabled("local", True)
+    skills.delete_skill("deleted")
+    shared = _skills_folder()
+    (shared / "empty").mkdir()
+    before = _files(shared)
+    settings = _personal()
+    restore.stage(made)
+    assert _restart()["ok"]
+    after = _files(shared)
+    assert before.items() <= after.items()
+    assert set(after) - set(before) == {"deleted/SKILL.md"}
+    assert _personal() == {**settings, "deleted": True}
+
+
+def _layout(root, monkeypatch, layout):
+    if layout == "managed":
+        return root / "accounts" / _account("alice").account_id / "skills"
+    if layout == "docker":
+        monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(root / "skills"))
+    return _skills_folder()
+
+
+@pytest.mark.parametrize("layout", ["ordinary", "docker", "managed"])
+def test_no_sign_in_of_a_skill_is_in_a_backup(root, tmp_path, monkeypatch, layout):
+    _setting("x")
+    skill = _layout(root, monkeypatch, layout) / "mail"
+    kept = ("SKILL.md", "ca.pem", "deck.key", "references/tokens.json", "references/secrets.md")
+    for name in kept:
+        _write(skill / name, b"PK text")
+    certificates = b"-----BEGIN CERTIFICATE-----\n" * 9000
+    _write(skill / "ca.pem", certificates)
+    secret = b"-----BEGIN PRIVATE KEY-----"
+    _write(skill / "bundle.pem", certificates + secret)
+    for name in (
+        ".env",
+        ".git/config",
+        "scripts/.env.local",
+        "scripts/prod.env",
+        "scripts/.config/token",
+        "scripts/server.key",
+        "Server.PEM",
+        "api.key",
+        "id_ed25519",
+        "id_ed25519_sk",
+        "id_ecdsa_sk",
+        "credentials.json",
+        "application_default_credentials.json",
+        "serviceAccount.json",
+        "serviceAccountKey.json",
+        "client_secret_1.apps.googleusercontent.com.json",
+        "token.json",
+        "secrets.yaml",
+        "cookies.txt",
+        "bundle.p12",
+        "node_modules/x/index.js",
+        "scripts/__pycache__/a.pyc",
+        "env/pyvenv.cfg",
+        "env/lib/x.py",
+    ):
+        _write(skill / name, b"made-up" if name == "api.key" else secret)
+    if os.name != "nt":
+        outside = _write(tmp_path / "outside" / "SKILL.md", secret).parent
+        (skill.parent / "linked").symlink_to(outside)
+        (skill / "shared").symlink_to(outside)
+        (skill / "shared.md").symlink_to(outside / "SKILL.md")
+    made = _back_up(root)
+    assert _saved_skills(made) == sorted(f"mail/{name}" for name in kept)
+    assert not any(
+        secret in zipfile.ZipFile(made).read(n) for n in zipfile.ZipFile(made).namelist()
+    )
+
+
+@pytest.mark.parametrize("layout", ["docker", "managed"])
+def test_what_a_backup_leaves_out_of_a_skill_stays_when_it_is_restored(
+    root, tmp_path, monkeypatch, layout
+):
+    _setting("x")
+    folder = _layout(root, monkeypatch, layout)
+    _write(folder / "mine/SKILL.md", b"old")
+    _write(folder / "mine/scripts/run.py", b"old")
+    _write(folder / "mine/config/deep/credentials.json", b"old")
+    made = _back_up(root)
+    stays = (
+        "mine/.env",
+        "mine/scripts/.git/config",
+        "mine/node_modules/x/index.js",
+        "mine/config/deep/credentials.json",
+    )
+    _write(folder / "mine/added/notes.md", b"new")
+    for name in (*stays, "mine/SKILL.md", "later/SKILL.md", "later/.env"):
+        _write(folder / name, b"new")
+    if os.name != "nt":
+        (folder / "linked").symlink_to(_write(tmp_path / "linked/SKILL.md", b"x").parent)
+    restore.stage(made)
+    result = _restart()
+    assert result["ok"]
+    assert (folder / "mine/SKILL.md").read_bytes() == b"old"
+    assert all((folder / name).read_bytes() == b"new" for name in stays)
+    if os.name != "nt":
+        assert (folder / "linked").is_symlink()
+    assert not (folder / "later").exists()
+    assert not (folder / "mine/added").exists()
+    kept = Path(result["previous_data"]) / folder.relative_to(root)
+    assert (kept / "mine/SKILL.md").read_bytes() == b"new" and (kept / "later/.env").exists()
+
+
+@pytest.mark.parametrize("problem", ["crash", "full"])
+@pytest.mark.parametrize("layout", ["docker", "managed"])
+def test_what_stays_in_a_skill_is_never_half_there(root, monkeypatch, layout, problem):
+    _setting("x")
+    skill = _layout(root, monkeypatch, layout) / "mine"
+    _write(skill / "SKILL.md", b"text")
+    made = _back_up(root)
+    packages = {f"node_modules/{n}/index.js": b"whole" for n in range(3)}
+    for name, data in {".env": b"KEY", **packages}.items():
+        _write(skill / name, data)
+
+    def copy(_source, target, **_):
+        _write(Path(target) / "0/index.js", b"half")
+        raise _Crash() if problem == "crash" else OSError(28, "No space left on device")
+
+    restore.stage(made)
+    with monkeypatch.context() as patched:
+        patched.setattr(restore.shutil, "copytree", copy)
+        if problem == "crash":
+            with pytest.raises(_Crash):
+                _restart()
+        else:
+            assert _restart()["ok"]
+    if problem == "crash":
+        assert _restart()["ok"]
+    assert (skill / ".env").read_bytes() == b"KEY"
+    kept = {p.relative_to(skill).as_posix(): p.read_bytes() for p in skill.rglob("*.js")}
+    assert kept == (packages if problem == "crash" else {})
+
+
+@pytest.mark.parametrize("layout", ["ordinary", "docker", "managed"])
+def test_a_backup_without_skills_takes_none_away(root, monkeypatch, layout):
+    _setting("x")
+    folder = _layout(root, monkeypatch, layout)
+    made = _back_up(root)
+    _write(folder / "mine/SKILL.md", b"---\nname: mine\ndescription: x\n---\nDo.")
+    switches = _write(folder.parent / "skill-overrides.json", b'{"mine": false}')
+    if layout == "ordinary":
+        switches = _write(root / "skill-overrides.json", b'{"mine": false}')
+    before = _files(folder)
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert _files(folder) == before
+    assert json.loads(switches.read_text()) == {"mine": False}
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows has no such names")
+def test_a_skill_with_names_other_systems_refuse_does_not_spoil_the_backup(root):
+    _setting("x")
+    shared = _skills_folder()
+    if (_write(shared / "Notes/SKILL.md", b"upper").parent.parent / "notes").exists():
+        pytest.skip(reason = "Case-insensitive filesystems cannot store both Notes and notes")
+    names = ("notes/SKILL.md", "notes/skill.md", "notes/aux.js", "notes/a:b", "notes/end.")
+    for name in names:
+        _write(shared / name, b"lower")
+    made = _back_up(root)
+    assert _saved_skills(made) == ["notes/SKILL.md"]
+    assert zipfile.ZipFile(made).read("skills/notes/SKILL.md") == b"lower"
+
+
+@pytest.mark.parametrize("action", ["edit", "add", "remove"])
+def test_a_skill_that_changes_does_not_stop_the_backup(root, action):
+    _setting("x")
+    shared = _skills_folder()
+    _write(shared / "a/SKILL.md", b"first")
+    _write(shared / "z/SKILL.md", b"last")
+
+    def change(progress):
+        if action == "remove":
+            shutil.rmtree(shared / "z", ignore_errors = True)
+        else:
+            _write(
+                shared / ("z/SKILL.md" if action == "edit" else "new/SKILL.md"),
+                b"longer than before",
+            )
+
+    made = _back_up(root, progress = change)
+    assert _saved_skills(made) == ["a/SKILL.md", "z/SKILL.md"][: 1 if action == "remove" else 2]
+    assert _setting("later")
+    restore.stage(made)
+    assert _restart()["ok"] and _setting() == "x"
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason = "needs a file it may not read")
+@pytest.mark.parametrize("mode", [0, 0o444])
+def test_a_skill_that_cannot_be_read_does_not_stop_the_backup(root, mode):
+    _setting("x")
+    shared = _skills_folder()
+    for name in ("mine/SKILL.md", "mine/private.md", "closed/SKILL.md"):
+        _write(shared / name, b"x")
+    (shared / "mine/private.md").chmod(0)
+    (shared / "closed").chmod(mode)
+    try:
+        assert _saved_skills(_back_up(root)) == ["mine/SKILL.md"]
+    finally:
+        (shared / "closed").chmod(0o700)
+
+
+@pytest.mark.parametrize("problem", ["file", "link", "full"])
+def test_a_skill_that_cannot_be_added_is_named_and_the_rest_is_restored(
+    root, tmp_path, monkeypatch, problem
+):
+    _setting("before")
+    skills.create_skill("mine", "a", "b")
+    made = _back_up(root)
+    _setting("after")
+    home = _other_computer(tmp_path, monkeypatch)
+    shared = _skills_folder()
+    if problem == "file":
+        shared.parent.write_text("in the way")
+    elif problem == "link":
+        if os.name == "nt":
+            pytest.skip(reason = "Windows symlinks require developer mode or elevated privileges")
+        _write(tmp_path / "dotfiles/theirs/SKILL.md", b"x")
+        shared.parent.mkdir()
+        shared.symlink_to(tmp_path / "dotfiles")
+    else:
+        real = os.rename
+
+        def rename(source, target):
+            if shared in Path(target).parents:
+                raise OSError(18, "Invalid cross-device link")
+            real(source, target)
+
+        def copy(source, target, **_):
+            _write(Path(target) / "SKILL.md", b"half")
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(restore.os, "rename", rename)
+        monkeypatch.setattr(restore.shutil, "copytree", copy)
+    restore.stage(made)
+    result = _restart()
+    assert result["ok"] and _setting() == "before" and restore.last_restore() == result
+    assert str(shared) in result["warning"] and result["warning"].endswith(": mine.")
+    assert not list(tmp_path.rglob(".mine.*"))
+    if problem == "link":
+        assert [p.name for p in (tmp_path / "dotfiles").iterdir()] == ["theirs"]
+    assert not (home / "skills").exists()
+
+
+def test_skills_are_copied_to_another_drive_and_a_crash_leaves_no_half_skill(
+    root, tmp_path, monkeypatch
+):
+    _setting("x")
+    for name in ("one", "two"):
+        _write(_skills_folder() / name / "SKILL.md", name.encode())
+    made = _back_up(root)
+    _other_computer(tmp_path, monkeypatch)
+    shared, real = _skills_folder(), os.rename
+    calls = []
+
+    def rename(source, target):
+        if shared in Path(target).parents:
+            if shared not in Path(source).parents:
+                raise OSError(18, "Invalid cross-device link")
+            calls.append(target)
+            if len(calls) == 2:
+                raise _Crash()
+        real(source, target)
+
+    monkeypatch.setattr(restore.os, "rename", rename)
+    restore.stage(made)
+    with pytest.raises(_Crash):
+        _restart()
+    assert (shared / "one/SKILL.md").exists() and not (shared / "two").exists()
+    assert _restart()["ok"]
+    assert sorted(p.name for p in shared.iterdir()) == ["one", "two"]
 
 
 def test_nothing_that_signs_in_is_in_a_backup(root):
@@ -332,6 +727,275 @@ def test_a_database_in_use_is_copied_with_what_only_its_wal_holds(root):
     assert row == ('"wal"',)
 
 
+_STRICT = (
+    {
+        "network_firewall": {
+            "mode": "allowlist",
+            "allowed_sites": ["a.example"],
+            "blocked_sites": ["b.example"],
+        },
+        "web_search_blocked_sites": ["b.example"],
+        "sandbox_memory_limit_gb": 2,
+        "sandbox_file_size_limit_mb": 10,
+        "openai_api_auto_switch_model": False,
+        "openai_api_auto_download_model": False,
+        "chat_memory_enabled": False,
+        "learned_memory_enabled": False,
+        "hub_repos_fetched_with_a_request_token": {"model:me/private": {"at": 1, "by": "x"}},
+        "hub_hf_credential_identities_seen": {"x": {"at": 1}},
+    },
+    {
+        "permissionMode": "ask",
+        "confirmToolCalls": True,
+        "sandboxLevel": "high",
+        "researchWebsitePolicy": {"allowedDomains": [], "blockedDomains": ["b.example"]},
+        "allowArtifactNetworkAccess": False,
+    },
+)
+_LOOSE = (
+    {
+        "network_firewall": {"mode": "open", "allowed_sites": [], "blocked_sites": []},
+        "web_search_blocked_sites": [],
+        "sandbox_memory_limit_gb": None,
+        "sandbox_file_size_limit_mb": 4096,
+        "openai_api_auto_switch_model": True,
+        "openai_api_auto_download_model": True,
+        "chat_memory_enabled": True,
+        "learned_memory_enabled": True,
+        "hub_repos_fetched_with_a_request_token": {},
+        "hub_hf_credential_identities_seen": {},
+    },
+    {
+        "permissionMode": "off",
+        "confirmToolCalls": False,
+        "sandboxLevel": "low",
+        "researchWebsitePolicy": {"allowedDomains": [], "blockedDomains": []},
+        "allowArtifactNetworkAccess": True,
+    },
+)
+_UNSET = ({}, {})
+_DEFAULT = (
+    {
+        **_LOOSE[0],
+        "openai_api_auto_switch_model": False,
+        "openai_api_auto_download_model": False,
+        "learned_memory_enabled": False,
+    },
+    {
+        **_LOOSE[1],
+        "permissionMode": "auto",
+        "confirmToolCalls": True,
+        "sandboxLevel": "high",
+        "allowArtifactNetworkAccess": False,
+    },
+)
+
+
+def _limit(app, chat):
+    studio_db.upsert_app_settings(app, read_back = False)
+    studio_db.upsert_chat_settings(chat)
+
+
+def _limits():
+    app, chat = studio_db.get_app_settings(list(_STRICT[0])), studio_db.list_chat_settings()
+    return app, {key: chat[key] for key in _STRICT[1] if key in chat}
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize(
+    "saved, here, after",
+    [
+        (_LOOSE, _STRICT, _STRICT),
+        (_UNSET, _STRICT, _STRICT),
+        (_STRICT, _LOOSE, _STRICT),
+        (_STRICT, _UNSET, _STRICT),
+        (_LOOSE, _UNSET, _LOOSE),
+        (_UNSET, _LOOSE, _DEFAULT),
+    ],
+    ids = [
+        "set since",
+        "first set since",
+        "lifted since",
+        "new here",
+        "new here, loose",
+        "loose since",
+    ],
+)
+def test_a_restore_keeps_the_stricter_limits(
+    root, tmp_path, monkeypatch, managed, saved, here, after
+):
+    account = _account("alice") if managed else OWNER
+    run_as(account, _limit, *saved)
+    run_as(account, studio_db.upsert_chat_settings, {"searchImages": True})
+    made = _back_up(root)
+    if managed:
+        _let_go()
+        shutil.rmtree(root / "accounts")
+    else:
+        _use_home((tmp_path / "other").resolve(), monkeypatch)
+        storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    run_as(account, _limit, *here)
+    run_as(account, studio_db.upsert_chat_settings, {"searchImages": False})
+    for _ in range(2):
+        restore.stage(made)
+        assert _restart()["ok"]
+        assert run_as(account, _limits) == after
+        assert run_as(account, studio_db.list_chat_settings)["searchImages"] is True
+
+
+def _access(
+    mode,
+    allowed = (),
+    blocked = (),
+):
+    return {"mode": mode, "allowed_sites": list(allowed), "blocked_sites": list(blocked)}
+
+
+@pytest.mark.parametrize(
+    "key, here, saved, after",
+    [
+        (
+            "network_firewall",
+            _access("allowlist", ["a.com", "docs.b.com"], ["x.com"]),
+            _access("allowlist", ["b.com", "c.com"], ["y.com"]),
+            _access("allowlist", ["docs.b.com"], ["x.com", "y.com"]),
+        ),
+        (
+            "network_firewall",
+            _access("ask", ["a.com", "b.com"]),
+            _access("allowlist", ["b.com"]),
+            _access("allowlist", ["b.com"]),
+        ),
+        (
+            "network_firewall",
+            _access("open", ["a.com"], ["x.com"]),
+            _access("ask", ["b.com"]),
+            _access("ask", ["b.com"], ["x.com"]),
+        ),
+        ("network_firewall", _access("newer"), _access("ask"), _access("ask")),
+        ("network_firewall", "damaged", _access("ask"), _access("ask")),
+        ("web_search_blocked_sites", list("abc"), list("cd"), list("abcd")),
+        ("sandbox_memory_limit_gb", 4096, None, None),
+        ("sandbox_memory_limit_gb", None, 1, 1),
+        ("chat_memory_enabled", "newer", False, False),
+        ("permissionMode", "newer", "off", "auto"),
+        ("permissionMode", "ask", "newer", "ask"),
+        (
+            "researchWebsitePolicy",
+            {"allowedDomains": ["a.com"], "blockedDomains": ["x.com"]},
+            {"allowedDomains": [], "blockedDomains": ["y.com"]},
+            {"allowedDomains": ["a.com"], "blockedDomains": ["x.com", "y.com"]},
+        ),
+        (
+            "researchWebsitePolicy",
+            {"allowedDomains": ["a.com"], "blockedDomains": []},
+            {"allowedDomains": ["b.com"], "blockedDomains": []},
+            {"allowedDomains": ["invalid"], "blockedDomains": []},
+        ),
+    ],
+)
+def test_the_stricter_value_of_a_limit(key, here, saved, after):
+    settings = restore.limits.SETTINGS
+    assert {**settings["app_settings"], **settings["chat_settings"]}[key](here, saved) == after
+
+
+def _chat(
+    name,
+    settings,
+    memory_off = False,
+):
+    studio_db.upsert_chat_thread(
+        {"id": name, "title": name, "modelType": "base", "createdAt": 1, "settings": settings}
+    )
+    studio_db.upsert_app_settings({f"memory_disabled:{name}": memory_off}, read_back = False)
+
+
+def test_a_restore_keeps_the_stricter_limits_of_a_chat(root):
+    studio_db.upsert_chat_settings({"permissionMode": "off"})
+    loose = {"permissionMode": "off", "fullAccess": True, "temperature": 0.3}
+    strict = {"permissionMode": "ask", "fullAccess": False, "temperature": 0.9}
+    _chat("limited", loose)
+    _chat("lifted", strict, True)
+    _chat("deleted", loose)
+    _chat("plain", None)
+    made = _back_up(root)
+    _chat("limited", strict, True)
+    _chat("lifted", loose)
+    studio_db.delete_chat_threads(["deleted"])
+    _chat("plain", {"permissionMode": "auto"})
+    restore.stage(made)
+    assert _restart()["ok"]
+    after = {
+        "limited": ({**strict, "temperature": 0.3}, True),
+        "lifted": (strict, True),
+        "deleted": (loose, False),
+        "plain": ({"permissionMode": "auto"}, False),
+    }
+    for name, (settings, memory_off) in after.items():
+        assert studio_db.get_chat_thread(name)["settings"] == settings
+        assert studio_db.get_app_setting(f"memory_disabled:{name}") is memory_off
+
+
+def test_a_chat_new_here_still_follows_the_restored_default(root, tmp_path, monkeypatch):
+    studio_db.upsert_chat_settings({"permissionMode": "off"})
+    _chat("inherited", {"temperature": 0.3})
+    made = _back_up(root)
+    _use_home(tmp_path / "other", monkeypatch)
+    storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    _setting("fresh")
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert studio_db.list_chat_settings()["permissionMode"] == "off"
+    assert studio_db.get_chat_thread("inherited")["settings"] == {"temperature": 0.3}
+
+
+def test_a_restore_keeps_the_stricter_limits_of_a_project(root):
+    loose = {"memoryMode": "default", "sandboxWorkingFolder": False, "folderSkills": True}
+    strict = {"memoryMode": "off", "sandboxWorkingFolder": True, "folderSkills": False}
+    projects = {"limited": (loose, strict), "lifted": (strict, loose), "loose": (loose, loose)}
+    for name in projects:
+        studio_db.upsert_chat_project({"id": name, "name": name, "createdAt": 1, "updatedAt": 1})
+        studio_db.update_chat_project(name, projects[name][0])
+    made = _back_up(root)
+    for name in projects:
+        studio_db.update_chat_project(name, projects[name][1])
+    restore.stage(made)
+    assert _restart()["ok"]
+    for name in projects:
+        project = studio_db.get_chat_project(name)
+        assert {key: project[key] for key in loose} == (loose if name == "loose" else strict)
+
+
+@pytest.mark.parametrize("damaged", ["older version here", "older version saved", "damaged here"])
+def test_unreadable_chats_do_not_stop_a_restore(root, damaged):
+    def _older():
+        with closing(studio_db.get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE chat_threads RENAME COLUMN settings_json TO older")
+
+    _limit(*_LOOSE)
+    _setting("before")
+    if damaged == "older version saved":
+        _older()
+    made = _back_up(root)
+    _limit(*_STRICT)
+    if damaged == "older version here":
+        _older()
+    restore.stage(made)
+    _let_go()
+    if damaged == "damaged here":
+        with closing(sqlite3.connect(root / "studio.db")) as conn:
+            page = conn.execute(
+                "SELECT rootpage FROM sqlite_master WHERE name = 'chat_threads'"
+            ).fetchone()[0]
+            size = conn.execute("PRAGMA page_size").fetchone()[0]
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        with open(root / "studio.db", "r+b") as handle:
+            handle.seek((page - 1) * size)
+            handle.write(b"\xff" * size)
+    assert _restart()["ok"] and _setting() == "before"
+    assert _limits() == _STRICT
+
+
 @pytest.mark.parametrize("media", [False, True])
 def test_restore_keeps_external_files_and_resets_only_restored_locations(root, tmp_path, media):
     _setting("original")
@@ -397,6 +1061,195 @@ def test_restoring_on_another_install(root, tmp_path, monkeypatch, upload_docume
         str(other / "rag" / "uploads" / "doc.txt"),
     )
     conn.close()
+
+
+@pytest.fixture
+def documents(tmp_path, monkeypatch):
+    def use(name):
+        home = tmp_path.resolve() / name
+        monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(home))
+        return home / "Unsloth Studio" / "Projects"
+
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
+    return use
+
+
+TRIP = "aaaaaaaa-1"
+
+
+def _project(id = TRIP, **extra):
+    row = {"id": id, "name": "Trip", "createdAt": 1, "updatedAt": 1, **extra}
+    folder = Path(studio_db.upsert_chat_project(row)["rootPath"])
+    (folder / "sandbox" / "plan.txt").write_text("by train")
+    return folder
+
+
+def _folder(id = TRIP):
+    folder = Path(studio_db.ensure_chat_project_workspace(id)["rootPath"])
+    assert (folder / "sandbox").is_dir()
+    return folder
+
+
+def _set_project(column, value):
+    conn = studio_db.get_connection()
+    conn.execute(f"UPDATE chat_projects SET {column} = ?", (value,))
+    conn.commit()
+    conn.close()
+
+
+def _same_install():
+    studio_db.upsert_app_settings({"backup": {"install_id": INSTALL}}, read_back = False)
+
+
+def _restore(made):
+    restore.stage(made)
+    assert _restart()["ok"]
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        None,
+        r"C:\Users\ann\Documents\Unsloth Studio\Projects\Trip-aaaaaaaa",
+        "/Users/ann/Documents/Unsloth Studio/Projects/Trip-aaaaaaaa",
+        "/opt/unsloth-studio/documents/Unsloth Studio/Projects/Trip-aaaaaaaa",
+    ],
+)
+def test_projects_work_on_another_computer(root, tmp_path, monkeypatch, documents, old):
+    alice = _account("alice")
+    documents("old")
+    for account in (OWNER, alice):
+        run_as(account, _project, instructions = "Be brief")
+        run_as(account, studio_db.update_chat_project, TRIP, {"name": "Holiday"})
+        run_as(account, _set_project, "working_folder", str(tmp_path / "old" / "own"))
+        if old:
+            run_as(account, _set_project, "root_path", old)
+    made = _back_up(root)
+    (tmp_path / "old").rename(tmp_path / "old computer")
+
+    other = (tmp_path / "other").resolve()
+    shutil.copytree(root / "auth", other / "auth")
+    _use_home(other, monkeypatch)
+    new = documents("new")
+    _restore(made)
+    accounts = new.parent / "Accounts" / alice.account_id / "Projects"
+    for account, home in ((OWNER, new), (alice, accounts)):
+        assert run_as(account, _folder) == home / "Trip-aaaaaaaa"
+        project = run_as(account, studio_db.get_chat_project, TRIP)
+        assert (project["name"], project["instructions"]) == ("Holiday", "Be brief")
+
+
+@pytest.mark.parametrize("left", [None, (), ("lost.txt",)])
+def test_a_restore_keeps_projects_on_an_unplugged_drive(root, tmp_path, documents, left):
+    drive = tmp_path.resolve() / "drive"
+    drive.mkdir()
+    alice = _account("alice")
+    documents("drive/documents")
+    studio_db.upsert_app_settings({"projects_home": str(drive)}, read_back = False)
+    _same_install()
+    folders = {account: run_as(account, _project) for account in (OWNER, alice)}
+    for account in folders:
+        run_as(account, studio_db.update_chat_project, TRIP, {"name": "Holiday"})
+    assert folders[OWNER].parent == drive
+    made = _back_up(root)
+    drive.rename(tmp_path / "unplugged")
+    if left is not None:
+        for name in left:
+            _write(drive / name, b"")
+        drive.mkdir(exist_ok = True)
+    for _ in range(2):
+        _restore(made)
+        for account in folders:
+            with pytest.raises(studio_db.ProjectWorkspaceUnavailableError, match = "Reconnect"):
+                run_as(account, studio_db.ensure_chat_project_workspace, TRIP)
+    assert [path.name for path in drive.glob("*")] == list(left or ())
+    shutil.rmtree(drive, ignore_errors = True)
+    (tmp_path / "unplugged").rename(drive)
+    for account, folder in folders.items():
+        assert run_as(account, _folder) == folder
+        assert (folder / "sandbox" / "plan.txt").read_text() == "by train"
+
+
+@pytest.mark.parametrize("chosen", [False, True])
+@pytest.mark.parametrize("alone", [False, True])
+def test_a_deleted_project_comes_back_with_a_folder(
+    root, linkable_tmp_path, documents, chosen, alone
+):
+    documents(linkable_tmp_path / "documents")
+    if chosen:
+        home = linkable_tmp_path / "chosen"
+        home.mkdir()
+        studio_db.upsert_app_settings({"projects_home": str(home.resolve())}, read_back = False)
+    _same_install()
+    folder = _project()
+    if not alone:
+        _project("bbbbbbbb-1")
+    made = _back_up(root)
+    studio_db.delete_chat_project(TRIP, delete_files = True)
+    assert not folder.exists()
+    _restore(made)
+    if chosen and alone:
+        with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+            _folder()
+        assert not folder.exists()
+    else:
+        assert _folder() == folder
+
+
+def test_an_account_that_only_listed_providers_does_not_stop_a_restore(root):
+    alice = _account("alice")
+    _setting("before")
+    run_as(alice, providers_db.list_providers)
+    made = _back_up(root)
+    _setting("after")
+    _restore(made)
+    assert _setting() == "before"
+    assert run_as(alice, studio_db.list_chat_projects) == []
+
+
+def test_a_restore_reads_the_open_database_through_the_gate(root, monkeypatch):
+    _setting("before")
+    made = _back_up(root)
+    live, opened = (root / "studio.db").resolve(), []
+    connect = sqlite3.connect
+
+    def note(database, *args, **kwargs):
+        if live.as_uri() in str(database) or str(database) == str(live):
+            opened.append(kwargs.get("factory"))
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", note)
+    restore.stage(made)
+    assert opened and set(opened) == {sqlite_gate.GatedConnection}
+
+
+def test_restoring_again_keeps_the_folder_a_project_has_here(
+    root, tmp_path, monkeypatch, documents
+):
+    documents("first")
+    first = _project()
+    made = _back_up(root)
+    (tmp_path / "first").rename(tmp_path / "first computer")
+    other = (tmp_path / "other").resolve()
+    _use_home(other, monkeypatch)
+    documents("second")
+    _restore(made)
+    second = _folder()
+    (second / "sandbox" / "new.txt").write_text("made here")
+    studio_db.update_chat_project(TRIP, {"name": "Holiday"})
+    (tmp_path / "chosen").mkdir()
+    studio_db.upsert_app_settings({"projects_home": str(tmp_path / "chosen")}, read_back = False)
+    for _ in range(2):
+        _restore(made)
+        assert _folder() == second
+    back = _back_up(other)
+    (tmp_path / "second").rename(tmp_path / "second computer")
+
+    _use_home(root, monkeypatch)
+    documents("first")
+    (tmp_path / "first computer").rename(tmp_path / "first")
+    _restore(back)
+    assert _folder() == first and (first / "sandbox" / "plan.txt").exists()
 
 
 def _rewrite(
@@ -578,3 +1431,19 @@ def test_a_damaged_current_database_can_be_replaced(root):
     result = _restart()
     assert result["ok"] and _setting() == "before"
     assert (Path(result["previous_data"]) / "studio.db").read_bytes().startswith(b"garbage")
+
+
+def test_a_restore_can_be_prepared_with_a_damaged_current_database(root, tmp_path, documents):
+    drive = documents("drive")
+    _setting("before")
+    folder = _project()
+    made = _back_up(root)
+    _let_go()
+    for suffix in contents.SQLITE_SIDECARS:
+        (root / f"studio.db{suffix}").unlink(missing_ok = True)
+    (root / "studio.db").write_bytes(b"garbage" * 1000)
+    (tmp_path / "drive").rename(tmp_path / "unplugged")
+    _restore(made)
+    assert _setting() == "before"
+    (tmp_path / "unplugged").rename(tmp_path / "drive")
+    assert _folder() == folder and folder.parent == drive

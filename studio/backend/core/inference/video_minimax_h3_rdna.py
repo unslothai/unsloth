@@ -6,16 +6,20 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from typing import Any, Optional
 
 H3_VIDEO_RDNA_ENV = "UNSLOTH_H3_VIDEO_RDNA_W8A8"
 H3_VIDEO_FAMILY = "minimax-h3"
-RDNA_H3_VIDEO_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot denoiser (measured on gfx1151 and gfx1201)"
+RDNA_H3_VIDEO_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot denoiser (measured on gfx1151, gfx1200 and gfx1201)"
 H3_VIDEO_RDNA_AUTO_ENV = "UNSLOTH_H3_VIDEO_RDNA_AUTO"
 H3_VIDEO_RDNA_GFX1201_ENV = "UNSLOTH_H3_VIDEO_RDNA_GFX1201"
+H3_VIDEO_RDNA_GFX1200_ENV = "UNSLOTH_H3_VIDEO_RDNA_GFX1200"
 # Off this route gfx1201 runs torchao's torch._int_mm on Linux and bf16 on Windows.
 H3_VIDEO_RDNA_EXTRA_ARCHS = frozenset({"gfx1201"})
+# RX 9060 XT: measured on Linux only.
+H3_VIDEO_RDNA_LINUX_ARCHS = frozenset({"gfx1200"})
 RDNA_H3_VIDEO_AUTO_REASON = (
     "auto: int8 W8A8 on the RDNA Triton kernels (2.0-2.3x faster than GGUF Q8_0 on gfx1151)"
 )
@@ -39,9 +43,14 @@ def rdna_h3_video_auto_enabled() -> bool:
 
 def h3_video_rdna_archs() -> frozenset:
     from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
-    if (os.environ.get(H3_VIDEO_RDNA_GFX1201_ENV) or "").strip().lower() in _OFF:
-        return ROCM_IMAGE_HOSTED_INT8_ARCHS
-    return ROCM_IMAGE_HOSTED_INT8_ARCHS | H3_VIDEO_RDNA_EXTRA_ARCHS
+
+    archs = ROCM_IMAGE_HOSTED_INT8_ARCHS
+    if (os.environ.get(H3_VIDEO_RDNA_GFX1201_ENV) or "").strip().lower() not in _OFF:
+        archs |= H3_VIDEO_RDNA_EXTRA_ARCHS
+    linux = sys.platform.startswith("linux")
+    if linux and (os.environ.get(H3_VIDEO_RDNA_GFX1200_ENV) or "").strip().lower() not in _OFF:
+        archs |= H3_VIDEO_RDNA_LINUX_ARCHS
+    return archs
 
 
 def rdna_h3_video_auto_reason(

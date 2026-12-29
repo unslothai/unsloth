@@ -410,6 +410,18 @@ def test_the_refusal_stays_when_the_store_has_no_place(on_card, monkeypatch, why
     assert backend._state.pipe.stores == []
 
 
+def test_other_programs_on_a_windows_card_never_refuse_an_edit(on_card, monkeypatch):
+    backend = on_card(CARDS["16 GB"], ram = 2_000)
+    full = lambda target, **kw: DeviceMemory(  # noqa: E731
+        "cuda", "cuda", "discrete_vram", CARDS["8 GB"] - 1_000, CARDS["16 GB"]
+    )
+    monkeypatch.setattr(diff, "reclaimable_snapshot_device_memory", full)
+    with pytest.raises(dm.ImageActivationShortfallError):
+        _edit(backend, 2)
+    monkeypatch.setattr("utils.hardware.other_programs_bytes", lambda *_a: 8 << 30)
+    _edit(backend, 2)
+
+
 def _cached_steps(
     model,
     cache,

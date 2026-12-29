@@ -9,7 +9,7 @@ export const useSignInRefused = create<
   Record<string, "push" | "read" | undefined>
 >(() => ({}));
 
-// The CLI login outlives its panel.
+// Outlives the login panel.
 let pendingProject: string | undefined;
 
 export function updateSignIn(
@@ -31,7 +31,7 @@ export async function onRemote<T>(
   kind: "push" | "read",
   run: () => Promise<T>,
 ): Promise<T> {
-  // Public reads need no login, so they never clear a refused push.
+  // Public reads never clear a refused push.
   const record = (refused: typeof kind | undefined) => {
     const previous = useSignInRefused.getState()[projectId];
     if (previous !== refused && (kind === "push" || previous !== "push"))

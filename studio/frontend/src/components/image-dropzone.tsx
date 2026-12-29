@@ -51,6 +51,8 @@ function isSlotDrag(event: React.DragEvent): boolean {
   return draggedImageSlot() !== null && event.dataTransfer.types.includes(IMAGE_SLOT_DRAG_TYPE);
 }
 
+const ROUND = "size-8 rounded-full text-muted-foreground hover:text-foreground";
+
 export function ImageDropzone({
   value,
   onChange,
@@ -59,15 +61,17 @@ export function ImageDropzone({
   className,
   maxSide = MAX_UPLOAD_IMAGE_SIDE,
   cropSubject,
+  compact = false,
 }: {
   value: string | null;
-  onChange: (dataUrl: string | null) => void;
+  onChange: (dataUrl: string | null, galleryId?: string) => void;
   label?: string;
   removeLabel?: string;
   className?: string;
   /** Larger uploads are downscaled to this per side; null keeps them as chosen. */
   maxSide?: number | null;
   cropSubject?: string;
+  compact?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -89,7 +93,7 @@ export function ImageDropzone({
   }, [value]);
 
   const readFile = useCallback(
-    (file: Blob | undefined | null) => {
+    (file: Blob | undefined | null, galleryId?: string) => {
       if (!file || !file.type.startsWith("image/")) {
         if (file) toast.error("Please choose an image file");
         return;
@@ -105,7 +109,7 @@ export function ImageDropzone({
         }
         const dataUrl = maxSide ? await fitImageDataUrl(reader.result, maxSide) : reader.result;
         if (!mounted.current || claimed !== selection.current) return;
-        onChange(dataUrl);
+        onChange(dataUrl, galleryId);
       };
       reader.onerror = () => toast.error("Could not read the image");
       reader.readAsDataURL(file);
@@ -122,7 +126,7 @@ export function ImageDropzone({
       try {
         const blob = await source(id);
         if (!blob || !mounted.current || claimed !== selection.current) return;
-        readFile(blob);
+        readFile(blob, id);
       } catch (error) {
         toast.error("Could not read the image", {
           description: error instanceof Error ? error.message : String(error),
@@ -200,14 +204,22 @@ export function ImageDropzone({
           e.dataTransfer.setData(IMAGE_SLOT_DRAG_TYPE, "");
         }}
         onDragEnd={() => endImageSlotDrag()}
-        className={cn("relative overflow-hidden rounded-lg border border-border", className)}
+        className={cn(
+          compact
+            ? "flex shrink-0 items-center"
+            : "relative overflow-hidden rounded-lg border border-border",
+          className,
+        )}
       >
         {/* Not draggable, or the OS would read the drag as a dropped file. */}
         <img
           src={value}
           draggable={false}
           alt="Source"
-          className="max-h-44 w-full object-contain bg-muted/30"
+          className={cn(
+            "bg-muted/30",
+            compact ? "order-1 ml-1.5 size-11 rounded-[12px] object-cover" : "max-h-44 w-full object-contain",
+          )}
           style={{
             backgroundImage:
               "repeating-conic-gradient(rgb(128 128 128 / 0.28) 0% 25%, transparent 0% 50%)",
@@ -220,10 +232,10 @@ export function ImageDropzone({
               <TooltipTrigger asChild={true}>
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant={compact ? "ghost" : "secondary"}
                   size="icon"
                   aria-label={`Crop ${cropSubject.charAt(0).toLowerCase()}${cropSubject.slice(1)}`}
-                  className="absolute right-10 top-1.5 size-7"
+                  className={compact ? ROUND : "absolute right-10 top-1.5 size-7"}
                   onClick={openCrop}
                 >
                   <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
@@ -238,10 +250,10 @@ export function ImageDropzone({
           <TooltipTrigger asChild={true}>
             <Button
               type="button"
-              variant="secondary"
+              variant={compact ? "ghost" : "secondary"}
               size="icon"
               aria-label={removeLabel}
-              className="absolute right-1.5 top-1.5 size-7"
+              className={compact ? ROUND : "absolute right-1.5 top-1.5 size-7"}
               onClick={() => {
                 selection.current += 1;
                 onChange(null);

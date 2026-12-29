@@ -3,7 +3,9 @@
 
 """Untied GGUF output head kept as its blocks, decoded one vocabulary chunk at a time; tied heads stay dense."""
 
+import functools
 import os
+import types
 import weakref
 
 import torch
@@ -49,6 +51,59 @@ def _vocab_step(in_features):
 # ggml 14 is Q6_K, which RTX 30 loses 30% with, so (8, 6) omits it; types not listed were not timed.
 _FAST_BLOCKS = {(8, 6): (12, 8), (8, 9): (12, 14, 8), (12, 0): (12, 14, 8)}
 _FAST_ROWS = 16
+
+
+@functools.cache
+def _kernel_decode():
+    decode = _gp.gguf_eager_ops().dequantize
+
+    def linear(
+        x,
+        packed,
+        ggml_type,
+        shape,
+        bias = None,
+    ):
+        return nn.functional.linear(x, decode(packed, ggml_type, shape, x.dtype), bias)
+
+    def linear_backward_input(grad_output, packed, ggml_type, shape):
+        return torch.matmul(grad_output, decode(packed, ggml_type, shape, grad_output.dtype))
+
+    return types.SimpleNamespace(
+        dequantize = decode, linear = linear, linear_backward_input = linear_backward_input
+    )
+
+
+# Radeon 8060S, RX 9060 XT and AI PRO R9700 / RX 9070, all measured.
+_KERNEL_DECODE_ARCHS = ("gfx1151", "gfx1200", "gfx1201")
+
+
+@functools.cache
+def _kernel_decode_measured(device):
+    if device.type != "cuda":
+        return False
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower() in _KERNEL_DECODE_ARCHS
+
+
+def _head_ops(packed):
+    """Before torch 2.14, so on every ROCm torch, gguf_ops() unpacks blocks with PyTorch operations. The kernel gives the
+    same bits, 2.5 to 24 times faster on Radeon. UNSLOTH_GGUF_HEAD_KERNEL=0 brings the PyTorch operations back."""
+    ops = _gp.gguf_ops()
+    if (
+        ops.name == "reference"
+        and not torch.compiler.is_compiling()
+        and os.environ.get("UNSLOTH_GGUF_HEAD_KERNEL", "1").strip().lower()
+        not in ("0", "false", "no", "off")
+        and os.environ.get("UNSLOTH_GGUF_KERNELS", "auto").strip().lower() in ("auto", "")
+        and (
+            _kernel_decode_measured(packed.device)
+            if _gp._ON_ROCM
+            else _gp._nvidia_kernels_launch(packed.device)
+        )
+    ):
+        return _kernel_decode()
+    return ops
 
 
 def _rows_read_packed(packed, ggml_type, shape, dtype):
@@ -97,11 +152,11 @@ def _chunked_logits(head, x):
         y = _gp._packed_matmul(x2, packed, head.ggml_type, (V, H), None, None, False)
         return y.view(*x.shape[:-1], V)
     out = x2.new_empty((x2.shape[0], V))
-    step = _vocab_step(H)
+    step, ops = _vocab_step(H), _head_ops(packed)
     for start in range(0, V, step):
         stop = min(V, start + step)
         out[:, start:stop] = _gp._packed_matmul(
-            x2, packed[start:stop], head.ggml_type, (stop - start, H), None, None, False
+            x2, packed[start:stop], head.ggml_type, (stop - start, H), None, None, False, ops
         )
     return out.view(*x.shape[:-1], V)
 
@@ -111,7 +166,7 @@ def _chunked_grad_input(head, grad):
     V, H = head.out_features, head.in_features
     packed = head._parameters["weight_packed"]
     out = None
-    step = _vocab_step(H)
+    step, ops = _vocab_step(H), _head_ops(packed)
     for start in range(0, V, step):
         stop = min(V, start + step)
         part = _gp._packed_matmul(
@@ -122,6 +177,7 @@ def _chunked_grad_input(head, grad):
             None,
             None,
             True,
+            ops,
         ).float()
         out = part if out is None else out.add_(part)
     return out.to(grad.dtype).view(*grad.shape[:-1], H)
@@ -165,7 +221,7 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
         dtype = None,
     ):
         packed = self._parameters["weight_packed"][start:stop]
-        return _gp.gguf_ops().dequantize(
+        return _head_ops(packed).dequantize(
             packed, self.ggml_type, (stop - start, self.in_features), dtype or self.compute_dtype
         )
 
@@ -176,7 +232,7 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
     ):
         packed = self._parameters["weight_packed"]
         rows = packed.index_select(0, index.to(packed.device))
-        return _gp.gguf_ops().dequantize(
+        return _head_ops(rows).dequantize(
             rows, self.ggml_type, (rows.shape[0], self.in_features), dtype or self.compute_dtype
         )
 

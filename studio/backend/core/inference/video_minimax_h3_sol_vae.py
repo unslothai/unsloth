@@ -663,9 +663,11 @@ def load_sol_decoder(
     """Casts one tensor at a time straight onto the device so host RAM stays small."""
     from safetensors import safe_open
 
+    from .safetensors_pread import shared_memory_backend
+
     sd: dict = {}
     target = str(device)
-    with safe_open(path, framework = "pt", device = "cpu") as handle:
+    with safe_open(path, framework = "pt", device = "cpu", **shared_memory_backend()) as handle:
         for key in handle.keys():
             tensor = handle.get_tensor(key)
             sd[key] = (

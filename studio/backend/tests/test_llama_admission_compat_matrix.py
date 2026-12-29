@@ -254,7 +254,8 @@ class TestOldCallers:
             inspect.signature(LlamaCppBackend.generate_chat_completion_with_tools).parameters
         )
         assert names.index("sandbox_level") == names.index("instruction_anchor_ids") + 1
-        assert names[-8:] == [
+        later = names[names.index("sandbox_level") + 1 :]
+        assert later[:9] == [
             "compact_context",
             "website_policy",
             "live_permissions",
@@ -263,6 +264,7 @@ class TestOldCallers:
             "record_cut_thought",
             "client_tool_names",
             "recovering_thought",
+            "token_limit_as_text",
         ]
         assert names.index("promote_reasoning_only") == names.index("permission_mode") + 1
 

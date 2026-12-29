@@ -249,6 +249,58 @@ def test_whisper_eval_split_without_an_audio_column_warns(audio_trainer):
     assert any("no evaluation" in w for w in audio_trainer.training_progress.warnings)
 
 
+class _Clips(_FakeAudioDataset):
+    def __init__(self, seconds):
+        super().__init__([f"text {i}" for i in range(len(seconds))])
+        self._seconds = seconds
+
+    def __getitem__(self, idx):
+        import numpy as np
+        array = np.random.default_rng(idx).normal(0, 0.1, round(self._seconds[idx] * 16000))
+        return {"text": self._texts[idx], "audio": {"array": array, "sampling_rate": 16000}}
+
+
+def _real_whisper_tokenizer():
+    from transformers import WhisperFeatureExtractor
+    return types.SimpleNamespace(
+        feature_extractor = WhisperFeatureExtractor(),
+        tokenizer = lambda text: types.SimpleNamespace(input_ids = [int(text.split()[1])]),
+    )
+
+
+def test_whisper_skips_recordings_longer_than_its_window(audio_trainer):
+    audio_trainer.tokenizer = _real_whisper_tokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _Clips([5, 39, 30, 30.01, 61]), eval_dataset = _Clips([31, 2])
+    )
+
+    assert [int(x[0]) for x in train_data["labels"]] == [0, 2, 3]
+    assert [int(x[0]) for x in eval_data["labels"]] == [1]
+    warnings = audio_trainer.training_progress.warnings
+    assert any("2 of 5 train recordings were skipped" in w and "30 seconds" in w for w in warnings)
+    assert any("1 of 2 eval recordings were skipped" in w for w in warnings)
+
+
+def test_whisper_eval_split_of_only_long_recordings_trains_without_evaluation(audio_trainer):
+    audio_trainer.tokenizer = _real_whisper_tokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _Clips([5, 6]), eval_dataset = _Clips([40, 50])
+    )
+
+    assert [int(x[0]) for x in train_data["labels"]] == [0, 1]
+    assert eval_data is None
+    (warning,) = audio_trainer.training_progress.warnings
+    assert "no evaluation" in warning and "longer than the 30 seconds" in warning
+
+
+def test_whisper_with_only_long_recordings_says_why_it_stops(audio_trainer):
+    audio_trainer.tokenizer = _real_whisper_tokenizer()
+    with pytest.raises(ValueError, match = "longer than the 30 seconds Whisper can hear"):
+        audio_trainer._preprocess_whisper_dataset(_Clips([40, 50]))
+
+
 def test_audio_vlm_uses_the_uploaded_eval_split(audio_trainer, tmp_path, monkeypatch):
     audio_trainer._audio_type = None
     audio_trainer.is_audio_vlm = True

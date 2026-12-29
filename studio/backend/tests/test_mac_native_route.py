@@ -251,6 +251,49 @@ def test_the_plan_and_the_load_take_the_engine_that_fits(
     assert seen == [engine, engine]
 
 
+@pytest.mark.parametrize(
+    "sizes, expected",
+    [
+        ((QWEN21_Q3[2], QWEN21[2]), ["diffusers", "sd_cpp"]),
+        ((QWEN21[2], QWEN21_Q3[2]), ["sd_cpp", "diffusers"]),
+    ],
+)
+def test_changed_local_gguf_is_sized_again(
+    real_choice,
+    client,
+    mac,
+    tmp_path,
+    monkeypatch,
+    sizes,
+    expected,  # noqa: F811
+):
+    import struct
+
+    from core.inference import gpu_residency
+    from ._sparse_file import extend_sparse
+
+    cached_pick = gpu_residency._cached_pick
+    seen = []
+    real_choice(seen)
+    mac(24)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX", raising = False)
+    monkeypatch.setattr(gpu_residency, "_cached_pick", cached_pick)
+    root = tmp_path / "Qwen-Image-2.1-GGUF"
+    root.mkdir()
+    name = "qwen-image-2.1.gguf"
+    body = _body((str(root), name))
+    for size in sizes:
+        replacement = root / "new.gguf"
+        with replacement.open("wb") as handle:
+            handle.write(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+            extend_sparse(handle, size * MIB)
+        replacement.replace(root / name)
+        for endpoint in ("download-plan", "load"):
+            reply = client.post("/api/inference/images/" + endpoint, json = body)
+            assert reply.status_code == 200, reply.text
+    assert seen == [engine for engine in expected for _ in range(2)]
+
+
 def test_load_anyway_still_takes_pytorch(real_choice, client, mac, monkeypatch):  # noqa: F811
     seen: list = []
     real_choice(seen)

@@ -3,14 +3,18 @@
 
 """RSA-OAEP wraps a per-request AES-256-GCM key; the keypair lives only in memory, new per start."""
 
+from __future__ import annotations
+
 import base64
 import hashlib
 import logging
 import threading
+from typing import TYPE_CHECKING
 
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives import serialization, hashes
+from utils.encryption_support import EncryptionUnavailable, require_encryption
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric import rsa
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +25,8 @@ _ENVELOPE_AAD = b"unsloth-studio-provider-key-v1"
 _private_key: rsa.RSAPrivateKey | None = None
 _public_key_pem: str | None = None
 _public_key_fingerprint: str | None = None
+_waits_for_encryption = False
+_late_key_lock = threading.Lock()
 
 
 def _compute_fingerprint(pem: str) -> str:
@@ -28,6 +34,8 @@ def _compute_fingerprint(pem: str) -> str:
 
 
 def _generate_private_key() -> rsa.RSAPrivateKey:
+    require_encryption()
+    from cryptography.hazmat.primitives.asymmetric import rsa
     return rsa.generate_private_key(
         public_exponent = 65537,
         key_size = 2048,
@@ -48,7 +56,11 @@ def start_key_pair():
     thread.start()
 
     def install() -> None:
+        global _waits_for_encryption
         thread.join()
+        if isinstance(result.get("error"), EncryptionUnavailable):
+            _waits_for_encryption = True
+            return
         if "error" in result:
             raise result["error"]
         init_key_pair(result["key"])
@@ -57,7 +69,10 @@ def start_key_pair():
 
 
 def init_key_pair(private_key: rsa.RSAPrivateKey | None = None) -> None:
-    global _private_key, _public_key_pem, _public_key_fingerprint
+    global _private_key, _public_key_pem, _public_key_fingerprint, _waits_for_encryption
+    require_encryption()
+    from cryptography.hazmat.primitives import serialization
+
     if private_key is None:
         private_key = _generate_private_key()
     if _private_key is not None:
@@ -77,10 +92,18 @@ def init_key_pair(private_key: rsa.RSAPrivateKey | None = None) -> None:
         .decode("utf-8")
     )
     _public_key_fingerprint = _compute_fingerprint(_public_key_pem)
+    _waits_for_encryption = False
     logger.info(
         "RSA key pair generated for API key encryption (fingerprint=%s)",
         _public_key_fingerprint,
     )
+
+
+def _start_late() -> None:
+    if _waits_for_encryption:
+        with _late_key_lock:
+            if _waits_for_encryption:
+                init_key_pair()
 
 
 def get_public_key_fingerprint() -> str | None:
@@ -88,12 +111,15 @@ def get_public_key_fingerprint() -> str | None:
 
 
 def get_public_key_pem() -> str:
+    _start_late()
     if _public_key_pem is None:
         raise RuntimeError("Key pair not initialized. Call init_key_pair() first.")
     return _public_key_pem
 
 
 def _unwrap_oaep(ciphertext: bytes, *, what: str) -> bytes:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
     try:
         return _private_key.decrypt(
             ciphertext,
@@ -134,6 +160,7 @@ def _b64decode_part(value: str, *, what: str, validate: bool) -> bytes:
 
 def decrypt_api_key(encrypted_b64: str) -> str:
     """Accepts the v1. envelope or a bare legacy RSA-OAEP ciphertext; base64 never contains a dot."""
+    _start_late()
     if _private_key is None:
         raise RuntimeError("Key pair not initialized. Call init_key_pair() first.")
 
@@ -154,6 +181,8 @@ def decrypt_api_key(encrypted_b64: str) -> str:
         nonce = _b64decode_part(parts[2], what = "nonce", validate = True)
         ciphertext = _b64decode_part(parts[3], what = "ciphertext", validate = True)
         aes_key = _unwrap_oaep(wrapped_key, what = "wrapped_key")
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
         try:
             plaintext = AESGCM(aes_key).decrypt(nonce, ciphertext, _ENVELOPE_AAD)
         except Exception as exc:

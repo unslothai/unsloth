@@ -8,6 +8,27 @@ export interface StepRecipe {
   guidance: number;
 }
 
+const NAMED_STEPS =
+  /(?:^|[^0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9]|[-_ ]?\d{3,5}(?!\d))|(?![a-z0-9]|[-_ ]?\d))/;
+const TURBO_AS_LORA = /turbo[-_]lora[-_](?:avg[-_])?(?:rank|r)[-_]?\d/;
+
+export function namedLoraRecipe(name: string): StepRecipe | null {
+  const id = name.trim().toLowerCase();
+  const krea = /krea[-_ ]?2(?![0-9])/.test(id);
+  if (!krea && !/(?:qwen|(?:^|[^a-z])q)[-_ ]?image/.test(id)) return null;
+  const cut = id.indexOf(":");
+  const parts = cut > 0 ? [id.slice(cut + 1), id.slice(0, cut)] : [id];
+  const guidance = krea ? 0 : 1; // both: one pass, no negative prompt
+  for (const part of parts) {
+    // "krea-2-step" is not two steps.
+    const own = (part.split("/").pop() ?? "").replace(/krea[-_ ]?2(?![0-9])/, "krea");
+    const steps = NAMED_STEPS.exec(own);
+    if (steps) return { steps: Number(steps[1]), guidance };
+    if (TURBO_AS_LORA.test(own) && (krea || own.includes("2.1"))) return { steps: 8, guidance };
+  }
+  return null;
+}
+
 export function loraPresetRecipe(
   selected: ReadonlyArray<{ id: string }>,
   catalog: ReadonlyArray<DiffusionLoraInfo>,
@@ -18,6 +39,8 @@ export function loraPresetRecipe(
     if (preset?.recommended_steps) {
       return { steps: preset.recommended_steps, guidance: preset.recommended_guidance ?? 1 };
     }
+    const named = namedLoraRecipe(preset?.source === "local" ? preset.display_name : id);
+    if (named) return named;
   }
   return null;
 }

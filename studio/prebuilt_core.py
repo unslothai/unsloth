@@ -487,6 +487,27 @@ def atomic_write_bytes(destination: Path, data: bytes) -> None:
     os.replace(tmp_path, destination)
 
 
+def replace_with_retry(
+    src: Path,
+    dst: Path,
+    *,
+    attempts: int = 6,
+) -> None:
+    """Windows refuses to rename files a virus scanner still reads, as it does right after unpacking."""
+    delay = 0.25
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            transient = os.name == "nt" and getattr(exc, "winerror", None) in (5, 32, 145)
+            if not transient or attempt == attempts - 1:
+                raise
+            log(f"rename to {dst.name} blocked ({exc.winerror}), retrying in {delay:.2f}s")
+            time.sleep(delay)
+            delay = min(delay * 2, 4.0)
+
+
 def atomic_replace_from_tempfile(
     tmp_path: Path,
     destination: Path,
@@ -494,18 +515,7 @@ def atomic_replace_from_tempfile(
     attempts: int = 8,
 ) -> None:
     destination.parent.mkdir(parents = True, exist_ok = True)
-    delay = 0.25
-    for attempt in range(attempts):
-        try:
-            os.replace(tmp_path, destination)
-            return
-        except OSError as exc:
-            transient = os.name == "nt" and getattr(exc, "winerror", None) in (5, 32, 145)
-            if not transient or attempt == attempts - 1:
-                raise
-            log(f"marker swap blocked ({exc.winerror}), retrying in {delay:.2f}s")
-            time.sleep(delay)
-            delay = min(delay * 2, 4.0)
+    replace_with_retry(tmp_path, destination, attempts = attempts)
 
 
 def write_live_marker(marker_path: Path, marker: dict[str, Any]) -> None:
@@ -2862,27 +2872,33 @@ def assemble_install_tree(ops: ModuleOps, bundle_root: Path, staged_root: Path, 
     return server
 
 
-def swap_into_place(staged_root: Path, install_dir: Path) -> None:
+def swap_into_place(
+    staged_root: Path,
+    install_dir: Path,
+    *,
+    attempts: int = 6,
+) -> None:
     """staged_root must be on the same filesystem as install_dir."""
     install_dir.parent.mkdir(parents = True, exist_ok = True)
     backup: Path | None = None
     try:
         if install_dir.exists():
             backup = install_dir.parent / f".{install_dir.name}.old-{os.getpid()}"
-            os.replace(install_dir, backup)
-        os.replace(staged_root, install_dir)
-    except OSError as exc:
+            replace_with_retry(install_dir, backup, attempts = attempts)
+        replace_with_retry(staged_root, install_dir, attempts = attempts)
+    except BaseException as exc:  # also Ctrl+C during a wait
         restored = False
         if backup is not None and backup.exists() and not install_dir.exists():
             try:
-                os.replace(backup, install_dir)
+                replace_with_retry(backup, install_dir, attempts = attempts)
                 restored = True
             except OSError as rollback_exc:
                 raise PrebuiltFallback(
                     "prebuilt activation failed and the previous install could not be restored "
                     f"({exc}; rollback: {rollback_exc})"
                 ) from rollback_exc
-        if is_busy_lock_error(exc):
+        # With nothing installed before, nothing can be in use.
+        if backup is not None and is_busy_lock_error(exc):
             detail = "; restored the previous install" if restored else ""
             raise BusyInstallConflict(
                 f"the existing install appears to still be in use{detail} ({exc})"

@@ -3253,7 +3253,9 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
     monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
     from core.inference import diffusion_memory
 
-    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
+    monkeypatch.setattr(
+        diffusion_memory, "_allocatable_host_memory_mib", lambda keep_mib = 0: 64 << 10
+    )
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
     owned = []
@@ -3284,7 +3286,7 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
         _FakeTokenizer(), _stack_model(), {"device": "cuda:0", "resident": False}, ["a"], 6
     )
     assert owned == [1]
-    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1)
+    monkeypatch.setattr(diffusion_memory, "_allocatable_host_memory_mib", lambda keep_mib = 0: 1)
     short = _stack_model()
     ptrs = [t.data_ptr() for t in short.parameters()]
     assert real(short) is False and [t.data_ptr() for t in short.parameters()] == ptrs
@@ -3371,7 +3373,9 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
 
     monkeypatch.setattr(diffusion_memory, "_pin_host_weights", _pin)
     monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: True)
-    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
+    monkeypatch.setattr(
+        diffusion_memory, "_allocatable_host_memory_mib", lambda keep_mib = 0: 64 << 10
+    )
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
     # Windows also reads commit headroom, which a small runner may lack for a 128 GB host.
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
@@ -3412,14 +3416,18 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
         int((128 << 30) * diffusion_memory._PIN_RESERVE_FRACTION),
     )
     monkeypatch.setattr(
-        diffusion_memory, "_available_system_memory_mib", lambda: (reserve + nbytes) >> 20
+        diffusion_memory,
+        "_allocatable_host_memory_mib",
+        lambda keep_mib = 0: (reserve + nbytes) >> 20,
     )
     assert not worker._pin_fits_twice(list(model.parameters()) + list(model.buffers()))
     assert (
         worker._pin_host_copy(model, {"device": "cuda:0", "resident": False}) == 0 and calls == []
     )
     monkeypatch.setattr(
-        diffusion_memory, "_available_system_memory_mib", lambda: ((reserve + 2 * nbytes) >> 20) + 1
+        diffusion_memory,
+        "_allocatable_host_memory_mib",
+        lambda keep_mib = 0: ((reserve + 2 * nbytes) >> 20) + 1,
     )
     assert worker._pin_fits_twice(list(model.parameters()) + list(model.buffers()))
 
@@ -3728,7 +3736,7 @@ def test_parking_moves_only_plain_companions_and_restores_the_same_tensors(monke
 
     from core.inference import diffusion_memory as dm
 
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 << 10)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 64 << 10)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 128 << 10)
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: None)
     monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: None)
@@ -3766,7 +3774,7 @@ def test_parking_moves_only_plain_companions_and_restores_the_same_tensors(monke
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1)
     assert v25._park_for_encode(fresh, "cpu", 10) is None
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: None)
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 1)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 1)
     assert v25._park_for_encode(fresh, "cpu", 10) is None
     assert v25._PARK_HOST_ATTR not in fresh.components["connectors"].__dict__
 

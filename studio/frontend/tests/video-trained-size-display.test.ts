@@ -6,7 +6,6 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import type { VideoGenerationDefaults } from "../src/features/video/api.ts";
 import {
-  lockedVideoSize,
   trainedSizeValue,
   videoSizeAspect,
   videoSizeLimits,
@@ -66,25 +65,8 @@ test("the page wires both controls to the shown size", async () => {
   assert.equal((page.match(/videoSizeAspect\([^)]*sizeLimits, ASPECT_RATIOS\)/g) ?? []).length, 4);
 });
 
-test("a locked ratio keeps a trained size when one side is edited", () => {
-  const wide: [number, number] = [16, 9];
-  assert.deepEqual(lockedVideoSize("width", 832, wide, false, limits), [832, 480]);
-  assert.deepEqual(lockedVideoSize("height", 480, wide, false, limits), [832, 480]);
-  assert.deepEqual(lockedVideoSize("height", 832, wide, true, limits), [480, 832]);
-  const ti2v: Array<[number, number]> = [
-    [1280, 704],
-    [704, 1280],
-  ];
-  const ti2vLimits = videoSizeLimits(
-    { resolution_multiple: 32, resolution_presets: ti2v } as unknown as VideoGenerationDefaults,
-    ti2v,
-  );
-  assert.deepEqual(lockedVideoSize("width", 1280, wide, false, ti2vLimits), [1280, 704]);
-  assert.deepEqual(lockedVideoSize("width", 960, wide, false, limits), [960, 544]);
-});
-
-test("the page's width and height edits go through the trained-size lock", async () => {
+test("the page's width and height take any size, the shape following", async () => {
   const page = await readFile(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
-  assert.match(page, /lockedVideoSize\("width", v, lockedRatio, portrait, sizeLimits\)/);
-  assert.match(page, /lockedVideoSize\("height", v, lockedRatio, portrait, sizeLimits\)/);
+  assert.match(page, /applySize\(v, shownSize\[1\]\)/);
+  assert.match(page, /applySize\(shownSize\[0\], v\)/);
 });

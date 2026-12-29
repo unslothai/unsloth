@@ -103,7 +103,7 @@ function setup(
     sendsEngine: () => true,
     engineFor: () => "auto",
     downloadRepoIdFor: () => repo,
-    IMAGE_CATALOG: [],
+    currentMediaCatalog: () => ({ image: [] }),
     withSettledVramBudget: (run: () => unknown) => run(),
     requestDownloadPlan: async (_repo: string, _opts: unknown, advanced: Settings) => {
       targets.push(_repo);
@@ -184,7 +184,10 @@ test("cancelling a cached or new model's companion download starts neither a job
 test("a later pick retires an unanswered prompt even if the old dialog returns acceptance", async () => {
   let finish!: (choice: ImageDownloadChoice) => void;
   const flow = setup({ entries: [companion] }, {
-    choose: () => new Promise((resolve) => { finish = resolve; }),
+    choose: (asked) =>
+      asked.model === repo
+        ? new Promise((resolve) => { finish = resolve; })
+        : Promise.resolve({ ...asked, upgrade: false }),
   });
   const old = flow.run(repo, gguf, "hub", flow.pickGuard.claim());
   await new Promise((resolve) => setImmediate(resolve));
@@ -197,7 +200,7 @@ test("a later pick retires an unanswered prompt even if the old dialog returns a
   await old;
   assert.deepEqual(flow.notifications, notifications);
   assert.equal(flow.staged.length, 1);
-  assert.equal(flow.prompts.length, 1);
+  assert.deepEqual(flow.prompts.map((p) => p.model), [repo, "other/repo"]);
 });
 
 test("explicit encoder or native picks keep their settings and never offer an upgrade", async () => {
@@ -211,13 +214,22 @@ test("explicit encoder or native picks keep their settings and never offer an up
   }
 });
 
-test("Download only and model-only plans keep their existing single-step behavior", async () => {
-  for (const flow of [setup({ entries: [companion] }, { downloadOnly: true }), setup({ entries: [checkpoint] })]) {
-    await flow.run(repo, gguf);
-    assert.equal(flow.prompts.length, 0);
-    assert.equal(flow.staged.length, 1);
-    assert.equal(flow.loads.length, 0);
-  }
+test("Download only keeps its single step, since it was picked to download", async () => {
+  const flow = setup({ entries: [companion] }, { downloadOnly: true });
+  await flow.run(repo, gguf);
+  assert.equal(flow.prompts.length, 0);
+  assert.equal(flow.staged.length, 1);
+  assert.equal(flow.loads.length, 0);
+});
+
+test("a model that needs no companion files still asks before it downloads", async () => {
+  const refused = setup({ entries: [checkpoint] }, { choose: async () => null });
+  assert.equal(await refused.run(repo, gguf), false);
+  assert.deepEqual(refused.prompts[0].entries.map((e) => e.bytes), [checkpoint.bytes]);
+  assert.equal(refused.staged.length, 0);
+  const accepted = setup({ entries: [checkpoint] });
+  await accepted.run(repo, gguf);
+  assert.equal(accepted.staged.length, 1);
 });
 
 test("local GGUFs can require companions, while local pipelines load directly", async () => {

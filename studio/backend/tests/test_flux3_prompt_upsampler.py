@@ -620,10 +620,13 @@ def routes(monkeypatch):
     import core.inference.diffusion_engine_router as engine_router
     import core.inference.image_gallery as gallery_module
     from auth.authentication import authenticated_via_api_key, get_current_subject
+    from core.inference import media_keepwarm
     from routes.inference import studio_router
 
     backend = _FluxBackend()
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: backend)
+    # The status route asks here, and gets no engine while the real one was never imported.
+    monkeypatch.setitem(media_keepwarm._ENGINES, media_keepwarm.DIFFUSION, lambda: backend)
     saved: list[dict] = []
 
     def _save(image, meta):
@@ -795,6 +798,26 @@ def test_preview_errors(routes, monkeypatch):
     monkeypatch.setattr(pup, "find_llama_server_binary", lambda: None)
     r = client.post("/api/inference/images/prompt-upsampler/preview", json = {"prompt": "a"})
     assert r.status_code == 501
+
+
+def test_the_token_limit_is_named_and_the_image_still_runs(routes, runnable, monkeypatch):
+    import time
+
+    from core.inference.usage_cap import Meter, Plan, Standing, TokenLimitReached
+
+    standing = Standing(Plan(), *Plan().window(time.time()), (), "available", False)
+
+    def refused(*_args, **_kwargs):
+        raise TokenLimitReached(standing, Meter("all", 5, 5))
+
+    monkeypatch.setattr(pup, "upsample", refused)
+    outcome = pup.enhance_for_generation(
+        ["a cat", "a dog"], family_name = "flux.3-klein", enhance_prompt = True
+    )
+    assert outcome.status == "token_limit" and not outcome.captions
+    client, _backend, _saved = routes
+    r = client.post("/api/inference/images/prompt-upsampler/preview", json = {"prompt": "a"})
+    assert r.status_code == 429 and "Token limit reached" in r.text
 
 
 def test_images_status_route_carries_the_capabilities(routes, monkeypatch):

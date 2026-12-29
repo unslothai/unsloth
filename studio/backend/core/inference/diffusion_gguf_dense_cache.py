@@ -123,7 +123,11 @@ def device_memory(device: Any) -> Optional[tuple[int, int]]:
         backend = getattr(torch, kind, None)
         if backend is None or not backend.is_available():
             return None
-        free, total = backend.mem_get_info(device)
+        if kind == "cuda":
+            from .diffusion_memory import cuda_mem_get_info as reading
+        else:
+            reading = backend.mem_get_info
+        free, total = reading(device)
         return int(free), int(total)
     except Exception:  # noqa: BLE001
         return None

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import os
@@ -20,6 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
+from core.inference.chat_media_swap import ask_before_paid
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
@@ -32,11 +34,13 @@ from core.inference.context_window import (
 )
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
 from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
+from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
+    reads_as_answer,
     reprompt_to_act_message,
     strip_tool_markup,
 )
@@ -61,6 +65,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
@@ -173,6 +178,7 @@ _TOOL_SKIPPED = {
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
     "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
     "The model was asked to make it again.",
+    "quoted": "Unsloth did not run this call because it only repeats one written in a page, a file or a message.",
 }
 
 _ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
@@ -1028,6 +1034,13 @@ class _Turn:
         )
         return bool(closed) and not unfinished
 
+    def streamed_name(self, raw_call: Any) -> str:
+        """Of the call a delta belongs to: only its first delta carries the name."""
+        index = raw_call.get("index") if isinstance(raw_call, dict) else None
+        key = self.open_key_by_index.get(index, index)
+        call = self.by_index.get(key) or (self.by_index[self.order[-1]] if self.order else {})
+        return (call.get("function") or {}).get("name") or ""
+
     def _next_seq(self) -> int:
         self.seq_counter += 1
         return self.seq_counter
@@ -1346,6 +1359,8 @@ def _web_fetch_host(tool_name: str, arguments: Any) -> str | None:
         return None
     if UNPARSED_ARGUMENTS_KEY in arguments:
         return None
+    if tools_module.network_firewall.confines_code():
+        return None
     url = arguments.get("url")
     if not isinstance(url, str) or not url.strip():
         return None
@@ -1532,6 +1547,7 @@ async def _stream_with_studio_tools(
     tool_call_timeout = policy.timeout
     from state.tool_policy import (
         account_tool_stream,
+        can_ask_the_user,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
@@ -1618,6 +1634,7 @@ async def _stream_with_studio_tools(
 
     round_id = 0
     executed_any = False
+    structured_server = False
     model_name = run.model or "external"
     usage_totals: dict[str, Any] = {}
     last_timings: dict[str, Any] | None = None
@@ -1634,6 +1651,7 @@ async def _stream_with_studio_tools(
         transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))
     reprompts = 0
+    claude_nudges = []
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
     thought_nudged = False
@@ -1699,6 +1717,7 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
+        limit_reached: TokenLimitReached | None = None
         try:
             async for line in generator:
                 if _is_done_sentinel(line):
@@ -1755,6 +1774,7 @@ async def _stream_with_studio_tools(
                         prefilled_thought_closers = getattr(
                             transport, "prefilled_thought_closers", ()
                         ),
+                        only_at_end = structured_server,
                     )
 
                 delta = choice.get("delta")
@@ -1773,6 +1793,17 @@ async def _stream_with_studio_tools(
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
                 turn.note_reasoning_extra(extra)
+                if claude_nudges and isinstance(extra, dict):
+                    native = extra.get("anthropic")
+                    if isinstance(native, dict) and any(
+                        block.get("type") == "tool_use" for block in native.get("content", [])
+                    ):
+                        delta["extra_content"] = {
+                            **extra,
+                            "anthropic": {**native, "nudges": claude_nudges},
+                        }
+                        line = _sse(payload)
+                        claude_nudges = []
                 turn.note_hosted_tool_event(payload.get("_toolEvent"))
                 compaction = _openai_compaction_item(payload.get("_toolEvent"))
                 if compaction:
@@ -1791,11 +1822,28 @@ async def _stream_with_studio_tools(
                             if kind == "text" and value:
                                 turn.text.append(value)
                                 yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                            elif kind == "tool_call":
+                                turn.healed.append(value)
+                    structured_server = True
                     turn.merge_structured(raw_calls)
                     stamps = _mcp_provenance_by_id(turn, allowed_tool_names, mcp_stamped_ids)
                     if stamps:
                         payload["_mcp_provenance"] = stamps
                         line = "data: " + json.dumps(payload, separators = (",", ":"))
+                    # The client paints a card for every call it reads.
+                    shown = [
+                        c for c in raw_calls if not controller.is_answer_sign(turn.streamed_name(c))
+                    ]
+                    if len(shown) < len(raw_calls):
+                        if policy.on_withheld_tool_call is not None:
+                            policy.on_withheld_tool_call()
+                        delta = {k: v for k, v in delta.items() if k != "tool_calls"}
+                        if shown:
+                            delta["tool_calls"] = shown
+                        elif not any(delta.values()) and not choice.get("finish_reason"):
+                            continue
+                        choice["delta"] = delta
+                        line = _sse(payload)
 
                 if healer is None or healer.dormant or not isinstance(content, str) or not content:
                     plain = _delta_text(content)
@@ -1861,6 +1909,10 @@ async def _stream_with_studio_tools(
                     yield held_final
                     held_final = None
 
+        except TokenLimitReached as reached:
+            if provider_turns == 1:
+                raise
+            limit_reached = reached
         finally:
             # Release the upstream now; async-generator finalisation runs after the route closed.
             aclose = getattr(generator, "aclose", None)
@@ -1869,6 +1921,12 @@ async def _stream_with_studio_tools(
                     await aclose()
                 except (RuntimeError, GeneratorExit):
                     pass
+
+        if limit_reached is not None:
+            notice = {"index": 0, "delta": {"content": limit_reached.event()["text"]}}
+            yield _sse({"choices": [notice], "token_limit": True})
+            yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]})
+            break
 
         anchor = getattr(transport, "prompt_usage", None)
         if anchor is not None:
@@ -1936,6 +1994,7 @@ async def _stream_with_studio_tools(
                 for message in conversation
                 if isinstance(message, dict) and message.get("role") == "system"
             ]
+            extend_live_branch()
             conversation[:] = [
                 *system_messages,
                 compaction_message,
@@ -1977,6 +2036,15 @@ async def _stream_with_studio_tools(
                 ):
                     yield card_line
         calls = [] if unrun_reason is not None else turn.calls(used_call_ids, painted_card_ids)
+        calls, in_words = controller.take_answer_sign(calls)
+        if in_words:
+            said = "".join(turn.text)
+            if reads_as_answer(said):
+                yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                break
+            if said.strip():
+                yield _sse({"choices": [{"index": 0, "delta": {"content": "\n\n"}}]})
+            continue
         if not calls:
             # Clear the status badge only if a call was streamed, so the client closes a refused call's card.
             if turn.by_index:
@@ -2006,6 +2074,7 @@ async def _stream_with_studio_tools(
                 reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
+                prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
                     # Without its own reply in the prompt the model answers the same message again.
@@ -2023,7 +2092,23 @@ async def _stream_with_studio_tools(
                         # Merge resumed partials: appending would split the turn mid-sentence.
                         continue_final_message = resumes_partial,
                     )
-                _append_user_turn(conversation, reprompt_to_act_message(tool_hint))
+                    native = (turn.reasoning_extra or {}).get("anthropic")
+                    if isinstance(native, dict) and isinstance(native.get("content"), list):
+                        claude_nudges.append(
+                            {"blocks": native["content"], "text": visible_answer, "prompt": prompt}
+                        )
+                _append_user_turn(conversation, prompt)
+                continue
+            if (
+                tools_available
+                and held
+                and exchange.get("may_drop_calls")
+                and decoding_tools != active_tools
+                and not truncated
+                and not visible_answer.strip()
+                and not controller.force_final_answer
+            ):
+                controller.release_mcp_listing = True
                 continue
             break
 
@@ -2081,6 +2166,21 @@ async def _stream_with_studio_tools(
                 )
                 if image_share is not None:
                     decision = controller.reprepare_call(decision)
+            # Up to a second for the longest chats, so off the event loop.
+            quoted = await asyncio.to_thread(
+                controller.quotes_a_call,
+                decision,
+                call,
+                extend_live_branch(),
+            )
+            if quoted:
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                if not can_ask_the_user(
+                    confirm_tool_calls = confirm_tool_calls,
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                ):
+                    decision = controller.refused_as_quote(decision)
             if not decision.should_execute:
                 completion = controller.record_noop(decision)
                 if getattr(transport, "tool_result_only_continuation", False):
@@ -2146,7 +2246,10 @@ async def _stream_with_studio_tools(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirmation = needs_confirmation or image_share is not None
+            paid = await asyncio.to_thread(ask_before_paid, name)
+            needs_confirmation = (
+                needs_confirmation or image_share is not None or paid is not None or quoted
+            )
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2162,7 +2265,11 @@ async def _stream_with_studio_tools(
             decision_slot = (
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
-            bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
+            bind_permission_upgrade(
+                decision_slot,
+                live_permissions,
+                eligible = image_share is None and paid is None and not quoted,
+            )
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
 
@@ -2172,8 +2279,13 @@ async def _stream_with_studio_tools(
             start_event["awaiting_confirmation"] = needs_confirmation
             if connection:
                 start_event["mcp_connection"] = connection_token(connection)
+            if quoted and needs_confirmation:
+                start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if paid is not None:
+                paid.asked(decision_slot)
+                start_event["paid_picture"] = await asyncio.to_thread(paid.card)
             if needs_confirmation:
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
                 if sandbox_paths is not None:
@@ -2255,6 +2367,7 @@ async def _stream_with_studio_tools(
                 sent_tools = active_tools,
                 analyses = python_analyses,
             ) -> str:
+                controller.before_tool(call)
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
                     "timeout": None if tool_call_timeout >= 9999 else tool_call_timeout,
@@ -2462,6 +2575,9 @@ async def _stream_with_studio_tools(
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
+        with contextlib.suppress(LlamaStreamError):
+            while not await asyncio.to_thread(controller.end_batch):
+                yield _SSE_KEEPALIVE
 
         yield _status_sse("")
 

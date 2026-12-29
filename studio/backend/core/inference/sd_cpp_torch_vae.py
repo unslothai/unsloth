@@ -159,11 +159,15 @@ def decode_bytes(width: int, height: int) -> int:
     return int(width) * int(height) * _DECODE_BYTES_PER_PIXEL + _DECODE_FIXED_BYTES
 
 
-def fits_host_ram(width: int, height: int) -> bool:
-    """True if RAM is unknown; Windows also caps by commit headroom."""
+def fits_host_ram(
+    width: int,
+    height: int,
+    keep_mib: int = 0,
+) -> bool:
+    """True if RAM is unknown; Windows also caps by commit headroom. ``keep_mib``: the engine's mapped denoiser."""
     try:
         from core.inference.diffusion_small_host import host_commit_mib, host_ram_mib
-        available = host_ram_mib()[1]
+        available = host_ram_mib(keep_mib)[1]
         commit = host_commit_mib()
     except Exception:  # noqa: BLE001 -- unreadable is "cannot tell", as for the other host-RAM gates
         return True

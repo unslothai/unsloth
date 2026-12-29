@@ -57,7 +57,7 @@ def record_device_event() -> Any:
             return None
         event.record()
         return event
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -71,7 +71,7 @@ def paced_check(
     long_call_s: Optional[float] = None,
     short_call_s: Optional[float] = None,
 ) -> Callable[..., None]:
-    """Run before each call: waits for call n-2 (older if quick), for all earlier once a wait took long_call_s."""
+    """Before each call: waits for call n-2 (older if quick), for all once a wait took long_call_s."""
     record = record_event or record_device_event
     pending: list = []
     queued = 1
@@ -93,7 +93,7 @@ def paced_check(
                 try:
                     if event.query():
                         break
-                except Exception:  # noqa: BLE001
+                except Exception:
                     break
                 busy = True
                 time.sleep(0.002)
@@ -126,7 +126,7 @@ def stop_before_calls(
         try:
             # first, so a stopped call has not onloaded its weights yet
             handles.append(register(before_call, prepend = True))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     try:
         yield
@@ -134,7 +134,7 @@ def stop_before_calls(
         for handle in handles:
             try:
                 handle.remove()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
 
@@ -165,7 +165,7 @@ def _settle_cut_step(denoiser: Any) -> None:
             stream.synchronize()
         for group in groups:
             group.offload_()
-    except Exception:  # noqa: BLE001 -- the next step is correct without this, it only frees memory
+    except Exception:  # only frees memory: the next step is correct without it
         pass
 
 

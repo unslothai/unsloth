@@ -53,6 +53,14 @@ def test_only_transformers_classes_are_checked():
     native = type("NativeForCausalLM", (), {"__module__": "transformers.models.x.modeling_x"})
     native._supports_sdpa = False
     assert _utils._native_class_refuses_sdpa(native)
+    config = type("XConfig", (), {"__module__": "transformers.models.x.configuration_x"})
+    compiled = type("NativeForCausalLM", (), {"__module__": "unsloth_compiled_module_x"})
+    compiled._supports_sdpa = False
+    assert not _utils._native_class_refuses_sdpa(compiled)
+    compiled.config_class = config
+    assert _utils._native_class_refuses_sdpa(compiled)
+    config.__module__ = "transformers_modules.repo.configuration"
+    assert not _utils._native_class_refuses_sdpa(compiled)
     native._supports_sdpa = True
     assert not _utils._native_class_refuses_sdpa(native)
     assert not _utils._native_class_refuses_sdpa(None)

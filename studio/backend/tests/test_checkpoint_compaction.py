@@ -3058,6 +3058,7 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
     from core.rag import conversation_archive, embeddings
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: True)
     monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
     monkeypatch.setattr(embeddings, "token_counter", lambda *_a, **_k: (lambda _text: 1))
 
@@ -3343,6 +3344,7 @@ def test_a_healthy_probe_is_not_trusted_on_the_next_request(monkeypatch):
     from core.rag import conversation_archive, embeddings
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: True)
     monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
     monkeypatch.setattr(embeddings, "token_counter", lambda *_a, **_k: (lambda _text: 1))
     monkeypatch.setattr(embeddings, "encode", lambda texts, **kwargs: [[0.0]])
@@ -5372,7 +5374,7 @@ SANDBOX_NOTE = (
         "<attachment_lines name=contract.txt>\nLine 2:\n" + CONTRACT + "\n</attachment_lines>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
         SANDBOX_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "legal")
-        + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'
+        + '; only when the user asks to change this file, edit "legal/contract.pdf" in the project; a new version gets its own file]\n[PDF: contract.pdf]\n'
         + CONTRACT,
         "[t.parquet is saved at data/t.parquet in the python tool's working directory]",
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",

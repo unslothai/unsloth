@@ -191,6 +191,20 @@ def test_flux3_klein_stays_whole(monkeypatch):
     _assert_whole_with_parked_encoder(*got)
 
 
+@pytest.mark.parametrize("gb, stays", [(12, False), (16, True)])
+def test_the_encoder_leaves_the_card_that_the_copy_would_nearly_fill(monkeypatch, gb, stays):
+    monkeypatch.setattr(mg, "replica_need_mib", lambda *a, **k: 6632)
+    cards = _pair(gb * 1024)
+    got = _place(monkeypatch, cards, KLEIN3, model = Flux3Transformer2DModel, peak = 2816)
+    if stays:
+        assert "text_encoder" in (got[1].parked_components or got[1].secondary_components)
+        return
+    assert got[1].parked_ordinal is None and got[1].layer_split is None
+    assert got[1].secondary_ordinal is None and got[1].stream_text_encoders
+    assert got[1].offload_policy == dm.OFFLOAD_GROUP
+    assert any("beside the text encoder" in r.reason for r in got[2].rejected)
+
+
 @pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
 @pytest.mark.parametrize("model", [MOSSImageTransformer, Flux2Transformer2DModel])
 def test_a_model_no_pair_has_run_whole_keeps_its_placement(monkeypatch, model, policy):

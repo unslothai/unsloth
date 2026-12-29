@@ -128,6 +128,67 @@ def test_layers_leave_the_gpu_before_the_adapters_exist(monkeypatch, capsys):
     assert "9 of 10" in capsys.readouterr().out
 
 
+def test_the_room_holds_the_decoded_layer_and_the_windows_margin(monkeypatch):
+    got = {}
+    m = _model(monkeypatch, free_gib = 3)
+    step, reserve = U.training_step_bytes, U.estimate_training_reserve_bytes
+    for name, f in (("training_step_bytes", step), ("estimate_training_reserve_bytes", reserve)):
+        monkeypatch.setattr(
+            U,
+            name,
+            lambda c, s, extra_bytes = 0, decoded_bytes = 0, f = f: (
+                f(c, s, extra_bytes = extra_bytes) + decoded_bytes
+            ),
+        )
+    more = m._unsloth_block_swap.more_layers
+    m._unsloth_block_swap.more_layers = lambda layers, wanted, free: (
+        got.setdefault("reserve", wanted),
+        more(layers, wanted, free),
+    )[1]
+    monkeypatch.setattr(U, "_kept_decoded_bytes", lambda model: GIB // 2)
+    monkeypatch.setattr(U, "plan_margin", lambda device = None: GIB)
+    assert _room(m, _config())
+    needs = 16 * NEED * 10 * 6 * GIB / (16 * NEED * 10)
+    assert got["reserve"] == int(2 * GIB + needs) + GIB // 2 + GIB
+
+
+def test_host_ram_that_holds_a_part_of_the_layers_takes_them(monkeypatch):
+    m = _model(monkeypatch, free_gib = 6)
+    monkeypatch.setattr(U, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * GIB)
+    monkeypatch.setattr(U, "host_offload_budget_bytes", lambda: int(1.5 * GIB))
+    assert _room(m, _config())
+    assert len(m._unsloth_block_swap.extended) == 1
+
+
+@pytest.mark.parametrize("ram_gib, moved", [(0.5, 0), (2.5, 2), (9, 3)])
+def test_a_larger_batch_moves_the_layers_that_host_ram_holds(monkeypatch, capsys, ram_gib, moved):
+    m = _model(monkeypatch, free_gib = 3)
+    monkeypatch.setattr(U, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * GIB)
+    monkeypatch.setattr(U, "host_offload_budget_bytes", lambda: int(ram_gib * GIB))
+    monkeypatch.setattr(U, "_note_auto_replan", lambda *a: None)
+    swap = m._unsloth_block_swap
+    U._grow_auto_swap(m, swap, list(m.layers), 6 * GIB, 2, 1024)
+    assert len(swap.extended) == moved
+    assert ("the plan stays as it is" in capsys.readouterr().out) is (moved == 0)
+
+
+@pytest.mark.parametrize("wanted_gib", [8, 200])
+@pytest.mark.parametrize("ram_gib, moved", [(0.5, 0), (2.1, 2), (6.9, 6)])
+def test_the_plan_for_host_ram_tells_the_room_it_leaves(monkeypatch, wanted_gib, ram_gib, moved):
+    calls = []
+
+    def plan(wanted):
+        calls.append(wanted)
+        n = min(7, max(0, -(-(wanted - GIB) // GIB)))
+        return list(range(n)), min(wanted, (1 + n) * GIB)
+
+    monkeypatch.setattr(U, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * GIB)
+    picks, room = U._within_host_ram(plan, None, wanted_gib * GIB, int(ram_gib * GIB))
+    assert len(picks) == moved and len(calls) <= 20
+    if moved:
+        assert 0 <= (1 + moved) * GIB - room <= 4 * 1024**2
+
+
 def test_the_trainer_steps_the_planned_adapters_in_bfloat16(monkeypatch):
     from unsloth_zoo.training_utils import prepare_model_for_training
 

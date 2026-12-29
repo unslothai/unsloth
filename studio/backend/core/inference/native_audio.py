@@ -975,8 +975,13 @@ class NativeAudioBackend:
             return min(detected, requested)
         return detected or requested
 
+    def _to_device(self, model):
+        from .diffusion_fast_load import mapped_upload
+        with mapped_upload([model], self.device):
+            return model.to(self.device)
+
     def _move(self, model):
-        model = model.to(self.device)
+        model = self._to_device(model)
         if hasattr(model, "eval"):
             model.eval()
         return model
@@ -1105,7 +1110,7 @@ class NativeAudioBackend:
         )
         audio_tokenizer = getattr(processor, "audio_tokenizer", None)
         if audio_tokenizer is not None and hasattr(audio_tokenizer, "to"):
-            processor.audio_tokenizer = audio_tokenizer.to(self.device)
+            processor.audio_tokenizer = self._to_device(audio_tokenizer)
         attention = "sdpa" if self.device == "cuda" else "eager"
         if self.device == "cuda":
             self._configure_moss_cuda_sdpa()
@@ -1206,7 +1211,9 @@ class NativeAudioBackend:
             dtype = self._dtype(),
             **token_kwargs,
         )
-        pipeline.to(self.device)
+        from .diffusion_fast_load import move_pipeline
+
+        move_pipeline(pipeline, self.device)
         entry.update(pipeline = pipeline, sample_rate = int(pipeline.sampling_rate))
 
     def generate_audio_response(

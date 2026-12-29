@@ -31,14 +31,14 @@ _NOT_A_LORA = re.compile(
     r"upscaler|upsampler|clipproj|(?<![a-z0-9])(?:fp8|int8|int4|nvfp4|vae)(?![a-z0-9])", re.I
 )
 
-# The same adapter saved for another program, or at a lower rank.
+# Saved for another program, or at a lower rank.
 _CONVERTED = re.compile(r"(?<![a-z0-9])(?:comfyui|comfy|native|pruned)(?![a-z0-9])", re.I)
 _SMALLER = re.compile(
     r"(?<![a-z0-9])(?:lite_r\d+|resized_(?:avg_|dynamic_)?rank_\d+)(?![a-z0-9])", re.I
 )
 _DTYPE = re.compile(r"(?<![a-z0-9])(?:bf16|fp16|fp32|f32|f16|diffusers)(?![a-z0-9])", re.I)
 _UNNAMED = frozenset({"adapter", "adapter_model", "lora", "lora_model", "pytorch_lora_weights"})
-# What a maker calls unfinished; taken only when nothing else fits.
+# Unfinished; taken only when nothing else fits.
 _DRAFT = re.compile(
     r"(?<![a-z0-9])(?:drafts?|tests?|experiments?|experimental|diagnostics?|previews?|wip|ignore)(?![a-z0-9])",
     re.I,
@@ -156,11 +156,7 @@ def choose_for_task(
     task: str,
     read: Optional[Callable[[str], Optional[tuple[str, list[str]]]]] = None,
 ) -> tuple[Optional[str], str]:
-    """``(file, "")``, ``(None, why)`` when the user has to choose, or ``(None, "")`` without any LoRA file.
-
-    Saved clips and API calls name only the repo, so a repo that gave a file before never asks.
-    ``read`` gives a file's header, ``(metadata text, tensor names)``; asked only when no name decides.
-    """
+    """``(file, "")``, ``(None, why)`` when the user has to choose, or ``(None, "")`` without a LoRA file. A repo that gave a file before never asks; ``read(file)`` gives ``(metadata text, tensor names)``."""
     listed = set(files)
     weights = [f for f in listed if f.lower().endswith(".safetensors")]
     names = lora_candidates(weights) or [
@@ -181,7 +177,7 @@ def choose_for_task(
     kept = _one_per_adapter(fitting)
     if read and 1 < len(kept) <= _MAX_HEADERS:
         told, kept = _told_by_headers(kept, task, read)
-        # One labelled file among silent ones says nothing about those.
+        # One labelled file says nothing about silent ones.
         if told and told == kept:
             return _first_fitting(told, listed), ""
     if len(kept) == 1:
