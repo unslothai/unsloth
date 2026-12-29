@@ -39,7 +39,6 @@ export interface ComposerModelPickerSource {
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   connections?: boolean;
-  /** Outside Chat: Eject needs `loaded`, reasoning needs `reasoningPane` and `pairId`. */
   selection?: {
     id: string;
     reasoningPane?: ComparePaneKey;

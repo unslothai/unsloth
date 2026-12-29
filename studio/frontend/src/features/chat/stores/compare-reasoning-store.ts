@@ -16,7 +16,6 @@ export interface ComparePaneReasoningCaps {
   reasoningEffortDefault?: ReasoningEffort | null;
 }
 
-/** Unset follows the global choice. */
 export interface ComparePaneChoice {
   enabled?: boolean;
   effort?: ReasoningEffort;
@@ -26,7 +25,6 @@ export type CompareThinking = Partial<Record<ComparePaneKey, ComparePaneChoice>>
 
 interface CompareReasoningState {
   capsByPane: Partial<Record<ComparePaneKey, ComparePaneReasoningCaps>>;
-  /** The model picked in each side's header, loaded or not. */
   modelByPane: Partial<Record<ComparePaneKey, string>>;
   byPair: Record<string, CompareThinking | undefined>;
   setChoice: (pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice) => void;

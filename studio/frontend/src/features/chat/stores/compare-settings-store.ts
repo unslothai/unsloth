@@ -263,7 +263,6 @@ export function withCompareSettings<T extends ChatRuntime>(
   return ran;
 }
 
-/** Once one side is set, the other keeps what it runs with: the default can change, also on its own. */
 function keepThinking(pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice): void {
   const { byPair, setChoice } = useCompareReasoningStore.getState();
   const chosen = byPair[pairId];
@@ -526,7 +525,6 @@ function adoptThinking(pairId: string, pane: ComparePaneKey, settings: ThreadSco
   useCompareReasoningStore.getState().setChoice(pairId, pane, { enabled, effort });
 }
 
-/** Kept on that side's own chat, so a fork of it thinks as it did. */
 export function setCompareThinking(pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice): void {
   const { modelByPane, setChoice } = useCompareReasoningStore.getState();
   edits += 1;
@@ -535,7 +533,7 @@ export function setCompareThinking(pairId: string, pane: ComparePaneKey, choice:
   const live = useChatRuntimeStore.getState();
   for (const { pane: side, model, thought } of rows.get(pairId)?.values() ?? []) {
     if (!side || !model || modelByPane[side] !== model) continue;
-    // The page holds the thinking of the model loaded last: any other side keeps its own run's, or waits for its next.
+    // Only the last loaded model owns the live settings.
     if (model === live.params.checkpoint) keepThinking(pairId, side, thinkingOf(live));
     else if (thought?.version === reasoningDefaultVersion()) keepThinking(pairId, side, thought.choice);
   }
