@@ -12,7 +12,7 @@ ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
 # Measured on RX 9060 XT.
 ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
-# Krea-2: int8 measured on an R9700 (gfx1201); gfx1200 runs the same kernels.
+# Krea-2: int8 measured on an R9700 (gfx1201) and an RX 9060 XT (gfx1200).
 ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
     "krea-2": frozenset({"gfx1200", "gfx1201"})
 }

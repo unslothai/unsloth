@@ -10454,6 +10454,7 @@ _PIN_REFUSED_MARKS = (
     "resource already mapped",  # Windows drivers answer this when no more memory can be promised
     "hip error: out of memory",
     "hip out of memory",
+    "hiperroroutofmemory",
     "cumemhostalloc",
 )
 _PIN_REFUSED_LOG_SECONDS = 60.0
