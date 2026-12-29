@@ -2,7 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 """Stand-in for missing or unloadable bitsandbytes. Windows never imports an installed one: it can refuse unsigned libraries.
-UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows only.
+UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows and where the package is missing.
 Stdlib only at import: installed before transformers.
 """
 
@@ -30,7 +30,7 @@ SHIM_VERSION = "0.49.2"
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 _NAME = "bitsandbytes"
 # unusable: None = not probed; probe: "import" or "disk".
-_STATE = {"active": False, "reason": None, "unusable": None, "probe": None}
+_STATE = {"active": False, "reason": None, "unusable": None, "probe": None, "missing": None}
 
 
 def _mode():
@@ -42,12 +42,26 @@ def _mode():
     return "auto"
 
 
+def _package_missing():
+    # Python's own finder: it does not see the stand-in's. A leftover folder without a module has no origin.
+    if _STATE["missing"] is None:
+        spec = importlib.machinery.PathFinder.find_spec(_NAME)
+        _STATE["missing"] = getattr(spec, "origin", None) is None
+    return _STATE["missing"]
+
+
+def int8_layers_first():
+    """load_in_8bit = True takes the stand-in's LLM.int8 layers before an fp8 base: on Windows, or switched on."""
+    value = os.environ.get("UNSLOTH_BNB_SHIM_INT8", "auto").strip().lower()
+    return value in ("1", "true", "yes", "on") or (
+        sys.platform == "win32" and value not in ("0", "false", "no", "off")
+    )
+
+
 def int8_layers_enabled():
     """Same rule as bitsandbytes/nn/modules.py, which cannot import this file."""
     value = os.environ.get("UNSLOTH_BNB_SHIM_INT8", "auto").strip().lower()
-    if value in ("0", "false", "no", "off"):
-        return False
-    return value in ("1", "true", "yes", "on") or sys.platform == "win32"
+    return int8_layers_first() or (value not in ("0", "false", "no", "off") and _package_missing())
 
 
 def _windows_default():
