@@ -19,7 +19,6 @@ const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 
 const fromHub = (id: string) => isHubRepoId(publicModelId(id));
 
-/** The repository, or the file when the model lies in a folder: "Models" names no model. */
 export function mediaModelName(
   id: string,
   filename?: string | null,
@@ -51,7 +50,6 @@ export function loadedMediaName(
   );
 }
 
-/** The loaded model as its row in the model list is called: a file in a folder is a row of its own. */
 export function loadedMediaId(
   status: LoadedMedia | null | undefined,
 ): string | undefined {

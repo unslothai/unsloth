@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
 import type { MediaCard } from "@/lib/media-load-cards";
 import {
@@ -549,7 +549,6 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
 const cardOf = ({ index, indexKind, name, memoryTotalGb }: SystemGpuDevice) =>
   [index, indexKind, name, memoryTotalGb].join("|");
 
-/** Free memory moves with every poll: a new array for it asks for every size in the open list again. */
 export function steadyGpuChoices(
   held: SystemGpuDevice[],
   devices: SystemGpuDevice[],

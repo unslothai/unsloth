@@ -140,7 +140,6 @@ export function useEditModels(busy: boolean) {
     } catch {
     }
   }, []);
-  // Once the picked one is loaded, the next model that is loaded replaces it.
   if (picked && loaded === picked.id && picked.over !== loaded) setPicked({ id: loaded, over: loaded });
   const pick = (id: string) => keep({ id, over: loaded });
   return { models, model, known, pick };

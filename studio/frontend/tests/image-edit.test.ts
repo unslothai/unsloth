@@ -322,6 +322,23 @@ test("the loaded model edits, unless another one was picked while it was loaded"
   assert.deepEqual([storedPick("{broken"), storedPick(null)], [null, null]);
 });
 
+const offerStubs = Object.fromEntries(
+  ["@hugeicons/core-free-icons", "@hugeicons/react", "react", "@/components/ui/button", "@/components/ui/dropdown-menu", "@/components/ui/info-hint", "@/features/hub/download-manager", "@/features/hub/stores/hf-token-store", "@/features/media-catalog/use-media-catalog", "@/features/media-catalog/use-starter-cards", "@/features/model-picker/components/model-selector/model-catalog", "@/hooks/use-host-class", "@/i18n", "@/lib/loaded-media-name", "@/lib/diffusion-pipeline-load-target", "../api", "../examples/fox-watercolor.webp", "../examples/fox.webp", "../lib/model-note", "./edit-offer.css", "react/jsx-runtime"].map((name) => [name, {}]),
+);
+
+test("other models are offered beside the listed ones, but not while one is arriving", () => {
+  const { editOffers } = loadWithStubs<{
+    editOffers: (cards: object[], models: Model[], edits: (id: string) => boolean) => { option: { id: string } }[];
+  }>(new URL("../src/features/images/edit-bar/edit-offer.tsx", import.meta.url), offerStubs);
+  const card = (id: string, workflow = "create") => ({ entry: { id, workflow }, option: { id, meta: {} } });
+  const cards = [card("u/klein"), card("u/both"), card("u/draws"), card("u/edits", "edit")];
+  const offered = (models: Model[]) => editOffers(cards, models, (id) => id !== "u/draws" && id !== "u/edits").map(({ option }) => option.id);
+  const listed = editModels(status, [onDisk], []);
+  assert.deepEqual(offered(listed), ["u/both", "u/edits"]);
+  assert.deepEqual(offered([]), ["u/klein", "u/both", "u/edits"]);
+  assert.deepEqual(offered([{ kind: "arriving", id: "local:u/both:", label: "both" }, ...listed]), []);
+});
+
 test("an edit says where its picture came from, and which unsaved chat it belongs to", () => {
   const ask = { prompt: "a", title: "a", image: "data:marked", width: 64, height: 64 };
   const [model] = editModels(status, [], []);

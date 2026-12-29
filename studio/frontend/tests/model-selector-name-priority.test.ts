@@ -12,7 +12,6 @@ test("the suffix shrinks first, then the description, and the name last", () => 
   assert.match(selector, /"min-w-0 shrink-\[1000000\] truncate whitespace-nowrap text-xs leading-tight text-muted-foreground"/);
   assert.match(selector, /"min-w-0 shrink-\[1000\] truncate text-xs leading-tight text-muted-foreground"/);
   assert.match(selector, /"flex max-w-full items-baseline whitespace-nowrap font-heading/);
-  // A loaded model's name leaves room for its quant, which keeps its width.
   assert.match(selector, /quant \? "min-w-0" : "shrink-0"/);
 });
 
