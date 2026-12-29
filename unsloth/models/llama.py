@@ -3595,7 +3595,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
 
     # Decided once per call so the prefill and every decode step agree.
     # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
-    with _decode_graphs.generate_scope(), _allow_overlength(self):
+    with _decode_graphs.generate_scope(self), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
         if graphs and not _decode_graphs.default_covers(self):

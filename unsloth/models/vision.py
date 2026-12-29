@@ -2333,7 +2333,7 @@ def _flash_generate_turn(model):
             return None
     if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
         return None
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(model):
         return _FlashGenerateTurn(config) if _decode_graphs.enabled() else None
 
 
@@ -2435,7 +2435,7 @@ def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
     ]
     if not configs:
         return None
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(model):
         if not _generic_decode_graphs.would_replay(model, args, kwargs, input_ids):
             return None
     if (
@@ -3227,7 +3227,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             return out
 
     try:
-        with _decode_graphs.generate_scope():
+        with _decode_graphs.generate_scope(self):
             if cache_implementation == "static" and not force_dynamic_cache and not compile_decode:
                 plan = _generic_decode_graphs.plan(self, args, kwargs, input_ids)
             else:
@@ -3340,7 +3340,7 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
     static = dict(kwargs, cache_implementation = "static")
     # A static cache would otherwise auto-compile the forward (transformers' compile_config).
     static.setdefault("compile_config", _compile_config)
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(self):
         if _generic_decode_graphs.plan(self, args, static, input_ids) != "graph":
             # Without graphs, use the stock call: an eager static cache is slower.
             with _decode_graphs.plan_scope("eager"):
