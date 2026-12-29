@@ -108,13 +108,13 @@ _HTML_BLOCK_TAGS = frozenset(
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 _HTML_BOX_TAGS = frozenset(("button", "img", "select"))
-# a browser shows an unknown type as a text field, and Firefox shows month and week that way
+# Unknown types, and Firefox's month and week, show as text fields, so they are not listed.
 _HTML_OTHER_INPUT_TYPES = frozenset(
     "button checkbox color file hidden image password radio range reset submit".split()
 )
 _HTML_DATE = r"[0-9]{4,}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])"
 _HTML_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,3})?)?"
-# a browser leaves these fields blank when the value has another form
+# Browsers show these inputs empty when the value has another form.
 _HTML_INPUT_FORMS = {
     "number": r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",
     "date": _HTML_DATE,
