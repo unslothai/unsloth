@@ -27,7 +27,7 @@ _JUMP = 128 << 20
 _SETTLE_S = 0.2
 _GIVEN_BACK_S = 1.0
 DECODE_ROOM_MIB = 192
-_ROCBLAS_HIPBLASLT_ARCHS = frozenset({"gfx1200", "gfx1201"})  # RX 9000: rocBLAS runs on hipBLASLt
+_ROCBLAS_HIPBLASLT_ARCHS = frozenset({"gfx1200", "gfx1201"})  # RX 9000
 _THREAD = threading.local()  # .cards: where this thread has its library handles
 
 
@@ -256,7 +256,7 @@ def stream_more(
     mib: int,
     logger: Any = None,
 ) -> bool:
-    """After a render ran out of memory on the whole card too: some layers kept on the card stream from now on."""
+    """After running out on the whole card too: some layers kept on it stream for the rest of the load."""
     index = _state_card(state)
     if index is None:
         return False

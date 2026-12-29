@@ -43,7 +43,7 @@ class _Card:
         monkeypatch.setattr(R, "_THREAD", threading.local())
         monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _index: self.arch)
         self.arch = "gfx1200"
-        self.made = []  # [data type, limit] of each multiplication that makes a handle
+        self.made = []  # [data type, limit]
         monkeypatch.setattr(
             torch, "ones", lambda _shape, device, dtype: SimpleNamespace(dtype = dtype, device = device)
         )
@@ -348,7 +348,7 @@ def test_layers_stream_only_after_the_whole_card_was_not_enough(card, monkeypatc
     with R.render_room(state):
         assert not R.stream_more(state, 768) and left == [3]
         assert R.give_up("cuda") and R.stream_more(state, 768) and left == [2]
-    with R.render_room(state):  # the next picture of this load
+    with R.render_room(state):
         assert R.stream_more(state, 768) and left == [1]
         assert R.stream_more(state, 768) and left == [0] and not R.stream_more(state, 768)
 

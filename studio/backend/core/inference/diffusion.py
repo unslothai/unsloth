@@ -23537,9 +23537,7 @@ class DiffusionBackend:
                                 if cancel.is_set():
                                     raise RuntimeError(DIFFUSION_CANCELLED_MSG) from None
                                 stream_mib *= 2
-                                whole_tier = (
-                                    None  # pinning it whole again would undo this without end
-                                )
+                                whole_tier = None  # pinned again, it would loop
                                 pending[:0] = [chunk]
                                 peak_probe = None
                                 gen.total_steps += max(0, gen.step - steps_done[0])
