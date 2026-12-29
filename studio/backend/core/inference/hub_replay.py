@@ -57,7 +57,7 @@ _gave_up: dict[str, tuple[float, bool]] = {}
 
 
 class _Session:
-    gave_up = hasty = False
+    gave_up = hasty = keeps = False
 
     def __init__(self, key: str, token: Optional[str], record: Optional[dict]) -> None:
         self.key, self.token = key, token
@@ -176,6 +176,12 @@ def needs_no_probe() -> bool:
     return session is not None and (session.replaying or session.gave_up or session.hasty)
 
 
+def keep_answers() -> None:
+    session = _chat_session()
+    if session is not None:
+        session.keeps = True
+
+
 @contextlib.contextmanager
 def always_live() -> Iterator[None]:
     """For a request whose answer decides who may read a repo."""
@@ -250,7 +256,9 @@ def _replay_through(client: Any) -> bool:
         key = _request_key(request)
         if key is None:
             return send(request, **kwargs)
-        answer = session.answers.get(key) if session.replaying else None
+        # Not HEAD while files are still fetched: a kept address has lost its signature.
+        kept = session.replaying or (request.method != "HEAD" and session.keeps)
+        answer = session.answers.get(key) if kept else None
         if answer is not None:
             return response_type(
                 answer["status"],
