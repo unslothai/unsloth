@@ -260,7 +260,7 @@ class _JudgeTokenizer:
 
     def __call__(self, text, **kwargs):
         self.texts = text
-        raise _JudgeRead  # the fixture has no Trainer._prepare_inputs
+        raise _JudgeRead
 
 
 @pytest.mark.parametrize("images", [(["img"], ["img"]), None])

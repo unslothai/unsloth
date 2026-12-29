@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""GRPO with pictures and a reward model on a real trainer: the judge reads its own chat template."""
-
 import sys
 from pathlib import Path
 
@@ -17,7 +15,6 @@ from test_trl_fake_train_cpu import (  # noqa: E402, F401
 )
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
-# conftest undoes the harness's spoof after the first file that loads it.
 _spoof.apply()
 
 POLICY = "trl-internal-testing/tiny-Qwen2_5_VLForConditionalGeneration"
