@@ -503,6 +503,58 @@ def test_tree_packed_row_matches_unpacked(patched, layout):
     assert (leaked - ref_logps).abs().max() > 1e-3
 
 
+_SHARED = [11, 12, 13, 21, 22, 23, 24]
+_EDGE_ROWS = {
+    "sample_ends_inside_a_chain": [_SHARED, _SHARED[:4], _SHARED[:6], _SHARED[:4] + [31, 32]],
+    "one_path": [_SHARED],
+    "nothing_shared": [[11, 12, 13], [21, 22, 23, 24], [31, 32]],
+}
+
+
+@pytest.mark.parametrize("ids", _EDGE_ROWS.values(), ids = _EDGE_ROWS)
+@pytest.mark.parametrize("layout", ["installed", "1.21"])
+@pytest.mark.parametrize("tree_attention", [False, True])
+def test_edge_rows_never_read_another_sample(patched, monkeypatch, tree_attention, layout, ids):
+    ns, module = patched
+    if not hasattr(module, "TreeRow"):
+        pytest.skip("this TRL packs rows without a prefix trie")
+    monkeypatch.setitem(ns, "_tree_attention_eligible", lambda model, device: tree_attention)
+    model = _tiny_model()
+    row = _tree_row(module, layout)
+    samples = []
+    for group, tokens in enumerate(ids):
+        n = len(tokens)
+        sample = {
+            **_tree_samples()[0],
+            "input_ids": torch.tensor(tokens),
+            "completion_mask": torch.tensor([0] + [1] * (n - 1)),
+            "old_log_probs": torch.zeros(n),
+            "group_id": group,
+            **_empty_sampling_mask(n),
+            "sampler_ids": __import__("numpy").zeros((n, 0), dtype = "int64"),
+            "sampler_log_probs": __import__("numpy").zeros((n, 0), dtype = "float32"),
+        }
+        samples.append(sample)
+        row.add(_rollout(sample))
+    packed = row.pack()
+    order = [(i, p) for i, tokens in enumerate(ids) for p in range(1, len(tokens))]
+    expected, _ = _reference(model, samples, order)
+    fake = _head(model, module)
+    inputs = {k: v[None] for k, v in packed.items()}
+    with torch.no_grad():
+        out = model(
+            input_ids = inputs["input_ids"],
+            position_ids = inputs["position_ids"],
+            shift_labels = inputs["shift_labels"],
+            fused_lm_head = True,
+            **_tree_kwargs(module, inputs),
+        )
+    forks = bool((_parents(ns, packed) >= 0).any())
+    assert ("prefix_seg_info" in fake.calls[-1]) is (tree_attention and forks)
+    got = out.log_probs.flatten()[packed["token_index"]]
+    torch.testing.assert_close(got, expected, atol = 1e-5, rtol = 1e-5)
+
+
 @pytest.mark.parametrize("layout", ["installed", "1.21"])
 def test_tree_row_gradients_match_unpacked(patched, layout):
     ns, module = patched
