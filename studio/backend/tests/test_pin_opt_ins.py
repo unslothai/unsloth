@@ -208,6 +208,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
+    "LLAMA_SERVER_WRITE_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "GGML_CUDA_HC_STEP_FUSE",
@@ -5254,6 +5255,48 @@ def test_inkling2_reads_long_prompts_in_groups_on_a_16_gb_rtx_50(tmp_path, linux
 )
 def test_inkling2_prompt_groups_stay_off_where_untimed(tmp_path, linux, case):
     assert _inkling_groups(tmp_path, **case) == {}
+
+
+WRITE_SHARE = "LLAMA_SERVER_WRITE_SHARE"
+
+
+def _write_share(
+    tmp_path,
+    *,
+    server = (WRITE_SHARE,),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {"arch": "inkling2", "gpu_free_mib": (15754,), "link_gbps": 15.752, "cuda_sm": 120, **kw}
+    env = {"LLAMA_KV_LEND": "20480", **kw.pop("env", {})}
+    libs = {"libllama.so.1.1.1": (ONE_PASS, REPAIRED), "libllama-server-impl.so": server}
+    args = [*INKLING_16_GB, *kw.pop("args", ())]
+    return _run(_build(at, libs), args, env = env, **kw)[1].get(WRITE_SHARE)
+
+
+def test_a_chat_keeps_writing_beside_inkling2_prompt_groups(tmp_path, linux, monkeypatch):
+    assert _write_share(tmp_path) == "5"
+    assert _write_share(tmp_path, env = {WRITE_SHARE: "0"}) == "0"
+    for case in (
+        {"server": ()},
+        {"args": ["--parallel", "1"]},
+        {"args": ["-m", "Inkling-2-Mini-UD-IQ3_XXS.gguf"]},
+        {"env": {"LLAMA_MOE_LAYER_MAJOR_LOOP": "0"}},
+        {"cuda_sm": 89},
+        {"link_gbps": 7.88},
+        {"gpu_free_mib": (15360,)},
+        {"arch": "qwen4exp"},
+        {"backend": "rocm"},
+    ):
+        assert _write_share(tmp_path, **case) is None, case
+    for name in ("UNSLOTH_SERVER_WRITE_SHARE", "UNSLOTH_MOE_GROUPS"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "off")
+            assert _write_share(tmp_path) is None, name
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
+    assert _write_share(tmp_path) == "5"
+    for link in (7.88, 31.5, None):
+        assert _write_share(tmp_path, link_gbps = link) is None, link
 
 
 def test_inkling2_prompt_groups_have_a_switch(tmp_path, linux, monkeypatch):
