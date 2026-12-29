@@ -106,6 +106,8 @@ def _ignored_layers(config, model, scheme):
     except Exception:
         size = None
     ignore += _shards().own_linears(model)
+    if type(model).__name__.endswith("Classification"):
+        ignore.append(r"re:(?:.*\.)?(?:score|classifier|classification_head)(?:\..*)?$")
     kept = lambda name: name in ignore or any(
         re.match(x[3:], name) for x in ignore if x.startswith("re:")
     )
@@ -807,6 +809,11 @@ def main():
     ap.add_argument("--num-calibration-samples", type = int, default = 512)
     ap.add_argument("--max-seq-length", type = int, default = 2048)
     ap.add_argument("--is-vlm", action = "store_true")
+    ap.add_argument(
+        "--classifier",
+        choices = ["AutoModelForSequenceClassification", "AutoModelForTokenClassification"],
+        help = "the auto class of a classifier: as a text model it would lose its head",
+    )
     ap.add_argument("--trust-remote-code", action = "store_true")
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
@@ -877,7 +884,10 @@ def _export(args):
         auto_model, auto_proc = _VLMModel, AutoProcessor
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
-    if _register_own_model(args.model):
+    if args.classifier:
+        import transformers
+        auto_model = getattr(transformers, args.classifier)
+    elif _register_own_model(args.model):
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
     empty = _empty_model(args, auto_model)

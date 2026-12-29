@@ -10886,6 +10886,27 @@ def _write_untied_head_beside_embedding(
     return True
 
 
+_CLASSIFIERS = {
+    "ForSequenceClassification": "AutoModelForSequenceClassification",
+    "ForTokenClassification": "AutoModelForTokenClassification",
+}
+
+
+def _classifier_auto_class(model):
+    """Name of the auto class that keeps the trained head of a classifier, None for any other model.
+
+    By the class: the config of a classifier that was made from a text model still names the text model."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    name = type(base).__name__
+    return next((auto for suffix, auto in _CLASSIFIERS.items() if name.endswith(suffix)), None)
+
+
+def _reload_class(model, default):
+    import transformers
+    name = _classifier_auto_class(model)
+    return default if name is None else getattr(transformers, name)
+
+
 def _unsloth_save_torchao_with_given_config(
     model,
     save_directory: Union[str, os.PathLike],
@@ -10966,6 +10987,7 @@ def _unsloth_save_torchao_with_given_config(
 
         is_vlm = _is_vlm(model)
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
+        auto_model = _reload_class(model, auto_model)
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
 
         tokenizer = auto_processor.from_pretrained(staging)
@@ -11572,6 +11594,9 @@ def _unsloth_save_compressed_tensors(
             cmd += ["--calibration-dataset", calib_value]
         if is_vlm:
             cmd.append("--is-vlm")
+        classifier = _classifier_auto_class(model)
+        if classifier is not None:
+            cmd += ["--classifier", classifier]
         if model_trust:
             cmd.append("--trust-remote-code")
         if tok_trust:
@@ -11864,6 +11889,7 @@ def _unsloth_save_torchao(
         else:
             auto_model = AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        auto_model = _reload_class(model, auto_model)
 
         # Free the model before the reload or both copies OOM; .to("cpu") cannot move multi-GPU dispatched shards.
         model_restore = _offload_model_for_quantize_subprocess(model)
@@ -12257,9 +12283,11 @@ def _unsloth_save_openvino(
             f"Unsloth: {getattr(config, 'model_type', 'this model')} is an encoder-decoder model, so "
             "its OpenVINO export task must be given, e.g. task = 'text2text-generation-with-past'."
         )
-    export_kwargs.setdefault(
-        "task", "image-text-to-text" if is_vlm else "text-generation-with-past"
-    )
+    task = {
+        "AutoModelForSequenceClassification": "text-classification",
+        "AutoModelForTokenClassification": "token-classification",
+    }.get(_classifier_auto_class(model), "text-generation-with-past")
+    export_kwargs.setdefault("task", "image-text-to-text" if is_vlm else task)
     cli_args = _openvino_export_args(quantization_type, export_kwargs)
     model_type = getattr(config, "model_type", None)
     if isinstance(model_type, str):
