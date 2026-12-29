@@ -322,3 +322,88 @@ def test_a_load_that_no_longer_fits_loaded_keeps_its_page_lock(tmp_path):
     assert _flags(on[cell], "--load-mode") == [None]
     assert "GGML_CUDA_REGISTER_HOST" not in on[cell][0]["env_added"]
     assert 0 < _cache_ram(on[cell]) < lc._MOE_PIN_SIZED_CACHE_MIN_MIB
+
+
+PC_28094 = {
+    "ram_mib": 32 * 1024 - 500,
+    "avail_mib": 27_000,
+    "cpus": 16,
+    "phys": 8,
+    "pagefile_growth": 0,
+}
+TI3060 = {
+    **PC_28094,
+    "total_mib": 8192,
+    "free_mib": 7400,
+    "cuda_card": ("NVIDIA GeForce RTX 3060 Ti", "8.6"),
+}
+TYPED = {
+    "0": {"cache_ram": 0},
+    "512": {"cache_ram": 512},
+    "1024": {"cache_ram": 1024},
+    "flag0": {"extra_args": ("--cache-ram", "0")},
+    "flag512": {"extra_args": ("--cache-ram", "512")},
+    "env512": {"env": {"LLAMA_ARG_CACHE_RAM": "512"}},
+    "moe": {"extra_args": ("--moe-cache-mib", "auto")},
+}
+RELEASE = {"LAUNCH_PLAN_RELEASE": "1"}
+
+
+@pytest.mark.parametrize("room", [20_000, 24_000])
+def test_typed_cache_settings_do_not_bring_the_page_lock_back(tmp_path, room):
+    H.needs_fork()
+    models = ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_q4kxl_v35", "qwen4_35b_a3b_iq3xxs_v35")
+    profiles = {k: {**TI3060, "commit_mib": (room, room + 12_000), **v} for k, v in TYPED.items()}
+    profiles["enough"] = {**profiles["0"], "commit_mib": (60_000, 72_000)}
+    cells = [f"cuda-win|{model}|v08|g4|r32|{name}" for model in models for name in profiles]
+    off, on = H.plan_variants(tmp_path, [(cells, OFF, RELEASE), (cells, {}, RELEASE)], profiles)
+    for cell in cells:
+        if cell.endswith("enough"):
+            assert on[cell][2] == off[cell][2], cell
+            assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
+            continue
+        assert "GGML_CUDA_REGISTER_HOST" not in off[cell][0]["env_added"], cell
+        assert on[cell][0]["env_added"]["GGML_CUDA_REGISTER_HOST"] == "0", cell
+        assert on[cell][0]["env_added"]["LLAMA_MOE_CACHE_DEVICE"] == "0", cell
+        assert _flags(on[cell], *KEPT) == _flags(off[cell], *KEPT), cell
+        if not cell.endswith("moe"):
+            assert _flags(on[cell], "--cache-ram") == _flags(off[cell], "--cache-ram"), cell
+
+
+def test_the_context_stays_when_the_lock_goes(tmp_path):
+    """Loaded into RAM both launches pass the limit; from the file they keep the context that Auto chose."""
+    H.needs_fork()
+    commit = {**PC_28094, "commit_mib": (24_000, 36_000)}
+    rtx3060 = {
+        "total_mib": 12288,
+        "free_mib": 11_300,
+        "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"),
+    }
+    rtx3090 = {
+        "total_mib": 24576,
+        "free_mib": 23_200,
+        "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
+    }
+    profiles = {
+        "rtx3060": {**commit, **rtx3060},
+        "typed": {**commit, **rtx3090, "cache_ram": 0},
+        "auto": {**commit, **rtx3090},
+        "rtx5070": {"commit_mib": (39_000, 51_000), "pagefile_growth": 0},
+    }
+    cells = [
+        "cuda-win|inkling2_mini_q4kxl|v12|g4|r32|rtx3060",
+        "cuda-win|qwen36_35b_a3b_q4kxl|v24|g4|r32|typed",
+        "cuda-win|qwen4_35b_a3b_q4kxl|v12|g4|r64|rtx5070",
+        "cuda-win|qwen36_35b_a3b_q4kxl|v24|g4|r32|auto",
+    ]
+    off, on = H.plan_variants(tmp_path, [(cells, OFF, RELEASE), (cells, {}, RELEASE)], profiles)
+    kept = KEPT[:-1]  # the last step takes the expert cache
+    for cell in cells:
+        assert _flags(on[cell], *kept) == _flags(off[cell], *kept), cell
+    for cell in cells[:3]:
+        assert _flags(off[cell], "--load-mode") == ["none"]
+        assert _flags(on[cell], "--load-mode") == [None]
+        assert on[cell][0]["env_added"]["GGML_CUDA_REGISTER_HOST"] == "0"
+    assert int(_flags(on[cells[0]], "-c")[0]) > 131_072
+    assert int(_flags(on[cells[1]], "-c")[0]) > 200_000
+    assert int(_flags(on[cells[2]], "-c")[0]) == 131_072

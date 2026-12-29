@@ -7130,6 +7130,7 @@ def _trial_backend(backend):
         _ONE_CARD_PLAN,
         _MOE_EDGE_PLAN,
         _SPILL_EDGE_PLAN,
+        _COMMIT_PLAN,
     )
     saved = [dict(vars(plans)) for plans in inner]
     for plans in inner:
@@ -7220,6 +7221,38 @@ def _plan_again_as_auto(load: Callable):
             finally:
                 _say_held_lines()
                 _AS_AUTO_PLAN.compare = _AS_AUTO_PLAN.plan = _AS_AUTO_PLAN.cards = None
+
+    return wrapped
+
+
+class _CommitPlan(Exception):
+    """Plan again within the Windows commit limit: the context, slots and drafter chosen without it stay."""
+
+
+_COMMIT_PLAN = threading.local()
+
+
+def _plan_again_within_commit(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                _COMMIT_PLAN.active = False
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            except _CommitPlan:
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Auto planned within the commit limit")
+                    return False
+                _COMMIT_PLAN.active = True
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                _COMMIT_PLAN.active = self._commit_pin_trial = False
 
     return wrapped
 
@@ -16455,6 +16488,7 @@ def _qwen4_long_context(
     available_mib: Optional[int],
     lib_dir: Optional[Path] = None,
     host_peak_bytes: Optional[int] = None,
+    windows_mapped: bool = False,
 ) -> Optional[tuple[int, int]]:
     """Returns (context, cells the KV cache starts with), or None to launch the argv as it is."""
     card = _qwen4_lend_card(total_mib)
@@ -16497,7 +16531,9 @@ def _qwen4_long_context(
             host_peak_bytes = host_peak_bytes,
         )
         return (step, start) if step and start <= now < step else None
-    if sys.platform == "win32" and not _qwen4_windows_long_launch(cmd, env, lib_dir):
+    if sys.platform == "win32" and not _qwen4_windows_long_launch(
+        cmd, env, lib_dir, mapped = windows_mapped
+    ):
         return None
     return (want, start) if start <= now < want else None
 
@@ -16518,7 +16554,11 @@ def _qwen4_windows_lend_fit_target_mib(cmd: Sequence[str]) -> int:
 
 
 def _qwen4_windows_long_launch(
-    cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    lib_dir: Optional[Path],
+    *,
+    mapped: bool = False,
 ) -> bool:
     grown = list(cmd)
     grown[grown.index("-c") + 1] = str(_QWEN4_LONG_CTX_PICKED)
@@ -16528,7 +16568,7 @@ def _qwen4_windows_long_launch(
         and _extra_args_n_parallel(cmd, env) == 1
         and _single_device_fit_margin(cmd, env) is None
         and _effective_main_cache_types(cmd, env) == (kv, kv)
-        and _argv_loads_pinned(cmd, env)
+        and (mapped or _argv_loads_pinned(cmd, env))
         and _qwen4_keep_env(grown, env, lib_dir)
     )
 
@@ -36790,6 +36830,8 @@ class LlamaCppBackend:
         growth = pagefile.growth_mib if pagefile is not None else 0
         return int(headroom) + int(growth) - self._other_sized_cache_mib()
 
+    # True while a pin past the commit limit is noted, not refused (`_plan_again_within_commit`).
+    _commit_pin_trial = False
     _COMMIT_CARD_TERMS = (
         "model_size",
         "kv_cache_bytes",
@@ -36856,15 +36898,14 @@ class LlamaCppBackend:
         def size(*keys: str) -> int:
             return sum(max(0, int(fit_kwargs.get(key) or 0)) for key in keys)
 
+        env = os.environ if fit_kwargs.get("env") is None else fit_kwargs["env"]
+        extra_args = fit_kwargs.get("extra_args")
         host = size("host_only_bytes", "mmproj_pinned_bytes")
         need = size(*self._COMMIT_CARD_TERMS) - size("lazy_read_bytes")
         if mapped:
-            env = fit_kwargs.get("env")
             card = self._fit_vram_bytes(fit_kwargs)
             kv_host = size("kv_cache_bytes")
-            if _kv_offload_from_args(
-                fit_kwargs.get("extra_args"), env = os.environ if env is None else env
-            ):
+            if _kv_offload_from_args(extra_args, env = env):
                 # A dense model's layers on the CPU keep their KV there; an MoE leaves only its experts.
                 moe = (getattr(self, "_n_experts", None) or 0) > 1
                 kv_host = 0 if moe else int(kv_host * max(0.0, 1 - card / max(1, need)))
@@ -36873,7 +36914,7 @@ class LlamaCppBackend:
         need += host + max(0, int(expert_extra_bytes))
         # The server's own part beyond what its growth counts.
         room -= _WINDOWS_SERVER_COMMIT_MIB - _LLAMA_SERVER_HOST_MIB
-        room -= self._windows_sched_commit_mib(moe_cache)
+        room -= self._windows_sched_commit_mib(moe_cache or _moe_cache_on(extra_args or (), env))
         room -= _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(getattr(self, "_architecture", None) or "", 0)
         return room - _HOST_RAM_HEADROOM_MIB - -(-need // (1024 * 1024))
 
@@ -37302,6 +37343,8 @@ class LlamaCppBackend:
                 self, {**fit_kwargs, "env": _no_check}, growth_bytes, announce = False
             ):
                 self._commit_refused_pin = True
+                if getattr(self, "_commit_pin_trial", False):
+                    return True
             if announce:
                 logger.info(
                     "Load mode: keeping mmap; the load and the %.1f GB llama-server grows into need "
@@ -48578,6 +48621,7 @@ class LlamaCppBackend:
     @_plan_again_on_one_card
     @_plan_again_for_moe_edge
     @_plan_again_at_spill_edge
+    @_plan_again_within_commit
     def load_model(
         self,
         intent: GgufLoadIntent,
@@ -48902,6 +48946,7 @@ class LlamaCppBackend:
             _table_in_ram = _shared_table_plan is not None and _shared_table_plan.on
             _shared_table_hits = False
             _slots_floor = max(1, _shared_table_plan.today.slots) if _table_in_ram else 1
+            _within_commit = bool(getattr(_COMMIT_PLAN, "active", False))
             # First pass only: a second pass must not undo a cancel.
             if (
                 _one_card_plan is None
@@ -48912,6 +48957,7 @@ class LlamaCppBackend:
                 and _whole_card_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                and not _within_commit
                 and _as_auto is None
             ):
                 self._cancel_event.clear()
@@ -50418,6 +50464,7 @@ class LlamaCppBackend:
                 _moe_table_bytes = 0
                 _mapped_commit_spare = None
                 self._commit_refused_pin = False
+                self._commit_pin_trial = not _within_commit
                 self._sched_commit_fits = _llama_cpp_fits_sched_commit(binary)
                 _moe_cache_lazy_table = False
                 # Host bytes needed when the cache guard refused the cache for RAM (else None).
@@ -61528,7 +61575,6 @@ class LlamaCppBackend:
                                 + _cache_fit["mtp_bytes"]
                                 + _ckpt_host_bytes,
                             )
-                        _unmapped = _fit_load_mode == self._FIT_LOAD_MODE
                         _commit_spare = (
                             None
                             if _size_win_full_cache
@@ -61537,16 +61583,16 @@ class LlamaCppBackend:
                                 expert_extra_bytes = max(
                                     0, _moe_expert_bytes - _moe_host_expert_bytes
                                 )
-                                if _unmapped and _moe_cache_candidate and _moe_cache_ram_ok
+                                if _fit_load_mode == self._FIT_LOAD_MODE
+                                and _moe_cache_candidate
+                                and _moe_cache_ram_ok
                                 else 0,
-                                mapped = not _unmapped,
+                                mapped = _fit_load_mode != self._FIT_LOAD_MODE,
                                 file_backed_bytes = _resident_inputs
                                 + int(_moe_table_bytes * (1 + _LAZY_RESIDENT_MARGIN_FRAC)),
                                 moe_cache = _moe_cache_candidate and _moe_cache_ram_ok,
                             )
                         )
-                        if not _unmapped:
-                            _mapped_commit_spare = _commit_spare
                         if _commit_spare is not None:
                             _wanted = (
                                 _LLAMA_CACHE_RAM_DEFAULT_MIB
@@ -61630,6 +61676,13 @@ class LlamaCppBackend:
                                 if _planned_cache_ram is None
                                 else _planned_cache_ram
                             )
+                    if _fit_load_mode != self._FIT_LOAD_MODE:
+                        _mapped_commit_spare = self._windows_commit_spare_mib(
+                            _fit_load_mode_kwargs,
+                            mapped = True,
+                            file_backed_bytes = _resident_inputs + _moe_table_bytes,
+                            moe_cache = _moe_cache_candidate and _moe_cache_ram_ok,
+                        )
                     if (
                         cache_ram is None
                         and _vulkan_igpu_ids
@@ -62812,6 +62865,11 @@ class LlamaCppBackend:
                         (cache_type_kv or "f16") in self._NON_QUANTIZED_KV_TYPES,
                         bool(launch_mmproj_path) and not _mmproj_cpu_pinned,
                     )
+                    if _within_commit:
+                        # Settled in the pass before, for a load that is not memory-mapped.
+                        _spill_edge_plan = _moe_edge_plan = _shared_table_plan = None
+                        _spill_edge_hits, _shared_table_hits = [], False
+                        _moe_edge_spilled = _moe_edge_early = False
                     if _spill_edge_plan is not None:
 
                         def _spill_edge_cache_ctx() -> int:
@@ -62919,6 +62977,7 @@ class LlamaCppBackend:
                         _experts_on_gpu = _moe_resident_share_now()
                     if (
                         self._inkling2_one_slot
+                        and not _within_commit
                         and n_parallel == 1
                         and not (
                             _moe_cache_candidate
@@ -62948,6 +63007,9 @@ class LlamaCppBackend:
                             _USE_ALL_GPUS_ENV,
                         )
 
+                if self._commit_refused_pin and self._commit_pin_trial:
+                    raise _CommitPlan
+                self._commit_pin_trial = False
                 _vulkan_pin_ids = gpu_indices if gpu_indices is not None else (gpu_ids or None)
                 _draft_device = (
                     _extra_args_main_device(extra_args) if not _gpu_ids_own_device_flags else None
@@ -64813,11 +64875,11 @@ class LlamaCppBackend:
                             self._preempt_ram_studio = _parking_left or None
                 if (
                     _mapped_commit_spare is not None
-                    and self._moe_cache_flags
-                    and self._moe_cache_flags[0] in cmd
+                    and _moe_cache_on(cmd, env)
+                    and not _argv_loads_pinned(cmd, env)
                     and _cuda_pins_mapped_experts()
                     and not is_vulkan_backend
-                    and not _moe_on_rocm
+                    and not self._llama_server_runs_on_rocm(binary)
                     and _CUDA_REGISTER_HOST_ENV not in env
                     # Device lookups lock every expert; their commit was checked above.
                     and (
@@ -64827,26 +64889,47 @@ class LlamaCppBackend:
                     )
                 ):
                     # llama.cpp page-locks mapped experts for faster uploads, and Windows charges locked pages to commit.
+                    _pin_experts = (
+                        _moe_expert_bytes
+                        or (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+                    )
                     _pin_mib = _cuda_expert_pin_bytes(
-                        _moe_expert_bytes,
+                        _pin_experts,
                         self._host_memory_capacity_mib(),
                         self._host_ram_budget_mib() or 0,
                     ) // (1024 * 1024)
-                    _pin_cram = int(
-                        _extra_args_device(cmd, _CACHE_RAM_FLAGS) or _LLAMA_CACHE_RAM_DEFAULT_MIB
+                    _pin_cram_bytes = _prompt_cache_host_bytes(
+                        None,
+                        cmd,
+                        env,
+                        supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                     )
-                    _pin_cram_room = _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB - _pin_mib
-                    if _pin_cram_room < _MOE_PIN_SIZED_CACHE_MIN_MIB:
-                        _pin_short = (
+                    _pin_cram = (
+                        _LLAMA_CACHE_RAM_DEFAULT_MIB
+                        if _pin_cram_bytes is None
+                        else _pin_cram_bytes // (1024 * 1024)
+                    )
+
+                    def _cram_beside_lock(pin_mib: int) -> int:
+                        room = _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB - pin_mib
+                        if room >= _MOE_PIN_SIZED_CACHE_MIN_MIB:
+                            return room
+                        short = (
                             _HOST_RAM_HEADROOM_MIB // 2
                             if self._commit_refused_pin
                             else _HOST_RAM_HEADROOM_MIB + _ckpt_host_bytes // (1024 * 1024)
                         )
-                        _pin_cram_room = (
-                            _commit_cache_ram_mib(_pin_cram_room)
-                            if _pin_cram_room >= -_pin_short
-                            else -1
-                        )
+                        return _commit_cache_ram_mib(room) if room >= -short else -1
+
+                    if (
+                        not self._moe_cache_flags
+                        and _MOE_CACHE_DEVICE_ENV not in env
+                        and self._cuda_copies_mapped_experts(binary, False)
+                        and _pin_cram > _cram_beside_lock(_pin_experts // (1024 * 1024))
+                    ):
+                        # A typed --moe-cache-mib had no check above.
+                        env[_MOE_CACHE_DEVICE_ENV] = "0"
+                    _pin_cram_room = _cram_beside_lock(_pin_mib)
                     if _pin_cram <= _pin_cram_room:
                         pass
                     elif _pin_cram_room >= 0 and self._sized_cache_ram_flags[:1] == ["--cache-ram"]:
@@ -64943,6 +65026,8 @@ class LlamaCppBackend:
                         available_mib = self._host_ram_budget_mib(),
                         lib_dir = _llama_lib_dir(binary),
                         host_peak_bytes = self._host_peak_estimate_bytes,
+                        # Timed with the experts in RAM; the commit limit alone does not shorten the context.
+                        windows_mapped = _within_commit,
                     )
                     _long_ctx = _plan_long_ctx(cmd)
                     # An empty card raises to 2048, but the longer context is measured at 1536 only.
