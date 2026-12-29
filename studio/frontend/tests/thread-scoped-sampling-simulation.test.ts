@@ -9,6 +9,7 @@ import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import {
+  countedTimersInstalled,
   drainMockedTimers,
   enableCountedTimers,
 } from "./helpers/mock-timer-drain.ts";
@@ -304,6 +305,8 @@ test("I4: a model's recommendation reaches the installation and the model's memo
 let raceScenario = 0;
 
 async function raceWorld() {
+  // On the real clock, a world's debounced save lands in the shared puts of a later test.
+  assert.ok(countedTimersInstalled(), "call enableCountedTimers(t) before raceWorld()");
   raceScenario += 1;
   settingsHttp.settings = { inferenceParams: { ...INSTALLATION } };
   settingsHttp.puts.length = 0;
@@ -792,7 +795,8 @@ test("Forget while a chat's settings are still loading leaves that chat's stored
   }
 });
 
-test("a custom Min P chosen after a save that left Min P to the server survives Forget", async () => {
+test("a custom Min P chosen after a save that left Min P to the server survives Forget", async (t) => {
+  enableCountedTimers(t);
   const w = await raceWorld();
   await w.store().hydratePersistedSettings();
   w.store().setParams(
@@ -950,7 +954,8 @@ test("Forget returns a new chat's forgotten sliders to the model's own", async (
   assert.equal(w.store().paramsByModel[QWEN]?.presencePenalty, undefined);
 });
 
-test("Forget leaves an edited custom preset's sliders alone", async () => {
+test("Forget leaves an edited custom preset's sliders alone", async (t) => {
+  enableCountedTimers(t);
   const w = await raceWorld();
   await w.store().hydratePersistedSettings();
   w.store().setParams(

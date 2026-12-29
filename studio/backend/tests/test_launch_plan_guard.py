@@ -537,6 +537,10 @@ def test_autos_own_value_set_by_hand_keeps_autos_launch(plan, tmp_path_factory):
     _report(bad, "lose something when Auto's own value is set by hand")
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason = "33 of the plans depend on the Linux machine that made the table (ARM PCs, CUDA libraries)",
+)
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
@@ -555,6 +559,10 @@ def test_golden_launch_table(plan):
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason = "a plan here depends on the Linux machine that made the table (ARM PCs, CUDA libraries)",
+)
 def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
     H.needs_fork()
     path = os.path.join(H.FIXTURES, "golden_moe_pin_avail_off.txt")

@@ -170,6 +170,35 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
         assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == want
 
 
+@pytest.mark.parametrize("files", ["", "_v35"])
+def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, files):
+    card = {"total_mib": 12288, "width": 16, "avail_mib": 57 * 1024}
+    profiles = {
+        "empty_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 11962},
+        "more_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 12250},
+        "more_4070": {**card, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "free_mib": 12250},
+    }
+    cells = [f"cuda-linux|qwen4_35b_a3b_iq3xxs{files}|v12|g4|r64|{name}" for name in profiles]
+    rows = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    empty, more, rtx40 = (rows[cell] for cell in cells)
+    assert [H.flag(r[2], "--ubatch-size") for r in (empty, more, rtx40)] == ["1536", "2048", "2048"]
+    assert {H.flag(r[2], "-c") for r in (empty, more, rtx40)} == {"131072"}
+    # Reading ahead is measured at 1536 only.
+    ahead = {
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "LLAMA_MOE_EXPERTS_AT",
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+        "GGML_CUDA_GRAPH_RESERVE_MIB",
+    }
+    at_1536 = empty[0]["env_added"]
+    assert ahead <= at_1536.keys()
+    assert more[0]["env_added"] == {k: v for k, v in at_1536.items() if k not in ahead}
+    for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
+        assert name in more[0]["env_added"], name
+        assert name not in rtx40[0]["env_added"], name
+
+
 def test_iq3_keeps_more_vram_free_while_it_lends():
     def target(
         quant,

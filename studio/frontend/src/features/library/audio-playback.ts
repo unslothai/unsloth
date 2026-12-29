@@ -24,6 +24,7 @@ export interface Playback {
   track: Track | null;
   playing: boolean;
   ended: boolean;
+  dismissed: boolean;
   duration: number | null;
   rate: number;
   quiet: ReadonlySet<string>;
@@ -48,6 +49,7 @@ let state: Playback = {
   track: null,
   playing: false,
   ended: false,
+  dismissed: false,
   duration: null,
   rate: 1,
   quiet: NONE,
@@ -56,6 +58,7 @@ let state: Playback = {
 // A late link must not start an abandoned clip.
 let generation = 0;
 let startAt: number | null = null;
+let held = false;
 const listeners = new Set<() => void>();
 
 function set(next: Partial<Playback>): void {
@@ -146,6 +149,7 @@ async function joined(ids: readonly string[], urls: readonly string[]): Promise<
 export function stopLibraryAudio(): void {
   generation += 1;
   startAt = null;
+  held = false;
   player?.pause();
   dropLayers();
   if (song) URL.revokeObjectURL(song.url);
@@ -196,8 +200,14 @@ function quietOthers(): void {
     if (!other.muted) other.pause();
 }
 
-async function load(track: Track, from: number, again: boolean): Promise<void> {
+async function load(
+  track: Track,
+  from: number,
+  keep: boolean,
+  again = keep,
+): Promise<void> {
   const mine = ++generation;
+  held = false;
   player?.pause();
   dropLayers();
   const parts = track.layers ?? [];
@@ -207,9 +217,9 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
     track,
     playing: true,
     ended: false,
-    duration: track.seconds ?? (again ? state.duration : null),
-    quiet: again ? state.quiet : NONE,
-    levels: again ? state.levels : {},
+    duration: track.seconds ?? (keep ? state.duration : null),
+    quiet: keep ? state.quiet : NONE,
+    levels: keep ? state.levels : {},
   });
   let url: string;
   let others: string[];
@@ -246,7 +256,7 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
   audio.onended = () => {
     if (mine !== generation) return;
     startAt = null;
-    set({ playing: false, ended: true });
+    set({ playing: false, ended: true, dismissed: false });
   };
   audio.onerror = () => {
     const reached = audio.currentTime;
@@ -310,7 +320,7 @@ async function gather(mine: number): Promise<boolean> {
   await allReady();
   if (!current()) return false;
   gathering = null;
-  if (player?.ended) set({ playing: false, ended: true });
+  if (player?.ended) set({ playing: false, ended: true, dismissed: false });
   return state.playing;
 }
 
@@ -380,13 +390,19 @@ export function playTrack(track: Track, from = 0): Promise<void> {
 }
 
 export function pausePlayback(): void {
-  if (startAt !== null) return stopLibraryAudio();
+  if (startAt !== null && state.playing) {
+    generation += 1;
+    held = true;
+    dropLayers();
+  }
   player?.pause();
   if (state.playing) set({ playing: false });
 }
 
 export function resumePlayback(): void {
-  if (!(state.track && player) || state.playing) return;
+  if (!state.track || state.playing) return;
+  if (held) return void load(state.track, startAt ?? 0, true, false);
+  if (!player) return;
   if (state.ended) player.currentTime = 0;
   start(state.track, generation);
 }
@@ -398,12 +414,13 @@ export async function toggleTrack(track: Track): Promise<void> {
 }
 
 export function seekTo(seconds: number): void {
-  if (!(player && state.track)) return;
+  if (!state.track) return;
   const at = Math.min(Math.max(0, seconds), state.duration ?? seconds);
-  if (startAt === null) {
+  if (startAt !== null) startAt = at;
+  else if (player) {
     player.currentTime = at;
     if (layers.length > 0 && state.playing) start(state.track, generation);
-  } else startAt = at;
+  }
   set({ ended: false });
 }
 
@@ -413,6 +430,10 @@ export function setPlaybackRate(rate: number): void {
   if (player) player.playbackRate = rate;
   for (const { audio } of layers) audio.playbackRate = rate;
   set({ rate });
+}
+
+export function dismissEnded(): void {
+  if (state.ended) set({ dismissed: true });
 }
 
 function subscribe(listener: () => void): () => void {

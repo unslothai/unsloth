@@ -11,8 +11,10 @@ import threading
 import types
 import torch
 
+from ._no_network import loads_without_network
 from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
+from ._rope_buffers import keep_rope_out_of_ddp
 from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
@@ -163,18 +165,20 @@ fix_transformers_torchao_checkpoint_message()
 del fix_transformers_torchao_checkpoint_message
 
 from .import_fixes import (
+    patch_peft_float8_adapter_upcast,
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
     patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
 
+patch_peft_float8_adapter_upcast()
 patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
 patch_peft_slow_adapter_filter()
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
-del patch_peft_slow_adapter_filter
+del patch_peft_slow_adapter_filter, patch_peft_float8_adapter_upcast
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
@@ -241,6 +245,10 @@ def _patch_cpu_rms_norms(model):
         )
     except Exception:
         return []
+
+
+def _patch_cpu_mamba_lora(model):
+    _load_by_file("_cpu_mamba_lora", "models", "_mamba_lora.py").patch_mamba_fused_lora(model)
 
 
 def _cpu_run_report():
@@ -707,9 +715,12 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         _cpu_skip_checkpointing(model, checkpoint_skip_layers)
+        keep_rope_out_of_ddp(model)
+        _patch_cpu_mamba_lora(model)
         return _attach_cpu_lora_gguf(model)
 
 
+@loads_without_network
 def _cpu_load(
     *args,
     unsloth_tiled_mlp = False,
@@ -1013,6 +1024,8 @@ def _cpu_from_pretrained(
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
+    keep_rope_out_of_ddp(model)
+    _patch_cpu_mamba_lora(model)
     _report_cpu_memory("load", model)
     tokenizer = _import_without_triton("tokenizer_utils")._mark_inline_reasoning_split(tokenizer)
     return _attach_cpu_lora_gguf(model), tokenizer
