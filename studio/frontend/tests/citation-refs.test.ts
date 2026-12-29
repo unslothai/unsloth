@@ -210,6 +210,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "values = np.array([1, 2], dtype=int); plot(x, [1, 2]);",
     "Set coords[1, 2] += 20.",
     "Use values[1] + values[2] for the total. Return x[1] * y[2].",
+    "if values[1] != 0: return values[1] // 2 + (values[2] << 2)",
     "Set coords[1] = 20. Then coords[1] += 20 and coords[2] *= 3.",
     "Under clauses [7], [8] and [1, 9].",
     "Read grid[1][9].",

@@ -344,9 +344,12 @@ function belongsToText(
     if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
     if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
     if (/[\w)\]]\((?:[^()]*,)?[ \t]*$/.test(before)) return true;
-    if (/[\p{L}\p{N}_-]$/u.test(before) && /^[ \t]*(?:[+\-*/%&|^<>?:]{0,3}=|[+\-*/%&|^<>][ \t]*[\w(])/.test(after))
+    if (
+      /[\p{L}\p{N}_-]$/u.test(before) &&
+      /^[ \t]*(?:[!?:+\-*/%&|^<>@]{0,3}=|[+\-*/%&|^<>@]{1,3}[ \t]*[\w('"\[+-])/.test(after)
+    )
       return true;
-    if (/[\w)\]][ \t]*[+\-*/%&|^<>=][ \t]*\w+$/.test(before)) return true;
+    if (/[\w)\]][ \t]*[!+\-*/%&|^<>=@]{1,4}[ \t]*\w+$/.test(before)) return true;
     const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
     if (
       ext &&
