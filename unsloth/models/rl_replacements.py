@@ -4599,7 +4599,9 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             "            completions_text = _unsloth_reward_locals.get('completions_text')\n"
             "            if completions_text is None:\n"
             "                completions_text = self.processing_class.batch_decode(completion_ids, skip_special_tokens=True)\n"
-            "            rewards_per_func = self._calculate_rewards(inputs, prompts_text, completions_text, completion_ids_list)\n"
+            "            _trl_rewards = any(str(getattr(f, '__module__', '')).startswith('trl.rewards') for f in self.reward_funcs)\n"
+            "            _messages = {'_unsloth_messages': completions} if _trl_rewards else {}\n"
+            "            rewards_per_func = self._calculate_rewards(inputs, prompts_text, completions_text, completion_ids_list, **_messages)\n"
             "        else:\n"
             "            rewards_per_func = self._calculate_rewards(inputs, prompts, completions, completion_ids_list)\n"
             # On CPython <= 3.12 a later locals() call would make a cycle that keeps rollout tensors alive.
@@ -4899,6 +4901,29 @@ def _unsloth_rank_consistent_image_log(function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
+
+
+def grpo_trainer_trl_rewards_read_messages(function_name, function):
+    """With pictures the rewards get text, as user functions expect, but TRL's own ones index the messages."""
+    if function_name != "_calculate_rewards" or trl_version < Version("0.24.0"):
+        return function
+    function = re.sub(
+        r"(def _calculate_rewards\([^)]*completion_ids_list)\)",
+        r"\1, _unsloth_messages = None)",
+        function,
+        count = 1,
+    )
+    # The first call is the synchronous one; TRL's own rewards are synchronous.
+    return re.sub(
+        r"(prompts\s*=\s*prompts,\s*completions\s*=\s*)completions,",
+        r"\1(_unsloth_messages if _unsloth_messages is not None"
+        r" and str(getattr(reward_func, '__module__', '')).startswith('trl.rewards') else completions),",
+        function,
+        count = 1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_trl_rewards_read_messages)
 RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_text_rows_in_image_batch)
 
 
