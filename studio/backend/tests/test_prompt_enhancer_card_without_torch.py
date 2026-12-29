@@ -155,7 +155,8 @@ def _enhance(host, side = 1024):
     [
         (8, 7, None, False, "tight"),
         (12, 11, 99, False, "tight"),
-        (16, 14, 99, False, "tight"),
+        (14, 13, 99, False, "tight"),
+        (16, 15, 99, True, "started"),
         (24, 23, 99, True, "started"),
         (32, 31, 99, True, "started"),
         # Held by another program.
@@ -170,10 +171,17 @@ def test_one_card(host, vulkan, total, free, layers, stays, warm):
 
 
 def test_a_larger_picture_model_needs_more_room(host, tmp_path):
-    host.cards = [(24 * 1024, 23 * 1024)]
+    host.cards = [(20 * 1024, 19 * 1024)]
     host.media.files.diffusion_model = _file(tmp_path, "h3.gguf", 12132)
     assert _enhance(host) == (99, False)
+    # The text encoder takes its turn on the card, or stays on the processor.
+    host.media.files.diffusion_model = _file(tmp_path, "small.gguf", 1000)
+    host.media.files.llm = _file(tmp_path, "large.gguf", 15000)
+    assert _enhance(host) == (99, False)
+    host.media.offload_flags = ("--offload-to-cpu", "--clip-on-cpu")
+    assert _enhance(host) == (99, True)
     # Its weights are on the card already: only the drawing itself still needs room.
+    host.media.files.diffusion_model = str(tmp_path / "h3.gguf")
     host.media.offload_flags = ()
     assert _enhance(host) == (99, True)
     # Not read yet: the first picture brings all of them.
@@ -226,7 +234,7 @@ def test_two_cards_share_the_enhancer(host):
 
 @pytest.mark.parametrize(
     "ram, free, stays, warm",
-    [(16, 10, False, "tight"), (24, 14, False, "tight"), (64, 50, True, "started")],
+    [(16, 10, False, "tight"), (24, 13, False, "tight"), (64, 50, True, "started")],
 )
 def test_mac(host, ram, free, stays, warm):
     host.mac = (ram * 1024, free * 1024)

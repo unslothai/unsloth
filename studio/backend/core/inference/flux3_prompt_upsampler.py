@@ -1222,37 +1222,33 @@ def _memory_without_torch() -> tuple[Optional[int], Optional[int], str]:
 _LARGE_PICTURE_MIB = 12000
 
 
-def _picture_need_mib(pixels: Optional[int] = None) -> int:
-    """What sd.cpp still puts on the card for a picture: its weights wait in RAM or on disk until then."""
+def _picture_need_mib(pixels: Optional[int] = None) -> Optional[int]:
+    """What sd.cpp still puts on the card for a picture: its weights wait in RAM or on disk until then.
+    None with PyTorch, or when the loaded files are unknown."""
     if not torch_free.torch_absent():
-        return 0
+        return None
     try:
         from core.inference.diffusion_engine_router import get_active_diffusion_engine
         from core.inference.gpu_arbiter import DIFFUSION
-        from core.inference.gpu_residency import _weights_place
-        from core.inference.sd_cpp_multigpu import (
-            CARD_RESERVE_MIB,
-            DENOISE_HEADROOM_MIB,
-            TEXT_ENCODER_FIELDS,
-            file_mib,
-        )
+        from core.inference.gpu_residency import FIT_MARGIN_MIB, _weights_place
+        from core.inference.sd_cpp_multigpu import TEXT_ENCODER_FIELDS, file_mib
 
+        state = get_active_diffusion_engine()._state
+        model, vae = file_mib(state.files.diffusion_model), file_mib(state.files.vae)
+        if not model:
+            return None
+        flags = tuple(getattr(state, "offload_flags", None) or ())
+        encoder = sum(file_mib(getattr(state.files, name, None)) for name in TEXT_ENCODER_FIELDS)
+        if "--clip-on-cpu" in flags or any("te=cpu" in str(flag) for flag in flags):
+            encoder = 0
         place = _weights_place(DIFFUSION)
-        if place == "card":
-            return 0
-        files = getattr(getattr(get_active_diffusion_engine(), "_state", None), "files", None)
-        # From RAM the parts take turns, so only the largest step counts.
-        parts = (
-            ("diffusion_model",)
-            if place == "ram"
-            else ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS)
-        )
-        weights = sum(file_mib(getattr(files, part, None)) for part in parts)
+        # From RAM the parts take turns on the card.
+        waiting = {"card": 0, "ram": max(model, encoder)}.get(place, model + encoder + vae)
+        # RTX 3060, FLUX.3 klein: a 1024x1024 picture took 350 MiB above the model, which the margin covers.
         beyond = min(1.0, max(0.0, (pixels or 0) / 1024**2 - 1) / 3)
-        steps = DENOISE_HEADROOM_MIB + int(beyond * (_LARGE_PICTURE_MIB - DENOISE_HEADROOM_MIB))
-        return weights + steps + CARD_RESERVE_MIB
-    except Exception:  # noqa: BLE001 -- the floor of vram_is_tight still holds
-        return 0
+        return waiting + int(beyond * _LARGE_PICTURE_MIB) + FIT_MARGIN_MIB
+    except Exception:  # noqa: BLE001 -- the floor of vram_is_tight decides
+        return None
 
 
 def _accelerator_memory_mib(
@@ -1310,11 +1306,13 @@ def plan_gpu_layers(
 def vram_is_tight(
     free_mib: Optional[int],
     total_mib: Optional[int],
-    need_mib: int = 0,
+    need_mib: Optional[int] = None,
 ) -> bool:
     if free_mib is None:
         return False
-    floor = max(_TIGHT_FREE_MIB, need_mib)
+    if need_mib is not None:
+        return free_mib < need_mib
+    floor = _TIGHT_FREE_MIB
     if total_mib:
         floor = max(floor, int(total_mib * _TIGHT_FREE_FRACTION))
     return free_mib < floor
