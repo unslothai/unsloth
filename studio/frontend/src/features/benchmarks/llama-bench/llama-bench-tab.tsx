@@ -3,7 +3,7 @@
 
 // llama-bench: llama.cpp's own pp/tg benchmark on the picked GGUF.
 
-import { LogPane } from "@/components/log-pane";
+import { LogPopover } from "@/components/log-popover";
 import { SectionCard } from "@/components/section-card";
 import { SegmentedTabsList } from "@/components/segmented-tabs";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,6 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { stripAnsi } from "@/lib/strip-ansi";
 import { cn } from "@/lib/utils";
 import {
-  ArrowDown01Icon,
   Copy01Icon,
   Delete02Icon,
   Rocket01Icon,
@@ -365,7 +364,6 @@ function LiveCard(): ReactElement | null {
   const job = useLlamaBenchStore((s) => s.job);
   const running = job?.status === "running";
   const cancel = useLlamaBenchStore((s) => s.cancel);
-  const [showLog, setShowLog] = useState(false);
   const pct = job && job.total > 0 ? (job.done / job.total) * 100 : 0;
   const stage = (running && job.stage) || "Starting llama-bench";
   // Finished but still running: the server is loading chat's model back.
@@ -391,45 +389,26 @@ function LiveCard(): ReactElement | null {
       }
     >
       <div className="flex flex-col gap-2">
-        {measuring && (
-          <>
-            <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
-              <span>
-                {job.done} of {job.total} tests
-              </span>
-              <span>{Math.round(pct)}%</span>
-            </div>
-            <Progress
-              value={pct}
-              className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+        {/* Always there, so the card keeps its height from start to finish. */}
+        <div className="flex min-h-7 items-center gap-2 text-xs tabular-nums text-muted-foreground">
+          {job && job.total > 0 && (
+            <span>
+              {job.done} of {job.total} tests
+            </span>
+          )}
+          <span className="ml-auto">{Math.round(pct)}%</span>
+          {running && job.log.length > 0 && (
+            <LogPopover
+              text={job.log.map(stripAnsi).join("\n")}
+              showLabel="Show log"
+              hideLabel="Hide log"
             />
-          </>
-        )}
-        {running && job.log.length > 0 && (
-          <>
-            <button
-              type="button"
-              onClick={() => setShowLog((v) => !v)}
-              className="mr-auto flex items-center gap-1.5 rounded-full px-2 py-0.5 text-ui-11 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-            >
-              <HugeiconsIcon
-                icon={ArrowDown01Icon}
-                strokeWidth={1.75}
-                className={cn(
-                  "size-3.5 transition-transform",
-                  showLog && "rotate-180",
-                )}
-              />
-              {showLog ? "Hide log" : "Show log"}
-            </button>
-            {showLog && (
-              <LogPane
-                text={job.log.map(stripAnsi).join("\n")}
-                className="h-[min(20rem,40vh)]"
-              />
-            )}
-          </>
-        )}
+          )}
+        </div>
+        <Progress
+          value={pct}
+          className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+        />
       </div>
     </SectionCard>
   );

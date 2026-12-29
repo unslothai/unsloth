@@ -10,12 +10,12 @@ const tab = readFileSync(
   "utf8",
 );
 
-test("llama-bench draws with the shared tiles, bar chart and log pane", () => {
+test("llama-bench draws with the shared tiles, bar chart and log popover", () => {
   assert.match(tab, /<StatTile/);
   assert.doesNotMatch(tab, /function Tile\(/);
   assert.match(tab, /<BarChart/);
   assert.doesNotMatch(tab, /bg-primary transition-\[width\]/);
-  assert.match(tab, /<LogPane\s+text=\{job\.log\.map\(stripAnsi\)\.join\("\\n"\)\}/);
+  assert.match(tab, /<LogPopover\s+text=\{job\.log\.map\(stripAnsi\)\.join\("\\n"\)\}/);
   assert.doesNotMatch(tab, /bg-black\/80/);
 });
 
