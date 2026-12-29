@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from routes import benchmarks as benchmarks_routes
 from storage import benchmark_runs_db as db
+from utils.account_context import OWNER, AccountContext, bind_account, reset_account
 
 
 def _result(
@@ -1261,3 +1262,35 @@ def test_a_results_table_from_before_the_stream_columns_gets_them_added():
     db.ensure_schema(conn)
     have = {row[1] for row in conn.execute("PRAGMA table_info(benchmark_results)")}
     assert {"streams", "stream", "turn", "tools", "cached_tokens"} <= have
+
+
+def test_an_account_cannot_reach_another_accounts_runs():
+    accounts = {a.username: a for a in (OWNER, AccountContext("a" * 32, "alice"))}
+    app = FastAPI()
+    app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
+
+    # Binds the caller's account as the real dependency does.
+    async def subject(request: Request):
+        marker = bind_account(accounts[request.headers["x-test-account"]])
+        try:
+            yield request.headers["x-test-account"]
+        finally:
+            reset_account(marker)
+
+    app.dependency_overrides[get_current_subject] = subject
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    url = "/api/benchmarks/runs"
+    mine, hers = ({"x-test-account": name} for name in accounts)
+    run = _run("private")
+    run["config"]["customPrompt"] = "my secret prompt"
+
+    with TestClient(app) as client:
+        assert client.put(f"{url}/private", json = run, headers = mine).status_code == 200
+        assert client.get(url, headers = hers).json() == {"runs": []}
+        assert client.get(f"{url}/private", headers = hers).status_code == 404
+        assert client.delete(f"{url}/private", headers = hers).status_code == 404
+        # The same id from her is her own run, not an overwrite.
+        run["config"]["customPrompt"] = "hers"
+        assert client.put(f"{url}/private", json = run, headers = hers).status_code == 200
+        kept = client.get(f"{url}/private", headers = mine).json()
+        assert kept["config"]["customPrompt"] == "my secret prompt"
