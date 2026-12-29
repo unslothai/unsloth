@@ -772,3 +772,39 @@ def test_hub_saves_during_training_hold_the_trained_head(tmp_path, monkeypatch, 
         assert torch.equal(
             reloaded.head.state_dict()[name].float().cpu(), value.float().cpu()
         ), name
+
+
+def _hub_trainer(monkeypatch, tmp_path, main_process, **attributes):
+    import types
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "checkpoint").mkdir()
+    (tmp_path / "checkpoint" / "joint_head.safetensors").write_bytes(b"new")
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.model = types.SimpleNamespace(is_clef = True)
+    trainer.args = types.SimpleNamespace(
+        hub_strategy = "every_save", hub_always_push = False, output_dir = str(tmp_path / "run")
+    )
+    trainer.is_world_process_zero = lambda: main_process
+    vars(trainer).update(attributes)
+    reached = []
+    monkeypatch.setattr(
+        decision.Trainer, "_push_from_checkpoint", lambda self, folder: reached.append(folder)
+    )
+    trainer._push_from_checkpoint(str(tmp_path / "checkpoint"))
+    return reached, tmp_path / "run" / "joint_head.safetensors"
+
+
+def test_hub_saves_on_other_processes_copy_nothing(tmp_path, monkeypatch):
+    # Trainer sets push_in_progress on the main process only.
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = False)
+    assert len(reached) == 1 and not head.exists()
+
+
+def test_hub_save_is_skipped_whole_while_an_upload_runs(tmp_path, monkeypatch):
+    import types
+
+    running = types.SimpleNamespace(is_done = lambda: False)
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = True, push_in_progress = running)
+    # Trainer would look again, and upload new weights beside the old head if the upload ended by then.
+    assert not reached and not head.exists()

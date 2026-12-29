@@ -1305,14 +1305,18 @@ class DecisionTrainer(Trainer):
 
     def _push_from_checkpoint(self, checkpoint_folder):
         # Trainer copies a fixed list of files from the checkpoint to the upload; the decision head is not on it.
-        running = self.push_in_progress is not None and not self.push_in_progress.is_done()
+        # Only the main process has push_in_progress.
         if (
             getattr(self.model, "is_clef", False)
             and self.is_world_process_zero()
             and self.args.hub_strategy != "end"
-            and (self.args.hub_always_push or not running)
         ):
+            running = self.push_in_progress is not None and not self.push_in_progress.is_done()
+            if running and not self.args.hub_always_push:
+                # Trainer asks again: an upload that ends in between would go out with the previous head.
+                return
             import shutil
+
             for name in (*_CLEF_HEAD_FILES, _DECISION_CONFIG, *_CLEF_EXTRA_FILES):
                 saved = Path(checkpoint_folder) / name
                 if saved.is_file():
