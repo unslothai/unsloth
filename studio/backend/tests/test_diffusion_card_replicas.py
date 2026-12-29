@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import threading
 import time
 import types
 
 import pytest
+
+torch = pytest.importorskip("torch")
 
 
 def _cr():
@@ -843,6 +846,102 @@ def test_the_card_is_freed_between_two_primary_renders_before_the_replica_starts
     b.join(5)
     assert _until(lambda: pool.describe()["servers"] == 2)
     assert pool.describe()["moved_to_primary"] == {"cuda:1": ["text_encoder", "vae"]}
+
+
+class _Block(torch.nn.Module):
+    """A block whose weights sit on ``card``; only the split's boundary brings its inputs there."""
+
+    def __init__(self):
+        super().__init__()
+        self.lin = torch.nn.Linear(256, 256)
+        self.card = "cuda:0"
+
+    def forward(self, x):
+        from core.inference import diffusion_layer_split as ls
+        if self.card != "cuda:0" and ls._SPLIT_ATTR not in self.__dict__:
+            raise RuntimeError("Expected all tensors to be on the same device")
+        return self.lin(x)
+
+
+class _CutDenoiser(torch.nn.Module):
+    _repeated_blocks = ["_Block"]
+
+    def __init__(self):
+        super().__init__()
+        self.blocks = torch.nn.ModuleList(_Block() for _ in range(4))
+
+    def forward(self, x):
+        for block in self.blocks:
+            x = block(x)
+        return x
+
+
+def test_forced_copies_leave_a_layer_split_model_alone(monkeypatch):
+    """Two pretend cards, blocks 2 and 3 and the VAE on the second: a second request must not break the renders."""
+    from core.inference import diffusion_fast_load as fl
+    from core.inference import diffusion_layer_split as ls
+    from core.inference import diffusion_layer_split_plan as lsp
+    from core.inference import diffusion_multigpu as mg
+
+    cr = _cr()
+    priced = cr.ImageReplicaPool._price_lane
+    rig = _Rig(cr, monkeypatch)
+    monkeypatch.setattr(
+        cr.ImageReplicaPool, "_price_lane", lambda self, lane, room: priced(self, lane, None)
+    )
+    monkeypatch.setattr(fl, "fast_upload", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "device", lambda o: contextlib.nullcontext())
+    monkeypatch.setattr(torch.nn.Linear, "to", lambda self, *a, **k: self)
+    monkeypatch.setattr(ls, "_move_weights", lambda *a, **k: None)
+    monkeypatch.setattr(ls, "_probe_device", lambda probe, default: default)
+    monkeypatch.setattr(mg, "move_to_device", lambda obj, device, *a, **k: obj)
+    monkeypatch.setattr(mg, "_device_context", lambda device: contextlib.nullcontext())
+
+    class Pipe:
+        transformer, vae = _CutDenoiser(), torch.nn.Linear(2, 2)
+        components = {"transformer": transformer, "vae": vae}
+
+    pipe = Pipe()
+    names = [f"blocks.{i}" for i in range(4)]
+    monkeypatch.setitem(
+        mg._PLACEMENTS, pipe, {"primary": "cuda:0", "secondary": "cuda:1", "moved": ["vae"]}
+    )
+    ls.place_layer_split(pipe, primary = 0, assignment = {n: i // 2 for i, n in enumerate(names)})
+    monkeypatch.setitem(lsp._APPLIED, pipe, types.SimpleNamespace(cards = (0, 1)))
+    for i, block in enumerate(pipe.transformer.blocks):
+        block.card = f"cuda:{i // 2}"
+
+    def primary(**kw):
+        out = rig.primary(**kw)
+        with torch.no_grad():
+            pipe.transformer(torch.zeros(1, 256))
+        return out
+
+    plan = cr.ReplicaLoadPlan(0, (1,), "on", "forced")
+    pool = cr.ImageReplicaPool(
+        primary,
+        types.SimpleNamespace(pipe = pipe),
+        plan,
+        KLEIN,
+        1,
+        free_card = lambda ordinal: cr.collapse_split_onto_primary(pipe, ordinal),
+    )
+    out: list = []
+    threads = [_submit(pool, out, prompt = p) for p in "ab"]
+    for _ in range(3):
+        rig.gates["primary"].release()
+        rig.gates["replica"].release()
+    for t in threads:
+        t.join(5)
+    assert _until(lambda: pool.lanes[0].status not in ("idle", "spawning"))
+    assert primary(prompt = "c")["images"] == [
+        "c"
+    ]  # fails on the first card once the split is undone
+    assert [o["image_card"] for o in out] == ["cuda:0"] * 2 and rig.started == 0
+    assert pool.lanes[0].status == "refused" and "both cards" in pool.lanes[0].reason
+    assert ls.is_layer_split(pipe.transformer)
 
 
 def test_collapse_is_a_no_op_when_nothing_is_on_that_card():
