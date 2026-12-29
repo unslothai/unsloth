@@ -769,14 +769,16 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
 
 _NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\w+|\{\w+\}))?"
 # The value must end there: "x = 2y" and "x = 2 + y" do not say that x is 2.
-_VALUE_END = (
-    r"(?!\.?\w|[({]|,\d|\s*(?:[-+*/=^!%×·⋅÷√π²³¼½¾±<>≤≥≠]|\\(?!(?:text|end)\b)"
-    r"|(?:sqrt|pi|i|or|\(?mod|thousand|million|billion)\b))"
+_CONTINUED = (
+    r"\s*(?:[-+*/=^!%×·⋅÷√π²³¼½¾±<>≤≥≠]|\\(?!(?:text|end)\b)"
+    r"|(?:sqrt|pi|i|or|\(?mod|thousand|million|billion)\b)"
 )
 # Group 1 is an operator or factor: "p + q = 9", "2 q = 9" and "\sin q = 1" give no value to q.
 _NAMED = _re.compile(
-    rf"([-+*/]\s*|\d\s+|\\(?:sin|cos|tan|log|ln)\s*)?(?:\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)"
-    rf"|(?<![\w\\^{{])({_NAME})\s*=\s*({_COORDINATE}){_VALUE_END})"
+    r"([-+*/^×·⋅÷√±]\s*|[\d²³¼½¾](?:\s*\\?[!%])?\s*|\\[dt]?frac\s*(?:\{[^{}]*\}\s*){2}"
+    r"|\\(?:cdot|times|div|pm|sqrt|sin|cos|tan|log|ln)\s*)?"
+    rf"(?:\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)(?!{_CONTINUED})"
+    rf"|(?<![\w\\^{{])({_NAME})\s*=\s*({_COORDINATE})(?!\.?\w|[({{]|,\d|{_CONTINUED}))"
 )
 _ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
 _BULLET = _re.compile(r"^[ \t]*[-•][ \t]+", _re.M)
