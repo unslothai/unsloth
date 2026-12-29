@@ -4987,6 +4987,8 @@ class InferenceOrchestrator:
                             entry = self.models.get(expected_model)
                             if entry is not None:
                                 entry.update(resp["audio_runtime"])
+                                if entry.get("audio_cpu"):
+                                    entry.pop("audio_memory_warning", None)
 
                         if rtype == "audio_done":
                             if cancel_event is not None and cancel_event.is_set():
