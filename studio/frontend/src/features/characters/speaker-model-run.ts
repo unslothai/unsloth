@@ -30,6 +30,7 @@ export type SpeakerModelRun = {
   matchedAssignment?: boolean;
   /** Slot name the status check confirmed; the store's may be stale. */
   served?: string;
+  status?: InferenceStatusResponse;
 };
 
 /** Read fresh: the store's copy only updates while a chat page polls. */
@@ -159,6 +160,7 @@ export async function speakerModelRun(
   runtime: ChatRuntime,
   signal: AbortSignal,
   chatThinking = runtime.reasoningEnabled,
+  announceFallback = true,
 ): Promise<SpeakerModelRun> {
   const restoreChat = () =>
     restoreDisplacedChatModel(
@@ -224,12 +226,13 @@ export async function speakerModelRun(
         meta: { model: speakerModelLabel(own, names) },
         chatModel,
         served,
+        status,
       };
     }
   }
   await restoreChat();
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   markSpeakerModelFailed(own, true);
-  noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
+  if (announceFallback) noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
 }

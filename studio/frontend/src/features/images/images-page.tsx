@@ -210,7 +210,6 @@ import {
   readPicture,
   showComposer,
   useCreateView,
-  wallMedia,
   usePromptHistory,
   useOverPictures,
   usePromptIdeas,
@@ -1813,6 +1812,9 @@ export function ImagesPage({
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
     ) as Record<WorkflowId, string>,
   );
+  const usedPrompts = useRef(prompts);
+  const latestPrompts = useRef(prompts);
+  latestPrompts.current = prompts;
   const setPromptFor = useCallback((id: WorkflowId, next: SetStateAction<string>) => {
     setPrompts((prev) => ({
       ...prev,
@@ -1967,6 +1969,10 @@ export function ImagesPage({
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   const setPageMode = useImageWorkflowStore((s) => s.setPageMode);
+  const recipeOpen = useCreateView((s) => s.recipeOpen);
+  useEffect(() => {
+    if (active && recipeOpen) setPageMode("create");
+  }, [active, recipeOpen, setPageMode]);
   const tourSteps = useMemo(
     () => buildImagesTourSteps({ pageMode }),
     [pageMode],
@@ -3158,6 +3164,7 @@ export function ImagesPage({
     setWorkflow(reopened);
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
+    usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
     handleInitChange(null);
     setReferenceImages(
@@ -6075,6 +6082,7 @@ export function ImagesPage({
     };
 
     saveLastPrompt(`images:${workflow}`, prompt);
+    usedPrompts.current = { ...usedPrompts.current, [workflow]: prompt };
     if (toQueue && !compare && !external) {
       try {
         for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
@@ -7094,8 +7102,33 @@ export function ImagesPage({
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
   const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
   const takesMoreImages = usesExtras && !onExample && referenceImages.length < maxExtras;
+  const withTypedWords = (openTool: () => void) => {
+    const { workflow: from } = useImageWorkflowStore.getState();
+    openTool();
+    const { workflow: next } = useImageWorkflowStore.getState();
+    if (from !== "create" || next === "create") return;
+    const { written } = latestIdeas.current;
+    const typed = written?.writing ? written.before : latestPrompts.current.create;
+    const unused = (tool: WorkflowId, words: string) => {
+      const text = words.trim();
+      return text !== "" && text !== usedPrompts.current[tool].trim();
+    };
+    if (!unused("create", typed)) return;
+    const before = latestPrompts.current[next];
+    if (written?.writing) latestIdeas.current.undo();
+    setPrompts((now) => ({ ...now, create: "", [next]: typed }));
+    if (before === typed || !unused(next, before)) return;
+    toast("Your text was replaced", {
+      action: {
+        label: "Undo",
+        onClick: () => setPrompts((now) =>
+          now[next] === typed ? { ...now, create: now.create || typed, [next]: before } : now,
+        ),
+      },
+    });
+  };
   const addSource = (dataUrl: string, galleryId?: string) => {
-    if (workflow === "create") applyEditSource(dataUrl, galleryId);
+    if (workflow === "create") withTypedWords(() => applyEditSource(dataUrl, galleryId));
     else if (initImage && takesMoreImages) setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
     else workOn(dataUrl, galleryId);
   };
@@ -7235,8 +7268,10 @@ export function ImagesPage({
       } else if (target === "describe") {
         void ideas.offer(dataUrl);
       } else {
-        setWorkflow(target as WorkflowId);
-        workOn(dataUrl, id);
+        withTypedWords(() => {
+          setWorkflow(target as WorkflowId);
+          workOn(dataUrl, id);
+        });
       }
     };
     const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
@@ -7649,14 +7684,6 @@ export function ImagesPage({
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
-                menuItems={(item) =>
-                  wallMedia(item.id) === "image" && !madeByHand(item.media ?? {}) ? (
-                    <DropdownMenuItem onClick={() => useCreateView.getState().viewRecipe(item.id)}>
-                      <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} className="size-icon" />
-                      Recipe
-                    </DropdownMenuItem>
-                  ) : null
-                }
                 toolStart={
                   workflow === "create"
                     ? undefined

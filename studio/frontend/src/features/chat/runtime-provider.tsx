@@ -189,6 +189,7 @@ import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
 import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
+import { type ClaudeSteps, withClaudeStep } from "./claude-steps";
 import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime";
 import { useCharactersStore } from "@/features/characters/store";
 import { awaitsTemporaryCharacterChat, takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
@@ -331,6 +332,7 @@ import {
   attachmentsSample,
   pastedTextOf,
 } from "./utils/pasted-text";
+import { markTypedSites, watchPastes } from "./utils/typed-sites";
 import { annotationsOfFile } from "./utils/document-annotations";
 import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
@@ -363,6 +365,8 @@ import { keepDraftFiles } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
+
+watchPastes();
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
@@ -1306,6 +1310,7 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
+          ...(m.metadata?.typedSites ? { typedSites: m.metadata.typedSites } : {}),
         },
       },
     };
@@ -1849,6 +1854,13 @@ function scheduleGenerationRecovery(
                     ),
                 };
               }
+              const claudeSteps = withClaudeStep(
+                currentMetadata.claudeSteps as ClaudeSteps | undefined,
+                (chunk.choices?.[0]?.delta as { extra_content?: unknown } | undefined)?.extra_content,
+              );
+              if (claudeSteps !== currentMetadata.claudeSteps) {
+                currentMetadata = { ...currentMetadata, claudeSteps };
+              }
               if (chunk.quote_cut === true) quoteCut = true;
               if (chunk.repeating === true) repeating = true;
               if (chunk.token_limit === true) tokenLimit = true;
@@ -2080,7 +2092,7 @@ export async function ensureThreadRecord({
       ? modelGgufVariant
       : runtimeStateAtInit.activeGgufVariant;
   const createdAtInit = createdAt ?? Date.now();
-  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId) : undefined);
+  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId, modelType) : undefined);
   // `__LOCALID_` ids are permanent: callers must say a thread is new.
   const creation = {
     modelId: modelIdAtInit,
@@ -3179,6 +3191,7 @@ function useStudioRuntimeAdapters(
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {
+        markTypedSites(message);
         const localThreadId = aui.threadListItem().getState().id;
         const historyClearGeneration = chatHistoryClearBoundary.capture();
         const throwIfHistoryWasCleared = async (remoteId: string) => {

@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -865,3 +866,15 @@ def test_only_the_pinned_bytes_are_taken(world, monkeypatch, fault):
         assert len(asked) == (2 if fault is None else 3)
     else:
         assert ".gguf" not in world.files() and ".part" not in world.files()
+
+
+def test_the_chat_module_loads_without_numpy():
+    """The sandbox jobs install only a few packages, and every backend test loads this module."""
+    code = "import sys; sys.modules['numpy'] = None; import core.inference.llama_cpp"
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd = Path(__file__).resolve().parents[1],
+        capture_output = True,
+        text = True,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]

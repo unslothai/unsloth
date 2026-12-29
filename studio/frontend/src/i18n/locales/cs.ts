@@ -1403,6 +1403,7 @@ export const cs = {
     cancel: "Zrušit",
     close: "Zavřít",
     delete: "Smazat",
+    discard: "Zahodit",
     done: "Hotovo",
     error: "Chyba",
     export: "Exportovat",
@@ -5106,7 +5107,7 @@ export const cs = {
         sectionTitle: "Záloha a obnovení",
         make: "Zálohovat teď",
         makeDescription: "Uloží chaty, nahrané soubory, vyhledávání v dokumentech, vaši knihovnu a nastavení do jednoho souboru.",
-        makeHint: "Modely, výstupy tréninku, složky projektů, hesla a přihlášení se nezálohují.",
+        makeHint: "Modely, výstupy tréninku, složky projektů, dovednosti vložené jako odkaz, nainstalované balíčky, hesla a přihlášení se nezálohují.",
         makeAction: "Zálohovat",
         running: "Zálohuje se… {percent} %",
         checking: "Kontroluje se… {percent} %",
@@ -5128,7 +5129,7 @@ export const cs = {
         automatic: "Automatická",
         restore: "Obnovit",
         restoreTitle: "Obnovit tuto zálohu?",
-        restoreDescription: "Při příštím spuštění Unsloth nahradí vaše chaty, soubory a nastavení. Soubory se obnoví do výchozích složek. Původní soubory ve vlastních složkách zůstanou na místě.",
+        restoreDescription: "Při příštím spuštění Unsloth nahradí vaše chaty, soubory a nastavení. Soubory se obnoví do výchozích složek. Původní soubory ve vlastních složkách zůstanou na místě. Přísnější omezení na tomto počítači, například u schvalování a webů, zůstanou.",
         pending: "Pro obnovení zálohy {name} restartujte Unsloth.",
         cancelRestore: "Zrušit obnovení",
         restored: "Záloha {name} byla obnovena. Vaše dřívější data jsou ve složce {folder}. Soubory z vlastních složek zůstaly na původním místě.",
@@ -5177,6 +5178,11 @@ export const cs = {
         label: "Nikdy nespouštět nástroje na tomto počítači",
         description:
           "Pokud vzdálený Unsloth nemůže nástroj spustit, vaše zpráva se neodešle.",
+      },
+      holdMcpTools: {
+        label: "Ponechat seznam nástrojů MCP beze změny",
+        description:
+          "Nově nalezené nástroje MCP přidá až za vaši zprávu, takže server nemusí znovu číst celý chat. Vypněte, pokud model nástroje přehlíží nebo volá nesprávný.",
       },
       firstTokenWait: {
         useSettings: "Limit z nastavení",
@@ -8735,6 +8741,7 @@ export const cs = {
         "Dokud běží odpověď nebo je aktivní fronta promptů, lze do fronty zařadit jen textové prompty a připravené přílohy.",
       modelLoading: "Načítá se model",
       modelLoadingDescription: "Počkejte na dokončení, nebo načítání nejprve zrušte.",
+      changesKept: "Vaše změny pro {model} zůstaly zachované a vrátí se, až ho načtete.",
       finishDictatingBeforeList: "Před spuštěním seznamu dokončete diktování",
       waitForTranscriptionBeforeList: "Před spuštěním seznamu počkejte na dokončení přepisu",
       removeAttachmentBeforeList: "Před spuštěním seznamu odeberte připravenou přílohu",
@@ -10371,6 +10378,7 @@ export const cs = {
         saved: "Uloženo pro tento model",
         unsaved: "Neuložené změny",
         willForget: "Uložené nastavení bude zapomenuto",
+        afterLoad: "Uloží se, až bude model načtený",
       },
     },
     browserUse: {

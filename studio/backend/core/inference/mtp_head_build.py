@@ -17,8 +17,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Optional
 
-import numpy as np
-
 logger = logging.getLogger(__name__)
 
 
@@ -123,6 +121,8 @@ class _Header:
         etype, n = self._get("I"), self._get("Q")
         if etype == _STRING:
             return [self._str() for _ in range(n)]
+        import numpy as np
+
         dtype = np.dtype(_SCALAR[etype]).newbyteorder("<")
         return np.frombuffer(self.f.read(n * dtype.itemsize), dtype = dtype, count = n)
 
@@ -228,6 +228,8 @@ def _write_head(
         dims, kind, off = t.tensors[name]
         size = t.size(name, target_size)
         return name, dims, kind, size, lambda: _copy(target, t.data + off, size)
+
+    import numpy as np
 
     d2t = np.asarray(ids, dtype = "<i8").tobytes()
     tensors: list[tuple] = [whole("output_norm.weight")]
