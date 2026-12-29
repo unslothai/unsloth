@@ -2168,7 +2168,7 @@ def _probe_checkpoint_configs(
                 model_type_config = _adapter_base_config(
                     peft_config.base_model_name_or_path, token, trust_remote_code, kwargs, pin
                 )
-            except Exception:  # A 4bit copy may load instead of this base.
+            except Exception:  # Our copy may load instead of this base.
                 pin = None
         else:
             pin = None

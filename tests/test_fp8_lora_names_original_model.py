@@ -471,11 +471,11 @@ def test_another_precision_keeps_the_pinned_revision(monkeypatch, tmp_path, entr
 
 
 @ENTRIES
-def test_a_4bit_copy_still_loads_where_the_pinned_base_is_gone(monkeypatch, tmp_path, entry):
+def test_another_repo_still_loads_where_the_pinned_base_is_gone(monkeypatch, tmp_path, entry):
     import huggingface_hub
     from transformers import AutoConfig
 
-    base, name, copy = str(tmp_path / "base"), "org/tiny", "unsloth/tiny-bnb-4bit"
+    base, name, copy = str(tmp_path / "base"), "org/tiny", "unsloth/tiny-copy"
     _tiny(base)
     adapter = _saved(tmp_path, name)
     path = tmp_path / "adapter" / "adapter_config.json"
