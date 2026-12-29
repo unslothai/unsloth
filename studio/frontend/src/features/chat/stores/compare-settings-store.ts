@@ -221,6 +221,15 @@ export function threadCapturesSampling(): boolean {
   return useCompareSettingsStore.getState().openId !== null || chatCapturesSampling();
 }
 
+/** Where the sliders on the page are, and whether they are its own instead of the model's. */
+export function samplingPlace(): { id: string | null; own: boolean } {
+  const { openId } = useCompareSettingsStore.getState();
+  const { activeThreadId, params } = useChatRuntimeStore.getState();
+  if (openId !== null) return { id: openId, own: true };
+  const own = heldSamplingKeys().length > 0 || params.repetitionPenalty !== threadScopedDefault("repetitionPenalty");
+  return { id: activeThreadId, own };
+}
+
 export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
   const held = heldSamplingKeys();
   const own = maxTokensIn(useChatRuntimeStore.getState().activeThreadId) !== undefined;

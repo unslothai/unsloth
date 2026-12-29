@@ -96,7 +96,7 @@ test("the Sampling section ends with the footer, not a lone Save button", () => 
   );
   assert.match(
     sampling,
-    /<SamplingFooter\s+store=\{useChatRuntimeStore\}\s+notify=\{toast\}\s+Checkbox=\{Checkbox\}\s+defaults=\{DEFAULT_INFERENCE_PARAMS\}\s+qwenThinking=\{resolveQwenThinkingParams\}\s+modelOf=\{modelOnPage\}\s+chatHoldsSampling=\{threadCapturesSampling\}\s+readsThinking=\{fetchTemplateReasoningSupport\}\s+\/>/,
+    /<SamplingFooter\s+store=\{useChatRuntimeStore\}\s+notify=\{toast\}\s+Checkbox=\{Checkbox\}\s+defaults=\{DEFAULT_INFERENCE_PARAMS\}\s+qwenThinking=\{resolveQwenThinkingParams\}\s+modelOf=\{modelOnPage\}\s+chatHoldsSampling=\{threadCapturesSampling\}\s+placeOf=\{samplingPlace\}\s+readsThinking=\{fetchTemplateReasoningSupport\}\s+\/>/,
   );
   assert.doesNotMatch(sheet, /SaveForModelButton|Save for this model/);
 });

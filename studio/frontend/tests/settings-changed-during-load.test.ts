@@ -720,12 +720,13 @@ test("the composer and the adapter hand a queued question's settings over", () =
   );
 });
 
-const { useRunSettingsStore, openCompareSettings, closeCompareSettings, threadCapturesSampling: holdsSampling } = await import("../src/features/chat/stores/compare-settings-store.ts");
+const { useRunSettingsStore, openCompareSettings, closeCompareSettings, threadCapturesSampling: holdsSampling, samplingPlace } = await import("../src/features/chat/stores/compare-settings-store.ts");
 
 /** The real footer, as chat-settings-sheet shows it. */
 async function footer(kept: Params | null) {
   const samplingMemory = await import("../src/features/chat/lib/sampling-memory.ts");
   const writes: Array<[string, Params | null]> = [];
+  const errors: string[] = [];
   const { default: SamplingFooter } = loadWithStubs<{ default: (props: Record<string, unknown>) => unknown }>(
     new URL("../src/features/chat/components/sampling-footer.tsx", import.meta.url),
     {
@@ -743,22 +744,31 @@ async function footer(kept: Params | null) {
       "../lib/sampling-memory": samplingMemory,
     },
   );
-  const view = openView(SamplingFooter, () => ({
+  const openFooter = () => openView(SamplingFooter, () => ({
     store: Object.assign((select: (state: ReturnType<typeof useRunSettingsStore.getState>) => unknown) => select(useRunSettingsStore.getState()), {
       getState: useRunSettingsStore.getState,
     }),
-    notify: { success() {}, error() {} },
+    notify: { success() {}, error: (text: string) => void errors.push(text) },
     Checkbox: "Checkbox",
     defaults: DEFAULT_INFERENCE_PARAMS,
     qwenThinking: () => null,
     modelOf: modelOnPage,
     chatHoldsSampling: holdsSampling,
+    placeOf: samplingPlace,
     readsThinking: async () => null,
   }));
-  await view.settle();
-  return { ...view, writes, remember: async (on: boolean) => {
-    view.find("Checkbox")[0].props.onCheckedChange(on);
+  const shownFooter = async () => {
+    const view = openFooter();
     await view.settle();
+    return { ...view, writes, errors, remember: async (on: boolean) => {
+      view.find("Checkbox")[0].props.onCheckedChange(on);
+      await view.settle();
+    } };
+  };
+  const first = await shownFooter();
+  return { ...first, reopen: async () => {
+    first.close();
+    return await shownFooter();
   } };
 }
 
@@ -774,6 +784,64 @@ test("Reset in a Compare while a model loads leaves that model's own settings al
     readSrc("features/chat/chat-settings-sheet.tsx"),
     /import \{[^}]*\bthreadCapturesSampling\b[^}]*\} from "\.\/stores\/compare-settings-store"/,
   );
+});
+
+const newChat = () => {
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+};
+const send = () => {
+  live().setActiveThreadId("sent", { fromDraft: true });
+  beginThreadScopedPairing("sent");
+  live().applyThreadScopedSettings("sent", null);
+};
+const openX = () => open("x", { temperature: 0.55 });
+const openY = () => open("y", { temperature: 0.3 });
+const compare = () => openCompareSettings("compare");
+
+for (const [name, from, to, temperature] of [
+  ["in a chat that stays open", openX, () => {}, 0.55],
+  ["in a chat closed for another", openX, openY, null],
+  ["in a chat closed for New chat", openX, newChat, null],
+  ["in a chat closed for a Compare", openX, compare, null],
+  ["in a Compare closed for New chat", compare, closeCompareSettings, null],
+  ["in New chat, then another chat is opened", newChat, openY, null],
+  ["in New chat, then a chat with its own repetition penalty is opened", newChat, () => open("y", { repetitionPenalty: 1.3 }), null],
+  ["in New chat, then the first question is sent", newChat, send, 0.8],
+] as const) {
+  test(`Save during a load ${name}: ${temperature === null ? "not saved, and the page says so" : "saved"}`, async () => {
+    useBoth();
+    change({ repetitionPenalty: OF_B.repetitionPenalty });
+    from();
+    const lease = live().beginModelLoading("loading")!;
+    pick(B);
+    const view = await footer({ temperature: 0.6 });
+    await view.click("chatExtras.samplingFooter.saveSettings");
+    view.close();
+    to();
+    arrive(B);
+    live().endModelLoading(lease);
+    await elapse(600);
+    closeCompareSettings();
+    assert.deepEqual(view.writes.map(([id, values]) => [id, values?.temperature, values?.repetitionPenalty]), temperature === null ? [] : [[B, temperature, 1]]);
+    assert.deepEqual(view.errors, temperature === null ? ["chatExtras.samplingFooter.saveFailed"] : []);
+  });
+}
+
+test("Save during a load, then Forget in a panel closed and opened again, saves nothing", async () => {
+  useBoth();
+  const lease = live().beginModelLoading("loading")!;
+  pick(B);
+  const view = await footer({ temperature: 0.6 });
+  await view.click("chatExtras.samplingFooter.saveSettings");
+  const again = await view.reopen();
+  await again.remember(false);
+  await again.click("chatExtras.samplingFooter.forgetSettings");
+  arrive(B);
+  live().endModelLoading(lease);
+  await elapse(600);
+  await again.settle();
+  assert.deepEqual(again.writes, [[B, null]]);
 });
 
 for (const [then, expected] of [["nothing", 1], ["forget", 0], ["untick", 0], ["untick, tick and save", 1]] as const) {

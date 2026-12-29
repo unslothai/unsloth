@@ -8,7 +8,7 @@ import { authFetch } from "@/features/auth";
 import { type TranslationKey, translate, useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { toast } from "@/lib/toast";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   readSavedSampling,
   writeSavedSampling,
@@ -22,7 +22,7 @@ import {
   samplingSaveStatus,
 } from "../lib/sampling-memory";
 import type { modelOnPage } from "../stores/chat-runtime-store";
-import type { threadCapturesSampling, useRunSettingsStore } from "../stores/compare-settings-store";
+import type { samplingPlace, threadCapturesSampling, useRunSettingsStore } from "../stores/compare-settings-store";
 import type { InferenceStatusResponse } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import type { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
@@ -36,6 +36,7 @@ type Deps = {
   qwenThinking: typeof resolveQwenThinkingParams;
   modelOf: typeof modelOnPage;
   chatHoldsSampling: typeof threadCapturesSampling;
+  placeOf: typeof samplingPlace;
   readsThinking: (modelId: string) => Promise<boolean | null>;
 };
 
@@ -45,6 +46,9 @@ const STATUS_KEYS: Record<string, TranslationKey> = {
   "Saved settings will be forgotten": "chatExtras.samplingFooter.status.willForget",
 };
 
+// Outlives the footer: the panel can be closed and opened again before the load ends.
+let waitingSave: object | null = null;
+
 export default function SamplingFooter({
   store,
   notify,
@@ -53,6 +57,7 @@ export default function SamplingFooter({
   qwenThinking,
   modelOf,
   chatHoldsSampling,
+  placeOf,
   readsThinking,
 }: Deps) {
   const t = useT();
@@ -65,7 +70,6 @@ export default function SamplingFooter({
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveAfterLoad, setSaveAfterLoad] = useState(false);
-  const waitingSave = useRef<object | null>(null);
   // Until the first read lands, its older result would overwrite an edit or save.
   const [loaded, setLoaded] = useState(false);
   const rememberId = useId();
@@ -209,17 +213,20 @@ export default function SamplingFooter({
 
   // What the untouched sliders will show is known only once the model is loaded.
   const saveOnceLoaded = async () => {
-    const waiting = (waitingSave.current = {});
+    const waiting = (waitingSave = {});
+    const clicked = placeOf();
     setSaveAfterLoad(true);
     const arrived = await whenLoaded();
-    if (waitingSave.current !== waiting) return;
-    if (arrived) await save();
+    if (waitingSave !== waiting) return;
+    const now = placeOf();
+    if (arrived && (now.id === clicked.id || !(now.own || clicked.own))) await save();
+    else if (arrived) notify.error(translate("chatExtras.samplingFooter.saveFailed"));
     setSaveAfterLoad(false);
   };
 
   const changeRemember = (checked: boolean) => {
     setRemember(checked);
-    waitingSave.current = null;
+    waitingSave = null;
     setSaveAfterLoad(false);
   };
 
