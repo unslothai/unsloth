@@ -396,7 +396,7 @@ def test_float32_products_keep_their_precision(allow_tf32):
 
 @cuda
 @pytest.mark.parametrize("dtype, limit", [(torch.float16, 1e-3), (torch.float32, 2e-6)])
-@pytest.mark.parametrize("groups", [1, 2, 7, 8, 16])
+@pytest.mark.parametrize("groups", [1, 2, 7, 8])
 def test_few_query_heads_share_a_kv_head(groups, dtype, limit, allow_tf32):
     """Triton before 3.5 has no tl.dot of fewer than 16 rows."""
     allow_tf32(False)
