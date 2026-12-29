@@ -7847,8 +7847,8 @@ export function ImagesPage({
                       {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
                           live in the Recipe popover. */}
                       {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, "empty:hidden", busy === "generating" && "hidden")}>
-                        {comparable && (
+                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, "empty:hidden", busy === "generating" && workflow !== "reference" && "hidden")}>
+                        {comparable && busy !== "generating" && (
                           <Button
                             size="sm"
                             variant="ghost"
