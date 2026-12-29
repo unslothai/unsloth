@@ -602,7 +602,6 @@ def _load_with_router_options(repo, **options):
     "module, repo",
     [
         ("qwen3_moe", "trl-internal-testing/tiny-Qwen3MoeForCausalLM"),
-        # The settings live on the nested text config.
         ("qwen3_5_moe", "trl-internal-testing/tiny-Qwen3_5MoeForConditionalGeneration-3.6"),
     ],
 )
@@ -614,7 +613,6 @@ def test_moe_router_options_can_be_given_at_load(module, repo, coef):
     assert text_config.output_router_logits is True
     assert text_config.router_aux_loss_coef == coef
     if hasattr(model, "router_aux_loss_coef"):
-        # Copied when the model is built, so setting the config later has no effect.
         assert model.router_aux_loss_coef == coef
     ids = torch.arange(5, 17)[None]
     with torch.no_grad():
