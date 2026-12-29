@@ -243,6 +243,8 @@ from ._utils import (
     _trusted_remote_code_commit,
     _cast_text_only_prequantized_params,
     _select_moe_detection_targets,
+    explain_router_option_error,
+    move_router_options_onto_config,
     set_task_config_attr,
     _unsloth_freeze_norm_running_stats,
     arm_gradient_checkpointing,
@@ -6336,6 +6338,7 @@ class FastBaseModel:
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
                         set_task_config_attr(model_config, _cfg_key, _cfg_val)
+                move_router_options_onto_config(model_config, kwargs)
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
@@ -6382,6 +6385,11 @@ class FastBaseModel:
                                 )
                             except RuntimeError as error:
                                 explained = explain_weight_conversion_error(error)
+                                if explained is None:
+                                    raise
+                                raise explained from error
+                            except TypeError as error:
+                                explained = explain_router_option_error(error, model_config)
                                 if explained is None:
                                     raise
                                 raise explained from error
