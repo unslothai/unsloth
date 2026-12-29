@@ -2246,7 +2246,6 @@ async def get_gguf_variants_answer(
     # Umbrella and package-repo On Device rows send their row id as local_path.
     row_id = bool(local_path) and local_path.strip().lower() == (repo_id or "").strip().lower()
     umbrella = acm.is_umbrella_id(repo_id)
-    # The umbrella repo itself holds a model per folder, so no one family or tool list covers it.
     whole_umbrella = is_audio_cpp_repo_id(repo_id)
     if whole_umbrella or not (umbrella or _is_valid_repo_id(repo_id or "")):
         return await _listed_variants_answer(*request)

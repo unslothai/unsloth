@@ -2140,7 +2140,6 @@ export function ModelsPage() {
         inventoryError,
         inventoryWarning,
         query,
-        // With models or more pages to show, a failed audio search must not take over the list's own button.
         searchError:
           searchError ?? (listRows.length === 0 && !hasMore ? audioCppModels.error : null),
         searchFailure,

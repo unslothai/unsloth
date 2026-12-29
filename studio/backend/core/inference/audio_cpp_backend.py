@@ -628,7 +628,6 @@ class AudioCppBackend:
                     raise
                 logger.warning("audio.cpp: %s loads without all its voices: %s", model.id, exc)
                 if isinstance(exc, HfHubHTTPError):
-                    # The Hub refused this one file; the voices after it may still download.
                     continue
                 break
             fetched = True

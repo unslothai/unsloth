@@ -87,7 +87,6 @@ def _candidates(query: str) -> tuple[list[Any], bool]:
     if hf_env_offline():
         raise HubUnreachable("Unsloth Studio is offline.")
     lanes = [*acm.REPO_TAGS, *(["gguf"] if query else [])]
-    # Bounded: a Hub that accepts the connection and then stalls must not hold the page.
     found_by = _bounded({lane: (lambda lane = lane: _list(query, lane)) for lane in lanes})
     answers = [found_by.get(lane) for lane in lanes]
     if all(answer is None for answer in answers):
@@ -173,7 +172,6 @@ def _row(info: Any) -> tuple[Optional[AudioCatalogModel], bool]:
     if not row.size_bytes:
         return None, answered
     if not unread:
-        # A tag alone is not proof: a chat GGUF may carry it.
         acm._known_audio_cpp_ids.add(info.id.lower())
     modified = getattr(info, "last_modified", None)
     return row.model_copy(

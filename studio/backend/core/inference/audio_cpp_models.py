@@ -1489,7 +1489,6 @@ _EMBEDDED_KEYS = tuple(f"audiocpp.embedded_files.{part}" for part in ("names", "
 _MAX_EMBEDDED_FILES = 1 << 14
 _MAX_EMBEDDED_CONFIG = 1 << 18
 _FAMILY_NAME_RE = re.compile(r"[a-z0-9_]+")
-# Their config.json says which tools or voices a file has, so its header is read until it is whole.
 _CONFIG_DECIDES = frozenset(("qwen3_tts", "kitten_tts", "gigaam_asr"))
 
 
@@ -4457,7 +4456,7 @@ def _scan_downloaded(task: Optional[str]) -> list[AudioCppModel]:
                     ),
                     None,
                 )
-            except Exception:  # noqa: BLE001 - one unreadable repo never hides the rest
+            except Exception:  # noqa: BLE001
                 row = None
             if row is not None:
                 out.append(row)

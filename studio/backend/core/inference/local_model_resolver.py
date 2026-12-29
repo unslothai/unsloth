@@ -1262,7 +1262,6 @@ def _resolve_from_index(
 def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
     from pathlib import Path
 
-    # Asked on chat requests, so a built index is read as it is and refreshed in the background.
     if index_is_built():
         index = _snapshot()[1]
         warm_index_soon()
