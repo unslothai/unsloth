@@ -18758,7 +18758,21 @@ class DiffusionBackend:
                 ),
                 text_encoder_quant = text_encoder_quant,
             )
-            return rocm_discrete_auto_int8_reason(target, fam, bf16_plan = plan, int8_plan = int8_plan)
+            reason = rocm_discrete_auto_int8_reason(
+                target, fam, bf16_plan = plan, int8_plan = int8_plan
+            )
+            if reason is not None and not plan_keeps_transformer_resident(int8_plan):
+                # The 16-bit file can leave the RAM at any time, streamed int8 cannot.
+                lockable = diffusion_memory._pin_budget_mib() or 0
+                if estimate.steady_transformer_mib > lockable:
+                    logger.info(
+                        "diffusion.transformer_quant: auto keeps bf16 on this discrete ROCm GPU (streamed int8 "
+                        "takes %d MiB of RAM, %d MiB can be page-locked)",
+                        estimate.steady_transformer_mib,
+                        lockable,
+                    )
+                    return None
+            return reason
         except Exception as exc:  # noqa: BLE001 - sizing aid only: bf16 as before
             logger.info("diffusion.transformer_quant: discrete ROCm int8 check skipped (%s)", exc)
             return None

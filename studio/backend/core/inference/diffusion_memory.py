@@ -10560,6 +10560,8 @@ def _streamed_pin_plan(
         pin_transformer = pin_encoders = False
     else:
         pin_transformer = transformer_mib <= budget
+        if not pin_transformer:
+            budget = max(0, budget - reclaimable_mib)  # its source weights stay in RAM
         pinned = transformer_mib if pin_transformer else 0
         pin_encoders = pinned + encoder_mib <= budget
     if logger is not None:

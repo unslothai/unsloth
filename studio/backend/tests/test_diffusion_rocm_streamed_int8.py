@@ -28,6 +28,26 @@ RX9060XT_8GB = ("gfx1200", 8_176)
 RX7800XT = ("gfx1101", 16_368)
 
 
+def _pc(
+    monkeypatch,
+    available,
+    total = 31_415,
+):
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: total)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: available)
+    monkeypatch.setattr(dm, "_pin_available_mib", lambda mib: mib)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm, "_is_wsl2_nvidia", lambda: False)
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a: True)
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", raising = False)
+
+
+@pytest.fixture(autouse = True)
+def pc_with_32_gb(monkeypatch):
+    _pc(monkeypatch, available = 26_000)
+
+
 @pytest.mark.parametrize("loras", [None, LORA])
 @pytest.mark.parametrize("asked", [None, "int8"])
 @pytest.mark.parametrize("card", [RX9060XT, RX9070])
@@ -77,6 +97,17 @@ def test_the_switches_keep_16_bits(load, monkeypatch, name):  # noqa: F811
     assert (status["transformer_quant"], build) == (None, [])
 
 
+@pytest.mark.parametrize(
+    "total, available, int8",
+    [(15_800, 12_500, False), (31_415, 15_000, False), (23_800, 20_000, True)],
+)
+def test_auto_needs_the_ram_to_page_lock_int8(load, monkeypatch, total, available, int8):  # noqa: F811
+    _pc(monkeypatch, available, total)
+    status, build, _ = load(KREA, RX9060XT)
+    assert (status["transformer_quant"], build) == (("int8", [True]) if int8 else (None, []))
+    assert load(KREA, RX9060XT, transformer_quant = "int8")[0]["transformer_quant"] == "int8"
+
+
 def test_precision_off_and_low_vram_are_not_touched(load):  # noqa: F811
     status, build, _ = load(KREA, RX9060XT, transformer_quant = "none")
     assert (status["transformer_quant"], build) == (None, [])
@@ -102,24 +133,18 @@ def _int8_model(layers = 6, width = 1024):
     return model
 
 
-def _pc_with_32_gb(monkeypatch, available):
-    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 31_415)
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: available)
-    monkeypatch.setattr(dm, "_pin_available_mib", lambda mib: mib)
-    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
-    monkeypatch.setattr(dm, "_is_wsl2_nvidia", lambda: False)
-    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a: True)
-    monkeypatch.setattr(dm.sys, "platform", "linux")
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", raising = False)
-
-
 def test_int8_built_in_ram_is_page_locked_in_a_pc_with_32_gb(monkeypatch):
     """The numbers of a load on an RX 9060 XT: the int8 weights already take the RAM their locked copy replaces."""
-    _pc_with_32_gb(monkeypatch, available = 12_240 + 4_712)
+    _pc(monkeypatch, available = 12_240 + 4_712)
     assert dm._streamed_pin_plan(12_672, 4_128) == (False, True)
     assert dm._streamed_pin_plan(12_672, 4_128, reclaimable_mib = 12_500) == (True, True)
     # 16 bits come from a mapped file: nothing to free, and no room.
     assert dm._streamed_pin_plan(25_081, 4_128) == (False, True)
+
+
+def test_ram_the_int8_weights_keep_is_not_given_to_the_encoders(monkeypatch):
+    _pc(monkeypatch, available = 2_000)
+    assert dm._streamed_pin_plan(12_672, 4_128, reclaimable_mib = 12_500) == (False, False)
 
 
 def test_only_int8_layers_in_ordinary_ram_count():
