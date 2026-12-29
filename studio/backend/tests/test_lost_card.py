@@ -148,8 +148,12 @@ def test_a_video_model_on_a_lost_card_is_let_go_without_freeing_it(monkeypatch):
     alive = weakref.ref(pinned)
     stopped = _children(monkeypatch)
     server = types.SimpleNamespace(stop = stopped.append)
+    encoder = types.SimpleNamespace(close = lambda: stopped.append("encoder"))
     backend._state = types.SimpleNamespace(
-        pipe = types.SimpleNamespace(pinned = pinned, server_slot = server)
+        pipe = types.SimpleNamespace(
+            pinned = pinned, server_slot = server, _unsloth_ltx25_encoder = encoder
+        ),
+        family = types.SimpleNamespace(name = "ltx-2.5"),
     )
     del pinned
     monkeypatch.setattr(lost_card, "card_lost", lambda: True)
@@ -157,7 +161,7 @@ def test_a_video_model_on_a_lost_card_is_let_go_without_freeing_it(monkeypatch):
         backend._teardown_state_locked()
     gc.collect()
     assert backend._state is None and alive() is not None
-    assert stopped == ["unload", "video"]
+    assert stopped == ["unload", "video", "encoder"]
 
 
 def test_the_native_video_engine_still_loads_on_a_lost_card(tmp_path, monkeypatch):
