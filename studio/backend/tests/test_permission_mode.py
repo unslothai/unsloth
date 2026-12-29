@@ -4709,6 +4709,13 @@ _LIBRARY_READS_WITH_OPTIONS = (
     "import av\nprint(av.open('{p}', None, 'mp3').duration)",
 )
 
+_ARCHIVE_SOURCES = (
+    "import py7zr\nwith py7zr.SevenZipFile('out.7z', 'w') as z:\n    z.write('{p}')",
+    "import py7zr\nwith py7zr.SevenZipFile('out.7z', 'w') as z:\n    z.write('{p}', 'a.txt')",
+    "import py7zr\nwith py7zr.SevenZipFile('out.7z', 'w') as z:\n    z.writeall('{p}', 'data')",
+    "from py7zr import SevenZipFile as Z\nz = Z('out.7z', mode = 'w')\nz.write('{p}')",
+)
+
 # These names mean a file only in the library that has them.
 _LIBRARY_NAMES_WITHOUT_A_FILE = (
     "import fitz\nd = fitz.open()\nd.new_page()\nd.save('out.pdf')",
@@ -4764,6 +4771,15 @@ def test_a_reader_named_open_in_a_helper_keeps_other_writes(library, mode):
         f"with open('{outside}', {mode}) as f:\n    f.write('x')"
     )
     assert tools._host_path_operands("python", code) == [(outside, True)]
+
+
+@pytest.mark.parametrize("code", _ARCHIVE_SOURCES)
+def test_a_file_packed_into_a_7z_is_read(code):
+    from core.inference import tools
+
+    outside = "/media/kuser/MEDIA_SSD/file.bin"
+    assert (outside, False) in tools._host_path_operands("python", code.format(p = outside))
+    assert is_high_risk_tool_call("python", {"code": code.format(p = "file.bin")}) is False
 
 
 @pytest.mark.parametrize("code", _LIBRARY_NAMES_WITHOUT_A_FILE)

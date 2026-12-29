@@ -2196,8 +2196,8 @@ def _chained_instance_reader_methods(receiver, module_aliases: "dict | None" = N
 
 
 # ZipFile.write and TarFile.add read from disk, unlike f.write(data).
-_PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "add"})
-_PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile"})
+_PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "writeall", "add"})
+_PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile", "SevenZipFile"})
 
 
 def _python_archive_ctor_names(tree) -> "set[str]":
