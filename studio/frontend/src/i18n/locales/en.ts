@@ -174,6 +174,7 @@ export const en = {
     modelReady: "{model} is ready to edit",
     failedModel: "Could not get {model} ready",
     moreModels: "Edit with all models and settings",
+    getAnother: "Get another model",
     thisComputer: "This computer",
     connected: "Connected",
     addReference: "Add a reference picture",

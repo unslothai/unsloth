@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
 import type { MediaCard } from "@/lib/media-load-cards";
 import {
@@ -546,13 +546,27 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
   return devices;
 }
 
+const cardOf = ({ index, indexKind, name, memoryTotalGb }: SystemGpuDevice) =>
+  [index, indexKind, name, memoryTotalGb].join("|");
+
+export function steadyGpuChoices(
+  held: SystemGpuDevice[],
+  devices: SystemGpuDevice[],
+): SystemGpuDevice[] {
+  const context = pinnableGpuContext(devices, true);
+  const now = (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
+  return now.length === held.length &&
+    now.every((device, at) => cardOf(device) === cardOf(held[at]))
+    ? held
+    : now;
+}
+
 export function useDiffusionGpuChoices(): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
-  // Memoized: fresh arrays re-POST GGUF download plans every poll.
-  return useMemo(() => {
-    const context = pinnableGpuContext(devices, true);
-    return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
-  }, [devices]);
+  const [held, setHeld] = useState<SystemGpuDevice[]>([]);
+  const choices = steadyGpuChoices(held, devices);
+  if (choices !== held) setHeld(choices);
+  return choices;
 }
 
 export function gpuDeviceCacheReady(): boolean {

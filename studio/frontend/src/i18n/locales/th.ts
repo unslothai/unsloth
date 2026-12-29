@@ -176,6 +176,7 @@ export const th = {
     modelReady: "{model} พร้อมแก้ไขแล้ว",
     failedModel: "ไม่สามารถเตรียม {model} ได้",
     moreModels: "แก้ไขด้วยโมเดลและการตั้งค่าทั้งหมด",
+    getAnother: "ดาวน์โหลดโมเดลอื่น",
     thisComputer: "คอมพิวเตอร์เครื่องนี้",
     connected: "เชื่อมต่อแล้ว",
     addReference: "เพิ่มรูปภาพอ้างอิง",
