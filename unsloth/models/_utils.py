@@ -416,9 +416,6 @@ def _patch_trainer_init_data_parallel(Trainer):
         model = kwargs.get("model", args[0] if len(args) > 0 else None)
         training_args = kwargs.get("args", args[1] if len(args) > 1 else None)
         _keep_unsloth_models_off_data_parallel(model, training_args)
-        from ._rl_scoring_length import wrap_unpatched_trl_scoring
-
-        wrap_unpatched_trl_scoring(type(self))
         original_init(self, *args, **kwargs)
         # Args the Trainer built itself; refresh the batch size it cached.
         if _keep_unsloth_models_off_data_parallel(
@@ -8140,6 +8137,11 @@ def patch_gradient_accumulation_fix(Trainer):
                     apply_accepts_loss_kwargs_fix(model)
                 except Exception:
                     pass
+            try:
+                from ._rl_scoring_length import wrap_unpatched_trl_scoring
+                wrap_unpatched_trl_scoring(type(self))
+            except Exception:
+                pass
             try:
                 from .fsdp2 import install_fsdp2_policy_provenance
                 install_fsdp2_policy_provenance()

@@ -1193,7 +1193,7 @@ def wrap_grpo_on_policy_distillation(trainer_cls):
     def _generate_and_score_completions(self, *args, **kwargs):
         output = original(self, *args, **kwargs)
         if getattr(self, "_unsloth_distillation_coef", 0.0):
-            from ..utils.packing import allow_overlength
+            from unsloth.utils.packing import allow_overlength
             teacher = getattr(self, "_unsloth_distillation_teacher", None)
             # Neither head may cut a prompt + completion longer than max_seq_length.
             with allow_overlength(self.model, teacher):

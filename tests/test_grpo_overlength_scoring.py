@@ -146,6 +146,32 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
     assert _scored_length(model) == MAX_SEQ_LENGTH
 
 
+def test_on_policy_distillation_scores_whole_rows(monkeypatch):
+    from unsloth.models import _on_policy_distillation as opd
+
+    student, teacher = _model(), _model()
+    seen = []
+
+    def score(trainer, output):
+        seen.extend((_scored_length(student), _scored_length(teacher)))
+        return output
+
+    monkeypatch.setattr(opd, "grpo_add_distillation_advantages", score)
+
+    class _Trainer:
+        def _generate_and_score_completions(self):
+            return {}
+
+    opd.wrap_grpo_on_policy_distillation(_Trainer)
+    trainer = _Trainer()
+    trainer.model, trainer._unsloth_distillation_teacher = student, teacher
+    trainer._unsloth_distillation_coef = 1.0
+    trainer._generate_and_score_completions()
+
+    assert seen == [ROW_LENGTH, ROW_LENGTH]
+    assert _scored_length(teacher) == MAX_SEQ_LENGTH
+
+
 def test_overlapping_scopes_do_not_leave_the_flag_on_or_drop_it_early():
     from unsloth.utils.packing import allow_overlength
 
