@@ -85,6 +85,7 @@ class AssistantConfig(BaseModel):
     deepResearch: Optional[bool] = None
     codeTools: Optional[bool] = None
     knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
+    projectId: Optional[Annotated[str, Field(max_length = 128)]] = None
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None

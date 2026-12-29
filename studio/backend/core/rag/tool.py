@@ -294,12 +294,13 @@ def _prioritize_named_documents(
     mentions = []
     for current_scope in [scope] if isinstance(scope, str) else scope:
         for document in store.list_documents(conn, current_scope):
-            filename = (document["filename"] or "").casefold()
-            if not filename or filename not in folded:
-                continue
-            pattern = r"(?<![\w.-])" + re.escape(filename) + r"(?![\w-]|\.\w)"
-            for mention in re.finditer(pattern, folded):
-                mentions.append((mention.start(), mention.end(), document))
+            path = (document["filename"] or "").casefold()
+            for filename in {path, path.rsplit("/", 1)[-1]}:
+                if not filename or filename not in folded:
+                    continue
+                pattern = r"(?<![\w.-])" + re.escape(filename) + r"(?![\w-]|\.\w)"
+                for mention in re.finditer(pattern, folded):
+                    mentions.append((mention.start(), mention.end(), document))
     if not mentions:
         return hits[:limit]
     # Below-floor pool hits still beat a lexical guess or cover chunk for a named file.
@@ -348,7 +349,13 @@ def _prioritize_named_documents(
             ranked = store.search_lexical(
                 conn,
                 document["scope"],
-                re.sub(re.escape(document["filename"]), " ", query, flags = re.IGNORECASE),
+                re.sub(
+                    rf"(?:{re.escape(document['filename'])}|"
+                    rf"{re.escape(document['filename'].rsplit('/', 1)[-1])})",
+                    " ",
+                    query,
+                    flags = re.IGNORECASE,
+                ),
                 1,
                 document_id = document_id,
             )
