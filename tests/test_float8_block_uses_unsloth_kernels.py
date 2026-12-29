@@ -11,6 +11,11 @@ import weakref
 import pytest
 import torch
 
+from real_accelerator import (
+    has_fp8_e4m3,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
+
 pytest.importorskip("torchao")
 
 from unsloth.kernels import fp8 as F8, utils as U
@@ -318,21 +323,21 @@ def test_the_accumulation_setting_of_a_layer_reaches_the_multiply(monkeypatch, r
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(not has_fp8_e4m3(), reason = "needs fp8 e4m3 on the accelerator (NVIDIA: sm89+)")
 @pytest.mark.parametrize("bias", [False, True])
 @pytest.mark.parametrize("tokens", [1, 40, 5000])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_the_row_kernel_answers_like_torchao(monkeypatch, dtype, tokens, bias):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 9):
-        pytest.skip("needs a card with FP8 cores")
+    device = unsloth_device_type()
     if dtype == torch.float16 and F8._SCALED_MM_FP16_OUT_BROKEN:
         pytest.skip("this torch writes wrong fp16 rows")
-    layer = _weight(monkeypatch, "row", 256, 512).to("cuda")
-    X = torch.randn(1, tokens, 512, dtype = dtype, device = "cuda")
-    X *= torch.logspace(-4, 1, tokens, device = "cuda")[:, None].to(dtype)
+    layer = _weight(monkeypatch, "row", 256, 512).to(device)
+    X = torch.randn(1, tokens, 512, dtype = dtype, device = device)
+    X *= torch.logspace(-4, 1, tokens, device = device)[:, None].to(dtype)
     if dtype == torch.float16:
         X[0, 0] = X[0, 0].clamp(-1, 1) * 1e-4
         X[0, 0, 0] = 0.0001735687255859375
-    added = torch.randn(256, dtype = dtype, device = "cuda") if bias else None
+    added = torch.randn(256, dtype = dtype, device = device) if bias else None
     with torch.no_grad():
         got = U.float8_row_linear(X, layer.weight, added)
         if got is None:
