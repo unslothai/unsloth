@@ -176,7 +176,9 @@ def test_a_chat_after_speech_is_not_answered_by_the_speech_file(
         "resolve_trusted_cached_local_gguf",
         lambda name, **_kw: looked_up.append(name),
     )
-    monkeypatch.setattr(local_model_resolver, "resolve_local_gguf_for_switch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        local_model_resolver, "resolve_local_gguf_for_switch", lambda *_a, **_kw: None
+    )
     _ask(REPO, None)
     # The voice file's quant is the preferred one, and is still not the chat model.
     assert looked_up == [f"{REPO}:Chat/chat-Q4_K_M"]
