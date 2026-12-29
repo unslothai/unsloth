@@ -587,6 +587,10 @@ if _IS_MLX:
             model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
         return model, tokenizer
 
+    from ._no_network import loads_without_network
+
+    _mlx_from_pretrained = loads_without_network(_mlx_from_pretrained)
+
     class FastLanguageModel:
         @staticmethod
         def from_pretrained(*args, **kwargs):

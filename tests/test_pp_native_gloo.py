@@ -542,12 +542,150 @@ def _case_pissa_save(rank, world, tmp):
     return local, init.adapter_used_fast_pissa(tmp), init.adapter_used_fast_pissa(named)
 
 
+def _case_save_in_parts(rank, world, tmp):
+    import torch
+    import torch.distributed as dist
+    from peft import LoraConfig, get_peft_model
+    from safetensors.torch import load_file
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    ppn = _load("pp_native")
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 5,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+    )
+    lora = LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], init_lora_weights = "gaussian")
+    model = get_peft_model(LlamaForCausalLM(config), lora)
+    want = {k: v.clone() for k, v in model.state_dict().items() if "lora_" in k}
+    pp = ppn.apply_pipeline_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"], n_microbatches = 2
+    )
+    sent = []
+    gather = dist.gather_object
+
+    def counted(value, *args, **kwargs):
+        sent.append(sum(v.numel() * v.element_size() for *_, v in value))
+        return gather(value, *args, **kwargs)
+
+    dist.gather_object = counted
+    ppn._GATHER_BYTES = 1100
+    pp.save_adapter(tmp)
+    dist.gather_object = gather
+    dist.barrier()
+
+    def saved_whole(directory):
+        saved = load_file(os.path.join(directory, "adapter_model.safetensors"))
+        return len(saved) == len(want) == 20 and all(
+            torch.equal(saved[k.replace(".default", "")], v) for k, v in want.items()
+        )
+
+    same = saved_whole(tmp)
+
+    import peft
+
+    failures = []
+
+    def fails(directory):
+        try:
+            pp.save_adapter(directory)
+        except RuntimeError as error:
+            failures.append(str(error))
+
+    select = peft.get_peft_model_state_dict
+    if rank == 1:
+
+        def broken(*args, **kwargs):
+            raise torch.OutOfMemoryError("no room")
+
+        peft.get_peft_model_state_dict = broken
+    fails(os.path.join(tmp, "stage"))
+    peft.get_peft_model_state_dict = select
+    blocked = os.path.join(tmp, "blocked")
+    if rank == 0:
+        open(blocked, "w").close()
+    dist.barrier()
+    fails(blocked)
+    again = os.path.join(tmp, "again")
+    pp.save_adapter(again)
+    dist.barrier()
+    told = len(failures) == 2 and "stage 1: OutOfMemoryError: no room" in failures[0]
+    return same, len(sent), max(sent) <= 1100, told, saved_whole(again)
+
+
+def _case_ram_group(rank, world, tmp, broken):
+    import time
+
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = build(ARCHS["llama"])
+    pp = ppn.apply_pipeline_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"], n_microbatches = 2
+    )
+
+    def save(name):
+        pp.save_adapter(os.path.join(tmp, name))
+        dist.barrier()
+        with open(os.path.join(tmp, name, "adapter_model.safetensors"), "rb") as file:
+            return file.read()
+
+    want = save("gloo")
+    backend, new_group, gather, made, used = (
+        dist.get_backend,
+        dist.new_group,
+        dist.gather_object,
+        [],
+        [],
+    )
+    dist.get_backend = lambda group = None: "nccl" if group is pp.group else backend(group)
+
+    def counted(*args, **kwargs):
+        made.append(kwargs["backend"])
+        return new_group(*args, **kwargs)
+
+    def seen(
+        *args,
+        group = None,
+        **kwargs,
+    ):
+        used.append(group is not pp.group)
+        return gather(*args, group = group, **kwargs)
+
+    dist.new_group, dist.gather_object = counted, seen
+    if rank in broken:
+        os.environ["GLOO_SOCKET_IFNAME"] = "nosuch0"
+    start = time.monotonic()
+    same = save("first") == want and save("second") == want
+    return same, made, set(used), time.monotonic() - start < 60
+
+
+@pytest.mark.parametrize("broken", [(), (1,), (0, 1)], ids = ["ram", "one_stage", "no_stage"])
+def test_pp2_saves_through_ram_or_over_the_cards(broken):
+    want = (True, [], {False}, True) if broken else (True, ["gloo"], {True}, True)
+    assert _spawn("ram_group", 2, broken = broken) == [want] * 2
+
+
+def test_pp2_the_lora_of_a_stage_is_sent_in_small_parts():
+    first, second = _spawn("save_in_parts", 2)
+    assert first == second
+    same, turns, small, told, again = first
+    assert same and small and turns == 6 and told and again, first
+
+
 def test_pp2_fast_pissa_on_later_stage_records_its_algorithm():
     assert _spawn("pissa_save", 2) == [(False, False, True), (True, False, True)]
 
 
 CASES = {
     "pissa_save": _case_pissa_save,
+    "save_in_parts": _case_save_in_parts,
+    "ram_group": _case_ram_group,
     "guards": _case_guards,
     "parity": _case_parity,
     "ga": _case_ga,

@@ -3,6 +3,8 @@
 
 """One-token attention: the kernel reads cached length on GPU, so one CUDA graph fits any length"""
 
+import functools
+
 import torch
 
 from ..rocm_build import is_rocm_torch
@@ -19,6 +21,7 @@ __all__ = ["decode_attention", "supported"]
 
 BLOCK = 32
 PARTS = 4
+BUILT = set()
 WARPS = 2
 
 
@@ -116,22 +119,52 @@ def _precision(dtype):
     return "tf32" if allowed else "ieee"
 
 
-def decode_attention(Q, cache, keep, slot, scale):
-    """keep: bool [bsz, rows], False for padding; slot: device tensor, row this step wrote"""
+# Compute capabilities with a timed card: A100, RTX 30, RTX 40, RTX 50.
+_TIMED = {(8, 0), (8, 6), (8, 9), (12, 0)}
+
+
+@functools.lru_cache(maxsize = None)
+def pays_without_padding(device):
+    """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
+    return torch.cuda.get_device_capability(device) in _TIMED
+
+
+def parts(cache, padding = False):
+    """Programs per head: more past 2048 rows; PARTS for 3+ padded prompts (RTX 3090 is up to 8% slower with more)."""
+    rows, _, bsz, _, _ = cache.shape
+    if rows <= 2048 or (padding and bsz > 2) or not pays_without_padding(cache.device):
+        return PARTS
+    return 4 * PARTS if bsz <= 2 else 2 * PARTS
+
+
+def kernel_key(cache, n_heads, split):
+    _, _, _, n_kv_heads, head_dim = cache.shape
+    return cache.dtype, n_heads, n_kv_heads, head_dim, split
+
+
+def decode_attention(
+    Q,
+    cache,
+    keep,
+    slot,
+    scale,
+    split = PARTS,
+):
     _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()
     out = torch.empty_like(q)
     groups = n_heads // n_kv_heads
     pad = 1 << (groups - 1).bit_length()
-    programs = bsz * n_kv_heads * PARTS
+    programs = bsz * n_kv_heads * split
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
-        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, PRECISION = _precision(q.dtype),
+        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = split, PRECISION = _precision(q.dtype),
         num_warps = WARPS, enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](
-        parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = PARTS, num_warps = 1, enable_fp_fusion = True,
+        parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = split, num_warps = 1, enable_fp_fusion = True,
     )  # fmt: skip
+    BUILT.add(kernel_key(cache, n_heads, split))
     return out.view(bsz, n_heads, 1, head_dim)

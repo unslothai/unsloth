@@ -248,7 +248,13 @@ def test_non_streaming_cancel_after_respawn_retry_is_not_a_transport_error(monke
                 cancel_event = cancel_event,
             )
         )
-        await asyncio.wait_for(client.retry_started.wait(), 0.2)
+        # No deadline: the retry starts late on a busy machine. A request that ends early shows its error.
+        started = asyncio.create_task(client.retry_started.wait())
+        await asyncio.wait({task, started}, return_when = asyncio.FIRST_COMPLETED)
+        started.cancel()
+        if task.done():
+            task.result()
+        assert client.retry_started.is_set()
         cancel_event.set()
 
         with pytest.raises(inf_mod._NonStreamingRequestCancelled):

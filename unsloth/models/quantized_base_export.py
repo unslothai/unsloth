@@ -268,22 +268,24 @@ def write_base_checkpoint_16bit(
         method == "torchao" and not fp8_source_checkpoint(folder, token)
     ):
         return False  # already quantized on disk: decoded from the loaded weights instead
+    from .._no_network import cache_with_the_base_of
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
 
-    if _source_is_modelopt_nvfp4(model.config._name_or_path, token):
-        return False  # unsloth_zoo has no ModelOpt decode
-    merge_and_overwrite_lora(
-        _merge_base_resolver(False),
-        model = model,
-        tokenizer = tokenizer,
-        save_directory = save_directory,
-        token = token,
-        save_method = "merged_16bit",
-        output_dtype = _export_dtype(model),
-        low_disk_space_usage = True,
-        without_adapter = True,
-    )
+    with cache_with_the_base_of(model):
+        if _source_is_modelopt_nvfp4(model.config._name_or_path, token):
+            return False  # unsloth_zoo has no ModelOpt decode
+        merge_and_overwrite_lora(
+            _merge_base_resolver(False),
+            model = model,
+            tokenizer = tokenizer,
+            save_directory = save_directory,
+            token = token,
+            save_method = "merged_16bit",
+            output_dtype = _export_dtype(model),
+            low_disk_space_usage = True,
+            without_adapter = True,
+        )
     return True
 
 

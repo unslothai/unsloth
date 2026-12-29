@@ -604,6 +604,14 @@ PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
+for _free in (11905, 11962, 12050):
+    for _slots in (1, 2):
+        PROFILES[f"near_empty_f{_free}" + ("_np2" if _slots == 2 else "")] = {
+            "total_mib": 12288,
+            "free_mib": _free,
+            "n_parallel": _slots,
+            "width": 16,
+        }
 PROFILES["vk_nvidia"] = {"card": "NVIDIA GeForce RTX 5090", "free_mib": 31419, "total_mib": 32187}
 PROFILES["vk_nvidia_64k"] = {
     **PROFILES["vk_nvidia"],
@@ -906,7 +914,17 @@ def cells(full = None):
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4_cudastep_off")
     for used in (182, 256, 512):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, f"x4_used{used}")
-    add("cuda-linux", "qwen4_35b_a3b_q8kxl", 40, 3, 64, "x4_np4_used1792")
+    for model in ("qwen4_35b_a3b_q8kxl", "qwen4_35b_a3b_q8kxl_v35"):
+        add("cuda-linux", model, 40, 3, 64, "x4_np4_used1792")
+    for model in ("qwen4_35b_a3b_iq3xxs_v35", "qwen4_35b_a3b_q4kxl_v35"):
+        for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+            for vram in (8, 10, 12, 16, 24, 32):
+                add(group, model, vram, 4, 64)
+        for name in (model, model.removesuffix("_v35")):
+            for group in ("cuda-linux", "cuda-win"):
+                for free in (11905, 11962, 12050):
+                    for slots in ("", "_np2"):
+                        add(group, name, 12, 3, 64, f"near_empty_f{free}{slots}")
     for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         for vram in (16, 24):
             add("vulkan-linux", model, vram, 4, 32, "igpu")
@@ -1608,10 +1626,21 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
     _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
-    if group.split("-")[1] == "win":
-        sys.platform = "win32"
+    _pretend_system(group)
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
+
+
+def _pretend_system(group):
+    """Fake the group's PC on a Mac: a chip query there opens Metal, and macOS ends any fork that does."""
+    if sys.platform == "darwin":
+        import platform
+
+        platform.system = lambda: "Linux"
+        platform.machine = lambda: "x86_64"
+        sys.platform = "linux"
+    if group.split("-")[1] == "win":
+        sys.platform = "win32"
 
 
 def _import_studio(hf_home):
@@ -1915,8 +1944,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
         _move_home(base_home, os.path.join(workdir, "home"))
         _set_tools(run["group"], workdir)
         _log_to(workdir)
-        if run["group"].split("-")[1] == "win":
-            sys.platform = "win32"
+        _pretend_system(run["group"])
         _warm(todo, models_dir, workdir, studio)
         queue, fill = os.pipe()
 

@@ -75,6 +75,13 @@ def test_plan_maps_sarvam_block_to_static_per_tensor_fp8():
     assert should_convert_module("model.layers.0.self_attn.q_proj", skip)
 
 
+def test_plan_reads_an_older_config_without_quant_method():
+    quant = _sarvam_quant()
+    want = modelopt_fp8_plan(SimpleNamespace(quantization_config = quant))
+    old = {k: v for k, v in quant.items() if k != "quant_method"}
+    assert want is not None and modelopt_fp8_plan(SimpleNamespace(quantization_config = old)) == want
+
+
 @needs_skip_list_rule
 def test_plan_accepts_hf_quant_config_spelling_and_weight_only():
     legacy = {
