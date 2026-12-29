@@ -32,6 +32,7 @@ import {
   familyOf,
   ctxNote,
   simplestTied,
+  speedupOver,
   modelShort,
   ranToEnd,
 } from "../lib/bench-math";
@@ -88,9 +89,7 @@ function scoreRun(run: BenchRunSummary): {
   const challenger = ranked.find((r) => !r.isBase) ?? null;
   // The fastest row, which can be the baseline, or the simplest tied with it.
   const best = simplestTied(ranked, run.config.variants)?.pick ?? null;
-  // The best challenger measured against the baseline, below 1× when nothing beat it.
-  const speedup =
-    challenger && base && base.tps > 0 ? challenger.tps / base.tps : null;
+  const speedup = speedupOver(best, challenger, base);
   return { rows, best, base, speedup };
 }
 
