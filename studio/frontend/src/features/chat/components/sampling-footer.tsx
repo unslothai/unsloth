@@ -48,6 +48,7 @@ const STATUS_KEYS: Record<string, TranslationKey> = {
 
 // Outlives the footer: the panel can be closed and opened again before the load ends.
 let waitingSave: object | null = null;
+let pendingReset: Promise<void> | undefined;
 
 export default function SamplingFooter({
   store,
@@ -216,6 +217,8 @@ export default function SamplingFooter({
     const waiting = (waitingSave = {});
     const clicked = placeOf();
     setSaveAfterLoad(true);
+    await whenLoaded();
+    await pendingReset;
     const arrived = await whenLoaded();
     if (waitingSave !== waiting) return;
     const now = placeOf();
@@ -305,7 +308,7 @@ export default function SamplingFooter({
           size="sm"
           className="text-muted-foreground"
           disabled={busy}
-          onClick={loading ? resetLoadingModel : reset}
+          onClick={loading ? () => void (pendingReset = resetLoadingModel()) : reset}
         >
           {t("chatExtras.samplingFooter.reset")}
         </Button>
