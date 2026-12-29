@@ -21,6 +21,7 @@ from core.inference.external_provider import (
     _is_kimi_k3,
     with_studio_timings,
 )
+from core.inference.mcp_images import is_synthetic_image_turn
 from core.inference.providers import is_deepseek_api
 
 
@@ -104,14 +105,18 @@ class OAICompatTransport:
             self._last_tools = tools
         elif self.tool_result_only_continuation and self._last_tools:
             tools, tool_choice = self._last_tools, "none"
-        if self._initial_message_count is not None and self.tool_result_only_continuation:
+        if self._initial_message_count is None:
+            self._initial_message_count = len(messages)
+        if self.tool_result_only_continuation:
             # Promoted MCP images join the tool result: a new user turn would end a pending server-tool turn.
-            normalized = list(messages[: self._initial_message_count])
-            for message in messages[self._initial_message_count :]:
+            # In later messages too, or they no longer match what Claude cached.
+            normalized: list[dict[str, Any]] = []
+            for index, message in enumerate(messages):
                 if (
                     message.get("role") == "user"
                     and normalized
                     and normalized[-1].get("role") == "tool"
+                    and (index >= self._initial_message_count or is_synthetic_image_turn(message))
                 ):
                     parts = []
                     for source in (normalized[-1], message):
@@ -124,8 +129,6 @@ class OAICompatTransport:
                 else:
                     normalized.append(message)
             messages = normalized
-        elif self._initial_message_count is None:
-            self._initial_message_count = len(messages)
         return self._cancellable(
             self._stream_provider(messages, tools, tool_choice),
             cancel_event,

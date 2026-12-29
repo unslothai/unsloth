@@ -189,6 +189,7 @@ import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
 import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
+import { type ClaudeSteps, withClaudeStep } from "./claude-steps";
 import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime";
 import { useCharactersStore } from "@/features/characters/store";
 import { awaitsTemporaryCharacterChat, takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
@@ -1849,6 +1850,11 @@ function scheduleGenerationRecovery(
                     ),
                 };
               }
+              const claudeSteps = withClaudeStep(
+                currentMetadata.claudeSteps as ClaudeSteps | undefined,
+                (chunk.choices?.[0]?.delta as { extra_content?: unknown } | undefined)?.extra_content,
+              );
+              if (claudeSteps) currentMetadata = { ...currentMetadata, claudeSteps };
               if (chunk.quote_cut === true) quoteCut = true;
               if (chunk.repeating === true) repeating = true;
               if (chunk.token_limit === true) tokenLimit = true;

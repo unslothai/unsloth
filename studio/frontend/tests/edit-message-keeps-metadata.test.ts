@@ -7,6 +7,7 @@ import test from "node:test";
 import { MessageRepository } from "@assistant-ui/core/internal";
 import type { ThreadMessage } from "@assistant-ui/react";
 import ts from "./helpers/typescript.mjs";
+import * as claudeSteps from "../src/features/chat/claude-steps.ts";
 import * as geminiReplay from "../src/features/chat/gemini-thought-replay.ts";
 import type { MessageRecord } from "../src/features/chat/types.ts";
 import * as researchSync from "../src/features/chat/utils/research-message-sync.ts";
@@ -103,6 +104,7 @@ function harness(persist?: () => Promise<void>, savedRevision?: number) {
           return savedRevision === undefined ? record : { ...record, metadata: { revision: savedRevision } };
         },
       },
+      "../claude-steps": claudeSteps,
       "../gemini-thought-replay": geminiReplay,
       "./delete-thread-message": RECORD_MODULE,
       "./research-message-sync": researchSync,

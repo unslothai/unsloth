@@ -17,6 +17,7 @@ import time
 import uuid
 import weakref
 import wave
+from collections import OrderedDict
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Sequence, Union
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
@@ -811,8 +812,35 @@ def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
     )
 
 
-def _refuses_thinking(line: str) -> bool:
-    return "bound to a different conversation" in line and '"error"' in line
+_THINKING_REFUSAL = re.compile(
+    r"bound to a different conversation|Invalid `\w+` in `(redacted_)?thinking`"
+)
+# A block Claude refused once is refused in every later request.
+_refused_thinking: OrderedDict[int, None] = OrderedDict()
+_REFUSED_THINKING_MAX = 4096
+
+
+def _thinking_key(block: dict[str, Any]) -> Optional[int]:
+    if block.get("type") not in ("thinking", "redacted_thinking"):
+        return None
+    return hash(block.get("signature") or block.get("data"))
+
+
+def _remember_refused_thinking(sent: list[dict[str, Any]], refusal: str = "") -> bool:
+    # Blocks after the named one fail too; those before it still fit and stay cached.
+    named = re.search(r"messages\.(\d+)\.content\.(\d+)", refusal)
+    start = (int(named[1]), int(named[2])) if named else (0, 0)
+    refused = [
+        key
+        for i, message in enumerate(sent)
+        if isinstance(message["content"], list)
+        for j, block in enumerate(message["content"])
+        if (i, j) >= start and (key := _thinking_key(block)) is not None
+    ]
+    _refused_thinking.update(dict.fromkeys(refused))
+    while len(_refused_thinking) > _REFUSED_THINKING_MAX:
+        _refused_thinking.popitem(last = False)
+    return bool(refused)
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -2182,7 +2210,7 @@ class ExternalProviderClient:
         )
         self._managed_loopback = managed_loopback
         self.earlier_thoughts_left = False
-        self.signed_thinking_left = False
+        self._sent: list[dict[str, Any]] = []
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2451,14 +2479,25 @@ class ExternalProviderClient:
                     compact = compact,
                 )
 
-            async def _without_signed_thinking():
-                if self.signed_thinking_left:
-                    return None
-                self.signed_thinking_left = True
-                return _ask_claude
+            refusal = ""
+
+            def _refuses_thinking(line: str) -> bool:
+                nonlocal refusal
+                refusal = line
+                return '"error"' in line and _THINKING_REFUSAL.search(line) is not None
+
+            async def _without_refused_thinking():
+                return _ask_claude if _remember_refused_thinking(self._sent, refusal) else None
+
+            async def _without_thinking():
+                return _ask_claude if _remember_refused_thinking(self._sent) else None
 
             async for line in stream_with_overflow_retry(
-                _ask_claude, _without_signed_thinking, _refuses_thinking
+                lambda: stream_with_overflow_retry(
+                    _ask_claude, _without_refused_thinking, _refuses_thinking
+                ),
+                _without_thinking,
+                _refuses_thinking,
             ):
                 yield line
             return
@@ -3428,10 +3467,7 @@ class ExternalProviderClient:
                             block.get("type") != "compaction"
                             or _anthropic_supports_compaction(model)
                         )
-                        and not (
-                            self.signed_thinking_left
-                            and block.get("type") in ("thinking", "redacted_thinking")
-                        )
+                        and _thinking_key(block) not in _refused_thinking
                     ]
                     if msg.get("role") == "assistant" and isinstance(native_content, list)
                     else []
@@ -3643,6 +3679,7 @@ class ExternalProviderClient:
         if pending_hosted_tools & {"bash_code_execution", "text_editor_code_execution"}:
             pending_hosted_tools.add("code_execution")
 
+        self._sent = filtered
         # Newer Claude models 400 on temperature/top_p/top_k, including the thinking override.
         sampling_removed = _anthropic_sampling_params_removed(model)
 
@@ -3818,6 +3855,9 @@ class ExternalProviderClient:
                     body.pop("thinking")
 
         client_tool_names = {tool["name"] for tool in body.get("tools", [])}
+        if _anthropic_tool_choice_disabled and client_tool_names:
+            # tool_choice bars them; undeclaring them would change the prompt from its first token.
+            _anthropic_hosted_builtins_allowed = True
 
         if "web_search" in pending_hosted_tools or (
             _anthropic_hosted_builtins_allowed

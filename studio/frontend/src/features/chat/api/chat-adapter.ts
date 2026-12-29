@@ -278,6 +278,7 @@ import {
   startsNewCodexToolRound,
   type CodexReasoningLedger,
 } from "../codex-reasoning";
+import { type ClaudeSteps, claudeStepFor, withClaudeStep } from "../claude-steps";
 import {
   toolModelNoteTarget,
   toolModelSuffixExtraContent,
@@ -1843,6 +1844,16 @@ function serializeAssistantReplayMessages(
           pendingToolCalls.map((call) => call.id),
         ),
       );
+      const claudeStep = claudeStepFor(
+        (message as { metadata?: unknown }).metadata,
+        pendingToolCalls.map((call) => call.id),
+      );
+      if (claudeStep) {
+        assistantMessage.extra_content = {
+          ...(assistantMessage.extra_content as object | undefined),
+          anthropic: { content: claudeStep },
+        };
+      }
     }
 
     messages.push(assistantMessage);
@@ -6788,6 +6799,7 @@ export function createOpenAIStreamAdapter(
           readOpenAIResponsesReasoning(carriedTurn?.metadata)?.byToolCall ?? {},
       };
       let codexRoundToolCallIds: string[] = [];
+      let claudeSteps = carriedCustom?.claudeSteps as ClaudeSteps | undefined;
       let contextTruncation: OpenAIChatChunk["context_truncated"];
       let compactionMarkers = carriedCustom?.compactionMarkers as
         | CompactionMarker[]
@@ -6835,6 +6847,7 @@ export function createOpenAIStreamAdapter(
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
         openaiResponsesReasoning: openAIResponsesReasoningLedger,
+        claudeSteps,
         contextTruncation,
         compactionMarkers,
         providerCompaction,
@@ -9263,6 +9276,9 @@ export function createOpenAIStreamAdapter(
                   );
                   replayStateChanged = true;
                 }
+                const steps = withClaudeStep(claudeSteps, extraRecord);
+                replayStateChanged ||= steps !== claudeSteps;
+                claudeSteps = steps;
               }
 
               if (chunk.choices?.[0]?.finish_reason) {
@@ -10024,6 +10040,7 @@ export function createOpenAIStreamAdapter(
 
               openaiCodexReasoning: codexReasoningLedger,
               openaiResponsesReasoning: openAIResponsesReasoningLedger,
+              claudeSteps,
               reasoningCheckpoint,
               contextTruncation,
               compactionMarkers,
@@ -10217,6 +10234,7 @@ export function createOpenAIStreamAdapter(
               timing: partialTiming,
               custom: {
                 ...reasoningDurationTracker.metadata(),
+                claudeSteps,
                 contextTruncation,
                 compactionMarkers,
                 providerCompaction,
