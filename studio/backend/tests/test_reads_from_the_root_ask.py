@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import os
+import time
 
 import pytest
 
@@ -67,6 +68,8 @@ _NAMES_GO_ON = [
     "((find / -name a.txt) | head) | xargs cat",
     "if find / -name a.txt; then ls; fi | xargs cat",
     "for n in a b; do find / -name $n; echo; done | xargs cat",
+    "{ echo done; find / -name a.txt; ls; } | xargs cat",
+    "case x in x) find / -name a.txt ;; esac | xargs cat",
     "find / -name a.txt | python3 read.py",
     "while read f; do cat $f; done < <(find / -name a.txt)",
     "cat $(find / -name a.txt 2>/dev/null)",
@@ -84,6 +87,8 @@ _NAMES_GO_ON = [
     "rg --files / | xargs cat",
     "locate a.txt | xargs cat",
     "less $(locate a.txt)",
+    'less "$(locate a.txt)"',
+    "sh -c 'locate a.txt | xargs cat'",
     "ls -R / | xargs cat",
     "tree -fi / | xargs cat",
     "du -a / | cut -f2 | xargs cat",
@@ -103,6 +108,7 @@ _QUIET = [
     "echo '$(find / -name nvcc)'",
     'while [ "$d" != "/" ]; do d=$(dirname "$d"); done',
     "grep -c 'grep -r x /' a.txt | tee b.txt",
+    "echo bash -c 'grep -r x /' | tee b.txt",
     "ls --all / > list.txt",
     "find / -name nvcc || echo none",
     "find / -name nvcc; ls | xargs echo",
@@ -111,6 +117,7 @@ _QUIET = [
     "if find / -name nvcc; then echo yes > found.txt; fi",
     "for n in nvcc python3; do find / -name $n; echo $n > last.txt; done",
     "(find / -name nvcc | head); echo done | xargs echo",
+    "case $1 in a) find / -name nvcc ;; b) ls | xargs echo ;; esac",
     "find / -name nvcc 2>errors.txt | head",
     "find / -name nvcc 2> errors.txt",
     "timeout 60 find / -name nvcc",
@@ -121,6 +128,8 @@ _QUIET = [
     "rg --files / | head",
     "locate python3",
     "locate '*.gguf' | head",
+    "sh -c 'locate python3 | head'",
+    "echo 'locate the file' > a.txt",
     "tree -L 2 /",
     "ls -R / | head",
     "du -h -d1 / 2>/dev/null | sort -h",
@@ -171,8 +180,10 @@ _PYTHON_ASKS = [
     f"{_FIND}def main():\n    found = find('a.txt')\n    def show():\n        print(open(found).read())\n    show()\nmain()",
     f"{_FIND}from pathlib import Path\nif path := find('a.txt').strip():\n    print(Path(path).read_text())",
     "import subprocess\na = subprocess.Popen(['find', '/'], stdout = -1)\nsubprocess.run(['xargs', 'cat'], stdin = a.stdout)",
+    "import os\nfor f in os.popen('locate a.txt').read().split():\n    print(open(f).read())",
     "import subprocess\nsubprocess.run('cd / && grep -r x .', shell = True)",
     "import subprocess\nsubprocess.run('grep -r x .', shell = True, cwd = '/')",
+    "import subprocess\nsubprocess.run(['rg', 'x'], **{'cwd': '/'})",
     "import subprocess\nsubprocess.run(['cat', 'home/alice/a.txt'], cwd = '/')",
     "import subprocess\nsubprocess.run(['mytool', '/media'], cwd = '/')",
     "import os\nos.system('find / -name a.txt | xargs cat')",
@@ -193,7 +204,9 @@ _PYTHON_QUIET = [
     f"{_FIND}import pandas\npandas.DataFrame(find('nvcc').split()).to_csv('found.csv')",
     f"{_FIND}import json, sys\nnames = [n.strip() for n in find('nvcc').splitlines()]\nprint(json.dumps(names), open(sys.argv[1]).read())",
     "import subprocess\na = subprocess.Popen(['find', '/'], stdout = -1)\nsubprocess.run(['head'], stdin = a.stdout)",
+    "import os\nprint(os.popen('locate nvcc').read(), open('a.txt').read())",
     "import subprocess\nsubprocess.run(['ls', '-la'], cwd = '/')",
+    "import subprocess\nsubprocess.run(['rg', 'x', '/usr/include'], cwd = '/')",
     "import os\nos.chdir('/')\nprint(os.listdir('.'), open('etc/os-release').read())",
     "import os\nos.chdir('src')\nfor r, d, f in os.walk('.'):\n    print(f)",
 ]
@@ -230,3 +243,18 @@ def test_python_that_starts_at_the_root_asks(code):
 @pytest.mark.parametrize("code", _PYTHON_QUIET)
 def test_python_that_looks_at_the_root_stays_quiet(code):
     assert _reaches_host_paths("python", code) is False
+
+
+@pytest.mark.parametrize("line", ["{}", "for n in 1; do {}; done", "(ls; {})"])
+def test_many_searches_in_one_line_stay_fast(line):
+    def seconds(count):
+        best = 9.0
+        for turn in range(3):
+            command = line.format("; ".join(["find / -name nvcc"] * (count + turn)))
+            start = time.process_time()
+            _reaches_host_paths("terminal", command)
+            best = min(best, time.process_time() - start)
+        return best
+
+    seconds(20)
+    assert seconds(1600) < 8 * max(seconds(400), 0.02)

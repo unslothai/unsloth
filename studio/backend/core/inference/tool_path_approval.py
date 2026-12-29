@@ -791,15 +791,37 @@ def _saves_output(tokens, index: int) -> bool:
     return not target.startswith(("/dev/null", "&"))
 
 
-# Follows what the first command prints: down its pipeline, then out of each group around it.
-def _names_go_on(rest) -> bool:
+# Runs like `)|` lex as one token, and `echo done` closes nothing.
+def _shell_signs(tokens, index: int) -> "list[str]":
+    if not tokens[index].strip(";&|()"):
+        return re.findall(r"&&|\|\||[|;()]", tokens[index])
+    starts = not index or _looks_separator_for_paths(tokens[index - 1])
+    return [tokens[index]] if starts else []
+
+
+# For each token, where the group around it ends.
+def _group_ends(tokens) -> "list[int]":
+    ends = [len(tokens)] * len(tokens)
+    groups: list = [("", [])]
+    for index in range(len(tokens)):
+        for sign in _shell_signs(tokens, index):
+            opener = groups[-1][0]
+            if sign == "(" or sign in _SHELL_GROUP_OPENERS:
+                groups.append((sign, []))
+            elif opener and (sign == ")" if opener == "(" else sign in _SHELL_GROUP_CLOSERS):
+                for inside in groups.pop()[1]:
+                    ends[inside] = index
+        groups[-1][1].append(index)
+    return ends
+
+
+# Follows what the command at `index` prints: down its pipeline, then out of each group around it.
+def _names_go_on(tokens, index: int, ends) -> bool:
     depth, follows = 0, True
-    for index, token in enumerate(rest):
-        if follows and depth == 0 and _saves_output(rest, index):
+    while index < len(tokens):
+        if depth == 0 and _saves_output(tokens, index):
             return True
-        # Runs like `)|` lex as one token, and `echo done` closes nothing.
-        signs = [token] if index and _looks_separator_for_paths(rest[index - 1]) else []
-        for sign in signs if token.strip(";&|()") else re.findall(r"&&|\|\||[|;()]", token):
+        for sign in _shell_signs(tokens, index):
             if sign == "(" or sign in _SHELL_GROUP_OPENERS:
                 depth += 1
             elif sign == ")" or sign in _SHELL_GROUP_CLOSERS:
@@ -808,12 +830,14 @@ def _names_go_on(rest) -> bool:
             elif depth == 0 and sign in (";", "&&", "||"):
                 follows = False
             elif depth == 0 and follows and sign == "|":
-                command, *args = rest[index + 1 :] or [""]
-                command = _token_command_base(command)
-                args = list(itertools.takewhile(lambda arg: arg.strip(";&|()"), args))
+                command = _token_command_base("".join(tokens[index + 1 : index + 2]))
+                args = itertools.takewhile(
+                    lambda arg: arg.strip(";&|()"), itertools.islice(tokens, index + 2, None)
+                )
                 opens = command in ("sort", "wc") and any(map(_OPENS_LISTED_RE.match, args))
                 if opens or command not in _NAME_FILTERS:
                     return True
+        index = index + 1 if follows or depth else ends[index]
     return False
 
 
@@ -1105,7 +1129,7 @@ _WRAPPER_LEADING_VALUE_COMMANDS = frozenset({"timeout", "nice", "ionice", "stdbu
 _WRAPPER_LEADING_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 
 
-_PATH_HINT_RE = re.compile(r"[/~\\:]|^p?locate$")
+_PATH_HINT_RE = re.compile(r"[/~\\:]|\bp?locate\b")
 
 
 _SED_INPLACE_FLAGS = ("-i", "--in-place")
@@ -1269,16 +1293,18 @@ def _terminal_path_operands(
     if text and ("<" in text or ">" in text):
         operands.extend(_raw_redirection_targets(text))
 
+    group_ends = functools.cache(lambda: _group_ends(tokens))
+
     def flush() -> None:
         nonlocal at_root
         if not segment:
             return
-        names_go_on = lambda: passed_on or _names_go_on(tokens[start:])
+        names_go_on = lambda: passed_on or _names_go_on(tokens, start, group_ends())
         operands.extend(_segment_path_operands(segment, at_root, names_go_on))
         bases = list(map(_token_command_base, segment))
         if bases[0] in _DIRECTORY_CHANGE_COMMANDS:
             at_root = any(map(_is_filesystem_root, segment[1:]))
-        if not _SHELLS.isdisjoint(bases):
+        if not _SHELLS.isdisjoint(bases) and bases[0] not in ("echo", "printf"):
             for before, script in zip(segment, segment[1:]):
                 if re.fullmatch(r"-\w*c", before) and (at_root or names_go_on()):
                     operands.extend(_everything_read_by(script, at_root, names_go_on()))
@@ -1988,7 +2014,7 @@ def _lex_keeping_backslashes(text: str) -> "list[str] | None":
     return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
 
 
-_ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:|^p?locate$")
+_ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:|\bp?locate\b")
 
 
 # numpy.load takes a filename; other load() calls take a file object.
@@ -2793,7 +2819,8 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     def add_subprocess_operands(call) -> None:
         """Shell operand scanning judges `cp a /etc/b` a write, not a read."""
         words: "list[str]" = []
-        for argument in (*call.args, *(k.value for k in call.keywords)):
+        starts = [k for k in _call_keywords(call) if k.arg == "cwd" and is_root(k.value)]
+        for argument in (*call.args, *(k.value for k in call.keywords if k not in starts)):
             for piece in ast.walk(argument):
                 if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
                     words.extend(_shell_words(piece.value))
@@ -2808,9 +2835,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         for keyword in _call_keywords(call):
             if keyword.arg == "executable":
                 add(keyword.value, False)
-        starts_at_root = at_root or any(
-            keyword.arg == "cwd" and is_root(keyword.value) for keyword in _call_keywords(call)
-        )
+        starts_at_root = at_root or bool(starts)
         head = call.args[0] if call.args else None
         if isinstance(head, (ast.List, ast.Tuple)) or (
             isinstance(head, ast.Name) and head.id in containers
