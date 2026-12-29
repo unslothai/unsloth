@@ -70,11 +70,12 @@ useChatRuntimeStore.setState({
 
 // The backend sends a step's signed blocks before the calls they belong to.
 const thought = (n: number) => ({ type: "thinking", thinking: `Step ${n}.`, signature: `signed-${n}` });
-const step = (n: number, calls = [`toolu_${n}`], done = true) => [
+const step = (n: number, calls = [`toolu_${n}`], done = true, nudges?: object[]) => [
   chunk({ content: `<think>Step ${n}.</think>` }),
   chunk({
     extra_content: {
       anthropic: {
+        nudges,
         content: [thought(n), ...calls.map((id) => ({ type: "tool_use", id, name: "web_search", input: { query: id } }))],
       },
     },
@@ -160,6 +161,26 @@ test("Continue preserves the partial and the user instruction before the resumed
   const first = sent.findIndex((message) => message.tool_calls);
   assert.deepEqual(sent.slice(first - 2, first), prefix);
   assert.equal(sent.filter((m) => m.content?.includes(partial)).length, 1);
+  assert.deepEqual(signed().map((extra) => extra?.anthropic?.content[0]), [thought(1), thought(2)]);
+});
+
+test("a nudged Claude tool step keeps the preceding assistant and user turns", async () => {
+  const question = user("Look it up.");
+  const text = "I'll search for that now.";
+  const blocks = [thought(0), { type: "text", text }];
+  const prompt = "Call web_search now.";
+  const reply = await ask([question], [
+    chunk({ content: text }), chunk({ extra_content: { anthropic: { content: blocks } } }),
+    chunk({}, "stop"), ...step(1, undefined, true, [{ blocks, text, prompt }]), ...step(2), ...answer,
+  ]);
+  await ask([question, reply, user("Thanks.")], answer);
+  const first = sent.findIndex((m) => m.tool_calls);
+  assert.deepEqual(sent.slice(first - 2, first), [
+    { role: "assistant", content: text, extra_content: { anthropic: { content: blocks } } },
+    { role: "user", content: prompt },
+  ]);
+  assert.equal(sent.filter((m) => m.content?.includes(text)).length, 1);
+  assert.equal(sent.filter((m) => m.content === prompt).length, 1);
   assert.deepEqual(signed().map((extra) => extra?.anthropic?.content[0]), [thought(1), thought(2)]);
 });
 

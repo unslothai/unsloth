@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-type Block = { type?: unknown; id?: unknown };
+type Block = { type?: unknown; id?: unknown; text?: string };
 
-type ClaudeStep = Block[] | { blocks: Block[]; partial: string };
+type Nudge = { blocks: Block[]; text: string; prompt: string };
+type ClaudeStep = Block[] | { blocks: Block[]; partial?: string; nudges?: Nudge[] };
 export type ClaudeSteps = Record<string, ClaudeStep>;
 
 const isCall = (block: Block): boolean =>
@@ -14,13 +15,16 @@ export function withClaudeStep(
   extraContent: unknown,
   partial?: string,
 ): ClaudeSteps | undefined {
-  const blocks = (extraContent as { anthropic?: { content?: Block[] } } | undefined)?.anthropic?.content;
+  const native = (extraContent as { anthropic?: { content?: Block[]; nudges?: Nudge[] } } | undefined)?.anthropic;
+  const blocks = native?.content;
   if (!Array.isArray(blocks)) return steps;
+  const nudges = native?.nudges;
   const first = blocks.find(isCall);
-  if (!first || (!partial && blocks.every(isCall))) return steps;
+  if (!first || (!partial && !nudges?.length && blocks.every(isCall))) return steps;
   // The backend fills in a call's arguments from its card.
   const kept = blocks.map((block) => (isCall(block) ? { type: block.type, id: block.id } : block));
-  return { ...steps, [first.id as string]: partial ? { blocks: kept, partial } : kept };
+  const step = partial || nudges?.length ? { blocks: kept, partial, nudges } : kept;
+  return { ...steps, [first.id as string]: step };
 }
 
 export function claudeStepFor(metadata: unknown, callIds: string[]): ClaudeStep | undefined {

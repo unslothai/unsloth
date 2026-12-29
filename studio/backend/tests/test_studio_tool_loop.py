@@ -1773,6 +1773,45 @@ def test_a_stalled_model_is_nudged_to_act(executed):
     assert second[1]["content"] == "I'll search for that now."
 
 
+def test_claude_tool_step_carries_the_nudged_turn(executed):
+    text = "I'll search for that now."
+    blocks = [{"type": "text", "text": text}]
+    call = {"type": "tool_use", "id": "c1", "name": "web_search", "input": {}}
+    transport = FakeTransport(
+        [
+            [_sse({"content": text, "extra_content": {"anthropic": {"content": blocks}}}), _DONE],
+            [
+                _sse({"extra_content": {"anthropic": {"content": [call]}}}),
+                _sse(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c1",
+                                "function": {"name": "web_search", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"content": "answer"}), _DONE],
+        ]
+    )
+    lines = _run(transport, nudge_tool_calls = True)
+    prompt = transport.requests[1]["messages"][-1]["content"]
+    step = next(
+        json.loads(line[6:])["choices"][0]["delta"]["extra_content"]["anthropic"]
+        for line in lines
+        if '"tool_use"' in line
+    )
+    assert step == {
+        "content": [call],
+        "nudges": [{"blocks": blocks, "text": text, "prompt": prompt}],
+    }
+
+
 def test_a_stall_after_a_tool_is_replayed_too(executed):
     stall = "Let me check the second page."
     transport = FakeTransport(

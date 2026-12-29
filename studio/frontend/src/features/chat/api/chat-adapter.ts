@@ -1692,7 +1692,7 @@ function serializeGeminiContinuationTurns(
   return messages;
 }
 
-function stripContinuationVisiblePrefix(
+function stripGeminiContinuationVisiblePrefix(
   messages: SerializedMessage[],
   visiblePrefix: string,
 ): void {
@@ -1733,7 +1733,7 @@ function expandGeminiContinuationReplay(
   );
   if (!replay) return serialized;
   if (replay.stripVisiblePrefix) {
-    stripContinuationVisiblePrefix(serialized, replay.visiblePrefix);
+    stripGeminiContinuationVisiblePrefix(serialized, replay.visiblePrefix);
   }
   return [
     ...serializeGeminiContinuationTurns(replay.turns, true),
@@ -1846,11 +1846,21 @@ function serializeAssistantReplayMessages(
       );
       if (claudeStep) {
         if (!Array.isArray(claudeStep)) {
-          messages.push(
-            { role: "assistant", content: claudeStep.partial },
-            { role: "user", content: CONTINUE_INSTRUCTION },
-          );
-          stripContinuationVisiblePrefix([assistantMessage], claudeStep.partial);
+          if (claudeStep.partial) {
+            messages.push(
+              { role: "assistant", content: claudeStep.partial },
+              { role: "user", content: CONTINUE_INSTRUCTION },
+            );
+          }
+          for (const { text, blocks, prompt } of claudeStep.nudges ?? []) {
+            messages.push(
+              { role: "assistant", content: text, extra_content: { anthropic: { content: blocks } } },
+              { role: "user", content: prompt },
+            );
+          }
+          assistantMessage.content = claudeStep.blocks
+            .filter((block) => block.type === "text")
+            .map((block) => block.text).join("") || null;
         }
         assistantMessage.extra_content = {
           ...(assistantMessage.extra_content as object | undefined),
