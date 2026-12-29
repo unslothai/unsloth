@@ -61,3 +61,32 @@ def test_dynamo_does_not_split_graphs_at_ddp_buckets(ranks):
         assert ranks[rank]["peft"]["optimize_ddp"] is False
         assert ranks[rank]["full"]["optimize_ddp"] is False
         assert ranks[rank]["graph_split"]["optimize_ddp"] is True
+
+
+def test_new_trainer_reduces_a_reactivated_adapter(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    peft = pytest.importorskip("peft")
+    monkeypatch.delenv("UNSLOTH_DDP_SYNC_FROZEN", raising = False)
+    defaults = worker.load_defaults()
+    config = peft.LoraConfig(r = 2, target_modules = ["1"])
+    model = peft.get_peft_model(worker.build(0, False), config)
+    model.add_adapter("other", config)
+    # A pre-existing exclusion is not ours, even if its parameter becomes trainable.
+    keep = "base_model.model.0.weight"
+    model._ddp_params_and_buffers_to_ignore = [keep]
+    accelerator = SimpleNamespace(ddp_handler = None)
+    monkeypatch.setattr(torch._dynamo.config, "optimize_ddp", False)
+    for adapter in ("default", "other", "default"):
+        model.set_adapter(adapter)
+        model.get_parameter(keep).requires_grad_(adapter == "other")
+        defaults._prepare_ddp_handler(accelerator, model)
+        ignored = set(model._ddp_params_and_buffers_to_ignore)
+        assert keep in ignored
+        for name, p in model.named_parameters():
+            if ".lora_" in name:
+                assert (name in ignored) == (not p.requires_grad)
+                if p.requires_grad:
+                    assert not getattr(p, "_ddp_ignored", False)

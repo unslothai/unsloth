@@ -447,6 +447,22 @@ def _exclude_towers_from_ddp(model):
     return True
 
 
+def _restore_trainable_ddp_params(model):
+    # A later Trainer can activate a previously frozen adapter. Only undo our frozen exclusions.
+    frozen = vars(model).get("_unsloth_ddp_frozen_names")
+    if not frozen:
+        return
+    active = {n: p for n, p in model.named_parameters() if p.requires_grad and n in frozen}
+    if not active:
+        return
+    ignored = getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ()
+    model._ddp_params_and_buffers_to_ignore = [n for n in ignored if n not in active]
+    frozen.difference_update(active)
+    for p in active.values():
+        if hasattr(p, "_ddp_ignored"):
+            del p._ddp_ignored
+
+
 def _exclude_frozen_from_ddp(model):
     """DDP broadcast buckets every param (2nd copy, OOM on T4); skip frozen LoRA (no gradient)."""
     if os.environ.get("UNSLOTH_DDP_SYNC_FROZEN", "0") == "1":
@@ -463,6 +479,7 @@ def _exclude_frozen_from_ddp(model):
     from torch.nn.parallel import DistributedDataParallel
 
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
+    vars(model).setdefault("_unsloth_ddp_frozen_names", set()).update(added)
     return len(added)
 
 
@@ -790,6 +807,7 @@ def _prepare_ddp_handler(
         handler = DistributedDataParallelKwargs()
     if not isinstance(handler, DistributedDataParallelKwargs):
         return
+    _restore_trainable_ddp_params(model)
     if not handler.find_unused_parameters:
         _exclude_towers_from_ddp(model)
     _exclude_frozen_from_ddp(model)
