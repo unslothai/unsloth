@@ -431,7 +431,7 @@ def arm(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> None:
     except RuntimeError as exc:  # also StepSplitError and an out-of-memory error
         why = f"{type(exc).__name__}: {str(exc)[:200]}"
         _give_up(pipe)
-        media_load_ids.forget_key("diffusion")
+        media_load_ids.forget_key("diffusion")  # so Load again tries the second card again
     split = pipe._unsloth_h3_split if why is None else None
     times, key = _times(pipe), _key(jobs)
     if (
