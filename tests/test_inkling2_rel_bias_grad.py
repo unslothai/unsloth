@@ -100,9 +100,7 @@ def test_rel_bias_grad_large_offsets_int64():
     )
     o[4, :, :rows] = torch.randn((H, rows, D), device = "cuda", dtype = dtype, generator = gen)
     do[4, :, :rows] = torch.randn((H, rows, D), device = "cuda", dtype = dtype, generator = gen)
-    dlse[4, :, :rows] = torch.randn(
-        (H, rows), device = "cuda", dtype = torch.float32, generator = gen
-    )
+    dlse[4, :, :rows] = torch.randn((H, rows), device = "cuda", dtype = torch.float32, generator = gen)
 
     drel = kernels.rel_bias_grad(q, k, v, rel, lse, o, do, dlse, None, scale)
     torch.cuda.synchronize()
