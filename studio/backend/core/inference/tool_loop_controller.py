@@ -1086,7 +1086,9 @@ def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
         if not isinstance(content, str):
             continue
         if message.get("name") in _SOURCE_MAP_TOOLS and "\n__RAG_SOURCES__:" in content:
-            content = _strip_rag_sources_sentinel(content)
+            content = _strip_rag_sources_sentinel(
+                content, check_documents = message["name"] == "search_knowledge_base"
+            )
         extra = message.get("extra_content")
         suffix = extra.get(TOOL_MODEL_SUFFIX_KEY) if isinstance(extra, dict) else None
         suffix = suffix if isinstance(suffix, str) else ""
@@ -1182,7 +1184,56 @@ def _strip_images_sentinel(result: str) -> str:
     return result if cut == -1 else result[:cut].rstrip()
 
 
-def _strip_rag_sources_sentinel(result: str) -> str:
+_REPLAY_CHUNK = re.compile(r'^<chunk id="(\d{1,6})" source=.*?\n</chunk>(?:\n\n)?', re.M | re.S)
+
+
+def _without_removed_sources(text: str, sources: list) -> str:
+    """Only on replay. Keep the original text and numbering for documents still present."""
+    from contextlib import closing
+    from storage import rag_db
+
+    documents = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            return text
+        number, document = source.get("citationId"), source.get("documentId")
+        if type(number) is not int or number in documents:
+            return text
+        if not isinstance(document, str) or not document:
+            return text
+        documents[number] = document
+    ids = set(documents.values())
+    if not ids:
+        return text
+    try:
+        with closing(rag_db.get_metadata_connection()) as conn:
+            rows = conn.execute(
+                "SELECT id FROM documents WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(ids)),),
+            )
+            present = {row[0] for row in rows}
+    except Exception:
+        # A missing index or a failed lookup is not evidence that a source was removed.
+        return text
+    if present == ids:
+        return text
+    removed = {number for number, doc in documents.items() if doc not in present}
+    kept = _REPLAY_CHUNK.sub(lambda m: "" if int(m[1]) in removed else m[0], text)
+    if kept == text:
+        return text
+    first = _REPLAY_CHUNK.search(kept)
+    if not first:
+        return "This source was removed."
+
+    # The citation example should name a surviving passage too.
+    from core.rag.citation_numbers import CITE_REMINDER, cite_reminder
+    reminder = cite_reminder(sources)
+    if reminder and kept.endswith(reminder):
+        return kept.removesuffix(reminder).rstrip() + CITE_REMINDER.format(example = first[1])
+    return kept
+
+
+def _strip_rag_sources_sentinel(result: str, *, check_documents: bool = False) -> str:
     """Size is deliberately unbounded: the gate on the emitting tools keeps MCP text out."""
     head, sep, payload = result.rpartition("\n__RAG_SOURCES__:")
     if not sep:
@@ -1193,7 +1244,7 @@ def _strip_rag_sources_sentinel(result: str) -> str:
         return result
     if not isinstance(sources, list):
         return result
-    return head.rstrip()
+    return _without_removed_sources(head.rstrip(), sources) if check_documents else head.rstrip()
 
 
 # Only these emit the file envelope; an MCP tool or fetched page ending in __FILES__ is content.

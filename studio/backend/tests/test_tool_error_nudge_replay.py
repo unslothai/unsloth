@@ -241,3 +241,36 @@ def test_the_note_under_the_last_refusal_of_a_picture_is_replayed(envelope):
     replayed = restore_replayed_tool_results([_saved(completion)])
     assert replayed == [{**seen, "content": seen["content"] + envelope}]
     assert restore_replayed_tool_results(replayed) == replayed
+
+
+def test_replayed_knowledge_search_omits_only_removed_sources(monkeypatch, tmp_path):
+    import json
+    import sqlite3
+    from storage import rag_db
+
+    path = tmp_path / "documents.db"
+    monkeypatch.setattr(rag_db, "get_metadata_connection", lambda: sqlite3.connect(path))
+    blocks = [f'<chunk id="{i}" source="file">\npassage {i}\n</chunk>' for i in (1, 2)]
+    from core.rag.citation_numbers import CITE_REMINDER
+    body = "\n\n".join(blocks) + CITE_REMINDER.format(example = 1)
+    sources = [{"citationId": i, "documentId": str(i)} for i in (1, 2)]
+    raw = body + "\n__RAG_SOURCES__:" + json.dumps(sources)
+    message = {"role": "tool", "tool_call_id": "c", "name": "search_knowledge_base", "content": raw}
+
+    def replay(**changes):
+        return restore_replayed_tool_results([{**message, **changes}])[0]["content"]
+
+    assert replay() == body  # Lookup failed.
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE documents (id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO documents VALUES ('1'), ('2')")
+        conn.commit()
+        assert replay() == body
+        conn.execute("DELETE FROM documents WHERE id = '1'")
+        conn.commit()
+        assert replay() == blocks[1] + CITE_REMINDER.format(example = 2)
+        assert replay(name = "search_conversation") == body
+        assert replay(content = body) == body
+        conn.execute("DELETE FROM documents")
+    assert replay() == "This source was removed."
+    assert message["content"] == raw
