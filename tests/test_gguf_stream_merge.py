@@ -176,6 +176,7 @@ def _write_gguf(
     shard = None,
     types = None,
     experts = False,
+    scales = (),
 ):
     gguf = pytest.importorskip("gguf")
     types = types or _TYPES
@@ -214,6 +215,8 @@ def _write_gguf(
             blocks = rq.quantize_rows(torch.zeros(rows, cols), ref.GGML_TYPE_IDS[type_name])
         add_tensor(name, blocks.numpy(), raw_dtype = t)
 
+    for name in scales:
+        add_tensor(name, np.array([2.0], dtype = np.float32))
     if experts:
         quantized("blk.0.ffn_gate_exps.weight", _FFN, _HIDDEN, "Q4_K", 3)
     quantized("token_embd.weight", _VOCAB, _HIDDEN, "Q8_0", 1)
@@ -1284,6 +1287,50 @@ def test_gemma4_moe_router_lora_merges_into_the_gguf(tmp_path):
         with model.disable_adapter():
             plain = model(input_ids = ids).logits
     _assert_keeps_the_lora(got, wanted, plain)
+
+
+def test_a_real_weight_scale_still_takes_the_16bit_route(tmp_path):
+    """The load folds `.scale` into the weight, so a direct merge would apply it twice."""
+    llama = _packed_lora(tmp_path, scales = ("blk.0.ffn_gate.scale",))
+    plan, reason = sm.plan_stream_merge(llama, None, "q4_k_m")
+    assert plan is None and reason == "blk.0.ffn_gate.weight carries a weight scale"
+
+    _skip_unless_packed_experts()
+    peft = pytest.importorskip("peft")
+    from tests import test_gguf_packed_gemma4 as tg4
+
+    tg4._skip_unless_supported()
+    config, _, tensors = tg4._build("moe")
+    tensors["blk.0.ffn_up.scale"] = ("F32", torch.tensor([2.0]))
+    (tmp_path / "gemma4").mkdir()
+    path = tg4._write(
+        tmp_path / "gemma4" / "gemma4.gguf",
+        tg4._metadata(config, "moe") | {"general.file_type": ("u32", 15)},
+        tensors,
+    )
+    model = peft.get_peft_model(
+        tg4._gguf_load(path), peft.LoraConfig(r = 4, target_modules = "all-linear")
+    )
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is None and reason == "blk.0.ffn_up.weight carries a weight scale"
+
+
+def test_only_gemma4_router_scales_are_exempt():
+    archs = pytest.importorskip("unsloth.models.gguf_packed_archs", reason = "needs transformers 5")
+    stems = [f"blk.0.{leaf}" for leaf in ("attn_q", "ffn_up", "ffn_gate_inp", "ffn_down_exps")]
+    known = set(archs.GGUF_ARCH_PARAMETER_SCALES) | {
+        "llama",
+        "qwen3moe",
+        "qwen4exp",
+        "gpt-oss",
+        None,
+    }
+    for arch in known:
+        scales = gp._arch_parameter_scales(arch)
+        exempt = {s for s in stems if not sm._has_weight_scale(s, {f"{s}.scale"}, scales)}
+        assert exempt == (set(stems[2:]) if arch == "gemma4" else set()), arch
+        assert all(sm._has_weight_scale(s, {f"{s}.input_scale"}, scales) for s in stems), arch
+        assert not any(sm._has_weight_scale(s, {f"{s}.weight"}, scales) for s in stems), arch
 
 
 def test_split_source_streams_to_the_unsplit_result(tmp_path):
