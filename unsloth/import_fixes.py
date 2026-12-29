@@ -9641,7 +9641,8 @@ def check_vllm_torch_sm100_compatibility():
     try:
         import torch
 
-        if not torch.cuda.is_available():
+        # ROCm capabilities are gfx versions: RDNA2 (gfx103x) reads as (10, 3), which matches SM100.
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return
 
         has_sm100 = False
@@ -9685,7 +9686,7 @@ def fix_vllm_pdl_blackwell():
     try:
         import torch
 
-        if not torch.cuda.is_available():
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return
 
         has_sm100 = False
@@ -9804,7 +9805,7 @@ def _sdpa_cudnn_d256_sm100_devices():
     try:
         import torch
 
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return frozenset()
         try:
             cudnn_version = torch.backends.cudnn.version()
@@ -10034,7 +10035,7 @@ def _sdpa_cudnn_known_bad_devices():
     try:
         import torch
 
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return frozenset(), frozenset()
         cudnn_version = torch.backends.cudnn.version()
         capabilities = [

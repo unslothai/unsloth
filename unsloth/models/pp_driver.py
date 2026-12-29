@@ -1243,6 +1243,7 @@ class PipelineDriver:
 
     def generate(self, *args, **kwargs):
         from transformers import GenerationMixin
+        from ..utils.packing import allow_overlength
 
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
@@ -1266,6 +1267,7 @@ class PipelineDriver:
         kind, dtype = self.stage.device.type, self.stage.activation_dtype
         try:
             with (
+                allow_overlength(inner),
                 torch.no_grad(),
                 torch.autocast(
                     kind,

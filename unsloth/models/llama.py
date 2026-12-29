@@ -27,6 +27,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import set_processor_padding_side
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -132,6 +133,7 @@ from ..utils.packing import (
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
+from ..utils.packing import allow_overlength as _allow_overlength
 from ..utils.attention_dispatch import (
     AttentionConfig,
     AttentionContext,
@@ -195,7 +197,7 @@ from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
 from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
 from ..kernels.fp8 import _FP8_ADD_MIN_WIDTH
-from ..kernels.rope_embedding import decode_rope_inplace
+from ..kernels.rope_embedding import decode_rope_inplace, sequence_rope_tables
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
     fast_add_rms_layernorm_inference_ok,
@@ -1401,7 +1403,14 @@ def LlamaAttention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
-    if position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
+    rope_position_ids = position_ids
+    if rope_position_ids is None and seq_info is not None:
+        rope_position_ids = kwargs.get("position_ids")
+
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
         cos, sin = position_embeddings
     else:
         rotary_emb = self.rotary_emb
@@ -1409,10 +1418,6 @@ def LlamaAttention_fast_forward(
         cos, sin = rotary_emb.get_cached(rope_seq_len, Q.device.index)
         cos = cos.to(device = Q.device, dtype = Q.dtype)
         sin = sin.to(device = Q.device, dtype = Q.dtype)
-
-    rope_position_ids = position_ids
-    if rope_position_ids is None and seq_info is not None:
-        rope_position_ids = kwargs.get("position_ids")
 
     Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
 
@@ -1721,8 +1726,8 @@ def LlamaModel_fast_forward(
         and longest_known_row(kwargs, seq_length) > self.max_seq_length
     ):
         logger.warning_once(
-            f"Unsloth: scoring rows longer than max_seq_length = {self.max_seq_length}. "
-            "They are scored whole, which takes more GPU memory than rows that fit. "
+            f"Unsloth: some rows are longer than max_seq_length = {self.max_seq_length}. "
+            "They are read whole, which takes more GPU memory than rows that fit. "
             "If it runs out, lower the completion length or shorten the prompts."
         )
     if hasattr(self, "max_seq_length") and not allow_overlength:
@@ -3589,7 +3594,8 @@ def unsloth_fast_generate(self, *args, **kwargs):
     )
 
     # Decided once per call so the prefill and every decode step agree.
-    with _decode_graphs.generate_scope():
+    # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
+    with _decode_graphs.generate_scope(self), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
         if graphs and not _decode_graphs.default_covers(self):
@@ -6574,6 +6580,7 @@ class FastLlamaModel:
         restore_fp8_lora_for_inference(model, keep_if_short = True)
         # Training's NF4 dequant cache (kernels/dequant_cache.py) would hold memory generation may need.
         from ..kernels.dequant_cache import clear_dequant_cache
+        from .vision import _generation_padding_side
 
         clear_dequant_cache()
         invalidate_lora_casts()
@@ -6585,6 +6592,9 @@ class FastLlamaModel:
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "left"
+                set_processor_padding_side(
+                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
+                )
             m._flag_for_generation = True
 
         m = model
@@ -6638,6 +6648,7 @@ class FastLlamaModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "right"
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.

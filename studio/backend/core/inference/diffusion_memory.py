@@ -5002,8 +5002,10 @@ def refine_memory_plan_for_components(
     plan: MemoryPlan,
     *,
     headroom_mib: int = 0,
+    sizes_mib: Optional[dict[str, int]] = None,
 ) -> MemoryPlan:
-    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check."""
+    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check.
+    sizes_mib: each named component's size once quantised, replacing its measured size."""
     if plan.offload_policy != OFFLOAD_MODEL:
         return plan
     budget = plan.estimates.get("safe_device_budget_mib")
@@ -5038,6 +5040,7 @@ def refine_memory_plan_for_components(
             if not isinstance(component, torch.nn.Module):
                 continue
             sizes[str(name)] = (_module_storage_bytes(component, set()) + mib - 1) // mib
+        sizes.update({n: int(m) for n, m in (sizes_mib or {}).items() if n in sizes})
     except Exception:  # noqa: BLE001 - runtime measurement is an optional refinement
         return plan
 
@@ -14359,7 +14362,13 @@ def _apply_streaming_offload(
             dit_pin_mib += _first_render_reserve_mib(pipe)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
-                dit_pin_mib, leaf_mib, logger, device = onload
+                dit_pin_mib,
+                leaf_mib,
+                logger,
+                device = onload,
+                reclaimable_mib = _host_int8_mib(dits)
+                if getattr(pipe, _HOST_INT8_ATTR, False)
+                else 0,
             )
         late_prefix = (
             defer
