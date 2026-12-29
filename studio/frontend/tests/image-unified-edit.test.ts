@@ -179,7 +179,7 @@ test("an edit's Match Image 1 size seeds from the family's edit resolution, not 
 });
 
 type EditingStatus = NonNullable<Parameters<typeof smallEditStart>[0]>;
-const onProcessor = (family: string, editResolution: number | null = null, small = true): EditingStatus => ({
+const onProcessor = (family: string, editResolution: number | null = 512, small = true): EditingStatus => ({
   loaded: true,
   device: "cpu",
   family,
@@ -187,24 +187,28 @@ const onProcessor = (family: string, editResolution: number | null = null, small
   conditioning: { edit_output_resolution: editResolution } as EditingStatus["conditioning"],
 });
 
-test("on the processor a klein edit starts at 512, Qwen-Image-2.1 keeps its edit size, a card keeps 1024", () => {
-  const start = (status: EditingStatus, side = 2752) =>
-    seedMatchResolution(smallEditStart(status) ?? 1024, status.conditioning?.edit_output_resolution, side);
+test("on the processor an edit starts at 512, on a card at the model's own edit size", () => {
+  const start = (status: EditingStatus) =>
+    seedMatchResolution(smallEditStart(status) ?? 1024, status.conditioning?.edit_output_resolution, 2752);
+  const onCard = (family: string, editResolution: number | null) => ({
+    ...onProcessor(family, editResolution, false),
+    device: "cuda",
+  });
   assert.equal(start(onProcessor("flux.3-klein")), 512);
-  assert.equal(start(onProcessor("qwen-image-2.1", 2048)), 2048);
+  assert.equal(start(onProcessor("qwen-image-2.1")), 512);
   assert.equal(start(onProcessor("qwen-image-edit", null, false)), 1024);
-  assert.equal(start({ ...onProcessor("flux.3-klein", null, false), device: "cuda" }), 1024);
-  assert.equal(smallEditStart(onProcessor("minimax-h3-image")), null);
+  assert.equal(start(onCard("flux.3-klein", null)), 1024);
+  assert.equal(start(onCard("qwen-image-2.1", 2048)), 2048);
+  assert.equal(smallEditStart(onProcessor("minimax-h3-image", null)), null);
 });
 
 test("the page says before the run how long an edit takes, only on the processor", () => {
   const note = (status: EditingStatus, width: number, height: number) => processorEditNote(status, { width, height });
   assert.match(note(onProcessor("flux.3-klein"), 448, 576)?.title ?? "", /start small, at about 512 px/);
-  const large = note(onProcessor("flux.3-klein"), 1024, 1024);
-  assert.match(large?.title ?? "", /very long/);
-  assert.match(large?.description ?? "", /1024x1024\. A smaller picture is much quicker/);
-  for (const status of [onProcessor("qwen-image-2.1", 2048), onProcessor("minimax-h3-image")])
-    assert.match(note(status, 2048, 2048)?.description ?? "", /can take hours/);
+  assert.match(note(onProcessor("flux.3-klein"), 1024, 1024)?.description ?? "", /At 1024x1024 an edit takes roughly 6 times/);
+  assert.match(note(onProcessor("qwen-image-2.1"), 2048, 2048)?.description ?? "", /roughly 37 times .* more memory/);
+  assert.match(note(onProcessor("minimax-h3-image", null), 2048, 2048)?.description ?? "", /can take hours/);
+  assert.match(note(onProcessor("qwen-image-edit", null, false), 1024, 1024)?.description ?? "", /smaller picture is much quicker/);
   assert.equal(note({ ...onProcessor("flux.3-klein"), device: "cuda" }, 1024, 1024), null);
   assert.equal(note({ ...onProcessor("flux.3-klein"), loaded: false }, 512, 512), null);
 });

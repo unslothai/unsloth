@@ -143,9 +143,11 @@ def _answer(app, **body):
 
 
 def _matched(repo, shape = PORTRAIT):
-    """The photo's shape at about 1 MP, or at 512 px for FLUX.3 klein, on the grid of the model."""
-    if detect_family(repo).name == "flux.3-klein":  # both backends here draw on the processor
-        return {PORTRAIT: (384, 688), LANDSCAPE: (624, 416)}[shape]
+    """The photo's shape at about 1 MP, or at 512 px where that was checked, on the grid of the model."""
+    # Both backends here draw on the processor.
+    small = {"flux.3-klein": (384, 688, 624, 416), "qwen-image-2.1": (384, 672, 640, 416)}
+    if sides := small.get(detect_family(repo).name):
+        return sides[:2] if shape is PORTRAIT else sides[2:]
     if detect_family(repo).dimension_multiple == 32:
         return {PORTRAIT: (768, 1376), LANDSCAPE: (1248, 832)}[shape]
     return {PORTRAIT: (768, 1360), LANDSCAPE: (1248, 832)}[shape]
@@ -176,6 +178,18 @@ def test_a_klein_edit_starts_small_only_on_the_processor(
     assert _answer(app, init_image = _photo(PORTRAIT), workflow = workflow) == (expected, workflow)
 
 
+@pytest.mark.parametrize(
+    "family, on_card",
+    [("flux.3-klein", None), ("qwen-image-2.1", 2048), ("minimax-h3-image", None)],
+)
+def test_the_status_names_the_small_edit_size_on_the_processor(tmp_path, family, on_card):
+    backend = _native(tmp_path, NATIVE[family])
+    small = None if family == "minimax-h3-image" else 512
+    assert backend.status()["conditioning"]["edit_output_resolution"] == small
+    backend._state = dataclasses.replace(backend._state, device = "vulkan")
+    assert backend.status()["conditioning"]["edit_output_resolution"] == on_card
+
+
 def test_the_switch_keeps_the_usual_edit_size(monkeypatch, studio, tmp_path):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_START_SIZE", "0")
     app = studio(_native(tmp_path, NATIVE["flux.3-klein"]))
@@ -189,7 +203,7 @@ def test_an_edit_asked_for_in_chat_starts_small_too():
         return tuple(_shape_of(_photo((1024, 1024)), {"family": family, "device": device}).values())
 
     assert shape("flux.3-klein", "cpu") == (512, 512)
-    assert shape("flux.3-klein", "cuda") == shape("qwen-image-2.1", "cpu") == (1024, 1024)
+    assert shape("flux.3-klein", "cuda") == shape("flux.2-klein", "cpu") == (1024, 1024)
 
 
 def test_ideogram_edit_without_a_size_returns_the_photos_own_size(studio, fake_runtime, tmp_path):

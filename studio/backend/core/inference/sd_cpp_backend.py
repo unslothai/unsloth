@@ -7732,7 +7732,7 @@ class SdCppDiffusionBackend:
                     workflows.append("edit")
             if self._native_redraw_ready(state, cached = True):
                 workflows += ["img2img", "upscale", "inpaint", "outpaint"]
-        conditioning = conditioning_capabilities(state.family, workflows)
+        conditioning = conditioning_capabilities(state.family, workflows, state.device)
         # No reference detail natively: sd.cpp sizes inputs to the output area.
         conditioning["reference_resolutions"] = []
         full_fidelity = self._native_reference_fidelity(state)

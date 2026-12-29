@@ -186,15 +186,17 @@ def cpu_start_size(family_name: Optional[str], device: Optional[str]) -> Optiona
 
 
 # Families whose 512 px edits were looked at and follow the instruction.
-_CPU_SMALL_EDIT_FAMILIES = frozenset({"flux.3-klein"})
+_CPU_SMALL_EDIT_FAMILIES = frozenset({"flux.3-klein", "qwen-image-2.1"})
+
+
+def _small_edit_side(family_name: Optional[str], device: Optional[str]) -> Optional[int]:
+    small = cpu_start_size(family_name, device)
+    return small["width"] if small and family_name in _CPU_SMALL_EDIT_FAMILIES else None
 
 
 def edit_start_side(family_name: Optional[str], device: Optional[str]) -> int:
     """The square an edit without a size takes its area from."""
-    small = cpu_start_size(family_name, device)
-    if small is None or family_name not in _CPU_SMALL_EDIT_FAMILIES:
-        return REFERENCE_OUTPUT_SIDE
-    return small["width"]
+    return _small_edit_side(family_name, device) or REFERENCE_OUTPUT_SIDE
 
 
 def default_txt2img_size(status: dict) -> Optional[tuple[int, int]]:
@@ -413,7 +415,11 @@ def edit_takes_extra_images(fam: Any) -> bool:
     )
 
 
-def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, Any]:
+def conditioning_capabilities(
+    fam: Any,
+    workflows: Sequence[str],
+    device: Optional[str] = None,
+) -> dict[str, Any]:
     localized = bool(getattr(fam, "unified_edit", False)) and "edit" in workflows
     unified = localized or (
         bool(getattr(fam, "reference_edit", False) or getattr(fam, "edit_output_size", False))
@@ -428,7 +434,8 @@ def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, A
         "max_output_side": int(getattr(fam, "max_output_side", 2048) or 2048),
         "max_output_pixels": int(getattr(fam, "max_output_pixels", 2048 * 2048) or 2048 * 2048),
         "reference_resolutions": list(getattr(fam, "reference_resolutions", ()) or ()),
-        "edit_output_resolution": getattr(fam, "edit_output_resolution", None),
+        "edit_output_resolution": _small_edit_side(getattr(fam, "name", None), device)
+        or getattr(fam, "edit_output_resolution", None),
         "unified_edit": unified,
         "multi_image_edit": edit_takes_extra_images(fam) and "edit" in workflows,
         "localized_edit_modes": list(LOCALIZED_EDIT_MODES) if localized else [],
