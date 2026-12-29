@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { DiffusionDownloadPlan, DiffusionLoadRequest } from "../src/features/images/api.ts";
 import type {
   ImageDownloadChoice,
@@ -30,10 +30,25 @@ const cached = { reused_text_encoder: "fp8" } as const;
 
 // Execute the page callback with a fake backend, staged-download manager and dialog.
 const source = readSrc("features/images/images-page.tsx");
-const callback = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("const loadOrStageRef"));
-const { outputText } = ts.transpileModule(callback + "\nreturn loadOrStage;", {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-});
+const outputText = callbackBody("loadOrStage");
+
+// Only the function handed to useCallback: its dependency list may name callbacks these tests never reach.
+function callbackBody(name: string) {
+  const tree = ts.createSourceFile("images-page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let callback = "";
+  function find(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === name
+      && node.initializer && ts.isCallExpression(node.initializer)) {
+      callback = node.initializer.arguments[0].getText(tree);
+    }
+    ts.forEachChild(node, find);
+  }
+  find(tree);
+  assert.ok(callback, `${name} is no longer a callback of the Images page`);
+  return ts.transpileModule("return " + callback, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+}
 
 function setup(
   plan: Partial<DiffusionDownloadPlan>,
@@ -52,11 +67,11 @@ function setup(
   const staged: ImageDownloadPlan["entries"][] = [];
   const errors: string[] = [];
   const notifications: string[] = [];
+  const refusals: unknown[] = [];
   const pendingStagedLoad = { current: null as { advanced: Settings } | null };
   const pickGuard = createPickGuard();
   const noOp = () => {};
   const scope = {
-    useCallback: (fn: unknown) => fn,
     modelSelectionAction: options.downloadOnly ? "download" : "load",
     oversizedLoadOnce: { current: false },
     pendingConsent: { current: null },
@@ -74,6 +89,7 @@ function setup(
     pickReleasedWhileNewest,
     offerLoadAnyway: noOp,
     dismissLoadAnyway: noOp,
+    dropRefusedLoras: (error: unknown) => refusals.push(error),
     revertPick: noOp,
     pickToast: {
       dismiss: (id?: string) => { if (id) notifications.push("dismiss"); },
@@ -87,7 +103,7 @@ function setup(
     sendsEngine: () => true,
     engineFor: () => "auto",
     downloadRepoIdFor: () => repo,
-    IMAGE_CATALOG: [],
+    currentMediaCatalog: () => ({ image: [] }),
     withSettledVramBudget: (run: () => unknown) => run(),
     requestDownloadPlan: async (_repo: string, _opts: unknown, advanced: Settings) => {
       targets.push(_repo);
@@ -119,7 +135,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, targets, prompts, staged, errors, notifications, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -168,7 +184,10 @@ test("cancelling a cached or new model's companion download starts neither a job
 test("a later pick retires an unanswered prompt even if the old dialog returns acceptance", async () => {
   let finish!: (choice: ImageDownloadChoice) => void;
   const flow = setup({ entries: [companion] }, {
-    choose: () => new Promise((resolve) => { finish = resolve; }),
+    choose: (asked) =>
+      asked.model === repo
+        ? new Promise((resolve) => { finish = resolve; })
+        : Promise.resolve({ ...asked, upgrade: false }),
   });
   const old = flow.run(repo, gguf, "hub", flow.pickGuard.claim());
   await new Promise((resolve) => setImmediate(resolve));
@@ -181,7 +200,7 @@ test("a later pick retires an unanswered prompt even if the old dialog returns a
   await old;
   assert.deepEqual(flow.notifications, notifications);
   assert.equal(flow.staged.length, 1);
-  assert.equal(flow.prompts.length, 1);
+  assert.deepEqual(flow.prompts.map((p) => p.model), [repo, "other/repo"]);
 });
 
 test("explicit encoder or native picks keep their settings and never offer an upgrade", async () => {
@@ -195,13 +214,22 @@ test("explicit encoder or native picks keep their settings and never offer an up
   }
 });
 
-test("Download only and model-only plans keep their existing single-step behavior", async () => {
-  for (const flow of [setup({ entries: [companion] }, { downloadOnly: true }), setup({ entries: [checkpoint] })]) {
-    await flow.run(repo, gguf);
-    assert.equal(flow.prompts.length, 0);
-    assert.equal(flow.staged.length, 1);
-    assert.equal(flow.loads.length, 0);
-  }
+test("Download only keeps its single step, since it was picked to download", async () => {
+  const flow = setup({ entries: [companion] }, { downloadOnly: true });
+  await flow.run(repo, gguf);
+  assert.equal(flow.prompts.length, 0);
+  assert.equal(flow.staged.length, 1);
+  assert.equal(flow.loads.length, 0);
+});
+
+test("a model that needs no companion files still asks before it downloads", async () => {
+  const refused = setup({ entries: [checkpoint] }, { choose: async () => null });
+  assert.equal(await refused.run(repo, gguf), false);
+  assert.deepEqual(refused.prompts[0].entries.map((e) => e.bytes), [checkpoint.bytes]);
+  assert.equal(refused.staged.length, 0);
+  const accepted = setup({ entries: [checkpoint] });
+  await accepted.run(repo, gguf);
+  assert.equal(accepted.staged.length, 1);
 });
 
 test("local GGUFs can require companions, while local pipelines load directly", async () => {
@@ -237,6 +265,18 @@ test("empty, incomplete or unavailable plans may only try cached files, includin
   }
 });
 
+test("a refused Download only plan passes its error on, so a refused LoRA selection can be cleared", async () => {
+  const refused = setup({}, { downloadOnly: true, planError: true });
+  assert.equal(await refused.run(repo, gguf), true);
+  assert.deepEqual(refused.refusals.map((error) => (error as Error).message), ["Hub unavailable"]);
+  assert.equal(refused.errors.length, 1);
+  assert.equal(refused.loads.length, 0);
+  // A load that falls back to cached files keeps the selection: the load itself decides.
+  const cachedLoad = setup({}, { planError: true });
+  await cachedLoad.run(repo, gguf);
+  assert.deepEqual(cachedLoad.refusals, []);
+});
+
 test("a pinned local pipeline never offers the logical Hub encoder", async () => {
   const flow = setup({ ...cached, entries: [checkpoint] });
   await flow.run("/cache/snapshot", { kind: "pipeline", displayRepoId: repo });
@@ -265,26 +305,8 @@ test("leaving Images during an INT8 lookup prevents the late result from staging
   assert.equal(flow.pendingStagedLoad.current, null);
 });
 
-function reloadCallback() {
-  const tree = ts.createSourceFile("images-page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let loader = "";
-  function find(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "handleLoad"
-      && node.initializer && ts.isCallExpression(node.initializer)) {
-      loader = node.initializer.arguments[0].getText(tree);
-    }
-    ts.forEachChild(node, find);
-  }
-  find(tree);
-  assert.ok(loader);
-  const body = ts.transpileModule("return " + loader, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  return body;
-}
-
 test("an Auto LoRA reload replans dense weights before a cache-only load", async () => {
-  const body = reloadCallback();
+  const body = callbackBody("handleLoad");
   const advanced = { loras: [{ id: "style", weight: 0.5 }] };
   const dense = { ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] };
   for (const accept of [false, true]) {
@@ -316,7 +338,7 @@ test("an Auto LoRA reload replans dense weights before a cache-only load", async
 });
 
 test("an Auto reload that overrides encoder or VAE files replans before a cache-only load", async () => {
-  const body = reloadCallback();
+  const body = callbackBody("handleLoad");
   for (const advanced of [{ text_encoder_file: ["te/model.safetensors"] }, { vae_file: "vae.safetensors" }]) {
     const replanned: unknown[] = [];
     const load = new Function(
@@ -346,7 +368,7 @@ test("a local pipeline plans new adapters against the local path", async () => {
 });
 
 test("a remembered model or LoRA reload preserves its precision and files through consent", async () => {
-  const body = reloadCallback();
+  const body = callbackBody("handleLoad");
   const advanced = {
     text_encoder_quant: "int8",
     loras: [{ id: "style", weight: 0.5 }],

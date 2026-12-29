@@ -133,6 +133,7 @@ def test_desktop_sets_owner_password_before_creating_managed_account(auth_env):
         "deactivate",
         "reactivate",
         "model-access",
+        "permissions",
         "rename",
         "delete",
     ],
@@ -152,6 +153,10 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
     elif operation == "model-access":
         response = client.put(
             url + "/model-access", headers = headers(actor), json = {"model_allowlist": ["unsloth/*"]}
+        )
+    elif operation == "permissions":
+        response = client.put(
+            url + "/permissions", headers = headers(actor), json = {"permissions": {"mcp": False}}
         )
     elif operation == "rename":
         response = client.put(url + "/username", headers = headers(actor), json = {"username": "carol"})
@@ -184,6 +189,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
                 "setup_status",
                 "model_allowlist",
                 "login_alias",
+                "permissions",
                 "display_name",
                 "avatar_url",
             }
@@ -199,6 +205,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
         ("POST", "/missing/setup-code", None),
         ("PATCH", "/missing", {"is_active": False}),
         ("PUT", "/missing/model-access", {"model_allowlist": None}),
+        ("PUT", "/missing/permissions", {"permissions": {"mcp": False}}),
         ("PUT", "/missing/username", {"username": "carol"}),
         ("DELETE", "/missing", None),
     ],
@@ -812,6 +819,29 @@ def test_unknown_account_id_returns_404(matrix, method, suffix, payload):
     )
     assert response.status_code == 404
     assert response.json() == {"detail": "Account not found"}
+
+
+@pytest.mark.parametrize("chat", ["chat", None])
+def test_a_reply_that_ends_after_its_account_leaves_no_prompt(auth_env, chat):
+    from core.inference import turn_record
+    from state import active_generations
+
+    _, _, accounts = auth_env
+    storage.create_initial_user("alice", "alice-password", secrets.token_urlsafe(64))
+    account = storage.get_account("alice")
+    key = account.account_id, chat or "", "server"
+    try:
+        with active_generations.ActiveGeneration(
+            threading.Event(), thread_id = chat, account_id = account.account_id
+        ):
+            turn_record._SENT[key] = {}
+            accounts.retire_account_roots(account)
+            assert key not in turn_record._SENT
+            turn_record._SENT[key] = {}
+        assert key not in turn_record._SENT
+    finally:
+        turn_record._SENT.pop(key, None)
+        active_generations.reset_for_tests()
 
 
 def test_retirement_preserves_symlink_target_and_collision(auth_env, monkeypatch):

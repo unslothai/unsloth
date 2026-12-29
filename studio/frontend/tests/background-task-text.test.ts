@@ -23,7 +23,7 @@ function handoff(label: string, opening: string, body = "Output so far:\nline 1\
     `- See its progress: background_task with {"task_id": "${label}"}\n` +
     `- Wait for it to finish: background_task with {"task_id": "${label}", "action": "wait"}\n` +
     `- Stop it: background_task with {"task_id": "${label}", "action": "stop"}\n` +
-    "If there is nothing else to do now, tell the user it is running in the background and end your reply.]"
+    "If the request needs its result, wait for it. If not, tell the user it is running in the background and end your reply.]"
   );
 }
 

@@ -2,7 +2,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
@@ -36,6 +36,8 @@ const DOWNLOAD_EVENT: &str = "desktop-update-download";
 const DOWNLOAD_EVENT_STEP: u64 = 512 * 1024;
 const BUNDLE_FILE: &str = ".desktop-update-bundle";
 const BUNDLE_METADATA_FILE: &str = ".desktop-update-bundle.json";
+/// Short: the update card shows two lines of it.
+const BLOCKED_BY_ANTIVIRUS: &str = "Your antivirus blocked the update. Check its history, or download the app from unsloth.ai/download.";
 
 /// The prepared bundle lives on disk, not here, so it does not hold memory until restart.
 #[derive(Default)]
@@ -64,6 +66,27 @@ fn sha256(bytes: &[u8]) -> String {
     crate::native_backend_lease::hex_bytes(&Sha256::digest(bytes))
 }
 
+/// ERROR_VIRUS_INFECTED and ERROR_VIRUS_DELETED: Windows writes the file, then refuses to open it.
+fn is_antivirus_block(windows: bool, code: Option<i32>) -> bool {
+    windows && matches!(code, Some(225 | 226))
+}
+
+fn describe_io_error(path: &Path, error: &io::Error) -> String {
+    let detail = format!("{}: {error}", path.display());
+    if is_antivirus_block(cfg!(windows), error.raw_os_error()) {
+        log::error!("Desktop update blocked by antivirus software: {detail}");
+        return BLOCKED_BY_ANTIVIRUS.to_string();
+    }
+    detail
+}
+
+fn prepared_bundle_error(error: String) -> String {
+    if error == BLOCKED_BY_ANTIVIRUS {
+        return error;
+    }
+    format!("Prepared update is invalid: {error}")
+}
+
 fn sync_parent(path: &Path) {
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
@@ -79,14 +102,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut temporary = tempfile::Builder::new()
         .prefix(".desktop-update-")
         .tempfile_in(parent)
-        .map_err(|error| format!("{}: {error}", parent.display()))?;
+        .map_err(|error| describe_io_error(parent, &error))?;
     temporary
         .write_all(bytes)
         .and_then(|()| temporary.as_file().sync_all())
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+        .map_err(|error| describe_io_error(path, &error))?;
     temporary
         .persist(path)
-        .map_err(|error| format!("{}: {}", path.display(), error.error))?;
+        .map_err(|error| describe_io_error(path, &error.error))?;
     sync_parent(path);
     Ok(())
 }
@@ -123,7 +146,7 @@ fn read_prepared_bundle(
     expected_version: &str,
 ) -> Result<Vec<u8>, String> {
     let record: PreparedBundle = serde_json::from_slice(
-        &fs::read(metadata).map_err(|error| format!("{}: {error}", metadata.display()))?,
+        &fs::read(metadata).map_err(|error| describe_io_error(metadata, &error))?,
     )
     .map_err(|error| format!("{}: {error}", metadata.display()))?;
     if record.version != expected_version {
@@ -132,7 +155,7 @@ fn read_prepared_bundle(
             record.version, expected_version
         ));
     }
-    let bytes = fs::read(bundle).map_err(|error| format!("{}: {error}", bundle.display()))?;
+    let bytes = fs::read(bundle).map_err(|error| describe_io_error(bundle, &error))?;
     if bytes.len() as u64 != record.size || sha256(&bytes) != record.sha256 {
         return Err("prepared update failed its integrity check".to_string());
     }
@@ -343,7 +366,7 @@ pub(crate) async fn install_desktop_update(
         Ok(bundle) => bundle,
         Err(error) => {
             discard_prepared_bundle(&path, &metadata);
-            return Err(format!("Prepared update is invalid: {error}"));
+            return Err(prepared_bundle_error(error));
         }
     };
     if let Err(error) = verify_bundle_signature(&bundle, &update.signature) {
@@ -355,7 +378,12 @@ pub(crate) async fn install_desktop_update(
         if crate::debian_update::is_debian_bundle() {
             return crate::debian_update::install(&bundle, &update.signature, &update.version);
         }
-        update.install(&bundle).map_err(|error| error.to_string())
+        update.install(&bundle).map_err(|error| match &error {
+            tauri_plugin_updater::Error::Io(io_error) => {
+                describe_io_error(&std::env::temp_dir(), io_error)
+            }
+            _ => error.to_string(),
+        })
     })
     .await
     .map_err(|error| format!("Desktop installer task failed: {error}"))?;
@@ -438,5 +466,25 @@ mod tests {
         let error = read_prepared_bundle(&bundle, &metadata, "0.1.902").unwrap_err();
 
         assert!(error.contains("does not match"), "{error}");
+    }
+
+    #[test]
+    fn an_antivirus_block_is_named() {
+        assert!(is_antivirus_block(true, Some(225)));
+        assert!(is_antivirus_block(true, Some(226)));
+        assert!(!is_antivirus_block(true, Some(5)));
+        assert!(!is_antivirus_block(true, None));
+        assert!(!is_antivirus_block(false, Some(225)));
+
+        let error = describe_io_error(Path::new("bundle"), &io::Error::from_raw_os_error(225));
+        assert_eq!(error == BLOCKED_BY_ANTIVIRUS, cfg!(windows), "{error}");
+        assert_eq!(
+            prepared_bundle_error(BLOCKED_BY_ANTIVIRUS.to_string()),
+            BLOCKED_BY_ANTIVIRUS
+        );
+        assert_eq!(
+            prepared_bundle_error("bundle: gone".to_string()),
+            "Prepared update is invalid: bundle: gone"
+        );
     }
 }

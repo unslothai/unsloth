@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's provider hostname is re-resolved and pinned per connection, so a
-name that validated as public cannot rebind to loopback before the request is sent."""
+"""The hostname is re-resolved and pinned per connection, so it cannot rebind to loopback."""
 
 import asyncio
 import http.server
@@ -22,7 +21,6 @@ PUBLIC_ADDRESS = "93.184.216.34"
 
 @pytest.fixture
 def owner_local():
-    """A loopback server counting the requests that reached it."""
     hits = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -49,7 +47,6 @@ def owner_local():
 
 @pytest.fixture
 def rebinding_dns(monkeypatch, owner_local):
-    """The first lookup of the name answers a public address; every later one answers loopback."""
     port, _ = owner_local
     real = socket.getaddrinfo
     answers = []

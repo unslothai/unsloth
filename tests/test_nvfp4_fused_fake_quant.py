@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The one-pass NVFP4 fake quantizer (quantize + dequantize in registers) returns the same bits as
-`NVFP4Tensor.to_nvfp4(w, per_tensor_scale).dequantize(w.dtype)` for 2-D tensors and 3-D expert stacks with
-per-expert scales, including non-contiguous views, zero experts, NaN / inf blocks and every finite bfloat16. The
-CPU check runs the kernel in the Triton interpreter against torchao's eager arithmetic; the CUDA checks compare
-with torchao and with the packed fused path directly."""
-
 import os
 import subprocess
 import sys
@@ -141,14 +135,12 @@ def test_fake_quant_kill_switches_and_cpu_decline(monkeypatch):
         monkeypatch.delenv(env)
     # CPU, float16, a K that is not a multiple of 16 and 4-D tensors stay on the packed / torchao path.
     assert fq.nvfp4_fake_quantize_fused(torch.randn(4, 32)) is None
-    # CPU amax keeps the eager reduction and matches it.
     w = torch.randn(3, 8, 32)
     assert torch.equal(fq.nvfp4_expert_amax(w), torch.amax(w.abs(), dim = (1, 2), keepdim = True))
     assert torch.equal(fq.nvfp4_expert_amax(w[0]), w[0].abs().max())
 
 
 def _reference(w, config, fused_quant):
-    """The pre-change path: per-expert amax over |w|, packed quantize (fused kernel or torchao), torchao dequantize."""
     from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
     from unsloth.kernels.nvfp4_fused_quant import to_nvfp4_fused
     from unsloth.models.qat_expert_stacks import nvfp4_nonzero_per_tensor_scale
@@ -203,7 +195,6 @@ def test_fused_fake_quant_bit_identical_on_cuda(per_tensor, monkeypatch):
                 name,
                 fused_quant,
             )
-        # The kill switch restores the packed path, bit for bit.
         monkeypatch.setenv(fq.NVFP4_FUSED_FAKE_QUANT_ENV, "0")
         off = qes._qdq_2d_or_3d(x, config)
         monkeypatch.delenv(fq.NVFP4_FUSED_FAKE_QUANT_ENV)
@@ -240,7 +231,7 @@ def test_expert_stack_ste_transposed_and_compile():
     assert torch.equal(_bits(out), _bits(ref))
     out.float().sum().backward()
     assert torch.equal(w.grad, torch.ones_like(w))
-    # Under torch.compile the launch steps aside for torchao's traced path (float32: sm75 cannot compile bf16).
+    # Under torch.compile torchao's traced path runs; float32 because sm75 cannot compile bf16.
     x = torch.randn(2, 128, 64, device = "cuda")
     torch._dynamo.reset()
     compiled = torch.compile(lambda t: qes.fake_quantize_expert_stack(t, cfg), fullgraph = True)(x)

@@ -48,6 +48,7 @@ _TAGGED_CLIPS = [name for name in _CLIPS if name not in _SAME_CLIPS]
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
     monkeypatch.delenv(SWITCH, raising = False)
+    monkeypatch.setenv("UNSLOTH_VIDEO_HDR_TO_SDR", "0")
     monkeypatch.setattr(video_restyle, "fit_frame", lambda image, *a, **k: image)
 
 

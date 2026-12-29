@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real GPU generation smoke that skips on GitHub-hosted runners; select it with -k gpu_generation."""
-
 from __future__ import annotations
 
 import pytest
@@ -24,7 +22,7 @@ def test_gpu_generation_smoke():
     except Exception as exc:  # pragma: no cover - env without transformers
         pytest.skip(f"transformers unavailable: {exc}")
 
-    # Gemma emits only <pad> in fp16; use bf16 where supported, else fp32.
+    # Gemma emits only <pad> in fp16.
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
     try:
         tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)

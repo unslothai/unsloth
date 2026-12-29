@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A fresh bf16 Z-Image-Turbo load on a 24 GB card keeps part of its 7.3 GiB Qwen3 text encoder resident beside the
-resident transformer instead of streaming all of it from host RAM for every new prompt. Sizes from the Colab L4
-load's own logged estimates. 16 GB cards, larger DiTs and the other tiers keep today's placement. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -15,7 +11,7 @@ torch = pytest.importorskip("torch")
 
 import core.inference.diffusion_memory as dm  # noqa: E402
 
-# Tongyi-MAI/Z-Image-Turbo bf16: loaded sizes (Qwen3 encoder runs 35/36 layers)
+# Tongyi-MAI/Z-Image-Turbo bf16 loaded sizes.
 ZIMAGE_LOADED = {
     "transformer": (11735, "dit"),
     "text_encoder": (7481, "text_encoder"),
@@ -74,7 +70,6 @@ def _memory(card):
 
 
 def _flat_plan(card, monkeypatch):
-    """The real planner on this card with the family's calibrated activation, as the Z-Image load runs it."""
     budget, _ = CARDS[card]
     monkeypatch.setattr(dm, "_safe_device_budget_mib", lambda memory: budget)
     target = types.SimpleNamespace(supports_model_cpu_offload = True, backend = "cuda")
@@ -99,12 +94,10 @@ def _refine(
 
 
 def _flat_te(card):
-    """The encoder room inside the safe budget (weights + seeded peak + base overhead)."""
     return CARDS[card][0] - 11735 - 160 - SEED_HEADROOM - 2048
 
 
 def _wide_te(card):
-    """The wider room torchao denoisers get: free less the 10% resident slack, the seeded peak and the weights."""
     budget, total = CARDS[card]
     return min(7481, budget + 2048 - max(1024, total // 10) - 160 - SEED_HEADROOM - 11735)
 
@@ -112,7 +105,6 @@ def _wide_te(card):
 @pytest.mark.parametrize("card", ["L4", "4090"])
 def test_a_fresh_24gb_load_keeps_part_of_the_text_encoder_resident(store, monkeypatch, card):
     flat = _flat_plan(card, monkeypatch)
-    # the measured activations keep the transformer resident and stream the encoders
     assert flat.offload_policy == dm.OFFLOAD_GROUP
     assert flat.stream_text_encoders and not flat.stream_transformer
     fresh = _refine(flat)
@@ -121,7 +113,6 @@ def test_a_fresh_24gb_load_keeps_part_of_the_text_encoder_resident(store, monkey
     assert fresh.offload_policy == dm.OFFLOAD_GROUP and not fresh.stream_transformer
     assert fresh.resident_text_encoder_mib == _wide_te(card)
     assert fresh.estimates["flat_resident_text_encoder_mib"] == _flat_te(card)
-    # weights + seeded peak + the 10% slack stay inside free memory
     budget, total = CARDS[card]
     assert (
         11735 + fresh.resident_text_encoder_mib + 160 + SEED_HEADROOM + total // 10 <= budget + 2048
@@ -177,7 +168,7 @@ def test_zimage_tier_seed_value_and_request_scaling(store):
     m = dm.measured_image_runtime_mib
     kw = dict(dense_transformer_mib = 11735, dense_bf16 = True, dense_tier_seeds = True)
     assert m("z-image", "default", **kw) == SEED_HEADROOM
-    # a 2048^2 request: 4 x 2666 x 1.15 = 12263.6 -> 12288, so the request guard re-streams the resident encoder
+    # 2048^2: 4 x 2666 x 1.15 rounds to 12288, so the guard re-streams the encoder.
     assert m("z-image", "default", width = 2048, height = 2048, **kw) == 12288
     assert m("z-image", "max", **kw) is None
     assert m("z-image", "default", dense_transformer_mib = 11735, dense_bf16 = True) is None

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The export page's MoE probe must not follow a Hub adapter to a Windows network share (NTLM)."""
-
 from __future__ import annotations
 
 import asyncio

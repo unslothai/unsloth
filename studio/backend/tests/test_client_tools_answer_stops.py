@@ -89,13 +89,19 @@ def _ask(
     calls = (),
     requests = None,
     server = None,
+    effort_levels = None,
     **fields,
 ):
     real = LlamaCppBackend.__new__(LlamaCppBackend)
     real._supports_reasoning = True
     real._reasoning_always_on = False
-    real._reasoning_style = "enable_thinking"
+    real._reasoning_style = "enable_thinking" if effort_levels is None else "reasoning_effort"
     real._supports_preserve_thinking = False
+    if effort_levels is not None:
+        real._chat_template = (
+            f"{{%- if reasoning_effort not in {list(effort_levels)} %}}"
+            "{{- raise_exception('unsupported reasoning_effort') }}{%- endif %}"
+        )
     backend = SimpleNamespace(
         is_loaded = True,
         is_vision = False,
@@ -312,3 +318,37 @@ def test_a_finished_json_reply_does_not_wait_for_the_stream_to_close(monkeypatch
         server = lambda _request: httpx.Response(200, stream = _HeldOpen()),
     )
     assert reply.text.strip() == "Hi"
+
+
+THINKING_OFF = {
+    "/v1/chat/completions": {"enable_thinking": False},
+    "/v1/messages": {"thinking": {"type": "disabled"}},
+}
+
+
+@pytest.mark.parametrize("path", list(TOOLS))
+@pytest.mark.parametrize("stream", [False, True], ids = ["json", "sse"])
+@pytest.mark.parametrize(
+    "levels,sent_effort,server_stops",
+    [(("low", "high"), "low", None), (("none", "low", "high"), "none", ["END"])],
+    ids = ["no-off-level", "off-level"],
+)
+def test_thinking_off_spares_the_reasoning_only_when_the_model_still_thinks(
+    monkeypatch, path, stream, levels, sent_effort, server_stops
+):
+    requests = []
+    reply = _ask(
+        monkeypatch,
+        path,
+        stream,
+        ["END"],
+        requests = requests,
+        effort_levels = levels,
+        **THINKING_OFF[path],
+    )
+
+    ((body, _sent),) = requests
+    assert body["chat_template_kwargs"] == {"reasoning_effort": sent_effort}
+    assert body.get("stop") == server_stops
+    if server_stops is None:
+        assert reply.text.strip() == "1, 2, 3, 4, 5, 6"

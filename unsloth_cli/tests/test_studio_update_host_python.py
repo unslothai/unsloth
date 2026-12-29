@@ -31,7 +31,6 @@ class _Result:
 
 
 def _quiet_cache(monkeypatch, studio) -> None:
-    # The uv cache seeding has its own tests; here it must neither spawn uv nor read the machine.
     monkeypatch.setattr(studio, "_with_studio_uv_cache", lambda env, cwd = None: env)
     monkeypatch.setattr(studio, "_backfill_uv_cache_marker", lambda env: None)
 
@@ -58,7 +57,6 @@ def test_the_posix_update_names_its_own_interpreter(monkeypatch, tmp_path):
 
 
 def test_the_windows_update_names_its_own_interpreter(monkeypatch, tmp_path):
-    """The PowerShell spawn is the one that matters: setup.ps1 is where the venv was deleted."""
     studio = _studio()
     _quiet_cache(monkeypatch, studio)
     monkeypatch.setattr(studio.platform, "system", lambda: "Windows")
@@ -87,7 +85,6 @@ def test_the_windows_update_names_its_own_interpreter(monkeypatch, tmp_path):
 
 
 def test_the_verbose_flag_survives_alongside_it(monkeypatch, tmp_path):
-    """The verbose branch builds env first; the interpreter must extend it, not replace it."""
     studio = _studio()
     _quiet_cache(monkeypatch, studio)
     monkeypatch.setattr(studio.platform, "system", lambda: "Linux")

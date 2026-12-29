@@ -291,11 +291,12 @@ _BIG = hashlib.sha256(b"paced").digest() * (24 * 1024 * 1024 // 32)
 
 
 def _timed_run(hub: _FakeHub, root: Path, limit_mbps: str | None) -> float:
+    """Seconds from the first request for the file, so a slow start of the worker does not count."""
     env = _worker_env(hub, root)
     env.pop(speed_limit.DOWNLOAD_SPEED_LIMIT_ENV, None)
     if limit_mbps is not None:
         env[speed_limit.DOWNLOAD_SPEED_LIMIT_ENV] = limit_mbps
-    started = time.monotonic()
+    hub.first_get.clear()
     result = subprocess.run(
         [sys.executable, str(_WORKER), "--repo-id", _REPO, "--transport", "http"],
         cwd = _BACKEND_DIR,
@@ -304,10 +305,10 @@ def _timed_run(hub: _FakeHub, root: Path, limit_mbps: str | None) -> float:
         text = True,
         timeout = 180,
     )
-    elapsed = time.monotonic() - started
+    ended = time.monotonic()
     assert result.returncode == 0, result.stderr
     assert (_repo_dir(root) / "snapshots" / _OLD / "model.safetensors").read_bytes() == _BIG
-    return elapsed
+    return ended - hub.first_get["model.safetensors"]
 
 
 def test_the_worker_paces_the_transfer_to_the_limit(tmp_path):

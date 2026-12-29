@@ -423,6 +423,20 @@ def test_an_edit_never_builds_the_replica():
     assert router.stats["sequence_split_skip"] == "an edit split needs the replica built"
 
 
+def test_edits_build_a_copy_that_was_lent_to_another_model_again(monkeypatch):
+    model = _model()
+    router, built = _router(model)
+    _warm(model)
+    pipe = type("Pipe", (), {})()
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: router})
+    want = _loop(model, extra = _edit())
+    splits = router.stats["sequence_splits"]
+    router.end_render()
+    assert mg.release_idle_copy(pipe, "a chat model", lambda _index: True)
+    _assert_split_matches(_loop(model, extra = _edit()), want)
+    assert len(built) == 2 and router.stats["sequence_splits"] > splits
+
+
 def _two_references(ref = REF):
     kw = _edit(ref = 2 * ref)
     kw["image_cond_ids"][ref:, 3] = -2.0

@@ -11,11 +11,7 @@ import {
 
 import { readSrc } from "./helpers/kit.ts";
 
-/**
- * Runs the fence mode decision table rather than describing it: the default moved from off to defer
- * and every existing override must keep working in both directions; other tests are source regexes
- * because the hook needs a DOM.
- */
+/** Other tests are source regexes because the hook needs a DOM. */
 
 test("the default defers highlighting without moving line windows during scroll", () => {
   assert.equal(SHIP_DEFAULT, "defer");

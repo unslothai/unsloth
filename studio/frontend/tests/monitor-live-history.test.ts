@@ -12,16 +12,20 @@ import {
   type MonitorSample,
   accumulateEnergy,
   appendSample,
-  chartGapMs,
+  isPollingGap,
+  modelNow,
+  monitorModels,
+  thinSamples,
   contextFill,
   formatRate,
-  gpuLabel,
   modelPhase,
   modelRows,
   niceCeiling,
+  partialRateCoverage,
   requestStatus,
   requestTotals,
   throughputAt,
+  totalQueue,
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
 import { setTemperatureUnit } from "../src/lib/temperature-unit.ts";
@@ -209,13 +213,82 @@ test("phase prefers generation, then prompt reading, then a model load", () => {
   assert.deepEqual(modelPhase(response([reading, streaming])), {
     kind: "generating",
     streams: 1,
+    reporting: 1,
+    inFlight: 2,
     rate: 20,
     tokens: 140,
   });
   assert.deepEqual(modelPhase(response([entry({ status: "running" })])), {
-    kind: "queued",
-    count: 1,
+    kind: "busy",
   });
+});
+
+test("unreported phases need no queue and live rates can be partial", () => {
+  const running = Array.from({ length: 8 }, (_, i) =>
+    entry({
+      id: String(i),
+      status: "running",
+      running_phase: i < 2 ? "token_generation" : null,
+      live_tok_per_sec: i < 2 ? 29 : null,
+    }),
+  );
+  const api = response(running, {
+    queue: { capacity: 8, active: 8, queued: 0, free: 0 },
+  });
+  const [row] = modelRows(api);
+  assert.equal(row.running, 8);
+  assert.equal(row.unknownPhase, 6);
+  assert.deepEqual(modelPhase(api), {
+    kind: "generating",
+    streams: 2,
+    reporting: 2,
+    inFlight: 8,
+    rate: 58,
+    tokens: null,
+  });
+  const partial = modelPhase(
+    response([
+      ...running,
+      entry({ status: "running", running_phase: "token_generation" }),
+    ]),
+  );
+  assert.equal(partial.kind, "generating");
+  if (partial.kind === "generating") {
+    assert.equal(partial.reporting, 2);
+    assert.equal(partial.inFlight, 9);
+  }
+});
+
+test("coverage is named only for a partial live rate", () => {
+  const stream = (rate: number | null) =>
+    entry({
+      status: "running",
+      running_phase: "token_generation",
+      live_tok_per_sec: rate,
+    });
+  const unknown = entry({ status: "running" });
+  const coverage = (entries: ApiMonitorEntry[]) =>
+    partialRateCoverage(modelPhase(response(entries)));
+  assert.equal(coverage([stream(29), stream(29), unknown]), "2/3");
+  assert.equal(coverage([stream(29), stream(29)]), null);
+  assert.equal(coverage([stream(null)]), null);
+  assert.equal(coverage([unknown]), null);
+});
+
+test("unknown phases are independent of aggregate queue depth", () => {
+  const unknown = Array.from({ length: 10 }, (_, i) =>
+    entry({ id: String(i), status: "running" }),
+  );
+  for (const queued of [0, 2]) {
+    const api = response(unknown.slice(0, 8 + queued), {
+      queue: { capacity: 8, active: 8, queued, free: 0 },
+    });
+    const [row] = modelRows(api);
+    assert.equal(row.unknownPhase, 8 + queued);
+    assert.equal(row.running, 8 + queued);
+    assert.equal(api.queue?.queued, queued);
+    assert.deepEqual(modelPhase(api), { kind: "busy" });
+  }
 });
 
 test("context fill reads the live request first, then the latest finished one", () => {
@@ -318,7 +391,7 @@ test("chart ceilings and rates read cleanly", () => {
 });
 
 test("request status names the phase and a reply cut short by max tokens", () => {
-  assert.equal(requestStatus(entry({ status: "running" })), "Queued");
+  assert.equal(requestStatus(entry({ status: "running" })), "In flight");
   assert.equal(
     requestStatus(
       entry({ status: "running", running_phase: "prompt_processing" }),
@@ -385,12 +458,12 @@ test("model rows group requests per model, busiest first", () => {
     rows.map((row) => [
       row.model,
       row.running,
-      row.queued,
+      row.unknownPhase,
       row.requests,
       row.lastRate,
     ]),
     [
-      ["big", 1, 1, 3, 25],
+      ["big", 2, 1, 3, 25],
       ["small", 0, 0, 1, 80],
     ],
   );
@@ -439,15 +512,53 @@ test("the copied summary names the model, the last reply and the hardware", () =
   );
 });
 
-test("gpuLabel numbers devices the way the rest of Studio does", () => {
-  assert.equal(gpuLabel({ visible_ordinal: 0, index: 2 }, 0), "GPU 0");
-  assert.equal(gpuLabel({ index: 1 }, 0), "GPU 1");
-  assert.equal(gpuLabel({}, 1), "GPU 1");
+test("only an idle wait is a gap: a slow answer or a new refresh rate keeps the line", () => {
+  assert.equal(isPollingGap(1_050, 1_000, 1_000), false);
+  assert.equal(isPollingGap(5_000, 5_000, 1_000), false);
+  assert.equal(isPollingGap(5_000, 1_000, 5_000), false);
+  assert.equal(isPollingGap(60_000, 1_000, 1_000), true);
 });
 
-test("chartGapMs flags a pause but not ordinary polling jitter", () => {
-  const steady = [0, 1000, 2050, 3000, 4100];
-  const gap = chartGapMs([...steady, 64_100, 65_100]);
-  assert.ok(gap > 1100 && gap < 60_000);
-  assert.equal(chartGapMs([0, 60_000]), Number.POSITIVE_INFINITY);
+test("thinning keeps a gap that falls inside a bucket", () => {
+  const samples = [0, 1, 2, 3].map((t) => ({ ...sample(t), ...(t === 2 ? { gap: true } : {}) }));
+  assert.deepEqual(
+    thinSamples(samples, 2).map((entry) => entry.gap === true),
+    [false, true],
+  );
+});
+
+test("the popup names the model at work and its last rate", () => {
+  const done = entry({
+    id: "a",
+    model: "org/Qwen3-GGUF",
+    status: "completed",
+    tok_per_sec: 42,
+  });
+  const idle = response([done], { active_model: "org/Qwen3-GGUF:Q4_K_M" });
+  assert.deepEqual(modelNow(idle), {
+    name: "Qwen3-GGUF",
+    phase: { kind: "ready" },
+    lastRate: 42,
+    others: [],
+  });
+  const other = entry({ id: "b", model: "/models/Kept.gguf", status: "running", running_phase: "token_generation", live_tok_per_sec: 9 });
+  const busy = modelNow(response([done, other], { active_model: "org/Qwen3-GGUF:Q4_K_M" }));
+  assert.equal(busy?.name, "Kept.gguf");
+  assert.equal(busy?.phase.kind, "generating");
+  assert.equal(modelNow(response([], { active_model: null })), null);
+});
+
+test("models beside the primary are listed, and stay loaded without it", () => {
+  const queue = { capacity: 4, active: 1, queued: 0, free: 3 };
+  const kept = { model: "org/B-GGUF:F16", queue };
+  const both = response([], { queue, additional_models: [kept] });
+  assert.deepEqual(
+    monitorModels(both).map(({ model }) => model),
+    ["local-model", "org/B-GGUF:F16"],
+  );
+  assert.equal(totalQueue(monitorModels(both))?.capacity, 8);
+  assert.deepEqual(modelNow(both)?.others, ["org/B-GGUF:F16"]);
+  const alone = response([], { active_model: null, additional_models: [kept] });
+  assert.equal(modelNow(alone)?.name, "B-GGUF");
+  assert.equal(modelPhase(alone).kind, "ready");
 });

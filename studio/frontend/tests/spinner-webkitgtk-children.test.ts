@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebKitGTK wobbles a rotating layer, so the Linux app animates the svg children, not the svg.
+// WebKitGTK wobbles a rotating layer, so the Linux app animates svg children.
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -22,7 +22,7 @@ const rules = [...CSS.matchAll(/([^{}@;]+)\{([^{}]*)\}/g)].map((m) => ({
 const bodyOf = (selector: string) =>
   rules.find((r) => r.selector === selector)?.body ?? "";
 
-// Gate on webkit-no-compositing, not webkit-cpu-paint: Skia's CPU path sets that one while compositing.
+// Not webkit-cpu-paint: Skia's CPU path sets that while compositing.
 const DESKTOP = "html.tauri.render-linux:not(.webkit-no-compositing)";
 
 test("the desktop app rotates the children of a spinning svg, not the svg", () => {

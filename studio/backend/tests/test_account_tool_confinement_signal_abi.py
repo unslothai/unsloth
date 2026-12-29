@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression: a Landlock confinement offered to a managed account must scope signals."""
-
 import subprocess
 import sys
 import time
@@ -53,7 +51,6 @@ def test_pre_scope_landlock_abi_never_confines_a_managed_account(abi, monkeypatc
     reason = "needs a kernel able to apply the ABI 6 signal scope",
 )
 def test_a_confined_managed_child_cannot_kill_a_foreign_process_on_a_pre_scope_abi(monkeypatch):
-    """Same behaviour, observed: an ABI 5 host must not hand a managed tool a signal-capable box."""
     monkeypatch.setattr(tool_confinement, "landlock_abi", lambda: 5)
     victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto turns speculation off for a spilled MoE that pages from disk (weights + drafter > free VRAM + usable RAM)."""
-
 from __future__ import annotations
 
 import sys
@@ -40,19 +38,17 @@ def _drop(env = None, **kw):
 
 
 def test_pages_from_disk_drops():
-    # 0731 UD-Q2_K_XL + DSpark Q8_0 on a 24 GB card with 57 GiB available.
     assert _drop()
 
 
 def test_fits_ram_and_vram_keeps():
     assert not _drop(host_avail_mib = 120 * 1024)
-    # 0731 UD-IQ1_S without the drafter would fit; the drafter's 11 GB pushes it to disk.
+    # The drafter's 11 GB is what pushes it to disk.
     assert _drop(weight_bytes = 77 * GB, host_avail_mib = 66 * 1024)
     assert not _drop(weight_bytes = 77 * GB, draft_bytes = 0, host_avail_mib = 66 * 1024)
 
 
 def test_lazy_tables_are_not_counted():
-    # DeepSeek-V4.1 1214 UD-IQ1_S: 217 GB read, 103 GB of it the lazily streamed table.
     assert not _drop(
         weight_bytes = 217 * GB, lazy_bytes = 103 * GB, draft_bytes = 8 * GB, host_avail_mib = 120 * 1024
     )
@@ -98,7 +94,6 @@ def _ssd_backend(
     available_gib = 57,
     card_free_mib = 23_000,
 ):
-    """A 125 GB spilled MoE with its 1 GB DSpark on one 24 GB card, at the given available RAM."""
     backend, gguf, sidecar = placement._dsv41_spilled_backend(
         tmp_path, monkeypatch, available_gib = available_gib
     )
@@ -115,12 +110,11 @@ def test_auto_drops_dspark_when_the_load_pages_from_disk(tmp_path, monkeypatch):
     cmd = placement._launch_dsv41(backend, gguf, sidecar)
 
     assert "--model-draft" not in cmd
-    # Off, not the ngram-mod substitute: n-gram verify batches page experts in too.
+    # Off, not ngram-mod: n-gram verify batches page experts in too.
     assert "--spec-type" not in cmd or cmd[cmd.index("--spec-type") + 1] == "none"
     assert backend.spec_fallback_reason == "drafter_moe_spill"
     assert backend._requested_spec_mode == "auto"
     assert backend.spec_drafter_kind == "dspark"
-    # The same Auto request reuses the server instead of reloading the disk-backed weights.
     same = lc.GgufLoadIntent(
         gguf_path = str(gguf),
         model_identifier = "test",
@@ -149,7 +143,7 @@ def test_drafter_kept_otherwise(tmp_path, monkeypatch, case):
 
 
 def test_expert_first_stand_down_keeps_ngram_mod_while_paging(tmp_path, monkeypatch):
-    # The rule covers drafters only: n-gram uses no VRAM, so an expert-share stand-down keeps its ngram-mod fallback.
+    # The rule covers drafters only: n-gram uses no VRAM.
     backend, gguf, sidecar = placement._dsv41_spilled_backend(
         tmp_path, monkeypatch, available_gib = 57
     )

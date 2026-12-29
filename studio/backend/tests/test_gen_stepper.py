@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ThreadStepper matches asyncio.to_thread(next, gen, default) step for step."""
-
 import asyncio
 import contextvars
 import threading
@@ -162,7 +160,6 @@ def test_dropping_a_stepper_frees_its_thread_before_the_idle_timeout():
 
     asyncio.run(run())
     gc.collect()
-    # _IDLE_EXIT_S is 30 s; a dropped stepper's worker is woken instead of left to wait it out.
     deadline = time.monotonic() + 5
     for t in started:
         t.join(max(0.0, deadline - time.monotonic()))

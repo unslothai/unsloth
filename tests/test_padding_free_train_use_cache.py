@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Training under auto padding-free must never build a KV cache: transformers then drops its packed-sequence
-mask and packed documents attend across each other. Trainer __init__ ends in for_inference (restoring
-use_cache), so for_training has to disable it again even without gradient checkpointing."""
 
 from __future__ import annotations
 
@@ -43,7 +40,7 @@ def test_for_training_disables_the_cache_with_or_without_checkpointing(
 ):
     cls = _fast_models()[fast_model]
     model = _tiny_llama()
-    # As in an Unsloth trainer: prepared, then for_inference at the end of __init__.
+    # As in a Unsloth trainer: __init__ ends in for_inference.
     training_utils.disable_use_cache(model)
     training_utils.restore_use_cache(model)
     assert model.config.use_cache is True
@@ -115,7 +112,7 @@ def test_an_explicit_use_cache_in_the_batch_wins():
 
 
 def test_a_forward_without_use_cache_is_not_handed_one():
-    # Remote code may name packed_seq_lengths but neither use_cache nor **kwargs: the extra key would raise.
+    # Remote code may take neither use_cache nor **kwargs.
     class _Explicit(torch.nn.Module):
         config = SimpleNamespace(model_type = "llama")
 

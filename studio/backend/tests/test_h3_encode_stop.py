@@ -144,7 +144,7 @@ def test_calls_do_not_queue_up_ahead_of_the_device(monkeypatch):
     x = torch.zeros(1)
 
     def check_cancel():
-        if stopped and events[-1].polls >= 2:
+        if stopped and events[1].polls >= 2:
             raise _Stopped()
 
     with video_mod._h3_encode_stop(pipe, check_cancel):
@@ -154,7 +154,7 @@ def test_calls_do_not_queue_up_ahead_of_the_device(monkeypatch):
         stopped.append(1)
         with pytest.raises(_Stopped):
             pipe.vae.encoder(x)
-        assert len(events) == 2
+        assert events[1].polls == 2
     assert not pipe.vae.encoder._forward_pre_hooks
 
 

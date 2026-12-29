@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""On-policy distillation teacher scoring from hidden states (score_completion_logps): the head runs through the zoo
-kernel, so the [rows, columns, vocab] logits are never formed. CPU, against float64 oracles."""
+"""Teacher scoring from hidden states never forms [rows, columns, vocab] logits."""
 
 import os
 import types
@@ -15,8 +14,7 @@ opd = pytest.importorskip("unsloth.models._on_policy_distillation")
 
 
 class HiddenToggleLM(torch.nn.Module):
-    """Honours UNSLOTH_RETURN_HIDDEN_STATES and logits_to_keep like Unsloth's fast forwards; ignores the 2D mask.
-    ``scale`` / ``softcap`` are applied to the logits as the model's own forward does (Cohere / Gemma style)."""
+    """Ignores the 2D mask; applies scale / softcap as Cohere / Gemma style forwards do."""
 
     def __init__(
         self,
@@ -104,7 +102,6 @@ def _oracle(
     terminal = None,
     gap = False,
 ):
-    """Row by row, no padding, float64 logits with the model's own transforms."""
     out = torch.zeros(completion_ids.shape, dtype = torch.float64)
     for b in range(completion_ids.shape[0]):
         p = prompt_ids[b][prompt_mask[b].bool()]
@@ -157,7 +154,6 @@ def test_hidden_state_route_matches_float64_oracle_without_logits(
     want = _oracle(model, *batch, temperature = temperature)
     torch.testing.assert_close(got.double(), want, rtol = 1e-5, atol = 1e-5)
     assert torch.all(got[batch[3] == 0] == 0)
-    # Engagement: every chunk went through the hidden-state route and the model never produced logits.
     assert model.logit_calls == 0 and model.hidden_calls > 0
     assert _routes()["hidden_states"] - before["hidden_states"] == model.hidden_calls
     assert os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES") is None
@@ -178,14 +174,12 @@ def test_hidden_state_route_terminal_set(gap):
 def test_kill_switch_and_ignored_flag_score_real_logits(monkeypatch):
     batch = _batch()
     want = _oracle(HiddenToggleLM(), *batch)
-    # A forward that ignores the flag returns real logits: they are scored as before.
     ignoring = HiddenToggleLM(honour = False)
     before = _routes()
     torch.testing.assert_close(
         opd.score_completion_logps(ignoring, *batch).double(), want, rtol = 1e-6, atol = 1e-6
     )
     assert _routes()["logits"] > before["logits"] and ignoring.logit_calls > 0
-    # UNSLOTH_OPD_FUSED_SCORING=0: the forward is asked for real logits, the previous behaviour.
     monkeypatch.setenv("UNSLOTH_OPD_FUSED_SCORING", "0")
     seen = []
     model = HiddenToggleLM()
@@ -203,7 +197,7 @@ def test_kill_switch_and_ignored_flag_score_real_logits(monkeypatch):
 
 
 def test_hooked_head_keeps_real_logits():
-    # A hooked head (its forward may rewrite the logits) is never read directly.
+    # A hooked head may rewrite the logits, so it is never read directly.
     model = HiddenToggleLM()
     model.lm_head.register_forward_hook(lambda m, i, o: o)
     batch = _batch()
@@ -217,7 +211,7 @@ def test_hooked_head_keeps_real_logits():
 
 
 def test_bf16_hidden_route_error_not_above_logits_route(monkeypatch):
-    # Numerics only: against float64, the kernel's float32 head is no worse than bf16 logits + float32 log_softmax.
+    # Against float64, the float32 kernel head must be no worse than bf16 logits + float32 log_softmax.
     model = HiddenToggleLM(vocab = 257, hidden = 32, seed = 3, dtype = torch.bfloat16)
     g = torch.Generator().manual_seed(4)
     prompt_ids = torch.randint(1, 257, (4, 9), generator = g)
@@ -235,7 +229,7 @@ def test_bf16_hidden_route_error_not_above_logits_route(monkeypatch):
 
 
 def test_natively_sharded_model_keeps_real_logits(monkeypatch):
-    # Tensor / pipeline / FSDP2 / expert parallel sharding: the head is not a whole dense projection on this rank.
+    # Under native parallel sharding the head is not a whole dense projection on this rank.
     monkeypatch.setattr(opd, "_native_parallel_modes", lambda model: ["tensor parallel"])
     model = HiddenToggleLM()
     batch = _batch()

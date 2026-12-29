@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -23,6 +24,8 @@ const api = loadWithStubs<typeof import("../src/features/audio/api.ts")>(
     },
     "@/lib/account-transition": { accountTransitionPending: () => false },
     "@/lib/api-base": { apiUrl: (path: string) => path },
+    "@/lib/read-limited-blob": {},
+    "@/lib/padded-reply": paddedReply,
     "@/lib/format-fastapi-error": {
       formatApiErrorBody: () => null,
       readFastApiError: async (response: Response) =>

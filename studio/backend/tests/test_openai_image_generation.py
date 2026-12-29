@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for image_generation tool wiring: added only on cloud OpenAI bases when requested."""
-
 import asyncio
 import json
 
@@ -61,9 +59,6 @@ def _capture_body(monkeypatch, *, base_url: str, enabled_tools) -> dict:
 
 
 def _collect_tool_events(monkeypatch) -> list[dict]:
-    """Drive a Responses stream with one image_generation_call done event and
-    return the parsed _toolEvent chunks."""
-
     sse = (
         b"event: response.output_item.done\n"
         b'data: {"type":"response.output_item.done",'
@@ -195,8 +190,7 @@ def test_image_generation_done_emits_tool_event_chunks(monkeypatch):
 
 
 def test_reasoning_replay_item_drops_status():
-    """Responses 400s with "Unknown parameter: 'input[1].status'" when an input
-    reasoning item carries `status`, which broke every replayed image edit."""
+    """Responses 400s when an input reasoning item carries `status`."""
     replay = ep_mod._sanitize_openai_reasoning_replay_item(
         {
             "type": "reasoning",
@@ -210,13 +204,11 @@ def test_reasoning_replay_item_drops_status():
     assert replay["type"] == "reasoning"
     assert replay["id"] == "rs_abc"
     assert replay["summary"] == [{"type": "summary_text", "text": "thinking"}]
-    # ZDR orgs force store=false, so the encrypted blob is the only reasoning state that survives.
+    # ZDR orgs force store=false, so the encrypted blob is the only surviving reasoning state.
     assert replay["encrypted_content"] == "secret"
 
 
 def test_replayed_image_edit_body_has_no_status_field(monkeypatch):
-    """End to end: a stored turn with reasoning + image_generation_call must
-    reach the wire without `status` on the reasoning item."""
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:

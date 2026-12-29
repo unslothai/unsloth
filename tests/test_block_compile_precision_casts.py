@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The block compile options keep eager's bf16 / fp16 casts between fused ops, so the no-grad graph (a
-DPO / KTO reference, GRPO old-policy and reference logps) rounds like the grad graph;
-UNSLOTH_BLOCK_EMULATE_PRECISION_CASTS=0 drops them."""
-
 import importlib.util
 import os
 import sys

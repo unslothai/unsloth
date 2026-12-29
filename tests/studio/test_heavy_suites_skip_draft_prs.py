@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows, macOS and Tauri jobs skip draft pull requests, and marking a PR ready runs them.
-
-Draft pushes were taking the scarcest runners for work nobody had asked to be tested yet.
-Each such job carries GATE in its `if`, and its workflow lists ready_for_review so the
-run that tests the PR starts when it leaves draft. Checked across every workflow, so a new
-Windows or macOS job cannot be added without the gate.
-"""
-
 import re
 from pathlib import Path
 
@@ -18,9 +10,9 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 
 GATE = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
-# Runs only when a label is added, which is already an explicit request for the run.
+# Runs only when a label is added, an explicit request.
 EXEMPT = frozenset({"windows-installer-differential-ci.yml"})
-# Every job, Linux build included: the suite is the Tauri shell, not an OS.
+# Every job, Linux included: the suite is the Tauri shell, not an OS.
 WHOLE = frozenset({"studio-tauri-smoke.yml", "studio-tauri-native-ci.yml"})
 _HEAVY = re.compile(r"windows|macos", re.I)
 
@@ -42,7 +34,6 @@ def _pull_request(document: dict):
 
 
 def _labels(job: dict) -> list[str] | None:
-    """The runner labels a job can land on, or None when its matrix is built at run time."""
     runs_on = str(job.get("runs-on"))
     found = re.search(r"matrix\.([\w-]+)", runs_on)
     if not found:
@@ -64,7 +55,7 @@ def _labels(job: dict) -> list[str] | None:
 def _heavy(name: str, job: dict) -> bool:
     labels = _labels(job)
     if labels is None:
-        # A matrix from a selector job: the job is named for the OS it runs on.
+        # A selector job's matrix: the job name starts with its OS.
         return bool(re.match(r"(macos|windows)\b", name))
     return all(_HEAVY.search(label) for label in labels)
 
@@ -90,7 +81,6 @@ def _gated_jobs() -> dict[str, list[str]]:
 
 
 def test_the_scan_found_the_heavy_suites():
-    """A rule that matched nothing would pass every check below."""
     gated = _gated_jobs()
     for filename in (
         "studio-windows-ui-smoke.yml",
@@ -131,7 +121,6 @@ def test_marking_a_pull_request_ready_starts_the_skipped_jobs():
 
 
 def test_ready_for_review_kept_the_default_events():
-    """Listing types replaces the defaults, so opened, synchronize and reopened must stay."""
     documents = _documents()
     dropped = {}
     for filename in _gated_jobs():

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermetic tests for opt-in diffusion_speed: torch is stubbed in sys.modules where needed."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -42,8 +40,6 @@ def _undo_slice_identity_fix():
 
 
 def _stub_gguf_accel(monkeypatch):
-    """Stubs the compiled-dequant installer with a call counter so apply_speed_optims tier gating is
-    tested in isolation."""
     called = {"compiled_dequant": 0}
 
     def _install(logger = None):
@@ -80,7 +76,7 @@ def _fresh_compile_knobs():
 
 @pytest.fixture(autouse = True)
 def _compile_runtime_independent_of_the_host(monkeypatch):
-    """Pins sys.platform to linux so compile-tier tests do not depend on a host Triton wheel."""
+    """Pins linux so compile-tier tests do not depend on a host Triton wheel."""
     ds_mod.torch_compile_runtime_available.cache_clear()
     monkeypatch.setattr(ds_mod.sys, "platform", "linux")
     yield
@@ -124,7 +120,7 @@ def test_resolve_speed_mode_gguf_auto_default():
     assert resolve_speed_mode("off", is_gguf = True) == SPEED_OFF
     assert resolve_speed_mode("max", is_gguf = True) == SPEED_MAX
     assert resolve_speed_mode("max", is_gguf = False) == SPEED_MAX
-    # video passes dense_default (clips amortise compile); it must not affect GGUF or explicit values
+    # dense_default must not affect GGUF or explicit values.
     assert resolve_speed_mode(None, is_gguf = False, dense_default = SPEED_DEFAULT) == SPEED_DEFAULT
     assert resolve_speed_mode("off", is_gguf = False, dense_default = SPEED_DEFAULT) == SPEED_OFF
 
@@ -132,7 +128,6 @@ def test_resolve_speed_mode_gguf_auto_default():
 def test_compile_eligible_requires_bf16_cuda_friendly(monkeypatch):
     _stub_torch(monkeypatch)
     assert compile_eligible(_target(), is_gguf = False, family = _family()) is True
-    # GGUF is compile-eligible too (measured ~2.3x, PSNR ~37 dB vs eager)
     assert compile_eligible(_target(), is_gguf = True, family = _family()) is True
     # fp16 is excluded when the card capability cannot be read (no probe in this stub)
     assert compile_eligible(_target(dtype = "float16"), is_gguf = False, family = _family()) is False
@@ -354,7 +349,7 @@ def test_restore_is_independent_per_flag(monkeypatch):
 
 
 class AutoencoderKL(types.SimpleNamespace):
-    """The class NAME matters: ``auto`` keys the allow list off it."""
+    """The class NAME matters: auto keys the allow list off it."""
 
 
 class AutoencoderKLWan(types.SimpleNamespace):
@@ -378,7 +373,6 @@ class _Pipe:
             self.fuse_qkv_projections = self._fuse
         self.compiled = False
         self.fused = False
-        # dual-DiT families (Ideogram) run a second denoiser expert every step
         self.second_compiled = False
         if with_second_dit:
             self.unconditional_transformer = types.SimpleNamespace()
@@ -427,7 +421,6 @@ def test_speed_off_applies_nothing(monkeypatch):
 
 
 def test_speed_compiles_both_dits_for_dual_dit_family(monkeypatch):
-    # dual-DiT runs both DiTs each step, so both must compile or status lies
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     pipe = _Pipe(with_compile = True, with_second_dit = True)
@@ -447,7 +440,7 @@ def test_speed_default_dense_falls_back_to_regional_compile(monkeypatch):
     )
     assert applied["channels_last"] is False and pipe.vae.mem_format == torch.contiguous_format
     assert applied["compiled"] is True and pipe.compiled is True
-    # dynamic=True, no autotune: fast cold start, resolution-robust, avoids the CUDA-graph crash
+    # dynamic=True without autotune avoids the CUDA-graph crash.
     assert pipe.compile_kwargs == {"fullgraph": True, "dynamic": True}
     assert applied["cudnn_benchmark"] is True and torch.backends.cudnn.benchmark is True
     assert applied["tf32"] is True and torch.backends.cuda.matmul.allow_tf32 is True
@@ -473,7 +466,6 @@ def test_offload_active_drops_fullgraph(monkeypatch):
 
 
 def test_speed_default_gguf_compiles_only_dequant(monkeypatch):
-    # GGUF default compiles only the dequant op chain, not the regional block compile
     _stub_torch(monkeypatch)
     called = _stub_gguf_accel(monkeypatch)
     pipe = _Pipe(with_compile = True)
@@ -499,7 +491,6 @@ def test_speed_eager_gguf_installs_no_accelerator(monkeypatch):
 
 
 def test_speed_max_gguf_regional_compile_not_dequant(monkeypatch):
-    # GGUF max fuses the dequant inline via the block compile, so standalone dequant compile is off
     _stub_torch(monkeypatch)
     called = _stub_gguf_accel(monkeypatch)
     pipe = _Pipe(with_compile = True, with_fuse = True)
@@ -513,8 +504,7 @@ def test_speed_max_gguf_regional_compile_not_dequant(monkeypatch):
 
 
 def test_speed_max_gguf_without_block_compile_keeps_dequant_compile(monkeypatch):
-    # ROCm targets never regionally compile, so max used to run the GGUF dequant eager: slower than default on gfx1151
-    # (3.83 vs 2.98 s per 512 px FLUX.2-klein Q2_K render).
+    # ROCm never regionally compiles, so max must still compile the GGUF dequant.
     _stub_torch(monkeypatch)
     called = _stub_gguf_accel(monkeypatch)
     pipe = _Pipe(with_compile = True, with_fuse = True)
@@ -634,8 +624,7 @@ def test_speed_default_respects_family_cudnn_benchmark_opt_out(monkeypatch):
 
 
 def test_minimax_h3_video_holds_cudnn_benchmark_off(monkeypatch):
-    # The Qwen3-VL conditioner's Conv3d patch embed reads the reference clip: a per-process cudnn.benchmark pick there
-    # rendered two clip families for one seed across fresh processes (G4), so the family keeps the flag off.
+    # cudnn.benchmark picks in the Qwen3-VL Conv3d made one seed render differently across processes.
     from core.inference.video_families import _FAMILIES
 
     fam = next(f for f in _FAMILIES if f.name == "minimax-h3")
@@ -648,27 +637,25 @@ def test_minimax_h3_video_holds_cudnn_benchmark_off(monkeypatch):
     assert torch.backends.cudnn.benchmark is False
 
 
-def test_cudnn_benchmark_opt_out_image_families():
-    from core.inference.diffusion_families import _FAMILIES
-    off = {fam.name for fam in _FAMILIES if not fam.cudnn_benchmark}
-    assert off == {
-        "qwen-image",
-        "qwen-image-edit",
-        "qwen-image-layered",
-        "flux.1",
-        "flux.1-kontext",
-        "flux.2-dev",
-        "flux.2-klein",
-        "flux.3-klein",
-        "flux.3-klein-base",
-        "z-image",
-        "sdxl",
-        "moss-image",
-        "krea-2",
-    }
+def test_only_hunyuanimage_turns_cudnn_benchmark_on(monkeypatch):
+    # With cudnn.benchmark on, Anima decoded one seed's latent differently across fresh servers.
+    from core.inference.diffusion_families import _FAMILIES, DiffusionFamily
+    assert DiffusionFamily.cudnn_benchmark is False
+    for fam in _FAMILIES:
+        torch = _stub_torch(monkeypatch)
+        applied = apply_speed_optims(
+            _Pipe(with_compile = True),
+            _target(),
+            is_gguf = False,
+            family = fam,
+            speed_mode = SPEED_DEFAULT,
+        )
+        on = fam.name == "hunyuanimage-2.1"  # its VAE decodes slower with it off
+        assert applied["cudnn_benchmark"] is on, fam.name
+        assert torch.backends.cudnn.benchmark is on, fam.name
 
 
-# Repos whose VAE decode of one latent split across fresh B200 processes with cudnn.benchmark on.
+# These repos decoded one latent differently across processes with cudnn.benchmark on.
 @pytest.mark.parametrize(
     "repo, pipeline_class",
     [
@@ -728,7 +715,6 @@ def test_speed_max_enables_tf32_and_fused_qkv(monkeypatch):
     )
     assert applied["tf32"] is True and torch.backends.cuda.matmul.allow_tf32 is True
     assert applied["fused_qkv"] is True and pipe.fused is True
-    # automatic dynamic avoids recompiling per prompt length; CUDA-graph modes are avoided
     assert pipe.compile_kwargs["mode"] == "max-autotune-no-cudagraphs"
     assert pipe.compile_kwargs["dynamic"] is None
     assert ds_mod.auto_dynamic_active(pipe) is True
@@ -756,8 +742,7 @@ def test_max_tier_auto_dynamic_dit_shapes_are_not_tracked_as_static(monkeypatch)
 
 
 class UNet2DConditionModel:
-    """Fake with the diffusers class NAME the fallback keys on: no
-    compile_repeated_blocks (U-Nets ship no _repeated_blocks), but Module.compile."""
+    """The fallback keys on the diffusers class NAME."""
 
     def __init__(self):
         self.compile_kwargs = None
@@ -785,7 +770,6 @@ class _UNetPipe:
 
 
 def test_unet_whole_compile_default_tier(monkeypatch):
-    # SDXL UNet has no _repeated_blocks: whole-module static compile (measured 1.61x, LPIPS 0.034)
     _stub_torch(monkeypatch)
     pipe = _UNetPipe()
     applied = apply_speed_optims(
@@ -900,7 +884,7 @@ def test_eager_vae_decode_layout_unchanged_off_nvidia(monkeypatch, backend, devi
 def test_offloaded_eager_decode_keeps_channels_last_unless_fp32(
     monkeypatch, dtype, expect_channels_last
 ):
-    # eager 16-bit contiguous decode peaks ~0.63 GiB/MP higher; fp32 is smaller contiguous
+    # Eager 16-bit contiguous decode peaks higher in memory; fp32 is smaller contiguous.
     torch = _stub_torch(monkeypatch)
     pipe = _Pipe(with_compile = True)
     pipe.vae.dtype = dtype
@@ -951,7 +935,7 @@ def test_compiled_vae_decode_keeps_channels_last(monkeypatch):
 def test_unet_compiled_decode_in_fp32_keeps_contiguous_weights(
     monkeypatch, dtype, force_upcast, expect_channels_last
 ):
-    # SDXL decodes force_upcast fp16 VAEs in fp32, where channels_last measured 0.89x (T4)
+    # SDXL decodes force_upcast fp16 VAEs in fp32, where channels_last is slower.
     torch = _stub_torch(monkeypatch)
     pipe = _UNetPipe()
     pipe.vae.dtype = dtype
@@ -1048,8 +1032,7 @@ def test_dit_vae_decode_compile_max_tier_autotunes(monkeypatch):
 
 @pytest.mark.parametrize("vae_name", ["AutoencoderKL", "AutoencoderKLFlux2"])
 def test_max_tier_vae_decode_compiles_dynamic_once_for_every_resolution(monkeypatch, vae_name):
-    """Automatic dynamic paid a generalising VAE recompile on the second resolution (minutes on max); dynamic=True
-    compiles once, and a VAE compile never marks the load automatic-dynamic."""
+    """Automatic dynamic recompiles a VAE on a second resolution; dynamic=True compiles once."""
     torch = _stub_torch(monkeypatch)
     monkeypatch.delenv(ds_mod.COMPILE_VAE_ENV, raising = False)
     pipe = _Pipe(with_compile = True, vae_cls = type(vae_name, (AutoencoderKL,), {}))
@@ -1062,8 +1045,7 @@ def test_max_tier_vae_decode_compiles_dynamic_once_for_every_resolution(monkeypa
 
 
 def test_qwen_image_vae_decode_stays_eager_with_the_single_frame_path(monkeypatch):
-    """Not worth a compile on max (see _VAE_COMPILE_DENY), and never keyed on the marker installed after the
-    compile-cache fingerprint: the loader and apply_speed_optims must give the same answer."""
+    """Never key on the single-frame marker: it is installed after the compile-cache fingerprint."""
     _stub_torch(monkeypatch)
     monkeypatch.delenv(ds_mod.COMPILE_VAE_ENV, raising = False)
     AutoencoderKLQwenImage = type("AutoencoderKLQwenImage", (), {})
@@ -1150,7 +1132,6 @@ def test_unet_whole_compile_max_tier_mode(monkeypatch):
 
 
 def test_unet_whole_compile_gated_by_class_name(monkeypatch):
-    # unmeasured U-Net classes stay eager rather than pay an unvalidated compile
     _stub_torch(monkeypatch)
     pipe = _UNetPipe(unet = _SomeOtherUNet())
     applied = apply_speed_optims(
@@ -1328,7 +1309,7 @@ def test_fp16_accum_not_touched_off_cuda(monkeypatch):
 
 
 def test_fp16_accum_denied_on_fp16_dtype_below_max(monkeypatch):
-    # fp16 accumulation drifts same-seed output 2-5%, so quality-neutral tiers refuse it
+    # fp16 accumulation drifts same-seed output, so quality-neutral tiers refuse it.
     torch = _stub_torch_fp16_accum(monkeypatch, consumer = True)
     _stub_gguf_accel(monkeypatch)
     for mode in ("eager", "default"):
@@ -1363,16 +1344,14 @@ def _stub_inductor_config(
     *,
     emulate = False,
 ):
-    """Attach a fake ``_inductor.config`` to the stubbed torch module (diffusion_speed
-    resolves it as attributes off the imported torch, never via sys.modules -- so the
-    real torch._inductor lingering in sys.modules cannot leak into stubbed tests)."""
+    """diffusion_speed reads _inductor off the stubbed torch, so the real one cannot leak in."""
     cfg = types.SimpleNamespace(emulate_precision_casts = emulate)
     torch._inductor = types.SimpleNamespace(config = cfg)
     return cfg
 
 
 def test_regional_compile_enables_emulate_precision_casts(monkeypatch):
-    # inductor keeps fp32 intermediates where eager rounds to bf16; emulate_precision_casts fixes it
+    # Inductor keeps fp32 where eager rounds to bf16; emulate_precision_casts fixes it.
     torch = _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     cfg = _stub_inductor_config(monkeypatch, torch, emulate = False)
@@ -1385,7 +1364,6 @@ def test_regional_compile_enables_emulate_precision_casts(monkeypatch):
 
 
 def test_snapshot_restores_emulate_precision_casts(monkeypatch):
-    # the flag is process-global, so unload must restore it
     torch = _stub_torch(monkeypatch)
     cfg = _stub_inductor_config(monkeypatch, torch, emulate = False)
     snap = snapshot_backend_flags()
@@ -1396,7 +1374,7 @@ def test_snapshot_restores_emulate_precision_casts(monkeypatch):
 
 
 def _stub_training_config(torch):
-    """Unsloth's training config as torch < 2.12 leaves it process-wide: memory planning on, compile errors suppressed."""
+    """Unsloth's training config as torch < 2.12 leaves it process-wide."""
     inductor = types.SimpleNamespace(memory_planning = True, emulate_precision_casts = False)
     dynamo = types.SimpleNamespace(suppress_errors = True)
     torch._inductor = types.SimpleNamespace(config = inductor)
@@ -1406,8 +1384,7 @@ def _stub_training_config(torch):
 
 @pytest.mark.parametrize("is_gguf", [True, False], ids = ["gguf_dequant", "regional"])
 def test_compile_runs_with_torch_defaults_not_the_training_config(monkeypatch, is_gguf):
-    # #9897: memory planning's inductor::_alloc_from_pool views fail AOTAutograd's aliasing check at the first render,
-    # and suppress_errors hid every failed compile as a silent eager run.
+    # #9897: memory planning fails AOTAutograd's aliasing check; suppress_errors hid failed compiles.
     torch = _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     inductor, dynamo = _stub_training_config(torch)
@@ -1443,7 +1420,6 @@ def test_snapshot_restores_the_compile_config(monkeypatch):
 
 
 def test_missing_inductor_config_is_tolerated(monkeypatch):
-    # builds without torch._inductor (or a renamed flag) must break neither snapshot nor compile
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     snap = snapshot_backend_flags()
@@ -1456,7 +1432,7 @@ def test_missing_inductor_config_is_tolerated(monkeypatch):
 
 
 def test_regional_compile_arms_cache_hook_inners(monkeypatch):
-    # the step cache engages before compile, so compile must re-arm its hooks with compiled forwards
+    # The step cache engages before compile, so compile must re-arm its hooks.
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     from core.inference import diffusion_cache as dc_mod
@@ -1492,16 +1468,15 @@ def _set_crt_headers(monkeypatch, reachable: bool):
 def test_torchdynamo_disable_is_honored_on_every_platform(monkeypatch, platform):
     from core.inference import diffusion_speed as ds_mod
 
-    # without the stub compile_eligible is always False, so the asserts would pass vacuously
+    # Without the stub compile_eligible is always False and the asserts pass vacuously.
     _stub_torch(monkeypatch)
-    # the positive control must clear the Windows toolchain check or negatives hold for the wrong reason
+    # The control must clear the Windows toolchain check or negatives hold for the wrong reason.
     monkeypatch.setattr(ds_mod.sys, "platform", platform)
     if platform == "win32":
         monkeypatch.setitem(sys.modules, "triton", types.ModuleType("triton"))
         _set_crt_headers(monkeypatch, True)
     _clear_runtime_cache()
     monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising = False)
-    # positive control: without it the `is False` asserts prove nothing
     assert ds_mod.compile_eligible(_target(), is_gguf = False, family = _family()) is True
 
     _clear_runtime_cache()
@@ -1516,8 +1491,7 @@ def test_torchdynamo_disable_is_honored_on_every_platform(monkeypatch, platform)
 
 
 def test_windows_without_triton_falls_back_to_eager(monkeypatch):
-    """A compile call on a Windows install with no Triton wheel is not an error at compile time --
-    it fails at the first forward, mid-generation. Decide it here instead."""
+    """Without Triton on Windows, a compile fails only at the first forward."""
     from core.inference import diffusion_speed as ds_mod
 
     monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising = False)
@@ -1587,7 +1561,6 @@ def test_gguf_dequant_respects_the_runtime_gate(monkeypatch):
 
 
 def test_linux_and_mac_are_not_asked_about_triton(monkeypatch):
-    """Only Windows ships without it, and a probe import on a healthy Linux box is pure cost."""
     from core.inference import diffusion_speed as ds_mod
 
     monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising = False)
@@ -1706,7 +1679,6 @@ def test_snapshot_skips_inductor_flags_a_build_lacks(monkeypatch):
 
 
 def test_video_snapshot_precedes_transformer_quant():
-    """A failed load and an unload must both restore the pre-quant backend flags."""
     import ast
     from pathlib import Path
 
@@ -1858,14 +1830,12 @@ def test_cuda_graph_install_failure_leaves_the_load_usable(monkeypatch):
 
 
 class _StreamBlock:
-    """A repeated block whose ``forward`` source is what the detector reads."""
-
     def forward(self, hidden_states, encoder_hidden_states, temb):  # pragma: no cover - never run
         return hidden_states, encoder_hidden_states
 
 
 class FluxSingleTransformerBlock(_StreamBlock):
-    """Named on ``_STREAM_MERGING_BLOCKS``, so it is recognised without reading source."""
+    """Listed in _STREAM_MERGING_BLOCKS, so it is recognised without reading source."""
 
 
 class _MergingByArgOrderA(_StreamBlock):
@@ -1883,8 +1853,6 @@ class _MergingByArgOrderB(_StreamBlock):
 
 
 class _DualStreamBlock(_StreamBlock):
-    """Takes BOTH streams but keeps them separate (Qwen-Image / SD3 shape), so it stays dynamic."""
-
     def forward(self, hidden_states, encoder_hidden_states, temb):  # pragma: no cover
         return hidden_states + 1, encoder_hidden_states + 1
 
@@ -1987,10 +1955,8 @@ def test_the_loader_keys_the_compile_bundle_on_the_vae_decode_decision():
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "diffusion.py").read_text(
         encoding = "utf-8"
     )
-    # Both compile-cache begins (load, and the deferred 3rd-image profile) key through the one resolver ...
     assert src.count("autoopt.compile_cache_kwargs(") == 2
     assert "deferred = True" in src
-    # ... which keys vae_decode on the same decision the speed pass makes for that tier.
     from core.inference.diffusion_autoopt.plan import compile_cache_kwargs
 
     seen = []
@@ -2016,7 +1982,6 @@ def test_the_loader_keys_the_compile_bundle_on_the_vae_decode_decision():
 
 
 def test_stream_merging_dit_compiles_dynamic_once_inductor_proves_the_split(monkeypatch):
-    """With the divisibility proof (torch 2.14+ or the backport) FLUX.1 compiles dynamic like every other DiT."""
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     monkeypatch.setattr(ds_mod, "_divisibility_proof_available", lambda: True)
@@ -2040,7 +2005,6 @@ def test_divisibility_proof_probe_never_raises(monkeypatch):
 
 
 def test_speed_max_keeps_automatic_dynamic_for_a_stream_merging_dit(monkeypatch):
-    """The static exception is the default tier's alone: max compiles every DiT with automatic dynamic."""
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     pipe = _Pipe(with_compile = True)
@@ -2073,8 +2037,6 @@ def _stub_torch_compile_errors(monkeypatch):
 
 
 class _Block:
-    """A Module.compile'd block: __call__ routes through _compiled_call_impl when set, like nn.Module."""
-
     def __init__(self, compiled) -> None:
         self.eager_calls = 0
         self._compiled_call_impl = compiled
@@ -2111,7 +2073,6 @@ def test_compile_failure_at_first_forward_falls_back_to_eager(monkeypatch):
     assert blocks[0](1) == 2
     assert blocks[1](1) == 2
     assert blocks[0](5) == 6
-    # one failure flips the whole DiT: the broken lowering is tried once
     assert calls["compiled"] == 1
     assert all(b._compiled_call_impl is None for b in blocks)
     pipe = types.SimpleNamespace(transformer = dit)
@@ -2200,7 +2161,6 @@ _BackendOutOfMemory.__name__ = "OutOfMemoryError_"
 
 @pytest.mark.parametrize("inner", ["message", "backend_class"])
 def test_noncanonical_oom_under_a_compile_error_is_not_swallowed(monkeypatch, inner):
-    # compile OOM may be a plain RuntimeError or wrapped in BackendCompilerFailed
     _stub_torch_compile_errors(monkeypatch)
 
     def fails(x):
@@ -2228,7 +2188,7 @@ def test_noncanonical_oom_under_a_compile_error_is_not_swallowed(monkeypatch, in
 
 @pytest.mark.parametrize("kind", ["runtime", "oom"])
 def test_non_compile_errors_are_not_swallowed(monkeypatch, kind):
-    # only graph-build failures retry eagerly; kernel errors and OOM reach the caller for backoff
+    # Only graph-build failures retry eagerly; kernel errors and OOM reach the caller.
     _stub_torch_compile_errors(monkeypatch)
 
     def fails(x):
@@ -2249,8 +2209,6 @@ def test_non_compile_errors_are_not_swallowed(monkeypatch, kind):
 
 
 class _Vae:
-    """A VAE whose ``decode`` is a class method, as on a diffusers AutoencoderKL."""
-
     def __init__(self) -> None:
         self.eager_calls = 0
 
@@ -2260,7 +2218,6 @@ class _Vae:
 
 
 def _stub_lazy_compile(monkeypatch, failure):
-    """torch.compile that returns fine and fails only on the first call, like dynamo / inductor lowering."""
     torch = _stub_torch_compile_errors(monkeypatch)
     calls = {"compiled": 0}
 
@@ -2326,7 +2283,6 @@ def test_vae_decode_compile_fallback_restores_an_instance_decode(monkeypatch):
 
 @pytest.mark.parametrize("forced", [False, True])
 def test_a_tiled_dit_decode_stays_eager_unless_the_compile_is_forced(monkeypatch, forced):
-    # tiled decode unrolls its tile loop: minutes of first-render compile
     if forced:
         monkeypatch.setenv(ds_mod.COMPILE_VAE_ENV, "1")
     else:
@@ -2435,7 +2391,6 @@ def test_torchao_payload_wrapped_in_a_plain_parameter_still_counts():
 
 
 def test_compile_dynamic_is_the_value_the_cache_fingerprint_keys_on():
-    # bundles are fingerprinted with compile_dynamic, so old explicit-dynamic bundles are not reused
     quant = types.SimpleNamespace(parameters = lambda: iter([_TorchaoWeight()]))
     dense = types.SimpleNamespace(parameters = lambda: iter([object()]))
     assert ds_mod.compile_dynamic(quant, True) is None
@@ -2510,8 +2465,7 @@ def test_automatic_dynamic_compile_arms_the_prompt_length_allowlist(monkeypatch)
 
 @pytest.mark.usefixtures("no_divisibility_proof")
 def test_speed_max_compiles_a_quantised_stream_merging_dit_static(monkeypatch):
-    """A torchao FLUX block under automatic dynamic hits CantSplit on the first new resolution and drops to eager;
-    max compiles it static instead, and reports its artifacts as per-shape."""
+    """A torchao FLUX block under automatic dynamic hits CantSplit on a new resolution."""
     _stub_torch(monkeypatch)
     _stub_gguf_accel(monkeypatch)
     monkeypatch.setattr(ds_mod, "_carries_torchao_weights", lambda module: True)
@@ -2600,7 +2554,6 @@ def test_family_compiles_regionally_closes_the_dynamo_import_window_first(monkey
 
 
 def test_pinned_denoiser_engages_the_int8_gemm_after_placement(monkeypatch):
-    """Pinned after placement: the GEMM installs with offload_active False, only on a compiled DiT."""
     calls = []
     fake = types.ModuleType("core.inference.diffusion_int8_gemm")
 
@@ -2638,7 +2591,6 @@ def test_pinned_denoiser_engages_the_int8_gemm_after_placement(monkeypatch):
 def test_int8_gemm_install_follows_the_denoiser_placement(
     monkeypatch, offload_active, denoiser_offloaded, expected
 ):
-    """Only a moving denoiser keeps the stock GEMM; one pinned under the others' offload rotation takes the fused one."""
     from core.inference import diffusion_int8_gemm, diffusion_speed as ds_mod
 
     seen = []
@@ -2723,7 +2675,7 @@ def _probe_must_not_run(monkeypatch):
 
 
 def test_rocm_preflight_never_runs_the_allocating_probe(monkeypatch):
-    # The route preflight and the polled status route run before eviction: they read the probe, never run it.
+    # Preflight and status polls run before eviction: they read the ROCm probe, never run it.
     from core.inference import diffusion as dmod
     from core.inference import diffusion_transformer_quant as tq
 
@@ -2739,7 +2691,6 @@ def test_rocm_preflight_never_runs_the_allocating_probe(monkeypatch):
     monkeypatch.setattr(tq, "torchao_unavailable_reason", lambda: "stop here")
     assert tq.dense_quant_host_capable(_rocm_bf16()) is False
     assert calls == []
-    # A recorded failure is honoured without re-probing; the loader (probe=True) runs it.
     rc._result[rc._index(None)] = (False, "boom")
     assert ds_mod.compile_eligible(_rocm_bf16(), is_gguf = False, family = None, probe = False) is False
     rc._reset_for_tests()
@@ -2765,7 +2716,6 @@ def test_rocm_probe_oom_is_held_for_the_load_and_retried_at_the_next(monkeypatch
     rc._reset_for_tests()
     with rc.load_scope():
         assert rc.rocm_block_compile_probe()[0] is False
-        # Same load: no second compile/OOM, and a non-probing read still sees "unprobed".
         assert rc.rocm_block_compile_probe()[0] is False
         assert rc.rocm_block_compile_known() is None
     assert len(calls) == 1
@@ -2832,7 +2782,6 @@ def test_rocm_kill_switch_also_stops_the_gguf_dequant_compile(monkeypatch):
 
 
 def test_loader_probes_rocm_only_for_an_engaged_pipeline_quant():
-    # speed=off and quant off skip the allocating ROCm probe; it runs only for engaged quant.
     import ast
     import inspect
 
@@ -2937,7 +2886,7 @@ def test_rocm_kill_switch_declines_the_planned_dequant_step(monkeypatch):
 
 
 def test_rocm_gguf_default_compile_cache_gate_uses_the_dequant_predicate():
-    # A regional probe failure recorded by an earlier dense load must not close the GGUF dequant cache context.
+    # A regional probe failure from a dense load must not close the GGUF dequant cache context.
     import ast
 
     calls, parents = _diffusion_calls("_gguf_dequant_compilable")
@@ -2953,7 +2902,6 @@ def test_rocm_gguf_default_compile_cache_gate_uses_the_dequant_predicate():
     assert isinstance(ifexp, ast.IfExp) and ifexp.body is c
     test = ast.unparse(ifexp.test)
     assert "gguf_transformer" in test and "SPEED_DEFAULT" in test and "'rocm'" in test
-    # max: a refused regional compile falls back to the dequant, which keeps the cache context open.
     assert isinstance(ifexp.orelse, ast.BoolOp) and isinstance(ifexp.orelse.op, ast.Or)
     regional, fallback = ifexp.orelse.values
     assert getattr(regional.func, "id", None) == "_compile_cache_wanted"
@@ -3005,7 +2953,7 @@ def test_rocm_probe_wrapped_oom_stays_transient(monkeypatch, exc):
 
 
 def test_rocm_probe_oom_of_one_load_is_never_reused_by_an_overlapping_load(monkeypatch):
-    # Overlapping image / video loads: an older load's OOM, whenever it lands, belongs to that load alone.
+    # An older load's OOM, whenever it lands, belongs to that load alone.
     import threading
 
     from core.inference import diffusion_rocm_compile as rc
@@ -3029,7 +2977,7 @@ def test_rocm_probe_oom_of_one_load_is_never_reused_by_an_overlapping_load(monke
     t = threading.Thread(target = _newer)
     t.start()
     newer_started.wait(5)
-    with rc.load_scope():  # the older load reaches its probe only after the newer load began
+    with rc.load_scope():
         seen["older"] = rc.rocm_block_compile_probe()[0]
     older_done.set()
     t.join(5)
@@ -3055,7 +3003,7 @@ def test_rocm_probe_index_keeps_an_integer_ordinal(monkeypatch):
 @pytest.mark.parametrize("which", ["image", "video"])
 @pytest.mark.parametrize("token", [None, 7])
 def test_every_load_pipeline_call_runs_in_its_own_rocm_probe_scope(monkeypatch, which, token):
-    # Direct calls and begin_load workers (token passed) alike: the OOM memo is the load's own.
+    # The OOM memo is each load's own, for direct calls and begin_load workers.
     from core.inference import diffusion_rocm_compile as rc
 
     if which == "image":
@@ -3092,7 +3040,7 @@ def test_rocm_probe_leaves_the_process_rng_untouched():
 
 
 def test_deferred_profile_engagement_runs_in_its_own_rocm_probe_scope(monkeypatch):
-    # It engages at the 3rd generation, after load_pipeline's scope closed: one OOM must hold for the engagement.
+    # It engages after load_pipeline's scope closed, so one OOM must hold for the engagement.
     from core.inference import diffusion as dmod
     from core.inference import diffusion_rocm_compile as rc
 
@@ -3133,7 +3081,6 @@ def test_rocm_load_local_oom_wins_over_a_concurrent_global_success(monkeypatch):
 
 
 def test_rocm_probe_waits_for_a_compilable_model(monkeypatch):
-    # No denoiser to compile: neither the plan nor the speed primitive it hands the family to may run the probe.
     from core.inference.diffusion_autoopt import apply as apply_mod
     from core.inference.diffusion_autoopt import plan as plan_mod
 
@@ -3190,7 +3137,7 @@ def test_rocm_probe_answer_is_read_without_waiting_for_another_probe(monkeypatch
 
 
 def test_rocm_probe_never_rewinds_the_shared_rng(monkeypatch):
-    # A concurrent consumer of the default CPU generator must not see its draws undone by a probe snapshot/restore.
+    # A probe's RNG snapshot/restore would undo a concurrent consumer's draws.
     from core.inference import diffusion_rocm_compile as rc
 
     torch = pytest.importorskip("torch")
@@ -3379,7 +3326,6 @@ def test_int8_gemm_live_drops_the_streamed_key_when_nothing_swapped(monkeypatch)
 
 
 def test_video_wires_the_streamed_eager_install_after_placement():
-    """H3: only for a streamed denoiser the compile did not take; generic families: after the offload hooks."""
     import ast
     import inspect
 
@@ -3407,8 +3353,6 @@ def test_video_wires_the_streamed_eager_install_after_placement():
 
 
 def test_int8_attention_races_where_unset_speed_has_no_profile_to_follow():
-    """Speed left unset with no deferred profile (an int8 DiT the offload streams on a T4) still races the INT8
-    attention routes; off by request stays bit-identical, and a deferred profile installs them when it engages."""
     from core.inference.diffusion_speed import (
         SPEED_DEFAULT,
         SPEED_OFF,
@@ -3433,7 +3377,8 @@ def test_the_load_races_int8_attention_by_the_unset_speed_rule():
     ]
     assert loads == ["int8_attention_speed_active(speed_mode, effective_speed, speed_deferred)"]
     unset = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "speed_unset_only"]
-    assert unset == ["effective_speed == SPEED_OFF"]
+    # Taken before an int8 load on a T4 may turn the unset speed into `eager`.
+    assert unset == ["unset_speed_only"]
 
 
 class WanRMS_norm:

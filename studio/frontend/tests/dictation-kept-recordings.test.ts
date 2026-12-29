@@ -47,7 +47,7 @@ class FakeRecorder extends EventTarget {
 for (const [name, value] of Object.entries({
   window: { isSecureContext: true },
   MediaRecorder: { isTypeSupported: () => true },
-  navigator: { mediaDevices: { getUserMedia() {} } },
+  navigator: { mediaDevices: { getUserMedia: () => openMicrophone() } },
 }))
   Object.defineProperty(globalThis, name, { value, configurable: true });
 
@@ -55,6 +55,7 @@ const show = (message: string, options?: ToastOptions) =>
   toasts.push({ message, options });
 
 const stubs: Record<string, unknown> = {
+  "@/features/library/audio-playback": { pausePlayback: () => {} },
   "@/lib/format-fastapi-error": {
     formatApiErrorBody: (body: { detail?: string }) => body.detail,
   },
@@ -63,6 +64,7 @@ const stubs: Record<string, unknown> = {
     withModelLoadNotice: (_k: string, _m: string, run: () => unknown) => run(),
   },
   "../../audio/audio-cpp-catalog": { isAudioCppFolderId: () => false },
+  "@/config/env": { usePlatformStore: { getState: () => ({ wavDictation: false }) } },
   "@/features/auth": {
     authFetch: async (url: string, { body, headers }: Record<string, never>) => {
       if (url.includes("/stt/load")) return load();
@@ -103,25 +105,24 @@ const stubs: Record<string, unknown> = {
     SttModelNotDownloadedError: class extends Error {},
     sttRequestError: (_status: number, detail: string) => new Error(detail),
   },
-  "./studio-web-speech-dictation-adapter": {
-    describeMediaError: (error: Error) => error.name,
-    openDictationMicrophone: () => openMicrophone(),
-    onMicrophoneLost: (_stream: unknown, listener: () => void) => {
-      unplug = listener;
-    },
-    resolveDictationChatId: () => "chat-1",
-  },
 };
 
-type Adapter =
-  typeof import("../src/features/chat/adapters/studio-model-dictation-adapter.ts");
-const { StudioModelDictationAdapter } = loadWithStubs<Adapter>(
-  new URL(
-    "../src/features/chat/adapters/studio-model-dictation-adapter.ts",
-    import.meta.url,
-  ),
-  new Proxy(stubs, { has: () => true, get: (all, name: string) => all[name] ?? {} }),
-);
+const loadAdapter = <T>(name: string) =>
+  loadWithStubs<T>(
+    new URL(`../src/features/chat/adapters/${name}.ts`, import.meta.url),
+    new Proxy(stubs, { has: () => true, get: (all, id: string) => all[id] ?? {} }),
+  );
+stubs["./studio-web-speech-dictation-adapter"] = {
+  ...loadAdapter<object>("studio-web-speech-dictation-adapter"),
+  describeMediaError: (error: Error) => error.name,
+  onMicrophoneLost: (_stream: unknown, listener: () => void) => {
+    unplug = listener;
+  },
+  resolveDictationChatId: () => "chat-1",
+};
+const { StudioModelDictationAdapter } = loadAdapter<
+  typeof import("../src/features/chat/adapters/studio-model-dictation-adapter.ts")
+>("studio-model-dictation-adapter");
 
 const flush = async () => {
   for (let i = 0; i < 12; i += 1)

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.3/2.5 vocoder: float32 forward on bf16 weights (Lightricks' VocoderWithBWE), with a kill switch.
-
-Every behaviour test runs on a torch-only stand-in with the same layout (a ``vocoder`` generator, a hann
-``resampler`` with a non-persistent filter, a persistent buffer), so it runs without diffusers; the same tests run
-again on diffusers' real ``LTX2VocoderWithBWE`` when diffusers is installed."""
-
 from __future__ import annotations
 
 import copy
@@ -22,8 +16,6 @@ from core.inference import video_ltx2 as L  # noqa: E402
 
 
 class _HannUpSample(torch.nn.Module):
-    """diffusers' UpSample1d (hann branch): the filter is computed in the default dtype at build time."""
-
     def __init__(
         self,
         ratio = 2,
@@ -125,8 +117,7 @@ def build(request):
         with torch.no_grad():
             for p in voc.parameters():
                 p.add_(torch.randn_like(p) * 0.05)
-            # a bf16 checkpoint: weights and persistent buffers hold bf16 values; the non-persistent resampler
-            # filter is computed at build time in float32
+            # A bf16 checkpoint: the non-persistent resampler filter is still built in float32.
             for t in voc.state_dict().values():
                 if t.is_floating_point():
                     t.copy_(t.bfloat16().float())
@@ -137,7 +128,7 @@ def build(request):
 
 
 def _reference_and_studio(build):
-    """(float32 build of a bf16 checkpoint, the same model as Studio loads it: everything cast to bf16)."""
+    """Returns (float32 build of a bf16 checkpoint, Studio's all-bf16 load of it)."""
     ref = build(torch.float32)
     return ref, copy.deepcopy(ref).to(torch.bfloat16)
 
@@ -164,23 +155,22 @@ def _clean_env(monkeypatch):
 def test_bf16_vocoder_matches_the_float32_build_bit_for_bit(build):
     ref, voc = _reference_and_studio(build)
     mel = _mel()
-    # the bf16 cast rounded the resampler filter: a plain .float() copy is not the reference
+    # The bf16 cast rounded the resampler filter, so .float() alone is not the reference.
     assert not torch.equal(copy.deepcopy(voc).float()(mel.float()), ref(mel.float()))
     L.install_vocoder_fp32_forward(voc)
     out = voc(mel)
     assert out.dtype == torch.float32
     assert torch.equal(out, ref(mel.float()))
-    # weights and persistent buffers keep their stored dtype
     assert _dtypes(voc) == {torch.bfloat16}
     assert torch.equal(voc(mel), out)
-    # a later cast of the whole pipe rounds the float32 filter; the next call restores it
+    # A later cast of the pipe rounds the float32 filter; the next call restores it.
     voc.to(torch.bfloat16)
     assert torch.equal(voc(mel), out)
 
 
 @torch.no_grad()
 def test_filter_computed_in_bf16_is_rebuilt(build, monkeypatch):
-    """diffusers' from_pretrained builds under torch_dtype as the default dtype: the filter is computed in bf16."""
+    """from_pretrained builds under torch_dtype as default, so the filter is computed in bf16."""
     ref = build(torch.float32)
     prev = torch.get_default_dtype()
     torch.set_default_dtype(torch.bfloat16)
@@ -197,7 +187,7 @@ def test_filter_computed_in_bf16_is_rebuilt(build, monkeypatch):
     L.install_vocoder_fp32_forward(voc)
     mel = _mel()
     assert torch.equal(voc(mel), ref(mel.float()))
-    # the switched-off path runs on the filter the vocoder was loaded with: bit-identical to main
+    # Switched off, the loaded filter must give output bit-identical to main.
     monkeypatch.setenv(L.VOCODER_FP32_ENV, "0")
     assert torch.equal(voc(mel), base(mel))
 
@@ -226,7 +216,7 @@ def test_float32_vocoder_is_unchanged_and_install_is_idempotent(build):
     assert voc.forward is first
     mel = _mel(torch.float32)
     assert torch.equal(voc(mel), base(mel))
-    # a bf16 mel into float32 weights is widened instead of raising a dtype mismatch
+    # A bf16 mel into float32 weights is widened to avoid a dtype mismatch.
     assert torch.equal(voc(_mel()), base(_mel().float()))
 
 
@@ -265,7 +255,6 @@ def test_loader_installs_the_float32_forward(monkeypatch):
 
 
 def _oom_on_float32(voc, exc):
-    """The stage-1 generator raises ``exc`` whenever it is handed a float32 input (the float32 pass)."""
     real = voc.vocoder.forward
     calls = {"fp32": 0}
 
@@ -320,8 +309,6 @@ def test_other_errors_are_not_swallowed(build):
 
 @torch.no_grad()
 def test_out_of_memory_while_converting_the_weights_leaves_the_module_intact(build, monkeypatch):
-    """An allocation failure on the 2nd parameter's float32 copy: no weight changes dtype, this call and every
-    later one (switched on or off) still renders, matching main."""
     ref, voc = _reference_and_studio(build)
     base = copy.deepcopy(voc)
     L.install_vocoder_fp32_forward(voc)
@@ -385,7 +372,7 @@ def test_the_forward_compiles_without_graph_breaks(build, stored):
 def test_fp32_extra_scales_with_clip_length():
     small = L.vocoder_fp32_extra_bytes(torch.zeros(1, 2, 501, 64))
     big = L.vocoder_fp32_extra_bytes(torch.zeros(1, 2, 2004, 64))
-    # the measured +104.5 MiB at 501 frames, with margin
+    # About 104.5 MiB extra at 501 frames, plus margin.
     assert 105 << 20 < small < 300 << 20
     assert big > 3 * small
 
@@ -396,9 +383,7 @@ def test_vocoder_precision_keys_the_render_peaks(monkeypatch):
 
     voc = _build_fake().to(torch.bfloat16)
     pipe = types.SimpleNamespace(vocoder = voc)
-    assert (
-        V._video_calibration_vocoder(pipe) == {}
-    )  # not installed: every other vocoder's key is unchanged
+    assert V._video_calibration_vocoder(pipe) == {}
     L.install_vocoder_fp32_forward(voc)
     on = V._video_calibration_vocoder(pipe)
     monkeypatch.setenv(L.VOCODER_FP32_ENV, "0")

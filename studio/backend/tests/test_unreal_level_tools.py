@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth's Unreal level-save toolset: the installer Studio runs, and the module the editor runs."""
-
 import importlib.util
 import sys
 import types
@@ -39,7 +37,7 @@ def test_install_writes_the_toolset_and_hooks_it_once(tmp_path):
     hook = (python_dir / "init_unreal.py").read_text()
     assert "unsloth_level_tools.register_when_ready()" in hook
     assert "unsloth_game_tools.register_when_ready()" in hook
-    unreal_tools.install(str(root))  # the folder works too, and a repeat adds nothing
+    unreal_tools.install(str(root))
     assert (python_dir / "init_unreal.py").read_text() == hook
 
 
@@ -79,7 +77,6 @@ def test_install_accepts_a_path_copied_with_quotes(tmp_path):
 
 @pytest.mark.parametrize("plugin_on", [True, False])
 def test_hook_never_stops_the_rest_of_init_unreal(tmp_path, monkeypatch, plugin_on):
-    """Without the Unreal MCP plugin the toolset cannot import; the hook warns instead of raising."""
     root = _project(tmp_path)
     unreal_tools.install(str(root))
     hook = (root / "Content" / "Python" / "init_unreal.py").read_text() + "\nafter_hook = True\n"
@@ -125,8 +122,6 @@ def test_install_route_follows_the_editor_tools_gate(tmp_path, monkeypatch):
 
 
 class _FakeEditor:
-    """Just enough of the `unreal` module for the toolset's logic."""
-
     def __init__(
         self,
         level = "/Temp/Untitled_1",
@@ -144,8 +139,7 @@ class _FakeEditor:
         class Utils:
             @staticmethod
             def save_map(w, path):
-                # As in UE 5.8 SaveWorld: a never-saved level is renamed (the editor follows it); a level
-                # already on disk is duplicated and the editor stays on the original.
+                # As in UE 5.8 SaveWorld: a never-saved level is renamed; a saved one is copied, editor stays on it.
                 editor.calls.append(("save_map", w is world, path))
                 editor.existing.add(path)
                 if editor.level.startswith("/Temp/"):
@@ -236,7 +230,7 @@ def test_toolset_registers_once_the_registry_is_up(monkeypatch):
     editor = _FakeEditor()
     toolset, state = _load_toolset(monkeypatch, editor, registry_up = False)
     toolset.register_when_ready()
-    toolset.register_when_ready()  # a second call does not stack another tick callback
+    toolset.register_when_ready()
     assert len(editor.ticks) == 1 and state["registered"] == []
     state["up"] = True
     editor.ticks[0](0.016)
@@ -247,14 +241,13 @@ def test_toolset_registers_once_the_registry_is_up(monkeypatch):
 def test_save_as_reports_assets_that_did_not_save(monkeypatch):
     editor = _FakeEditor()
     toolset, _ = _load_toolset(monkeypatch, editor)
-    editor.assets_save = False  # e.g. a read-only Blueprint package
+    editor.assets_save = False
     with pytest.raises(RuntimeError, match = "some other assets were not"):
         toolset.LevelSaveTools.save_current_level_as("/Game/Maps/City")
 
 
 def test_save_as_from_a_saved_level_leaves_the_original_on_disk(monkeypatch):
-    # An agent emptied a saved city, then saved "as" a new level: UE copies a level that is already on
-    # disk and stays on the original, so saving dirty maps then wrote the emptied city over itself.
+    # UE stays on a saved level after "save as", so saving dirty maps then overwrote the original.
     editor = _FakeEditor(level = "/Game/Maps/City", existing = {"/Game/Maps/City"})
     toolset, _ = _load_toolset(monkeypatch, editor)
     assert (

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -16,7 +17,7 @@ test("mac titlebar navigation shifts buttons with centered glyphs", async () => 
   )?.[0];
   assert.ok(macStyle);
   assert.match(macStyle, /"--studio-titlebar-navigation-margin-top": "4px"/);
-  assert.match(macStyle, /"--studio-titlebar-navigation-offset-y": "4px"/);
+  assert.match(macStyle, /"--studio-titlebar-navigation-offset-y": "2px"/);
   assert.match(
     titlebar,
     /mt-\[var\(--studio-titlebar-navigation-margin-top,0px\)\]/,
@@ -30,21 +31,21 @@ test("mac titlebar navigation shifts buttons with centered glyphs", async () => 
 });
 
 test("mac chat and media headers share the lowered control row", async () => {
-  const [provider, chat, images, video] = await Promise.all([
+  const [provider, chat, media] = await Promise.all([
     atDefaultUiScale(readSrc("app/provider.tsx")),
     atDefaultUiScale(readSrc("features/chat/chat-page.tsx")),
-    atDefaultUiScale(readSrc("features/images/images-page.tsx")),
-    atDefaultUiScale(readSrc("features/video/video-page.tsx")),
+    atDefaultUiScale(readSrc("features/create/create.css")),
   ]);
 
   const macStyle = provider.match(
     /const MAC_NATIVE_CHROME_STYLE = \{[\s\S]*?\} as CSSProperties;/,
   )?.[0];
   assert.ok(macStyle);
-  assert.match(macStyle, /"--studio-chat-header-padding-top": "9px"/);
-  for (const page of [chat, images, video]) {
+  assert.match(macStyle, /"--studio-chat-header-padding-top": "7px"/);
+  for (const page of [chat, media]) {
     assert.match(page, /var\(--studio-chat-header-padding-top,/);
   }
+  assert.match(media, /:has\(\[data-create-header="shared"\]\) \{\s*--create-air: 0px;/);
 });
 
 // Assert the fallback is built from the same constant; retyped values diverge at other zooms.

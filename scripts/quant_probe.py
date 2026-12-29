@@ -28,9 +28,7 @@ _LPIPS = {"fn": None}
 
 
 def _lpips(ref_arr, arr):
-    """Perceptual LPIPS (alexnet) distance, lower is closer; None if unavailable. Runs on CPU so the
-    scorer never holds CUDA memory: a resident GPU module would inflate per-row peak VRAM and
-    could OOM."""
+    """On CPU so the scorer does not inflate peak VRAM."""
     try:
         import torch
         import lpips
@@ -107,8 +105,7 @@ def _quant_config(name):
 
 
 def _make_filter_fn(min_features):
-    """Keep only nn.Linear layers with both in and out >= min_features; torch._int_mm needs
-    activation M>16, so tiny M=1 projections crash it and are skipped."""
+    """torch._int_mm crashes on tiny M=1 projections; it needs M>16."""
     import torch.nn as nn
 
     def filter_fn(module, fqn = ""):

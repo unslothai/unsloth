@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Cohere q_norm / k_norm weights are (heads, head_dim), so they act before the head transpose."""
-
 from __future__ import annotations
 
 import ast
@@ -51,6 +49,7 @@ def _load(attention_stubs):
         "get_cp_manager": lambda: None,
         "get_packed_info_from_kwargs": lambda kwargs, device: None,
         "select_attention_backend": lambda use_varlen: "sdpa",
+        "SDPA": "sdpa",
         "resolve_prefix_seg_info": lambda *args, **kwargs: None,
         "AttentionConfig": lambda **kwargs: kwargs,
         "AttentionContext": lambda **kwargs: kwargs,
@@ -94,7 +93,7 @@ def _attention():
     return attn
 
 
-# seq_len == HEADS is the case where the old layout broadcast silently instead of raising.
+# seq_len == HEADS is where the wrong layout broadcasts silently instead of raising.
 @pytest.mark.parametrize("seq_len", [HEADS, 5])
 def test_training_forward_norms_per_head_over_head_dim(seq_len):
     attn = _attention()

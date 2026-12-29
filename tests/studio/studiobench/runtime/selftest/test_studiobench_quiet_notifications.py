@@ -1,8 +1,5 @@
-"""The seeded browser keeps update offers off, under the keys the frontend actually reads.
-
-An update card in the overlay rail covers the composer; a parity cell that got one timed out clicking
-through it. The mute only works while these keys match use-notification-frequency.ts.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Must match use-notification-frequency.ts or cards block clicks."""
 
 from __future__ import annotations
 

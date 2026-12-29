@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_FIT_FEWER_PASSES=1 (unslothai/llama.cpp#655) for the 6 GB Qwen4 UD-IQ3_XXS weak-link CPU-expert plan."""
+"""LLAMA_FIT_FEWER_PASSES=1 is from unslothai/llama.cpp#655."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# Studio's text-only 2060 6 GB plan (launch-plan golden cell cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r128|x8c48_txt).
+# Golden cell cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r128|x8c48_txt.
 _CMD = [
     "--parallel",
     "1",

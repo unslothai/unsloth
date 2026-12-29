@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Contracts for the Hugging Face token validation indicator."""
 
 import re

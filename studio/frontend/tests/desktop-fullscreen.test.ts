@@ -37,7 +37,7 @@ test("F11 enters and leaves the desktop window's fullscreen mode", async () => {
     target.dispatchEvent(event);
     return event;
   };
-  // Wait for the native call rather than assuming the lazy import takes one tick.
+  // The native call sits behind a lazy import that may take more than one tick.
   const waitForChanges = async (expected: number) => {
     const deadline = Date.now() + 10_000;
     while (
@@ -52,7 +52,6 @@ test("F11 enters and leaves the desktop window's fullscreen mode", async () => {
   assert.equal(press("F11").defaultPrevented, true);
   await waitForChanges(1);
   assert.deepEqual(control.fullscreenChanges, [true]);
-  // The titlebar reads this to hide itself while fullscreen.
   assert.equal(getDesktopFullscreen(), true);
   assert.equal(press("F11", { repeat: true }).defaultPrevented, false);
   assert.equal(press("F11", { ctrlKey: true }).defaultPrevented, false);
@@ -74,7 +73,6 @@ test("F11 enters and leaves the desktop window's fullscreen mode", async () => {
   await waitForChanges(3);
   assert.deepEqual(control.fullscreenChanges, [true, false, true]);
 
-  // The fullscreen titlebar's restore button leaves fullscreen directly.
   await setDesktopFullscreen(false);
   assert.deepEqual(control.fullscreenChanges, [true, false, true, false]);
   assert.equal(getDesktopFullscreen(), false);

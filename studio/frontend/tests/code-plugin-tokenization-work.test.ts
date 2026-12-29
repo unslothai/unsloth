@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Pins that a streaming fence is tokenized once, not per update. Waits out REFRESH_MS and counts
- * characters the plugin's own shiki import sees.
- */
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -105,7 +100,7 @@ test("a streaming fence is tokenized once, not once per update", async () => {
   );
 });
 
-/* Shiki's tokenizeTimeLimit degrades lines on slow hosts; the wall clock must not reach output. */
+/* Shiki's tokenizeTimeLimit degrades lines on slow hosts; wall clock must not reach output. */
 test("tokenization does not degrade when the tokenizer overruns the wall clock", async () => {
   const plugin = createCodePlugin({ themes: THEMES });
   const prefix = SOURCE.slice(0, MIN_INCREMENTAL_CHARS + 500);

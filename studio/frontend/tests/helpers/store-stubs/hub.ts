@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Real logic, re-exported: only the barrel it normally comes from needs stubbing.
 export { clearDownloadTransportCapabilitiesCache } from "../../../src/features/hub/download-manager/api.ts";
 export { EMBEDDING_TAGS } from "../../../src/features/hub/lib/hf-model-meta.ts";
 export { normalizeModelIdentity } from "../../../src/features/hub/lib/model-identity.ts";

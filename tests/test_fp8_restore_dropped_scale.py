@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Dequantizes block-fp8 Linears a checkpoint left unconverted, using its dropped weight_scale_inv."""
 
 import json
 import os
@@ -54,7 +41,7 @@ def _fp8_config(block = (2, 2)):
 
 
 def _fp8_anchor():
-    """A module carrying a real fp8 weight, so the model looks like a genuine fp8 load."""
+    """A real fp8 weight makes the model look like a genuine fp8 load."""
     m = nn.Linear(2, 2, bias = False)
     m.weight = nn.Parameter(torch.randn(2, 2).to(_FP8), requires_grad = False)
     return m
@@ -74,7 +61,6 @@ def _expand(scale, block, shape):
 
 
 def test_restore_dequantizes_orphaned_scale():
-    """A plain bf16 weight whose scale was dropped is dequantized in place."""
     if _FP8 is None:
         return
     torch.manual_seed(0)
@@ -102,7 +88,6 @@ def test_restore_dequantizes_orphaned_scale():
 
 
 def test_skips_already_fp8_weight():
-    """A correctly converted fp8 module (fp8 weight plus its own scale, as FP8Linear) is skipped, never double-scaled."""
     if _FP8 is None:
         return
     weight = torch.randn(4, 4).to(_FP8)
@@ -123,7 +108,6 @@ def test_skips_already_fp8_weight():
 
 
 def test_skips_offloaded_meta_weight():
-    """A disk-offloaded layer (weight on the meta device) is skipped without error or restore."""
     if _FP8 is None:
         return
     raw = torch.randn(4, 4).to(_FP8).to(torch.bfloat16)
@@ -152,7 +136,6 @@ def test_skips_offloaded_meta_weight():
 
 
 def test_noop_when_fully_dequantized():
-    """If the model has no fp8 weights at all (e.g. load_in_16bit dequantize), do not rescale."""
     raw = torch.randn(4, 4, dtype = torch.bfloat16)
     scale = torch.rand(2, 2, dtype = torch.float32) + 0.1
 
@@ -169,7 +152,6 @@ def test_noop_when_fully_dequantized():
 
 
 def test_non_block_divisible_shape():
-    """Block scale is expanded then sliced to a non-divisible weight shape."""
     if _FP8 is None:
         return
     raw = torch.randn(3, 4).to(_FP8).to(torch.bfloat16)
@@ -190,12 +172,11 @@ def test_non_block_divisible_shape():
 
 
 def test_transposed_scale_layout():
-    """A scale stored in the transposed block grid is transposed before use."""
     if _FP8 is None:
         return
     raw = torch.randn(4, 2).to(_FP8).to(torch.bfloat16)
     scale_correct = torch.rand(2, 1, dtype = torch.float32) + 0.1
-    scale_stored = scale_correct.t().contiguous()  # stored transposed as (1, 2)
+    scale_stored = scale_correct.t().contiguous()
 
     model = nn.Module()
     model.config = _fp8_config((2, 2))
@@ -212,7 +193,6 @@ def test_transposed_scale_layout():
 
 
 def test_single_file_checkpoint_without_index():
-    """Unsharded model.safetensors (no index) is still scanned for dropped scales."""
     if _FP8 is None:
         return
     raw = torch.randn(4, 4).to(_FP8).to(torch.bfloat16)
@@ -235,7 +215,6 @@ def test_single_file_checkpoint_without_index():
 
 
 def test_scalar_block_size_config():
-    """A scalar weight_block_size (not a list) is handled without error."""
     if _FP8 is None:
         return
     raw = torch.randn(4, 4).to(_FP8).to(torch.bfloat16)
@@ -256,7 +235,6 @@ def test_scalar_block_size_config():
 
 
 def test_text_only_prefix_mapping():
-    """Checkpoint keys with a language_model prefix match the stripped text-only module names."""
     if _FP8 is None:
         return
     raw = torch.randn(2, 2).to(_FP8).to(torch.bfloat16)
@@ -266,7 +244,7 @@ def test_text_only_prefix_mapping():
     model.config = _fp8_config((2, 2))
     model.anchor = _fp8_anchor()
     model.model = nn.Module()
-    model.model.gate_proj = _bf16_linear(2, 2, raw)  # module lacks the language_model prefix
+    model.model.gate_proj = _bf16_linear(2, 2, raw)
 
     with tempfile.TemporaryDirectory() as d:
         # checkpoint key carries the language_model wrapper the text-only load stripped
@@ -279,7 +257,6 @@ def test_text_only_prefix_mapping():
 
 
 def test_skips_variant_load():
-    """A variant load (variant="fp8") is skipped to avoid applying default-checkpoint scales."""
     if _FP8 is None:
         return
     raw = torch.randn(4, 4).to(_FP8).to(torch.bfloat16)
@@ -296,7 +273,6 @@ def test_skips_variant_load():
 
 
 def test_vlm_language_model_model_alias():
-    """A checkpoint key language_model.model.* matches a model.language_model.* module."""
     if _FP8 is None:
         return
     raw = torch.randn(2, 2).to(_FP8).to(torch.bfloat16)
@@ -339,7 +315,6 @@ def test_noop_without_index_or_single_file():
 
 
 def test_noop_when_not_block_fp8():
-    """A non-fp8 (or non-block) quantization config is ignored."""
     scale = torch.rand(2, 2)
     model = nn.Module()
     model.config = SimpleNamespace(quantization_config = {"quant_method": "compressed-tensors"})
@@ -350,14 +325,12 @@ def test_noop_when_not_block_fp8():
 
 
 def _fp8_linear(out_f, in_f, raw_fp8):
-    """A plain Linear holding raw fp8 values and no scale (unconverted text_only key)."""
     m = nn.Linear(in_f, out_f, bias = False)
     m.weight = nn.Parameter(raw_fp8, requires_grad = False)
     return m
 
 
 def test_text_only_orphaned_fp8_weight_is_dequantized():
-    """A text_only fp8 orphan is dequantized into the load dtype, matching the unrenamed load."""
     if _FP8 is None:
         return
     torch.manual_seed(0)
@@ -393,7 +366,6 @@ def test_text_only_orphaned_fp8_weight_is_dequantized():
 
 
 def test_orphaned_fp8_weight_uses_requested_dtype():
-    """The dequant target follows the load dtype (fp16 on T4 / V100), then config.dtype, then bfloat16."""
     if _FP8 is None:
         return
     raw_fp8 = torch.randn(4, 4).to(_FP8)
@@ -418,7 +390,6 @@ def test_orphaned_fp8_weight_uses_requested_dtype():
 
 
 def test_fp8_module_with_scale_attr_untouched_next_to_orphan():
-    """A real fp8 module keeps its weight and scale; only the scale-less orphan is dequantized."""
     if _FP8 is None:
         return
     raw_fp8 = torch.randn(4, 4).to(_FP8)
@@ -454,7 +425,6 @@ def test_fp8_module_with_scale_attr_untouched_next_to_orphan():
 
 
 def test_load_call_sites_pass_dtype():
-    """Every loader call passes the load dtype, so an orphan is dequantized into what the load asked for."""
     import ast
     import inspect
     import unsloth.models.llama as llama_mod
@@ -477,7 +447,6 @@ def _offload(
     module_name,
     disk_dir = None,
 ):
-    """Offload one submodule through accelerate like a sequential device map."""
     from accelerate.hooks import AlignDevicesHook, add_hook_to_module
     from accelerate.utils import OffloadedWeightsLoader, PrefixedDataset, offload_state_dict
 
@@ -513,7 +482,6 @@ def _offloaded_case(raw, placeholder_dtype):
 
 
 def test_offloaded_orphans_are_restored_through_weights_map():
-    """An offloaded orphan (cpu or disk, fp8 or bf16) is dequantized in the weights map."""
     if _FP8 is None:
         return
     import pytest
@@ -545,7 +513,6 @@ def test_offloaded_orphans_are_restored_through_weights_map():
 
 
 def test_offloaded_fp8_module_with_scale_is_skipped_not_counted_offloaded():
-    """A converted fp8 module that is offloaded still carries its scale placeholder: skipped, store untouched."""
     if _FP8 is None:
         return
     import pytest
@@ -565,7 +532,6 @@ def test_offloaded_fp8_module_with_scale_is_skipped_not_counted_offloaded():
 
 
 def _raw_and_folded(scale):
-    """Raw fp8 values, and the same values with the block scale folded in, in bf16."""
     torch.manual_seed(0)
     raw_fp8 = (torch.randn(4, 4) * 100).to(_FP8)
     folded = (raw_fp8.to(torch.float32) * _expand(scale, (2, 2), (4, 4))).to(torch.bfloat16)
@@ -573,7 +539,6 @@ def _raw_and_folded(scale):
 
 
 def test_orphan_is_scaled_exactly_once():
-    """Orphans are scaled once; a second pass leaves them alone."""
     if _FP8 is None:
         return
     scale = torch.tensor([[0.0123, 0.0456], [0.0789, 0.0321]])
@@ -600,7 +565,6 @@ def test_orphan_is_scaled_exactly_once():
 
 
 def test_already_dequantized_weight_is_not_scaled_again():
-    """A bf16 weight with its scale already folded in is skipped, never double-scaled."""
     if _FP8 is None:
         return
     scale = torch.tensor([[0.0123, 0.0456], [0.0789, 0.0321]])
@@ -625,7 +589,6 @@ def test_already_dequantized_weight_is_not_scaled_again():
 
 
 def test_offloaded_already_dequantized_weight_is_not_scaled_again():
-    """Offload path: folded stored value left as is, raw one scaled once, repeat pass a no-op."""
     if _FP8 is None:
         return
     import pytest
@@ -664,7 +627,6 @@ def test_offloaded_already_dequantized_weight_is_not_scaled_again():
 
 
 def test_disk_offloaded_orphan_stays_on_disk():
-    """A disk-offloaded orphan goes to a new .dat in the offload folder, not RAM; the checkpoint is untouched."""
     if _FP8 is None:
         return
     import pytest

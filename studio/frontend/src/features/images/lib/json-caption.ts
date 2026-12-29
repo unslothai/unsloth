@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Ideogram 4 returns a safety-filter image for most plain prompts, so the page hints at JSON captions and never rewrites the prompt.
-
 export const JSON_CAPTION_FAMILIES: ReadonlySet<string> = new Set(["ideogram-4"]);
 
 export const JSON_CAPTION_GUIDE_URL =
@@ -54,7 +52,6 @@ function blank(value: unknown): boolean {
   return v === "" || (v.startsWith("<") && v.endsWith(">"));
 }
 
-/** Flags description-only captions, which got the safety card 8 of 8 times: blank style, no background, or no element with desc or text. */
 export function captionUnfilled(caption: Obj): boolean {
   const style = caption.style_description;
   if (style !== undefined) {
@@ -79,7 +76,7 @@ export function jsonCaptionNote(family: string | null | undefined, prompt: strin
   return text.startsWith("{") ? "invalid" : "plain";
 }
 
-/** Smallest caption the official CaptionVerifier accepts; its key order is checked, so keep it. */
+/** The official CaptionVerifier checks key order, so keep it. */
 export function jsonCaptionTemplate(prompt: string): string {
   const p = JSON_CAPTION_PLACEHOLDERS;
   return JSON.stringify({

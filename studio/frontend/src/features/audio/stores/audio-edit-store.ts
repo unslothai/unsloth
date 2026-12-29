@@ -19,7 +19,6 @@ interface AudioEditState {
   setSource: (source: AudioSourceSelection | null) => void;
   setTranscript: (transcript: string, transcriptFor?: string | null) => void;
   setEdited: (edited: string) => void;
-  resetEdited: () => void;
   setMode: (mode: EditMode) => void;
   setDelivery: (delivery: Partial<EditDelivery>) => void;
 }
@@ -42,8 +41,6 @@ export const useAudioEditStore = create<AudioEditState>()(
           ...(state.editedTouched ? {} : { edited: transcript }),
         })),
       setEdited: (edited) => set({ edited, editedTouched: true }),
-      resetEdited: () =>
-        set((state) => ({ edited: state.transcript, editedTouched: false })),
       setMode: (mode) => set({ mode }),
       setDelivery: (delivery) =>
         set((state) => ({ delivery: { ...state.delivery, ...delivery } })),

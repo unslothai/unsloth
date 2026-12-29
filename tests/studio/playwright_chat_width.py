@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks width presets on a running Studio; seeds its own thread unless CHAT_THREAD_ID is given."""
-
 import os
 import sys
 import time
@@ -40,7 +38,6 @@ def api(
     body = None,
     token = None,
 ):
-    """Call the backend from the page, so the request carries the session cookie."""
     result = page.evaluate(
         """async ([url, method, body, token]) => {
             const headers = { "Content-Type": "application/json" };
@@ -63,7 +60,7 @@ def api(
 
 
 def sign_in(page):
-    """Handles both starts: a fresh CI boot lands on /change-password, a re-run on /login."""
+    """A fresh boot lands on /change-password, a re-run on /login."""
     page.goto(f"{BASE}/change-password", wait_until = "domcontentloaded", timeout = TIMEOUT_MS)
     try:
         page.locator("#new-password").wait_for(state = "visible", timeout = 15_000)
@@ -91,7 +88,7 @@ def sign_in(page):
 
 
 def seed_thread(page, token):
-    """One user and one assistant turn; the long assistant text reaches the column cap at every viewport."""
+    """Long enough to reach the column cap at every viewport."""
     thread_id = str(uuid.uuid4())
     now = int(time.time() * 1000)
     api(
@@ -141,16 +138,13 @@ def seed_thread(page, token):
     return thread_id
 
 
-# The order appearance-custom-controls.tsx lists the chat width values in (standard, wide, full);
-# test_chat_width_driver_presets.py keeps the two in step. The names are only this driver's labels.
+# Same order as appearance-custom-controls.tsx; test_chat_width_driver_presets.py checks it.
 CHAT_WIDTH_PRESETS = ("Standard", "Wide", "Full width")
-# The settings tab that renders the Chat width control, as (tab id, en tab label);
-# test_chat_width_driver_presets.py checks the tab still renders it.
+# (id, en label)
 CHAT_WIDTH_TAB = ("appearance", "Appearance")
 
 
 def check_widths(page):
-    """Full must preserve the space available in Wide, including narrow panes."""
     thread_url = page.url
     measurements = {}
     for index, preset in enumerate(CHAT_WIDTH_PRESETS):
@@ -159,7 +153,7 @@ def check_widths(page):
         page.keyboard.press("Control+,")
         page.get_by_role("dialog").get_by_role("button", name = CHAT_WIDTH_TAB[1], exact = True).click()
         page.get_by_role("combobox", name = "Chat width").click()
-        # By position, not label: the option text is copy (#16408 renamed Standard to Default).
+        # By position, not label: option text is copy that gets renamed.
         page.get_by_role("listbox").get_by_role("option").nth(index).click()
         page.keyboard.press("Escape")
         measurements[preset] = {}
@@ -195,7 +189,7 @@ def check_widths(page):
             assert full[surface] >= wide[surface] - 1, (width, surface, full, wide)
             assert wide[surface] >= standard[surface] - 1, (width, surface, wide, standard)
         assert not any(measurements[preset][width]["overflow"] for preset in measurements)
-    # The ordering above is >=, so also require the widest-viewport separation of the three presets.
+    # The ordering above is >=, so also require separation at the widest viewport.
     widest = max(measurements["Standard"])
     for surface in ("message", "composer"):
         standard = measurements["Standard"][widest][surface]

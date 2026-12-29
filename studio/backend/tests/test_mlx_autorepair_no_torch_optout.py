@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""recorded_no_torch() returning None must count as False, or older installs lose their repair."""
+"""recorded_no_torch() returning None must count as False, or older installs lose repair."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import utils.mlx_repair as mr  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _isolated(monkeypatch):
-    """Attempt latch is process-global; a worker outliving its test would run the real repair next."""
+    """The attempt latch is process-global; a surviving worker would run the real repair."""
     monkeypatch.setattr(mr, "_attempted", False)
     monkeypatch.setattr(mr, "_environment_mutated", False)
     monkeypatch.setattr(mr, "_chat_only_repair_failed", False)
@@ -35,7 +35,6 @@ def _isolated(monkeypatch):
 
 
 def _install_manifest_returning(monkeypatch, value):
-    """Stands in for the lazily imported studio.install_manifest; an exception instance makes it raise."""
     import types
 
     module = types.ModuleType("studio.install_manifest")
@@ -63,16 +62,12 @@ def test_false_means_a_normal_install(monkeypatch):
 
 
 def test_unknown_keeps_todays_behaviour(monkeypatch):
-    """None is an install made before anything recorded the mode. It must read as False, or
-    this change would disable the self-heal for every venv installed before it landed."""
     _install_manifest_returning(monkeypatch, None)
     assert mr._installed_without_torch() is False
 
 
 @pytest.mark.parametrize("value", ["1", "true", 1, ["no-torch"], object()])
 def test_a_truthy_non_bool_is_not_an_opt_out(monkeypatch, value):
-    """recorded_no_torch normalises a hand-edited manifest itself, so anything that reaches
-    here as a non-bool is a contract violation, not consent. `is True` says so."""
     _install_manifest_returning(monkeypatch, value)
     assert mr._installed_without_torch() is False
 
@@ -82,8 +77,7 @@ def test_a_truthy_non_bool_is_not_an_opt_out(monkeypatch, value):
     [ImportError("no studio package"), OSError("unreadable manifest"), ValueError("bad json")],
 )
 def test_a_failed_lookup_fails_open(monkeypatch, error):
-    """Fail open, not closed: an unreadable manifest must not quietly cost an Apple Silicon
-    user their training stack."""
+    """An unreadable manifest must not cost Apple Silicon users their training stack."""
     _install_manifest_returning(monkeypatch, error)
     assert mr._installed_without_torch() is False
 
@@ -94,7 +88,7 @@ def test_a_missing_studio_package_fails_open(monkeypatch):
 
 
 def _real_install_manifest(monkeypatch, venv_root: Path):
-    """Loaded by path as studio.install_manifest, the name the code imports; the root is off sys.path."""
+    """Loaded by path under the name the code imports; the root is off sys.path."""
     import importlib.util
     import types
 
@@ -122,8 +116,6 @@ def _real_install_manifest(monkeypatch, venv_root: Path):
     ],
 )
 def test_against_a_real_manifest_on_disk(monkeypatch, tmp_path, manifest, expected):
-    """The same question asked through the shipped manifest reader rather than a stub, so a
-    change to its parsing cannot pass this file while breaking the gate."""
     module = _real_install_manifest(monkeypatch, tmp_path)
     if manifest is not None:
         (tmp_path / module.MANIFEST_NAME).write_text(json.dumps(manifest), encoding = "utf-8")
@@ -137,7 +129,6 @@ def test_a_corrupt_manifest_does_not_disable_the_repair(monkeypatch, tmp_path):
 
 
 def _hardware(monkeypatch, *, blames_mlx: bool):
-    """start_mlx_autorepair_if_needed imports utils.hardware.hardware inside; patch the module."""
     import utils.hardware.hardware as hw
 
     monkeypatch.setattr(hw, "verdict_blames_the_mlx_stack", lambda: blames_mlx)
@@ -157,7 +148,6 @@ def _apple_silicon_without_mlx(monkeypatch):
 
 
 def test_no_torch_install_starts_no_repair_unless_the_verdict_blames_mlx(monkeypatch):
-    """A verdict that does not blame MLX (the wheels skip this Mac) settled as no_torch: nothing to repair."""
     _apple_silicon_without_mlx(monkeypatch)
     _hardware(monkeypatch, blames_mlx = False)
     monkeypatch.setattr(mr, "_installed_without_torch", lambda: True)
@@ -184,7 +174,6 @@ def test_no_torch_install_repairs_a_stack_the_verdict_blames(monkeypatch):
 
 
 def test_a_normal_install_still_repairs(monkeypatch):
-    """The regression check: the opt-out must not cost the users it is not about."""
     _apple_silicon_without_mlx(monkeypatch)
     _hardware(monkeypatch, blames_mlx = False)
     monkeypatch.setattr(mr, "_installed_without_torch", lambda: False)
@@ -199,8 +188,6 @@ def test_a_normal_install_still_repairs(monkeypatch):
 
 
 def test_an_older_install_with_no_recorded_mode_still_repairs(monkeypatch):
-    """End to end through the real _installed_without_torch, on the manifest an install
-    predating the key leaves: unknown, so the repair runs as it always did."""
     _apple_silicon_without_mlx(monkeypatch)
     _hardware(monkeypatch, blames_mlx = False)
     _install_manifest_returning(monkeypatch, None)
@@ -215,7 +202,7 @@ def test_an_older_install_with_no_recorded_mode_still_repairs(monkeypatch):
 
 
 def test_a_no_torch_install_still_overturns_a_verdict_that_blames_mlx(monkeypatch):
-    """Opt-out declines reinstalls, not verdicts: a --no-torch venv with a usable stack can overturn one."""
+    """The opt-out declines reinstalls, not verdicts."""
     monkeypatch.setattr(mr, "is_apple_silicon", lambda: True)
     monkeypatch.setattr(mr, "mlx_stack_available", lambda: True)
     monkeypatch.setattr(mr, "_installed_without_torch", lambda: True)
@@ -230,7 +217,6 @@ def test_a_no_torch_install_still_overturns_a_verdict_that_blames_mlx(monkeypatc
 
 @pytest.mark.parametrize("installed", [False, True], ids = ["nothing-installed", "install-ran"])
 def test_a_no_torch_install_settles_its_verdict_once_the_repair_fails(monkeypatch, installed):
-    """Nothing else is coming, so the verdict settles as no_torch and the sidebar stops polling."""
     import utils.hardware.hardware as hw
 
     _apple_silicon_without_mlx(monkeypatch)
@@ -305,7 +291,7 @@ def test_the_kill_switch_does_not_settle_the_verdict_as_no_torch(monkeypatch):
 
 
 def test_a_failed_repair_settles_the_lifespan_that_outlived_it(monkeypatch):
-    """The repair is once per process, so a lifespan started during it never repairs: settle that one."""
+    """The repair runs once per process, so a lifespan started during it must be settled."""
     import utils.hardware.hardware as hw
 
     _apple_silicon_without_mlx(monkeypatch)
@@ -328,7 +314,7 @@ def test_a_failed_repair_settles_the_lifespan_that_outlived_it(monkeypatch):
 
 @pytest.mark.parametrize(("failed", "expected"), [(True, [1]), (False, [])])
 def test_a_later_lifespan_settles_after_the_chat_only_repair_failed(monkeypatch, failed, expected):
-    """The latch is spent, so nothing else would settle a verdict detected after the worker's own settle."""
+    """The latch is spent, so nothing else would settle a later-detected verdict."""
     import utils.hardware.hardware as hw
 
     _apple_silicon_without_mlx(monkeypatch)

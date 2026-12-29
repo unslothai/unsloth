@@ -6,6 +6,13 @@ import contextlib
 
 import torch
 
+# Triton 3.3 and older resolve a kernel body's names at module level, not in the enclosing function.
+try:
+    import triton
+    import triton.language as tl
+except Exception:
+    triton = tl = None
+
 __all__ = ["band_visibility", "rel_bias_grad", "rel_bias_grad_reference", "triton_available"]
 
 _KERNEL = []
@@ -18,10 +25,7 @@ def triton_available():
 def _kernel():
     if _KERNEL:
         return _KERNEL[0]
-    try:
-        import triton
-        import triton.language as tl
-    except Exception:
+    if triton is None:
         _KERNEL.append(None)
         return None
 
@@ -175,8 +179,6 @@ def rel_bias_grad(
     block_m = 64,
     block_n = 64,
 ):
-    import triton
-
     kernel = _kernel()
     B, H, L, D = q.shape
     R = rel.shape[-1]

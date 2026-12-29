@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.x STG gate order: Studio's perturbed processor follows ltx-core 1.6 (gates on the attention output only,
-blend with the ungated value projection), installs over the stock processor, and the kill switch keeps diffusers'."""
-
 from __future__ import annotations
 
 import copy
@@ -16,7 +13,7 @@ from core.inference import video_ltx25_stg_gates as G
 ltx2 = pytest.importorskip("diffusers.models.transformers.transformer_ltx2")
 
 
-class LTX2VideoTransformer3DModel(torch.nn.Module):  # name-matched stand-in for the DiT
+class LTX2VideoTransformer3DModel(torch.nn.Module):  # name-matched DiT stand-in
     def __init__(self, *mods):
         super().__init__()
         self.mods = torch.nn.ModuleList(mods)
@@ -47,15 +44,13 @@ def _attn(gated = True, dtype = torch.float64):
 
 
 def _ltxcore(a, x, mask, all_perturbed):
-    """ltx-core 1.6.3 ``Attention.forward`` tail, written out: gates only when attention runs, blend after."""
+    """Mirrors the tail of ltx-core 1.6.3 Attention.forward."""
     v = a.to_v(x)
     if all_perturbed:
         return a.to_out[0](v)
     ref = copy.deepcopy(a)
     ref.set_processor(ltx2.LTX2AudioVideoAttnProcessor())
-    out = ref(
-        x
-    )  # gated attention through to_out (to_out[0] is affine, so the blend commutes past it)
+    out = ref(x)  # to_out[0] is affine, so the blend commutes past it.
     if mask is None:
         return out
     bias = a.to_out[0].bias
@@ -71,7 +66,7 @@ def test_audited_and_installs():
     dit = LTX2VideoTransformer3DModel(a)
     assert G.install_ltx2_stg_gates(_Pipe(dit)) == 1
     assert type(a.processor) is cls
-    assert G.install_ltx2_stg_gates(_Pipe(dit)) == 1  # idempotent
+    assert G.install_ltx2_stg_gates(_Pipe(dit)) == 1
 
 
 @pytest.mark.parametrize("gated", [True, False])
@@ -93,9 +88,7 @@ def test_matches_ltxcore_formula(gated):
             assert torch.allclose(got, want, rtol = 1e-10, atol = 1e-12), kw
             stock = a(x, **kw)
             if gated and (allp or mask is not None):
-                assert (
-                    stock - got
-                ).norm() / got.norm() > 1e-2  # diffusers gates the value pass-through
+                assert (stock - got).norm() / got.norm() > 1e-2  # diffusers gates pass-through
             else:
                 assert torch.equal(stock, got)
 

@@ -7,6 +7,9 @@ import io
 import os
 from dataclasses import dataclass
 
+from core.inference.video_frames import decoded_frames, frame_threads_first
+from utils.code_integrity import refused_library_message
+
 from . import config
 
 _MAX_PIXELS = 40_000_000
@@ -104,28 +107,34 @@ def _open_video(av, path: str):
         demuxers = demuxers[::-1]
     for i, demuxer in enumerate(demuxers):
         try:
-            return av.open(path, format = demuxer, options = {"protocol_whitelist": "file"})
+            return av.open(path, format = demuxer, container_options = {"protocol_whitelist": "file"})
         except av.error.InvalidDataError:
             if i == len(demuxers) - 1:
                 raise ValueError("The file is not an MP4, MOV, WebM or MKV video.") from None
 
 
+@frame_threads_first
 def _video_items(path: str, label: str) -> list[MediaItem]:
     try:
         import av
     except ImportError as exc:
-        raise ValueError("Video indexing needs PyAV; run `unsloth studio update`.") from exc
+        raise ValueError(
+            refused_library_message(exc, "Video indexing")
+            or "Video indexing needs PyAV; run `unsloth studio update`."
+        ) from exc
 
     from PIL import Image
 
-    from core.inference.video_color import tagged_rgb_kwargs
+    from core.inference.video_color import sdr_image, tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
+    from utils.media_tracks import picture_track
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     items: list[MediaItem] = []
     with _open_video(av, path) as container:
         if not container.streams.video:
             raise ValueError("The file has no video track.")
-        stream = container.streams.video[0]
+        stream = container.streams.video[picture_track(container)]
         if (stream.width or 0) * (stream.height or 0) > _MAX_PIXELS:
             raise ValueError("Video frames exceed the 40 megapixel limit.")
         if stream.duration is not None and stream.time_base is not None:
@@ -148,7 +157,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             if stream.time_base:
                 container.seek(int((start + t) / stream.time_base), stream = stream, backward = True)
             frame = None
-            for decoded in container.decode(stream):
+            for decoded in decoded_frames(container, stream):
                 frame = decoded
                 if decoded.time is None or decoded.time >= start + t:
                     break
@@ -156,10 +165,11 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                 break
             # Phone clips store portrait as a display matrix that to_image() ignores.
             image = apply_display_rotation(
-                frame.to_image(**tagged_rgb_kwargs(frame)),
+                square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream),
                 display_rotation_degrees(frame, stream),
                 Image,
             )
+            image = sdr_image(image, stream)
             items.append(MediaItem("video", f"[Video] {label} at {_stamp(t)}", _jpeg(image)))
     if not items:
         raise ValueError("No frames could be decoded from the video.")

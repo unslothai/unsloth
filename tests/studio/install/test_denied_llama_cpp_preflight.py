@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Parity of the preflight helpers in setup.ps1 and the standalone copy, plus denied-tree runs."""
-
 import re
 from pathlib import Path
 
@@ -48,7 +46,6 @@ SHARED_FUNCTIONS = (
 
 
 def _function_source(text: str, name: str) -> str:
-    """Extract a PowerShell function by matching balanced braces."""
     match = re.search(rf"(?im)^[ \t]*function[ \t]+{re.escape(name)}\b", text)
     assert match, f"{name} is not defined"
     start = text.index("{", match.start())
@@ -64,7 +61,6 @@ def _function_source(text: str, name: str) -> str:
 
 
 def _normalized(source: str) -> str:
-    """Remove only the common indentation before comparing helper copies."""
     lines = [line.rstrip() for line in source.splitlines()]
     body = [line for line in lines if line.strip()]
     indent = min(len(line) - len(line.lstrip(" ")) for line in body)
@@ -73,7 +69,6 @@ def _normalized(source: str) -> str:
 
 @pytest.mark.parametrize("name", SHARED_FUNCTIONS)
 def test_installer_copy_matches_setup(name: str) -> None:
-    """Edit one file, not the other, and this fails naming the function."""
     assert (
         _normalized(_function_source(INSTALL_PS1, name))
         == _normalized(_function_source(SETUP_PS1, name))
@@ -81,7 +76,6 @@ def test_installer_copy_matches_setup(name: str) -> None:
 
 
 def test_every_function_in_the_shared_block_is_compared() -> None:
-    """The parity list cannot silently fall behind the block it guards."""
     assert SHARED_BEGIN in INSTALL_PS1
     assert SHARED_END in INSTALL_PS1
     block = INSTALL_PS1.split(SHARED_BEGIN, 1)[1].split(SHARED_END, 1)[0]
@@ -90,7 +84,6 @@ def test_every_function_in_the_shared_block_is_compared() -> None:
 
 
 def test_the_shared_block_carries_the_drift_note() -> None:
-    """A reader who does not know these are copies will paraphrase one of them."""
     head = INSTALL_PS1.split(SHARED_BEGIN, 1)[0].rsplit("\n\n", 3)[-1]
     assert "byte-identical copies" in head
     assert "test_denied_llama_cpp_preflight.py" in head
@@ -100,7 +93,6 @@ def test_the_shared_block_carries_the_drift_note() -> None:
 
 
 def test_setup_and_the_installer_use_the_same_probe() -> None:
-    """Both Windows entrypoints must use the shared tri-state probe."""
     assert "$llamaDirState = Get-LlamaCppInstallReadState -Path $LlamaCppDir" in SETUP_PS1
     assert '$llamaDirState -eq "Denied"' in SETUP_PS1
     assert '$llamaDirState -eq "Readable"' in SETUP_PS1
@@ -112,22 +104,18 @@ def test_setup_and_the_installer_use_the_same_probe() -> None:
 
 
 def test_the_probe_keeps_all_three_answers() -> None:
-    """Keep denied, absent, and readable states distinct."""
     probe = _function_source(SETUP_PS1, "Get-LlamaCppInstallReadState")
     for verdict in ('return "Denied"', 'return "Absent"', 'return "Readable"'):
         assert verdict in probe, verdict
     assert "Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop" in probe
     assert "Test-AccessDeniedError" in probe
-    # Regex, not a literal: whitespace alone must not reintroduce the early return.
     assert not re.search(r'"Present"\s*\{\s*return\s+"Readable"', probe)
     assert probe.index("Get-ChildItem -LiteralPath") < probe.rindex('return "Readable"')
-    # It runs before anything is installed, so it must not terminate.
     assert probe.count("try {") == 1
     assert "catch" in probe
 
 
 def test_the_preflight_runs_before_anything_expensive() -> None:
-    """The whole fix is the ordering. Every step below costs network, disk or both."""
     call = "$llamaPreflightFailure = Invoke-ManagedLlamaCppPreflight"
     assert INSTALL_PS1.count(call) == 1
     position = INSTALL_PS1.index(call)
@@ -146,7 +134,6 @@ def test_the_preflight_runs_before_anything_expensive() -> None:
 
 
 def test_direct_setup_and_update_preflight_before_phase_one() -> None:
-    """Direct setup, update, and repair must preflight before phase one."""
     call = "$llamaPreflightFailure = Invoke-ManagedLlamaCppPreflight"
     assert SETUP_PS1.count(call) == 1
     position = SETUP_PS1.index(call)
@@ -163,7 +150,6 @@ def test_direct_setup_and_update_preflight_before_phase_one() -> None:
 
 
 def test_acl_suite_runs_every_complete_windows_entrypoint() -> None:
-    """Windows CI must run every entrypoint and trap expensive work."""
     assert '& (Join-Path $repoRoot "install.ps1") --tauri' in ACL_PS1
     assert '& (Join-Path $repoRoot "studio/setup.ps1")' in ACL_PS1
     assert 'foreach ($mode in @("install", "setup", "update", "repair"))' in ACL_PS1
@@ -196,7 +182,6 @@ def test_acl_suite_runs_every_complete_windows_entrypoint() -> None:
 
 
 def test_the_preflight_fails_the_install_with_the_shared_reason() -> None:
-    """The shared reason must reach the desktop app."""
     body = _function_source(INSTALL_PS1, "Invoke-ManagedLlamaCppPreflight")
     assert 'Write-PathAccessDenied -Path $dir -Label "llama.cpp install"' in body
     assert "Nothing was installed." in body
@@ -206,7 +191,6 @@ def test_the_preflight_fails_the_install_with_the_shared_reason() -> None:
 
 
 def test_the_preflight_cannot_be_the_thing_that_breaks_the_run() -> None:
-    """The early preflight must tolerate an unavailable profile or path."""
     body = _function_source(INSTALL_PS1, "Invoke-ManagedLlamaCppPreflight")
     guard = "if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { return $null }"
     assert guard in body
@@ -217,7 +201,6 @@ def test_the_preflight_cannot_be_the_thing_that_breaks_the_run() -> None:
 
 
 def test_a_custom_studio_home_is_never_called_a_cache_we_own() -> None:
-    """Do not call an unreadable custom Unsloth home a managed cache."""
     body = _function_source(INSTALL_PS1, "Invoke-ManagedLlamaCppPreflight")
     assert "$homeIsCustom = (Test-StudioHomeIsCustom) -or [bool](Get-MasterRootOverride)" in body
     assert "-OwnershipUnverified:$homeIsCustom" in body
@@ -228,14 +211,13 @@ def test_a_custom_studio_home_is_never_called_a_cache_we_own() -> None:
 
 
 def test_a_tree_the_user_pointed_at_is_never_called_a_cache_we_own() -> None:
-    """Preserve user-supplied wording when an override names the managed path."""
     body = _function_source(INSTALL_PS1, "Invoke-ManagedLlamaCppPreflight")
     assert "-UserSupplied:$userSupplied" in body
     assert (
         "$suppliedDir = if ($WithLlamaCppDir) { $WithLlamaCppDir }"
         " else { $env:UNSLOTH_LOCAL_LLAMA_CPP_DIR }" in body
     )
-    # Canonicalise the override and ancestors: a build in the managed tree is the user's too.
+    # A build in the managed tree via an override is still the user's.
     assert "$probe = [string](Get-CanonicalDir -Path $suppliedDir)" in body
     assert "if ([string](Get-CanonicalDir -Path $probe) -eq $canonicalDir) {" in body
     assert "$LocalIsCanonical = ($ResolvedLocal -eq $LlamaCppDir)" in SETUP_PS1
@@ -246,7 +228,6 @@ def test_a_tree_the_user_pointed_at_is_never_called_a_cache_we_own() -> None:
 
 
 def test_the_managed_path_rule_is_not_duplicated_in_the_installer() -> None:
-    """Keep managed path selection in one resolver."""
     resolver = _function_source(INSTALL_PS1, "Get-ManagedLlamaCppDir")
     assert "param([AllowNull()][string]$StagingRoot = $null)" in resolver
     assert 'Join-Path $StagingRoot "llama.cpp"' in resolver
@@ -265,17 +246,15 @@ def test_the_managed_path_rule_is_not_duplicated_in_the_installer() -> None:
     assert predicate.count("Get-CanonicalDir -Path") == 2
     canonicalizer = _function_source(INSTALL_PS1, "Get-CanonicalDir")
     assert "Resolve-Path -LiteralPath $trimmedPath" in canonicalizer
-    # A denied path cannot resolve, so compare lexical full paths instead.
+    # A denied path cannot resolve, so compare lexical full paths.
     assert "GetUnresolvedProviderPathFromPSPath" in canonicalizer
     assert "[System.IO.Path]::GetFullPath(" in canonicalizer
-    # One trim, after both branches: Resolve-Path keeps a trailing separator too.
     assert canonicalizer.count("TrimEnd('\\', '/')") == 1
     assert canonicalizer.index("Resolve-Path") < canonicalizer.index("TrimEnd")
     assert INSTALL_PS1.count("Resolve-Path -LiteralPath $trimmedPath") == 1
 
 
 def test_both_entrypoints_resolve_and_reuse_the_same_managed_directory() -> None:
-    """Both entrypoints must resolve and reuse one managed path."""
     assert '$LegacyStudioHome = Join-Path $env:USERPROFILE ".unsloth\\studio"' in SETUP_PS1
     assert "$StudioHomeIsCustom = Test-StudioHomeIsCustom" in SETUP_PS1
     assert SETUP_PS1.count("$LlamaCppDir = Get-ManagedLlamaCppDir -StagingRoot $StageRoot") == 1
@@ -297,7 +276,6 @@ _LABELS_OUR_OWN_DIRECTORY = re.compile(r'icacls\.exe "\$dir"(?: /setintegritylev
 
 
 def test_the_installer_never_repairs_permissions_by_itself() -> None:
-    """Print ACL repair commands but never run them."""
     invocation = re.compile(
         r"(^|[&|;=]\s*|\(\s*|Start-Process\s+|Invoke-Expression\s+)(takeown|icacls)\b"
     )
@@ -312,7 +290,6 @@ def test_the_installer_never_repairs_permissions_by_itself() -> None:
 
 
 def test_the_label_exemption_is_narrow() -> None:
-    """Only our new directory may skip the ACL rule; widening the carve-out would hide a stopped rule."""
     forbidden = (
         'icacls.exe "$LlamaCppDir" /setintegritylevel (OI)(CI)H',
         'icacls.exe "$dir" /grant "$env:USERNAME:(F)"',
@@ -330,17 +307,16 @@ def test_the_label_exemption_is_narrow() -> None:
 
 
 def test_setup_sh_reports_a_denied_default_home_cache() -> None:
-    """The POSIX prebuilt path must report a denied default cache."""
     block = SETUP_SH.split('substep "installing prebuilt llama.cpp..."', 1)[1]
     block = block.split("_PREBUILT_CMD=(", 1)[0]
-    # Listing, not just search: mode 111 passes cd and still breaks the installer.
+    # Mode 111 passes cd but still breaks the installer, so check listing.
     assert 'if _studio_dir_unreadable "$LLAMA_CPP_DIR"; then' in block
     assert '_path_access_denied "$LLAMA_CPP_DIR" "llama.cpp install"' in block
     assert block.index("_assert_studio_owned_or_absent") < block.index("_studio_dir_unreadable")
 
 
 def test_the_denial_detail_survives_a_directory_it_cannot_open() -> None:
-    """Denied dir: Get-Item returns nothing; GetAttributes needs only FILE_READ_ATTRIBUTES."""
+    """GetAttributes still works on a denied dir, unlike Get-Item."""
     for text in (INSTALL_PS1, SETUP_PS1):
         body = _function_source(text, "Get-PathDenialDetail")
         assert "[System.IO.File]::GetAttributes($Path)" in body
@@ -348,26 +324,25 @@ def test_the_denial_detail_survives_a_directory_it_cannot_open() -> None:
         assert "Encrypted" in body
         assert "cloud placeholder" in body
         assert "ReparsePoint" in body
-        # On a directory, Encrypted only affects new descendants; listing never needs the key.
+        # On a directory, Encrypted only affects new descendants; listing needs no key.
         assert body.index("FileAttributes]::Directory") < body.index("FileAttributes]::Encrypted")
         assert "-not $isDirectory" in body
-        # RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS are not in PS 5.1's FileAttributes; use hex.
+        # RECALL_ON_* attributes are missing from PS 5.1's FileAttributes, hence hex.
         assert "0x00040000" in body and "0x00400000" in body
 
 
 def test_the_security_software_holding_the_folder_is_named() -> None:
-    """Denial by a filter driver is not fixed by takeown, icacls or elevation, so name the product."""
     for text in (INSTALL_PS1, SETUP_PS1):
         body = _function_source(text, "Get-SecuritySoftwareNote")
         assert "will not help" not in body
-        # 0xF000 carries the product run state; a stopped product cannot hold the folder.
+        # 0xF000 is the product run state.
         assert "productState" in body and "0xF000" in body
         assert body.count("1123 and 1124") == 2
         assert "Get-Command Get-MpPreference -ErrorAction SilentlyContinue" in body
         assert "catch { $mode = $null }" in body
         assert "catch { $others = @() }" in body
         assert _normalized(body).rstrip().endswith('return ""\n}')
-        # Only mode 1 blocks file access; 2 only audits; 3 and 4 are disk writes and cannot be the cause
+        # Only mode 1 blocks file access; 2 only audits; 3 and 4 are disk writes.
         assert "$mode -eq 1" in body
         assert "$mode -eq 2" in body
         assert "$mode -eq 3" not in body and "$mode -eq 4" not in body
@@ -382,11 +357,11 @@ def test_the_security_software_holding_the_folder_is_named() -> None:
 
 
 def test_a_denied_cache_is_moved_aside_only_when_it_is_ours_to_move() -> None:
-    """Directory.Move, not Move-Item, whose copy fallback leaves a llama.cpp.denied-* folder behind."""
+    """Move-Item's copy fallback can leave a llama.cpp.denied-* folder behind."""
     for text in (INSTALL_PS1, SETUP_PS1):
         body = _function_source(text, "Invoke-ManagedLlamaCppPreflight")
         assert "[System.IO.Directory]::Move($dir, $asideDir)" in body
-        # Code only: a comment above the call names Move-Item to say why it is not used.
+        # Strip comments: one above the call names Move-Item.
         code = "\n".join(line.split("#", 1)[0] for line in body.splitlines())
         assert "Move-Item" not in code
         guard = "if (-not $userSupplied -and -not $homeIsCustom -and -not $isLink) {"
@@ -396,36 +371,34 @@ def test_a_denied_cache_is_moved_aside_only_when_it_is_ours_to_move() -> None:
         assert body.index(guard) < body.index("Write-PathAccessDenied -Path $dir")
         assert "Split-Path -Parent $probe" in body
         assert body.index("$probe = $parent") < body.index(guard)
-        # Runs before the install lock, so another run may have moved the folder already.
+        # Runs before the install lock: another run may move the folder.
         reprobe = '(Get-LlamaCppInstallReadState -Path $dir) -ne "Denied"'
         assert body.count(reprobe) == 2
         assert body.rindex(reprobe) < body.index("Write-PathAccessDenied -Path $dir")
 
 
 def test_the_shared_helpers_have_a_sync_script() -> None:
-    """Hand-copying ten helpers between two files is how they drifted before."""
     script = (ROOT / "scripts" / "sync_shared_ps1_helpers.py").read_text(encoding = "utf-8")
     assert SHARED_BEGIN in script
     assert "--check" in script
 
 
 def test_a_denied_node_cache_gets_the_same_guidance_as_the_llama_cache() -> None:
-    """A denied Node cache gets the same guidance as the llama.cpp cache, not a generic network error."""
+    """Not a generic network error."""
     node = (ROOT / "studio" / "install_node_prebuilt.py").read_text(encoding = "utf-8")
     assert "EXIT_DENIED = 4" in node
     assert "except PermissionError as exc:" in node
-    # Windows does not always deliver winerror 5 as PermissionError.
     assert 'getattr(exc, "winerror", None) == 5' in node
     assert "errno.EACCES" in node
     assert "import errno" in node
-    # The catch-all must stay last, or the classification never runs.
+    # The catch-all must stay last.
     tail = node[node.rindex("def main(") :]
     assert tail.index("except PermissionError") < tail.index("except Exception as exc:")
     caller = SETUP_PS1.split("install_node_prebuilt.py", 1)[1].split("$env:PATH = ", 1)[0]
     assert "$nodeExit -eq 4" in caller
     assert 'Exit-PathAccessDenied -Path $NodeDir -Label "Node install"' in caller
     assert caller.index("$nodeExit -eq 4") < caller.index("https://nodejs.org/")
-    # The lock and .staging root live in the parent, so many exit-4 denials are not on the cache.
+    # The lock and .staging root are in the parent, so a denial may not be on the cache.
     assert 'DENIED_SCOPE_MARKER = "denied-scope: "' in node
     assert 'DENIED_SCOPE_PARENT = "parent"' in node
     assert '$nodeOut -match "denied-scope: parent"' in caller

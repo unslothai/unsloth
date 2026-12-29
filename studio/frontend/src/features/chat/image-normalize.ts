@@ -114,8 +114,7 @@ export async function readChatImageDataURL(file: File): Promise<string> {
 // iOS Safari, the one browser that decodes HEIC, refuses canvases past 16.7 megapixels.
 const MAX_CONVERTED_IMAGE_PIXELS = 16_777_216;
 
-export async function normalizeChatImage(file: File): Promise<File> {
-  const type = convertedImageType(file);
+export async function normalizeChatImage(file: File, type = convertedImageType(file)): Promise<File> {
   if (type === null) {
     return file;
   }
@@ -165,7 +164,6 @@ export async function normalizeChatImage(file: File): Promise<File> {
       lastModified: file.lastModified,
     });
   } finally {
-    // Free the canvas backing store even on timeout.
     canvas.width = canvas.height = 0;
     image.removeAttribute("src");
     URL.revokeObjectURL(url);

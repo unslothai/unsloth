@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Rows from GET /api/inference/audio/catalog. Relative imports only, so node --test and the
-// catalog check load it directly.
+// Relative imports only, for node --test.
 
 import type { ModelOption } from "../model-picker/components/model-selector/types.ts";
 import {
@@ -30,9 +29,10 @@ export interface AudioCatalogRow {
   display_name: string;
   family: string | null;
   task: string;
-  /** Separate rows: what the model is for; absent on older servers. */
   separation_goal?: SeparationGoal | null;
   workflows: readonly string[];
+  tools: Readonly<Record<string, string>>;
+  sings?: boolean | null;
   description: string | null;
   languages: readonly string[] | null;
   status: AudioCatalogStatus | null;
@@ -40,7 +40,17 @@ export interface AudioCatalogRow {
   estimated_resident_gb?: number | null;
   smallest_estimated_resident_gb?: number | null;
   downloaded: boolean;
+  downloaded_tools?: readonly string[];
   unsupported_reason: string | null;
+  downloads?: number | null;
+  likes?: number | null;
+  last_modified?: string | null;
+  gated?: boolean;
+}
+
+export interface AudioSearchResponse {
+  models: AudioCatalogRow[];
+  pending: number;
 }
 
 export interface AudioCatalogResponse {
@@ -50,13 +60,10 @@ export interface AudioCatalogResponse {
   models: AudioCatalogRow[];
 }
 
-/** Same shape as page-models.ts declares; kept structural so neither file imports the other. */
-export interface PageCatalogEntry {
-  workflows: readonly string[];
-  supported: boolean;
-}
+export type AudioCatalogEntry = AudioCatalogRow & { supported: boolean };
 
-export type AudioCatalogEntry = PageCatalogEntry & AudioCatalogRow;
+const isOffered = (row: AudioCatalogRow) =>
+  row.unsupported_reason == null && Object.keys(row.tools).length > 0;
 
 export function catalogById(
   rows: readonly AudioCatalogRow[],
@@ -65,20 +72,30 @@ export function catalogById(
   for (const row of rows) {
     map.set(row.id.trim().toLowerCase(), {
       ...row,
-      supported: row.unsupported_reason == null && row.workflows.length > 0,
+      supported: isOffered(row),
     });
   }
   return map;
 }
 
-/** A More row has no Hub pipeline tag, so a catalog ASR pick names its own: the page then loads
- *  it as speech-to-text instead of speech. */
-export function withCatalogPipelineTag<
-  M extends { pipelineTag?: string | null },
->(byId: ReadonlyMap<string, { task?: string | null }>, id: string, meta: M): M {
-  if (meta.pipelineTag || byId.get(id.trim().toLowerCase())?.task !== "asr")
-    return meta;
-  return { ...meta, pipelineTag: "automatic-speech-recognition" };
+export function catalogWithFound(
+  catalog: ReadonlyMap<string, AudioCatalogEntry>,
+  ...found: ReadonlyMap<string, AudioCatalogEntry>[]
+): ReadonlyMap<string, AudioCatalogEntry> {
+  if (found.every((byId) => byId.size === 0)) return catalog;
+  const all = new Map(found.flatMap((byId) => [...byId]));
+  for (const [id, row] of catalog) {
+    const whole = all.get(id);
+    all.set(
+      id,
+      whole?.supported && row.supported
+        ? { ...row, tools: { ...whole.tools, ...row.tools } }
+        : whole?.supported
+          ? { ...whole, downloaded: row.downloaded, downloaded_tools: row.downloaded_tools }
+          : row,
+    );
+  }
+  return all;
 }
 
 const STATUS_ORDER: readonly string[] = [
@@ -101,15 +118,13 @@ const SEED_FOLDERS = new Set(
 );
 const SEED_IDS = new Set(AUDIO_CPP_MODELS.map((m) => m.id.toLowerCase()));
 
-/** Supported rows the bundled seed does not list: new umbrella folders and Community repos.
- *  With `runtimeSpecs` the backend judged each row against the installed runtime's own specs,
- *  so its verdict wins; without them the static unoffered list still applies. */
+/** With runtimeSpecs the backend's verdict wins over the static unoffered list. */
 export function catalogMoreRows(
   rows: readonly AudioCatalogRow[],
   runtimeSpecs = false,
 ): AudioCatalogRow[] {
   return rows
-    .filter((row) => row.unsupported_reason == null && row.workflows.length > 0)
+    .filter(isOffered)
     .filter((row) =>
       row.source === "community"
         ? !SEED_IDS.has(row.id.toLowerCase())
@@ -124,14 +139,12 @@ export function catalogMoreRows(
     );
 }
 
-/** A "More models" row; the picker reads `sizeBytes` for its size column. */
 export function catalogModelOption(row: AudioCatalogRow): ModelOption & {
   sizeBytes: number | null;
   estimatedResidentGb: number | null;
   smallestResidentGb: number | null;
 } {
-  // Named by folder like the seed rows, and a Community repo by its full id: two repos can
-  // share one spec display name, or one repo name.
+  // Folder or full id: two repos can share a display or repo name.
   const name = row.folder || row.id;
   const about = audioRowDescription(row);
   return {
@@ -149,12 +162,12 @@ export function catalogModelOption(row: AudioCatalogRow): ModelOption & {
 }
 
 const WORKFLOW_LABELS: Readonly<Record<string, string>> = {
-  speak: "Text to Speech",
-  clone: "Clone",
-  edit: "Edit",
-  convert: "Convert",
+  speak: "Speech",
+  clone: "Copied voice",
+  edit: "Edit words",
+  convert: "Change voice",
   music: "Music",
-  separate: "Separate",
+  separate: "Clean & split",
   transcribe: "Transcribe",
 };
 
@@ -184,7 +197,19 @@ function languageName(code: string): string {
   return code.toUpperCase();
 }
 
-/** One line for the row tooltip, e.g. "Text to Speech, Clone · English, Chinese +3 · Experimental". */
+const shortCount = (n: number) =>
+  Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+
+export function searchModelOption(row: AudioCatalogRow) {
+  const option = catalogModelOption(row);
+  const facts = [
+    option.description,
+    row.downloads ? `${shortCount(row.downloads)} downloads` : null,
+    row.gated ? "Needs access on Hugging Face" : null,
+  ];
+  return { ...option, group: "Community", description: facts.filter(Boolean).join(" · ") };
+}
+
 export function audioRowDescription(row: AudioCatalogRow): string {
   const parts: string[] = [];
   const pages = row.workflows.map((w) => WORKFLOW_LABELS[w]).filter(Boolean);
@@ -202,8 +227,7 @@ export function audioRowDescription(row: AudioCatalogRow): string {
   return parts.join(" · ");
 }
 
-/** Nightly check verdicts for the umbrella repo's folders. A folder in neither list is only a
- *  warning (the backend catalog lists it); a stale UNOFFERED entry is a failure. */
+/** A folder in neither list only warns; a stale UNOFFERED entry fails. */
 export function umbrellaFolderFindings(
   folders: ReadonlySet<string>,
   seedFolders: ReadonlySet<string> = SEED_FOLDERS,
@@ -242,9 +266,6 @@ const STATIC_SNAPSHOT: AudioCatalogSnapshot = {
   runtimeSpecs: false,
 };
 
-/** A module-level cache for `useSyncExternalStore`, refetched after `ttlMs` (the server's own
- *  TTL). A failed fetch keeps the last answer, which starts as the static seed, and retries
- *  after `retryMs`. */
 export function createAudioCatalogStore(
   fetchCatalog: () => Promise<AudioCatalogResponse>,
   { ttlMs = 300_000, retryMs = 30_000, now = () => Date.now() } = {},
@@ -252,6 +273,7 @@ export function createAudioCatalogStore(
   let snapshot = STATIC_SNAPSHOT;
   let nextFetchAt = 0;
   let inflight: Promise<void> | null = null;
+  let outdated = false;
   const listeners = new Set<() => void>();
   return {
     subscribe(listener: () => void): () => void {
@@ -261,8 +283,12 @@ export function createAudioCatalogStore(
       };
     },
     getSnapshot: (): AudioCatalogSnapshot => snapshot,
-    refresh(): Promise<void> {
-      if (inflight || now() < nextFetchAt) return inflight ?? Promise.resolve();
+    refresh(changed = false): Promise<void> {
+      if (inflight) {
+        outdated ||= changed;
+        return inflight;
+      }
+      if (!changed && now() < nextFetchAt) return Promise.resolve();
       inflight = fetchCatalog()
         .then((response) => {
           const rows = Array.isArray(response?.models) ? response.models : [];
@@ -272,7 +298,7 @@ export function createAudioCatalogStore(
             source: response.source,
             runtimeSpecs: response.runtime_specs === true,
           };
-          // Saved or cached answers are degraded: re-ask as soon as the backend's 30 s TTL lapses.
+          // Non-hub answers are degraded, so they are re-asked sooner.
           nextFetchAt = now() + (response.source === "hub" ? ttlMs : retryMs);
           for (const listener of listeners) listener();
         })
@@ -281,8 +307,68 @@ export function createAudioCatalogStore(
         })
         .finally(() => {
           inflight = null;
+          if (!outdated) return;
+          outdated = false;
+          return this.refresh(true);
         });
       return inflight;
+    },
+  };
+}
+
+export interface AudioSearchSnapshot {
+  rows: readonly AudioCatalogRow[];
+  byId: ReadonlyMap<string, AudioCatalogEntry>;
+  searching: boolean;
+}
+
+export function createAudioSearchStore(
+  fetchSearch: (query: string) => Promise<AudioSearchResponse>,
+) {
+  let snapshot: AudioSearchSnapshot = { rows: [], byId: new Map(), searching: false };
+  let last: string | null = null;
+  let answeredAt = 0;
+  let asked = 0;
+  const listeners = new Set<() => void>();
+  const show = (next: Partial<AudioSearchSnapshot>) => {
+    snapshot = { ...snapshot, ...next };
+    for (const listener of listeners) listener();
+  };
+  return {
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: (): AudioSearchSnapshot => snapshot,
+    async search(text: string): Promise<void> {
+      const query = text.trim().toLowerCase();
+      const same = last === query;
+      if (same && (snapshot.searching || Date.now() - answeredAt < 300_000)) return;
+      const turn = ++asked;
+      last = query;
+      show({ searching: true, ...(same ? {} : { rows: [] }) });
+      try {
+        for (let round = 0; round < 20; round += 1) {
+          const { models, pending } = await fetchSearch(query);
+          if (turn !== asked) return;
+          show({
+            rows: models,
+            byId: new Map([...snapshot.byId, ...catalogById(models)]),
+            searching: pending > 0,
+          });
+          if (pending === 0) break;
+          await new Promise((done) => setTimeout(done, 1500));
+          if (turn !== asked) return;
+        }
+        answeredAt = Date.now();
+        show({ searching: false });
+      } catch {
+        if (turn !== asked) return;
+        last = null;
+        show({ searching: false });
+      }
     },
   };
 }

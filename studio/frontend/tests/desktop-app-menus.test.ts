@@ -197,7 +197,7 @@ test("every menu item stays disabled while the desktop app is not showing the ap
   const provider = readSrc("app/provider.tsx");
   assert.match(provider, /setDesktopShellReady\(canMountApp && appShellReady\);\s*return \(\) => setDesktopShellReady\(false\);/);
   assert.match(provider, /const showApp = canMountApp && appShellReady;/);
-  assert.match(ROOT, /\}, desktopShellReady\);/);
+  assert.match(ROOT, /\}, desktopShellReady && !updatePopupOpen\);/);
   assert.match(hook, /const enabled = ready\s*\?/);
   assert.match(hook, /latest\.current = ready \? handlers : \{\};/);
 });

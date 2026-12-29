@@ -6,7 +6,6 @@ import test from "node:test";
 
 import { diffRows, sideBySide, sourceLines, withoutWhitespaceChanges } from "../src/lib/diff-rows.ts";
 import { changedWords } from "../src/lib/word-diff.ts";
-import { readSrcAsync } from "./helpers/kit.ts";
 
 const brief = (diff: string) =>
   diffRows(diff).map((row) =>
@@ -62,6 +61,10 @@ test("only the words that changed are marked; unlike and very long lines are lef
   }
 });
 
-test("nothing under a cut-off diff reads as unmodified", async () => {
-  assert.match(await readSrcAsync("components/diff-view.tsx"), /rows\.at\(-1\)\?\.kind === "note"[\s\S]*?rows === all && !ends/);
+test("hiding whitespace changes copes with a very long run of changed lines", () => {
+  const run = (sign: string, count: number) => `${sign}0\n`.repeat(count);
+  for (const [removed, added] of [[150_000, 150_000], [1, 200_000]] as const) {
+    const rows = diffRows(`@@ -1,${removed} +1,${added} @@\n${run("-", removed)}${run("+", added).replaceAll("0", "1")}`);
+    assert.equal(withoutWhitespaceChanges(rows).length, rows.length);
+  }
 });

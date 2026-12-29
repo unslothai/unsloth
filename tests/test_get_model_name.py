@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import unittest
 from unittest.mock import patch
 from unsloth.models.loader_utils import get_model_name

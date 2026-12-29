@@ -32,7 +32,7 @@ export async function recipeRequest<T>(
       ...init,
       headers: init?.body ? { "Content-Type": "application/json" } : undefined,
     },
-    // A write retried after a refresh must not land in an account that signed in meanwhile.
+    // A retried write must not land in a newly signed-in user.
     { beforeRetry: () => assertSameSession(epoch) },
   );
   if (res.status === 204) return undefined as T;

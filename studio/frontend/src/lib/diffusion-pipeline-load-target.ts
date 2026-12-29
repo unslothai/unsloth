@@ -11,7 +11,6 @@ export function canChooseImageEncoder(plan: {
 
 const INT8_ENCODER = /(?:^|[-/])text_encoder-INT8-ConvRot\.safetensors$/i;
 
-/** An explicit INT8 request can still resolve to a fallback. Only offer a verified INT8 transfer. */
 export function isInt8EncoderUpgrade(
   plan: { plan_failed?: boolean; incompatible_reason?: string | null; reused_text_encoder?: string | null },
   entries: readonly { files: readonly string[]; bytes: number }[],
@@ -25,7 +24,6 @@ export function isInt8EncoderUpgrade(
 
 type DiffusionPickSource = "hub" | "lora" | "exported" | "local" | "external";
 
-/** `displayRepoId` keeps the logical id for planning. */
 export function diffusionPipelineLoadTarget(
   model: string,
   meta: { loadId?: string | null; source: DiffusionPickSource },
@@ -40,7 +38,6 @@ export function needsOnlyAssets(entries: readonly { checkpoint?: boolean }[]): b
   return entries.length > 0 && entries.every((entry) => entry.checkpoint === false);
 }
 
-/** Companion-only downloads are named after the selected model, whichever repos they come from. */
 export function stagedDownloadLabel(
   entries: readonly { repoId: string; bytes: number; checkpoint?: boolean }[],
   selected: string,
@@ -50,9 +47,6 @@ export function stagedDownloadLabel(
     : stagedDownloadRepoId(entries, selected);
 }
 
-/** The repo a staged pick downloads, for its toast. A vendor id is fetched from its unsloth mirror, so the plan's
- *  entries name the repo actually downloaded: the picked repo when it is fetched itself, else the checkpoint's
- *  repo, else the largest download. */
 export function stagedDownloadRepoId(
   entries: readonly { repoId: string; bytes: number; checkpoint?: boolean }[],
   fallback: string,
@@ -69,7 +63,7 @@ export function stagedDownloadRepoId(
   return largest?.repoId ?? fallback;
 }
 
-/** A pinned snapshot is already on disk (and its revision may move), so only companions and a hosted denoiser, which it lacks, download. */
+/** A pinned snapshot is already on disk, so only companions and a hosted denoiser download. */
 export function diffusionStagingEntries(
   entries: readonly {
     repo_id: string;

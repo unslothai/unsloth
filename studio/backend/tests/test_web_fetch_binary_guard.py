@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import tracemalloc
+from collections import OrderedDict
 from email.message import Message
 from pathlib import Path
 
@@ -21,6 +22,11 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference import tools
+
+
+@pytest.fixture(autouse = True)
+def _no_kept_pdf_texts(monkeypatch):
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict(), raising = False)
 
 
 class _FakeResp:
@@ -219,7 +225,7 @@ def test_pdf_page_cap_does_not_claim_later_pages_are_textless(monkeypatch):
     )
 
 
-def test_pdf_result_discarded_after_fetch_deadline(monkeypatch):
+def test_pdf_read_after_fetch_deadline_times_out_and_the_retry_works(monkeypatch):
     clock = {"time": 1000.0}
     monkeypatch.setattr(tools.time, "monotonic", lambda: clock["time"])
 
@@ -228,8 +234,9 @@ def test_pdf_result_discarded_after_fetch_deadline(monkeypatch):
         return "late PDF text"
 
     monkeypatch.setattr(tools, "_extract_pdf_text", slow_extract)
-    out = _fetch_with(monkeypatch, _pdf_bytes("Readable text"), "application/pdf")
-    assert out == "Failed to fetch URL: timed out."
+    body = _pdf_bytes("Readable text")
+    out = [_fetch_with(monkeypatch, body, "application/pdf") for _ in range(2)]
+    assert out == ["Failed to fetch URL: timed out.", "late PDF text"]
 
 
 def test_pdf_read_queued_behind_indexing_stops_on_cancel(monkeypatch):
@@ -265,6 +272,139 @@ def test_pdf_read_queued_behind_indexing_stops_on_cancel(monkeypatch):
         holder.join()
     assert out == "Failed to fetch URL: cancelled."
     assert time.monotonic() - started < 3
+
+
+def _count_pdf_parses(monkeypatch) -> list[bytes]:
+    parsed: list[bytes] = []
+    extract = tools._extract_pdf_text
+
+    def counted(data, *args):
+        parsed.append(data)
+        return extract(data, *args)
+
+    monkeypatch.setattr(tools, "_extract_pdf_text", counted)
+    return parsed
+
+
+def _serve(monkeypatch, body: bytes) -> list[str]:
+    requests: list[str] = []
+
+    class Opener:
+        def open(
+            self,
+            req,
+            timeout = None,
+        ):
+            requests.append(req.full_url)
+            return _FakeResp(body, "application/pdf")
+
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (True, "", ["93.184.216.34"])
+    )
+    monkeypatch.setattr(tools.urllib.request, "build_opener", lambda *a, **k: Opener())
+    return requests
+
+
+_PDF_URL = "https://example.com/a.pdf"
+
+
+def test_pdf_read_in_parts_is_downloaded_each_time_but_parsed_once(monkeypatch):
+    body = _pdf_bytes(*(f"Page marker {n}. " + "word " * 300 for n in range(6)))
+    whole = tools._extract_pdf_text(body, tools._MAX_FETCH_BYTES)
+    parsed = _count_pdf_parses(monkeypatch)
+    requests = _serve(monkeypatch, body)
+    starts = range(0, len(whole), 2000)
+    parts = [tools._fetch_page_text(_PDF_URL, max_chars = 2000, start = s) for s in starts]
+    monkeypatch.setattr(tools, "_kept_web_pdf_text", lambda key, text = None: None, raising = False)
+    fresh = [tools._fetch_page_text(_PDF_URL, max_chars = 2000, start = s) for s in starts]
+    assert len(parts) > 2 and parts == fresh
+    assert len(requests) == 2 * len(parts)
+    assert len(parsed) == 1 + len(fresh)
+
+
+def test_changed_pdf_at_the_same_address_is_parsed_again(monkeypatch):
+    parsed = _count_pdf_parses(monkeypatch)
+    for text in ("First edition", "Second edition"):
+        _serve(monkeypatch, _pdf_bytes(text))
+        assert text in tools._fetch_page_text(_PDF_URL)
+    assert len(parsed) == 2
+
+
+def test_failed_pdf_parse_is_not_kept(monkeypatch):
+    extract = tools._extract_pdf_text
+    _serve(monkeypatch, _pdf_bytes("Readable text"))
+
+    def failing(*_):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(tools, "_extract_pdf_text", failing)
+    assert tools._fetch_page_text(_PDF_URL) == "(PDF content could not be read as text)"
+    monkeypatch.setattr(tools, "_extract_pdf_text", extract)
+    assert "Readable text" in tools._fetch_page_text(_PDF_URL)
+
+
+def test_kept_pdf_text_does_not_skip_the_address_checks(monkeypatch):
+    requests = _serve(monkeypatch, _pdf_bytes("Readable text"))
+    assert "Readable text" in tools._fetch_page_text(_PDF_URL)
+    policy = {"allowedDomains": [], "blockedDomains": ["example.com"]}
+    assert "Readable text" not in tools._fetch_page_text(_PDF_URL, website_policy = policy)
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (False, "Blocked: private.", [])
+    )
+    assert tools._fetch_page_text(_PDF_URL) == "Blocked: private."
+    assert len(requests) == 1
+
+
+def test_two_reads_of_one_pdf_at_once_parse_it_once(monkeypatch):
+    from core.rag.parsers import MUPDF_LOCK
+
+    parsed = _count_pdf_parses(monkeypatch)
+    requests = _serve(monkeypatch, _pdf_bytes("Readable text"))
+    out: list[str] = []
+    readers = [
+        threading.Thread(target = lambda: out.append(tools._fetch_page_text(_PDF_URL)))
+        for _ in range(3)
+    ]
+    with MUPDF_LOCK:
+        for reader in readers:
+            reader.start()
+        give_up = time.monotonic() + 10
+        while len(requests) < 3 and time.monotonic() < give_up:
+            time.sleep(0.01)
+        time.sleep(0.1)
+    for reader in readers:
+        reader.join(20)
+    assert len(out) == 3 and all("Readable text" in text for text in out)
+    assert len(parsed) == 1
+
+
+def test_kept_pdf_text_does_not_wait_for_indexing(monkeypatch):
+    from core.rag.parsers import MUPDF_LOCK
+
+    _serve(monkeypatch, _pdf_bytes("Readable text"))
+    first = tools._fetch_page_text(_PDF_URL)
+    out: list[str] = []
+    cancel = threading.Event()
+    reader = threading.Thread(
+        target = lambda: out.append(tools._fetch_page_text(_PDF_URL, cancel_event = cancel))
+    )
+    with MUPDF_LOCK:
+        reader.start()
+        reader.join(5)
+        cancel.set()
+        reader.join(5)
+    assert out == [first]
+
+
+def test_only_the_last_few_pdf_texts_are_kept(monkeypatch):
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS_MAX", 2, raising = False)
+    monkeypatch.setattr(tools, "_extract_pdf_text", lambda data, *_: parsed.append(data) or "text")
+    parsed: list[bytes] = []
+    a, b, c = (b"%PDF-1.7 " + name for name in (b"a", b"b", b"c"))
+    for body in (a, b, a, c, a, b):
+        _serve(monkeypatch, body)
+        assert tools._fetch_page_text(_PDF_URL) == "text"
+    assert parsed == [a, b, c, b]
 
 
 def test_text_octet_stream_kept_after_sniffing(monkeypatch):

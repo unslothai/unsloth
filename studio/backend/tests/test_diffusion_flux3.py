@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Image Klein: family registration, the unreleased-diffusers gate, the modular-repo download
-plan, and the classic-pipeline face over the modular blocks. CPU only, no network, no FLUX.3 diffusers."""
-
 import json
 import sys
 import types
@@ -43,7 +40,6 @@ DISTILLED = "black-forest-labs/flux-3-image-klein"
 BASE = "black-forest-labs/flux-3-image-klein-base"
 
 
-# ── detection ────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "repo_id, name",
     [
@@ -62,7 +58,7 @@ def test_detect_family_flux3(repo_id, name):
 
 
 def test_the_prompt_upsampler_is_not_an_image_model():
-    # flux-3-image-klein-pup is a Qwen3.5 LLM: matching it to the image family would try to build a DiT from it.
+    # The prompt upsampler is a Qwen3.5 LLM, not a DiT.
     assert detect_family("black-forest-labs/flux-3-image-klein-pup") is None
 
 
@@ -83,17 +79,13 @@ def test_family_records():
     distilled = detect_family(DISTILLED)
     base = detect_family(BASE)
     for fam in (distilled, base):
-        # One text-to-image call takes up to 10 reference images (the BFL reference's MAX_REFERENCES).
         assert fam.reference and fam.max_condition_images == 10
-        # Edit is that same call (BFL's i2i / mi2i), not Qwen-Image-2.1's localized unified edit.
         assert fam.reference_edit and not fam.edit and not fam.unified_edit
         assert fam.dimension_multiple == 16
-        # A single file / GGUF denoiser assembles around the base's modular companions.
         assert not fam.pipeline_only
         assert fam.supports_torch_compile
         assert fam.condition_pixel_weight == 0.11
         assert fam.img2img_pipeline_class is None and fam.inpaint_pipeline_class is None
-    # The flow-map checkpoint samples without CFG; the base runs CFG with a negative prompt.
     assert distilled.uses_negative_prompt is False
     assert base.uses_negative_prompt is True
 
@@ -159,7 +151,7 @@ def test_official_repos_are_trusted():
 
 
 def test_generation_defaults():
-    # The BFL reference (62e90b9278): distilled 16 steps CFG 1, base 50 at 4.0.
+    # Values from the BFL reference (62e90b9278).
     assert default_generation_params(DISTILLED) == (16, 1.0)
     assert default_generation_params(BASE) == (50, 4.0)
     assert default_generation_params("flux3_klein_base_bf16.safetensors") == (50, 4.0)
@@ -169,14 +161,12 @@ def test_generation_defaults():
 def test_bf16_component_table():
     for repo in (DISTILLED, BASE):
         transformer_gb, encoders_gb, vae_gb = family_bf16_components_gb(detect_family(repo))
-        assert 10.5 <= transformer_gb <= 11.5  # 5.55B params
-        assert 8.5 <= encoders_gb <= 9.5  # Qwen3-VL-4B
+        assert 10.5 <= transformer_gb <= 11.5
+        assert 8.5 <= encoders_gb <= 9.5
         assert vae_gb <= 0.5
 
 
-# ── diffusers version gate ───────────────────────────────────────────────────
 def test_minimum_is_the_released_0_42(monkeypatch):
-    """0.42.0 shipped FLUX.3 Klein, so a 0.41.0 install on Python 3.11+ is told to update, not sent to a git build."""
     monkeypatch.setattr(families.sys, "version_info", (3, 12, 1, "final", 0))
     for cls in ("Flux3ModularPipeline", "Flux3DistilledModularPipeline"):
         minimum, _ = pipeline_class_requirement(cls)
@@ -196,7 +186,7 @@ def _fake_diffusers(monkeypatch, root, version):
 
 
 def test_listing_probes_the_module_file_not_the_version(tmp_path, monkeypatch):
-    # Main and the FLUX.3 branch both report 0.41.0.dev0, exactly what the 0.41.0 release without it reads as.
+    # Main and the FLUX.3 branch report 0.41.0.dev0, the same as a release without FLUX.3.
     fam = detect_family(DISTILLED)
     _fake_diffusers(monkeypatch, tmp_path, "0.41.0.dev0")
     assert family_pipeline_available(fam) is False
@@ -216,13 +206,12 @@ def test_listing_falls_back_to_the_version_when_the_package_cannot_be_located(mo
     assert family_pipeline_available(detect_family(DISTILLED)) is False
 
 
-# ── download plan for a modular repo ─────────────────────────────────────────
 _REPO_FILES = (
     "modular_model_index.json",
     "config.json",
     "manifest.json",
-    "model.safetensors",  # the BFL single file, 11 GB: never fetched
-    "ae.safetensors",  # the BFL autoencoder: never fetched
+    "model.safetensors",  # BFL single file: never fetched.
+    "ae.safetensors",  # BFL autoencoder: never fetched.
     "README.md",
     "transformer/config.json",
     "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
@@ -273,14 +262,12 @@ def test_a_conventional_repo_without_any_index_still_refuses():
         is None
     )
     assert failures
-    # Without an assembler naming its folders, a modular index alone is not enough either.
     info = SimpleNamespace(
         siblings = [SimpleNamespace(rfilename = "modular_model_index.json")], sha = "x"
     )
     assert _pipeline_components_from_index("a/b", info, None, explicit_components = None) is None
 
 
-# ── the classic pipeline face ────────────────────────────────────────────────
 def test_blocks_class_from_index_or_flow_map():
     assert flux3_blocks_class({"_blocks_class_name": FLUX3_BASE_BLOCKS}) == FLUX3_BASE_BLOCKS
     assert (
@@ -304,8 +291,6 @@ class _FakeScheduler:
 
 
 class _FakeModular:
-    """Records each call and drives scheduler.step once per denoise step, like the FLUX.3 loop."""
-
     def __init__(self):
         self.scheduler = _FakeScheduler()
         self.transformer = None
@@ -352,7 +337,6 @@ def test_one_prompt_many_images_is_one_call():
     out = face(prompt = "a", num_images_per_prompt = 3, num_inference_steps = 2, negative_prompt = "x")
     assert out.images == ["img:a"] * 3
     assert len(face.mp.calls) == 1
-    # The distilled blocks take no negative prompt.
     assert "negative_prompt" not in face.mp.calls[0]
 
 
@@ -383,7 +367,6 @@ def test_step_callback_and_interrupt():
     face(prompt = "a", num_inference_steps = 3, callback_on_step_end = _cb, guidance_scale = 2.0)
     assert seen == [(0, 1), (1, 2), (2, 3)]
     assert face.guidance == [2.0]
-    # The wrapper is gone after the call: the scheduler's own step is back.
     assert "step" not in face.mp.scheduler.__dict__
 
     def _cancel(pipe, i, t, kwargs):
@@ -401,8 +384,7 @@ def test_a_prompt_must_be_text():
 
 
 def test_the_memory_plan_prices_component_folders_only(tmp_path):
-    # The FLUX.3 repo also carries variants/fp8r and variants/nvfp4 transformer packages (6.3 + 5.3 GB) that no
-    # from_pretrained reads; pricing them planned 31.7 GB for a 19.8 GB pipeline.
+    # variants/ transformer packages are never read by from_pretrained, so must not be priced.
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
 
@@ -434,7 +416,7 @@ def test_references_are_resized_to_one_megapixel_like_comfyui():
 
     from core.inference.diffusion_flux3 import resize_reference
 
-    # ComfyUI ReferenceMultiLatent ["resize", 1]: round(side * sqrt(2**20 / (w * h))), up or down.
+    # ComfyUI ReferenceMultiLatent resize: scales each side to about 1 MiP, up or down.
     assert resize_reference(Image.new("RGB", (4000, 3000))).size == (1182, 887)
     assert resize_reference(Image.new("RGB", (512, 512))).size == (1024, 1024)
     same = Image.new("RGB", (1024, 1024))
@@ -450,7 +432,6 @@ def test_reference_noise_is_the_bfl_layout():
     tokens = torch.randn((4 * 6, 128), generator = torch.Generator().manual_seed(7)).to(
         torch.bfloat16
     )
-    # Token (row r, col c) is channel vector noise[0, :, r, c].
     assert torch.equal(noise[0, :, 1, 2], tokens[1 * 6 + 2])
 
 
@@ -470,9 +451,8 @@ def test_a_seeded_sized_call_gets_reference_noise_and_resized_references():
     )
     call = face.mp.calls[-1]
     assert call["latents"].shape == (1, 128, 4, 2)
-    # 1 MiP Lanczos (1448 x 724), then center-cropped to the 16 px token grid
+    # 1 MiP Lanczos, then center-cropped to the 16 px token grid.
     assert [im.size for im in call["image"]] == [(1024, 1024), (1440, 720)]
-    # No size (the blocks pick it) or several images per generator: diffusers draws the noise.
     face(prompt = "a", generator = gen, num_inference_steps = 1)
     assert "latents" not in face.mp.calls[-1]
     face(
@@ -486,7 +466,6 @@ def test_a_seeded_sized_call_gets_reference_noise_and_resized_references():
     assert "latents" not in face.mp.calls[-1]
 
 
-# ── quantisation keep-list, memory rows, single file / GGUF checks ───────────
 _KEEP = ("modulation", "timestep_embed", "norm_out", "txt_mode_blocks", "context_embedder")
 
 
@@ -503,7 +482,7 @@ def test_other_families_scheme_exclusions_unchanged():
     for family in ("flux.1", "flux.2-klein", "qwen-image", "z-image", None):
         for scheme in ("fp8", "mxfp8", "nvfp4"):
             if (family, scheme) == ("flux.2-klein", "fp8"):
-                continue  # its own fp8-only keep-list: test_diffusion_flux2_klein_fp8_keep.py
+                continue  # flux.2-klein has its own fp8-only keep-list.
             assert exclude_tokens_for_scheme(scheme, family) == ()
 
 
@@ -557,7 +536,6 @@ def test_variant_mismatch_and_bfl_quant_packages_are_refused():
     assert why("flux.3-klein-base", "b.gguf", base) is None
     assert "flux.3-klein-base" in why("flux.3-klein", "b.gguf", base)
     assert "flux.3-klein" in why("flux.3-klein-base", "d.gguf", distilled)
-    # diffusers key names and a ComfyUI prefix are read the same way.
     assert (
         why("flux.3-klein", "x.safetensors", ["target_timestep_embedder.linear_1.weight"]) is None
     )
@@ -570,18 +548,16 @@ def test_variant_mismatch_and_bfl_quant_packages_are_refused():
         "single_blocks.0.q_proj.weight_scale_2",
     ]
     assert "variants/fp8r or variants/nvfp4" in why("flux.3-klein", "model.safetensors", bfl_nvfp4)
-    # BFL's ComfyUI files (flux-3-image-klein-comfy) declare their quantization; the ComfyUI loader reads them.
+    # BFL's ComfyUI files declare their quantization, unlike its variants/ packages.
     assert (
         why(
             "flux.3-klein", "flux3_image_klein_sd_nvfp4.safetensors", bfl_nvfp4, comfy_declared = True
         )
         is None
     )
-    # ... but the variant still has to match.
     assert "flux.3-klein" in why(
         "flux.3-klein-base", "sd_int8.safetensors", bfl_nvfp4, comfy_declared = True
     )
-    # Unreadable file or another family: fail open.
     assert why("flux.3-klein", "x.gguf", None) is None
     assert why("flux.2-klein", "x.gguf", base) is None
 
@@ -596,9 +572,7 @@ def test_gguf_denoiser_reports_its_compute_dtype():
             self.w = torch.nn.Parameter(torch.zeros(4, dtype = torch.uint8), requires_grad = False)
 
         @property
-        def dtype(
-            self,
-        ):  # diffusers' get_parameter_dtype: first float param, else first float buffer, else last
+        def dtype(self):  # Mirrors diffusers' get_parameter_dtype order.
             for p in self.parameters():
                 if p.is_floating_point():
                     return p.dtype
@@ -623,8 +597,6 @@ def test_nvfp4_is_denied_for_flux3_only():
 
 
 def _mx_linear(torch):
-    """Linear named like torchao's MXTensor, asserting contiguous input as to_mx does."""
-
     class MXTensor(torch.Tensor):
         pass
 
@@ -650,7 +622,6 @@ def test_contiguous_guard_feeds_mx_linears_a_contiguous_activation():
     with pytest.raises(AssertionError):
         lin(broadcast)
     model = torch.nn.Sequential(lin, torch.nn.Linear(8, 8))
-    # Installed by the shared post-quantisation hook every path calls; only the MX Linear is hooked, once.
     apply_zero_row_guard(model, "mxfp8", "flux.3-klein")
     assert guard_contiguous_activations(model) == 0
     out = lin(broadcast)
@@ -660,8 +631,7 @@ def test_contiguous_guard_feeds_mx_linears_a_contiguous_activation():
 
 @pytest.mark.parametrize("old_python", [(3, 10, 14, "final", 0), (3, 9, 18, "final", 0)])
 def test_python_below_311_gets_a_reason_it_can_act_on(monkeypatch, old_python):
-    # diffusers 0.42.0 needs Python 3.11 and diffusers-pin.txt keeps 0.41.0 on 3.10 (0.36.0 on 3.9), so the
-    # refusal must not send that user to an update or a pip upgrade that cannot install.
+    # diffusers 0.42.0 needs Python 3.11, so older Pythons must not be told to update or pip upgrade.
     monkeypatch.setattr(families.sys, "version_info", old_python)
     message = families._too_old_message("Flux3DistilledModularPipeline", "flux.3-klein", "0.41.0")
     assert "Python 3.11" in message and f"Python 3.{old_python[1]}" in message, message
@@ -672,7 +642,6 @@ def test_python_below_311_gets_a_reason_it_can_act_on(monkeypatch, old_python):
     assert "this is Python" not in message and "Check for updates" in message
 
 
-# ── hosted artifacts ─────────────────────────────────────────────────────────
 def _family(name):
     return next(f for f in families._FAMILIES if f.name == name)
 
@@ -689,7 +658,6 @@ def test_prequant_repos_point_each_variant_at_its_own_fp8_repo():
             families.family_prequant_repo(base, scheme, BASE)
             == "unsloth/flux-3-image-klein-base-FP8"
         )
-    # nvfp4 is denied for both families
     assert families.family_prequant_repo(distilled, "nvfp4", DISTILLED) is None
     assert families.family_prequant_repo(base, "nvfp4", BASE) is None
 
@@ -710,14 +678,12 @@ def test_prequant_filenames_resolve_to_the_built_safetensors(scheme, stem, varia
     assert source.kind == "repo" and source.location == f"unsloth/{model}-FP8"
     names = candidate_filenames_of(source)
     wanted = f"{model}-{stem}.safetensors"
-    # first after any ComfyUI twin (int8 tries a "-ComfyUI" name first, which neither repo hosts)
+    # int8 tries a "-ComfyUI" name first, which neither repo hosts.
     assert [n for n in names if "-ComfyUI" not in n][0] == wanted
-    # The safetensors artifact is tried before the legacy pickle name.
     assert names.index(wanted) < names.index(f"{model}-{stem}.pt")
 
 
 def _comfy_int8_file(path):
-    """A minimal ComfyUI int8_convrot file: one quantised Linear, no Studio metadata (BFL's own layout)."""
     import torch
     from safetensors.torch import save_file
 
@@ -736,9 +702,7 @@ def _comfy_int8_file(path):
 def test_the_base_int8_slot_holds_a_comfy_file_and_is_read_through_the_comfy_loader(
     tmp_path, monkeypatch
 ):
-    """The base repo's INT8 file is BFL's ComfyUI int8_convrot denoiser, not a Studio checkpoint: the header
-    probe must not refuse it for lacking Studio metadata, and the loader must hand it to the ComfyUI quant
-    loader with the base family (which picks the layers and splits the fused q/k/v)."""
+    """The base INT8 file is BFL's ComfyUI int8_convrot denoiser, without Studio metadata."""
     import torch
 
     from core.inference import diffusion_comfy_quant as cq
@@ -802,8 +766,7 @@ def test_operator_mirror_serves_the_hosted_name(tmp_path, monkeypatch):
 
 
 def test_quantized_gguf_pick_assembles_through_the_modular_loader(monkeypatch):
-    # A GGUF pick with a transformer quant builds through _assemble_pipe; FLUX.3 has no model_index.json, so
-    # from_pretrained would fail there and the load would fall back to the GGUF.
+    # FLUX.3 has no model_index.json, so from_pretrained would fail and fall back to the GGUF.
     from core.inference import diffusion as d
 
     calls = {}
@@ -840,7 +803,6 @@ def test_quantized_gguf_pick_assembles_through_the_modular_loader(monkeypatch):
     assert calls["device"] == "cuda"
 
 
-# ── generation splitting and local file checks ───────────────────────────────
 def test_split_calls_pair_each_prompt_with_its_own_negative():
     face = _Face(distilled = False)
     face(
@@ -871,7 +833,6 @@ def test_flux3_images_share_one_generation_chunk():
         assert _generation_chunks(_family(name), jobs, 1) == [jobs]
     unstated = SimpleNamespace(name = FLUX3_KLEIN_FAMILY_NAME)
     assert _generation_chunks(unstated, jobs, 1) == [[j] for j in jobs]
-    # Other families keep one forward for the whole list.
     other = next(f for f in families._FAMILIES if f.name == "flux.2-klein")
     assert _generation_chunks(other, jobs, 1) == [jobs]
 
@@ -892,7 +853,6 @@ def _modular_base(tmp_path):
         (folder / "config.json").write_text("{}")
         (folder / "model.safetensors").write_bytes(b"\0" * 16)
         index[component] = [lib, cls, {"subfolder": component, "type_hint": [lib, cls]}]
-    # The processor the loader reads from text_encoder/, as in the official repos.
     for asset in ("tokenizer.json", "tokenizer_config.json", "preprocessor_config.json"):
         (root / "text_encoder" / asset).write_text("{}")
     (root / "modular_model_index.json").write_text(json.dumps(index))
@@ -900,7 +860,7 @@ def _modular_base(tmp_path):
 
 
 def _flux3_installed(monkeypatch):
-    # The CPU suite runs on a released diffusers without the FLUX.3 blocks; the checks below come after that gate.
+    # The CPU suite's released diffusers lacks FLUX.3 blocks, so bypass the version gate.
     from core.inference import diffusion as d
     monkeypatch.setattr(d, "assert_pipeline_class_available", lambda *a, **k: None)
 
@@ -942,11 +902,8 @@ def test_supplied_encoder_or_vae_files_are_refused_for_flux3(tmp_path, monkeypat
             )
 
 
-# ── LoRA loader ──────────────────────────────────────────────────────────────
 def test_the_face_carries_the_flux3_lora_loader(monkeypatch):
-    # Studio's LoRA path calls load_lora_weights / set_adapters / unload_lora_weights on the pipe; the pinned
-    # Diffusers build ships them for FLUX.3 as Flux3LoraLoaderMixin (transformer-only). Fake modules, so the
-    # test does not depend on which diffusers this environment has.
+    # Fake modules, so the test does not depend on the installed diffusers.
     from core.inference import diffusion_flux3 as f3
 
     class DiffusionPipeline:
@@ -976,18 +933,14 @@ def test_the_face_carries_the_flux3_lora_loader(monkeypatch):
     assert issubclass(cls, Flux3LoraLoaderMixin) and issubclass(cls, DiffusionPipeline)
     for name in ("load_lora_weights", "set_adapters", "unload_lora_weights"):
         assert callable(getattr(cls, name, None)), name
-    # The face's own __call__ still wins over anything a loader mixin defines.
     assert cls.__call__ is f3._Flux3KleinPipelineMixin.__call__
-    # A build without the loader still assembles (no LoRA methods, as before).
     del loaders.Flux3LoraLoaderMixin
     monkeypatch.setattr(f3, "_PIPELINE_CLASS", None)
     assert not hasattr(f3.flux3_pipeline_class(), "load_lora_weights")
 
 
-# ── local validation and variant refusal ─────────────────────────────────────
 def test_local_flux3_base_needs_the_modular_index(tmp_path, monkeypatch):
-    # load_flux3_pipeline reads only modular_model_index.json, so a base holding just model_index.json must be refused
-    # before the resident model is evicted, not after.
+    # A base lacking the modular index must be refused before the resident model is evicted.
     from core.inference.diffusion import DiffusionBackend
 
     _flux3_installed(monkeypatch)
@@ -1007,8 +960,7 @@ def test_local_flux3_base_needs_the_modular_index(tmp_path, monkeypatch):
 
 
 def test_local_validation_checks_the_folders_the_flux3_loader_reads(tmp_path, monkeypatch):
-    # A spec naming another source (repo / folder) is ignored by load_flux3_pipeline, which reads
-    # <root>/text_encoder, /transformer and /vae; validation must check those folders, not the named source.
+    # load_flux3_pipeline ignores a spec's other source, so validation checks the root's folders.
     from core.inference.diffusion import DiffusionBackend
 
     _flux3_installed(monkeypatch)
@@ -1041,8 +993,6 @@ def test_local_validation_checks_the_folders_the_flux3_loader_reads(tmp_path, mo
 
 
 def test_the_variant_is_refused_before_the_resident_model_is_unloaded(tmp_path, monkeypatch):
-    # The route preflight (before it takes the GPU) reads the header, so a base checkpoint under the distilled
-    # family is refused while the current pipeline is still loaded.
     from safetensors.torch import save_file
     import torch
     from core.inference.diffusion import DiffusionBackend
@@ -1094,10 +1044,8 @@ def test_gguf_header_tensor_names(tmp_path):
     assert gguf_tensor_names_from_header(b"") is None
 
 
-# ── staged dirs and family routing ───────────────────────────────────────────
 def test_every_flux3_assembly_reads_the_staged_dir_and_names_the_family():
-    # Each FLUX.3 assembly in the loader takes the staged companion dir first (a plan that found the companions under
-    # another cache root must not re-resolve them) and hands the family to the variant backstop.
+    # A staged companion dir must not be re-resolved from another cache root.
     import ast
     import inspect
     from core.inference import diffusion as d
@@ -1173,7 +1121,6 @@ def test_canonical_family_names_get_the_flux3_recipe():
 
     assert default_generation_params("flux.3-klein") == (16, 1.0)
     assert default_generation_params("flux.3-klein-base") == (50, 4.0)
-    # An opaque local pipeline names no variant; the resident recipe falls back to the family.
     for name, want in (
         (FLUX3_KLEIN_FAMILY_NAME, (16, 1.0)),
         (FLUX3_KLEIN_BASE_FAMILY_NAME, (50, 4.0)),
@@ -1195,14 +1142,12 @@ def test_status_lists_flux3_as_a_modular_image_family(monkeypatch):
     )
     out = router.annotate_status({"loaded": False, "repo_id": None})
     assert out["modular_families"] == [FLUX3_KLEIN_FAMILY_NAME, FLUX3_KLEIN_BASE_FAMILY_NAME]
-    # The response model keeps it (a dropped field reaches the UI as no modular families at all).
+    # A field dropped by the response model reaches the UI as no modular families.
     assert DiffusionStatusResponse(**out).modular_families == out["modular_families"]
 
 
-# ── upstream manifest change (2026-10-16): the official manifests list the optional prompt upsampler ─────────────
 def _official_manifest(variant, with_upsampler):
-    """The official modular_model_index.json before (2026-10-15) and after (2026-10-16) BFL added the prompt
-    upsampler components; same shape, abridged to what the checks read."""
+    """Official manifest before and after BFL added the prompt upsampler, abridged."""
     repo = DISTILLED if variant == "distilled" else BASE
     index = {
         "_blocks_class_name": FLUX3_DISTILLED_BLOCKS
@@ -1243,7 +1188,6 @@ def _official_manifest(variant, with_upsampler):
 
 
 def _official_layout(tmp_path, variant, with_upsampler):
-    """Official repo copy: three component folders and manifest; upsampler lives elsewhere."""
     root = tmp_path / f"{variant}-{with_upsampler}"
     for component in ("text_encoder", "transformer", "vae"):
         folder = root / component
@@ -1276,7 +1220,6 @@ def test_local_validation_ignores_the_optional_prompt_upsampler(
     assert local_pipeline_components_are_complete(
         root, "modular_model_index.json", fixed_component_folders = FLUX3_COMPONENT_FOLDERS
     )
-    # A full pipeline pick, and the same folder as the companion base of a GGUF.
     DiffusionBackend().validate_load_request(
         str(root), family_override = family, model_kind = "pipeline"
     )
@@ -1290,11 +1233,9 @@ def test_local_validation_ignores_the_optional_prompt_upsampler(
         model_kind = "gguf",
         base_repo = str(root),
     )
-    # The variant read off the manifest is unchanged by the extra entries.
     DiffusionBackend().preflight_base_access(
         str(root), _family(family), model_kind = "pipeline", allow_network = False
     )
-    # A component the loader DOES read is still required.
     for f in (root / "vae").iterdir():
         f.unlink()
     assert not local_pipeline_components_are_complete(
@@ -1304,7 +1245,6 @@ def test_local_validation_ignores_the_optional_prompt_upsampler(
 
 @pytest.mark.parametrize("variant, with_upsampler", _MANIFEST_CASES)
 def test_locality_does_not_require_the_upsampler_repo(tmp_path, variant, with_upsampler):
-    # The media auto-switch / cached-snapshot check: an official snapshot is ready without the ~19 GB pup repo.
     from core.inference.media_locality import _pipeline_components_present
 
     root = _official_layout(tmp_path, variant, with_upsampler)
@@ -1337,11 +1277,9 @@ def test_the_download_plan_never_selects_the_upsampler(with_upsampler):
     assert selected == frozenset(FLUX3_COMPONENTS)
 
 
-# ── review round 5 ───────────────────────────────────────────────────────────
 @pytest.mark.parametrize("missing", ["text_encoder", "vae", "transformer", "tokenizer"])
 def test_every_fixed_folder_is_required_even_when_the_manifest_omits_it(tmp_path, missing):
-    # load_flux3_pipeline opens text_encoder/ (encoder and processor), transformer/ and vae/ whatever the manifest
-    # lists, so a manifest that drops an entry must not let its missing folder through.
+    # The loader opens these folders whatever the manifest lists.
     from core.inference.diffusion_families import local_pipeline_components_are_complete
     from core.inference.diffusion_flux3 import FLUX3_COMPONENT_FOLDERS
 
@@ -1352,7 +1290,7 @@ def test_every_fixed_folder_is_required_even_when_the_manifest_omits_it(tmp_path
     check = lambda **kw: local_pipeline_components_are_complete(  # noqa: E731
         root, "modular_model_index.json", fixed_component_folders = FLUX3_COMPONENT_FOLDERS, **kw
     )
-    assert check()  # the folders are all there: an omitted entry alone is fine
+    assert check()
     folder = FLUX3_COMPONENT_FOLDERS[missing][0]
     if missing == "transformer":
         # A GGUF supplies the denoiser's weights, but not its config.
@@ -1366,8 +1304,6 @@ def test_every_fixed_folder_is_required_even_when_the_manifest_omits_it(tmp_path
 
 
 def test_the_base_access_probe_reads_the_modular_manifest(tmp_path, monkeypatch):
-    # A cached gated FLUX.3 base with no usable token: the probe must recognise the cached snapshot by the manifest
-    # FLUX.3 actually ships, or the load is refused although every file is local.
     import huggingface_hub
     from huggingface_hub.errors import GatedRepoError
     from core.inference import diffusion as d
@@ -1392,7 +1328,6 @@ def test_the_base_access_probe_reads_the_modular_manifest(tmp_path, monkeypatch)
     d._assert_base_repo_accessible(
         DISTILLED, None, d._base_manifest_name(_family(FLUX3_KLEIN_FAMILY_NAME))
     )
-    # Every call site in the loader names the manifest instead of the conventional default.
     import ast
     import inspect
 
@@ -1432,7 +1367,6 @@ def test_restoring_skipped_shards_fetches_the_modular_manifest(monkeypatch, tmp_
 
 
 def test_the_prefetch_hands_back_the_snapshot_of_a_modular_manifest(monkeypatch, tmp_path):
-    # The staged dir is recognised by FLUX.3's own manifest, so the restore and the assemblies can load off it.
     import utils.hf_xet_fallback as xf
     from core.inference.diffusion import DiffusionBackend
 
@@ -1457,7 +1391,6 @@ def test_the_prefetch_hands_back_the_snapshot_of_a_modular_manifest(monkeypatch,
     assert root == str(snap)
 
 
-# ── review round 6: the download plan for FLUX.3 companions ─────────────────────
 _OFFICIAL_LISTING = (
     "LICENSE.md",
     "README.md",
@@ -1481,7 +1414,7 @@ def _fake_hub(monkeypatch, repo_files):
     import huggingface_hub
     from core.inference.diffusion_families import mirror_repo
 
-    # A gated BFL base is fetched from its byte-identical unsloth mirror, which the Hub lists the same way.
+    # A gated BFL base is fetched from its byte-identical unsloth mirror.
     repo_files = {
         **{mirror_repo(r): f for r, f in repo_files.items() if mirror_repo(r)},
         **repo_files,
@@ -1511,8 +1444,7 @@ def _fake_hub(monkeypatch, repo_files):
     "kind, name", [("gguf", "klein.gguf"), ("single_file", "klein.safetensors")]
 )
 def test_companion_staging_is_scoped_to_the_folders_flux3_loads(tmp_path, monkeypatch, kind, name):
-    # A GGUF / single file stages the official repo's text encoder, VAE, transformer config and the modular manifest
-    # (the staged-snapshot marker), never BFL's variants/ packages or the root single file.
+    # The modular manifest is the staged-snapshot marker.
     from safetensors.torch import save_file
     import torch
     from core.inference import diffusion as d
@@ -1536,7 +1468,6 @@ def test_companion_staging_is_scoped_to_the_folders_flux3_loads(tmp_path, monkey
         memory_verdict = False,
         discover_text_encoders = False,
     )
-    # Staged from the ungated unsloth mirror of the gated BFL repo, never from BFL itself.
     assert {e["repo_id"] for e in plan["entries"]} & {
         DISTILLED,
         "unsloth/flux-3-image-klein-FP8",
@@ -1559,8 +1490,7 @@ def test_companion_staging_is_scoped_to_the_folders_flux3_loads(tmp_path, monkey
 
 
 def test_a_cold_gguf_plan_never_asks_the_gated_vendor_repo(tmp_path, monkeypatch):
-    # The companions are staged from unsloth/flux-3-image-klein-FP8, so their listing comes from there too: an
-    # anonymous cold load asks black-forest-labs/* nothing, not even model_info.
+    # An anonymous cold load must ask black-forest-labs/* nothing, not even model_info.
     import huggingface_hub
     from core.inference import diffusion as d
 
@@ -1614,8 +1544,7 @@ def test_the_flux3_manifest_check_reads_the_mirror_not_the_gated_repo(tmp_path, 
 
 
 def test_the_dense_cache_probe_sees_only_the_flux3_transformer_folder(tmp_path, monkeypatch):
-    # The AUTO dense fast path asks whether the base transformer is cached; BFL's variants/ packages are not part of
-    # it, or a cached dense transformer would read as missing and the GGUF would be kept.
+    # Counting BFL's variants/ packages would make a cached dense transformer read as missing.
     import torch
     from core.inference import diffusion as d
 
@@ -1656,8 +1585,7 @@ def test_the_dense_cache_probe_sees_only_the_flux3_transformer_folder(tmp_path, 
 
 
 def test_the_flux3_single_file_transformer_config_comes_from_the_staged_base():
-    # The transformer config is read from the staged companions, like the assembly after it, not re-resolved
-    # through fetch_base (an offline load from another cache root would fail there).
+    # An offline load from another cache root fails if the config is re-resolved via fetch_base.
     import inspect
     from core.inference import diffusion as d
 
@@ -1670,7 +1598,7 @@ def test_the_flux3_single_file_transformer_config_comes_from_the_staged_base():
 
 
 def test_the_download_plan_reports_a_flux3_pick_of_the_other_variant(tmp_path, monkeypatch):
-    # The Images page stages the plan before it calls load, so the plan carries the same verdict as the load.
+    # The Images page stages the plan before load, so both need the same verdict.
     from safetensors.torch import save_file
     import torch
     from core.inference import diffusion as d
@@ -1695,8 +1623,7 @@ def test_the_download_plan_reports_a_flux3_pick_of_the_other_variant(tmp_path, m
 
 
 def test_single_file_config_flow_map_follows_family():
-    # A base single file on distilled companions (the gated base repo's TE / VAE are the distilled ones) must not
-    # inherit flow_map=True from the companion config, and a distilled file on base companions must keep it.
+    # flow_map must follow the family, not the companion config, which may be the other variant's.
     from core.inference.diffusion_families import transformer_config_overrides_for
 
     base_file = "diffusion_models/flux3_image_klein_bf16.safetensors"
@@ -1712,8 +1639,7 @@ def test_single_file_config_flow_map_follows_family():
 
 
 def test_single_file_base_checkpoint_loads_on_distilled_config(tmp_path):
-    # End to end through diffusers' from_single_file: a base checkpoint (no target-time embedder) with a distilled
-    # config dir. Without the override the target-time embedder stays on meta and the load dies.
+    # Without the override the target-time embedder stays on meta and the load dies.
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "Flux3Transformer2DModel"):
         pytest.skip("diffusers without FLUX.3")
@@ -1755,8 +1681,6 @@ def test_single_file_base_checkpoint_loads_on_distilled_config(tmp_path):
 
 
 def test_comfy_declared_quant_files_pass_the_variant_check(tmp_path):
-    # BFL ships its ComfyUI int8 files with per-layer .comfy_quant tensors and its NVFP4 files with a
-    # _quantization_metadata header; its variants/ packages have neither and stay refused.
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
 
@@ -1798,7 +1722,6 @@ def test_comfy_declared_quant_files_pass_the_variant_check(tmp_path):
 
 
 def test_pick_check_reads_comfy_declaration_from_hub_header(monkeypatch):
-    # The pre-eviction check reads a remote pick's header: the metadata table must reach the variant check.
     from types import SimpleNamespace as NS
 
     import huggingface_hub
@@ -1845,8 +1768,7 @@ def test_pick_check_reads_comfy_declaration_from_hub_header(monkeypatch):
 
 
 def test_comfy_fused_qkv_is_split_into_bfl_projections():
-    # BFL's ComfyUI int8 FLUX.3 files fuse q/k/v ("<block>.qkv.weight"); the loader converts row tags, so the split
-    # must hand each projection exactly its third of the rows, and drop the comfy_attention.config hint.
+    # BFL's ComfyUI int8 files fuse q/k/v; each projection gets exactly its third of the rows.
     torch = pytest.importorskip("torch")
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "Flux3Transformer2DModel"):
@@ -1871,8 +1793,6 @@ def test_comfy_fused_qkv_is_split_into_bfl_projections():
 
 
 def test_flux3_family_decides_generation_defaults_over_file_names():
-    # BFL's ComfyUI base files (flux3_image_klein_{bf16,int8_convrot,nvfp4}.safetensors) name no variant that reads as
-    # base; under the base family (which the variant check has matched to the checkpoint) they get the base recipe.
     from core.inference.diffusion import _generation_defaults_for
 
     base, dist = detect_family("x", "flux.3-klein-base"), detect_family("x", "flux.3-klein")
@@ -1892,7 +1812,6 @@ def test_flux3_family_decides_generation_defaults_over_file_names():
         "steps": 16,
         "guidance": 1.0,
     }
-    # Not FLUX.3: names still lead (FLUX.1's base is schnell, a dev file keeps dev).
     flux1 = detect_family("black-forest-labs/FLUX.1-dev")
     assert (
         _generation_defaults_for(
@@ -1907,8 +1826,6 @@ def _seeded_snapshot(
     repo = "black-forest-labs/flux-3-image-klein",
     variant = "distilled",
 ):
-    """What a download planned around a hosted pre-quantized seed leaves in the HF cache: the official layout with
-    only the transformer config, no dense transformer shards."""
     snapshot = tmp_path / "hub" / f"models--{repo.replace('/', '--')}" / "snapshots" / "abc123"
     snapshot.parent.mkdir(parents = True)
     _official_layout(tmp_path, variant, True).rename(snapshot)
@@ -1919,8 +1836,7 @@ def _seeded_snapshot(
 
 
 def test_only_the_snapshot_main_names_is_loaded_by_repo_id(tmp_path):
-    # A load by repo id resolves refs/main: a commit-pinned snapshot (no refs/main) or one main no longer names keeps
-    # its path, or the switch would load a different snapshot than the one the picker chose.
+    # A load by repo id resolves refs/main, so other snapshots must keep their path.
     from core.inference.media_locality import flux3_seeded_cache_repo
 
     snapshot = _seeded_snapshot(tmp_path)
@@ -1947,13 +1863,11 @@ def test_a_seeded_flux3_snapshot_is_planned_against_its_repo(tmp_path, monkeypat
             seen.append(model_path)
             return {"total_bytes": 0 if not self.entries else 5, "entries": self.entries}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     pick = MediaModelPick("black-forest-labs/flux-3-image-klein", str(snapshot))
-    # seed cached: nothing to fetch, and the planner was asked about the repo the switch loads, not the folder
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner([])])
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == ["black-forest-labs/flux-3-image-klein"]
-    # seed not cached: sized like any hub pick instead of refused unsized
     monkeypatch.setattr(
         locality, "planners_for", lambda owner, p: [_Planner([{"repo_id": "unsloth/x"}])]
     )
@@ -1969,8 +1883,7 @@ def test_a_seeded_flux3_snapshot_is_planned_against_its_repo(tmp_path, monkeypat
     ],
 )
 def test_a_seeded_snapshot_is_planned_with_its_manifest_family(tmp_path, monkeypatch, repo, family):
-    # Planned by repo id like the load, so an opaquely named repo needs the family its manifest declares, or the
-    # planner cannot pick the FLUX.3 seeds and reports the omitted dense shards as missing.
+    # An opaquely named repo needs its manifest's family, or FLUX.3 seeds are not picked.
     from core.inference import gpu_arbiter as arb
     from core.inference import media_locality as locality
     from core.inference.media_model_index import MediaModelPick
@@ -1983,7 +1896,7 @@ def test_a_seeded_snapshot_is_planned_with_its_manifest_family(tmp_path, monkeyp
             seen.append((model_path, kwargs.get("family_override")))
             return {"total_bytes": 0, "entries": []}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     assert locality.missing_download_bytes(arb.DIFFUSION, MediaModelPick(repo, str(snapshot))) == 0
     assert seen == [(repo, family)]
@@ -1993,12 +1906,10 @@ def test_only_a_seeded_flux3_snapshot_is_mapped_to_its_repo(tmp_path):
     from core.inference.media_locality import flux3_seeded_cache_repo
 
     snapshot = _seeded_snapshot(tmp_path)
-    # a plain folder (not a cache snapshot) has no repo to load from
     plain = tmp_path / "plain"
     _official_layout(tmp_path, "base", False).rename(plain)
     (plain / "transformer" / "model.safetensors").unlink()
     assert flux3_seeded_cache_repo(plain) is None
-    # the transformer config is still read from the snapshot, so it must be there
     (snapshot / "transformer" / "config.json").unlink()
     assert flux3_seeded_cache_repo(snapshot) is None
     other = _seeded_snapshot(tmp_path / "o")
@@ -2014,9 +1925,7 @@ def test_only_a_seeded_flux3_snapshot_is_mapped_to_its_repo(tmp_path):
 def test_a_snapshot_staged_for_the_int8_encoder_seed_is_still_a_seeded_snapshot(
     tmp_path, monkeypatch
 ):
-    # te_quant_auto is int8 ConvRot on both families, so a normally staged snapshot holds neither the dense
-    # transformer shards nor the dense text-encoder shards. Rejecting it read as UNSIZED_MISSING and blocked the
-    # media auto-switch; the planner, asked of the repo, decides whether the encoder seed is cached.
+    # int8 text-encoder seeds mean a staged snapshot may lack both dense weight sets.
     from core.inference import gpu_arbiter as arb
     from core.inference import media_locality as locality
     from core.inference.media_model_index import MediaModelPick
@@ -2031,12 +1940,11 @@ def test_a_snapshot_staged_for_the_int8_encoder_seed_is_still_a_seeded_snapshot(
             seen.append(model_path)
             return {"total_bytes": 0, "entries": []}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     pick = MediaModelPick("black-forest-labs/flux-3-image-klein", str(snapshot))
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == ["black-forest-labs/flux-3-image-klein"]
-    # the encoder config and the tokenizer are still read from the snapshot
     (snapshot / "text_encoder" / "tokenizer.json").unlink()
     assert locality.flux3_seeded_cache_repo(snapshot) is None
     other = _seeded_snapshot(tmp_path / "c")
@@ -2079,8 +1987,7 @@ def test_the_auto_switch_loads_a_seeded_flux3_snapshot_by_repo(tmp_path, monkeyp
 def test_the_auto_switch_keeps_the_manifest_family_of_an_opaque_seeded_repo(
     tmp_path, monkeypatch, variant, family
 ):
-    # The scanner names an opaquely named snapshot's family from its modular_model_index.json; the repo id the switch
-    # loads by carries no such evidence, so the load must be told the family the manifest declared.
+    # The repo id carries no family evidence, so the load must be given the manifest's family.
     import asyncio
 
     import routes.inference as route
@@ -2111,7 +2018,6 @@ def test_the_auto_switch_keeps_the_manifest_family_of_an_opaque_seeded_repo(
 
 
 def test_the_auto_switch_adds_no_family_to_a_named_seeded_repo(tmp_path, monkeypatch):
-    # A repo id that already names the family the manifest declares loads exactly as before (detected, not requested).
     import asyncio
 
     import routes.inference as route
@@ -2154,9 +2060,7 @@ def test_flux3_reference_edits_use_the_measured_activations(monkeypatch):
 
 @pytest.mark.parametrize("with_upsampler", [False, True])
 def test_the_block_graph_drops_the_prompt_upsampler_step(monkeypatch, with_upsampler):
-    # diffusers 15058 puts a prompt upsampler step first in both auto graphs; its text-to-image
-    # branch has no trigger, so it runs every call (~19 GB Studio never loads); a stub diffusers
-    # module lets the check run without diffusers
+    # diffusers 15058 adds a prompt upsampler step that runs every text-to-image call.
     from core.inference.diffusion_flux3 import FLUX3_DISTILLED_BLOCKS, flux3_blocks
 
     diffusers = types.ModuleType("diffusers")
@@ -2179,8 +2083,6 @@ def test_the_block_graph_drops_the_prompt_upsampler_step(monkeypatch, with_upsam
 
 
 def test_a_modular_flux3_dir_with_one_root_checkpoint_stays_a_pipeline(tmp_path):
-    # FLUX.3 ships modular_model_index.json, not model_index.json: a lone root .safetensors must not turn
-    # the directory into a single-file load before the modular validation sees it.
     from core.inference.diffusion_local_files import resolve_local_single_file
     from core.inference.diffusion_flux3 import FLUX3_INDEX
 
@@ -2193,8 +2095,6 @@ def test_a_modular_flux3_dir_with_one_root_checkpoint_stays_a_pipeline(tmp_path)
 
 
 def test_the_pipeline_estimate_probes_the_flux3_index_for_a_cached_upstream(monkeypatch):
-    # The mirror probe must ask for the index the family ships; asking for model_index.json never finds the
-    # cached upstream FLUX.3 snapshot and stages the same pipeline again under the mirror.
     import types
 
     from core.inference import diffusion as dmod
@@ -2219,7 +2119,6 @@ def test_the_pipeline_estimate_probes_the_flux3_index_for_a_cached_upstream(monk
         **kw,
     ):
         probes.append(tuple(files or ()))
-        # The upstream snapshot is cached: keep it when every probed file is there, else the mirror.
         return repo_id if files and set(files) <= set(names) else mirror
 
     monkeypatch.setattr(dmod, "prefer_ungated_mirror", _prefer)
@@ -2238,7 +2137,7 @@ def test_the_pipeline_estimate_probes_the_flux3_index_for_a_cached_upstream(monk
 
 
 def test_inference_scheduler_samples_at_the_bfl_reference_shift():
-    # Must match BFL's timesteps(steps, 16) as the block graph sets it.
+    # Must match BFL's timesteps(steps, 16).
     import numpy as np
 
     diffusers = pytest.importorskip("diffusers")

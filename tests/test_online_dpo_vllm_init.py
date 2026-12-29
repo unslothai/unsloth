@@ -84,9 +84,7 @@ def _patched_class(tmp_path):
 
 
 def _without_rank(monkeypatch):
-    """Start without RANK and leave without it. The colocate branch writes RANK=0 for vLLM, and
-    delenv(raising = False) on a missing key records nothing to undo, so that write used to outlive the
-    test and reach every later test in the worker."""
+    """Set then delete RANK, so monkeypatch also undoes the RANK=0 the colocate branch writes."""
     monkeypatch.setenv("RANK", "0")
     monkeypatch.delenv("RANK")
 

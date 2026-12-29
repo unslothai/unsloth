@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 0.29 DPOTrainer (and KTOTrainer >= 1.10) with ref_model = None copies the "default" adapter into a
-frozen "ref" adapter and scores the reference with it. When the adapter is still untrained (zero lora_B) that copy
-computes base + 0 * LoRA, which is exactly the disabled-adapter forward TRL uses when there is no "ref" adapter,
-so Unsloth skips the copy: every reference forward loses its LoRA launches and the copy's memory. A trained,
-DoRA, trainable-token or changed modules_to_save adapter keeps TRL's copy, and UNSLOTH_DPO_REF_ADAPTER_COPY=1
-keeps it always."""
-
 import importlib.util
 
 import pytest
@@ -58,7 +51,6 @@ def _no_kill_switch(monkeypatch):
 def test_fresh_adapter_is_the_reference():
     model = _tiny()
     assert U._unsloth_fresh_adapter_is_reference(model)
-    # The guard TRL's generated __init__ calls skips the copy off tensor parallel too.
     assert U._unsloth_tp_skip_ref_adapter(model, "DPOTrainer") is True
     assert U._unsloth_tp_skip_ref_adapter(model, "KTOTrainer") is True
 
@@ -92,7 +84,6 @@ def test_adapter_that_is_not_the_base_keeps_trl_copy(case, monkeypatch):
 
 
 def test_disabled_adapter_equals_trl_ref_copy_of_a_fresh_adapter():
-    """The equivalence the skip relies on, bit for bit: TRL's ref copy of a zero-B adapter vs disable_adapter."""
     model = _tiny()
     model.add_adapter("ref", model.peft_config["default"])
     with torch.no_grad():
@@ -111,7 +102,7 @@ def test_disabled_adapter_equals_trl_ref_copy_of_a_fresh_adapter():
 
 
 def _trl_dpo_source():
-    """TRL's own dpo_trainer.py text (import unsloth swaps DPOTrainer for a generated subclass)."""
+    """import unsloth swaps DPOTrainer for a generated subclass, so read TRL's own file."""
     spec = (
         importlib.util.find_spec("trl.trainer.dpo_trainer")
         if importlib.util.find_spec("trl")
@@ -124,11 +115,131 @@ def _trl_dpo_source():
 
 
 def test_generated_dpo_init_guards_the_ref_copy():
-    """TRL >= 0.29 spells the copy the way the guard matches; older TRL has no copy (nothing to do)."""
     source = _trl_dpo_source()
     if source is None or 'add_adapter("ref"' not in source:
         pytest.skip("this TRL scores the DPO reference with the adapter disabled already")
     from unsloth.models import rl
 
     guarded = rl._guard_ref_adapter_for_tp(source, "DPOTrainer")
-    assert guarded.count("_unsloth_tp_skip_ref_adapter(model, 'DPOTrainer')") == 1
+    assert (
+        guarded.count(
+            "self._unsloth_base_reference = _unsloth_tp_skip_ref_adapter(model, 'DPOTrainer')"
+        )
+        == 1
+    )
+    assert "is_adapter_zero_initialized(" not in guarded
+
+
+_TRL_1_21_INIT = """
+def __init__(self, model, ref_model, peft_config):
+        if (
+            is_peft_model(model)
+            and ref_model is None
+            and (
+                (peft_config is None and not is_adapter_zero_initialized(model))
+                or (isinstance(peft_config, LoraConfig) and peft_config.init_lora_weights == "olora")
+            )
+        ):
+            default_config = model.peft_config["default"]
+            if default_config.target_parameters:
+                pass
+            else:
+                ref_config = default_config
+                if isinstance(default_config, LoraConfig):
+                    # The weights are copied below, so skip the init
+                    ref_config = copy.copy(default_config)
+                    ref_config.init_lora_weights = True
+                model.add_adapter("ref", ref_config)
+                for name, param in model.named_parameters():
+                    if "default" in name.split("."):
+                        ref_param = model.get_parameter(name.replace(".default.", ".ref."))
+                        ref_param.data.copy_(param.data)
+"""
+
+
+@pytest.mark.parametrize("trained", [False, True])
+@pytest.mark.parametrize("kwargs", [{}, {"modules_to_save": ["lm_head"]}])
+def test_trl_1_21_init_asks_unsloth_for_the_reference(trained, kwargs):
+    import copy
+    import types
+
+    import peft
+    from unsloth.models import rl
+
+    guarded = rl._guard_ref_adapter_for_tp(_TRL_1_21_INIT, "DPOTrainer")
+    names = dict(
+        copy = copy,
+        LoraConfig = peft.LoraConfig,
+        is_peft_model = lambda m: isinstance(m, peft.PeftModel),
+        _unsloth_tp_skip_ref_adapter = U._unsloth_tp_skip_ref_adapter,
+    )
+    exec(guarded, names)
+    model, trainer = _tiny(**kwargs), types.SimpleNamespace()
+    if trained:
+        _perturb(model, "lora_B")
+    names["__init__"](trainer, model, None, None)
+    assert trainer._unsloth_base_reference is (not trained)
+    assert ("ref" in model.peft_config) is trained
+
+
+def test_an_unknown_reference_block_is_named(caplog, monkeypatch):
+    from unsloth.models import rl
+
+    monkeypatch.setattr(rl.logger, "propagate", True)
+    source = _trl_dpo_source() or _TRL_1_21_INIT
+    rl._guard_ref_adapter_for_tp(source, "DPOTrainer")
+    assert "builds the reference" not in caplog.text
+    changed = _TRL_1_21_INIT.replace(
+        'add_adapter("ref", ref_config)', 'add_adapter("ref", make(ref_config))'
+    )
+    assert "if not self._unsloth_base_reference:" not in rl._guard_ref_adapter_for_tp(
+        changed, "DPOTrainer"
+    )
+    assert "builds the reference" in caplog.text
+
+
+@pytest.mark.parametrize("config", ["default_config", "ref_config"])
+def test_the_match_stays_inside_the_reference_block(config):
+    from unsloth.models import rl
+
+    block = f"""
+        if a:
+            model.add_adapter("ref", {config})
+            for name, param in model.named_parameters():
+                ref_param.data.copy_(param.data)
+        other()
+"""
+    match = rl._DPO_REF_ADAPTER_BLOCK.search(block)
+    assert match.group(0).count("\n") == 2 and match.group(0).endswith("copy_(param.data)")
+    outside = block.replace("ref_param.data.copy_(param.data)", "load(param)") + (
+        "        for param in x:\n            ref_param.data.copy_(param.data)\n"
+    )
+    assert rl._DPO_REF_ADAPTER_BLOCK.search(outside) is None
+
+
+@pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])
+def test_dora_under_tensor_parallel_is_refused_by_name(trainer, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_TP_SIZE", "2")
+    with pytest.raises(ValueError, match = "does not support DoRA") as error:
+        U._unsloth_tp_skip_ref_adapter(_tiny(use_dora = True), trainer)
+    assert "already trained" not in str(error.value)
+    assert U._unsloth_tp_skip_ref_adapter(_tiny(), trainer) is True
+
+
+def test_the_support_table_refuses_dora_under_tensor_parallel():
+    import types
+
+    from peft import LoraConfig
+    from unsloth import parallel_capabilities as caps
+
+    tp, ddp = types.SimpleNamespace(tp = 2), types.SimpleNamespace(tp = 1, dp = 2)
+    dora, plain = _tiny(use_dora = True), _tiny()
+    for trainer in ("SFTTrainer", "DPOTrainer", "KTOTrainer", "GRPOTrainer"):
+        with pytest.raises(NotImplementedError, match = "tp x adapter.*DoRA.*use_dora = False"):
+            caps.check_layout(tp, type(trainer, (), {}), dora, cells = False)
+        caps.check_layout(tp, type(trainer, (), {}), plain, cells = False)
+        caps.check_layout(ddp, type(trainer, (), {}), dora, cells = False)
+    pending = LoraConfig(r = 4, use_dora = True, target_modules = TARGETS)
+    assert caps.query_from(tp, None, plain.get_base_model(), peft_config = pending).dora
+    head = _tiny(use_dora = True, target_modules = ["lm_head"])
+    assert not caps.query_from(tp, None, head).dora  # tensor parallelism leaves lm_head whole

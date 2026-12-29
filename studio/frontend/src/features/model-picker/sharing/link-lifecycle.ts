@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ChatSearch, useChatRuntimeStore } from "@/features/chat";
+import { type ChatSearch, newChatsStartTemporary, useChatRuntimeStore } from "@/features/chat";
 import { usePlatformStore } from "@/config/env";
 import { toast } from "@/lib/toast";
 import { modelConfigDraftKey } from "../model-config/model-config-draft";
@@ -188,7 +188,7 @@ export function openRunConfigTarget(
       const runtime = useChatRuntimeStore.getState();
       runtime.setActiveThreadId(null);
       runtime.setActiveProjectId(null);
-      runtime.setIncognito(false);
+      runtime.setIncognito(newChatsStartTemporary());
     }
     runConfigInbox.bind(
       pending.id,

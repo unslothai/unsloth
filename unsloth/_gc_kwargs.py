@@ -1,13 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""gradient_checkpointing_enable(every_n_layers, offload) for both import routes (GPU _utils.py, CPU _cpu_init.py).
-Imports transformers lazily so the CPU route avoids the GPU model stack."""
+"""Imports transformers lazily so the CPU import route avoids the GPU model stack."""
 
 import functools
 import inspect
 import logging
 import os
+
+try:
+    from ._module_walk import modules_with, walk_modules
+except ImportError:  # loaded by its path, without the package
+
+    def walk_modules(model):
+        return list(model.modules())
+
+    def modules_with(modules, names):
+        return [m for m in modules if any(hasattr(m, name) for name in names)]
+
 
 # The logger models/_utils.py warns through, looked up by name without importing unsloth_zoo.
 logger = logging.getLogger("unsloth_zoo.log")
@@ -105,6 +115,34 @@ def _gc_kwargs_note(key, message):
         print(message)
 
 
+def _patch_checkpointing_flag_walk(PreTrainedModel):
+    original = getattr(PreTrainedModel, "_set_gradient_checkpointing", None)
+    if original is None or getattr(original, "_unsloth_flag_walk", False):
+        return
+    try:
+        source = inspect.getsource(original)
+    except Exception:
+        return
+    asks = 'in self.modules():\n            if hasattr(module, "gradient_checkpointing"):'
+    if asks not in source or source.count(".modules()") != 1:
+        return
+
+    @functools.wraps(original)
+    def _set_gradient_checkpointing(self, *args, **kwargs):
+        own = self.__dict__
+        if "modules" in own:
+            return original(self, *args, **kwargs)
+        flagged = modules_with(walk_modules(self), ("gradient_checkpointing",))
+        own["modules"] = lambda: iter(flagged)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            own.pop("modules", None)
+
+    _set_gradient_checkpointing._unsloth_flag_walk = True
+    PreTrainedModel._set_gradient_checkpointing = _set_gradient_checkpointing
+
+
 def patch_gradient_checkpointing_enable_kwargs():
     """Pop every_n_layers / offload from gradient_checkpointing_kwargs; offload under Unsloth's offloading shim would double-offload."""
     try:
@@ -112,6 +150,7 @@ def patch_gradient_checkpointing_enable_kwargs():
         import transformers.modeling_utils as hf_modeling_utils
     except Exception:
         return
+    _patch_checkpointing_flag_walk(PreTrainedModel)
     # transformers >= 5.23: both public names and instance wrappers of the old one end here.
     name = next(
         (
@@ -181,7 +220,7 @@ def patch_gradient_checkpointing_enable_kwargs():
         if native_every:
             kwargs["every_n_layers"] = 1
         out = original(self, gradient_checkpointing_kwargs, **kwargs)
-        if every > 1 or any("_unsloth_every_n_skip" in m.__dict__ for m in self.modules()):
+        if every > 1 or any("_unsloth_every_n_skip" in m.__dict__ for m in walk_modules(self)):
             skipped = _apply_every_n_layers(self, every)
             if every > 1 and not skipped:
                 _gc_kwargs_note(

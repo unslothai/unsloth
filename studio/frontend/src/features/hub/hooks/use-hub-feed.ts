@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useHfEndpoint } from "@/lib/hf-endpoint";
 import { type ChannelId, findChannel } from "../lib/channels";
 import {
@@ -14,28 +14,13 @@ import {
   fetchChannelFirstPage,
 } from "./use-hub-model-search";
 
-export type FeedStatus = "idle" | "loading" | "refreshing" | "ready" | "error";
-
-export interface HubFeedSection {
-  channelId: ChannelId;
-  results: HfModelResult[];
-  status: FeedStatus;
-  isLoading: boolean;
-  isRefreshing: boolean;
-  error: string | null;
-}
-
-export interface UseHubFeedResult {
-  trending: HubFeedSection;
-  refetch: (id: ChannelId) => void;
-}
-
-const CHANNEL_IDS: readonly ChannelId[] = ["unsloth-trending"];
+const FEED_CHANNEL: ChannelId = "unsloth-trending";
 // The cache cap: room for rows this host cannot run.
 const FEED_PAGE_SIZE = 24;
 const MAX_RETRIES = 5;
 const BACKOFF_BASE_MS = 800;
 const BACKOFF_CAP_MS = 15_000;
+const NO_RESULTS: HfModelResult[] = [];
 
 function backoffDelay(attempt: number): number {
   const base = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** attempt);
@@ -53,217 +38,81 @@ function withoutGgufTag(
   return kept?.length ? kept : undefined;
 }
 
-function channelRecord<T>(value: T): Record<ChannelId, T> {
-  return {
-    "unsloth-trending": value,
-    "unsloth-latest": value,
-    "unsloth-safetensors": value,
-  };
-}
-
 export function useHubFeed(opts: {
   accessToken: string | undefined;
   online: boolean;
   enabled: boolean;
   deviceType: string | null;
-}): UseHubFeedResult {
+}): { results: HfModelResult[]; isLoading: boolean } {
   const { accessToken, online, enabled, deviceType } = opts;
   const hfEndpoint = useHfEndpoint();
   const tokenFingerprint = useMemo(
     () => feedIdentity(hfEndpoint, accessToken),
     [hfEndpoint, accessToken],
   );
-
-  const channels = useHubFeedStore((s) => s.channels);
-  const setChannelEntry = useHubFeedStore((s) => s.setChannelEntry);
-  const clearForToken = useHubFeedStore((s) => s.clearForToken);
-
-  const [statuses, setStatuses] = useState<Record<ChannelId, FeedStatus>>(() =>
-    channelRecord<FeedStatus>("idle"),
+  const results = useHubFeedStore(
+    (s) => s.channels[FEED_CHANNEL]?.results ?? NO_RESULTS,
   );
-  const [errors, setErrors] = useState<Record<ChannelId, string | null>>(() =>
-    channelRecord<string | null>(null),
-  );
-
-  const abortRefs = useRef<Record<ChannelId, AbortController | null>>(
-    channelRecord<AbortController | null>(null),
-  );
-  const timerRefs = useRef<
-    Record<ChannelId, ReturnType<typeof setTimeout> | null>
-  >(channelRecord<ReturnType<typeof setTimeout> | null>(null));
-  const inFlightRefs = useRef<Record<ChannelId, boolean>>(
-    channelRecord<boolean>(false),
-  );
-  const versionRefs = useRef<Record<ChannelId, number>>(
-    channelRecord<number>(0),
-  );
-  const onlineRef = useRef(online);
-
-  const setStatus = useCallback((id: ChannelId, status: FeedStatus) => {
-    setStatuses((prev) =>
-      prev[id] === status ? prev : { ...prev, [id]: status },
-    );
-  }, []);
-  const setError = useCallback((id: ChannelId, error: string | null) => {
-    setErrors((prev) => (prev[id] === error ? prev : { ...prev, [id]: error }));
-  }, []);
-
-  const runChannel = useCallback(
-    (id: ChannelId) => {
-      if (inFlightRefs.current[id]) return;
-      const preset = findChannel(id);
-      if (!preset) return;
-
-      const hadCache =
-        (useHubFeedStore.getState().channels[id]?.results.length ?? 0) > 0;
-      const version = (versionRefs.current[id] += 1);
-      inFlightRefs.current[id] = true;
-      abortRefs.current[id]?.abort();
-      const controller = new AbortController();
-      abortRefs.current[id] = controller;
-
-      const isStale = () =>
-        controller.signal.aborted || versionRefs.current[id] !== version;
-
-      const settle = (status: FeedStatus, message: string | null) => {
-        inFlightRefs.current[id] = false;
-        setStatus(id, status);
-        if (status === "error") setError(id, message);
-      };
-
-      const scheduleRetry = (attempt: number, message: string | null) => {
-        if (isStale()) {
-          inFlightRefs.current[id] = false;
-          return;
-        }
-        if (attempt >= MAX_RETRIES) {
-          settle(hadCache ? "ready" : "error", message ?? "No results");
-          return;
-        }
-        if (!onlineRef.current) {
-          inFlightRefs.current[id] = false;
-          return;
-        }
-        timerRefs.current[id] = setTimeout(() => {
-          timerRefs.current[id] = null;
-          void attemptFetch(attempt + 1);
-        }, backoffDelay(attempt));
-      };
-
-      const attemptFetch = async (attempt: number): Promise<void> => {
-        if (isStale()) {
-          inFlightRefs.current[id] = false;
-          return;
-        }
-        if (!onlineRef.current) {
-          inFlightRefs.current[id] = false;
-          return;
-        }
-        if (attempt === 0) {
-          setStatus(id, hadCache ? "refreshing" : "loading");
-          setError(id, null);
-        }
-        try {
-          const { results } = await fetchChannelFirstPage({
-            channel: {
-              owner: preset.owner,
-              tags: withoutGgufTag(preset.tags),
-              query: preset.query,
-              idSuffix: preset.idSuffix,
-            },
-            sortBy: preset.sort,
-            sortDirection: "desc",
-            accessToken,
-            signal: controller.signal,
-            pageSize: FEED_PAGE_SIZE,
-            deviceType,
-            keepUnsupportedTags: true,
-          });
-          if (isStale()) return;
-          if (results.length > 0) {
-            setChannelEntry(id, results, tokenFingerprint);
-            settle("ready", null);
-            return;
-          }
-          settle("ready", null);
-        } catch (err) {
-          if (isStale() || isAbortError(err)) return;
-          scheduleRetry(
-            attempt,
-            err instanceof Error ? err.message : "Failed to load",
-          );
-        }
-      };
-
-      queueMicrotask(() => void attemptFetch(0));
-    },
-    [
-      accessToken,
-      tokenFingerprint,
-      deviceType,
-      setChannelEntry,
-      setStatus,
-      setError,
-    ],
-  );
+  const [firstLoad, setFirstLoad] = useState(false);
 
   useEffect(() => {
-    onlineRef.current = online;
-    const cleanup = () => {
-      for (const id of CHANNEL_IDS) {
-        abortRefs.current[id]?.abort();
-        abortRefs.current[id] = null;
-        const timer = timerRefs.current[id];
-        if (timer) clearTimeout(timer);
-        timerRefs.current[id] = null;
-        inFlightRefs.current[id] = false;
-        versionRefs.current[id] += 1;
+    if (!enabled) return;
+    const store = useHubFeedStore.getState();
+    if (store.tokenFingerprint !== tokenFingerprint) {
+      store.clearForToken(tokenFingerprint);
+    }
+    if (!online) return;
+    const cached = useHubFeedStore.getState().channels[FEED_CHANNEL];
+    if (isChannelEntryFresh(cached, FEED_CHANNEL, tokenFingerprint)) return;
+    const preset = findChannel(FEED_CHANNEL);
+    if (!preset) return;
+
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+
+    const attemptFetch = async (attempt: number): Promise<void> => {
+      if (controller.signal.aborted) return;
+      if (attempt === 0) setFirstLoad(!cached?.results.length);
+      try {
+        const page = await fetchChannelFirstPage({
+          channel: {
+            owner: preset.owner,
+            tags: withoutGgufTag(preset.tags),
+            query: preset.query,
+            idSuffix: preset.idSuffix,
+          },
+          sortBy: preset.sort,
+          sortDirection: "desc",
+          accessToken,
+          signal: controller.signal,
+          pageSize: FEED_PAGE_SIZE,
+          deviceType,
+          keepUnsupportedTags: true,
+        });
+        if (controller.signal.aborted) return;
+        if (page.results.length > 0) {
+          store.setChannelEntry(FEED_CHANNEL, page.results, tokenFingerprint);
+        }
+        setFirstLoad(false);
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        if (attempt >= MAX_RETRIES) {
+          setFirstLoad(false);
+          return;
+        }
+        retry = setTimeout(
+          () => void attemptFetch(attempt + 1),
+          backoffDelay(attempt),
+        );
       }
     };
-    if (!enabled) return cleanup;
-    if (useHubFeedStore.getState().tokenFingerprint !== tokenFingerprint) {
-      clearForToken(tokenFingerprint);
-    }
-    if (!online) return cleanup;
-    for (const id of CHANNEL_IDS) {
-      const entry = useHubFeedStore.getState().channels[id];
-      if (isChannelEntryFresh(entry, id, tokenFingerprint)) continue;
-      runChannel(id);
-    }
-    return cleanup;
-  }, [enabled, online, tokenFingerprint, clearForToken, runChannel]);
 
-  const refetch = useCallback(
-    (id: ChannelId) => {
-      const timer = timerRefs.current[id];
-      if (timer) {
-        clearTimeout(timer);
-        timerRefs.current[id] = null;
-      }
-      inFlightRefs.current[id] = false;
-      runChannel(id);
-    },
-    [runChannel],
-  );
+    queueMicrotask(() => void attemptFetch(0));
+    return () => {
+      controller.abort();
+      clearTimeout(retry);
+    };
+  }, [enabled, online, tokenFingerprint, accessToken, deviceType]);
 
-  const buildSection = useCallback(
-    (id: ChannelId): HubFeedSection => {
-      const results = channels[id]?.results ?? [];
-      const status = statuses[id];
-      return {
-        channelId: id,
-        results,
-        status,
-        isLoading: status === "loading" && results.length === 0,
-        isRefreshing: status === "refreshing",
-        error: results.length === 0 ? errors[id] : null,
-      };
-    },
-    [channels, statuses, errors],
-  );
-
-  return {
-    trending: buildSection("unsloth-trending"),
-    refetch,
-  };
+  return { results, isLoading: firstLoad && results.length === 0 };
 }

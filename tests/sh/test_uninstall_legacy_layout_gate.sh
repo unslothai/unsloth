@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# _is_studio_root decides a recursive delete, so both directions are asserted in both modes.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +11,6 @@ FAIL=0
 
 _TMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$_TMP_ROOT"' EXIT
-# Keep $HOME clear of the fixture trees: the gate's siblings consult it.
 HOME="$_TMP_ROOT/home"
 mkdir -p "$HOME"
 
@@ -25,7 +23,7 @@ for _name in _is_owner_marker _is_venv_dir _is_installer_leftover_name _is_studi
     eval "$_fn"
 done
 
-# name, expected (own|foreign), mode (managed|custom), then paths; trailing / makes a dir.
+# Args: name, own|foreign, managed|custom, paths; a trailing / makes a dir.
 check() {
     _name="$1"; _want="$2"; _mode="$3"; shift 3
     _root="$_TMP_ROOT/$(printf '%s' "$_name" | tr -c 'a-zA-Z0-9' '_')"
@@ -49,8 +47,7 @@ check() {
 
 echo "Layouts Unsloth created at the managed root, which must stay removable:"
 check "partial install: the root marker alone" own managed ".unsloth-studio-owned"
-# A relocated venv symlinked back is still an install; refusing links buys nothing here.
-# The link test belongs in install.sh's claim, where following one truncates the target.
+# Linked markers count here; install.sh's claim tests links, as following one truncates.
 : > "$_TMP_ROOT/linked_marker_target"
 for _lm in ".unsloth-studio-owned" "unsloth_studio/.unsloth-studio-owned" \
            ".venv/.unsloth-studio-owned" "share/studio.conf"; do
@@ -109,14 +106,12 @@ check "a venv merely NAMED unsloth_studio" foreign managed "unsloth_studio/bin/p
 check "a venv with an unrelated console script" foreign managed ".venv/bin/black" ".venv/bin/python"
 check "a hand-made scratch directory" foreign managed "notes.txt"
 check "an empty directory" foreign managed
-# pip writes bin/unsloth into ANY venv with the wheel.
 check "a project venv with unsloth pip-installed, as a custom root" foreign custom \
     ".venv/bin/unsloth" ".venv/bin/python" "pyproject.toml" "src/main.py"
 check "a project whose venv is NAMED unsloth_studio, as a custom root" foreign custom \
     "unsloth_studio/bin/unsloth" "unsloth_studio/bin/python"
 check "a partial-install leftover at a custom root" foreign custom \
     ".venv.invalid.20260908120000.4242/pyvenv.cfg"
-# The literal glob must not match itself when the directory holds nothing.
 check "a directory named like the glob is not conjured" foreign managed "notes.txt"
 check "a FILE named like a leftover" foreign managed ".venv.invalid.20260908120000.4242"
 check "an empty directory named like a leftover" foreign managed "unsloth_studio.rollback.20260908120000.4242/"
@@ -124,7 +119,7 @@ check "a leftover-named directory holding the user's own files" foreign managed 
     ".venv.invalid.20260908120000.4242/notes.txt"
 check "a console script with no venv around it" foreign managed ".venv/bin/unsloth"
 check "the same under a directory named unsloth_studio" foreign managed "unsloth_studio/bin/unsloth"
-# install.sh keeps any rollback outside <stamp>.<pid>[.<n>] as user data; do not be looser.
+# Matches install.sh's <stamp>.<pid>[.<n>]; do not loosen.
 check "a rollback-named venv outside the installer's format" foreign managed \
     "unsloth_studio.rollback.user-data/pyvenv.cfg"
 check "an invalid-venv name outside the installer's format" foreign managed \
@@ -135,7 +130,7 @@ check "a rollback name with a short stamp" foreign managed \
     "unsloth_studio.rollback.2026.4242/pyvenv.cfg"
 check "an invalid-venv name with a rollback-style suffix" foreign managed \
     ".venv.invalid.20260908120000.4242.2/pyvenv.cfg"
-# install.sh only ever renames a directory into place, so a link points at a venv it did not put.
+# install.sh only renames directories into place, so a linked leftover is not its own.
 _linked="$_TMP_ROOT/linked_leftover"
 mkdir -p "$_linked" "$_TMP_ROOT/somebodys_venv"
 : > "$_TMP_ROOT/somebodys_venv/pyvenv.cfg"
@@ -150,7 +145,7 @@ check "partial install: rollback with a numeric suffix" own managed \
     "unsloth_studio.rollback.20260908120000.4242.2/pyvenv.cfg"
 check "partial install: install.sh's 'time' date fallback" own managed \
     ".venv.invalid.time.4242/pyvenv.cfg"
-# install.sh claims the root before it creates the uv cache, so the cache is not a sentinel.
+# install.sh claims the root before creating the uv cache.
 check "a uv cache with no root marker" foreign managed "cache/uv/" "notes.txt"
 check "the same at a custom root" foreign custom "cache/uv/"
 
@@ -175,8 +170,6 @@ else
     echo "  FAIL: a path containing spaces was refused"; FAIL=$((FAIL+1))
 fi
 
-# install.sh decides when to WRITE the marker this gate reads; a failed removal must leave
-# the root identifiable so the retry is accepted.
 echo
 echo "After a partial removal:"
 _fn=$(sed -n '/^_restore_owner_marker() {/,/^}/p' "$UNINSTALL_SH")
@@ -217,7 +210,6 @@ if [ -z "$_fn" ]; then
     :
 else
     eval "$_fn"
-    # name, expected (claimed|left), redirect mode, then paths.
     claim_check() {
         _cname="$1"; _cwant="$2"; _STUDIO_HOME_REDIRECT="$3"; shift 3
         STUDIO_HOME="$_TMP_ROOT/claim_$(printf '%s' "$_cname" | tr -c 'a-zA-Z0-9' '_')"
@@ -261,7 +253,6 @@ else
         fi
     done
 
-    # A link named like our marker: -f follows it, skipping the emptiness test.
     STUDIO_HOME="$_TMP_ROOT/claim_linked_marker"
     # shellcheck disable=SC2034  # read by the extracted _claim_studio_root
     VENV_DIR="$STUDIO_HOME/unsloth_studio"
@@ -277,7 +268,6 @@ else
         echo "  FAIL: a linked marker was replaced with a real one"; FAIL=$((FAIL+1))
     fi
 
-    # The globs ARE the emptiness test, so `sh -f install.sh` would read every workspace as empty.
     STUDIO_HOME="$_TMP_ROOT/claim_noglob"
     VENV_DIR="$STUDIO_HOME/unsloth_studio"
     _STUDIO_HOME_REDIRECT="env"
@@ -310,7 +300,7 @@ else
         echo "  PASS: an unreadable workspace is treated as occupied"; PASS=$((PASS+1))
     fi
 
-    # Called twice per install: the second call must not unlink a marker the first one wrote.
+    # Called twice per install: the second call must not unlink the first marker.
     STUDIO_HOME="$_TMP_ROOT/claim_twice"
     VENV_DIR="$STUDIO_HOME/unsloth_studio"
     _STUDIO_HOME_REDIRECT="default"
@@ -324,7 +314,6 @@ else
         echo "  FAIL: a second claim rewrote a valid marker"; FAIL=$((FAIL+1))
     fi
 
-    # A root we cannot write holding a link to a target we can: rm fails, and writing truncates.
     STUDIO_HOME="$_TMP_ROOT/claim_ro_root"
     # shellcheck disable=SC2034  # read by the extracted _claim_studio_root
     VENV_DIR="$STUDIO_HOME/unsloth_studio"
@@ -341,7 +330,6 @@ else
         echo "  FAIL: an unremovable link had its target truncated"; FAIL=$((FAIL+1))
     fi
 
-    # A symlink at the marker path: the redirection would follow it and truncate the target.
     STUDIO_HOME="$_TMP_ROOT/claim_symlink"
     # shellcheck disable=SC2034  # read by the extracted _claim_studio_root
     VENV_DIR="$STUDIO_HOME/unsloth_studio"
@@ -362,8 +350,6 @@ else
     fi
 fi
 
-# A failed first install leaves a venv with no in-venv marker, so the retry guard
-# reads the root marker.
 _guard=$(sed -n '/why: matching guard to the .venv branch below/,/Move it aside or choose an empty/p' "$INSTALL_SH")
 _guard_pat2="_claim_sentinel \"[\$]STUDIO_HOME/[.]unsloth-studio-owned\""
 if printf '%s' "$_guard" | grep -q "$_guard_pat2"; then
@@ -371,7 +357,7 @@ if printf '%s' "$_guard" | grep -q "$_guard_pat2"; then
 else
     echo "  FAIL: the retry guard reads the root marker with -f, which follows a link"; FAIL=$((FAIL+1))
 fi
-# Bracketed so the dollar stays a character: the guard's SOURCE text is what is searched.
+# Bracketed so $ is literal.
 _guard_pat="[\$]STUDIO_HOME/[.]unsloth-studio-owned"
 if [ -z "$_guard" ]; then
     echo "  FAIL: could not find install.sh's env-mode replacement guard"; FAIL=$((FAIL+1))
