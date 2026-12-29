@@ -111,7 +111,7 @@ export function TuneVerdictCard({
             }
           />
           <Row
-            label="Extra llama-server args"
+            label="Extra Arguments"
             value={args.length ? args.join(" ") : "none"}
             mono={args.length > 0}
           />
