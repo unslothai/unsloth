@@ -18,7 +18,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference import cut_thought
-from core.inference.llama_cpp import LlamaCppBackend, with_current_reasoning_budget
+from core.inference.llama_cpp import LlamaCppBackend
 
 _CONTEXT = 4096
 _PROMPT = 2000
@@ -454,6 +454,8 @@ def test_a_clients_own_budget_outranks_a_budget_changed_since_launch(monkeypatch
 
 
 def test_an_unchanged_budget_sends_nothing_new():
+    from core.inference.llama_cpp import with_current_reasoning_budget
+
     backend = SimpleNamespace(
         _launched_reasoning_budget = (64, "x"),
         _reasoning_budget = 64,

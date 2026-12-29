@@ -26751,19 +26751,6 @@ class LlamaCppBackend:
             return False
 
         extra_args = list(effective_extra_args) if effective_extra_args is not None else None
-        # Compare requests: an inherited LLAMA_ARG_THINK_BUDGET* would never converge.
-        if not self._is_diffusion and (
-            self._requested_reasoning_budget
-            != resolve_reasoning_budget(extra_args, intent.reasoning_budget)
-            or self._requested_reasoning_budget_message
-            != resolve_reasoning_budget_message(extra_args, intent.reasoning_budget_message)
-        ):
-            from core.inference.gpu_arbiter import other_accounts_active
-            from utils.account_context import current_account_id
-            if getattr(self, "_launched_reasoning_budget", None) is None or other_accounts_active(
-                current_account_id()
-            ):
-                return False
         # Judge on the flag, not value equality: a deliberately stripped list must not read as inheriting.
         _invoked_extras = self.requested_extra_args if intent.extra_args_inherited else extra_args
         if self._requested_cache_types != _planned_main_cache_types(
@@ -70732,7 +70719,8 @@ class LlamaCppBackend:
             return False
         if not self._runtime_matches_intent(intent, candidate_extra_args):
             return False
-        self._take_reasoning_budget(intent, candidate_extra_args)
+        if not self._is_diffusion and not self._take_reasoning_budget(intent, candidate_extra_args):
+            return False
         self._record_matching_gpu_request(
             list(intent.gpu_ids) if intent.gpu_ids is not None else None
         )
@@ -70741,20 +70729,27 @@ class LlamaCppBackend:
             self._auto_tensor_parallel = False
         return True
 
-    def _take_reasoning_budget(self, intent: GgufLoadIntent, extra_args: list) -> None:
+    def _take_reasoning_budget(self, intent: GgufLoadIntent, extra_args: list) -> bool:
         budget = resolve_reasoning_budget(extra_args, intent.reasoning_budget)
         message = resolve_reasoning_budget_message(extra_args, intent.reasoning_budget_message)
-        if self._is_diffusion or (budget, message) == (
+        if (budget, message) == (
             self._requested_reasoning_budget,
             self._requested_reasoning_budget_message,
         ):
-            return
+            return True
+        if not self.reasoning_budget_without_reload:
+            return False
+        from core.inference.gpu_arbiter import other_accounts_active
+        from utils.account_context import current_account_id
+
+        if other_accounts_active(current_account_id()):
+            return False
+        effective = resolve_reasoning_budget_with_env(extra_args, budget)
+        effective_message = resolve_reasoning_budget_message_with_env(extra_args, message)
         self._requested_reasoning_budget = budget
         self._requested_reasoning_budget_message = message
-        self._reasoning_budget = resolve_reasoning_budget_with_env(extra_args, budget)
-        self._reasoning_budget_message = resolve_reasoning_budget_message_with_env(
-            extra_args, message
-        )
+        self._reasoning_budget = effective
+        self._reasoning_budget_message = effective_message
         previous = self._last_load_intent
         if previous is not None:
             self._last_load_intent = replace(
@@ -70763,7 +70758,7 @@ class LlamaCppBackend:
                 reasoning_budget_message = intent.reasoning_budget_message,
             )
             self._refresh_reused_gguf(previous, matching = True)
-        logger.info("Reasoning budget is now %s, without a reload", self._reasoning_budget)
+        return True
 
     def _hand_added_projector_since_launch(self, extra_args: list) -> bool:
         """For an -hf repo with no projector, one added beside the cached weight must force a reload (#9286)."""

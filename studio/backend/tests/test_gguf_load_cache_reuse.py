@@ -1076,7 +1076,7 @@ class TestLoadHubDownloadExclusion:
             _requested_reasoning_budget = 64,
             _audio_probed = True,
             holds_no_vram = False,
-            replay_launch = {},
+            replay_launch = {"llama_extra_args": ["--top-k", "20"]},
         )
         intent = GgufLoadIntent(model_identifier = REPO, reasoning_budget = budget)
         with (
@@ -1087,6 +1087,7 @@ class TestLoadHubDownloadExclusion:
             assert _run_route_load(route, request) is response
 
         assert backend.replay_launch.get("reasoning_budget") == replayed
+        assert backend.replay_launch["llama_extra_args"] == ["--top-k", "20"]
 
     def test_post_config_reuse_preserves_resolved_display_name(self):
         from models.inference import LoadRequest

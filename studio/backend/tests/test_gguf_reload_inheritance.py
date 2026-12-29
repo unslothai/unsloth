@@ -448,13 +448,7 @@ def test_reasoning_budget_rejects_booleans(model):
     assert model(model_path = "unsloth/x", reasoning_budget = 1).reasoning_budget == 1
 
 
-def test_the_reuse_check_compares_the_request_not_the_environment():
-    source = inspect.getsource(LlamaCppBackend._runtime_matches_intent)
-    assert "self._requested_reasoning_budget" in source
-    assert (
-        "resolve_reasoning_budget_with_env" not in source
-    ), "the reuse check must not fold the environment into the request"
-
+def test_launch_keeps_the_requested_budget_before_the_environment():
     launch = inspect.getsource(LlamaCppBackend.load_model)
     assert "self._requested_reasoning_budget = reasoning_budget" in launch
     # Only a conclusive 'unsupported' probe may drop the flag; the child still applies the env.
@@ -471,30 +465,16 @@ def test_requested_reasoning_budget_is_reported_separately():
     assert fields["requested_reasoning_budget_message"].default == ""
 
 
-def test_an_inherited_env_budget_does_not_force_a_reload():
-    """No request can send or clear the env budget inside the live effective value."""
+def test_an_inherited_env_budget_does_not_force_a_reload(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_THINK_BUDGET", "256")
     backend = _loaded_backend(
         _reasoning_budget = 512,
         _reasoning_budget_message = "from env",
         _requested_reasoning_budget = -1,
         _requested_reasoning_budget_message = "",
     )
-    assert (
-        _matches(
-            backend,
-            model_identifier = "owner/repo",
-            hf_variant = "Q4_K_M",
-            n_ctx = 8192,
-            cache_type_kv = None,
-            speculative_type = None,
-            chat_template_override = None,
-            extra_args = None,
-            is_vision = False,
-            reasoning_budget = -1,
-            reasoning_budget_message = "",
-        )
-        is True
-    )
+    assert _matches(backend, **_SAME_LOAD) is True
+    assert (backend.reasoning_budget, backend.reasoning_budget_message) == (512, "from env")
 
 
 _SAME_LOAD = dict(
@@ -561,6 +541,17 @@ def test_clearing_a_reasoning_budget_returns_to_the_environments(monkeypatch):
     backend = _limited_backend()
     assert _matches(backend, **_SAME_LOAD) is True
     assert (backend.reasoning_budget, backend._requested_reasoning_budget) == (512, -1)
+
+
+def test_failed_budget_reset_keeps_the_previous_request(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_THINK_BUDGET", "invalid")
+    backend = _limited_backend()
+    with pytest.raises(ValueError, match = "integer"):
+        _matches(backend, **_SAME_LOAD)
+    assert (backend._requested_reasoning_budget, backend._requested_reasoning_budget_message) == (
+        64,
+        "limit",
+    )
 
 
 @pytest.mark.parametrize("build,live", [(None, False), (9981, False), (9982, True), (13729, True)])

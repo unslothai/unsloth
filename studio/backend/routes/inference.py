@@ -10114,7 +10114,12 @@ _PLACEMENT_FIELDS = (
 )
 
 
-def _note_replay_launch(llama_backend, request: LoadRequest) -> None:
+def _note_replay_launch(
+    llama_backend,
+    request: LoadRequest,
+    *,
+    budget_only: bool = False,
+) -> None:
     from utils.openai_auto_switch_settings import (
         model_override_load_kwargs,
         resolve_override_for_load,
@@ -10130,7 +10135,15 @@ def _note_replay_launch(llama_backend, request: LoadRequest) -> None:
     )
     owned = model_override_load_kwargs(override, is_gguf = True)
     fields = (request.model_fields_set & _REPLAY_LOAD_FIELDS) - owned.keys()
-    llama_backend.replay_launch = request.model_dump(include = fields)
+    if budget_only:
+        budget_fields = {"reasoning_budget", "reasoning_budget_message"}
+        launch = dict(getattr(llama_backend, "replay_launch", None) or {})
+        for name in budget_fields:
+            launch.pop(name, None)
+        launch.update(request.model_dump(include = fields & budget_fields))
+        llama_backend.replay_launch = launch
+    else:
+        llama_backend.replay_launch = request.model_dump(include = fields)
 
 
 def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
@@ -23502,10 +23515,12 @@ async def _load_model_impl(
         def _reuse_loaded_gguf(
             intent: GgufLoadIntent, *, display_name: Optional[str] = None
         ) -> Optional[LoadResponse]:
-            asked_budget = lambda: (
-                getattr(llama_backend, "_requested_reasoning_budget", -1),
-                getattr(llama_backend, "_requested_reasoning_budget_message", ""),
-            )
+            def asked_budget():
+                return (
+                    getattr(llama_backend, "_requested_reasoning_budget", -1),
+                    getattr(llama_backend, "_requested_reasoning_budget_message", ""),
+                )
+
             prior_budget = asked_budget()
             if not (
                 # Paths differing only in case must not dedup; check this before adopting placement.
@@ -23531,7 +23546,7 @@ async def _load_model_impl(
             api_monitor.discard(_load_event)
             logger.info("Model already loaded (GGUF): %s, skipping reload", model_log_label)
             if asked_budget() != prior_budget:
-                _note_replay_launch(llama_backend, request)
+                _note_replay_launch(llama_backend, request, budget_only = True)
             _set_preview_resident(None)
             if ollama_advertised_id:
                 llama_backend._openai_advertised_id = ollama_advertised_id
