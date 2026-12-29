@@ -12,6 +12,7 @@ browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
+const { createChatModelSelectionPersistence } = await import("../src/features/chat/utils/chat-model-selection-persistence.ts");
 const STORE = new URL("../src/features/chat/stores/chat-runtime-store.ts", import.meta.url).href;
 
 const PRIVATE = "private words";
@@ -303,11 +304,14 @@ const persistSource = stripTypeScriptTypes(
 
 function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: Record<string, unknown>) => Promise<void>) {
   const events: string[] = [];
+  const persistChatModelSelection = createChatModelSelectionPersistence(async () => undefined, async () => undefined);
+  const temporaryThreadCreation = new Map<string, Record<string, unknown>>();
   const scope = {
     ensureThreadRecord,
     unmarkThreadIncognito: () => events.push("saved"),
     markThreadIncognito: () => events.push("temporary"),
-    temporaryThreadCreation: new Map(),
+    temporaryThreadCreation,
+    persistChatModelSelection,
     keepTemporaryChat: () => {},
     temporaryCharacterChatRecord: () => null,
     threadScopedSettingsSnapshot: mod.threadScopedSettingsSnapshot,
@@ -321,7 +325,8 @@ function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: 
   const persist = new Function(...Object.keys(scope), `${persistSource}\nreturn persistTemporaryThread;`)(
     ...Object.values(scope),
   ) as (args: object) => Promise<unknown>;
-  return { events, save: (threadId: string) => persist({ threadId, modelType: "base", messages: [] }) };
+  const save = (threadId: string) => persist({ threadId, modelType: "base", messages: [] });
+  return { events, save, persistChatModelSelection, temporaryThreadCreation };
 }
 
 test("a temporary chat is created with its settings, and stays temporary to retry when that fails", async () => {
@@ -346,6 +351,25 @@ test("a temporary chat is created with its settings, and stays temporary to retr
     [settings?.systemPrompt, settings?.temperature, settings?.permissionMode, settings?.reasoningEnabled,
       settings?.autoCompactPercent],
     [...OWN, 55],
+  );
+});
+
+test("a saved temporary chat belongs to the model it last used, not to the one it started on", async () => {
+  const cloud = "external::openai::gpt-6-luna";
+  const chat = await open("temporary-save-model");
+  chat.send("t8");
+  const records: Record<string, unknown>[] = [];
+  const { save, persistChatModelSelection, temporaryThreadCreation } = persistWith(chat.mod, async (record) => {
+    records.push(record);
+  });
+  temporaryThreadCreation.set("t8", { modelId: cloud, modelGgufVariant: null, createdAt: 1 });
+  await save("t8");
+  temporaryThreadCreation.set("t8", { modelId: cloud, modelGgufVariant: null, createdAt: 1 });
+  await persistChatModelSelection("t8", "unsloth/Qwen3-0.6B-GGUF", "Q4_K_M");
+  await save("t8");
+  assert.deepEqual(
+    records.map((record) => [record.modelId, record.modelGgufVariant]),
+    [[cloud, null], ["unsloth/Qwen3-0.6B-GGUF", "Q4_K_M"]],
   );
 });
 

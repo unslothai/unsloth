@@ -113,7 +113,7 @@ function predicate(condition: string): (state: CascadeState) => boolean {
     );
 }
 
-const sourceLoopStart = source.indexOf("for (const source of sources) {");
+const sourceLoopStart = source.indexOf("\n    for (const ", cascadeStart);
 assert.ok(sourceLoopStart >= 0, "the cascade's source loop is no longer there");
 const stopSweep = predicate(
   parenthesized(

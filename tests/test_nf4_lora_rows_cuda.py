@@ -890,7 +890,7 @@ def test_the_short_way_never_keeps_the_launch_of_another_thread(stand_in):
 def test_other_cards_the_package_and_the_switch_keep_their_way(stand_in, monkeypatch):
     x = _on_card(8, 128)
     w, state = _nested_layer(128, 128)
-    for card, rows in (((8, 9), 256), ((9, 0), 16), ((10, 0), 16), ((8, 0), 16), ((7, 0), 16)):
+    for card, rows in (((8, 9), 256), ((9, 0), 16), ((10, 0), 16), ((7, 0), 16)):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
         U._SHIM_MOST_ROWS.clear()
         assert U.shim_most_rows(x) == rows
@@ -1019,3 +1019,81 @@ def test_every_layer_of_a_generic_chain_takes_the_kept_launch(beside_bitsandbyte
             for layer, state in layers:
                 x = beside_bitsandbytes._bnb_4bit_direct(layer, x, state)
     assert len(launches) == 48
+
+
+@pytest.fixture
+def without_the_package(monkeypatch):
+    monkeypatch.setattr(L, "_stand_in", lambda: True)
+    L._layout.cache_clear()
+    yield
+    L._layout.cache_clear()
+
+
+def test_beside_bitsandbytes_a_t4_keeps_its_blocks_of_32_rows(monkeypatch):
+    package = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "bitsandbytes", package)
+    assert not L._stand_in()
+    L._layout.cache_clear()
+    beside = [L._layout(M, 4096, 4096, 0, 75, 40)[0][4] for M in (33, 48, 64)]
+    L._layout.cache_clear()
+    assert beside == [3, 3, 4]
+    package.__unsloth_shim__ = True
+    assert L._stand_in()
+
+
+def test_t4_shares_an_unpacked_weight_between_up_to_64_rows(without_the_package):
+    for M in range(33, 129):
+        for N, K in ((320, 2048), (1024, 4096), (4096, 14336), (14336, 4096)):
+            (tiles, split, _, before, tall), blocks = L._layout(M, N, K, 0, 75, 40)
+            assert 8 * tall * blocks >= M > 8 * tall * (blocks - 1)
+            assert tall in (5, 6, 8) and before == 0
+            assert tiles * split * tall * 512 <= 44 << 10
+    # Up to 32 and above 128 rows, with a LoRA, for small layers and on newer cards nothing changes.
+    assert (
+        L._layout(100, 960, 960, 0, 75, 40)[0][4]
+        == L._layout(129, 2048, 2048, 0, 75, 40)[0][4]
+        == 4
+    )
+    assert L._layout(32, 4096, 4096, 0, 75, 40)[0][4] == 4
+    assert L._layout(33, 4096, 4096, 1, 75, 40)[0][4] == 3
+    assert L._layout(100, 4096, 4096, 0, 89, 108)[0][4] <= 4
+
+
+def test_an_a100_takes_blocks_of_32_rows_above_64():
+    for M in range(65, L.MAX_ROWS + 1):
+        for N, K in ((320, 960), (1024, 4096), (4096, 14336), (14336, 4096)):
+            (tiles, split, _, before, tall), blocks = L._layout(M, N, K, 0, 80, 108)
+            assert 8 * tall * blocks >= M and tall <= 4 and before == 0
+            assert tiles * split * tall * 512 <= 44 << 10
+    assert L._layout(64, 4096, 4096, 0, 80, 108) == L._layout(64, 4096, 4096, 0, 89, 108)
+    assert L._layout(256, 4096, 4096, 0, 80, 108) == ((2, 8, 0, 0, 4), 8)
+    for M in (65, 128, 256):  # with a LoRA nothing changes
+        assert L._layout(M, 1024, 4096, 1, 80, 108) == L._layout(M, 1024, 4096, 1, 89, 108)
+
+
+def test_an_a100_takes_many_rows_with_its_own_limits(stand_in, monkeypatch):
+    for card, marked in (((8, 0), True), ((8, 6), False), ((8, 9), False)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+        monkeypatch.setattr(U, "_SHIM_A100", set())
+        monkeypatch.setattr(U, "_SHIM_MOST_ROWS", {})
+        assert U.shim_most_rows(_on_card(8, 128)) == 256
+        assert bool(U._SHIM_A100) == marked
+        layers = [_nested_layer(4096, 4096) for _ in range(3)]
+        most = 128 if marked else 64
+        assert U._shim_one_launch(_on_card(most + 1, 4096), *layers[0]) is None
+        x, before = _on_card(most, 4096), len(stand_in)
+        for layer in layers:
+            x = U._shim_one_launch(x, *layer).squeeze(1)
+        assert len(stand_in) == before + len(layers)
+
+
+def test_most_rows_per_card_and_layer_size(monkeypatch):
+    monkeypatch.setattr(U, "_SHIM_T4", {0})
+    monkeypatch.setattr(U, "_SHIM_A100", {1})
+    sizes = ((960, 2560), (1024, 4096), (3072, 3072), (4096, 4096), (8192, 3072), (14336, 4096))
+    most = [[U._one_launch_rows(N, K, card) for N, K in sizes] for card in range(3)]
+    assert most == [
+        [256, 160, 96, 96, 128, 128],
+        [256, 256, 200, 128, 96, 96],
+        [256, 256, 64, 64, 200, 200],
+    ]

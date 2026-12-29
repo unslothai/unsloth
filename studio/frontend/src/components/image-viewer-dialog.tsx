@@ -103,11 +103,13 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
     return id;
   };
   const [removing, setRemoving] = useState<ViewerImage | null>(null);
-  const remove = (gone: ViewerImage) => {
-    drop(gone.key);
-    gone.remove
-      ?.run()
-      ?.catch((error: unknown) => toast.error(t("library.toast.deleteFailed", { name: gone.title }), describe(error)));
+  const remove = async (gone: ViewerImage) => {
+    try {
+      await drop(gone.key);
+      await gone.remove?.run();
+    } catch (error) {
+      toast.error(t("library.toast.deleteFailed", { name: gone.title }), describe(error));
+    }
   };
 
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -187,6 +189,7 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
       ? {
           read: () => Promise.resolve(blob),
           galleryId: image.galleryId,
+          unsent: image.unsent,
           temporaryChat: image.temporaryChat,
           before: image.before,
           onEdited: (edited, _show, from) =>

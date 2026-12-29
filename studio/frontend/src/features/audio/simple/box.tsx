@@ -106,7 +106,7 @@ export function Box({
     >
         {children}
         {error && (
-          <p role="alert" className="px-1.5 text-pretty text-ui-14 text-destructive">
+          <p role="alert" className="px-1.5 text-pretty text-ui-14 text-destructive [overflow-wrap:anywhere]">
             {error.reason}{" "}
             {error.actions?.map(({ label, onClick }) => (
               <button
@@ -207,7 +207,7 @@ function Ask({
   const main = useTakesFocus<HTMLButtonElement>();
   return (
     <div className="simple-in grid gap-3.5 rounded-[20px] bg-wash-4 p-4">
-      <div className="grid gap-1">
+      <div className="grid gap-1 [overflow-wrap:anywhere]">
         <h2 className="font-heading text-ui-18 font-medium">
           {asked.here ? (
             <>

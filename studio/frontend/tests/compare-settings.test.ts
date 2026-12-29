@@ -524,15 +524,15 @@ test("after Reset the panel shows what the pane that ran last was sent, with tha
   page.openCompare();
   page.load(QWEN35);
   think(page, true);
-  useCompareReasoningStore.getState().setChoice("model2", { enabled: false });
+  useCompareReasoningStore.getState().setChoice("pair", "model2", { enabled: false });
   page.reset();
   for (const pane of ["model1", "model2"] as const) {
-    const run = withComparePaneReasoning(page.newChat(), pane);
+    const run = withComparePaneReasoning(page.newChat(), pane, "pair");
     const { temperature } = page.compare.withCompareSettings(run, "pair", pane, `row-${pane}`).params;
     assert.equal(temperature, resolveQwenThinkingParams(QWEN35, pane === "model1")?.temperature, pane);
     assert.equal(page.shown()[1], temperature, pane);
   }
-  useCompareReasoningStore.getState().setChoice("model2", { enabled: true });
+  useCompareReasoningStore.getState().setChoice("pair", "model2", { enabled: true });
   assert.equal(page.shown()[1], resolveQwenThinkingParams(QWEN35, true)?.temperature, "Think switched after the run");
 });
 
@@ -1077,7 +1077,7 @@ test("Search, Tools and the approval level set in a Compare still move the defau
 test("Run settings, a Compare's rows, runs and copies all use its settings", () => {
   assert.match(readSrc("features/chat/chat-settings-sheet.tsx"), /useRunSettingsStore as useChatRuntimeStore/);
   const provider = readSrc("features/chat/runtime-provider.tsx");
-  assert.match(provider, /settings \?\? \(pairId \? compareSettingsForRow\(pairId, threadId\) : undefined\)/);
+  assert.match(provider, /settings \?\? \(pairId \? compareSettingsForRow\(pairId, threadId, modelType\) : undefined\)/);
   assert.match(provider, /await saveStoredChatThread\(record\);\s*if \(pairId\) compareRowSaved\(pairId\);/);
   // A read that never ends would leave the Compare blank, without its Retry.
   assert.match(readSrc("features/chat/chat-page.tsx"), /getStoredChatThreadReadResult\(id, \{ bounded: true \}\)/);
@@ -1085,4 +1085,262 @@ test("Run settings, a Compare's rows, runs and copies all use its settings", () 
   assert.match(adapter, /withComparePaneQwenSampling\([^;]*;\s*if \(!queuedRunSettings \|\| options\.pairId\)\s*runtime = withCompareSettings\(runtime, options\.pairId, comparePane, resolvedThreadId\);/);
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/components/chat-row-menu.ts", "features/chat/prompt-storage/prompt-storage-dialog.tsx"])
     assert.match(readSrc(file), /import \{[^}]*settleThreadScopedSettingsForCopy[^}]*\} from "[^"]*compare-settings-store"/, file);
+});
+
+type Side = Parameters<Compare["setCompareThinking"]>[1];
+const SIDES: readonly Side[] = ["model1", "model2"];
+const withDefault = (page: Page, reasoningEnabled: boolean) => {
+  useCompareReasoningStore.setState({ byPair: {}, capsByPane: {} });
+  page.load(QWEN35);
+  think(page, reasoningEnabled);
+  return page;
+};
+const choose = (page: Page, pairId: string, side: Side, enabled: boolean) =>
+  page.compare.setCompareThinking(pairId, side, { enabled });
+const openSides = (page: Page, pairId: string, sides = SIDES) => {
+  page.compare.openCompareSettings(pairId);
+  page.compare.adoptCompareSettings(pairId, sides.flatMap((pane) => {
+    const settings = threadRows.rows.get(`${pairId}-${pane}`);
+    return settings ? [{ id: `${pairId}-${pane}`, modelId: QWEN35, pane, settings }] : [];
+  }));
+};
+const askSides = (page: Page, pairId: string, sides = SIDES) => {
+  for (const pane of sides) {
+    const id = `${pairId}-${pane}`;
+    if (!threadRows.rows.has(id)) threadRows.rows.set(id, { ...page.compare.compareSettingsForRow(pairId, id, pane) });
+  }
+  page.compare.compareRowSaved(pairId);
+  return sides.map((pane) => {
+    const run = withComparePaneReasoning(page.newChat(), pane, pairId);
+    page.compare.withCompareSettings(run, pairId, pane, `${pairId}-${pane}`);
+    return run.reasoningEnabled;
+  });
+};
+const savedThinking = (pairId: string, key = "reasoningEnabled", sides = SIDES) =>
+  sides.map((side) => row(`${pairId}-${side}`)[key]);
+
+for (const sides of [SIDES, ["base", "lora"] as const]) {
+  test(`two Compares set the opposite way round keep their sides, also after a reload (${sides.join(", ")})`, async () => {
+    const page = withDefault(await start(), true);
+    openSides(page, "first", sides);
+    choose(page, "first", sides[1], false);
+    assert.deepEqual(askSides(page, "first", sides), [true, false], "chosen before the first question");
+    openSides(page, "second", sides);
+    assert.deepEqual(askSides(page, "second", sides), [true, true], "a new Compare starts on New chat's");
+    choose(page, "second", sides[0], false);
+    choose(page, "second", sides[1], true);
+    assert.deepEqual(askSides(page, "second", sides), [false, true]);
+    openSides(page, "first", sides);
+    assert.deepEqual(askSides(page, "first", sides), [true, false]);
+    await settle();
+
+    for (const on of [true, false]) {
+      const reloaded = withDefault(await open(), on);
+      openSides(reloaded, "first", sides);
+      assert.deepEqual(askSides(reloaded, "first", sides), [true, false], `New chat ${on}`);
+      openSides(reloaded, "second", sides);
+      assert.deepEqual(askSides(reloaded, "second", sides), [false, true], `New chat ${on}`);
+      openSides(reloaded, "third", sides);
+      assert.deepEqual(askSides(reloaded, "third", sides), [on, on]);
+      threadRows.rows.delete(`third-${sides[0]}`);
+      threadRows.rows.delete(`third-${sides[1]}`);
+      await settle();
+    }
+  });
+}
+
+test("once one side is set, the other keeps what it ran with when New chat's Thinking changes", async () => {
+  const page = withDefault(await start(), true);
+  for (const pairId of ["before", "after", "plain"]) openSides(page, pairId);
+  choose(page, "before", "model2", false);
+  for (const pairId of ["before", "after", "plain"]) askSides(page, pairId);
+  useCompareReasoningStore.getState().setModel("model1", QWEN35);
+  choose(page, "after", "model2", false);
+  await settle();
+  assert.deepEqual(["before", "after", "plain"].map((pairId) => savedThinking(pairId)), [
+    [true, false],
+    [true, false],
+    [undefined, undefined],
+  ]);
+  for (const here of [page, withDefault(await open(), false)]) {
+    think(here, false);
+    for (const pairId of ["before", "after", "plain"]) openSides(here, pairId);
+    assert.deepEqual([askSides(here, "before"), askSides(here, "after")], [[true, false], [true, false]]);
+    assert.deepEqual(askSides(here, "plain"), [false, false], "nothing was chosen there");
+  }
+});
+
+test("the side left alone keeps the thinking its own model ran with, not that of the model loaded last", async () => {
+  const page = await start();
+  useCompareReasoningStore.setState({ byPair: {}, capsByPane: {} });
+  const CLOUD = { model1: "external::cloud::high", model2: "external::cloud::low" } as const;
+  const EFFORT = { model1: "high", model2: "low" } as const;
+  const load = (side: "model1" | "model2") => {
+    const caps = {
+      supportsReasoning: true, reasoningAlwaysOn: false, reasoningStyle: "reasoning_effort",
+      supportsReasoningOff: true, reasoningEffortLevels: ["low", "medium", "high"],
+    } as const;
+    page.newChat().setCheckpoint(CLOUD[side], null, { pickedInChat: true });
+    page.chat.useChatRuntimeStore.setState({ ...caps, reasoningEnabled: side === "model1", reasoningEffort: EFFORT[side] });
+    useCompareReasoningStore.getState().setModel(side, CLOUD[side]);
+  };
+  const askBoth = (pairId: string) =>
+    (["model1", "model2"] as const).forEach((side) => {
+      load(side);
+      askSides(page, pairId, [side]);
+    });
+  const editRight = (pairId: string) =>
+    page.compare.setCompareThinking(pairId, "model2", { enabled: true, effort: "medium" });
+
+  for (const pairId of ["ran", "moved", "switched"]) openSides(page, pairId);
+  askBoth("ran");
+  editRight("ran");
+  await settle();
+  assert.deepEqual([savedThinking("ran"), savedThinking("ran", "reasoningEffort")], [[true, true], ["high", "medium"]]);
+
+  for (const side of SIDES) threadRows.rows.set(`unrun-${side}`, {});
+  page.compare.adoptCompareSettings("unrun", (["model1", "model2"] as const).map((pane) => (
+    { id: `unrun-${pane}`, modelId: CLOUD[pane], pane, settings: {} }
+  )));
+  editRight("unrun");
+  await settle();
+  assert.deepEqual(savedThinking("unrun", "reasoningEffort"), [undefined, "medium"], "not known until it runs");
+  askBoth("unrun");
+  await settle();
+  assert.deepEqual(savedThinking("unrun", "reasoningEffort"), ["high", "medium"]);
+
+  askBoth("moved");
+  page.newChat().setReasoningEnabled(true);
+  page.newChat().setReasoningEnabled(false);
+  editRight("moved");
+  await settle();
+  assert.deepEqual(savedThinking("moved"), [undefined, true], "New chat's Thinking was changed after it ran");
+
+  askBoth("switched");
+  useCompareReasoningStore.getState().setModel("model1", "external::cloud::other");
+  editRight("switched");
+  await settle();
+  assert.deepEqual(savedThinking("switched", "reasoningEffort"), [undefined, "medium"], "another model was picked");
+});
+
+test("asking in a Compare nobody changed saves nothing, and an old one opens on New chat's Thinking", async () => {
+  const page = withDefault(await start(), false);
+  for (const side of SIDES) threadRows.rows.set(`old-${side}`, {});
+  openSides(page, "old");
+  assert.deepEqual(askSides(page, "old"), [false, false]);
+  await settle();
+  assert.equal(threadRows.writes.length, 0);
+});
+
+test("a side's thinking level is kept, and a model that always thinks or never does saves no switch", async () => {
+  const page = withDefault(await start(), true);
+  const levels = (reasoningStyle: string, supportsReasoningOff: boolean) =>
+    page.chat.useChatRuntimeStore.setState({
+      supportsReasoning: true, reasoningEffort: "medium", reasoningStyle, supportsReasoningOff,
+    } as never);
+  const asks = (pairId: string) => {
+    openSides(page, pairId);
+    page.compare.setCompareThinking(pairId, "model2", { enabled: true, effort: "high" });
+    askSides(page, pairId);
+  };
+  levels("enable_thinking_effort", true);
+  asks("levels");
+  levels("reasoning_effort", false);
+  asks("locked");
+  page.chat.useChatRuntimeStore.setState({ supportsReasoning: false });
+  asks("never");
+  page.chat.useChatRuntimeStore.setState({ supportsReasoning: true, reasoningAlwaysOn: true });
+  asks("always");
+  await settle();
+  const all = (key: string) => ["levels", "locked", "never", "always"].map((pairId) => savedThinking(pairId, key)[0]);
+  assert.deepEqual(all("reasoningEffort"), ["medium", "medium", undefined, "medium"]);
+  assert.deepEqual(all("reasoningEnabled"), [true, undefined, undefined, undefined]);
+
+  const reloaded = withDefault(await open(), false);
+  openSides(reloaded, "levels");
+  assert.deepEqual(
+    SIDES.map((side) => withComparePaneReasoning(reloaded.newChat(), side, "levels").reasoningEffort),
+    ["medium", "high"],
+  );
+});
+
+test("thinking chosen before the first question survives a reload, for that Compare only", async () => {
+  const page = withDefault(await start(), true);
+  openSides(page, "unasked");
+  choose(page, "unasked", "model2", false);
+  const reloaded = withDefault(await open(), true);
+  openSides(reloaded, "other");
+  assert.deepEqual(askSides(reloaded, "other"), [true, true]);
+  reloaded.compare.openCompareSettings("unasked");
+  reloaded.heat(0.3);
+  openSides(reloaded, "unasked");
+  assert.equal(reloaded.shown()[1], 0.3);
+  assert.deepEqual(askSides(reloaded, "unasked"), [true, false]);
+  assert.equal(session.size, 0, "its rows keep it from the first question on");
+  await settle();
+  assert.deepEqual([savedThinking("unasked"), savedThinking("unasked", "temperature")], [[true, false], [0.3, 0.3]]);
+});
+
+test("settings changed before the Compare was read outlive a reload when thinking is chosen after them", async () => {
+  const page = withDefault(await start(), true);
+  page.compare.openCompareSettings("unread");
+  page.type(FRENCH);
+  page.heat(0.3);
+  choose(page, "unread", "model2", false);
+  const reloaded = withDefault(await open(), true);
+  openSides(reloaded, "unread");
+  assert.deepEqual(reloaded.shown(), [FRENCH, 0.3]);
+  assert.deepEqual(askSides(reloaded, "unread"), [true, false]);
+});
+
+test("an older thread for the same pane cannot supply or receive its thinking", async () => {
+  const page = withDefault(await start(), true);
+  for (const pane of ["model1", "lora"] as const) {
+    const active = { id: "current", pane, settings: { reasoningEnabled: false } };
+    const older = { id: "older", pane, settings: { reasoningEnabled: true } };
+    for (const { id, settings } of [active, older]) threadRows.rows.set(id, settings);
+    page.compare.adoptCompareSettings(pane, [active, older]);
+    await page.compare.refreshCompareSettings(pane);
+    assert.equal(withComparePaneReasoning(page.newChat(), pane, pane).reasoningEnabled, false);
+    page.compare.setCompareThinking(pane, pane, { effort: "high" });
+    await settle();
+    assert.equal(row("current").reasoningEffort, "high");
+    assert.deepEqual(row("older"), { reasoningEnabled: true });
+  }
+});
+
+test("thinking chosen in another tab arrives here, but not over a newer choice", async () => {
+  const page = withDefault(await start(), true);
+  openSides(page, "tabs");
+  choose(page, "tabs", "model2", false);
+  askSides(page, "tabs");
+  await settle();
+  const elsewhere = (on: boolean) =>
+    SIDES.forEach((side) => threadRows.rows.set(`tabs-${side}`, { ...row(`tabs-${side}`), reasoningEnabled: on }));
+  elsewhere(true);
+  await page.compare.refreshCompareSettings("tabs");
+  assert.deepEqual(askSides(page, "tabs"), [true, true]);
+  choose(page, "tabs", "model2", false);
+  await settle();
+  assert.deepEqual(savedThinking("tabs"), [true, false]);
+
+  threadRows.duringRead = async () => choose(page, "tabs", "model1", false);
+  elsewhere(true);
+  await page.compare.refreshCompareSettings("tabs");
+  assert.equal(askSides(page, "tabs")[0], false);
+});
+
+test("thinking chosen just before a copy, or as the page goes, is saved", async () => {
+  const page = withDefault(await start(), true);
+  openSides(page, "last");
+  askSides(page, "last");
+  choose(page, "last", "model1", false);
+  await page.copy("last-model1");
+  assert.equal(row("last-model1").reasoningEnabled, false);
+  choose(page, "last", "model2", false);
+  browser.fireWindowEvent("pagehide", {});
+  const [, sent] = [...browser.store].find(([, value]) => value.includes("last-model2")) ?? [];
+  assert.equal(JSON.parse(sent ?? "{}")["last-model2"].settingsPatch.reasoningEnabled, false);
+  await settle();
+  useCompareReasoningStore.setState({ byPair: {}, capsByPane: {} });
 });
