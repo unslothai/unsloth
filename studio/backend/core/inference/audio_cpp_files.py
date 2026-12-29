@@ -99,12 +99,12 @@ def downloaded_tools(model: AudioCppModel) -> dict[str, str]:
     from core.inference.audio_cpp_models import resolve
     def ready(row):
         if not is_downloaded(row):
-            return False
+            return ()
         for companion in row.companions:
             codec = resolve(companion.id, companion.variant, network = False)
             if codec is None or not is_downloaded(codec):
-                return False
-        return True
+                return ()
+        return with_voices_here(row).tools if row.voice_files else row.tools
 
     return model.tools_among(ready)
 
