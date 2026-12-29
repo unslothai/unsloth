@@ -1389,7 +1389,6 @@ def test_monitor_keeps_the_other_models_when_the_primary_is_unloaded(kept_models
 def test_monitor_hides_models_another_account_loaded(kept_models, monkeypatch):
     inf, kept, read = kept_models
     inf.model_slots.slots.append(kept("org/Private-GGUF", "Q8_0", 8, 2048, account = "bob"))
-    # A slot still loading has nothing to list yet.
     inf.model_slots.slots.append(kept(None, None, 1, None))
     monkeypatch.setattr(inf.account_access, "managed_account", lambda: True)
     monkeypatch.setattr(inf.account_access, "resident_hidden", lambda *_: True)

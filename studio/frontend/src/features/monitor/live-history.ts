@@ -227,7 +227,6 @@ export function monitorModels(
   ];
 }
 
-/** Slots across models; null when none reports any. */
 export function totalQueue(
   models: readonly ApiMonitorModel[],
 ): ApiMonitorQueue | null {
@@ -344,7 +343,6 @@ export interface ModelNow {
   name: string;
   phase: ModelPhase;
   lastRate: number | null;
-  /** The other loaded models. */
   others: string[];
 }
 
