@@ -15,6 +15,7 @@ from utils.account_context import OWNER, is_owner_context, run_as
 
 PROJECTS_HOME_SETTING_KEY = "projects_home"
 PROJECTS_HOME_HISTORY_SETTING_KEY = "projects_home_history"
+PROJECT_FOLDER_NAMES_SETTING_KEY = "project_folder_names"
 PROJECTS_HOME_ENV = "UNSLOTH_STUDIO_PROJECTS_HOME"
 _settings_lock = threading.RLock()
 

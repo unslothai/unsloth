@@ -177,11 +177,17 @@ def _project_slug(name: str) -> str:
 
 
 def _create_default_project_workspace(project: dict) -> str:
-    from utils.project_workspace_settings import get_projects_home_status
+    from utils.project_workspace_settings import (
+        PROJECT_FOLDER_NAMES_SETTING_KEY,
+        get_projects_home_status,
+    )
 
     project_id = str(project["id"])
     suffix = re.sub(r"[^A-Za-z0-9_-]+", "-", project_id)[:8].strip("-_") or "project"
-    folder_name = f"{_project_slug(str(project.get('name') or 'Project'))}-{suffix}"
+    # A restored project keeps its folder's name, so files copied from the old computer land in it.
+    folder_name = get_app_setting(PROJECT_FOLDER_NAMES_SETTING_KEY, {}).get(project_id, "")
+    if not re.fullmatch(rf"[A-Za-z0-9._-]+-{re.escape(suffix)}", folder_name):
+        folder_name = f"{_project_slug(str(project.get('name') or 'Project'))}-{suffix}"
     # Resolve path and source together; rereading settings after a concurrent reset can miss an offline folder.
     status = get_projects_home_status() if is_owner_context() else None
     root = Path(status["projects_home"]) if status else project_workspaces_root()
@@ -203,6 +209,15 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
         return (
             f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
             "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+class ProjectWorkspaceNotCreatedError(ProjectWorkspaceUnavailableError):
+    def __str__(self) -> str:
+        return (
+            f"Could not create the project folder {self.path}. Check that the folder is available "
+            "and writable. Change 'Default location for new projects' in Settings > System > "
+            "Storage, or set UNSLOTH_STUDIO_PROJECTS_HOME."
         )
 
 
@@ -4361,11 +4376,13 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
     if available_project_working_folder(project):
         return project
     root_path = project.get("rootPath")
-    root_path = (
+    if root_path:
         _existing_project_workspace(root_path)
-        if root_path
-        else _create_default_project_workspace(project)
-    )
+    else:
+        try:
+            root_path = _create_default_project_workspace(project)
+        except ProjectWorkspaceError as exc:
+            raise ProjectWorkspaceNotCreatedError(exc.path, exc) from exc
     # A concurrent delete can drop the row before mkdir; recheck. Only delete decides file removal.
     project = get_chat_project(id)
     if project is None:

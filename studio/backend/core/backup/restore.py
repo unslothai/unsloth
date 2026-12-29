@@ -20,7 +20,10 @@ from typing import Callable, Optional
 
 from core.backup import BackupBusy, BackupError, archive, contents, limits
 from loggers import get_logger
-from utils.paths.storage_roots import studio_root
+from storage import sqlite_gate
+from utils import backup_settings
+from utils.paths.storage_roots import shared_project_workspaces_root, studio_root
+from utils.project_workspace_settings import PROJECT_FOLDER_NAMES_SETTING_KEY
 
 logger = get_logger(__name__)
 
@@ -173,6 +176,68 @@ def _point_documents_here(database: Path, uploads: Path) -> None:
         conn.commit()
 
 
+def _made_here(manifest: archive.Manifest) -> bool:
+    try:
+        return manifest.install_id == backup_settings.load()["install_id"]
+    except sqlite3.Error:
+        return True
+
+
+def _project_folders(database: Path) -> dict[str, str]:
+    if not database.is_file():
+        return {}
+    with closing(sqlite_gate.connect(f"{database.resolve().as_uri()}?mode=ro", uri = True)) as conn:
+        if "root_path" not in {row[1] for row in conn.execute("PRAGMA table_info(chat_projects)")}:
+            return {}
+        return dict(conn.execute("SELECT id, root_path FROM chat_projects WHERE root_path != ''"))
+
+
+def _surely_gone(folder: str, account_id: Optional[str]) -> bool:
+    account = ("Accounts", account_id) if account_id else ()
+    default_home = shared_project_workspaces_root().joinpath(*account, "Projects")
+    parent = os.path.dirname(folder)
+    try:
+        # An empty parent folder can be an unplugged drive's mount point; Studio's own never is.
+        return bool(os.listdir(parent)) or parent == os.path.realpath(default_home)
+    except OSError:
+        return False
+
+
+def _point_projects_here(
+    database: Path, current: Path, account_id: Optional[str], made_here: bool
+) -> None:
+    try:
+        here = _project_folders(current)
+    except sqlite3.Error as exc:
+        logger.warning("restore.current_projects_unreadable", error = str(exc))
+        return
+    moved, names = [], {}
+    for project_id, folder in _project_folders(database).items():
+        if os.path.isdir(folder):
+            continue
+        known = here.get(project_id)
+        if known and known != folder:
+            moved.append((known, project_id))
+        elif not made_here or (not known and _surely_gone(folder, account_id)):
+            moved.append((None, project_id))
+            names[project_id] = folder.replace("\\", "/").rsplit("/", 1)[-1]
+    if not moved:
+        return
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.executemany("UPDATE chat_projects SET root_path = ? WHERE id = ?", moved)
+        if names:
+            conn.execute(
+                "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value_json = json_patch(value_json, excluded.value_json)",
+                (
+                    PROJECT_FOLDER_NAMES_SETTING_KEY,
+                    json.dumps(names),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+
 def stage(
     path: Path,
     *,
@@ -196,6 +261,7 @@ def stage(
             progress = progress,
             cancelled = cancelled,
         )
+        made_here = _made_here(manifest)
         restored = [a for a in manifest.accounts if (staged / contents.ACCOUNTS / a).is_dir()]
         for account_id in (None, *restored):
             prefix = contents.account_prefix(account_id)
@@ -203,6 +269,7 @@ def stage(
             rag = staged / prefix / "rag" / "rag.db"
             if database.is_file():
                 archive.check_database(database)
+                _point_projects_here(database, root / prefix / "studio.db", account_id, made_here)
             if rag.is_file():
                 _point_documents_here(rag, root / prefix / "rag" / "uploads")
         if os.name != "nt":
