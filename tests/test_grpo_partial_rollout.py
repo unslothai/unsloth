@@ -331,6 +331,36 @@ def test_carry_resume_is_token_exact(on):
     assert max(trainer._metrics["train"]["partial_rollout/token_staleness_mean"]) > 0
 
 
+class _Trainer121(FakeTrainer):
+    """TRL 1.21: no multimodal_fields."""
+
+    def _tokenize_prompts(self, prompts):
+        return super()._tokenize_prompts(prompts)[:2]
+
+    def _generate_single_turn(self, prompt_ids, images, num_generations):
+        return super()._generate_single_turn(prompt_ids, images, {}, num_generations)
+
+
+def test_trl_without_multimodal_fields_gives_the_same_rollouts(on):
+    def scorer(trainer, inputs):
+        prompt_ids, *_ = trainer._tokenize_prompts([x["prompt"] for x in inputs])
+        fields = [{}] if type(trainer) is FakeTrainer else []
+        done = trainer._generate_single_turn(prompt_ids, None, *fields, trainer.num_generations)
+        return dict(inputs = list(inputs), completion_ids = done[0], logprobs = done[1])
+
+    runs = []
+    for cls in (FakeTrainer, _Trainer121):
+        trainer = cls(FakeEngine())
+        assert pr._unsupported_reason(trainer) is None
+        runs.append(
+            [
+                pr.partial_rollout_generate_and_score(trainer, scorer, batch(step))
+                for step in range(4)
+            ]
+        )
+    assert runs[0] == runs[1]
+
+
 def test_every_rollout_tokenizes_with_its_own_rows_tools(on):
     trainer = FakeTrainer(FakeEngine())
     tokenize = trainer._tokenize_prompts

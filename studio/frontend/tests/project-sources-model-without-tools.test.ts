@@ -8,6 +8,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type * as BarModule from "../src/features/rag/components/thread-documents-bar.tsx";
+import * as ragTypes from "../src/features/rag/types/rag.ts";
 import * as ragSourceUtils from "../src/features/chat/utils/rag-source.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
 import * as sourceDropPolicy from "../src/features/rag/components/source-drop-policy.ts";
@@ -61,7 +62,7 @@ const fileViewerStub = {
 
 const folderGroups = loadWithStubs<typeof FolderGroupsModule>(
   new URL("../src/features/rag/components/linked-folder-groups.ts", import.meta.url),
-  { react: React, "../api/rag-api": { listLinkedFolders: async () => [] } },
+  { react: React, "../api/rag-api": { listLinkedFolders: async () => [] }, "../types/rag": ragTypes },
 );
 
 const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
@@ -248,7 +249,7 @@ test("with Docs on, a model without tool calling dims the files it will not sear
 });
 
 // A linked folder can hold thousands of files; one card per file would flood the composer.
-test("a linked folder's files collapse into one folder card", () => {
+test("a folder's files collapse into one card, which opens for an uploaded folder", () => {
   extraProjectDocs = ["a.py", "b.py", "c.md"].map((filename, i) => ({
     id: `linked-${i}`,
     filename,
@@ -256,6 +257,7 @@ test("a linked folder's files collapse into one folder card", () => {
     linkedFolderId: "folder-1",
     managed: true,
   }));
+  extraProjectDocs.push({ id: "up", filename: "Book/d.md", status: "completed" });
   try {
     for (const ragEnabled of [false, true]) {
       const html = renderProjectChat(
@@ -265,7 +267,8 @@ test("a linked folder's files collapse into one folder card", () => {
       assert.match(html, /handbook\.pdf/);
       assert.match(html, /Linked folder/);
       assert.match(html, /3 files/);
-      assert.doesNotMatch(html, /a\.py|b\.py|c\.md/);
+      assert.doesNotMatch(html, /a\.py|b\.py|c\.md|d\.md/);
+      assert.deepEqual(html.match(/Show files in \w+/g), ["Show files in Book"]);
     }
   } finally {
     extraProjectDocs = [];
