@@ -7650,6 +7650,7 @@ export function ImagesPage({
                       progress={genProgress}
                       current={stagePreviewShown}
                       onPick={() => {
+                        editRequest.current += 1;
                         setPickedDuringRun(false);
                         setStageView("result");
                       }}

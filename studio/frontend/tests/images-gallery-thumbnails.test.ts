@@ -93,6 +93,7 @@ test("the run in progress stays in the picture strip, and a click there opens th
   const lead = between(page, "lead={", "examples={IMAGE_EXAMPLES}");
   assert.ok(lead.includes("livePreviewShown && ("));
   assert.ok(lead.includes("current={stagePreviewShown}"));
+  assert.match(lead, /onPick=\{\(\) => \{\s*editRequest\.current \+= 1;/);
   assert.ok(lead.includes("setPickedDuringRun(false);"));
   assert.ok(page.includes("onExample && !stagePreviewShown"));
   assert.ok(strip.includes("if (!lead && stacks.length === 0"));
