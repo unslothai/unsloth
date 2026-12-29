@@ -6,6 +6,7 @@ __all__ = [
     "vLLMSamplingParams",
 ]
 
+import ast
 import torch
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 import copy
@@ -5785,6 +5786,72 @@ def _stop_rollouts_on_every_eos(source):
     )
 
 
+def _refuse_unused_peft_config(model, peft_config, trainer):
+    """Unsloth's trainers do not build a LoRA from peft_config, so without one the run would train nothing."""
+    if peft_config is None or getattr(model, "peft_config", None):
+        return
+    # The adapter can sit on a submodule only.
+    if any(getattr(m, "peft_config", None) for m in getattr(model, "modules", tuple)()):
+        return
+    start = f"Unsloth: {trainer} got a peft_config, but the model has no "
+    if getattr(peft_config, "lora_alpha", None) is None:
+        raise ValueError(
+            f"{start}adapter, and Unsloth's trainers do not add one. Add it with "
+            "model = peft.get_peft_model(model, peft_config) and leave out peft_config."
+        )
+    settings = "".join(
+        f", {name} = {sorted(value) if isinstance(value, set) else value!r}"
+        for name in ("r", "lora_alpha", "lora_dropout", "target_modules")
+        for value in (getattr(peft_config, name, None),)
+        if value is not None
+    )
+    raise ValueError(
+        f"{start}LoRA, and Unsloth's trainers do not add one. "
+        "Load the model with FastLanguageModel.from_pretrained, add the LoRA with "
+        f"model = FastLanguageModel.get_peft_model(model{settings}) and leave out peft_config. "
+        "FastVisionModel and FastModel have the same two functions."
+    )
+
+
+def _passes_peft_config_on(init):
+    """TRL code is left that builds the LoRA (PPO, XPO, Nash, older DPO, GKD through TRL's SFTTrainer)."""
+
+    def live(node):
+        yield node
+        dead = (
+            isinstance(node, ast.If) and isinstance(node.test, ast.Constant) and not node.test.value
+        )
+        for child in node.orelse if dead else ast.iter_child_nodes(node):
+            yield from live(child)
+
+    try:
+        tree = ast.parse("class _:\n" + init)
+    except SyntaxError:
+        return True
+    return any(
+        isinstance(value, ast.Name) and value.id == "peft_config"
+        for call in live(tree)
+        if isinstance(call, ast.Call)
+        and getattr(call.func, "id", "") not in ("isinstance", "getattr", "hasattr", "type")
+        for value in (*call.args, *(k.value for k in call.keywords))
+    )
+
+
+def _check_peft_config(init, trainer_name):
+    header = re.search(r"def __init__\(.*?\).*?:\n", init, flags = re.DOTALL)
+    if header is None or not re.search(r"\bpeft_config\b", header.group(0)):
+        return init
+    if _passes_peft_config_on(init):
+        return init
+    check = (
+        " " * 8
+        + "from unsloth.models.rl import _refuse_unused_peft_config\n"
+        + " " * 8
+        + f"_refuse_unused_peft_config(model, peft_config, '{trainer_name}')\n"
+    )
+    return init[: header.end()] + check + init[header.end() :]
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -5820,6 +5887,7 @@ def patch_functions(
     )
     init = init.replace("model = self._prepare_peft_model(model, peft_config, args)\n", "pass\n")
     init = init.replace("model = prepare_peft_model(model, peft_config, args)", "pass")
+    init = _check_peft_config(init, RLTrainer_name)
 
     # Skip add_adapter("ref"): PEFT forbids multiple adapters under target_parameters (MoE).
     add_adapter_block_pattern = (
