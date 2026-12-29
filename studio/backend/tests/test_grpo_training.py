@@ -837,6 +837,8 @@ def test_numeric_match_reads_spaced_digit_groups(mode):
     assert _score(spec, completions, answers) == [1, 0, 1, 1, 1, 1]
     fractions = [r"2\,100/200", "-2\u202f100/200", r"1\,000/4", r"1/2\,000"]
     assert _score(spec, fractions, ["2.5", "-2.5", "250", "0.0005"]) == [1] * 4
+    mixed = [r"1,234\,100/200", r"\approx2\,100/200"]
+    assert _score(spec, mixed, ["1234.5", "2.5"]) == [1, 1]
 
 
 def test_numeric_match_keeps_separate_numbers_apart():

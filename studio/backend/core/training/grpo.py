@@ -268,7 +268,7 @@ _GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
 # Match the entire run so a malformed group cannot leave a valid-looking suffix.
 _SPACED_INTEGER = _re.compile(
     rf"(?<![\d.])(?<!\d\\,)(?<!\d{_UNICODE_GROUP_SPACE})"
-    rf"[+-]?\d{{1,3}}(?:{_GROUP_SPACE}\d{{3}})+(?!\d|{_GROUP_SPACE}\d)"
+    rf"\d{{1,3}}(?:{_GROUP_SPACE}\d{{3}})+(?!\d|{_GROUP_SPACE}\d)"
 )
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"
@@ -460,19 +460,27 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
         return start, None
 
 
-def _join_digit_groups(match) -> str:
-    # Keep a proper mixed fraction such as 2\,100/200.
-    fraction = _FRACTION.match(match.string, match.start())
-    if fraction and fraction["whole"] and _fraction_value(fraction)[0] == match.start():
-        return match[0]
-    return _GROUP_SEPARATOR.sub(",", match[0])
+def _join_digit_groups(text: str) -> str:
+    # A group can end at the numerator of a mixed number, as in 1,234\,100/200.
+    mixed = set()
+    if "/" in text:
+        for fraction in _FRACTION.finditer(text):
+            if (
+                fraction["whole"]
+                and fraction[2]
+                and _fraction_value(fraction)[0] == fraction.start("whole")
+            ):
+                mixed.add(fraction.end(2))
+    return _SPACED_INTEGER.sub(
+        lambda m: m[0] if m.end() in mixed else _GROUP_SEPARATOR.sub(",", m[0]), text
+    )
 
 
 def _plain_math(text: str) -> str:
     text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
     text = _LATEX_GROUP_COMMA.sub(",", text)
     if _GROUP_SEPARATOR.search(text):
-        text = _SPACED_INTEGER.sub(_join_digit_groups, text)
+        text = _join_digit_groups(text)
     return _FRAC_SHORTHAND.sub(
         lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
     )
