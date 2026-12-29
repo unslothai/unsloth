@@ -7357,13 +7357,14 @@ class SdCppDiffusionBackend:
         pool = getattr(self, "_replicas", None)
         split = pool.split_progress() if pool is not None else None
         if split is not None and split[1] > 0:
-            step, steps, since = split
+            step, steps, since, preview = split
             return {
                 "active": True,
                 "step": step,
                 "total_steps": steps,
                 "fraction": min(step / steps, 1.0),
                 "eta_seconds": _estimate_eta(steps, step, since, time.time()),
+                **preview,
             }
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
