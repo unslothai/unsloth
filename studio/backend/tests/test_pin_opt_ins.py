@@ -245,6 +245,7 @@ ALL = (
     "LLAMA_QSA_PROMPT_RANGE",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
+    "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -1087,12 +1088,22 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     for free in (15827, 20992, 23084, 31800):
         assert value(fit = "on", gpu_free_mib = [free]) == "64"
     assert value("1", fit = "on") is value(more = CACHE) is None
-    for backend in ("rocm", "vulkan", "cpu"):
+    vulkan = {
+        "backend": "vulkan",
+        "more": ("-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+    }
+    assert value(**vulkan) == value(fit = "on", **vulkan) == "64"
+    assert value("1", **vulkan) is None
+    vulkan["more"] = ("-m", "/m/Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf")
+    assert value(**vulkan) is None
+    # llama.cpp stops at 32 by itself on ROCm.
+    for backend in ("rocm", "cpu"):
         assert value(backend = backend) is None
     for off in ("0", "off"):
         monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", off)
         assert value() == value("1") == value(fit = "on") == value(more = CACHE) == "0"
         assert value(env = {name: "32"}) == "32"
+        assert value(backend = "vulkan") == "0"
         assert value(arch = "gemma4") is value(backend = "rocm") is value(backend = "cpu") is None
     (tmp_path / "old").mkdir()
     old = _build(tmp_path / "old", {"libllama.so.1.1.1": ()})

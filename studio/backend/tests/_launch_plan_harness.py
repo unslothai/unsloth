@@ -330,6 +330,13 @@ PROFILES = {
         "free_mib": 108777,
         "ram_mib": 32406,
         "avail_mib": 24576,
+        # 96 GiB set in the BIOS: Studio keeps the model in this part (GGML_VK_UMA_DEVICE_LOCAL).
+        "wddm": {
+            "own": 98304,
+            "shared_total": 16203,
+            "Dedicated Usage": 1500,
+            "Shared Usage": 300,
+        },
     },
     # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {

@@ -18493,6 +18493,12 @@ def _several_chats_without_the_moe_cache(cmd: Sequence[str], env: Mapping[str, s
     return (_extra_args_n_parallel(cmd, env) or 1) > 1 and not _moe_cache_on(cmd, env)
 
 
+def _several_qwen4_chats_without_the_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Not Qwen3.8-Flash-Next, which has the same architecture and was not measured."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "")
+    return _several_chats_without_the_moe_cache(cmd, env) and _is_qwen4_family((model,), ())
+
+
 def _several_chats_whole_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _several_chats_without_the_moe_cache(cmd, env)
@@ -20113,6 +20119,20 @@ _QWEN4_VULKAN_ROOM_PINS = tuple(
         free_mib = room.free_mib,
     )
     for room in _QWEN4_VULKAN_ROOMS
+)
+
+# Vulkan, Radeon cards only (_start_llama_process): on a Radeon AI PRO R9700 29 MiB stayed free with two long
+# chats, with it 327. ROCm stops at 32 by itself.
+_QSA_ALLFIT_LIMIT_VULKAN = _PinOptIn(
+    _QSA_ALLFIT_LIMIT_ENV,
+    _QSA_ALLFIT_LIMIT_SWITCH,
+    _LLAMA_LIB_GLOBS,
+    _QWEN4_ARCHS,
+    backends = frozenset({"vulkan"}),
+    when = _several_qwen4_chats_without_the_moe_cache,
+    value = "64",
+    off_value = "0",
+    gpu_only = True,
 )
 
 _PIN_OPT_INS = (
@@ -21909,6 +21929,7 @@ _PIN_OPT_INS = (
         single_gpu = False,
         gpu_only = True,
     ),
+    _QSA_ALLFIT_LIMIT_VULKAN,
     # RTX 4090, one chat grown to 147K tokens while a second one wrote: 291 instead of 71 MiB stay free.
     _PinOptIn(
         "LLAMA_QSA_ALLFIT_MAX_TOKENS",
@@ -47131,7 +47152,8 @@ class LlamaCppBackend:
                 if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
             )
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
-            rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
+            radeon_only = (*_QWEN4_VULKAN_ROOM_PINS, _QSA_ALLFIT_LIMIT_VULKAN)
+            rows = tuple(r for r in rows if r not in radeon_only)
         if (
             getattr(self, "_draft_count_set", False)
             or getattr(self, "_spec_draft_n_max", None) is not None
