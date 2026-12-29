@@ -18,7 +18,7 @@ from ._utils import *
 from ._utils import TORCHAO_SWAP_NEEDS_ZOO, block_swap_takes_torchao
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
+from ._utils import _ignore_block_swap_params_for_ddp, _own_pad_token_id, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -128,6 +128,7 @@ from .float8_training import (
 )
 from ..utils.packing import (
     get_packed_info_from_kwargs,
+    longest_known_row,
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
@@ -1712,6 +1713,18 @@ def LlamaModel_fast_forward(
         or ("packed_seq_lengths" in kwargs)
         or ("prefix_seg_info" in kwargs and kwargs["prefix_seg_info"] is not None)
     )
+    if (
+        allow_overlength
+        and seq_length > (getattr(self, "max_seq_length", None) or seq_length)
+        and getattr(self, "_unsloth_overlength_scopes", 0)
+        and not torch.compiler.is_compiling()
+        and longest_known_row(kwargs, seq_length) > self.max_seq_length
+    ):
+        logger.warning_once(
+            f"Unsloth: scoring rows longer than max_seq_length = {self.max_seq_length}. "
+            "They are scored whole, which takes more GPU memory than rows that fit. "
+            "If it runs out, lower the completion length or shorten the prompts."
+        )
     if hasattr(self, "max_seq_length") and not allow_overlength:
         if seq_length > self.max_seq_length:
             shape = input_ids.shape if input_ids is not None else inputs_embeds.shape
@@ -1779,7 +1792,8 @@ def LlamaModel_fast_forward(
         and self.training
     ):
         # In inference attention_mask is (1, kv_seq_len) while inputs_embeds is (1, 1, hidden_size).
-        attention_mask = attention_mask[:, : self.max_seq_length]
+        if not allow_overlength:
+            attention_mask = attention_mask[:, : self.max_seq_length]
         # Cast so a float mask cannot promote bf16 embeddings to fp32.
         embeds_mask = attention_mask.unsqueeze(-1).to(inputs_embeds.dtype)
         inputs_embeds = _scale_inputs_embeds(inputs_embeds, embeds_mask, embeds_from_caller)
@@ -1866,9 +1880,23 @@ def LlamaModel_fast_forward(
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
     if IS_GEMMA2:
+        static_mask_length = getattr(self, "max_seq_length", None)
+        fits_static_mask = (
+            static_mask_length is None or inputs_embeds.shape[1] <= static_mask_length
+        )
+        if (
+            attention_mask is None
+            and not fits_static_mask
+            and past_key_values_length == 0
+            and not (HAS_FLASH_ATTENTION_SOFTCAPPING and not inputs_embeds.is_cpu)
+        ):
+            attention_mask = torch.ones(
+                inputs_embeds.shape[:2], dtype = torch.long, device = inputs_embeds.device
+            )
         # An unpadded prefill shares the static [n, n] masks instead of two [bsz, 1, q, q] copies.
         unpadded_prefill = (
-            attention_mask is not None
+            fits_static_mask
+            and attention_mask is not None
             and past_key_values_length == 0
             and attention_mask.dim() == 2
             and bool(attention_mask.all())
@@ -2701,6 +2729,24 @@ def PeftModel_fast_forward(
     logits_to_keep = 0,
     **kwargs,
 ):
+    adapter_names = kwargs.pop("adapter_names", None)
+    if adapter_names is not None:
+        with self._enable_peft_forward_hooks(adapter_names = adapter_names):
+            return PeftModel_fast_forward(
+                self,
+                input_ids = input_ids,
+                causal_mask = causal_mask,
+                attention_mask = attention_mask,
+                inputs_embeds = inputs_embeds,
+                labels = labels,
+                output_attentions = output_attentions,
+                output_hidden_states = output_hidden_states,
+                return_dict = return_dict,
+                task_ids = task_ids,
+                num_logits_to_keep = num_logits_to_keep,
+                logits_to_keep = logits_to_keep,
+                **kwargs,
+            )
     is_classification = "Classification" in str(type(self.base_model.model))
     if is_classification:
         return self.base_model(
@@ -3536,7 +3582,10 @@ def unsloth_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", _own_pad_token_id(self, model_eos_token_id)),
+        overwrite = False,
     )
 
     # Decided once per call so the prefill and every decode step agree.
