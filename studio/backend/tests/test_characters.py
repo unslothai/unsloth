@@ -1039,6 +1039,24 @@ def test_assistant_settings_save_clear_and_travel_with_the_card(client):
     assert too_many.status_code == 422
 
 
+def test_an_assistants_chats_share_its_project_folder(client):
+    for project in ("home", "other"):
+        studio_db.upsert_chat_project(
+            {"id": project, "name": project, "createdAt": 1, "updatedAt": 1, "archived": False}
+        )
+
+    def start(saved, **extra):
+        assistant = {"starters": [], "projectId": saved}
+        made = client.post("/api/characters", json = {"name": "A", "assistant": assistant}).json()
+        body = {"characterIds": [made["id"]], **extra}
+        chat = client.post("/api/characters/chats", json = body).json()
+        return studio_db.get_chat_thread(chat["threadId"])["projectId"]
+
+    assert start("home") == "home"
+    assert start("home", projectId = "other") == "other"
+    assert start("deleted") is None
+
+
 def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     defaults = {
         "emoji": "💰",

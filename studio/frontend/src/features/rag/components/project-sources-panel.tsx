@@ -5,13 +5,11 @@ import { Button } from "@/components/ui/button";
 import { useNativeFileDrop } from "@/features/native-intents";
 import type { NativeIntent } from "@/features/native-intents";
 import { isTauri } from "@/lib/api-base";
-import { MAX_FOLDER_FILES, openFolderPicker } from "@/lib/dropped-folders";
-import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   announceProjectSourcesUpdated,
   invalidateProjectSources,
@@ -21,18 +19,19 @@ import { isLinkedFolderManaged } from "../types/rag";
 import { DocumentStatusChip } from "./document-status-chip";
 import {
   groupByLinkedFolder,
+  uploadedFolderName,
   useLinkedFolderNames,
 } from "./linked-folder-groups";
 import { LinkedFoldersManager } from "./linked-folders-manager";
+import { pickSourceFolder } from "./pick-source-folder";
 import { ProjectSourceChip } from "./project-source-chip";
+import { type FolderToRemove, RemoveFolderDialog } from "./remove-folder-dialog";
 import { SearchLanguageNotice } from "./search-language-notice";
-import {
-  RAG_LIBRARY_UPLOAD_ACCEPT,
-  SUPPORTED_LIBRARY_SOURCES_HINT,
-  isSupportedLibrarySourceName,
-} from "./source-drop-policy";
+import { RAG_LIBRARY_UPLOAD_ACCEPT } from "./source-drop-policy";
+import { UploadedFolderChip } from "./uploaded-folder-chip";
 import {
   type RagUploadItem,
+  type TrackedDocument,
   fileItems,
   useRagDocuments,
 } from "./use-rag-documents";
@@ -51,6 +50,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     uploading,
     upload,
     remove,
+    removeMany,
     retry,
     canRetry,
   } = useRagDocuments({ type: "project", projectId }, lister, { keepFailed: true });
@@ -82,28 +82,14 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     [projectId, retry],
   );
 
-  const pickFolder = useCallback(() => {
-    openFolderPicker(({ files: supported, truncated }) => {
-      if (supported.length === 0) {
-        toast.info("No supported files in that folder", {
-          description: SUPPORTED_LIBRARY_SOURCES_HINT,
-        });
-        return;
-      }
-      if (truncated > 0) {
-        toast.info(`Added the first ${MAX_FOLDER_FILES} files`, {
-          description:
-            "The rest were left out. Pick a smaller folder for them.",
-        });
-      }
-      handleItems(fileItems(supported));
-    }, isSupportedLibrarySourceName);
-  }, [handleItems]);
-
+  const [removingFolder, setRemovingFolder] = useState<FolderToRemove | null>(null);
   const groups = useMemo(() => groupByLinkedFolder(documents), [documents]);
   const folderNames = useLinkedFolderNames(
     projectId,
-    groups.folders.map(([id]) => id).join(","),
+    groups.folders
+      .map(([id]) => id)
+      .filter((id) => uploadedFolderName(id) === null)
+      .join(","),
   );
 
   const handleFiles = useCallback(
@@ -133,10 +119,33 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     },
     [projectId, remove],
   );
+  const handleRemoveFolder = useCallback(
+    async (ids: string[]) => {
+      invalidateProjectSources(projectId);
+      await removeMany(ids);
+      announceProjectSourcesUpdated(projectId);
+    },
+    [projectId, removeMany],
+  );
   // No refresh here: useRagDocuments refetches on this announce, and a second one doubles each sync tick.
   const handleLinkedSourcesChanged = useCallback(() => {
     announceProjectSourcesUpdated(projectId);
   }, [projectId]);
+
+  const sourceChip = (doc: TrackedDocument, label?: string) => (
+    <ProjectSourceChip
+      key={doc.id}
+      doc={doc}
+      label={label}
+      onRemove={
+        isLinkedFolderManaged(doc) ||
+        (doc.id.startsWith("pending_") && doc.status !== "failed")
+          ? undefined
+          : () => void handleRemove(doc.id)
+      }
+      onRetry={canRetry(doc.id) ? () => handleRetry(doc.id) : undefined}
+    />
+  );
 
   const empty = documents.length === 0;
 
@@ -159,11 +168,11 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
       variant="ghost"
       className="text-muted-foreground hover:bg-wash-5 dark:hover:bg-muted/50"
       disabled={loading}
-      onClick={pickFolder}
+      onClick={() => pickSourceFolder(handleItems)}
       title="Upload every supported file in a folder. Linking a folder that stays in sync needs the desktop app."
     >
       <HugeiconsIcon icon={FolderAddIcon} data-icon="inline-start" />
-      Add folder
+      Upload folder
     </Button>
   );
 
@@ -181,13 +190,12 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
           void handleItems(fileItems(files));
         }}
       />
-      <div className="mb-4 rounded-2xl bg-muted dark:bg-muted/30 px-5 py-4">
-        <LinkedFoldersManager
-          scope={{ type: "project", id: projectId }}
-          compact={true}
-          onSourcesChanged={handleLinkedSourcesChanged}
-        />
-      </div>
+      <LinkedFoldersManager
+        scope={{ type: "project", id: projectId }}
+        compact={true}
+        className="mb-4 rounded-2xl bg-muted dark:bg-muted/30 px-5 py-4"
+        onSourcesChanged={handleLinkedSourcesChanged}
+      />
       <SearchLanguageNotice
         projectId={projectId}
         indexed={documents.filter((doc) => doc.status === "completed").length}
@@ -262,6 +270,23 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
           <div className="flex flex-row flex-wrap items-center gap-1.5">
             {/* A linked folder is one chip: it can hold thousands of files. */}
             {groups.folders.map(([folderId, docs]) => {
+              const uploaded = uploadedFolderName(folderId);
+              if (uploaded !== null) {
+                return (
+                  <UploadedFolderChip
+                    key={`folder:${folderId}`}
+                    name={uploaded}
+                    docs={docs}
+                    onRemove={() =>
+                      setRemovingFolder({
+                        name: uploaded,
+                        ids: docs.map((doc) => doc.id),
+                      })
+                    }
+                    renderFile={sourceChip}
+                  />
+                );
+              }
               const indexing = docs.filter(
                 (doc) => doc.status === "pending" || doc.status === "running",
               ).length;
@@ -283,24 +308,15 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
                 />
               );
             })}
-            {groups.loose.map((doc) => (
-              <ProjectSourceChip
-                key={doc.id}
-                doc={doc}
-                onRemove={
-                  isLinkedFolderManaged(doc) ||
-                  (doc.id.startsWith("pending_") && doc.status !== "failed")
-                    ? undefined
-                    : () => void handleRemove(doc.id)
-                }
-                onRetry={
-                  canRetry(doc.id) ? () => handleRetry(doc.id) : undefined
-                }
-              />
-            ))}
+            {groups.loose.map((doc) => sourceChip(doc))}
           </div>
         </div>
       )}
+      <RemoveFolderDialog
+        folder={removingFolder}
+        onClose={() => setRemovingFolder(null)}
+        onConfirm={(ids) => void handleRemoveFolder(ids)}
+      />
     </div>
   );
 }

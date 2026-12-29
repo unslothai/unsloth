@@ -94,6 +94,8 @@ def _document_label(name: str) -> str:
     return stem[: 200 - len(ext)] + ext
 
 
+_MAX_FOLDER_LABEL = 1024
+
 # Kept narrow (splitting a real name loses part of it); multipart parsing unescapes "\\" to "\".
 _LOOKS_LIKE_WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\?|\.{1,2}\\)")
 
@@ -103,6 +105,12 @@ def _sanitize_filename(name: str) -> str:
     raw = name or ""
     parts = re.split(r"[\\/]", raw) if _LOOKS_LIKE_WINDOWS_PATH.match(raw) else raw.split("/")
     return _document_label(parts[-1])
+
+
+def _folder_label(relative_path: str | None, filename: str) -> str:
+    parts = (_document_label(part) for part in (relative_path or "").split("/")[:-1] if part)
+    label = "/".join([*(part for part in parts if part not in (".", "..")), filename])
+    return label if len(label) <= _MAX_FOLDER_LABEL else filename
 
 
 def _persist_upload_stream(
@@ -197,12 +205,14 @@ def _resolve_document_upload(
     file: UploadFile | None,
     native_path_lease: str | None,
     extra_exts: frozenset[str] = frozenset(),
+    relative_path: str | None = None,
 ) -> tuple[str, str, str]:
     if native_path_lease:
         return _save_native_path_upload(native_path_lease, extra_exts)
     if file is None:
         raise HTTPException(status_code = 400, detail = "No file was provided.")
-    return _save_upload(file, extra_exts)
+    stored_path, filename, content_hash = _save_upload(file, extra_exts)
+    return stored_path, _folder_label(relative_path, filename), content_hash
 
 
 def _remove_stored_upload(stored_path: str | None) -> None:
@@ -532,6 +542,7 @@ def upload_kb_document(
     kb_id: str,
     file: UploadFile | None = File(None),
     native_path_lease: str | None = Form(None, alias = "nativePathLease"),
+    relative_path: str | None = Form(None, alias = "relativePath"),
     ocr: bool | None = Form(None),
     caption: bool | None = Form(None),
     subject: str = Depends(get_current_subject),
@@ -546,7 +557,7 @@ def upload_kb_document(
     scope = store.kb_scope(kb_id)
     _raise_if_scope_retired(scope)
     stored_path, filename, content_hash = _resolve_document_upload(
-        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS, relative_path
     )
     try:
         with folder_sync.scope_lock(scope):
@@ -597,6 +608,7 @@ def upload_thread_document(
     thread_id: str,
     file: UploadFile | None = File(None),
     native_path_lease: str | None = Form(None, alias = "nativePathLease"),
+    relative_path: str | None = Form(None, alias = "relativePath"),
     ocr: bool | None = Form(None),
     caption: bool | None = Form(None),
     subject: str = Depends(get_current_subject),
@@ -607,7 +619,7 @@ def upload_thread_document(
     if chat_thread_deleted(thread_id):
         raise HTTPException(status_code = 404, detail = "Chat not found")
     stored_path, filename, content_hash = _resolve_document_upload(
-        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS, relative_path
     )
     with _rag_unavailable_as_503(stored_path):
         document_id, job_id = ingestion.start_ingestion(
@@ -655,6 +667,7 @@ def upload_project_document(
     project_id: str,
     file: UploadFile | None = File(None),
     native_path_lease: str | None = Form(None, alias = "nativePathLease"),
+    relative_path: str | None = Form(None, alias = "relativePath"),
     ocr: bool | None = Form(None),
     caption: bool | None = Form(None),
     subject: str = Depends(get_current_subject),
@@ -667,7 +680,7 @@ def upload_project_document(
     scope = store.project_scope(project_id)
     _raise_if_scope_retired(scope, "Project is being deleted")
     stored_path, filename, content_hash = _resolve_document_upload(
-        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS, relative_path
     )
     try:
         with folder_sync.scope_lock(scope):
