@@ -71,6 +71,7 @@ def checkpoint(request, tmp_path, monkeypatch):
 
 
 def test_tensor_parallel_reads_the_same_file(checkpoint):
+    pytest.importorskip("unsloth.models.loader_utils", exc_type = ImportError)
     tp_native = pytest.importorskip("unsloth.models.tp_native", exc_type = ImportError)
     name, folder, shard = checkpoint
     of = lambda **kwargs: os.path.basename(
@@ -92,11 +93,22 @@ def test_fp8_scales_come_from_the_same_file(checkpoint):
     utils = pytest.importorskip("unsloth.models.loader_utils", exc_type = ImportError)
     nvfp4 = pytest.importorskip("unsloth.models.modelopt_nvfp4", exc_type = ImportError)
     name, folder, shard = checkpoint
-    config = SimpleNamespace(_name_or_path = name, _commit_hash = COMMIT)
-    for file in ("model.safetensors", shard):
-        assert utils._load_fp8_weight_map(name, True, None) == {"w.weight_scale": file}
+
+    def check(file, named = None):
+        (folder / "config.json").write_text(json.dumps({"transformers_weights": named}))
+        for index_only in (True, False):
+            found = utils._load_fp8_weight_map(name, True, None, index_only = index_only)
+            assert found == {"w.weight_scale": file}
+        config = SimpleNamespace(
+            _name_or_path = name, _commit_hash = COMMIT, transformers_weights = named
+        )
         assert [os.path.basename(f) for f in nvfp4._files_from_name(config)] == [file]
-        (folder / "model.safetensors").unlink(missing_ok = True)
+
+    check("model.safetensors")
+    check(shard, "model.safetensors.index.json")
+    check(shard, shard)
+    (folder / "model.safetensors").unlink()
+    check(shard)
 
 
 def test_weights_that_are_not_safetensors_are_refused(tmp_path):

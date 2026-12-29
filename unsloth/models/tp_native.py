@@ -7211,33 +7211,11 @@ def _checkpoint_index(name, kwargs):
         with safe_open(path, framework = "pt", device = "cpu") as f:
             return {key: path for key in f.keys()}
 
-    def named_in_config(root):
-        config = kwargs.get("config")
-        if config is not None:
-            return getattr(config, "transformers_weights", None)
-        try:
-            with open(os.path.join(root, "config.json"), encoding = "utf-8") as f:
-                return json.load(f).get("transformers_weights")
-        except OSError:
-            return None
-
-    def taken(root):
-        named = named_in_config(root)
-        if named is not None:
-            from .loader_utils import _explicit_weights_filename
-            if _explicit_weights_filename(named, root) != named:
-                raise ValueError(
-                    f"Unsloth: sharded loading cannot read transformers_weights = {named!r}."
-                )
-            return named
-        for file in ("model.safetensors", "model.safetensors.index.json"):
-            if os.path.isfile(os.path.join(root, file)):
-                return file
-        return None
+    from .loader_utils import _checkpoint_file_taken
 
     if os.path.isdir(name):
         root = os.path.join(name, sub)
-        file = taken(root)
+        file = _checkpoint_file_taken(root, kwargs.get("config"))
         path = os.path.join(root, file or "")
         if os.path.isfile(path):
             if not file.endswith(".index.json"):
@@ -7262,7 +7240,7 @@ def _checkpoint_index(name, kwargs):
     except Exception:
         index = None
     path = index or hf_hub_download(name, "model.safetensors", **hub)
-    file = taken(os.path.dirname(path))
+    file = _checkpoint_file_taken(os.path.dirname(path), kwargs.get("config"))
     if file != os.path.basename(path):
         path = hf_hub_download(name, file, **hub)
     if not file.endswith(".index.json"):
