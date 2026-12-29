@@ -482,7 +482,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     # A mid-replacement status names the outgoing model alongside the incoming one.
     probe = "await waitForSettledServerStatus({ abortSignal })"
     assert lifecycle.index('beginModelLoading("loading")') < lifecycle.index(probe)
-    # A load that skips the server check itself must come after the probe; the others check on their own.
     assert "if (!options?.skipAdoptServerModel) {" in CHAT_ADAPTER
     skips = [m.start() for m in re.finditer(r"skipAdoptServerModel: true", lifecycle)]
     assert skips and lifecycle.index(probe) < min(skips)
@@ -559,7 +558,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "loadedIsMultimodal: isMultimodalResponse(status)" in lifecycle
     assert "isAudio: status.is_audio ?? false" in lifecycle
     assert "hasAudioInput: status.has_audio_input ?? false" in lifecycle
-    # Research, a loaded model beside the chat's own, and a chat that had none selected.
     for models in ("base.models", "runtimeAtSend.models", "liveRuntime.models"):
         assert re.search(
             rf"models: mergeQueuedModelCapabilities\(\s*{re.escape(models)},", CHAT_ADAPTER
