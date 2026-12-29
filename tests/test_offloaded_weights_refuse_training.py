@@ -125,10 +125,16 @@ def test_a_tied_head_in_ram_trains_on_the_live_embedding(before, tmp_path):
     assert torch.equal(*results)
 
 
-def test_training_a_tied_head_on_disk_is_refused(tmp_path):
+@pytest.mark.parametrize("evaluate", [False, True])
+@pytest.mark.parametrize("own_optimizer", [False, True])
+def test_training_a_tied_head_on_disk_is_refused(own_optimizer, evaluate, tmp_path):
     model = _tied_model_with_offloaded_head(tmp_path / "weights")
+    optimizer = torch.optim.AdamW(model.parameters()) if own_optimizer else None
+    trainer = _trainer(model, tmp_path, optimizer)
+    if evaluate:
+        trainer.evaluate()
     with pytest.raises(ValueError, match = r"cannot change them: lm_head\.weight\."):
-        _trainer(model, tmp_path).train()
+        trainer.train()
 
 
 def test_only_the_weights_of_the_callers_optimizer_count(tmp_path):

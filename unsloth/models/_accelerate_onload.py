@@ -57,16 +57,19 @@ def _has_offloaded(model):
     return any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m))
 
 
+def _live_tied_halves(hook, weight):
+    tied = getattr(hook, "tied_params_map", None) or {}
+    return [h for halves in tied.values() for h in halves.values() if h.shape == weight.shape]
+
+
 def _runs_on_its_tied_half(hook, key, weight):
     """accelerate runs a weight in RAM on its tied half where that one is on the GPU, so its gradient is kept."""
-    tied = getattr(hook, "tied_params_map", None) or {}
-    # Reading weights_map can load from disk, so only for a weight that can be tied.
-    if not any(half.shape == weight.shape for halves in tied.values() for half in halves.values()):
-        return False
+    if not _live_tied_halves(hook, weight):
+        return False  # reading weights_map can load from disk
     value = hook.weights_map.get(key)
     if value is None or value is not hook.weights_map.get(key):
         return False  # each read from disk is a new tensor, whose address says nothing
-    halves = tied.get(value.data_ptr(), {})
+    halves = hook.tied_params_map.get(value.data_ptr(), {})
     device = torch.empty(0, device = hook.execution_device).device
     return any(half.requires_grad and half.device == device for half in halves.values())
 
@@ -75,15 +78,24 @@ def refuse_training_offloaded_weights(model, optimizer = None):
     """Each forward runs on a temporary copy of an offloaded weight, so its gradient is lost and it never changes."""
     if os.environ.get("UNSLOTH_REFUSE_OFFLOADED_TRAINING", "1") == "0":
         return
-    groups = getattr(optimizer, "param_groups", None)
-    if groups and not any(p.is_meta for group in groups for p in group["params"]):
-        return  # the caller's optimizer leaves the offloaded weights out
+    held = [p for group in getattr(optimizer, "param_groups", None) or () for p in group["params"]]
+    held_ids = {id(p) for p in held}
+    # Every forward replaces the meta weights, so those in the optimizer cannot be matched one by one.
+    every_weight = not held or any(p.is_meta for p in held)
+
+    def is_optimized(hook, weight):
+        return every_weight or any(
+            id(p) in held_ids for p in (weight, *_live_tied_halves(hook, weight))
+        )
+
     names = [
         f"{name}.{key}" if name else key
         for name, module in model.named_modules()
         for hook in filter(_is_offloading, _hooks_of(module))
         for key, weight in module.named_parameters(recurse = hook.place_submodules)
-        if weight.requires_grad and not _runs_on_its_tied_half(hook, key, weight)
+        if weight.requires_grad
+        and is_optimized(hook, weight)
+        and not _runs_on_its_tied_half(hook, key, weight)
     ]
     if not names:
         return
