@@ -3947,13 +3947,11 @@ def _resident(
     quant,
     *,
     api_loaded = False,
+    idle = False,
 ):
     backend = _FakeBackend(str(snapshot), quant, "org/Vision-GGUF" if api_loaded else None)
-    roots = (str(snapshot),) if api_loaded else ()
-    backend._openai_gguf_companion_roots = roots
-    backend._openai_gguf_companion_state = inference_route._load_companion_state(
-        str(snapshot), roots, False
-    )
+    backend._openai_gguf_companion_roots = (str(snapshot),) if api_loaded else ()
+    backend._openai_gguf_companion_state = resolver.local_gguf_companion_state((str(snapshot),))
     launch = LoadRequest(
         model_path = str(snapshot),
         gguf_variant = quant,
@@ -3964,6 +3962,10 @@ def _resident(
     recorder = _LaunchRecorder(backend)
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
     monkeypatch.setattr(inference_route, "_load_model_impl", recorder)
+    if idle:
+        kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
+        backend.is_loaded = False
+        backend.model_identifier = None
     return backend, recorder
 
 
@@ -4000,11 +4002,7 @@ def test_bare_id_keeps_a_quant_that_only_an_older_revision_holds(
 ):
     snapshots = _cached_revisions(tmp_path, monkeypatch, active, old = ("Q4_K_M",), new = ("Q8_0",))
     assert resolver.resolve_local_gguf("org/Vision-GGUF")[1] == "Q8_0"
-    backend, recorder = _resident(monkeypatch, snapshots / "old", "Q4_K_M")
-    if idle:
-        kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
-        backend.is_loaded = False
-        backend.model_identifier = None
+    _, recorder = _resident(monkeypatch, snapshots / "old", "Q4_K_M", idle = idle)
     _run_hook("org/Vision-GGUF")
     _run_hook("org/Vision-GGUF")
     assert [_launched(call) for call in recorder.calls] == [("old", "Q4_K_M", 8192, "q8_0")]
@@ -4024,11 +4022,7 @@ def test_a_revision_request_never_loads_another_revision(
     tmp_path, monkeypatch, current, pinned, expected, idle
 ):
     snapshots = _cached_revisions(tmp_path, monkeypatch, old = ("Q4_K_M",), new = ("Q8_0",))
-    backend, recorder = _resident(monkeypatch, snapshots / current[0], current[1])
-    if idle:
-        kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
-        backend.is_loaded = False
-        backend.model_identifier = None
+    _, recorder = _resident(monkeypatch, snapshots / current[0], current[1], idle = idle)
     _run_hook(pinned)
     assert [_launched(call) for call in recorder.calls] == [(*expected, 0, None)]
 

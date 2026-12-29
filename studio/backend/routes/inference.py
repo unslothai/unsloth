@@ -10719,12 +10719,11 @@ def _path_load_companion_roots(model_identifier: str, native_grant_backed: bool)
 def _load_companion_state(
     model_identifier: str, roots: tuple[str, ...], native_grant_backed: bool
 ) -> tuple:
-    from core.inference.local_model_resolver import (
-        local_gguf_companion_roots,
-        local_gguf_companion_state,
-    )
-    if not roots and model_identifier and not native_grant_backed:
-        roots = local_gguf_companion_roots(model_identifier, repo_level = True)[:1]
+    from core.inference.local_model_resolver import local_gguf_companion_state, local_gguf_snapshot
+    if not roots and not native_grant_backed:
+        snapshot = local_gguf_snapshot(model_identifier)
+        if snapshot is not None:
+            roots = (str(snapshot),)
     return local_gguf_companion_state(roots)
 
 
@@ -13025,6 +13024,8 @@ def _loaded_identity_satisfies(requested: str) -> bool:
         # Local-path loads advertise nothing; go through the resolver to record the alias.
         if advertised is None and identifier and _looks_like_local_path(identifier):
             return False
+        if not _matches_any(base, (identifier, advertised)):
+            return False
         companion_roots = tuple(getattr(llama_backend, "_openai_gguf_companion_roots", ()) or ())
         companion_state = getattr(llama_backend, "_openai_gguf_companion_state", ())
         if companion_roots or (companion_state and not _looks_like_local_path(base)):
@@ -13041,7 +13042,7 @@ def _loaded_identity_satisfies(requested: str) -> bool:
                 return False
             if companion_state != local_gguf_companion_state(repo_roots):
                 return False
-        return _matches_any(base, (identifier, advertised)) and _loaded_satisfies(requested)
+        return _loaded_satisfies(requested)
     backend = get_inference_backend()
     active = getattr(backend, "active_model_name", None)
     if not active:
@@ -13084,42 +13085,21 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
     )
 
 
-def _names_no_quant(requested: str) -> bool:
-    from core.inference.local_model_resolver import local_gguf_pinned_variant
-    from core.inference.openai_auto_download import looks_like_quant, split_model_ref
-
-    # the index pin also covers directory-qualified keys split_model_ref cannot parse
-    return (
-        not looks_like_quant(split_model_ref(requested)[1])
-        and local_gguf_pinned_variant(requested, allow_scan = False) is None
-    )
-
-
-def _resolve_current_quant(requested: str, resolved: tuple, current) -> tuple:
+def _resolve_current_quant(base: str, resolved: tuple, current) -> tuple:
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
         resolve_local_gguf_for_switch,
         snapshot_holding_quant,
     )
-    from core.inference.openai_auto_download import split_model_ref
 
-    target_id, variant = resolved[:2]
-    if (
-        not current
-        or not variant
-        or not current[1]
-        or len(resolved) > 4  # audio.cpp picked a file
-        or current[1].casefold() == variant.casefold()
-        or _looks_like_local_path(requested)
-        or not _same_launch_target(current[0], current[1], target_id, None)
-        or not _names_no_quant(requested)
-    ):
+    target_id = resolved[0]
+    if not _same_launch_target(current[0], current[1], target_id, None):
         return resolved
-    named = f"{split_model_ref(requested)[0]}:{current[1]}"
+    named = f"{base}:{current[1]}"
     found = resolve_local_gguf_for_switch(named, include_companion_scope = True)
     if found and (found[1] or "").casefold() == current[1].casefold():
         return found
-    if resolved[3:] != (True,):  # a request naming a revision must not leave it
+    if len(resolved) < 4 or not resolved[3]:
         return resolved
     # The index lists one revision per repo; the quant may be in another.
     revisions = local_gguf_companion_roots(target_id, repo_level = True)
@@ -14180,6 +14160,7 @@ async def _maybe_auto_switch_model(
     )
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
+        local_gguf_pinned_variant,
         local_gguf_companion_state,
         local_target_is_gguf,
         resolve_local_gguf_for_switch,
@@ -14359,6 +14340,11 @@ async def _maybe_auto_switch_model(
                     requested_model,
                     include_companion_scope = True,
                 )
+        requested_base, _requested_variant = split_model_ref(requested_model)
+        bare = (
+            not looks_like_quant(_requested_variant)
+            and local_gguf_pinned_variant(requested_model, allow_scan = False) is None
+        )
         if resolved is None:
             # A "<run>/checkpoint-N" name looks like a Hub id; don't download it.
             trained = (
@@ -14409,26 +14395,34 @@ async def _maybe_auto_switch_model(
             stashed_intent = get_last_unloaded_intent(last)
             # Held-back keyless callers may restore only the model they named; check before loading.
             if keyless_held_back and not reload_only:
-                requested_base, requested_variant = split_model_ref(requested_model)
                 if not _matches_any(
                     requested_base, (target_id, override_id, public_model_id(target_id))
                 ) or (
-                    looks_like_quant(requested_variant)
-                    and (not variant or requested_variant.lower() != variant.lower())
+                    looks_like_quant(_requested_variant)
+                    and (not variant or _requested_variant.lower() != variant.lower())
                 ):
                     return
         else:
             last = get_last_unloaded_model()
-            resolved = await asyncio.to_thread(
-                _resolve_current_quant, requested_model, resolved, last or loaded_identity()
-            )
+            current = last or loaded_identity()
+            if (
+                bare
+                and current
+                and current[1]
+                and resolved[1]
+                and len(resolved) <= 4  # audio.cpp already picked a file
+                and current[1].casefold() != resolved[1].casefold()
+                and not _looks_like_local_path(requested_model)
+            ):
+                resolved = await asyncio.to_thread(
+                    _resolve_current_quant, requested_base, resolved, current
+                )
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
                 target_id, variant, override_id, repo_level_companion_resolution = resolved[:4]
                 audio_cpp_file = resolved[4] if len(resolved) > 4 else None
             else:
                 target_id, variant, override_id = resolved
-                requested_base, _requested_variant = split_model_ref(requested_model)
                 repo_level_companion_resolution = _matches_any(
                     requested_base,
                     (override_id, public_model_id(override_id)),
@@ -14481,9 +14475,6 @@ async def _maybe_auto_switch_model(
             else await asyncio.to_thread(get_inference_backend)
         )
         backend = get_llama_cpp_backend()
-        # A bare id or non-quant tag (':latest') is satisfied by any loaded quant of the repo.
-        _, _requested_variant = split_model_ref(requested_model)
-        bare = _names_no_quant(requested_model)
 
         ollama_target = target_is_gguf and is_ollama_manifest_ref(target_id)
         ollama_source_identity = (
@@ -14973,6 +14964,7 @@ async def _maybe_auto_switch_model(
                         )
                         if (
                             stashed_intent is None
+                            and target_is_gguf
                             and alias is None
                             and backend.is_loaded
                             and _same_launch_target(
