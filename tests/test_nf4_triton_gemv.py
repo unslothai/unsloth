@@ -462,7 +462,6 @@ def test_small_and_odd_k_tiles_match_fp32(shape, dtype, rows, kernel):
 
 
 def _without_one_launch(utils, monkeypatch):
-    # Some cards take these rows in one launch by default: not what is tested here.
     monkeypatch.setattr(utils, "_nf4_lora_linear", None)
 
 

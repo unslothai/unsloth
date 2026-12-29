@@ -82,7 +82,7 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     if flat:
         x = x.unsqueeze(1)
     out = K.base_in_one_launch(x, weight, quant_state, bias) if one_launch else None
-    if out is None and few_rows:  # also a layer the one launch leaves alone, as with a float32 bias
+    if out is None and few_rows:
         out = K._gemv_rows(x, weight, quant_state, None)
         if out is not None and bias is not None:
             out += bias

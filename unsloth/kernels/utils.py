@@ -2459,7 +2459,6 @@ def base_in_one_launch(
     bias = None,
     out = None,
 ):
-    """Beside bitsandbytes: the base alone, where _nf4_lora_takes says so. The next token takes shim_one_launch_again."""
     rows = _nf4_lora_linear(X, W, quant_state, None, None, 0.0, bias, out, True)
     if rows is not None and torch.version.cuda is not None and not torch.is_grad_enabled():
         _shim_remember(X, W, quant_state, bias)
@@ -2946,9 +2945,8 @@ def fast_linear_forward(
         if (
             _nf4_lora_linear is not None
             and temp_lora is None
-            and not (_SHIM_ROWS and lora_A is None)  # the stand-in has its own rule below
+            and not (_SHIM_ROWS and lora_A is None)
             and not unpack
-            # One row of a small base alone: fast_gemv is as fast.
             and (bsz > 1 or lora_A is not None or W.numel() >= _LARGE_LAYER)
             and _nf4_lora_takes(bsz, X.device.index, lora_A is not None)
         ):

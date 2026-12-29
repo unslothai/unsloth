@@ -942,10 +942,10 @@ def test_beside_bitsandbytes_the_next_token_takes_the_short_way(stand_in, monkey
     L._least_rows.cache_clear()
     try:
         with torch.no_grad():
-            monkeypatch.setattr(U, "_LARGE_LAYER", 0)  # one row of a small layer takes fast_gemv
+            monkeypatch.setattr(U, "_LARGE_LAYER", 0)
             for rows in (8, 48, 1, 8, 48):
                 assert step(_on_card(rows, 1, 128)).shape == (rows, 1, 128)
-            if path == "fast_linear_forward":  # one row in a plain step: fast_gemv
+            if path == "fast_linear_forward":
                 fast_gemv = []
                 monkeypatch.setattr(
                     U, "fast_gemv", lambda X, *args, **kwargs: fast_gemv.append(1) or X.squeeze(1)
@@ -955,9 +955,9 @@ def test_beside_bitsandbytes_the_next_token_takes_the_short_way(stand_in, monkey
                 monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
             assert step(_on_card(1, 1, 128)).shape == (1, 1, 128)
             if path == "generic":
-                assert step(_on_card(1, 8, 128)) == "bitsandbytes"  # a prompt of 8 tokens
+                assert step(_on_card(1, 8, 128)) == "bitsandbytes"
         assert long_way == [8, 48, 1] and len(stand_in) == 6
-        with torch.enable_grad():  # keeps nothing and takes nothing kept
+        with torch.enable_grad():
             step(_on_card(8, 1, 128))
         assert long_way == [8, 48, 1, 8]
     finally:
@@ -977,7 +977,6 @@ def beside_bitsandbytes(monkeypatch):
 
 
 def _answered_before(rows, launches):
-    """A CPU layer whose launch for this many rows was kept."""
     w, state = _nested_layer(128, 128)
     plain = lambda t: t.as_subclass(torch.Tensor)
     w, state.absmax, state.code, state.offset = map(
