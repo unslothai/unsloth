@@ -92,7 +92,7 @@ def test_the_page_can_say_that_the_request_holds_a_paste(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("marks", ['""', "“”", "„“", "«»"])
 def test_what_a_quote_asks_for_is_left_out(tmp_path, monkeypatch, marks):
     quote = f"{marks[0]}{' '.join(MAIL.split())}{marks[1]}"
-    message = f"Is my landlord right to say {quote}? Under 200 words, headings \"Law\" and \"Costs\"."
+    message = f'Is my landlord right to say {quote}? Under 200 words, headings "Law" and "Costs".'
     report = _prompts(tmp_path, monkeypatch, message, REPAIR)["synthesis"][-1]["content"]
     shown = report.split("<user_message>\n")[1].split("\n</user_message>")[0]
     assert shown == (
