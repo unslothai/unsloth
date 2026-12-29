@@ -9940,18 +9940,9 @@ class VideoBackend:
                 from .diffusion_families import resolve_local_gguf_child
                 try:
                     resolve_local_gguf_child(root, gguf_filename or "")
-                    if fam.is_moe:
-                        resolve_local_gguf_child(root, moe_partner_filename(gguf_filename) or "")
                 except Exception as exc:  # noqa: BLE001 -- surface as client input error
                     raise ValueError(str(exc)) from exc
             elif root.is_file():
-                if fam.is_moe:
-                    partner = root.with_name(moe_partner_filename(root.name) or root.name)
-                    if not partner.is_file():
-                        raise ValueError(
-                            f"'{root.name}' is one expert of a dual-expert pair, but its partner "
-                            f"'{partner.name}' is not in the same folder."
-                        )
                 # Local FILE loads ignoring gguf_filename, so its suffix must match the kind.
                 suffix = root.suffix.lower()
                 if kind == "gguf" and suffix != ".gguf":
@@ -9966,6 +9957,10 @@ class VideoBackend:
                     )
             elif path_shaped:
                 raise ValueError(f"Local model path '{repo_id}' does not exist.")
+            if fam.is_moe and root.exists():
+                from .video_release_files import local_partner, missing_partner_message
+                if local_partner(repo_id, gguf_filename) is None:
+                    raise ValueError(missing_partner_message(repo_id, gguf_filename))
         normalize_transformer_quant(transformer_quant)
         if fam.name == "ltx-2.5":
             from .video_ltx25 import ltx25_te_quant_scheme
@@ -13963,15 +13958,10 @@ class VideoBackend:
     @staticmethod
     def _h3_bundled_repo(repo_id: str, filename: str, hub_repo: str) -> str:
         """Local bundle with filename, else Hub repo; the bundle carries its own Qwen and VAEs."""
-        root = Path(repo_id).expanduser()
-        if root.is_dir():
-            from .diffusion_families import resolve_local_gguf_child
-            try:
-                resolve_local_gguf_child(root, filename)
-            except Exception:  # noqa: BLE001 -- not in the local clone, so the Hub copy it is
-                return hub_repo
-            return repo_id
-        return hub_repo
+        from .video_release_files import companion_folder
+
+        folder = companion_folder(repo_id, filename)
+        return hub_repo if folder is None else str(folder)
 
     @staticmethod
     def _h3_text_encoder_repo(repo_id: str, qwen_filename: str) -> str:
@@ -19828,17 +19818,17 @@ class VideoBackend:
         fetch: Optional[tuple[str, Optional[str]]] = None,
     ) -> Path:
         root = Path(repo_id).expanduser()
-        if root.is_file():
-            partner = moe_partner_filename(root.name)
-            if partner is None:
-                raise ValueError(f"'{root.name}' does not name a high_noise / low_noise expert.")
-            path = root.with_name(partner)
-            if not path.is_file():
-                raise FileNotFoundError(f"The partner expert '{path}' does not exist.")
-            return path
-        partner = moe_partner_filename(gguf_filename)
+        picked = root.name if root.is_file() else gguf_filename
+        partner = moe_partner_filename(picked)
         if partner is None:
-            raise ValueError(f"'{gguf_filename}' does not name a high_noise / low_noise expert.")
+            raise ValueError(f"'{picked}' does not name a high_noise / low_noise expert.")
+        if root.exists():
+            from .video_release_files import local_partner, missing_partner_message
+
+            path = local_partner(repo_id, gguf_filename)
+            if path is None:
+                raise FileNotFoundError(missing_partner_message(repo_id, gguf_filename))
+            return path
         return VideoBackend._resolve_checkpoint_path(
             repo_id, partner, hf_token, local_files_only = local_files_only, fetch = fetch
         )
