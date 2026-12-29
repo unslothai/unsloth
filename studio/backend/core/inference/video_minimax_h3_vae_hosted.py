@@ -220,13 +220,11 @@ def _reader(path: str) -> dict[str, str]:
 
 
 def _drop_cached_file(path: str) -> None:
+    # Beside the pinned copy, the cached file makes Linux swap the server out.
     try:
         with open(path, "rb") as file:
             os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-    except (
-        AttributeError,
-        OSError,
-    ):
+    except (AttributeError, OSError):
         pass
 
 

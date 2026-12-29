@@ -1109,6 +1109,7 @@ def _small_radeon_pc() -> bool:
 
 
 def _drop_file_pages(hosts: list) -> int:
+    # Linux keeps the pages of released host copies and swaps the server out instead.
     from .diffusion_offload_prefetch import source_page_dropper
 
     drop = source_page_dropper() if hosts else None
