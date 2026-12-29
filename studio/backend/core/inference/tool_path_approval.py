@@ -752,7 +752,6 @@ _PATH_FORWARDING_COMMANDS = frozenset({"xargs", "parallel"})
 
 
 _NEVER_RE = re.compile(r"(?!)")
-# These only print names, unless told to do more with what they find.
 _NAME_LISTERS = {
     **dict.fromkeys(
         ("find", "bfs"), re.compile(r"-(?:exec(?:dir)?|ok(?:dir)?|delete|fprint[0f]?|fls)")
@@ -761,7 +760,6 @@ _NAME_LISTERS = {
     **dict.fromkeys(("locate", "plocate", "ls", "dir", "du"), _NEVER_RE),
     "tree": re.compile(r"-o.*"),
 }
-# What sends a command down into every folder below its start; None: it always goes.
 _TREE_SWITCHES = {
     **dict.fromkeys("find bfs fd fdfind locate plocate tree rg ag ack tar 7z 7za 7zr".split()),
     **dict.fromkeys(
@@ -782,7 +780,6 @@ _OPENS_LISTED_RE = re.compile(r"--f(?!ie)|--comp")
 _SHELLS = frozenset("bash sh zsh dash ksh".split())
 
 
-# `> file`, not `2>errors.txt`, `>/dev/null` or `2>&1`.
 def _saves_output(tokens, index: int) -> bool:
     prefix = _REDIR_PREFIX_RE.match(tokens[index])
     if not prefix or ">" not in tokens[index] or tokens[index][0] in "023456789":
@@ -799,7 +796,6 @@ def _shell_signs(tokens, index: int) -> "list[str]":
     return [tokens[index]] if starts else []
 
 
-# For each token, where the group around it ends.
 def _group_ends(tokens) -> "list[int]":
     ends = [len(tokens)] * len(tokens)
     groups: list = [("", [])]
@@ -815,7 +811,6 @@ def _group_ends(tokens) -> "list[int]":
     return ends
 
 
-# Follows what the command at `index` prints: down its pipeline, then out of each group around it.
 def _names_go_on(tokens, index: int, ends) -> bool:
     depth, follows = 0, True
     while index < len(tokens):
@@ -859,7 +854,6 @@ def _below_root(arg: str) -> str:
     first = arg.split("/", 1)[0]
     if not first or first[0] == "-" or _looks_absolute(arg):
         return arg
-    # Only what lies there can be a path; the rest are patterns and numbers.
     found = first == "." or _GLOB_META_RE.search(first) or os.path.lexists("/" + first)
     # Git Bash has the drives there: `c/Users`.
     drive = os.sep != "/" and arg[1:2] == "/"
@@ -1382,7 +1376,6 @@ def _terminal_path_operands(
     return operands
 
 
-# The caller has checked the script as a command of its own; this adds where it starts and who gets its output.
 def _everything_read_by(script: str, at_root: bool, passed_on: bool) -> "list[tuple[str, bool]]":
     lexer = shlex.shlex(script, posix = True, punctuation_chars = ";&|()")
     lexer.whitespace_split = True
@@ -1723,7 +1716,6 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
             operands.extend((path, writing) for path in _substitution_operand_paths(arg))
             continue
         operands.append((arg, writing))
-    # tar -C is where the names start, not something it reads.
     is_tar = command == "tar"
     starts = positionals if is_tar else [path for path, writing in operands if not writing]
     at_root = at_root and not is_tar
@@ -2693,11 +2685,9 @@ def _exact_indexed_path(target, containers, index: int) -> "str | None":
 _PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
-# Follows what `prints` return through variables, loops and the script's own functions.
 def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
     nodes = list(_tree_nodes(tree))
     functions: dict = {}
-    # What each piece is inside of, and the names that count only in there.
     home: dict = {}
     local: set = set()
     for node in nodes:
@@ -2768,7 +2758,6 @@ def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
         given = [*node.args, *(keyword.value for keyword in node.keywords)]
         if getattr(node.func, "attr", "") in ("append", "extend", "add", "insert", "update"):
             moves.extend((parts(value), [named(node.func.value)]) for value in given)
-        # `show(path)` and `pool.map(show, paths)`
         for index, called in enumerate((node.func, *node.args)):
             name = getattr(called, "attr", getattr(called, "id", called))
             for function in functions.get(name, ()):
@@ -2802,7 +2791,6 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     containers = _python_literal_containers(tree)
     fileinput_readers = _python_fileinput_readers(tree)
     operands: "list[tuple[str, bool]]" = []
-    # Calls that print names from all over the computer, and what the script opens.
     prints: list = []
     opened: list = []
 

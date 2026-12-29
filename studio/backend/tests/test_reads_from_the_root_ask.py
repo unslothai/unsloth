@@ -8,7 +8,6 @@ import pytest
 
 from core.inference.tools import _host_path_operands, _reaches_host_paths, is_high_risk_tool_call
 
-# What is inside the files, or a change
 _ASKS = [
     "grep -rn x /",
     "grep -r x / --include=*.txt",
@@ -33,7 +32,6 @@ _ASKS = [
     "fd a.txt / -x cat",
     "fdfind a.txt / --exec-batch cat",
     "bfs / -name a.txt -execdir cat {} +",
-    # Relative names after `cd /`
     "cd / && grep -r x .",
     "cd / && grep -r x",
     "cd / && ls home",
@@ -48,11 +46,9 @@ _ASKS = [
     "cd / && cat <home/alice/a.txt",
     "cd /; (cd /usr); grep -r x .",
     "cd / && (grep -r x .)",
-    # The pattern can come after the folder
     "grep -rnw /home/alice -e x",
     "grep -rnw /home/alice --regexp=x",
 ]
-# The names go on to something that can open the files.
 _NAMES_GO_ON = [
     "find / -name a.txt | xargs cat",
     "find //usr/.. -name a.txt 2>/dev/null | head -1 | xargs cat",
@@ -94,7 +90,6 @@ _NAMES_GO_ON = [
     "du -a / | cut -f2 | xargs cat",
 ]
 _QUIET = [
-    # Only names
     "find / -name python3",
     "find / -name '*.gguf' 2>/dev/null | head",
     "find / -type f -size +1G -printf '%s %p\\n' 2>/dev/null | sort -nr | head -20",
@@ -135,7 +130,6 @@ _QUIET = [
     "du -h -d1 / 2>/dev/null | sort -h",
     "du -sh / | awk '{print $1}'",
     "cat > run.sh << 'EOF'\nfind / -name nvcc\nEOF",
-    # One look at the root, or nothing there
     "ls /",
     "ls -la / | head",
     "df -h /",
