@@ -654,7 +654,7 @@ def git_changes(
                 "--untracked-files=all",
                 "--ignore-submodules=dirty",
             ],
-            filters,
+            [*filters, "status.renames=false"] if counts else filters,
             deadline,
         )
         found = parse_porcelain(out)
