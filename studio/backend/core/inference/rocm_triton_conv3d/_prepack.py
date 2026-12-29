@@ -70,7 +70,8 @@ class _LRUPackCache:
         self._by_src[id(src)] = key
         self._d[key] = (weakref.ref(src), item)
         self._d.move_to_end(key)
-        weakref.finalize(src, self._drop, id(src), key)
+        if old != key:
+            weakref.finalize(src, self._drop, id(src), key)
         while len(self._d) > self._max:
             self._d.popitem(last = False)
 
@@ -78,6 +79,9 @@ class _LRUPackCache:
         self._d.pop(key, None)
         if self._by_src.get(src_id) == key:
             self._by_src.pop(src_id, None)
+
+    def release(self):
+        self._d.clear()
 
     def clear(self):
         self._d.clear()
@@ -106,11 +110,11 @@ def clear_conv3d_weight_pack_caches() -> None:
 
 
 _WINOGRAD_F4X3_FILTER_MATRIX = (
-    (1.0 / 4, 0.0, 0.0),
-    (-1.0 / 6, -1.0 / 6, -1.0 / 6),
-    (-1.0 / 6, 1.0 / 6, -1.0 / 6),
-    (1.0 / 24, 1.0 / 12, 1.0 / 6),
-    (1.0 / 24, -1.0 / 12, 1.0 / 6),
+    (1.0, 0.0, 0.0),
+    (1.0, 0.5**0.5, 0.5),
+    (1.0, -(0.5**0.5), 0.5),
+    (0.5, 0.5**0.5, 1.0),
+    (0.5, -(0.5**0.5), 1.0),
     (0.0, 0.0, 1.0),
 )
 
@@ -194,15 +198,19 @@ def prepack_ncdhw_to_cblocked(x: torch.Tensor, block_c: int = BLOCK_K):
 
 
 def prepack_winograd_hw_filter_f4x3(w_oidhw: torch.Tensor, block_c: int = BLOCK_K):
-    """Returns ``[3,36,K_out,C_pad]``; BF16 weights use FP16 storage to reduce Winograd-domain rounding."""
-    K_out, C, T, R, S = w_oidhw.shape
-    if (T, R, S) != (3, 3, 3):
-        raise ValueError(f"Winograd prepack requires 3x3x3, got {(T, R, S)}")
+    """Returns ``[T,36,K_pad,C_pad]``, a Conv2d weight counting as T = 1; BF16 weights use FP16 storage to reduce Winograd-domain rounding."""
+    K_out, C, *kernel = w_oidhw.shape
+    if kernel not in ([3, 3, 3], [1, 3, 3], [3, 3]):
+        raise ValueError(f"Winograd prepack requires 3x3x3, 1x3x3 or 3x3, got {kernel}")
     C_pad = _round_up_to_block(C, block_c)
     transformed = _transform_winograd_filter_f4x3(w_oidhw)
-    transformed = transformed.reshape(K_out, C, 3, 36).permute(2, 3, 0, 1).contiguous()
+    transformed = transformed.to(_winograd_transform_storage_dtype(w_oidhw.dtype))
+    transformed = transformed.reshape(K_out, C, -1, 36).permute(2, 3, 0, 1).contiguous()
     transformed = _pad_last_dim(transformed, C_pad)
-    return transformed.to(_winograd_transform_storage_dtype(w_oidhw.dtype)), C_pad
+    spare = _round_up_to_block(K_out, block_c) - K_out
+    if spare:
+        transformed = torch.nn.functional.pad(transformed, (0, 0, 0, spare))
+    return transformed, C_pad
 
 
 def _get_or_make_pack(cache, weight: torch.Tensor, block: int, packer):

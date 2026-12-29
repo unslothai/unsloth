@@ -22,41 +22,25 @@ const MARKER = new RegExp(
 
 const SENTENCE_END = /[.!?。！？।؟]["'”’)\]]*(?=\s|$)|[。！？]|\n/g;
 
-function lastSentence(text: string): string {
-  const trimmed = text.trimEnd();
-  let start = 0;
-  for (const match of trimmed.matchAll(SENTENCE_END)) {
+const citedNumbers = (match: readonly (string | undefined)[]): number[] =>
+  (match[1] ?? match[2] ?? "").split(/[,;]/).map(Number);
+
+function splitSentences(text: string): string[] {
+  const out: string[] = [];
+  let at = 0;
+  for (const match of text.matchAll(SENTENCE_END)) {
     const end = match.index + match[0].length;
-    if (end < trimmed.length) start = end;
+    out.push(text.slice(at, end));
+    at = end;
   }
-  return trimmed.slice(start).trim().slice(-400);
+  if (at < text.length) out.push(text.slice(at));
+  return out;
 }
 
-const SKIPPED = new Set([
-  "a",
-  "code",
-  "pre",
-  "math",
-  "svg",
-  "script",
-  "style",
-  CITATION_REF_TAG,
-]);
-const BLOCKS = new Set([
-  "p",
-  "li",
-  "td",
-  "th",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "blockquote",
-  "dd",
-  "dt",
-]);
+const SKIPPED = new Set(
+  `a code pre math svg script style ${CITATION_REF_TAG}`.split(" "),
+);
+const BLOCKS = new Set("p li td th h1 h2 h3 h4 h5 h6 blockquote dd dt".split(" "));
 
 export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
   function rehypeCitationRefs({ numbers }) {
@@ -68,17 +52,18 @@ export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
         const out: ElementContent[] = [];
         let at = 0;
         for (const match of node.value.matchAll(MARKER)) {
-          const cited = (match[1] ?? match[2] ?? "").split(/[,;]/).map(Number);
+          const cited = citedNumbers(match);
           if (!cited.every((number) => known.has(number))) continue;
           const before = node.value.slice(at, match.index);
           said += before;
           if (before.trimEnd())
             out.push({ type: "text", value: before.trimEnd() });
+          const claim = splitSentences(said.trimEnd()).at(-1) ?? "";
           for (const number of new Set(cited)) {
             out.push({
               type: "element",
               tagName: CITATION_REF_TAG,
-              properties: { number: String(number), claim: lastSentence(said) },
+              properties: { number: String(number), claim: claim.trim().slice(-400) },
               children: [{ type: "text", value: `[${number}]` }],
             });
           }
@@ -139,12 +124,8 @@ export function withoutCitationMarkers(
   if (known.size === 0) return text;
   return text.replace(
     new RegExp(String.raw`[ \t]*(?:${MARKER.source})`, "gi"),
-    (marker, square, round) =>
-      String(square ?? round)
-        .split(/[,;]/)
-        .every((number) => known.has(Number(number)))
-        ? ""
-        : marker,
+    (...match) =>
+      citedNumbers(match).every((number) => known.has(number)) ? "" : match[0],
   );
 }
 
@@ -152,15 +133,9 @@ export function hasCitationMarker(
   text: string,
   numbers: ReadonlySet<number>,
 ): boolean {
-  for (const match of text.matchAll(MARKER)) {
-    if (
-      (match[1] ?? match[2] ?? "")
-        .split(/[,;]/)
-        .every((number) => numbers.has(Number(number)))
-    )
-      return true;
-  }
-  return false;
+  return [...text.matchAll(MARKER)].some((match) =>
+    citedNumbers(match).every((number) => numbers.has(number)),
+  );
 }
 
 const COMMON = new Set(
@@ -184,47 +159,32 @@ function terms(text: string): string[] {
   return out;
 }
 
-export function splitSentences(text: string): string[] {
-  const out: string[] = [];
-  let at = 0;
-  for (const match of text.matchAll(SENTENCE_END)) {
-    const end = match.index + match[0].length;
-    out.push(text.slice(at, end));
-    at = end;
-  }
-  if (at < text.length) out.push(text.slice(at));
-  return out;
-}
-
 type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
 
-function indexSentences(passage: string): IndexedSentence[] {
-  return splitSentences(passage).map((sentence) => ({
+const indexSentences = (passage: string): IndexedSentence[] =>
+  splitSentences(passage).map((sentence) => ({
     sentence,
     found: new Set(terms(sentence)),
   }));
-}
 
-export function supportingSentence(
+export const supportingSentence = (
   claim: string,
   passage: string,
-): string | null {
-  return bestSentence(new Set(terms(claim)), indexSentences(passage));
-}
+): string | null => bestSentence(new Set(terms(claim)), indexSentences(passage));
 
 function bestSentence(
   wanted: ReadonlySet<string>,
   sentences: readonly IndexedSentence[],
 ): string | null {
-  let best: { sentence: string; shared: number } | null = null;
+  let best: string | null = null;
+  let most = 1;
   for (const { sentence, found } of sentences) {
     let shared = 0;
     for (const term of wanted)
       if (found.has(term)) shared += HAS_NUMBER.test(term) ? 2 : 1;
-    if (shared > (best?.shared ?? 1))
-      best = { sentence: sentence.trim(), shared };
+    if (shared > most) [best, most] = [sentence.trim(), shared];
   }
-  return best?.sentence ?? null;
+  return best;
 }
 
 const NEGATION =
@@ -276,24 +236,16 @@ function passageMatcher(
     if (wanted.length < MIN_TERMS) return null;
     const weights = wanted.map(weight);
     const total = weights.reduce((sum, w) => sum + w, 0);
-    const shares = indexed
-      .map((passage) => ({
-        passage,
-        share:
-          wanted.reduce(
-            (sum, term, i) => sum + (passage.terms.has(term) ? weights[i]! : 0),
-            0,
-          ) / total,
-      }))
-      .sort((a, b) => b.share - a.share);
-    const [first, second] = shares;
-    if (!first || first.share < MIN_SHARE) return null;
-    const { passage } =
-      second?.share === first.share &&
-      second.passage.number < first.passage.number
-        ? second
-        : first;
-    return contradicts(sentence, wanted, passage) ? null : passage.number;
+    let best: IndexedPassage | undefined;
+    let most = MIN_SHARE;
+    for (const passage of indexed) {
+      const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
+      const share = held.reduce((sum, w) => sum + w, 0) / total;
+      const wins =
+        share === most ? !(best && best.number < passage.number) : share > most;
+      if (wins) [best, most] = [passage, share];
+    }
+    return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
 

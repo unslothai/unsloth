@@ -208,7 +208,7 @@ def test_lora_with_tight_commit_keeps_the_dense_denoiser():
 
 def test_host_ram_limit_env_caps_the_guard_view(monkeypatch):
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 32000)
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 20000)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 20000)
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 25000)
     monkeypatch.setenv(sh.HOST_RAM_LIMIT_ENV, "6144")
     assert sh.host_ram_mib() == (6144, 6144)

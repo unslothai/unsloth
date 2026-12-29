@@ -1,26 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Optional reranker for document search: off by default, cache-only, bounded, and None on every failure."""
-
 import json
-from pathlib import Path
-import sys
 import time
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
-_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
-if _BACKEND_DIR not in sys.path:
-    sys.path.insert(0, _BACKEND_DIR)
-
 from core.rag import reranker
 from routes import settings as settings_routes
 from storage import studio_db
-from utils import hf_cache_settings
-from utils import reranker_settings as rs
+from utils import hf_cache_settings, reranker_settings
 
 
 @pytest.fixture(autouse = True)
@@ -29,11 +20,9 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(studio_db, "_schema_ready", set())
     monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path / "hub"))
     monkeypatch.setattr(settings_routes, "_llama_runtime_available", lambda: True)
-    rs.forget_cached_reranker_enabled()
     reranker.release()
     yield
     reranker.release()
-    rs.forget_cached_reranker_enabled()
 
 
 @pytest.fixture
@@ -95,7 +84,7 @@ class _Server:
 
 @pytest.fixture
 def server(monkeypatch, model):
-    rs.set_reranker_enabled(True)
+    reranker_settings.set_reranker_enabled(True)
     return _Server(monkeypatch)
 
 
@@ -128,7 +117,7 @@ def test_long_texts_are_clipped_and_scores_keep_the_order_of_the_texts(server):
     assert server.ranked[0]["query"].endswith("?")
     assert len(server.ranked[0]["query"]) == reranker._QUERY_TOKENS
     _put(False)
-    assert not reranker.loaded()
+    assert not server.alive
 
 
 def test_a_slow_machine_scores_the_first_passages_and_keeps_the_rest_below(monkeypatch, server):
@@ -225,7 +214,7 @@ def test_idle_unloads_and_the_next_question_reloads(monkeypatch, server):
     deadline = time.monotonic() + 5
     while server.alive and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert reranker.loaded() is False
+    assert not server.alive
     monkeypatch.setattr(reranker, "IDLE_S", 300)
     assert reranker.rerank("q", ["b"]) == [1.0]
     assert server.starts == 2

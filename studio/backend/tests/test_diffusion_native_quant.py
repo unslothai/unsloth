@@ -1290,6 +1290,8 @@ def _torchao_int8_blocks(n = 3, features = 256):
             self.blocks = torch.nn.ModuleList(
                 [torch.nn.Linear(features, features, dtype = torch.bfloat16) for _ in range(n)]
             )
+            # A tensor outside the blocks: without one diffusers never waits for a streamed block.
+            self.register_buffer("outside", torch.ones(1))
 
         def forward(self, x):
             for block in self.blocks:

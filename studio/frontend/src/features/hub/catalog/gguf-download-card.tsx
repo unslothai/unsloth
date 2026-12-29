@@ -79,6 +79,7 @@ import {
 } from "../hooks/use-media-companion-bytes";
 import { useOnlineStatus } from "../hooks/use-online-status";
 import { type GgufVariantDetail, deleteCachedModel } from "../inventory";
+import { deleteBlocker } from "../lib/delete-blocker";
 import { formatBytes } from "../lib/format";
 import {
   ggufFilenamesMatch,
@@ -413,7 +414,7 @@ export function QuantOptionsMenu({
   quant,
   label,
   downloaded,
-  canDelete,
+  deleteBlocked,
   onDelete,
   showPin = true,
   buttonClassName,
@@ -423,7 +424,7 @@ export function QuantOptionsMenu({
   quant?: string;
   label: string;
   downloaded: boolean;
-  canDelete: boolean;
+  deleteBlocked: string | null;
   onDelete: (quant?: string) => void;
   showPin?: boolean;
   buttonClassName?: string;
@@ -556,25 +557,28 @@ export function QuantOptionsMenu({
             <span>Copy path</span>
           </DropdownMenuItem>
         )}
-        {canDelete && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              onSelect={(e) => {
-                e.stopPropagation();
-                onDelete(quant);
-              }}
-            >
-              <HugeiconsIcon
-                icon={TrashIcon}
-                strokeWidth={1.75}
-                className="size-icon"
-              />
-              <span>Delete</span>
-            </DropdownMenuItem>
-          </>
-        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          variant={deleteBlocked ? "default" : "destructive"}
+          disabled={deleteBlocked !== null}
+          className="data-[disabled]:opacity-100"
+          onSelect={(e) => {
+            e.stopPropagation();
+            onDelete(quant);
+          }}
+        >
+          <HugeiconsIcon
+            icon={TrashIcon}
+            strokeWidth={1.75}
+            className={cn("size-icon", deleteBlocked && "opacity-50")}
+          />
+          <span className="flex min-w-0 flex-col">
+            <span className={deleteBlocked ? "opacity-50" : undefined}>Delete</span>
+            {deleteBlocked && (
+              <span className="text-xs text-muted-foreground">{deleteBlocked}</span>
+            )}
+          </span>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -584,7 +588,8 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   repoId,
   item,
   selected,
-  mutationBlocked,
+  inUse,
+  loading,
   liveActive,
   showFitInfo,
   unifiedBudget,
@@ -594,7 +599,8 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
   repoId: string;
   item: GgufVariantMenuItem;
   selected: boolean;
-  mutationBlocked: boolean;
+  inUse: boolean;
+  loading: boolean;
   liveActive: boolean;
   showFitInfo: boolean;
   unifiedBudget: boolean;
@@ -614,9 +620,6 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
     },
     [selectVariant],
   );
-  const canDelete =
-    (item.downloaded || item.partial) && !mutationBlocked && !liveActive;
-
   return (
     <div
       role="button"
@@ -682,7 +685,7 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
             quant={item.quant}
             label={item.label}
             downloaded={Boolean(item.downloaded)}
-            canDelete={canDelete}
+            deleteBlocked={deleteBlocker({ inUse, loading, downloading: liveActive })}
             onDelete={(q) => q && onDelete(q)}
           />
         ) : (
@@ -1337,11 +1340,8 @@ export function GgufDownloadCard({
                     repoId={repoId}
                     item={item}
                     selected={item.key === selectedVariantKey}
-                    mutationBlocked={
-                      runPending ||
-                      isLoadingThisModel ||
-                      (isActive && item.key === activeVariantKey)
-                    }
+                    inUse={isActive && item.key === activeVariantKey}
+                    loading={runPending || isLoadingThisModel}
                     liveActive={liveActive}
                     showFitInfo={showFitInfo}
                     unifiedBudget={unifiedLoadBudgetGb != null}
@@ -1363,13 +1363,11 @@ export function GgufDownloadCard({
               quant={selected.quant}
               label={`${repoId} ${selectedLabel}`}
               downloaded={Boolean(selected.downloaded)}
-              canDelete={
-                Boolean(selected.downloaded || selected.partial) &&
-                !selectedIsActive &&
-                !downloadingThisVariant &&
-                !isLoadingThisModel &&
-                !runPending
-              }
+              deleteBlocked={deleteBlocker({
+                inUse: Boolean(selectedIsActive),
+                loading: isLoadingThisModel || runPending,
+                downloading: downloadingThisVariant || selectedLiveActive,
+              })}
               onDelete={(q) => q && handleDeleteVariant(q)}
               buttonClassName="ml-0.5 size-7"
               iconClassName="size-4"

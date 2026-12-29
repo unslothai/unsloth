@@ -34,6 +34,7 @@ export interface LoraBakeStatus {
   transformer_quant?: string | null;
   supports_lora?: boolean;
   baked_lora_specs?: Array<{ id: string; weight: number }> | null;
+  lora_slots?: number | null;
   tp_lora?: boolean;
 }
 
@@ -63,6 +64,15 @@ export function waitingLorasNote(loras: readonly LoraPick[]): string | null {
   const names = activePicks(loras).map((l) => l.id.split(/[\\/]/).pop());
   if (names.length === 0) return null;
   return `${names.length === 1 ? "LoRA" : "LoRAs"} still selected: ${names.join(", ")}`;
+}
+
+export const LORA_MAY_FIT_NOTE =
+  "Generate puts this LoRA in the place of the loaded one. If it does not fit there, the model reloads first, which " +
+  "can take a few minutes.";
+
+/** The backend can try these picks in the place of the loaded LoRAs; it refuses the ones that do not fit. */
+export function lorasMayFit(status: LoraBakeStatus | null | undefined, loras: readonly LoraPick[]): boolean {
+  return loraReloadReason(status, loras) !== null && activePicks(loras).length <= (status?.lora_slots ?? 0);
 }
 
 export function loraReloadReason(

@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 _STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
 if _STUDIO_DIR not in sys.path:
@@ -404,12 +404,17 @@ def _ggml_stack_imports_libomp(llama_bin_dir: Path, backend: str) -> bool | None
 
 
 def slim_pairing_for_artifact(
-    artifact: dict[str, Any], host: HostInfo, backend: str
+    artifact: dict[str, Any],
+    host: HostInfo,
+    backend: str,
+    *,
+    note: Callable[[str], None] | None = None,
 ) -> tuple[Path, str] | None:
+    note = note or log
     asset = artifact.get("asset")
     runtime = installed_llama_runtime()
     if runtime is None:
-        log(f"slim_selection: {asset} skipped: no managed llama.cpp prebuilt install")
+        note(f"slim_selection: {asset} skipped: no managed llama.cpp prebuilt install")
         return None
     llama_bin_dir, llama_tag, _profile = runtime
     requires_tag = artifact.get("requires_llama_tag")
@@ -420,14 +425,14 @@ def slim_pairing_for_artifact(
         required_ggml_tree = artifact.get("requires_ggml_tree"),
         installed_repo = installed_llama_tree_repo(),
     ):
-        log(
+        note(
             f"slim_selection: {asset} skipped: installed llama tag {llama_tag!r} "
             f"does not pair with required {requires_tag!r}"
         )
         return None
     sonames = artifact.get("requires_ggml_sonames")
     if not isinstance(sonames, list) or not sonames:
-        log(f"slim_selection: {asset} skipped: manifest lists no requires_ggml_sonames")
+        note(f"slim_selection: {asset} skipped: manifest lists no requires_ggml_sonames")
         return None
     required_sonames = [str(name) for name in sonames]
     if host.is_windows and _ships_windows_gpu_ggml_module(llama_bin_dir):
@@ -447,16 +452,16 @@ def slim_pairing_for_artifact(
         required_sonames = [name for name in required_sonames if not _is_linux_libomp_soname(name)]
     missing = [name for name in required_sonames if not (llama_bin_dir / name).is_file()]
     if missing:
-        log(f"slim_selection: {asset} skipped: llama runtime missing {', '.join(missing)}")
+        note(f"slim_selection: {asset} skipped: llama runtime missing {', '.join(missing)}")
         return None
     module_glob = SLIM_BACKEND_MODULE_GLOBS.get(backend, {}).get(host.whisper_os)
     if module_glob is None:
-        log(f"slim_selection: {asset} skipped: no {backend} ggml module on {host.whisper_os}")
+        note(f"slim_selection: {asset} skipped: no {backend} ggml module on {host.whisper_os}")
         return None
     if not any(path.is_file() for path in llama_bin_dir.glob(module_glob)):
-        log(f"slim_selection: {asset} skipped: llama runtime has no {module_glob} module")
+        note(f"slim_selection: {asset} skipped: llama runtime has no {module_glob} module")
         return None
-    log(f"slim_selection: selected {asset} paired with llama {llama_tag} at {llama_bin_dir}")
+    note(f"slim_selection: selected {asset} paired with llama {llama_tag} at {llama_bin_dir}")
     return llama_bin_dir, llama_tag
 
 

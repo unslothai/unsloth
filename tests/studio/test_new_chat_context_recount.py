@@ -36,6 +36,7 @@ BOUND_NAMES = {
     "checkpoint",
     "enabled",
     "loadedContextLength",
+    "temporary",
     "isLoading",
     "mainThreadId",
     "runActive",
@@ -190,6 +191,7 @@ __STORE_DEFAULTS__
   runningByThreadId: {},
   chatFullAccessGrants: {},
   chatFullAccessPreviousMode: null,
+  draftEpoch: 0,
   queuedSettingsEpoch: 0,
   // The subset decoding on the local llama-server: the recount must not share it with a decode.
   localRunByThreadId: {},
@@ -285,7 +287,14 @@ __STORE_REDUCERS__
       mcpChatServerIds: undefined,
       mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
     })),
+  giveUpDraft: () => set((current: any) => ({ draftEpoch: current.draftEpoch + 1 })),
 };
+
+const isQueryDraftId = (id: string | null): boolean => id?.startsWith("query-") ?? false;
+const awaitsTemporaryCharacterChat = (): boolean => false;
+const NEW_CHAT_DRAFT_ID = "__new__";
+const composerDraftKey = (id: string): string => `chat-draft:${id}`;
+const keepDraftFiles = async (): Promise<void> => {};
 
 export const useChatRuntimeStore: any = {
   getState: () => ({ ...state, ...actions }),
@@ -399,6 +408,7 @@ const requestTemporaryPromptQueueStop = (): void => {
 };
 
 const auiFixture: any = {
+  threadListItem: () => ({ getState: () => ({ remoteId: undefined }) }),
   threads: () => ({
     switchToNewThread: async () => {
       world.switchedToNewThread += 1;
@@ -517,16 +527,18 @@ const renderedDeps: any[] = [];
 const newThreadSwitchStateRef: any = {
   // attempt mirrors the real ref: the effect reads `attempt + 1`, so omitting it makes
   // every attempt NaN and NaN !== NaN skips the deferred clear the switch armed.
-  current: { activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0, pendingSavedThreadIds: [] },
+  current: { activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0, plainDraft: null, pendingSavedThreadIds: [] },
 };
 
 export function leaveNewChatForSavedThread(): void {
   newThreadSwitchStateRef.current.activeNonce = null;
+  newThreadSwitchStateRef.current.savedShown = true;
   renderedDeps.length = 0;
 }
 
 export function markImplicitNewChatUsed(): void {
   newThreadSwitchStateRef.current.hasSwitched = true;
+  newThreadSwitchStateRef.current.plainDraft = state.draftEpoch;
 }
 
 export function renderNewChatSwitch(props: any): void {
@@ -548,6 +560,8 @@ export function renderNewChatSwitch(props: any): void {
   const loadedContextLength = state.loadedContextLength;
   const modelLoading = state.modelLoading;
   const runActive = Object.values(state.runningByThreadId ?? {}).some(Boolean);
+  const temporary = state.incognito;
+  const chatActive = props.chatActive ?? !paused;
   const scope: any = {
     aui,
     isLoading,
@@ -560,6 +574,7 @@ export function renderNewChatSwitch(props: any): void {
     loadedContextLength,
     modelLoading,
     runActive,
+    temporary,
   };
   const effects: any[] = [
 __EFFECTS__
@@ -922,7 +937,7 @@ def test_a_backgrounded_new_chat_view_neither_opens_a_thread_nor_prices_one():
 
 
 def test_a_staged_attachment_is_cleared_only_when_the_switch_moves_on():
-    """switchToNewThread() reuses the composer, so an unsent attachment must not follow the user."""
+    """switchToNewThread() reuses the composer: New chat keeps its unsent text and files, a project starts clean."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -944,12 +959,21 @@ def test_a_staged_attachment_is_cleared_only_when_the_switch_moves_on():
               cleared: world.clearedAttachments,
             }};
 
-            // New Chat, or the next project's landing: a different nonce.
+            // New Chat again: a different nonce, the same draft.
             renderNewChatSwitch({{ isLoading: false, nonce: "n2" }});
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            const newChat = {{
+              switched: world.switchedToNewThread,
+              cleared: world.clearedAttachments,
+            }};
+
+            // A project's landing.
+            renderNewChatSwitch({{ isLoading: false, nonce: "n3", projectId: "p1" }});
             await new Promise((resolve) => setTimeout(resolve, 30));
             console.log(JSON.stringify({{
               first,
               again,
+              newChat,
               switched: world.switchedToNewThread,
               cleared: world.clearedAttachments,
             }}));
@@ -964,11 +988,18 @@ def test_a_staged_attachment_is_cleared_only_when_the_switch_moves_on():
         "switched": 1,
         "cleared": 0,
     }, "a re-render at the same nonce must not switch or clear again"
-    assert out["switched"] == 2
-    assert out["cleared"] == 1, "moving to another nonce must not carry the attachment"
+    assert out["newChat"] == {
+        "switched": 2,
+        "cleared": 0,
+    }, "New Chat keeps the attachment, as it keeps the text"
+    assert out["switched"] == 3
+    assert out["cleared"] == 1, "moving into a project must not carry the attachment"
 
 
-def test_the_first_nonce_switch_clears_an_implicit_new_chat_attachment():
+@pytest.mark.parametrize(("project", "cleared"), [("undefined", 0), ('"p1"', 1)])
+def test_the_first_nonce_switch_keeps_an_implicit_new_chat_attachment_out_of_projects(
+    project, cleared
+):
     out = _run(
         textwrap.dedent(
             f"""
@@ -976,7 +1007,7 @@ def test_the_first_nonce_switch_clears_an_implicit_new_chat_attachment():
             import {{ markImplicitNewChatUsed, renderNewChatSwitch, seed, world }} from "./harness.ts";
             {LOADED_MODEL}
             markImplicitNewChatUsed();
-            renderNewChatSwitch({{ isLoading: false, nonce: "n1" }});
+            renderNewChatSwitch({{ isLoading: false, nonce: "n1", projectId: {project} }});
             await new Promise((resolve) => setTimeout(resolve, 30));
             console.log(JSON.stringify({{
               switched: world.switchedToNewThread,
@@ -986,7 +1017,7 @@ def test_the_first_nonce_switch_clears_an_implicit_new_chat_attachment():
         )
     )
     assert out["switched"] == 1
-    assert out["cleared"] == 1, "a staged implicit-chat attachment must not follow the nonce"
+    assert out["cleared"] == cleared
 
 
 def test_back_to_the_same_new_chat_nonce_switches_after_a_saved_thread():

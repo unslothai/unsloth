@@ -203,8 +203,10 @@ def _b64(size, seed = 0):
 
 
 @pytest.mark.parametrize("size", [(1200, 900), (900, 1600), (2400, 400), (1344, 768)])
-def test_keyframes_without_a_size_keep_the_reference_canvas(size):
+def test_keyframes_without_a_size_keep_the_reference_canvas_when_switched_off(size, monkeypatch):
     from core.inference.video import VideoBackend
+
+    monkeypatch.setenv("UNSLOTH_H3_START_SHAPE", "0")
     from core.inference.video_minimax_h3 import H3_ANCHOR_FIRST, H3_ANCHOR_LAST, fit_h3_keyframe
 
     h3 = detect_video_family("", override = "minimax-h3")
@@ -262,7 +264,7 @@ def test_status_reports_the_page_default_only_when_it_is_a_preset(monkeypatch):
 
 @pytest.mark.parametrize(
     "source, canvas, box",
-    [((1, 256), (None, None), (0, 127, 1, 129)), ((256, 1), (480, 864), (127, 0, 129, 1))],
+    [((1, 256), (1344, 768), (0, 127, 1, 129)), ((256, 1), (480, 864), (127, 0, 129, 1))],
 )
 def test_h3_last_frame_keeps_the_central_pair_for_a_subpixel_crop(monkeypatch, source, canvas, box):
     from core.inference.video import VideoBackend

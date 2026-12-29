@@ -14,10 +14,11 @@ import torch
 
 def _mem_get_info() -> tuple[int, int]:
     try:
+        from core.inference.diffusion_memory import credit_page_cache
         from utils.hardware import trusted_mem_get_info
     except ImportError:
         return torch.cuda.mem_get_info()
-    return trusted_mem_get_info()
+    return credit_page_cache(*trusted_mem_get_info())
 
 
 GIB = 1 << 30

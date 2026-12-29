@@ -237,6 +237,11 @@ from utils.current_date_prompt_settings import (
     get_current_date_prompt_enabled,
     set_current_date_prompt_enabled,
 )
+from utils.network_firewall import (
+    add_site as add_network_firewall_site_to,
+    get_network_firewall,
+    set_network_firewall,
+)
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
     get_trusted_tool_folders,
@@ -283,7 +288,11 @@ from utils.llama_cpp_path_settings import (
 from utils.media_generation_preset_settings import (
     delete_media_generation_preset,
     get_media_generation_preset_settings,
+    get_image_examples,
+    get_media_model_settings,
     set_media_generation_preset_settings,
+    set_image_examples,
+    set_media_model_settings,
     upsert_media_generation_preset,
 )
 
@@ -707,6 +716,63 @@ def delete_custom_generation_preset(
         raise HTTPException(status_code = 422, detail = "Invalid preset name")
     delete_media_generation_preset(kind, name)
     return {"deleted": True}
+
+
+class MediaModelSettings(BaseModel):
+    """The steps, guidance and size a user keeps for one model."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    steps: int = Field(ge = 1, le = 100)
+    guidance: float = Field(ge = 0, le = 20)
+    width: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+    height: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+
+
+class MediaModelSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    kind: Literal["image", "video"]
+    model: str = Field(min_length = 1, max_length = 4096)
+    settings: Optional[MediaModelSettings] = None
+
+
+@_account_settings_router.get("/media-model-settings")
+def read_media_model_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, list]:
+    return get_media_model_settings()
+
+
+@_account_settings_router.put("/media-model-settings")
+def update_media_model_settings(
+    payload: MediaModelSettingsUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, list]:
+    settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None
+    return set_media_model_settings(payload.kind, payload.model, settings)
+
+
+class ImageExamplesUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    examples: dict[
+        Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")],
+        Optional[Literal["starred", "removed"]],
+    ] = Field(max_length = 100)
+
+
+@_account_settings_router.get("/image-examples")
+def read_image_examples(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, dict[str, str]]:
+    return {"examples": get_image_examples()}
+
+
+@_account_settings_router.put("/image-examples")
+def update_image_examples(
+    payload: ImageExamplesUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, dict[str, str]]:
+    return {"examples": set_image_examples(payload.examples)}
 
 
 class MultiModelPayload(BaseModel):
@@ -4629,6 +4695,43 @@ class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
 
 
+class NetworkFirewallPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    mode: Optional[Literal["open", "ask", "allowlist"]] = None
+    allowed_sites: Optional[list[StrictStr]] = None
+    blocked_sites: Optional[list[StrictStr]] = None
+
+
+class NetworkFirewallSitePayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    kind: Literal["allowed", "blocked"]
+    host: StrictStr = Field(min_length = 1, max_length = 253)
+
+
+class NetworkFirewallResponse(BaseModel):
+    mode: str
+    allowed_sites: list[str]
+    blocked_sites: list[str]
+    level: Literal["locked", "watched"]
+
+
+class NetworkConnection(BaseModel):
+    at: float
+    tool: str
+    host: str
+    port: int
+    verdict: str
+    sent: int
+    received: int
+    count: int
+
+
+class NetworkConnectionsResponse(BaseModel):
+    connections: list[NetworkConnection]
+
+
 class ChatMemoryPayload(BaseModel):
     enabled: Optional[StrictBool] = None
     text: Optional[StrictStr] = None
@@ -5078,6 +5181,96 @@ def update_trusted_tool_folders_setting(
         "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
     )
     return TrustedToolFoldersResponse(folders = folders)
+
+
+def _network_firewall_response(stored: dict) -> NetworkFirewallResponse:
+    from auth.policy import installation_has_managed_accounts
+    from core.inference import os_sandbox
+
+    # Managed accounts use environment-based routing, so report watched install-wide.
+    locked = not installation_has_managed_accounts() and os_sandbox.network_confinement_available()
+    return NetworkFirewallResponse(**stored, level = "locked" if locked else "watched")
+
+
+@_owner_settings_router.get("/network-firewall", response_model = NetworkFirewallResponse)
+def get_network_firewall_setting(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = get_network_firewall()
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            "Could not read the network settings.",
+            event = "settings.network_firewall_read_failed",
+            log = logger,
+        ) from exc
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.put("/network-firewall", response_model = NetworkFirewallResponse)
+def update_network_firewall_setting(
+    payload: NetworkFirewallPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = set_network_firewall(
+            mode = payload.mode,
+            allowed_sites = payload.allowed_sites,
+            blocked_sites = payload.blocked_sites,
+        )
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid network settings."),
+            event = "settings.update_network_firewall_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.network_firewall_updated subject=%s mode=%s allowed=%s blocked=%s",
+        current_subject,
+        stored["mode"],
+        len(stored["allowed_sites"]),
+        len(stored["blocked_sites"]),
+    )
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.post("/network-firewall/site", response_model = NetworkFirewallResponse)
+def add_network_firewall_site(
+    payload: NetworkFirewallSitePayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = add_network_firewall_site_to(f"{payload.kind}_sites", payload.host)
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid website."),
+            event = "settings.add_network_firewall_site_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.network_firewall_site_added subject=%s list=%s", current_subject, payload.kind
+    )
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.get(
+    "/network-firewall/connections", response_model = NetworkConnectionsResponse
+)
+def get_network_firewall_connections(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkConnectionsResponse:
+    from state.network_requests import recent_connections
+    return NetworkConnectionsResponse(connections = recent_connections())
 
 
 def _chat_memory_response() -> ChatMemoryResponse:
@@ -5770,6 +5963,7 @@ class ChatPrefsPayload(BaseModel):
     sendShortcut: Optional[Literal["enter", "mod-enter-multiline", "mod-enter"]] = None
     followUpBehavior: Optional[Literal["queue", "steer"]] = None
     confirmDeleteChats: Optional[bool] = None
+    confirmDeleteMessages: Optional[bool] = None
     alwaysDeleteChatFiles: Optional[bool] = None
     showResponseModel: Optional[bool] = None
     showLinkPreviews: Optional[bool] = None

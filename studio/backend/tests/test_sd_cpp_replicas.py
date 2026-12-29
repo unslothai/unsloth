@@ -277,6 +277,8 @@ def test_a_single_request_keeps_main_path_and_argv(monkeypatch, tmp_path):
 
 def test_a_replica_that_dies_mid_render_hands_the_request_to_another_server(monkeypatch, tmp_path):
     b, rig = _auto_load(monkeypatch, tmp_path)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     rig.fail_on[1] = RuntimeError(
         "sd-server connection lost during img_gen poll (process exited, code -9)"
     )
@@ -294,6 +296,7 @@ def test_a_replica_that_dies_mid_render_hands_the_request_to_another_server(monk
     replicas = b.status()["replicas"]
     assert replicas["failovers"] == 1 and replicas["servers"] == 1
     assert "failed a render" in replicas["cards"][1]["reason"]
+    assert forgotten == ["diffusion"]
     rig.gate.release(1)
     assert len(b.generate(prompt = "c", width = 256, height = 256, steps = 4, seed = 1)["images"]) == 1
 
@@ -532,6 +535,37 @@ def test_the_status_route_model_carries_the_replicas_block(monkeypatch, tmp_path
     assert DiffusionStatusResponse(**b.status()).replicas["cards"][1]["card"] == "cuda:1"
 
 
+def test_a_new_load_is_worth_it_once_a_lost_second_server_could_start(monkeypatch, tmp_path):
+    room = [100_000]
+    b, rig = _auto_load(monkeypatch, tmp_path, host_room = lambda: room[0])
+    pool = b._replicas
+    assert pool.lost_a_server() is False
+    room[0] = 1_000
+    _two_renders_on_one_card(b, rig)
+    assert b.status()["replicas"]["cards"][1]["status"] == "refused"
+    assert pool.lost_a_server() is False
+    room[0] = 100_000
+    assert pool.lost_a_server() is True
+    pool.lanes[0].status = "ready"
+    pool.lanes[0].server = types.SimpleNamespace(is_alive = lambda: True)
+    assert pool.lost_a_server() is False
+    pool.lanes[0].server = types.SimpleNamespace(is_alive = lambda: False)
+    assert pool.lost_a_server() is True
+    pool.lanes[0].server = None
+    b.unload()
+    assert pool.lost_a_server() is False
+
+
+def _two_renders_on_one_card(b, rig):
+    first = _start(b, "a")
+    rig.wait(lambda: len(rig.entered) == 1)
+    second = _start(b, "b")
+    rig.wait(lambda: b.status()["replicas"]["cards"][1]["status"] != "spawning")
+    rig.gate.release(2)
+    first.join(5), second.join(5)
+    assert first.error is None and second.error is None
+
+
 def _two_renders(b, rig):
     first = _start(b, "a")
     rig.wait(lambda: len(rig.entered) == 1)
@@ -604,7 +638,18 @@ def test_a_primary_restart_takes_the_replicas_down(monkeypatch, tmp_path):
     fresh = rig.factory("/x/sd-server")
     import dataclasses
 
-    b._hand_over_replacement(dataclasses.replace(b._state, server = fresh), fresh, old)
+    from core.inference import media_load_ids
+
+    def kept():
+        return media_load_ids.rejoin("diffusion", b, None, lambda *_: True)
+
+    media_load_ids.admitted("diffusion", b, "tab", None, key = "same settings")
+    b._hand_over_replacement(b._state, old, old, same_placement = True)
+    assert kept()
+    moved = dataclasses.replace(b._state, server = fresh)
+    b._hand_over_replacement(moved, fresh, old, slower = False)
+    assert not kept()  # one card is left of two
+    media_load_ids._reset_for_tests()
     assert b._replicas is None and "replicas" not in b.status()
     rig.wait(lambda: rig.servers[1].stopped and b._stopping_servers == 0)
 

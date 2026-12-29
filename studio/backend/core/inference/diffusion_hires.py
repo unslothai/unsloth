@@ -693,10 +693,11 @@ def run_hires(
     params = hires
     refine_steps = 0
     target = (width, height)
+    renders = None
     refine = False
 
     def _plan() -> None:
-        nonlocal params, refine_steps, target, refine
+        nonlocal params, refine_steps, target, renders, refine
         state = getattr(backend, "_state", None)
         if state is None:
             raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
@@ -708,14 +709,14 @@ def run_hires(
             )
         params = resolve_params(hires, fam.name)
         refine_steps = int(params.steps or base_steps)
-        target = hires_target_size(
-            width,
-            height,
-            params.scale,
+        renders = functools.partial(
+            hires_target_size,
+            scale = params.scale,
             multiple = int(getattr(fam, "dimension_multiple", 16) or 16),
             max_side = min(MAX_SIDE, int(getattr(fam, "max_output_side", MAX_SIDE) or MAX_SIDE)),
             max_pixels = int(getattr(fam, "max_output_pixels", 0) or 0) or None,
         )
+        target = renders(width, height)
         check_output_size(fam, *target)
         if upscalers.is_model_upscaler(params.upscaler) and not upscalers.spandrel_available():
             raise ValueError(
@@ -726,6 +727,10 @@ def run_hires(
     def _preflight(guard_kwargs: dict) -> None:
         if not refine:
             return
+        advice = guard_kwargs.get("advice")
+        if advice is not None:
+            # this check streams nothing, and the size the user sets is the base pass's
+            advice = replace(advice, streamable_mib = 0, entered = (width, height), renders = renders)
         try:
             raise_on_image_activation_shortfall(
                 **{
@@ -738,6 +743,7 @@ def run_hires(
                     "controlnet": False,
                     # the refine pass carries no reference images, so no reference K/V cache
                     "persistent_mib": 0,
+                    "advice": advice,
                 }
             )
         except ImageActivationShortfallError as exc:

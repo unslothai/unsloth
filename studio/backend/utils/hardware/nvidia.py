@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ctypes
 import functools
 import os
 import platform
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Optional
@@ -31,6 +33,11 @@ def _parse_smi_value(raw: str):
         return float(raw)
     except (ValueError, TypeError):
         return None
+
+
+def _is_npu(name: str) -> bool:
+    """RTX Spark's NPU is listed by nvidia-smi but is not a CUDA GPU."""
+    return name.casefold() == "nvidia npu"
 
 
 def _build_gpu_metrics(
@@ -116,7 +123,11 @@ def get_physical_gpu_count(gpu_rows_only: bool = False) -> Optional[int]:
         if result.returncode == 0 and result.stdout.strip():
             lines = result.stdout.strip().splitlines()
             if gpu_rows_only:
-                return sum(1 for line in lines if line.startswith("GPU "))
+                rows = [line for line in lines if line.startswith("GPU ")]
+                # Ids are 0..count-1, so only an NPU after the cards can be left out.
+                while rows and _is_npu(rows[-1].partition(": ")[2].partition(" (UUID")[0].strip()):
+                    rows.pop()
+                return len(rows)
             return len(lines)
         logger.warning(
             "nvidia-smi -L returned code %d; caller should fall back to torch",
@@ -287,7 +298,10 @@ def get_visible_gpu_utilization(
         # Max link gen: the current gen downshifts at idle.
         extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
-            result = run_smi(f"--query-gpu={fields}", "--format=csv,noheader,nounits", timeout = 5)
+            # The name comes last: it can hold commas.
+            result = run_smi(
+                f"--query-gpu={fields},name", "--format=csv,noheader,nounits", timeout = 5
+            )
             # Exit 9, 12, 15 mean the driver is down, so no base-query retry.
             if result.returncode in (0, 9, 12, 15):
                 break
@@ -312,7 +326,7 @@ def get_visible_gpu_utilization(
     gpu_rows: list[tuple[int, list[str]]] = []
     for line in result.stdout.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < (8 if includes_uuid else 7):
+        if len(parts) < (8 if includes_uuid else 7) or _is_npu(parts[-1]):
             continue
 
         try:
@@ -461,8 +475,37 @@ NVIDIA_SMI_ABSENT = object()
 _inventory_exit = threading.local()
 
 
+_CM_GETIDLIST_FILTER_PRESENT = 0x100
+_CR_BUFFER_SMALL = 0x1A
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+
+
+def _windows_has_no_nvidia_pci_device() -> bool:
+    # A PCI-only filter misses Hyper-V's PCIP devices. The registry also lists removed cards.
+    try:
+        cfgmgr = ctypes.WinDLL("cfgmgr32.dll", winmode = _LOAD_LIBRARY_SEARCH_SYSTEM32)
+        flags = _CM_GETIDLIST_FILTER_PRESENT
+        for _ in range(3):
+            size = ctypes.c_ulong()
+            if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), None, flags) != 0:
+                return False
+            buf = ctypes.create_unicode_buffer(size.value)
+            rc = cfgmgr.CM_Get_Device_ID_ListW(None, buf, size.value, flags)
+            if rc == _CR_BUFFER_SMALL:
+                continue
+            if rc != 0:
+                return False
+            ids = buf[:].upper()
+            return r"PCI\VEN_" in ids and "VEN_10DE" not in ids and "VEN_1414&DEV_008E" not in ids
+    except (AttributeError, OSError, ValueError) as e:
+        logger.debug("Device listing failed: %s", e)
+    return False
+
+
 def _query_gpu_inventory(caller: str) -> Any:
     """None means nvidia-smi could not answer, unlike an empty list."""
+    if platform.system() == "Windows" and _windows_has_no_nvidia_pci_device():
+        return NVIDIA_SMI_ABSENT
     try:
         result = run_smi(
             "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits", timeout = 10
@@ -488,8 +531,7 @@ def _query_gpu_inventory(caller: str) -> Any:
         except (ValueError, TypeError):
             continue
         name = parts[1] if len(parts) == 3 else ", ".join(parts[1:-1])
-        # RTX Spark's NPU is listed by nvidia-smi but is not a CUDA GPU.
-        if name.casefold() == "nvidia npu":
+        if _is_npu(name):
             continue
         # "[N/A]" memory is a missing metric, not a missing card: keep the row.
         mem_total_mb = _parse_smi_value(parts[-1])
@@ -575,7 +617,7 @@ def _fp8_tensorwise_backend_available() -> bool:
                     re.M,
                 )
                 return bool(match and "tensorwise" in match.group(1))
-    except Exception:  # noqa: BLE001 -- unknown counts as absent
+    except Exception:  # unknown counts as absent
         pass
     return False
 
@@ -768,7 +810,7 @@ def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
 def cuda_memory_by_ordinal(count: int) -> dict[int, tuple[int, int]]:
     try:
         memory = get_cuda_memory()
-    except Exception as e:  # noqa: BLE001 - torch can still answer
+    except Exception as e:  # torch can still answer
         logger.debug("CUDA memory child failed: %s", e)
         return {}
     if memory is None or len(memory) != count:
@@ -781,6 +823,59 @@ def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
     if memory is None:
         return None
     return [None if card is None else card[0] // (1024 * 1024) for card in memory]
+
+
+_WDDM_COUNTS_OTHERS_ENV = "UNSLOTH_WDDM_CUDA_COUNTS_OTHERS"
+_nvml_lock = threading.Lock()
+_nvml_cards: dict[str, Any] = {}
+
+
+class _NvmlMemory(ctypes.Structure):
+    # nvmlMemory_t (v1) field order.
+    _fields_ = [(name, ctypes.c_ulonglong) for name in ("total", "free", "used")]
+
+
+def nvml_card(uuid: str) -> Any:
+    """(library, handle) for a card, opened once; None when NVML does not know it."""
+    with _nvml_lock:
+        if uuid not in _nvml_cards:
+            _nvml_cards[uuid] = None
+            if sys.platform == "win32":
+                root = os.environ.get("SystemRoot", r"C:\Windows")
+                lib = ctypes.CDLL(os.path.join(root, "System32", "nvml.dll"))
+            else:
+                lib = ctypes.CDLL("libnvidia-ml.so.1")
+            handle = ctypes.c_void_p()
+            if (
+                lib.nvmlInit_v2() == 0
+                and lib.nvmlDeviceGetHandleByUUID(uuid.encode(), ctypes.byref(handle)) == 0
+            ):
+                _nvml_cards[uuid] = (lib, handle)
+        return _nvml_cards[uuid]
+
+
+def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
+    """Free bytes on the whole card under WDDM (Windows, WSL2), where cuMemGetInfo misses other processes."""
+    from utils.paths.path_utils import _is_wsl
+
+    if not uuid or not (sys.platform == "win32" or _is_wsl()):
+        return None
+    if os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    try:
+        card = nvml_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
+        if card is None:
+            return None
+        lib, handle = card
+        memory = _NvmlMemory()
+        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(memory)) != 0:
+            return None
+    except Exception as exc:  # noqa: BLE001 - no NVML: CUDA's own reading stands
+        logger.debug("NVML free memory probe failed: %s", exc)
+        return None
+    if abs(int(memory.total) - total_bytes) > max(total_bytes // 10, 1024**3):
+        return None
+    return int(memory.free)
 
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0

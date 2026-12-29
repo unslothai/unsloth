@@ -47,6 +47,18 @@ def test_chat_only_numpy_loads_on_windows_arm64(python):
     assert _pins("no-torch-runtime.txt", "numpy", "win32", "ARM64", python) == ["==2.5.5"]
 
 
+@pytest.mark.parametrize(
+    "machine, python, pins",
+    [
+        ("ARM64", "3.13", [">=17.0.0", "==19.1.0"]),
+        ("ARM64", "3.11", [">=17.0.0"]),  # 19.1.0 needs Python 3.12
+        ("AMD64", "3.13", ["<16"]),
+    ],
+)
+def test_pyav_on_windows_arm64_is_one_that_loads(machine, python, pins):
+    assert _pins("single-env/constraints.txt", "av", "win32", machine, python) == pins
+
+
 WINDOWS = [
     {
         "sys_platform": "win32",
@@ -122,7 +134,7 @@ def test_pip_limits_are_the_versions_of_studio(env):
 )
 @pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
 def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
-    """Up to 2026.8.22, `unsloth.exe` loads PyYAML, which can block replacing it."""
+    """Up to 2026.8.22, `unsloth.exe` loads PyYAML, which can block an update."""
     allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
     assert allowed.contains("6.0.3")
     assert allowed.contains("6.0.5")

@@ -17,8 +17,10 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Callable
 
+from utils.code_integrity import smart_app_control_is_on
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
@@ -784,6 +786,24 @@ def package_installs_offline_env() -> bool:
     )
 
 
+def _use_signed_copies(python_executable: str, wheel_url: str) -> None:
+    """Before the caller tries the new package: Smart App Control can refuse its unsigned library."""
+    if not smart_app_control_is_on():
+        return
+    client = Path(__file__).resolve().parents[3] / "unsloth" / "_windows_signed_files.py"
+    package = urllib.parse.unquote(wheel_url).rsplit("/", 1)[-1].partition("-")[0]
+    try:
+        subprocess.run(
+            [python_executable, "-I", str(client), package],
+            env = utf8_child_env(child_env_without_native_path_secret()),
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except OSError:
+        pass
+
+
 def install_wheel(
     wheel_url: str,
     *,
@@ -827,6 +847,7 @@ def install_wheel(
                 shutil.rmtree(config_dir, ignore_errors = True)
         attempts.append(("uv", result))
         if result.returncode == 0:
+            _use_signed_copies(python_executable, wheel_url)
             return attempts
         # uv refused the network under UV_OFFLINE; pip has no such switch.
         if uv_offline():
@@ -846,6 +867,8 @@ def install_wheel(
         env = utf8_child_env(child_env_without_native_path_secret()),
     )
     attempts.append(("pip", result))
+    if result.returncode == 0:
+        _use_signed_copies(python_executable, wheel_url)
     return attempts
 
 

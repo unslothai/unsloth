@@ -104,3 +104,88 @@ export function recipeModelReloadNote(recipe: RecipeBuild, what: "image" | "clip
   const file = recipe.model_kind === "gguf" && recipe.gguf_filename ? `${recipe.gguf_filename} is not loaded. ` : "";
   return `${file}Load it from the model picker to reproduce this ${what}; the restored precision applies to that load.`;
 }
+
+export interface PrecisionChoice<T, E> {
+  transformerQuant: T;
+  textEncoderQuant: E;
+}
+
+export interface RestoredPrecision<T, E> {
+  recipe: RecipeBuild;
+  set: PrecisionChoice<T, E>;
+  before: PrecisionChoice<T, E>;
+  /** Selects changed since the restore, even if set back to the restored value. */
+  chosen?: PrecisionChoice<boolean, boolean>;
+}
+
+function changedSinceRestore<T, E>(now: PrecisionChoice<T, E>, { set, chosen }: RestoredPrecision<T, E>): PrecisionChoice<boolean, boolean> {
+  return {
+    transformerQuant: chosen?.transformerQuant || now.transformerQuant !== set.transformerQuant,
+    textEncoderQuant: chosen?.textEncoderQuant || now.textEncoderQuant !== set.textEncoderQuant,
+  };
+}
+
+export function withChosen<T, E>(now: PrecisionChoice<T, E>, restored: RestoredPrecision<T, E>): RestoredPrecision<T, E> {
+  const chosen = changedSinceRestore(now, restored);
+  const known = restored.chosen;
+  const same = chosen.transformerQuant === !!known?.transformerQuant && chosen.textEncoderQuant === !!known?.textEncoderQuant;
+  return same ? restored : { ...restored, chosen };
+}
+
+export function precisionBeforeRestore<T, E>(
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E> | null,
+): PrecisionChoice<T, E> {
+  if (!restored) return now;
+  const chosen = changedSinceRestore(now, restored);
+  return {
+    transformerQuant: chosen.transformerQuant ? now.transformerQuant : restored.before.transformerQuant,
+    textEncoderQuant: chosen.textEncoderQuant ? now.textEncoderQuant : restored.before.textEncoderQuant,
+  };
+}
+
+export function restorePrecision<T, E>(
+  recipe: RecipeBuild,
+  made: PrecisionChoice<T | null, E | null>,
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E> | null,
+): RestoredPrecision<T, E> {
+  const before = precisionBeforeRestore(now, restored);
+  return {
+    recipe,
+    set: {
+      transformerQuant: made.transformerQuant ?? before.transformerQuant,
+      textEncoderQuant: made.textEncoderQuant ?? before.textEncoderQuant,
+    },
+    before,
+  };
+}
+
+export function reseedRestored<T, E>(
+  record: PrecisionChoice<T | null, E | null>,
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E>,
+): { now: PrecisionChoice<T, E>; restored: RestoredPrecision<T, E> } {
+  const { before } = restored;
+  const chosen = changedSinceRestore(now, restored);
+  const transformerQuant = record.transformerQuant ?? before.transformerQuant;
+  const textEncoderQuant = record.textEncoderQuant ?? before.textEncoderQuant;
+  return {
+    now: {
+      transformerQuant: chosen.transformerQuant ? (record.transformerQuant ?? now.transformerQuant) : now.transformerQuant,
+      textEncoderQuant: chosen.textEncoderQuant ? (record.textEncoderQuant ?? now.textEncoderQuant) : now.textEncoderQuant,
+    },
+    restored: { ...restored, before: { transformerQuant, textEncoderQuant } },
+  };
+}
+
+export function precisionForLoad<T, E>(
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E> | null,
+  id: string,
+  filename?: string | null,
+  loadId?: string | null,
+): PrecisionChoice<T, E> {
+  if (!restored || pickRunsRecipe(restored.recipe, id, filename, loadId)) return now;
+  return precisionBeforeRestore(now, restored);
+}

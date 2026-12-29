@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _CT_PY = _BACKEND / "cloudflare_tunnel.py"
@@ -554,7 +555,7 @@ def test_wait_for_dns_delays_first_query(monkeypatch):
         return _FakeResponse(b'{"Status":0,"Answer":[{"data":"104.16.0.1"}]}')
 
     _patch_urlopen(monkeypatch, handler)
-    monkeypatch.setattr(ct.time, "sleep", lambda s: order.append(("sleep", s)))
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(lambda s: order.append(("sleep", s))))
     ct._wait_for_dns("words.trycloudflare.com", ct.time.monotonic() + 30)
     assert ct._DNS_INITIAL_GRACE >= 1.0
     assert order[0] == ("sleep", ct._DNS_INITIAL_GRACE)
@@ -571,7 +572,9 @@ def test_wait_for_dns_is_capped_below_the_probe_deadline(monkeypatch):
 
     _patch_urlopen(monkeypatch, handler)
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     ct._wait_for_dns("words.trycloudflare.com", 300.0)
     assert calls
     assert clock[0] <= ct._DNS_WAIT_MAX + ct._DNS_POLL_DELAY
@@ -815,7 +818,9 @@ def test_edge_verification_stops_at_the_deadline_mid_pass(monkeypatch):
     monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1", "104.16.0.2"])
     monkeypatch.setattr(ct, "_probe_edge", probe)
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     assert ct._verify_through_edge("words.trycloudflare.com", 3.0) is False
     assert timeouts == [3.0]
 
@@ -825,7 +830,9 @@ def test_edge_verification_leaves_the_fallback_room_in_the_deadline(monkeypatch)
     monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1"])
     monkeypatch.setattr(ct, "_probe_edge", lambda *_a: False)
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     assert ct._verify_through_edge("words.trycloudflare.com", 300.0) is False
     assert clock[0] <= ct._EDGE_WAIT_MAX + ct._EDGE_PROBE_RETRY_DELAY
     left = ct._PUBLIC_PROBE_TIMEOUT - ct._EDGE_WAIT_MAX - ct._DNS_WAIT_MAX
@@ -853,7 +860,9 @@ def test_edge_that_starts_serving_35s_after_registration_verifies(monkeypatch):
         monkeypatch, lambda req: (_ for _ in ()).throw(OSError("Name or service not known"))
     )
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     assert ct.verify_public_url("https://words.trycloudflare.com") is True
 
 
@@ -1757,7 +1766,7 @@ def test_download_does_not_retry_a_permanent_4xx(monkeypatch, tmp_path):
         raise urllib.error.HTTPError(req.full_url, 404, "Not Found", None, None)
 
     monkeypatch.setattr(urllib.request, "urlopen", missing)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
     assert slept == []
@@ -1820,7 +1829,7 @@ def test_download_does_not_retry_an_unresolvable_host(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(urllib.request, "urlopen", offline)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
     assert slept == []
@@ -1867,7 +1876,7 @@ def test_download_does_not_retry_a_chain_it_cannot_verify(monkeypatch, tmp_path)
         )
 
     monkeypatch.setattr(urllib.request, "urlopen", unverifiable)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
     assert slept == []
@@ -1905,7 +1914,7 @@ def test_download_does_not_retry_an_unwritable_cache(monkeypatch, tmp_path):
 
     slept = []
     opened = []
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: opened.append(1))
 
     # Raised rather than chmod'd: a read-only directory still accepts writes on Windows.
@@ -1955,7 +1964,7 @@ def test_download_does_not_retry_a_disk_that_fills_mid_transfer(monkeypatch, tmp
                 self._no_space()
 
     monkeypatch.setattr(urllib.request, "urlopen", responding)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", lambda **k: _FullDisk())
     if fails_on == "publish":
 
@@ -2023,7 +2032,7 @@ def test_download_does_not_retry_when_a_reset_unwinds_into_a_full_disk(monkeypat
         return _Reset()
 
     monkeypatch.setattr(urllib.request, "urlopen", responding)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", lambda **k: _FullOnClose())
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
@@ -2035,7 +2044,9 @@ def test_download_retries_share_one_deadline(monkeypatch, tmp_path):
 
     clock = [1000.0]
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     timeouts = []
 
     def stalls_then_resets(req, timeout = None):
@@ -2056,7 +2067,9 @@ def test_download_later_attempts_get_only_the_remaining_time(monkeypatch, tmp_pa
 
     clock = [1000.0]
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     timeouts = []
 
     def quick_resets(req, timeout = None):
@@ -2125,7 +2138,9 @@ def test_verify_public_url_logs_why_it_failed(monkeypatch, caplog):
     monkeypatch.setattr(ct, "_probe_edge", probe)
     monkeypatch.setattr(ct, "_wait_for_dns", lambda *a, **kw: None)
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     _patch_urlopen(monkeypatch, handler)
     with caplog.at_level(logging.WARNING, logger = ct.__name__):
         assert ct.verify_public_url("https://words.trycloudflare.com", timeout = 3) is False

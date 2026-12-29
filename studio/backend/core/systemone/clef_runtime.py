@@ -59,6 +59,7 @@ def _load(folder: str):
     import torch
 
     from core.import_guards import ensure_real_packages
+    from core.inference.diffusion_memory import cuda_mem_get_info
 
     _fast_paths(folder)
     ensure_real_packages("unsloth_zoo", "unsloth")
@@ -66,7 +67,7 @@ def _load(folder: str):
 
     if not torch.cuda.is_available():
         raise ClefWorkerError("Clef needs an NVIDIA GPU; this machine has none torch can use.")
-    free, _ = torch.cuda.mem_get_info()
+    free, _ = cuda_mem_get_info()
     path = Path(folder)
     if (path / "config.json").is_file():
         load_in_4bit = free < _weight_bytes(path) * _BF16_HEADROOM

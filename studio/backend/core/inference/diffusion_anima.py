@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
-from .stop_pacing import StopRequested
+from .stop_pacing import StopRequested, quiet_modular_stop
 
 logger = get_logger(__name__)
 
@@ -418,6 +418,7 @@ class _AnimaPipelineMixin:
         import diffusers
 
         if self._modular is None:
+            quiet_modular_stop(_AnimaInterrupted)
             self._modular = getattr(diffusers, ANIMA_BLOCKS)().init_pipeline()
             try:
                 _bridge_row_steps(self._modular)

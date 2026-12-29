@@ -10,14 +10,14 @@ UNSPACED_OR_SELECTOR = re.compile(
 )
 
 # rag_db.CJK also includes Hangul, which uses word spaces.
-_KANA_OR_HAN = re.compile(
+KANA_OR_HAN = re.compile(
     "[\u3005-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003347f]"
 )
 
 
 def _in_spaced_word(char: str) -> bool:
     return unicodedata.category(char)[0] in "LMN" and not (
-        _KANA_OR_HAN.match(char) or UNSPACED_OR_SELECTOR.match(char)
+        KANA_OR_HAN.match(char) or UNSPACED_OR_SELECTOR.match(char)
     )
 
 

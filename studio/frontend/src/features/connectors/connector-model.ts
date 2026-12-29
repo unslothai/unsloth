@@ -98,7 +98,7 @@ export function signInKeyFor(
 
 export type ConnectorView =
   | { kind: "list" }
-  | { kind: "connect"; entryId: string | null; editId?: string; anotherOf?: string; local?: boolean }
+  | { kind: "connect"; entryId: string | null; editId?: string; anotherOf?: string; local?: boolean; name?: string }
   | { kind: "settings"; serverId: string }
   | { kind: "detail"; serverId: string; fromGoogle?: boolean }
   | { kind: "google" };
@@ -109,6 +109,10 @@ export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
     return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null) && (a.anotherOf ?? null) === (b.anotherOf ?? null);
   }
   return a.kind === b.kind;
+}
+
+export function inPopup(view: ConnectorView): boolean {
+  return view.kind === "connect" && !view.entryId && !view.editId && !view.anotherOf;
 }
 
 // "mcp.example.com/mcp" is what people paste; only a bare host gets a scheme, never a command or another scheme.

@@ -99,6 +99,9 @@ _RENAME = {
     "_audio_resample_filter": "_resample_filter",
     "_audio_head": "_head",
     "_audio_refuse_playlist": "refuse_playlist",
+    "_audio_sound_track": "sound_track",
+    "_audio_readable": "readable",
+    "_UNREADABLE_SOUND": "UNREADABLE_SOUND",
     "_AUDIO_HEAD_BYTES": "_HEAD_BYTES",
     "_AUDIO_PLAYLIST_MARKS": "_PLAYLIST_MARKS",
     "ValueError": "PlaylistRefused",
@@ -132,6 +135,8 @@ def _normalized(path: Path, name: str, rename: dict) -> str:
         ("_audio_resample", "_resample", "datasets/audio_decode.py"),
         ("_audio_resample_filter", "_resample_filter", "datasets/audio_decode.py"),
         ("_audio_av_open", "_av_open", "datasets/audio_decode.py"),
+        ("_audio_sound_track", "sound_track", "media_tracks.py"),
+        ("_audio_readable", "readable", "media_tracks.py"),
         ("_audio_head", "_head", "media_playlist.py"),
         ("_audio_refuse_playlist", "refuse_playlist", "media_playlist.py"),
     ],
@@ -143,4 +148,6 @@ def test_the_library_and_studio_decoders_do_not_drift(library, studio, file):
     rename = dict(_RENAME)
     if not library.endswith("refuse_playlist"):
         del rename["ValueError"]
+    if library == "_audio_sound_track":
+        rename["ValueError"] = "UnreadableTrack"
     assert _normalized(_LIBRARY, library, rename) == _normalized(_STUDIO / file, studio, {})

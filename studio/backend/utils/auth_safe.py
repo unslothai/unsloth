@@ -7,6 +7,25 @@ import urllib.parse
 import urllib.request
 
 
+class CurrentProxyHandler(urllib.request.ProxyHandler):
+    def __init__(self):
+        super().__init__({})
+
+    def _open(self, req):
+        proxies = urllib.request.getproxies()
+        proxy = proxies.get(req.type)
+        if not proxy:
+            return None
+        if req.host.startswith("["):
+            # urllib checks [address]:port, while HTTPX needs bare IPv6 in NO_PROXY.
+            host = urllib.parse.urlsplit(req.full_url).hostname
+            if any(host == item.strip().lower() for item in proxies.get("no", "").split(",")):
+                return None
+        return self.proxy_open(req, proxy, req.type)
+
+    http_open = https_open = _open
+
+
 class AuthSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     @staticmethod
     def _origin(url):
@@ -33,4 +52,5 @@ class AuthSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def auth_safe_open(req, timeout):
-    return urllib.request.build_opener(AuthSafeRedirectHandler()).open(req, timeout = timeout)
+    opener = urllib.request.build_opener(CurrentProxyHandler(), AuthSafeRedirectHandler())
+    return opener.open(req, timeout = timeout)

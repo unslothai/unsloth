@@ -15,19 +15,12 @@ import { type ReactNode, createContext, useContext, useMemo } from "react";
 import { type NumberedPassage, supportingSentence } from "./citation-refs";
 import {
   type Citation,
+  type MessageParts,
   citationLabel,
   citationsByNumber,
   isPassage,
   numberedCitations,
 } from "./citation-utils";
-
-const SEARCH_TOOL = "search_knowledge_base";
-
-type MessageParts = readonly {
-  type: string;
-  toolName?: string;
-  result?: unknown;
-}[];
 
 export type MessageCitations = {
   numbers: number[];
@@ -47,7 +40,7 @@ export function useMessageCitations(
       ? (message.parts as MessageParts)
           .map((part, i) =>
             part.type === "tool-call" &&
-            part.toolName === SEARCH_TOOL &&
+            part.toolName === "search_knowledge_base" &&
             part.result != null
               ? i
               : "",

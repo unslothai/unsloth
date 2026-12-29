@@ -3,6 +3,7 @@
 
 import type { ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react";
 
+import { withoutClaudeSteps } from "../claude-steps";
 import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import {
@@ -36,6 +37,16 @@ export function isSavedHistoryReconciliationSuperseded(
   generation: number,
 ): boolean {
   return refreshGenerations.get(threadId) !== generation;
+}
+
+// Written together when a reply ends; checkpoints of a running one have no timing.
+const REPLY_STATISTICS = ["timing", "serverTimings", "contextUsage", "responseDetails", "stopReason"];
+
+function savedReplyStatistics(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!metadata?.timing || readIncompleteInfo({ custom: metadata })?.reason === "cancelled") return {};
+  return Object.fromEntries(
+    REPLY_STATISTICS.flatMap((key) => (metadata[key] === undefined ? [] : [[key, metadata[key]]])),
+  );
 }
 
 function contentProjectionKey(content: unknown): string {
@@ -146,14 +157,23 @@ export function reconcileOrdinarySavedMessagesInExport(
 
     changed = true;
     const savedReplay = stored.metadata?.geminiContinuationReplay;
+    const savedSteps = stored.metadata?.claudeSteps;
+    const statistics = savedReplyStatistics(stored.metadata);
     const nextCustom = {
       ...custom,
+      ...statistics,
       ...(statusChanged && { incomplete: incomplete ?? undefined }),
       ...(edited && { revision: storedRevision }),
+      ...(edited && savedSteps !== undefined && { claudeSteps: savedSteps }),
       ...(edited && savedReplay !== undefined && { geminiContinuationReplay: savedReplay }),
     };
     const status = restoredAssistantStatus({ custom: nextCustom });
-    const metadata = { ...item.message.metadata, custom: nextCustom };
+    const nextMetadata = {
+      ...item.message.metadata,
+      custom: nextCustom,
+      ...(statistics.timing ? { timing: statistics.timing } : {}),
+    };
+    const metadata = edited && savedSteps === undefined ? withoutClaudeSteps(nextMetadata) : nextMetadata;
     return {
       ...item,
       message: {
@@ -305,7 +325,7 @@ export function reconcileOrdinarySavedMessagesInView(
     // A read begun mid-run predates its final save; the idle-gated watcher re-reads after.
     runningAtRead?: boolean;
   },
-): boolean {
+): boolean | undefined {
   if (options.runningAtRead || view.threadListItem().getState().remoteId !== threadId) {
     return false;
   }
@@ -353,7 +373,7 @@ export function reconcileOrdinarySavedMessagesInView(
     thread.import(regrown ?? topology ?? extended ?? patched);
     return true;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -369,13 +389,17 @@ export function subscribeThreadSwitchRecovery(
   },
   ownsThread: (threadId: string) => boolean,
   recover: () => void,
+  isLoading: () => boolean,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsubscribe = store.subscribe((state, prev) => {
     const next = state.activeThreadId;
     if (!next || next === prev.activeThreadId || !ownsThread(next)) return;
     clearTimeout(timer);
-    timer = setTimeout(recover, 0);
+    timer = setTimeout(() => {
+      // Initial history load already reads messages after checking for active runs.
+      if (!isLoading()) recover();
+    }, 0);
   });
   return () => {
     clearTimeout(timer);

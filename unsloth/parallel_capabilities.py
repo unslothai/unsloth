@@ -2884,7 +2884,7 @@ def _expert_lora(model) -> bool:
 
 
 def _dora(model, peft_config = None) -> bool:
-    """DoRA on a decoder layer, attached or in a config not attached yet (SFTTrainer(peft_config = ...))."""
+    """DoRA on a decoder layer, attached or in a config not attached yet (GKDTrainer(peft_config = ...))."""
     if getattr(peft_config, "use_dora", False):
         return True
     names = getattr(model, "named_parameters", None)
@@ -2894,7 +2894,7 @@ def _dora(model, peft_config = None) -> bool:
 
 
 def _pending_expert_lora(model, peft_config) -> bool:
-    """A LoraConfig not attached yet (SFTTrainer(peft_config = ...)) that will put adapters on the experts."""
+    """A LoraConfig not attached yet (GKDTrainer(peft_config = ...)) that will put adapters on the experts."""
     if peft_config is None or model is None or isinstance(model, str):
         return False
     if getattr(peft_config, "target_parameters", None):
@@ -2976,7 +2976,7 @@ def query_from(
     family, hybrid, multimodal, windowed = _model_traits(model)
     mode = _mode(model)
     if peft_config is not None and mode == "full":
-        mode = "lora"  # SFTTrainer(peft_config = ...) attaches the adapters inside its __init__
+        mode = "lora"  # GKDTrainer and older DPOTrainers attach the adapters inside their __init__
     moe, _ = _moe(model)
     router_aux_loss = _aux_loss_on(model, args, _trainer_kind(trainer_cls))
     packing = bool(getattr(args, "packing", False) or getattr(args, "padding_free", False))

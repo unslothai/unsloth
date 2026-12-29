@@ -286,7 +286,7 @@ def install(
             )
             if target.exists():
                 shutil.rmtree(target)
-            os.replace(payload, target)
+            core.replace_with_retry(payload, target)
     binary = installed_lemond(root, pins)
     if binary is None:
         raise RuntimeError(f"Lemonade install at {target} did not verify.")
@@ -350,7 +350,7 @@ def _install_flm_direct(
             )
             if target.exists():
                 shutil.rmtree(target)
-            os.replace(payload, target)
+            core.replace_with_retry(payload, target)
     host = installed_flm_host(root, pins)
     if host is None:
         raise RuntimeError(f"FastFlowLM install at {target} did not verify.")

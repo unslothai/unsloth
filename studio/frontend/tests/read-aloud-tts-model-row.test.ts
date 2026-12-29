@@ -33,7 +33,7 @@ test("the row lands on the TTS selector, not the mode Audio was left in", () => 
   );
   assert.match(
     audioSource,
-    /if \(!transitionWorkflow\(action\.workflow\)\) return;\s*lastSyncedWorkflow\.current = action\.workflow;[\s\S]{0,120}?void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: action\.workflow \},\s*replace: true,\s*\}\);/,
+    /if \(!openAddress\(action\.workflow, undefined, asLeft\)\) return;\s*lastSyncedWorkflow\.current = action\.workflow;[\s\S]{0,120}?void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: action\.workflow \},\s*replace: true,\s*\}\);/,
   );
   assert.match(audioSource, /\}, \[\s*active,\s*busy,/);
 });

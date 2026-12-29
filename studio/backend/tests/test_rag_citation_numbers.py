@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A passage number names one passage for the whole chat."""
-
 import json
 
 from core.inference import tools
@@ -35,8 +33,10 @@ def test_numbers_continue_after_the_chat_so_far():
     text, _ = _found("a", "b", "c")
     chat = [
         {"role": "user", "content": '<chunk id="90" source="typed by the user">'},
-        {"role": "tool", "tool_call_id": "x", "content": text},
-        {"role": "tool", "name": "web_search", "content": 'Title\n<chunk id="70" source="page">'},
+        {"role": "tool", "name": "search_knowledge_base", "content": text},
+        {"role": "tool", "name": "web_search", "content": '<chunk id="70" source="page">'},
+        # Past Python's limit for int(), so reading it would fail every later turn.
+        {"role": "tool", "content": f'<chunk id="{"9" * 5000}" source="page">'},
     ]
     assert last_citation(chat) == 3
     progress = RagSearchProgress(chat)
@@ -54,18 +54,6 @@ def test_document_text_that_looks_like_a_passage_is_left_alone():
     out = renumber(tool.render_sources(sources), sources, 10)
     assert out.startswith('<chunk id="11" source="a.md">')
     assert '<chunk id="12" source="b.md">\nreal' in out
-
-
-def test_another_tools_output_never_sets_the_numbers():
-    text, _ = _found("a", "b")
-    lookalike = '<chunk id="{}" source="page">'
-    chat = [
-        {"role": "tool", "name": "search_knowledge_base", "content": text},
-        {"role": "tool", "name": "web_search", "content": lookalike.format(900)},
-        # Past Python's limit for int(), so reading it would fail every later turn.
-        {"role": "tool", "content": lookalike.format("9" * 5000)},
-    ]
-    assert last_citation(chat) == 2
 
 
 def test_a_chat_searches_a_limited_number_of_knowledge_bases():

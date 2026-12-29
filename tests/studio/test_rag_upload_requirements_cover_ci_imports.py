@@ -72,6 +72,8 @@ _DISTRIBUTIONS = {
     "bs4": "beautifulsoup4",
     "docx": "python-docx",
     "fitz": "pymupdf",
+    "jwt": "pyjwt",
+    "markdown_it": "markdown-it-py",
     "yaml": "pyyaml",
 }
 _LOCAL_ROOTS = (ROOT / "studio/backend", ROOT / "studio/backend/tests", ROOT / "tests/_shared")
@@ -153,6 +155,74 @@ def test_every_backend_import_the_harness_runs_is_installed():
         f"{path.relative_to(ROOT).as_posix()}: {module}"
         for path in _harness_backend_modules()
         for module in _third_party_imports(path) - _EMBEDDING_STACK
+        if re.sub(r"[-_.]+", "-", _DISTRIBUTIONS.get(module, module)).lower() not in upload
+    )
+    assert not missing, f"not in {UPLOAD_REQS.name}: {missing}"
+
+
+def _import_time_nodes(tree):
+    """Imports that run when the module loads: none inside a function, for type checkers, or optional."""
+    todo = list(tree.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        elif isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+            todo.extend(node.orelse)
+        elif isinstance(node, ast.Try) and _optional_import_nodes(node):
+            todo.extend([*node.orelse, *node.finalbody])
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            blocks = (ast.stmt, ast.excepthandler, ast.match_case)
+            todo.extend(n for n in ast.iter_child_nodes(node) if isinstance(n, blocks))
+
+
+def _local_module(name):
+    for root in _LOCAL_ROOTS:
+        base = root.joinpath(*name.split("."))
+        for path in (base / "__init__.py", base.with_suffix(".py")):
+            if path.is_file():
+                return path
+    return None
+
+
+def _import_chain(starts):
+    """Each third-party module that loading ``starts`` needs, with the first file that asks for it."""
+    needed, seen, todo = {}, set(), [(path, "") for path in starts]
+    while todo:
+        path, package = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for node in _import_time_nodes(ast.parse(path.read_text(encoding = "utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            else:
+                parts = package.split(".")
+                base = ".".join(parts[: len(parts) - node.level + 1]) if node.level else ""
+                base = ".".join(filter(None, (base, node.module)))
+                names = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            for name in filter(None, names):
+                top = name.split(".")[0]
+                if top not in sys.stdlib_module_names and not _is_local(top):
+                    needed.setdefault(top, path.relative_to(ROOT).as_posix())
+                    continue
+                pieces = name.split(".")
+                for end in range(1, len(pieces) + 1):
+                    module = ".".join(pieces[:end])
+                    found = _local_module(module)
+                    if found is not None:
+                        is_package = found.name == "__init__.py"
+                        todo.append((found, module if is_package else module.rpartition(".")[0]))
+    return needed
+
+
+def test_everything_the_harness_loads_is_installed():
+    upload = _pins(UPLOAD_REQS)
+    needed = _import_chain([*_harness_tests(), ROOT / "studio/backend/tests/conftest.py"])
+    assert "fastapi" in needed
+    missing = sorted(
+        f"{path}: {module}"
+        for module, path in needed.items()
         if re.sub(r"[-_.]+", "-", _DISTRIBUTIONS.get(module, module)).lower() not in upload
     )
     assert not missing, f"not in {UPLOAD_REQS.name}: {missing}"

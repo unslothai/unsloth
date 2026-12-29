@@ -36,6 +36,7 @@ const APPROVAL_OUTCOME_LABELS = {
   connection_changed: "Cancelled tool",
   denied: "Denied tool",
   expired: "Approval expired",
+  not_run: "Skipped tool",
   unattended: "Skipped tool",
 } as const;
 

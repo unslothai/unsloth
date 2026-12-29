@@ -773,15 +773,16 @@ def _gfx1151_video_load(monkeypatch, times):
     return model, install, saved, raced
 
 
-def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
-    """On R9700 the torchao int8 denoiser streams, needing neither residency nor RDNA W8A8 projections."""
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
+def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch, arch):
+    """On RX 9060 XT and R9700 the torchao int8 denoiser streams, needing neither residency nor RDNA W8A8 projections."""
     import sys
 
     from core.inference import diffusion_int8_gemm as gemm
 
     times = {"native": 100.0, "int8": 60.0}
     model, install, saved, raced = _gfx1151_video_load(monkeypatch, times)
-    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1201")
+    monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
     monkeypatch.setattr(gemm, "rdna_native_rotated", lambda _: False)
     monkeypatch.setenv(A.RDNA4_VIDEO_RACE_ENV, "0")
     assert install(resident = False) == 0 and not raced
@@ -869,7 +870,7 @@ def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, long
     assert install() == engaged and len(raced) == (1 if engaged else 0)
 
 
-@pytest.mark.parametrize("arch", ["gfx1151", "gfx1100", "gfx1200"])
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1100"])
 def test_other_rocm_cards_keep_16_bit_attention_over_a_streamed_denoiser(monkeypatch, arch):
     model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)

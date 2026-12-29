@@ -14,6 +14,7 @@ from typing import Any, Optional, Sequence
 from loggers import get_logger
 
 from . import diffusion_card_trial as card_trial
+from . import media_load_ids
 
 logger = get_logger(__name__)
 
@@ -622,4 +623,5 @@ def _step(pipe: Any, transformer: Any, inputs: dict) -> Any:
         why,
     )
     _give_up(pipe)
+    media_load_ids.forget_key("diffusion")
     return transformer(**inputs)

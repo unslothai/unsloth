@@ -758,8 +758,9 @@ def _resident_cuda_ordinal() -> Optional[int]:
 def _cuda_free_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
     """Adds this process's allocator cache: parking leaves SAM's emptied weights there, so driver free reads low."""
     try:
+        from core.inference.diffusion_memory import credit_page_cache
         from utils.hardware import trusted_mem_get_info
-        free, total = trusted_mem_get_info(ordinal)
+        free, total = credit_page_cache(*trusted_mem_get_info(ordinal), ordinal)
     except Exception:  # noqa: BLE001
         return None, None
     try:

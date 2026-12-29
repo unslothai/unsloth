@@ -446,6 +446,7 @@ from .utils.ulysses_qwen4 import (
     QWEN4_MODEL_TYPES,
     is_ulysses_qwen4_attention,
     is_ulysses_qwen4_table_layer,
+    needs_newer_transformers,
     wrap_qwen4_attention_forward,
     wrap_qwen4_table_layer,
 )
@@ -2319,6 +2320,12 @@ def _check_cp_model(
             "Unsloth: this model trains with SFTTrainer under context parallelism, but not yet with DPO or GRPO."
         )
     if not _supports_context_parallel(model, backend):
+        if backend == "ulysses" and needs_newer_transformers(model):
+            import transformers
+            raise NotImplementedError(
+                "Unsloth: context parallelism on this model needs transformers 5.26 or newer, not "
+                f"{transformers.__version__}. Upgrade with: pip install 'transformers>=5.26'"
+            )
         raise NotImplementedError(
             "Unsloth: context parallelism supports Unsloth's fast attention (Llama-style, Qwen3, Mistral, Granite, "
             "Cohere) with either backend, and with Ulysses any Hugging Face attention model (attention through "

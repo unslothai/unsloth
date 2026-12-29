@@ -478,7 +478,7 @@ jobs:
         run: |
           mkdir -p logs
           # For the pinned chat persistence check's in-process API. Keep Studio's pin: PyPI's newest fastapi returned 500s.
-          python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog \
+          python3 -m pip install fastapi uvicorn httpx pyjwt argon2-cffi cryptography huggingface_hub markdown-it-py python-multipart structlog \
             -c <(grep -E '^(fastapi|uvicorn)==' studio/backend/requirements/studio.txt)
           group_pids=()
           # Groups write to files, so output is printed here on every exit, including cancel.

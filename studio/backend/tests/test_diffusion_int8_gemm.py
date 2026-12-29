@@ -627,6 +627,8 @@ def test_block_streamed_denoiser_installs_against_its_onload_device(
         def __init__(self, lin):
             super().__init__()
             self.blocks = torch.nn.ModuleList([torch.nn.Sequential(lin)])
+            # A tensor outside the blocks: without one diffusers never waits for a streamed block.
+            self.register_buffer("outside", torch.ones(1))
 
         def forward(self, x):
             return self.blocks[0](x)

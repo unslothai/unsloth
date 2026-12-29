@@ -81,8 +81,10 @@ def _dtypes():
 def everywhere(monkeypatch):
     monkeypatch.setattr(L, "_ENV", "all")
     monkeypatch.setattr(L, "_TAKES", {})
+    L._least_rows.cache_clear()  # another test file may have asked before
     before = dict(L.STATS)
     yield lambda: {k: L.STATS[k] - before[k] for k in before}
+    L._least_rows.cache_clear()
 
 
 @needs_gpu
@@ -153,7 +155,7 @@ def test_the_share_tells_one_rounding_from_two(dtype):
 
 @needs_gpu
 @pytest.mark.parametrize("dtype", _dtypes())
-@pytest.mark.parametrize("rows", [1, 8, 32])
+@pytest.mark.parametrize("rows", [1, 4, 8, 32])
 def test_a_small_lora_is_not_lost(everywhere, dtype, rows):
     w = _weight(2048, 1536, True, dtype)
 
@@ -356,7 +358,7 @@ def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
 
 
 def test_which_rows_take_it_on_which_card(monkeypatch):
-    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89, 86)[index])
+    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89, 86, 90)[index])
     monkeypatch.setattr(L.torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
 
@@ -371,11 +373,17 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
         return [n for n in range(1, 300) if L.takes(n, index, lora)]
 
     try:
-        assert rows(3) == list(range(1, 33)) and rows(3, lora = False) == rows(3, env = "0") == []
-        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == []
-        assert rows(1) == rows(2, lora = False) == rows(4, lora = False) == []
+        assert rows(3) == list(range(1, 33)) and rows(3, env = "0") == rows(3, False, "0") == []
+        # The base alone against bitsandbytes' own product: two rows are 4% slower on an RTX 40.
+        assert rows(3, lora = False) == list(range(3, 65))
+        assert rows(2, lora = False) == list(range(2, 65)) and rows(4, lora = False) == list(
+            range(1, 65)
+        )
+        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == list(range(2, 65))
+        assert rows(1) == list(range(2, 33)) and rows(1, lora = False) == rows(1, env = "0") == []
+        assert rows(5) == rows(5, lora = False) == []
         assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
-        assert rows(1, env = "16") == rows(1, False, "16") == list(range(1, 17))
+        assert rows(1, env = "16") == rows(1, False, "16") == list(range(2, 17))
         # One row on an RTX 50: base and LoRA one by one are 1% faster. On a T4 it is no faster.
         assert rows(2, env = "16") == list(range(2, 17))
         assert rows(2, env = "all") == list(range(1, L.MAX_ROWS + 1))
@@ -439,6 +447,11 @@ def card(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = 7))
+    monkeypatch.setattr(L, "_CURRENT_DEVICE", lambda: 0)
+    monkeypatch.setattr(
+        L, "_CURRENT_STREAM", lambda index: (torch.cuda.current_stream().cuda_stream, index, 1)
+    )
+    monkeypatch.setattr(L, "_STREAMS", {})
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
@@ -559,6 +572,18 @@ def test_another_stream_waits_for_the_scratch(card, before, monkeypatch):
     assert [w[:2] for w in waits] == ([(7, 8)] if before else [])
 
 
+def test_the_base_alone_follows_the_current_stream(card, monkeypatch):
+    w, state = _layer(128, 128)
+    streams = []
+    monkeypatch.setattr(L._Arguments, "__call__", lambda self, stream: streams.append(stream))
+    for number in (7, 8, 7, 8):
+        monkeypatch.setattr(
+            torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = number)
+        )
+        L.nf4_base_linear(_on_card(8, 1, 128), w, state)
+    assert streams == [7, 8, 7, 8]
+
+
 def test_two_threads_do_not_mix_their_launches(card, before):
     w, state = _layer(128, 128)
     A, B = _adapters(128, 128)
@@ -584,6 +609,63 @@ def test_two_threads_do_not_mix_their_launches(card, before):
         assert len(set(mine)) == 1, (name, mine)
     if before:
         assert all(low[1][0] == main[1][0] for low, main in zip(card[::2], card[1::2]))
+
+
+def test_a_thread_without_a_cuda_context_makes_one_and_launches_again(monkeypatch):
+    from unsloth.kernels import cuda_runtime as C
+
+    made, calls = [], []
+    stream = SimpleNamespace(query = lambda: made.append(1))
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a: stream)
+
+    def launch(*arguments):
+        calls.append(arguments)
+        return 0 if made else 201
+
+    C.launch_failed(launch(1, 2), launch, (1, 2))
+    assert calls == [(1, 2), (1, 2)] and made == [1]
+    with pytest.raises(RuntimeError, match = "CUDA error 700"):
+        C.launch_failed(700, launch, (1, 2))
+    assert len(calls) == 2
+
+
+def test_a_thread_without_a_cuda_context_makes_one_and_loads_the_kernel_again(monkeypatch):
+    made, loads = [], []
+    monkeypatch.setattr(
+        torch.cuda, "current_stream", lambda *a: SimpleNamespace(query = lambda: made.append(1))
+    )
+
+    def load(module, data):
+        loads.append(data.value)
+        return 0 if made else 201
+
+    driver = SimpleNamespace(cuModuleLoadData = load, cuModuleGetFunction = lambda *a: 0)
+    monkeypatch.setattr(C, "library", lambda kind: driver)
+    monkeypatch.setattr(C, "arch", lambda index: 75)
+    monkeypatch.setattr(C, "_build", lambda *a: b"cubin")
+    kernels = {}
+    assert C.function(kernels, "k", 0, "k", "", {}) is kernels["k"]
+    assert loads == [b"cubin", b"cubin"] and made == [1]
+
+
+@needs_gpu
+def test_a_new_thread_loads_a_kernel_as_its_first_cuda_call():
+    code = """
+import sys, threading
+import torch
+from unsloth.kernels import cuda_runtime as C, nf4_lora_rows_cuda as L
+
+config, _ = L._layout(1, 256, 256, 0, C.arch(0), C.processors(0))
+torch.zeros(1, device = "cuda")
+found = []
+work = lambda: found.append(L._function("nf4_lora_rows", 0, 0, config, 0))
+thread = threading.Thread(target = work)
+thread.start()
+thread.join()
+sys.exit(not (found and found[0].value))
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-3000:]
 
 
 @pytest.mark.parametrize("trainable", [None, "base bias", "lora_B"])
@@ -640,3 +722,374 @@ def test_a_trainable_bias_keeps_fast_linear_forward_off_the_kernel(monkeypatch, 
     assert bool(call()) == (not trainable)
     with torch.no_grad():
         assert call()
+
+
+@pytest.fixture
+def stand_in(card, monkeypatch):
+    monkeypatch.setattr(U, "_SHIM_ROWS", True)
+    monkeypatch.setattr(U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(U, "_SHIM_MOST_ROWS", {})
+    monkeypatch.setattr(U, "_SHIM_T4", set())
+    monkeypatch.setattr(U, "torch_Tensor", _OnCard)
+    monkeypatch.setattr(U, "SHIM_ROWS_STATS", {"mma": 0, "gemv": 0, "one": 0})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    with torch.no_grad():
+        yield card
+
+
+def _nested_layer(N, K):
+    w, state = _layer(N, K)
+    state.nested, state.offset = True, _on_card(1, dtype = torch.float32)
+    state.absmax = _on_card(N * K // 64, dtype = torch.uint8)
+    state.state2 = SimpleNamespace(
+        blocksize = 256,
+        absmax = _on_card(-(N * K // 64 // -256), dtype = torch.float32),
+        code = _on_card(256, dtype = torch.float32),
+    )
+    return w, state
+
+
+def test_a_state2_that_is_a_list_is_left_alone(stand_in):
+    w, state = _nested_layer(128, 128)
+    state.state2 = [state.state2.absmax, state.state2.code, 256]
+    assert L.nf4_lora_linear(_on_card(8, 1, 128), w, state, None, None, 0.0, base_only = True) is None
+    assert not L._FAILED and not stand_in
+
+
+def _addresses(x, w, state, bias, y):
+    scales = (state.absmax, state.state2.code, state.state2.absmax, state.offset, state.code)
+    return [None if t is None else t.data_ptr() for t in (x, w, *scales, bias, None, None, None)][
+        :8
+    ] + [y.data_ptr()]
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_every_layer_of_a_chain_takes_the_short_way(stand_in, biased):
+    layers = [(*_nested_layer(128, 128), _on_card(128) if biased else None) for _ in range(12)]
+    for token in range(4):
+        for rows in (8, 40):
+            x = _on_card(rows, 1, 128)
+            for w, state, bias in layers:
+                y = U.shim_one_launch_again(x, w, state, bias)
+                assert (y is None) == (token == 0)
+                if y is None:
+                    y = U._shim_one_launch(x.view(rows, 128), w, state, bias)
+                slots = stand_in[-1][1]
+                assert slots[:9] == _addresses(x, w, state, bias, y)
+                assert (
+                    slots[13] == rows and slots[14:16] == [128, 128] and y.shape == (rows, 1, 128)
+                )
+                x = y
+    assert U.SHIM_ROWS_STATS == {"mma": 0, "gemv": 0, "one": 96} and len(stand_in) == 96
+
+
+def test_the_short_way_stops_when_anything_it_kept_has_changed(stand_in, monkeypatch):
+    x, bias = _on_card(8, 1, 128), _on_card(128)
+
+    def kept():
+        w, state = _nested_layer(128, 128)
+        U._shim_one_launch(x.view(8, 128), w, state, bias)
+        assert U.shim_one_launch_again(x, w, state, bias) is not None
+        return w, state
+
+    again = U.shim_one_launch_again
+    for holder, name in (
+        (None, "absmax"),
+        (None, "code"),
+        (None, "offset"),
+        ("state2", "absmax"),
+        ("state2", "code"),
+    ):  # as after a move to the CPU and back
+        w, state = kept()
+        holder = getattr(state, holder) if holder else state
+        setattr(holder, name, getattr(holder, name).clone())
+        assert again(x, w, state, bias) is None, name
+    w, state = kept()
+    moved = _on_card(128 * 64, dtype = torch.uint8)  # a merged or an offloaded weight
+    assert again(x, moved, state, bias) is None and again(x, w, state, None) is None
+    assert again(x, w, state, _on_card(128)) is None
+    assert again(x, w, state, bias.view(torch.int16)) is None  # another dtype at the same address
+    assert again(_on_card(4, 1, 128), w, state, bias) is None
+    assert again(_on_card(16, 1, 64), w, state, bias) is None
+    assert again(x.view(torch.bfloat16), w, state, bias) is None
+    assert (
+        again(x, w, SimpleNamespace(**{**vars(state), U._AGAIN: L._Kept()}), bias) is None
+    )  # a copy
+    with torch.enable_grad():
+        assert again(x, w, state, bias) is None
+    with monkeypatch.context() as autocast:
+        autocast.setattr(torch, "is_autocast_enabled", lambda device_type: True)
+        autocast.setattr(torch, "get_autocast_dtype", lambda device_type: torch.bfloat16)
+        assert again(x, w, state, bias) is None
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    assert again(x, w, state, bias) is None
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    assert again(x, w, state, bias) is not None
+    L._FAILED.append(RuntimeError("off"))
+    assert again(x, w, state, bias) is None
+
+
+def test_a_chain_is_unpacked_only_by_the_thread_about_to_record(stand_in, monkeypatch):
+    layers = [_nested_layer(128, 128) for _ in range(12)]
+    monkeypatch.setattr(
+        U, "get_lora_parameters_bias", lambda layer: (*layer, None, None, 0.0, None)
+    )
+    for name in ("_has_non_lora_adapter", "_has_multiple_active_adapters", "_has_active_dora_adapter",
+                 "_has_active_lora_bias", "_has_packed_qweight", "_has_qat_linear"):  # fmt: skip
+        monkeypatch.setattr(U, name, lambda layer: False)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", False)
+    dense = lambda *args, **kwargs: _on_card(128, 128)
+    monkeypatch.setattr(U, "fast_dequantize", dense)
+    monkeypatch.setattr(U, "_host_matmul_4bit", lambda X, *_: _on_card(*X.shape[:-1], 128))
+
+    def launches():
+        x, n = _on_card(32, 1, 128), U.SHIM_ROWS_STATS["one"]
+        for layer in layers:
+            x = U.fast_linear_forward(layer, x)
+        return U.SHIM_ROWS_STATS["one"] - n
+
+    def elsewhere(call):
+        found = []
+
+        def run():
+            with torch.no_grad():
+                found.append(call())
+
+        thread = threading.Thread(target = run)
+        thread.start()
+        thread.join()
+        return found[0]
+
+    assert launches() == 12
+    with U.small_layers_unpacked():
+        assert launches() == 0 and elsewhere(launches) == 12
+    assert launches() == 12
+    with pytest.raises(ZeroDivisionError), U.small_layers_unpacked():
+        1 / 0
+    assert launches() == 12
+    mine, other = U.small_layers_unpacked(), U.small_layers_unpacked()
+    mine.__enter__()
+    elsewhere(other.__enter__)
+    mine.__exit__(None, None, None)
+    elsewhere(lambda: other.__exit__(None, None, None))
+    assert launches() == 12 and elsewhere(launches) == 12
+
+
+def test_the_short_way_never_keeps_the_launch_of_another_thread(stand_in):
+    """One thread's prompt leaves the bias out while another's answer adds it: same weight, same rows."""
+    x, bias = _on_card(8, 1, 128), _on_card(128)
+    w, state = _nested_layer(128, 128)
+    with torch.enable_grad():  # nothing is kept
+        U._shim_one_launch(x.view(8, 128), w, state, bias)
+    U._shim_remember(x.view(8, 128), w, state, None)
+    assert U.shim_one_launch_again(x, w, state, None) is None
+    U._shim_remember(x.view(8, 128), w, state, bias)
+    assert U.shim_one_launch_again(x, w, state, bias) is not None
+
+
+def test_other_cards_the_package_and_the_switch_keep_their_way(stand_in, monkeypatch):
+    x = _on_card(8, 128)
+    w, state = _nested_layer(128, 128)
+    for card, rows in (((8, 9), 256), ((9, 0), 16), ((10, 0), 16), ((7, 0), 16)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+        U._SHIM_MOST_ROWS.clear()
+        assert U.shim_most_rows(x) == rows
+        assert (U._shim_one_launch(x, w, state) is None) == (rows == 16)
+    U._SHIM_MOST_ROWS.clear()
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)  # with bitsandbytes, or UNSLOTH_SHIM_ROWS=0
+    assert U.shim_most_rows(x) == 16 and U._shim_one_launch(x, w, state) is None
+    assert U.SHIM_ROWS_STATS["one"] == len(stand_in) == 1
+
+
+@pytest.mark.parametrize("path", ["fast_linear_forward", "generic"])
+def test_beside_bitsandbytes_the_next_token_takes_the_short_way(stand_in, monkeypatch, path):
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(L.C, "arch", lambda index: 86)
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(U, "_nf4_lora_takes", L.takes)
+    long_way = []
+    linear = L.nf4_lora_linear
+    monkeypatch.setattr(
+        U, "_nf4_lora_linear", lambda *args: long_way.append(args[0].shape[0]) or linear(*args)
+    )
+    w, state = _nested_layer(128, 128)
+    state.dtype, bias = torch.float16, _on_card(128)
+    if path == "generic":
+        zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
+        monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda *args: "bitsandbytes")
+        monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch: False)
+        monkeypatch.setattr(D.K, "_TRITON_GEMV_EAGER", True)
+        monkeypatch.setattr(zoo, "_plain_eager", lambda x: True)
+        monkeypatch.setattr(zoo, "_on_current_cuda", lambda x: True)
+        monkeypatch.setattr(D, "_own_from", lambda device: D._NEVER)
+        monkeypatch.setattr(D.K, "_gemv_rows_cap", lambda device: 1)
+        assert D.install_generic_nf4_decode()
+        layer = SimpleNamespace(weight = w, bias = bias, compute_dtype = torch.float16)
+
+        def step(x):
+            return zoo._bnb_4bit_direct(layer, x, state)
+
+    else:
+        monkeypatch.setattr(U._dequant_cache, "_is_bnb_nf4", lambda state: True)
+        monkeypatch.setattr(
+            U, "get_lora_parameters_bias", lambda proj: (w, state, None, None, None, bias)
+        )
+
+        def step(x):
+            return U.fast_linear_forward(torch.nn.Linear(1, 1), x)
+
+    L._least_rows.cache_clear()
+    try:
+        with torch.no_grad():
+            monkeypatch.setattr(U, "_LARGE_LAYER", 0)
+            for rows in (8, 48, 1, 8, 48):
+                assert step(_on_card(rows, 1, 128)).shape == (rows, 1, 128)
+            if path == "fast_linear_forward":
+                fast_gemv = []
+                monkeypatch.setattr(
+                    U, "fast_gemv", lambda X, *args, **kwargs: fast_gemv.append(1) or X.squeeze(1)
+                )
+                assert step(_on_card(1, 1, 128)).shape[-1] == 128
+                assert fast_gemv and len(stand_in) == 5
+                monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+            assert step(_on_card(1, 1, 128)).shape == (1, 1, 128)
+            if path == "generic":
+                assert step(_on_card(1, 8, 128)) == "bitsandbytes"
+        assert long_way == [8, 48, 1] and len(stand_in) == 6
+        with torch.enable_grad():
+            step(_on_card(8, 1, 128))
+        assert long_way == [8, 48, 1, 8]
+    finally:
+        L._least_rows.cache_clear()
+
+
+@pytest.fixture
+def beside_bitsandbytes(monkeypatch):
+    zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
+    monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda layer, x, state: x @ layer.dense)
+    monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: None)
+    assert D.install_generic_nf4_decode()
+    return zoo
+
+
+def _answered_before(rows, launches):
+    w, state = _nested_layer(128, 128)
+    plain = lambda t: t.as_subclass(torch.Tensor)
+    w, state.absmax, state.code, state.offset = map(
+        plain, (w, state.absmax, state.code, state.offset)
+    )
+    state.state2.code, state.state2.absmax = plain(state.state2.code), plain(state.state2.absmax)
+    of = (w.data_ptr(), None, torch.float32, torch.device("cpu"), state.absmax, state.state2.code,
+          state.state2.absmax, state.offset, state.code, 128, 128, [], torch.Tensor)  # fmt: skip
+    state.__dict__[U._AGAIN] = L._Kept(
+        {"of": of, rows * 128: (lambda *a: launches.append(a), rows, 1)}
+    )
+    layer = SimpleNamespace(weight = w, bias = None, compute_dtype = torch.float32, dense = torch.eye(128))
+    return layer, state
+
+
+def test_a_compiled_forward_never_meets_the_kept_launch(beside_bitsandbytes):
+    launches, x = [], torch.randn(8, 1, 128)
+    layer, state = _answered_before(8, launches)
+
+    def step(x):
+        return beside_bitsandbytes._bnb_4bit_direct(layer, x, state)
+
+    with torch.no_grad():
+        out = torch.compile(step, backend = "eager", fullgraph = True)(x)
+        assert torch.equal(out, x) and not launches
+        step(x)
+    assert len(launches) == 1
+
+
+def test_every_layer_of_a_generic_chain_takes_the_kept_launch(beside_bitsandbytes):
+    launches = []
+    layers = [_answered_before(8, launches) for _ in range(12)]
+    with torch.no_grad():
+        for _ in range(4):
+            x = torch.randn(8, 1, 128)
+            for layer, state in layers:
+                x = beside_bitsandbytes._bnb_4bit_direct(layer, x, state)
+    assert len(launches) == 48
+
+
+@pytest.fixture
+def without_the_package(monkeypatch):
+    monkeypatch.setattr(L, "_stand_in", lambda: True)
+    L._layout.cache_clear()
+    yield
+    L._layout.cache_clear()
+
+
+def test_beside_bitsandbytes_a_t4_keeps_its_blocks_of_32_rows(monkeypatch):
+    package = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "bitsandbytes", package)
+    assert not L._stand_in()
+    L._layout.cache_clear()
+    beside = [L._layout(M, 4096, 4096, 0, 75, 40)[0][4] for M in (33, 48, 64)]
+    L._layout.cache_clear()
+    assert beside == [3, 3, 4]
+    package.__unsloth_shim__ = True
+    assert L._stand_in()
+
+
+def test_t4_shares_an_unpacked_weight_between_up_to_64_rows(without_the_package):
+    for M in range(33, 129):
+        for N, K in ((320, 2048), (1024, 4096), (4096, 14336), (14336, 4096)):
+            (tiles, split, _, before, tall), blocks = L._layout(M, N, K, 0, 75, 40)
+            assert 8 * tall * blocks >= M > 8 * tall * (blocks - 1)
+            assert tall in (5, 6, 8) and before == 0
+            assert tiles * split * tall * 512 <= 44 << 10
+    # Up to 32 and above 128 rows, with a LoRA, for small layers and on newer cards nothing changes.
+    assert (
+        L._layout(100, 960, 960, 0, 75, 40)[0][4]
+        == L._layout(129, 2048, 2048, 0, 75, 40)[0][4]
+        == 4
+    )
+    assert L._layout(32, 4096, 4096, 0, 75, 40)[0][4] == 4
+    assert L._layout(33, 4096, 4096, 1, 75, 40)[0][4] == 3
+    assert L._layout(100, 4096, 4096, 0, 89, 108)[0][4] <= 4
+
+
+def test_an_a100_takes_blocks_of_32_rows_above_64():
+    for M in range(65, L.MAX_ROWS + 1):
+        for N, K in ((320, 960), (1024, 4096), (4096, 14336), (14336, 4096)):
+            (tiles, split, _, before, tall), blocks = L._layout(M, N, K, 0, 80, 108)
+            assert 8 * tall * blocks >= M and tall <= 4 and before == 0
+            assert tiles * split * tall * 512 <= 44 << 10
+    assert L._layout(64, 4096, 4096, 0, 80, 108) == L._layout(64, 4096, 4096, 0, 89, 108)
+    assert L._layout(256, 4096, 4096, 0, 80, 108) == ((2, 8, 0, 0, 4), 8)
+    for M in (65, 128, 256):  # with a LoRA nothing changes
+        assert L._layout(M, 1024, 4096, 1, 80, 108) == L._layout(M, 1024, 4096, 1, 89, 108)
+
+
+def test_an_a100_takes_many_rows_with_its_own_limits(stand_in, monkeypatch):
+    for card, marked in (((8, 0), True), ((8, 6), False), ((8, 9), False)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+        monkeypatch.setattr(U, "_SHIM_A100", set())
+        monkeypatch.setattr(U, "_SHIM_MOST_ROWS", {})
+        assert U.shim_most_rows(_on_card(8, 128)) == 256
+        assert bool(U._SHIM_A100) == marked
+        layers = [_nested_layer(4096, 4096) for _ in range(3)]
+        most = 128 if marked else 64
+        assert U._shim_one_launch(_on_card(most + 1, 4096), *layers[0]) is None
+        x, before = _on_card(most, 4096), len(stand_in)
+        for layer in layers:
+            x = U._shim_one_launch(x, *layer).squeeze(1)
+        assert len(stand_in) == before + len(layers)
+
+
+def test_most_rows_per_card_and_layer_size(monkeypatch):
+    monkeypatch.setattr(U, "_SHIM_T4", {0})
+    monkeypatch.setattr(U, "_SHIM_A100", {1})
+    sizes = ((960, 2560), (1024, 4096), (3072, 3072), (4096, 4096), (8192, 3072), (14336, 4096))
+    most = [[U._one_launch_rows(N, K, card) for N, K in sizes] for card in range(3)]
+    assert most == [
+        [256, 160, 96, 96, 128, 128],
+        [256, 256, 200, 128, 96, 96],
+        [256, 256, 64, 64, 200, 200],
+    ]

@@ -306,6 +306,8 @@ def test_demotion_never_leaves_an_installed_gemm_on_the_pageable_streamer(h3i, s
         _device = lambda: torch.device("cpu"),
     )
     setattr(pipe, speed.LEVERS_ATTR, ("h3_int8_gemm_streamed",))
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     assert not h3i.demote_dit_blocks(
         pipe, 1, "test"
     )  # CPU: no pinned streamer, and the GEMM needs one
@@ -316,6 +318,7 @@ def test_demotion_never_leaves_an_installed_gemm_on_the_pageable_streamer(h3i, s
     assert new is not every and new.streamed == 2 and plan.dit_resident_blocks == 1
     assert plan.working_gb == pytest.approx(2.8)
     assert not h3i.demote_dit_blocks(pipe, 1, "test")
+    assert forgotten == ["diffusion"]
 
 
 def _measured_need_gb(h3i, plan):

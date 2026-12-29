@@ -14,6 +14,7 @@ from collections import OrderedDict
 from typing import Any, Iterator, Optional
 
 from . import diffusion_tp2 as tp2
+from . import media_load_ids
 
 ENV = "UNSLOTH_DIFFUSION_TP_ROW_PAIRS"
 _CLASS = "QwenImage21Transformer2DModel"
@@ -249,6 +250,7 @@ def release(
         return False
     if for_good:
         state.failed = reason
+        media_load_ids.forget_key("diffusion")
     _drop(stack)
     STATS["releases"] += 1
     if logger is not None:

@@ -26,6 +26,8 @@ __all__ = [
     "pp_for_inference",
     "pp_for_training",
     "pp_collective",
+    "pp_copy_saved_adapter",
+    "pp_push_adapter",
     "pp_save_adapter",
     "pp_trainer_refusals",
     "pp_trainer_setup",
@@ -630,6 +632,34 @@ def pp_save_adapter(
         extra["_unsloth_cast_lora"] = True
     stage.save_adapter(directory, **values, **extra)
     return None
+
+
+def pp_push_adapter(model, push, options):
+    """Collective: every rank calls it; agreeing the folder keeps a rank without room from hanging the gather."""
+    import tempfile
+
+    from . import tp_replica
+    from .tp_native import _agree_write
+
+    stage = _stage_of(model)
+    with _agree_write(tempfile.TemporaryDirectory) as directory:
+        pp_save_adapter(model, (directory,), options)
+        stage._saved_adapter = directory
+        try:
+            key = tp_replica._key("pp_save")
+            return tp_replica._on_rank0(key, "push_to_hub", push, model)
+        finally:
+            stage._saved_adapter = None
+
+
+def pp_copy_saved_adapter(model, directory):
+    saved = getattr(_stage_of(model), "_saved_adapter", None)
+    if saved is None:
+        return False
+    import shutil
+
+    shutil.copytree(saved, directory, dirs_exist_ok = True)
+    return True
 
 
 def pp_saves_whole(model):
@@ -2475,7 +2505,7 @@ def pp_trainer_setup(trainer):
     from .tp_native import (
         _DP_SYNC,
         _TP_DATA,
-        _dp_sync_before_step,
+        _add_dp_sync,
         _install_tp_accelerate_hooks,
         _tp_load_best_model,
         _tp_load_optimizer_and_scheduler,
@@ -2556,25 +2586,8 @@ def pp_trainer_setup(trainer):
         trainer.__dict__["create_optimizer"] = create_optimizer_tied
         _add_tied_exchange(trainer, stage)
         trainer.__dict__["_unsloth_pp_tied_hooked"] = True
-    if sync is not None and sync.get("_unsloth_pp_hooked") is None:
-        create_optimizer = trainer.create_optimizer
-
-        def create_optimizer_pp(*args, **kwargs):
-            # DDP-style dp without clipping: average the gradients at the optimizer step instead.
-            optimizer = create_optimizer(*args, **kwargs)
-            if optimizer is None:
-                # An override may set self.optimizer and return nothing (the Trainer reads self.optimizer).
-                optimizer = trainer.optimizer
-            from .fsdp2_native import _inner_optimizer
-
-            inner = _inner_optimizer(optimizer)
-            if not getattr(inner, "_unsloth_tp_dp_hooked", False):
-                inner.register_step_pre_hook(functools.partial(_dp_sync_before_step, sync))
-                inner._unsloth_tp_dp_hooked = True
-            return optimizer
-
-        trainer.__dict__["create_optimizer"] = create_optimizer_pp
-        sync["_unsloth_pp_hooked"] = True
+    if sync is not None:
+        _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
     if needs is not None:
         from .pp_driver import install

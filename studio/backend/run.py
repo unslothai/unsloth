@@ -2526,6 +2526,13 @@ _PARALLEL_MAX = 64
 _PARALLEL_DEFAULT_PLAIN = 4
 
 
+def _say_what_windows_blocked(error: BaseException) -> None:
+    from utils.code_integrity import refused_library_message
+    message = refused_library_message(error, "Unsloth Studio", rest_works = False)
+    if message is not None:
+        print(f"\n{message}\n", file = sys.stderr, flush = True)
+
+
 def _drops_its_marker_on_failure(start):
     """Removes the startup marker on failure: an embedded host keeps running and no exit hook fires; a decorator since run_server signature is a contract."""
     import functools
@@ -2534,11 +2541,12 @@ def _drops_its_marker_on_failure(start):
     def started(*args, **kwargs):
         try:
             return start(*args, **kwargs)
-        except BaseException:
+        except BaseException as error:
             # Only with no live server thread: a sibling could clear a live backend's cache.
             thread = _server_thread
             if thread is None or not thread.is_alive():
                 _remove_startup_marker()
+            _say_what_windows_blocked(error)
             raise
 
     return started
@@ -2562,6 +2570,17 @@ def _repair_pinned_diffusers(silent: bool) -> None:
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001 -- a self-heal must never block startup
         echo(f"  - diffusers self-heal skipped: {exc}")
+
+
+def _apply_pending_restore() -> None:
+    """After the startup marker, so two starts see each other, and before main, which opens databases."""
+    if _server_thread is not None and _server_thread.is_alive():
+        return
+    try:
+        from core.backup.restore import apply_pending_restore
+        apply_pending_restore(other_instance = live_sibling_backend)
+    except Exception as exc:  # noqa: BLE001 -- the server starts on whatever data is in place
+        logger.error("Could not check for a restore: %s", exc)
 
 
 @_drops_its_marker_on_failure
@@ -2698,6 +2717,9 @@ def run_server(
 
     import_started = time.perf_counter()
 
+    from utils.network_settings import apply_network_settings
+
+    apply_network_settings()
     display_host_result = _start_display_host_resolution(host)
 
     # Seed cache env first: UNSLOTH_COMPILE_LOCATION is in the coordination key.
@@ -2707,6 +2729,7 @@ def run_server(
     except Exception:  # noqa: BLE001
         pass
     write_startup_marker()
+    _apply_pending_restore()
 
     import gc
 

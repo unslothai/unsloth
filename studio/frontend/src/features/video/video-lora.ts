@@ -7,7 +7,7 @@ import type { VideoStatus } from "./api";
 
 export const MAX_VIDEO_LORAS = 8;
 
-/** Drops weight 0 unless keepZero; undefined means a plain load. */
+/** Undefined means a plain load. */
 export function videoLoraSpecs(
   selection: readonly LoraSpecInput[] | null | undefined,
   keepZero = false,
@@ -31,6 +31,16 @@ export function heldVideoLoraSpecs(status: VideoStatus | null | undefined): Lora
 
 export function bakedVideoLoraSpecs(status: VideoStatus | null | undefined): LoraSpecInput[] {
   return videoLoraSpecs(heldVideoLoraSpecs(status)) ?? [];
+}
+
+/** With the file where Studio picked one. */
+export function bakedVideoLoraLabels(status: VideoStatus | null | undefined): string[] {
+  const files = status?.baked_lora_files ?? {};
+  const specs = bakedVideoLoraSpecs(status);
+  return (status?.baked_loras ?? []).map((name, i) => {
+    const file = specs[i] && files[specs[i].id];
+    return file ? `${name} (${file})` : name;
+  });
 }
 
 function specKey(specs: readonly LoraSpecInput[] | undefined): string {
@@ -65,6 +75,17 @@ export function videoLoraStrengthOnly(
   const switchable = status.switchable_loras ?? [];
   const kept = switchable.filter((id) => picked.includes(id));
   return switchable.length > 0 && JSON.stringify(picked) === JSON.stringify(kept);
+}
+
+export function videoLoraMayStay(
+  selection: readonly LoraSpecInput[],
+  status: VideoStatus | null | undefined,
+): boolean {
+  return Boolean(
+    status?.lora_change_in_place &&
+      videoLoraSpecs(selection) &&
+      videoLoraReloadNeeded(selection, status),
+  );
 }
 
 export function videoLoraKind(kind: string | null | undefined): boolean {

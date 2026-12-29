@@ -13,6 +13,7 @@ import re
 import threading
 from typing import Any, Sequence
 
+from core.inference.context_window import with_content
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -742,7 +743,7 @@ def _merge_into_trailing_user_turn(conversation: list, parts: list[dict]) -> boo
         return False
     content = last.get("content")
     own = list(content) if isinstance(content, list) else [{"type": "text", "text": content or ""}]
-    conversation[-1] = {**last, "content": [*own, *parts]}
+    conversation[-1] = with_content(last, [*own, *parts])
     return True
 
 

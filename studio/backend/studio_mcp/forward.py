@@ -32,6 +32,7 @@ ALLOWED_PREFIXES = (
     "/api/hub/gguf-variants",
     "/api/hub/download-status",
     "/api/settings/embedding-model",
+    "/api/mcp/agent-apps",
 )
 
 

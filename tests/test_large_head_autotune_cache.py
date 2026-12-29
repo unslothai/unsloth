@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util
 import inspect
 import json
 import os
@@ -14,6 +13,7 @@ import torch
 
 triton = pytest.importorskip("triton")
 
+from kernel_copy import load_kernel_copy  # noqa: E402
 from real_accelerator import has_real_cuda  # noqa: E402
 
 _PATH = os.path.join(
@@ -24,10 +24,7 @@ _KERNELS = ("_lh_fwd", "_lh_bwd_dq", "_lh_bwd_dkdv")
 
 
 def _load(name):
-    spec = importlib.util.spec_from_file_location(name, _PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_kernel_copy(_PATH, name)
 
 
 @pytest.mark.skipif(not _HAS_CACHE_RESULTS, reason = "Triton without autotune(cache_results=)")

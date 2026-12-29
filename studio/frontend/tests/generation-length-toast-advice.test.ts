@@ -125,6 +125,14 @@ test("a thought Studio ended for repeating is not reported as out of tokens", ()
   assert.doesNotThrow(check.throwIfReasoningOnlyLength);
 });
 
+test("a thought stopped at the token limit is not blamed on Max Tokens", () => {
+  const check = createReasoningOnlyLengthCheck({ cap: 512, contextLength: 4096, local: true });
+  check.observe({ choices: [{ delta: { reasoning_content: "let me look" } }] });
+  check.observe({ token_limit: true });
+  check.observe({ choices: [{ finish_reason: "length" }] });
+  assert.doesNotThrow(check.throwIfReasoningOnlyLength);
+});
+
 test("thinking that runs out of Max Tokens throws the Max Tokens advice", () => {
   assert.throws(
     () => reasoningOnlyRun("length").throwIfReasoningOnlyLength(),

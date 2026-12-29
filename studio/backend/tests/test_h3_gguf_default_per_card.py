@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 GGUF: a Radeon PC with room starts from Q4_K, every other PC from UD-Q3_K_XL."""
 
 from types import SimpleNamespace
 
@@ -35,12 +34,14 @@ def pc(monkeypatch):
         engine = None,
         pageable = False,
         replaced = False,
+        metal = False,
     ):
         import torch
 
         monkeypatch.delenv(gd.H3_LARGER_DEFAULT_ENV, raising = False)
         monkeypatch.setattr(gd, "_cached_names", lambda _repo: [])
         monkeypatch.setattr("utils.host_memory.host_ram_capacity_mib", lambda: int(ram * 1024))
+        monkeypatch.setattr("core.inference.sd_cpp_args._runs_on_apple_metal", lambda *_a: metal)
         monkeypatch.setattr(
             "core.inference.diffusion_device.resolve_diffusion_device_target",
             lambda *a, **k: SimpleNamespace(backend = backend),
@@ -97,6 +98,9 @@ def _listed(names, downloaded = ()):
         (dict(ram = 62, backend = "cuda"), Q3),
         (dict(ram = 62, backend = "mps"), Q3),
         (dict(ram = 62, backend = "xpu"), Q3),
+        (dict(ram = 128, backend = "mps", metal = True), Q4),
+        (dict(ram = 48, backend = "cpu", metal = True), Q4),
+        (dict(ram = 36, backend = "cpu", metal = True, from_disk = True), Q3),
         (dict(ram = 62, backend = "cpu"), Q3),
     ],
 )
@@ -116,6 +120,21 @@ def test_the_switch_and_unreadable_hardware_keep_the_smaller_file(pc, monkeypatc
         raise OSError("no reading")
 
     monkeypatch.setattr("utils.host_memory.host_ram_capacity_mib", _broken)
+    assert gd.pick_default_denoiser(REPO, FILES) == Q3
+
+
+def test_a_mac_without_pytorch_starts_from_q4_k_too(pc, monkeypatch):
+    pc(ram = 48, metal = True)
+
+    def _no_torch(*_a, **_k):
+        raise ImportError("No module named 'torch'")
+
+    monkeypatch.setattr(
+        "core.inference.diffusion_device.resolve_diffusion_device_target", _no_torch
+    )
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", _no_torch)
+    assert gd.pick_default_denoiser(REPO, FILES) == Q4
+    monkeypatch.setenv(gd.H3_LARGER_DEFAULT_ENV, "0")
     assert gd.pick_default_denoiser(REPO, FILES) == Q3
 
 
@@ -164,20 +183,21 @@ def test_other_repos_read_neither_hardware_nor_disk(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "ram_gib, shared, mapped",
+    "ram_gib, shared, mapped, accelerator",
     [
-        (gd._H3_LARGER_RAM_GIB, False, False),
-        (gd._H3_LARGER_SHARED_RAM_GIB, True, False),
-        (gd._H3_LARGER_MAPPED_RAM_GIB, False, True),
+        (gd._H3_LARGER_RAM_GIB, False, False, "vulkan"),
+        (gd._H3_LARGER_SHARED_RAM_GIB, True, False, "vulkan"),
+        (gd._H3_LARGER_MAPPED_RAM_GIB, False, True, "vulkan"),
+        (gd._H3_LARGER_RAM_GIB, False, False, "metal"),
     ],
 )
-def test_the_smallest_pc_that_starts_from_q4_k_may_load_it(ram_gib, shared, mapped):
+def test_the_smallest_pc_that_starts_from_q4_k_may_load_it(ram_gib, shared, mapped, accelerator):
     from core.inference import video_minimax_h3 as h3
 
     gib = 1024**3
     fit = h3.h3_native_memory_fit(
         ("--offload-to-cpu",),
-        accelerator = "vulkan",
+        accelerator = accelerator,
         memory_mode = None,
         dit_bytes = int(10.64 * gib),
         te_bytes = h3.H3_NATIVE_AUTO_PAIR_BYTES[1],

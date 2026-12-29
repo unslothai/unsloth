@@ -6100,7 +6100,14 @@ exit 0
     foreach ($_mirrorEnvName in @('_UNSLOTH_MIRROR_PROBED', '_UNSLOTH_MIRROR_SPARE', 'UV_INDEX', 'UV_DEFAULT_INDEX', 'UV_INDEX_STRATEGY', 'PIP_INDEX_URL', 'PIP_EXTRA_INDEX_URL', 'UNSLOTH_PYTORCH_MIRROR', 'UNSLOTH_NODE_MIRROR', 'UNSLOTH_NPM_REGISTRY', 'UNSLOTH_UV_WHEEL_MIRROR', 'UV_PYTHON_INSTALL_MIRROR')) {
         $script:MirrorEnvSaved[$_mirrorEnvName] = [Environment]::GetEnvironmentVariable($_mirrorEnvName)
     }
+    # Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks, or an earlier installer run picked, is not an index the user chose.
+    $pickedIndex = if ($env:_UNSLOTH_MIRROR_PROBED -eq '1' -and $env:UV_DEFAULT_INDEX -eq 'https://tuna.mirrors.cernet.edu.cn/pypi/web/simple') { $env:UV_DEFAULT_INDEX }
+    if ($pickedIndex) { $env:UV_DEFAULT_INDEX = $null }
+    $script:UvIndexByUser = Test-MirrorConfigured -Tool uv
+    if ($pickedIndex) { $env:UV_DEFAULT_INDEX = $pickedIndex }
     Invoke-MirrorFallback
+    # A Studio started from here must not take the user's index for a picked mirror (windows_repair.py).
+    if ($script:UvIndexByUser -and $env:_UNSLOTH_MIRROR_PROBED) { $env:_UNSLOTH_MIRROR_PROBED = 'user' }
 
     Write-TauriLog "STEP" "Installing uv package manager"
     # Below 0.13.4 uv's bundled roots still trust the compromised emSign CAs.
@@ -8612,7 +8619,6 @@ main()
     # setup.ps1 Resolve-ShadowingGfxPick, so both scripts install for the same card.
     function Resolve-MixedHostShadowingArch {
         param([AllowNull()][string]$Picked, [AllowNull()][string[]]$Arches)
-        $shadowing = @("gfx90c", "gfx1013", "gfx1033", "gfx1035", "gfx1036", "gfx1103", "gfx1153")
         if ($Picked -and $shadowing -notcontains $Picked) { return $Picked }
         foreach ($mask in @($env:HIP_VISIBLE_DEVICES, $env:ROCR_VISIBLE_DEVICES, $env:CUDA_VISIBLE_DEVICES)) {
             if ($null -ne $mask) { return $Picked }
@@ -9034,6 +9040,7 @@ main()
     $MixedHostRoute = $null
     $MixedHostAmdArch = $null
     if ($ProbeAmdBesideNvidia) {
+        $shadowing = @("gfx90c", "gfx1013", "gfx1033", "gfx1035", "gfx1036", "gfx1103", "gfx1153")
         $_mixedArches = @(@($_hipAllArches) | Where-Object { $_ })
         if ($_mixedArches.Count -eq 0 -and $wmiAmdNames -and $nameArchTable -and -not $env:UNSLOTH_ROCM_GFX_ARCH) {
             # "" marks an unmapped adapter, so indexes line up with the WMI adapters.
@@ -9063,6 +9070,12 @@ main()
         $MixedHostRoute = Get-MixedHostTorchRoute -AmdHasGpuWheels ($AmdHasGpuWheels -and $_amdSeen) `
             -ForceRocm (Test-RocmTorchExplicitlyRequested) -CudaMaskHidesNvidia $nvMaskHidesAll `
             -NoticeArch $(if ($_amdSeen) { Get-MixedHostNoticeArch -Arches (@($ROCmGfxArch) + @($_mixedArches)) })
+        if ($MixedHostRoute -eq "rocm" -and -not $nvMaskHidesAll -and $shadowing -contains $ROCmGfxArch -and
+            -not "$env:HIP_VISIBLE_DEVICES$env:ROCR_VISIBLE_DEVICES$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -and
+            $script:PrevTorchVer -notmatch '\+(rocm|gfx)') {
+            $MixedHostRoute = "cuda"
+            Write-StudioLine "[INFO] Keeping CUDA rather than switching to the integrated GPU $ROCmGfxArch. Set HIP_VISIBLE_DEVICES or UNSLOTH_ROCM_GFX_ARCH=$ROCmGfxArch to select it." -ForegroundColor Cyan
+        }
         if ($MixedHostRoute -eq "rocm") {
             $RocmTorchOverNvidia = $true
             $HasNvidiaSmi = $false
@@ -9586,9 +9599,11 @@ main()
         $result = [pscustomobject]@{ PreserveSpec = $DefaultSpec; NewInstall = $false }
         if (-not (Test-Cu130Torch213Platform -IndexUrl $IndexUrl -PythonExe $PythonExe)) { return $result }
         $result.PreserveSpec = "torch>=2.4,<$($script:Cu130TorchCeiling)"
-        if ($PackageName -eq "unsloth" -and (-not $ExistingInstall -or $env:UNSLOTH_TORCH_UPGRADE -eq '1') -and
-                (Test-PypiUnslothAdmitsTorch -Want $script:Cu130NewInstallFloor)) {
-            $result.NewInstall = $true
+        if ($PackageName -eq "unsloth" -and (-not $ExistingInstall -or $env:UNSLOTH_TORCH_UPGRADE -eq '1')) {
+            $result.NewInstall = Test-PypiUnslothAdmitsTorch -Want $script:Cu130NewInstallFloor
+            if (-not $result.NewInstall -and $env:UNSLOTH_TORCH_UPGRADE -eq '1' -and "$script:PrevTorchVer" -notmatch '^2\.1[4-9]') {
+                substep "[WARN] not upgrading PyTorch to 2.14: $script:TorchRouteClosed" "Yellow"
+            }
         }
         return $result
     }
@@ -9607,6 +9622,26 @@ main()
         return (Get-PreviousTorchPin -TorchVersion $TorchVersion -Constraint $PreserveSpec -Keep)
     }
 
+    # Unsloth can name one torch range per platform. This route is x64 Python on Windows only.
+    function Get-TorchRequirementHere {
+        param([string[]]$RequiresDist)
+        $here = @{ sys_platform = "win32"; platform_machine = "AMD64" }
+        foreach ($line in @($RequiresDist | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' })) {
+            $body, $marker = $line -split ';', 2
+            $any = -not $marker
+            foreach ($group in @("$marker" -split '\s+or\s+' | Where-Object { $_.Trim() })) {
+                $all = $true
+                foreach ($term in @($group -split '\s+and\s+')) {
+                    # Anything else in a marker stays unknown: the line then counts, as it did before.
+                    if ($term -cnotmatch '^\s*(sys_platform|platform_machine)\s*(==|!=)\s*["'']([^"'']+)["'']\s*$') { continue }
+                    if (($here[$Matches[1]] -eq $Matches[3]) -ne ($Matches[2] -eq '==')) { $all = $false }
+                }
+                if ($all) { $any = $true }
+            }
+            if ($any) { $body.Trim() }
+        }
+    }
+
     function Test-RequiresDistAdmitsTorch {
         param([string[]]$RequiresDist, [Parameter(Mandatory = $true)][string]$Want)
         $toTuple = {
@@ -9623,9 +9658,9 @@ main()
             }
             return 0
         }
-        $specs = @($RequiresDist | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' })
+        $specs = @(Get-TorchRequirementHere -RequiresDist $RequiresDist)
         if ($specs.Count -ne 1) { return $false }
-        $body = ($specs[0] -split ';', 2)[0].Substring("torch".Length).Trim().Trim('(', ')')
+        $body = $specs[0].Substring("torch".Length).Trim().Trim('(', ')')
         $wantTuple = & $toTuple $Want
         foreach ($part in @($body -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
             if ($part -notmatch '^(<=|>=|==|!=|<|>)\s*([0-9][0-9.]*)$') { return $false }
@@ -9643,19 +9678,54 @@ main()
         return $true
     }
 
+    # Not Invoke-RestMethod: in Windows PowerShell 5.1 it neither unpacks gzip nor bounds the body's time.
+    function Get-UnslothReleaseJson {
+        param([Parameter(Mandatory = $true)][string]$Url, [int]$Seconds = 15)
+        Add-Type -AssemblyName System.Net.Http
+        # 5.1 may pin TLS 1.0/1.1, which PyPI and the mirrors refuse.
+        $savedProtocol = [System.Net.ServicePointManager]::SecurityProtocol
+        if ([int]$savedProtocol -ne 0) { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 }
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip
+        $client = New-Object System.Net.Http.HttpClient -ArgumentList $handler
+        try {
+            $client.Timeout = [TimeSpan]::FromSeconds($Seconds)
+            # The mirror answers 403 without a User-Agent.
+            $client.DefaultRequestHeaders.Add('User-Agent', 'unsloth-installer')
+            return ($client.GetStringAsync($Url).GetAwaiter().GetResult() | ConvertFrom-Json)
+        } finally {
+            $client.Dispose()
+            [System.Net.ServicePointManager]::SecurityProtocol = $savedProtocol
+        }
+    }
+
     # `studio update` re-resolves under the INSTALLED release's cap, so only a release admitting $Want counts.
+    # A closed route leaves the reason in $script:TorchRouteClosed.
     function Test-PypiUnslothAdmitsTorch {
         param([Parameter(Mandatory = $true)][string]$Want)
-        if (Test-UvEnvFlag -Name "UV_OFFLINE") { return $false }
-        if ($env:UV_EXCLUDE_NEWER -or $env:UV_EXCLUDE_NEWER_PACKAGE) { return $false }
-        if (Test-MirrorConfigured -Tool uv) { return $false }
-        $url = if ($env:UNSLOTH_PYPI_JSON_URL) { $env:UNSLOTH_PYPI_JSON_URL } else { "https://pypi.org/pypi/unsloth/json" }
-        try {
-            $info = (Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop).info
-            return (Test-RequiresDistAdmitsTorch -RequiresDist @($info.requires_dist) -Want $Want)
-        } catch {
+        $script:TorchRouteClosed = $null
+        if (Test-UvEnvFlag -Name "UV_OFFLINE") { $script:TorchRouteClosed = "offline mode is on (UV_OFFLINE)"; return $false }
+        if ($env:UV_EXCLUDE_NEWER -or $env:UV_EXCLUDE_NEWER_PACKAGE) { $script:TorchRouteClosed = "an upload cutoff is set (UV_EXCLUDE_NEWER)"; return $false }
+        if ($script:UvIndexByUser -ne $false -and (Test-MirrorConfigured -Tool uv)) { $script:TorchRouteClosed = "uv is set to use your own package index"; return $false }
+        $urls = @("https://pypi.org/pypi/unsloth/json")
+        $noAnswer = "PyPI did not answer"
+        if ($env:UNSLOTH_PYPI_JSON_URL) {
+            $urls = @($env:UNSLOTH_PYPI_JSON_URL)
+            $noAnswer = "UNSLOTH_PYPI_JSON_URL did not answer"
+        } elseif ($script:UvIndexByUser -eq $false -and $env:UV_DEFAULT_INDEX -match '^(.+/pypi/web)/simple$') {
+            # uv installs from the mirror the fallback picked, so ask it first. Its /pypi/unsloth/json is a copy from 2024.
+            $urls = @("$($Matches[1])/json/unsloth") + $urls
+            $noAnswer = "neither the PyPI mirror nor PyPI answered"
+        }
+        foreach ($url in $urls) {
+            try { $requires = @((Get-UnslothReleaseJson -Url $url).info.requires_dist) } catch { continue }
+            if (@(Get-TorchRequirementHere -RequiresDist $requires).Count -ne 1) { continue }
+            if (Test-RequiresDistAdmitsTorch -RequiresDist $requires -Want $Want) { return $true }
+            $script:TorchRouteClosed = "the newest Unsloth release does not allow it yet"
             return $false
         }
+        $script:TorchRouteClosed = $noAnswer
+        return $false
     }
 
     $TorchIndexPinned = (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_TORCH_INDEX_URL)) -or `
@@ -9929,8 +9999,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.16" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.13"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.17" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.14"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"

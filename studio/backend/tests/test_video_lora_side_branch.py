@@ -281,7 +281,8 @@ def _hub(
     ):
         asked.append(("header", f"{repo}/{name}", token))
         with safe_open(answer(repo), framework = "pt") as f:
-            return types.SimpleNamespace(tensors = dict.fromkeys(f.keys()))
+            info = {k: types.SimpleNamespace(shape = f.get_slice(k).get_shape()) for k in f.keys()}
+            return types.SimpleNamespace(tensors = info)
 
     def from_cache(
         repo,
