@@ -12,13 +12,14 @@ from typing import Optional, Tuple, List, Union
 from ._accelerate_onload import (
     install_accelerate_onload,
     onload_offloaded,
+    refuse_training_offloaded_weights,
     release_offloaded,
 )
 from ._utils import *
 from ._utils import TORCHAO_SWAP_NEEDS_ZOO, block_swap_takes_torchao
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
+from ._utils import _ignore_block_swap_params_for_ddp, _own_pad_token_id, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -27,6 +28,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import set_processor_padding_side
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -128,9 +130,11 @@ from .float8_training import (
 )
 from ..utils.packing import (
     get_packed_info_from_kwargs,
+    longest_known_row,
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
+from ..utils.packing import allow_overlength as _allow_overlength
 from ..utils.attention_dispatch import (
     AttentionConfig,
     AttentionContext,
@@ -141,6 +145,8 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    ignore_config_dropout,
+    training_dropout,
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
@@ -194,7 +200,7 @@ from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
 from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
 from ..kernels.fp8 import _FP8_ADD_MIN_WIDTH
-from ..kernels.rope_embedding import decode_rope_inplace
+from ..kernels.rope_embedding import decode_rope_inplace, sequence_rope_tables
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
     fast_add_rms_layernorm_inference_ok,
@@ -1223,7 +1229,8 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
 
 _decode_graphs.register_attention(LlamaAttention_fast_forward_inference)
 
-torch_nn_functional_silu = torch.nn.functional.silu
+# F.silu(inplace = True) without its Python wrapper.
+torch_silu_ = torch._C._nn.silu_
 
 
 def narrow_scratch(scratch, width):
@@ -1241,7 +1248,7 @@ def fast_swiglu_inference(
     gate_multiplier = None,
     down_multiplier = None,
 ):
-    bsz, _, hd = X.shape
+    hd = X.shape[-1]
 
     gate = fast_linear_forward(self.gate_proj, X, out = temp_gate)
 
@@ -1250,8 +1257,12 @@ def fast_swiglu_inference(
 
     up = fast_linear_forward(self.up_proj, X, out = temp_up)
 
-    gate = torch_nn_functional_silu(gate, inplace = True)
-    gate *= up
+    if _fast_lora.has_silu_activation(self) or getattr(self, "act_fn", None) is None:
+        gate = torch_silu_(gate)
+        gate *= up
+    else:
+        # Out of place: the backward of ReLU or Tanh reads the activation's output.
+        gate = (self.act_fn(gate) * up).to(up.dtype)
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
     down = fast_linear_forward(
@@ -1395,7 +1406,14 @@ def LlamaAttention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
-    if position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
+    rope_position_ids = position_ids
+    if rope_position_ids is None and seq_info is not None:
+        rope_position_ids = kwargs.get("position_ids")
+
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
         cos, sin = position_embeddings
     else:
         rotary_emb = self.rotary_emb
@@ -1403,10 +1421,6 @@ def LlamaAttention_fast_forward(
         cos, sin = rotary_emb.get_cached(rope_seq_len, Q.device.index)
         cos = cos.to(device = Q.device, dtype = Q.dtype)
         sin = sin.to(device = Q.device, dtype = Q.dtype)
-
-    rope_position_ids = position_ids
-    if rope_position_ids is None and seq_info is not None:
-        rope_position_ids = kwargs.get("position_ids")
 
     Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
 
@@ -1418,8 +1432,11 @@ def LlamaAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
+    dropout_p = training_dropout(self)
     backend = (
-        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+        SDPA
+        if attention_mask is not None or Q.is_cpu
+        else select_attention_backend(use_varlen, dropout_p)
     )
 
     config = AttentionConfig(
@@ -1428,7 +1445,7 @@ def LlamaAttention_fast_forward(
         n_groups = n_groups,
         flash_dense_kwargs = {"causal": True},
         flash_varlen_kwargs = {"dropout_p": 0.0, "causal": True},
-    )
+    ).with_dropout(dropout_p)
     # Raises when a PrefixGrouper seg table is combined with a KV cache or padding mask.
     _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
     context = AttentionContext(
@@ -1437,7 +1454,7 @@ def LlamaAttention_fast_forward(
         kv_seq_len = kv_seq_len,
         n_heads = n_heads,
         head_dim = head_dim,
-        requires_grad = hidden_states.requires_grad,
+        requires_grad = hidden_states.requires_grad or bool(dropout_p),
         seq_info = seq_info,
         training = self.training,
         attention_mask = attention_mask,
@@ -1707,6 +1724,18 @@ def LlamaModel_fast_forward(
         or ("packed_seq_lengths" in kwargs)
         or ("prefix_seg_info" in kwargs and kwargs["prefix_seg_info"] is not None)
     )
+    if (
+        allow_overlength
+        and seq_length > (getattr(self, "max_seq_length", None) or seq_length)
+        and getattr(self, "_unsloth_overlength_scopes", 0)
+        and not torch.compiler.is_compiling()
+        and longest_known_row(kwargs, seq_length) > self.max_seq_length
+    ):
+        logger.warning_once(
+            f"Unsloth: some rows are longer than max_seq_length = {self.max_seq_length}. "
+            "They are read whole, which takes more GPU memory than rows that fit. "
+            "If it runs out, lower the completion length or shorten the prompts."
+        )
     if hasattr(self, "max_seq_length") and not allow_overlength:
         if seq_length > self.max_seq_length:
             shape = input_ids.shape if input_ids is not None else inputs_embeds.shape
@@ -1774,7 +1803,8 @@ def LlamaModel_fast_forward(
         and self.training
     ):
         # In inference attention_mask is (1, kv_seq_len) while inputs_embeds is (1, 1, hidden_size).
-        attention_mask = attention_mask[:, : self.max_seq_length]
+        if not allow_overlength:
+            attention_mask = attention_mask[:, : self.max_seq_length]
         # Cast so a float mask cannot promote bf16 embeddings to fp32.
         embeds_mask = attention_mask.unsqueeze(-1).to(inputs_embeds.dtype)
         inputs_embeds = _scale_inputs_embeds(inputs_embeds, embeds_mask, embeds_from_caller)
@@ -1861,9 +1891,23 @@ def LlamaModel_fast_forward(
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
     if IS_GEMMA2:
+        static_mask_length = getattr(self, "max_seq_length", None)
+        fits_static_mask = (
+            static_mask_length is None or inputs_embeds.shape[1] <= static_mask_length
+        )
+        if (
+            attention_mask is None
+            and not fits_static_mask
+            and past_key_values_length == 0
+            and not (HAS_FLASH_ATTENTION_SOFTCAPPING and not inputs_embeds.is_cpu)
+        ):
+            attention_mask = torch.ones(
+                inputs_embeds.shape[:2], dtype = torch.long, device = inputs_embeds.device
+            )
         # An unpadded prefill shares the static [n, n] masks instead of two [bsz, 1, q, q] copies.
         unpadded_prefill = (
-            attention_mask is not None
+            fits_static_mask
+            and attention_mask is not None
             and past_key_values_length == 0
             and attention_mask.dim() == 2
             and bool(attention_mask.all())
@@ -2020,7 +2064,9 @@ def LlamaModel_fast_forward(
                 attention_mask,
                 position_ids,
                 use_reentrant = True,
-                preserve_rng_state = False,
+                preserve_rng_state = bool(
+                    getattr(decoder_layer.self_attn, "attention_dropout", None)
+                ),
             )
             hidden_states = layer_outputs[0]
 
@@ -2696,6 +2742,24 @@ def PeftModel_fast_forward(
     logits_to_keep = 0,
     **kwargs,
 ):
+    adapter_names = kwargs.pop("adapter_names", None)
+    if adapter_names is not None:
+        with self._enable_peft_forward_hooks(adapter_names = adapter_names):
+            return PeftModel_fast_forward(
+                self,
+                input_ids = input_ids,
+                causal_mask = causal_mask,
+                attention_mask = attention_mask,
+                inputs_embeds = inputs_embeds,
+                labels = labels,
+                output_attentions = output_attentions,
+                output_hidden_states = output_hidden_states,
+                return_dict = return_dict,
+                task_ids = task_ids,
+                num_logits_to_keep = num_logits_to_keep,
+                logits_to_keep = logits_to_keep,
+                **kwargs,
+            )
     is_classification = "Classification" in str(type(self.base_model.model))
     if is_classification:
         return self.base_model(
@@ -3531,11 +3595,15 @@ def unsloth_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", _own_pad_token_id(self, model_eos_token_id)),
+        overwrite = False,
     )
 
     # Decided once per call so the prefill and every decode step agree.
-    with _decode_graphs.generate_scope():
+    # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
+    with _decode_graphs.generate_scope(self), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
         if graphs and not _decode_graphs.default_covers(self):
@@ -4380,6 +4448,7 @@ class FastLlamaModel:
 
         # Pop a user config so HF does not receive it twice, via **kwargs and our config=.
         user_config = kwargs.pop("config", None)
+        _dropout_requested = user_config is not None or "attention_dropout" in kwargs
         offload_layers = legacy_offload_layers(kwargs, kwargs.pop("offload_layers", None))
         _offload_layers_requested = offload_layers
         _quantization_config_requested = kwargs.get("quantization_config")
@@ -4966,6 +5035,8 @@ class FastLlamaModel:
                     _rope_scaling = kwargs.pop("rope_scaling", None)
                     if _rope_scaling is not None:
                         assign_rope_scaling(model_config, _rope_scaling)
+                    if "attention_dropout" in kwargs:
+                        model_config.attention_dropout = kwargs.pop("attention_dropout")
                     if (
                         _modelopt_rewritten or _fp8_to_nf4 or _fp8_backfilled
                     ) and user_config is None:
@@ -5126,6 +5197,8 @@ class FastLlamaModel:
                     config = model_config,
                     load_in_fp8 = load_in_fp8,
                 )
+                if "attention_dropout" in kwargs:
+                    model_config.attention_dropout = kwargs["attention_dropout"]
                 model = convert_vllm_to_huggingface(
                     quant_state_dict, model_config, dtype, bnb_config
                 )
@@ -5252,6 +5325,8 @@ class FastLlamaModel:
         for idx, layer in enumerate(model.model.layers):
             layer.self_attn.apply_qkv = original_apply_qkv
             layer.self_attn.apply_o = original_apply_o
+        if not _dropout_requested:
+            ignore_config_dropout(model)
 
         from transformers.trainer import Trainer
 
@@ -5335,6 +5410,10 @@ class FastLlamaModel:
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_resume_data_guard\n"
             "        _unsloth_resume_data_guard(self, resume_from_checkpoint)\n"
+            "    except Exception: pass\n"
+            "    try:\n"
+            "        from unsloth.utils.attention_dispatch import note_ignored_dropout\n"
+            "        note_ignored_dropout(self)\n"
             "    except Exception: pass",
             1,
         )
@@ -6193,6 +6272,9 @@ class FastLlamaModel:
                     f"Unsloth: Failed to ensure weight tying between embeddings and lm_head: {e}"
                 )
 
+        if train_embed_tokens or train_lm_head:
+            refuse_training_offloaded_weights(model)
+
         if train_embed_tokens:
             print("Unsloth: Training embed_tokens in mixed precision to save VRAM")
             assert hasattr(model.get_input_embeddings(), "modules_to_save")
@@ -6364,13 +6446,16 @@ class FastLlamaModel:
                     up_proj = mlp_module.up_proj
                     down_proj = mlp_module.down_proj
 
-                    if (
-                        apply_lora_mlp is apply_lora_mlp_swiglu
-                        and not _fast_lora.has_silu_activation(mlp_module)
+                    is_swiglu = apply_lora_mlp is apply_lora_mlp_swiglu
+                    if not (
+                        _fast_lora.has_silu_activation(mlp_module)
+                        if is_swiglu
+                        else _fast_lora.has_gelu_activation(mlp_module)
                     ):
                         logger.warning_once(
                             "Unsloth: Keeping the original LoRA MLP forward because the fused "
-                            "SwiGLU kernel requires a SiLU activation."
+                            f"{'SwiGLU' if is_swiglu else 'GEGLU'} kernel requires a "
+                            f"{'SiLU' if is_swiglu else 'GELU'} activation."
                         )
                     elif (
                         hasattr(gate_proj, "lora_A")
@@ -6517,6 +6602,7 @@ class FastLlamaModel:
         restore_fp8_lora_for_inference(model, keep_if_short = True)
         # Training's NF4 dequant cache (kernels/dequant_cache.py) would hold memory generation may need.
         from ..kernels.dequant_cache import clear_dequant_cache
+        from .vision import _generation_padding_side
 
         clear_dequant_cache()
         invalidate_lora_casts()
@@ -6528,6 +6614,9 @@ class FastLlamaModel:
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "left"
+                set_processor_padding_side(
+                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
+                )
             m._flag_for_generation = True
 
         m = model
@@ -6581,6 +6670,7 @@ class FastLlamaModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "right"
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.

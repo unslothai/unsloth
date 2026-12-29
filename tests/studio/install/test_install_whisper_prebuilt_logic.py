@@ -1032,6 +1032,32 @@ def test_macos_auto_backends_route_to_slim(tmp_path, monkeypatch):
     assert artifact["asset"] == MAC_SLIM_ASSET and backend == "cpu"
 
 
+@pytest.mark.parametrize(
+    "module, host_kwargs, expected",
+    [
+        # An integrated Radeon on Windows: setup names ROCm, llama.cpp runs through Vulkan.
+        ("ggml-vulkan.dll", {"has_rocm": True, "rocm_gfx": "gfx1151"}, "vulkan"),
+        ("ggml-vulkan.dll", {}, "vulkan"),
+        ("ggml-vulkan.dll", {"has_usable_nvidia": True}, "vulkan"),
+        ("ggml-hip.dll", {"has_rocm": True, "rocm_gfx": "gfx1201"}, "rocm"),
+        ("ggml-cuda.dll", {"has_usable_nvidia": True}, "cuda"),
+        ("ggml-cuda.dll", {}, "cpu"),
+        ("ggml-cpu-haswell.dll", {"has_rocm": True}, "rocm"),
+    ],
+)
+def test_auto_backend_follows_the_installed_llama_bundle(
+    tmp_path, monkeypatch, module, host_kwargs, expected
+):
+    for name in ("ggml.dll", "ggml-base.dll", "ggml-cpu-haswell.dll", module):
+        (tmp_path / name).write_bytes(b"ggml")
+    host = _host("windows", "x64", **host_kwargs)
+    monkeypatch.setattr(M, "installed_llama_runtime", lambda: (tmp_path, SLIM_LLAMA_TAG, "bundle"))
+    assert M.resolve_backend(host, "auto", cpu_fallback = False) == expected
+    # What the user or Studio names, and the CPU fallback, stay as asked.
+    assert M.resolve_backend(host, "cpu", cpu_fallback = False) == "cpu"
+    assert M.resolve_backend(host, "auto", cpu_fallback = True) == "cpu"
+
+
 def test_slim_metal_requires_the_metal_module(tmp_path, monkeypatch):
     bin_dir = tmp_path / "llama.cpp" / "build" / "bin"
     bin_dir.mkdir(parents = True)

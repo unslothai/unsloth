@@ -77,32 +77,70 @@ def has_bnb_weights(model):
 
 
 def _dense_bnb_state_dict(model, dtype):
-    import bitsandbytes.functional as bnb_F
-
     print(
         "Unsloth: this model's weights are in bitsandbytes 4-bit or 8-bit, so they are written as the 16-bit values "
         "they decode to. To merge a LoRA into the original 16-bit weights instead, call save_pretrained_merged or "
         "save_pretrained_gguf on the LoRA model, without merge_and_unload()."
     )
-    out = model.state_dict()
-    weights = {name: (param, scale) for name, param, scale in _bnb_weights(model) if name in out}
-    for key in list(out):
-        # weight.absmax, weight.quant_state.bitsandbytes__nf4
-        if key.rpartition(".")[0] in weights or key.rsplit(".", 2)[0] in weights:
-            del out[key]
-    for name, (param, scale) in weights.items():
-        base, _, _ = name.rpartition(".")
+    return dict(_dense_base_items(model, dtype, _bnb_weights(model)))
+
+
+def _dense_base_items(
+    model,
+    dtype,
+    packed,
+    *,
+    merged = None,
+):
+    from ..save import _planned_save_dtypes, _unmerged_copy
+
+    state = model.state_dict()
+    planned = _planned_save_dtypes(model, state, dtype) if merged is not None else {}
+    weights = {name: (param, scale) for name, param, scale in packed if name in state}
+    if weights:
+        import bitsandbytes.functional as bnb_F
+    for name in weights:
+        base = name.rpartition(".")[0]
+        state.pop(f"{base}.SCB", None)
+        state.pop(f"{base}.weight_format", None)
+    previous, layer = None, None
+    for name, value in state.items():
+        prefix, _, leaf = name.rpartition(".")
+        if prefix in weights or prefix.rpartition(".")[0] in weights:
+            continue
+        if merged and prefix != previous:
+            previous, layer = prefix, None
+            if prefix in merged:
+                layer = _unmerged_copy(merged[prefix])
+        if layer is not None:
+            value = getattr(layer, leaf)
+        if name not in weights:
+            yield name, value.to(planned[name]) if name in planned else value
+            continue
+        param, scale = weights[name]
+        if layer is not None:
+            param, scale = value, getattr(value, "SCB", None)
         if scale is None:
             dense = bnb_F.dequantize_4bit(param.data, param.quant_state)
             # A fused expert stack keeps its 3D shape beside the quant state.
             dense = dense.reshape(getattr(param, "_original_shape", None) or dense.shape)
         else:
             dense = param.data.float() * (scale.to(param.device).view(-1, 1) / 127.0)
-        out.pop(f"{base}.SCB", None)
-        out.pop(f"{base}.weight_format", None)
-        out[name] = dense.to(device = "cpu", dtype = dtype)
-        del dense  # before the next weight is decoded
-    return out
+        yield name, dense.to(device = "cpu", dtype = dtype)
+        del dense, param
+
+
+def write_streamed_merge_base(model, directory, dtype, merged):
+    packed = list(_bnb_weights(model))
+    if not packed and not merged:
+        return False
+    from .gguf_packed import _decoded_tables_beside, _dense_shard_bytes, _write_gguf_dense_base
+
+    dtype = dtype or _export_dtype(model)
+    items = _dense_base_items(model, dtype, packed, merged = merged)
+    with saved_as_dense(model), _decoded_tables_beside(directory):
+        _write_gguf_dense_base(model, directory, dtype, _dense_shard_bytes(), state_items = items)
+    return True
 
 
 def _is_torchao(value):
@@ -172,8 +210,15 @@ def refuse_packed_merge(
     """unsloth_zoo's refusal to merge into a GPTQ, AWQ or otherwise packed checkpoint, before a Hub repository exists."""
     from peft import PeftModel
     from unsloth_zoo import saving_utils
-    from ..save import _is_adapter_save_method, _merge_base_resolver
+    from ..save import _is_adapter_save_method, _merge_base_resolver, _subfolder_merge_base
 
+    subfolder = None
+    if (
+        isinstance(model, PeftModel)
+        and not _is_adapter_save_method(save_method)
+        and "merged_4bit" not in save_method
+    ):
+        subfolder = _subfolder_merge_base(model, token)
     refuse = getattr(saving_utils, "_refuse_packed_quant_base", None)
     quant = _quantization_config(model)
     if refuse is None or quant is None or not isinstance(model, PeftModel):
@@ -190,7 +235,7 @@ def refuse_packed_merge(
     except RuntimeError:
         pass
     # The merge reads this checkpoint, which is not packed when the model was quantized while loading.
-    name = _merge_base_resolver(False)(name, load_in_4bit = False)
+    name = (subfolder or _merge_base_resolver(False))(name, load_in_4bit = False)
     name = saving_utils._merge_source_name(name, save_method)
     source = saving_utils._source_config_dict(name, token)
     refuse(saving_utils._find_quantization_config(source), name, save_method)

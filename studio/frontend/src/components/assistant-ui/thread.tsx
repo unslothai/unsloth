@@ -712,6 +712,7 @@ import {
 } from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useExpandedComposerFill } from "./use-expanded-composer-fill";
+import { WritingSizeIcon } from "./writing-size-icon";
 import { nativeAttachmentOwner, useNativeAttachmentDrain } from "./use-native-attachment-drain";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
@@ -6761,24 +6762,7 @@ const Composer: FC<{
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={toggleWritingExpanded}
                 >
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2.25}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="size-4"
-                    aria-hidden={true}
-                  >
-                    <path
-                      d={
-                        isWritingExpanded
-                          ? "M13 2v5h5M2 13h5v5"
-                          : "M11 4h5v5M4 11v5h5"
-                      }
-                    />
-                  </svg>
+                  <WritingSizeIcon expanded={isWritingExpanded} />
                 </TooltipIconButton>
               )}
             </div>

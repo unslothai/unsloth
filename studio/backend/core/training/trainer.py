@@ -353,6 +353,16 @@ def _drop_hf_stdout_callbacks(trainer) -> None:
 _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
+def _reset_english_only_whisper_prefix(processor):
+    """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    if getattr(tokenizer, "eos_token_id", None) != 50256:
+        return False
+    tokenizer.language = tokenizer.task = None
+    tokenizer.set_prefix_tokens()
+    return True
+
+
 def _audio_vlm_auto_model_kwargs(multimodal: bool) -> dict:
     """No vision tower (LFM3-Audio): the default load builds a backbone with no LM head, so use Chat's class."""
     if not multimodal:
@@ -1076,6 +1086,7 @@ class UnslothTrainer:
                     local_files_only = local_files_only,
                     revision = model_revision,
                 )
+                _reset_english_only_whisper_prefix(self.tokenizer)
             else:
                 self.tokenizer = _load_adapter_aware_tokenizer(
                     lookup_name,
@@ -2157,10 +2168,11 @@ class UnslothTrainer:
                     use_gradient_checkpointing = use_gradient_checkpointing,
                     on_model_resolved = on_model_resolved,
                 )
-                self.model.generation_config.language = "<|en|>"
-                self.model.generation_config.task = "transcribe"
+                if not _reset_english_only_whisper_prefix(self.tokenizer):
+                    self.model.generation_config.language = "<|en|>"
+                    self.model.generation_config.task = "transcribe"
+                    self.model.generation_config.forced_decoder_ids = None
                 self.model.config.suppress_tokens = []
-                self.model.generation_config.forced_decoder_ids = None
                 logger.info("Loaded Whisper audio model (FastModel)")
 
             elif self._audio_type == "snac":
@@ -2773,6 +2785,9 @@ class UnslothTrainer:
                     **self._offload_peft_kwargs(),
                     **self._qat_peft_kwargs(),
                 )
+                if not finetune_language_layers and not use_gradient_checkpointing:
+                    # A batch without pictures reaches no trained layer; without this its backward raises.
+                    self.model.enable_input_require_grads()
             else:
                 logger.info(f"Text model LoRA configuration:")
                 logger.info(f"  - Target modules: {target_modules}\n")
@@ -6029,11 +6044,14 @@ class UnslothTrainer:
                         f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
                     )
 
+                grpo_args = build_training_args(GRPOConfig, **config_args)
+                # Studio, not the user, sized this eval batch; Unsloth may shrink it to save memory.
+                grpo_args._unsloth_eval_batch_is_chosen = False
                 self.trainer = GRPOTrainer(
                     model = self.model,
                     processing_class = self.tokenizer,
                     reward_funcs = reward_funcs,
-                    args = build_training_args(GRPOConfig, **config_args),
+                    args = grpo_args,
                     train_dataset = train_dataset,
                     eval_dataset = eval_dataset,
                 )

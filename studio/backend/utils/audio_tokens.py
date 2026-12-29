@@ -67,6 +67,7 @@ AUDIO_TOKEN_PATTERNS = {
 AUDIO_TOKEN_MARKERS = (
     "<|AUDIO|>",
     "<|startoftranscript|>",
+    "WhisperProcessor",
     "<|bicodec_",
     "<|audio_start|>",
     "<custom_token_",
@@ -93,6 +94,18 @@ def may_hold_audio_tokens(raw: str) -> bool:
 def declares_audio_token(tok_config: dict) -> bool:
     token = tok_config.get("audio_token")
     return isinstance(token, str) and bool(token)
+
+
+def names_whisper_without_tokens(tok_config: dict) -> bool:
+    return (
+        not tok_config.get("added_tokens_decoder")
+        and tok_config.get("processor_class") == "WhisperProcessor"
+    )
+
+
+def whisper_processor_audio_type(model_config: dict) -> Optional[str]:
+    """Other models borrow WhisperProcessor; a LoRA folder has no config.json, so no model_type."""
+    return "whisper" if model_config.get("model_type", "whisper") == "whisper" else None
 
 
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:
