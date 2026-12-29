@@ -241,6 +241,14 @@ test("a description stays in the open window when the branch changes outside, an
   await (await openWindow({ git: { branch: "other" } })).cancel();
 });
 
+test("a failed push keeps the description on the branch first seen at submit", async () => {
+  const fresh = { branch: "switched" };
+  await (await write({ fresh, signedIn: false })).submit();
+  assert.equal(await textIn({ reading: true }), TEXT);
+  assert.equal(await textIn(), "");
+  await (await openWindow({ git: fresh })).cancel();
+});
+
 test("a description moves to the branch Create PR makes, also when the push needs a sign-in", async () => {
   const world: World = { git: MAIN, changed: files("one.txt"), signedIn: false };
   const made = { git: { branch: "water-twice" } };

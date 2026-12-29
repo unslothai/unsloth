@@ -56,20 +56,20 @@ const stamp = ({ head, changed }: GitState) => `${head} ${changed}`;
 type Choice = { count: number; paths: string[] | null };
 type Draft = { title: string; body: string; branch: string; choiceIn: (state: GitState) => Choice | null };
 
-async function latest(projectId: string): Promise<GitState> {
-  const { state, refused } = await getGitState(projectId);
-  if (!state) throw refused ?? new Error();
-  lastGit.set(projectId, state);
-  return state;
-}
-
 async function send(
   projectId: string,
   kind: PullKind,
   draft: Draft,
   onBranch: (name: string) => void,
 ): Promise<{ url: string; branch: string; sent?: string }> {
-  let state = await latest(projectId);
+  const latest = async () => {
+    const { state, refused } = await getGitState(projectId);
+    if (!state) throw refused ?? new Error();
+    lastGit.set(projectId, state);
+    if (state.branch) onBranch(state.branch);
+    return state;
+  };
+  let state = await latest();
   const { defaultBranch, repository } = await getPullTarget(projectId);
   const choice = draft.choiceIn(state);
   if (state.mainBranch || state.branch === defaultBranch) {
@@ -79,7 +79,7 @@ async function send(
     onBranch(draft.branch);
   }
   if (choice?.count) await gitCommit(projectId, { message: draft.title, paths: choice.paths, head: state.head });
-  state = await latest(projectId);
+  state = await latest();
   const { branch, head } = state;
   if (!branch || !head) throw new Error();
   if (!state.published || state.ahead)
@@ -128,7 +128,6 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const chat = useAuiState(({ threadListItem }) => threadListItem.title);
   const { busy, act } = useGitAction();
   const at = state ?? lastGit.get(projectId);
-  // Set once something is typed: the text stays in the window when the branch changes outside.
   const [on, setOn] = useState<string | null>(null);
   const draftKey = (branch?: string | null) => `pull:${JSON.stringify([projectId, folder, branch])}`;
   const key = draftKey(on ?? at?.branch);
@@ -176,17 +175,17 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const submit = () =>
     act(async () => {
       let last = key;
-      const keepOn = (name: string | null, sent?: string) => {
+      const keepOn = (name: string, sent?: string) => {
+        const next = draftKey(name);
+        if (next === last && !sent) return;
         const current = readWindowDraft<Written>(last);
         if (!current) return;
-        const next = draftKey(name);
         setWindowDraft(next, { ...current, sent });
         setOn(name);
         if (next !== last) setWindowDraft(last, null);
         last = next;
       };
       write({});
-      if (state && key !== draftKey(state.branch)) keepOn(state.branch);
       const draft: Draft = {
         title: title.trim(),
         body,
