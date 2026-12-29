@@ -42,6 +42,7 @@ def _captured_generate_kwargs(
     config,
     rollout = False,
     model_generation_config = None,
+    tokenizer = None,
     **generate_kwargs,
 ):
     namespace = {
@@ -91,6 +92,7 @@ def _captured_generate_kwargs(
 
     Model.config = config
     Model.generation_config = model_generation_config
+    Model._saved_temp_tokenizer = tokenizer
     fast_generate(Model(), input_ids = _FakeTensor(), **generate_kwargs)
     return captured
 
@@ -161,3 +163,39 @@ def test_the_models_own_pad_is_used_unless_the_mask_cannot_come_from_it(pad, eos
     caller = GenerationConfig(pad_token_id = 9)
     captured = _captured_generate_kwargs(config, generation_config = caller, **options)
     assert captured["generation_config"].pad_token_id == 9 and "pad_token_id" not in captured
+
+
+def _tokenizer(
+    pad,
+    eos = 2,
+    bos = 1,
+):
+    return SimpleNamespace(pad_token_id = pad, eos_token_id = eos, bos_token_id = bos)
+
+
+@pytest.mark.parametrize(
+    "tokenizer, expected",
+    [
+        (_tokenizer(9), 9),
+        (SimpleNamespace(tokenizer = _tokenizer(9)), 9),  # a processor
+        (_tokenizer(None), 7),
+        (_tokenizer(2), 2),  # tokenizer.pad_token = tokenizer.eos_token
+        (_tokenizer(5), 2),  # in the model's list of EOS
+        (_tokenizer(1), 2),  # BOS starts every prompt
+        (_tokenizer(32000), 2),
+    ],
+)
+def test_the_pad_in_the_batch_is_the_tokenizers(tokenizer, expected):
+    own = GenerationConfig(eos_token_id = [2, 5], pad_token_id = 7)
+    options = dict(model_generation_config = own, tokenizer = tokenizer)
+    config = LlamaConfig(eos_token_id = [2, 5], vocab_size = 32000)
+    assert _captured_generate_kwargs(config, **options)["pad_token_id"] == expected
+
+
+def test_other_encoder_decoders_still_default_to_eos():
+    config = SimpleNamespace(model_type = "whisper", is_encoder_decoder = True, eos_token_id = 2)
+    options = dict(model_generation_config = GenerationConfig(pad_token_id = 7, eos_token_id = 2))
+    assert _captured_generate_kwargs(config, **options)["pad_token_id"] == 2
+    assert (
+        _captured_generate_kwargs(config, tokenizer = _tokenizer(9), **options)["pad_token_id"] == 2
+    )

@@ -44,3 +44,12 @@ def test_ids_alone_give_the_answers_of_ids_with_a_mask(name):
     masked = model.generate(**batch, **options)
     assert torch.equal(alone.sequences, masked.sequences)
     assert all(torch.equal(a, b) for a, b in zip(alone.logits, masked.logits))
+
+    # Some models name an ordinary token as their pad, while the tokenizer pads with another one.
+    model.generation_config.pad_token_id = 1000
+    again = model.generate(input_ids = batch["input_ids"], **options)
+    assert torch.equal(again.sequences, masked.sequences)
+    start = batch["input_ids"].shape[1]
+    first = masked.sequences[0, start].item()
+    ended = model.generate(**batch, do_sample = False, max_new_tokens = 4, eos_token_id = [first])
+    assert ended[0, start:].tolist() == [first] + [tokenizer.pad_token_id] * 3

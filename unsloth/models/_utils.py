@@ -314,20 +314,25 @@ def _set_generate_param(
 
 
 def _own_pad_token_id(model, eos_token_id):
-    """The model's pad id if it is not an EOS: without a mask, transformers finds the padding by it."""
-    generation = getattr(model, "generation_config", None)
-    pad = getattr(generation, "pad_token_id", None)
-    eos = getattr(generation, "eos_token_id", None)
-    if (
-        not isinstance(pad, int)
-        or pad < 0
-        or pad in (eos if isinstance(eos, (list, tuple)) else [eos])
-    ):
+    """The id the batch is padded with: without a mask, transformers finds the padding by it. The tokenizer's
+    comes first (generation_config may name an ordinary token); EOS if the id could also be text."""
+    config = model.config
+    if getattr(config, "is_encoder_decoder", False):
         return eos_token_id
-    text = (
-        model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
-    )
-    rows = getattr(text, "vocab_size", None)
+    generation = getattr(model, "generation_config", None)
+    tokenizer = getattr(model, "_saved_temp_tokenizer", None)
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    pad = getattr(tokenizer, "pad_token_id", None)
+    if pad is None:
+        pad = getattr(generation, "pad_token_id", None)
+    if type(pad) is not int or pad < 0:
+        return eos_token_id
+    for source in (generation, tokenizer):
+        for name in ("bos_token_id", "eos_token_id"):
+            ids = getattr(source, name, None)
+            if pad in (ids if isinstance(ids, (list, tuple)) else (ids,)):
+                return eos_token_id
+    rows = getattr(getattr(config, "text_config", None) or config, "vocab_size", None)
     return eos_token_id if isinstance(rows, int) and pad >= rows else pad
 
 
