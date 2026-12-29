@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server gets no more of a large picture than the loaded model can use, and never less than it keeps."""
-
 import base64
 import collections
 import io
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -115,13 +112,20 @@ def test_a_phone_photo_is_sent_as_a_smaller_jpeg():
     assert (sent.format, sent.size) == ("JPEG", (2404, 1803))
 
 
+def test_large_sixteen_bit_png_keeps_its_transparency_key():
+    picture = Image.new("I;16", (4032, 3024), 30000)
+    picture.putpixel((0, 0), 30001)
+    raw = _encode(picture, "PNG", transparency = 30000)
+    assert _sent(raw) == raw
+
+
 @pytest.mark.parametrize("size", [(8000, 1000), (1000, 8000), (3840, 2160), (4000, 4000)])
 @pytest.mark.parametrize("kept", [645_120, QWEN_PIXELS, 4_194_304])
 def test_a_picture_never_drops_below_what_the_model_keeps(size, kept):
-    sent = _open(_sent(_encode(_picture(size, "L"), "PNG"), _backend(QWEN.format(kept))))
-    assert sent.width * sent.height >= min(kept, size[0] * size[1])
-    assert max(sent.size) >= 2048 or sent.size == size
-    assert sent.width / sent.height == pytest.approx(size[0] / size[1], rel = 0.005)
+    width, height = inf._llama_image_size(size, _backend(QWEN.format(kept)).image_pixels_needed)
+    assert width * height >= min(kept, size[0] * size[1])
+    assert max(width, height) >= 2048 or (width, height) == size
+    assert width / height == pytest.approx(size[0] / size[1], rel = 0.005)
 
 
 @pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
@@ -270,4 +274,4 @@ def test_every_chat_endpoint_sends_the_smaller_copy(monkeypatch, path):
         if part["type"] == "image_url"
     ]
     raw = base64.b64decode(part["image_url"]["url"].partition(",")[2])
-    assert _open(raw).size == (2404, 1803), json.dumps(body)[:80]
+    assert _open(raw).size == (2404, 1803)

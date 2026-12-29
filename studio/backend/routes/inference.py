@@ -50887,12 +50887,13 @@ def _stb_reads_png(raw: bytes) -> bool:
     return False
 
 
-# llama-server decodes every picture of the chat again on each message.
 _LLAMA_IMAGE_SIDE = 2048
 _LLAMA_IMAGE_MIN_SAVING = 0.25
 
 
 def _image_pixels_needed(llama_backend) -> Optional[int]:
+    if not getattr(llama_backend, "is_vision", False):
+        return None
     return _positive_int_or_none(getattr(llama_backend, "image_pixels_needed", None))
 
 
@@ -50903,7 +50904,8 @@ def _llama_image_size(size: tuple[int, int], pixels: Optional[int]) -> tuple[int
     share = max((_LLAMA_IMAGE_SIDE / max(size)) ** 2, pixels / (width * height))
     if share > 1 - _LLAMA_IMAGE_MIN_SAVING:
         return size
-    return max(1, round(width * share**0.5)), max(1, round(height * share**0.5))
+    scale = share**0.5
+    return max(1, round(width * scale)), max(1, round(height * scale))
 
 
 def _llama_image_data_url(raw: bytes, image_pixels: Optional[int] = None) -> str:
@@ -50914,15 +50916,16 @@ def _llama_image_data_url(raw: bytes, image_pixels: Optional[int] = None) -> str
         img.load()
         upright = exif_upright(img)
         size = _llama_image_size(upright.size, image_pixels)
-        if size != upright.size:
+        # A 16-bit tRNS key cannot survive the conversion to 8-bit RGB.
+        keyed_16 = img.has_transparency_data and img.mode.startswith("I;16")
+        if size != upright.size and not keyed_16:
             if upright.mode not in ("RGB", "L") or upright.has_transparency_data:
                 upright = _mcp_flattened_rgb(upright)
             buf = io.BytesIO()
             smaller = upright.resize(size, Image.Resampling.LANCZOS)
             smaller.save(buf, format = "JPEG", quality = 95, subsampling = 0)
             return f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
-        # 16-bit tRNS keys cannot survive 8-bit scaling, so I;16 passes through.
-        if img.has_transparency_data and not img.mode.startswith("I;16"):
+        if img.has_transparency_data and not keyed_16:
             bands = img.getbands()
             alpha = img.getchannel("A") if "A" in bands else img.convert("RGBA").getchannel("A")
             if alpha.getextrema()[0] < 255:
@@ -50951,8 +50954,10 @@ def _llama_image_data_url(raw: bytes, image_pixels: Optional[int] = None) -> str
     return f"data:image/png;base64,{_image_bytes_to_png_b64(raw)}"
 
 
-_LLAMA_IMAGE_MEMO: "collections.OrderedDict[bytes, str]" = collections.OrderedDict()
-_LLAMA_IMAGE_MEMO_MAX_CHARS = 256 * 1024 * 1024
+_LLAMA_IMAGE_MEMO: "collections.OrderedDict[tuple[bytes, Optional[int]], str]" = (
+    collections.OrderedDict()
+)
+_LLAMA_IMAGE_MEMO_MAX_CHARS = 64 * 1024 * 1024
 # Also bound the entry count: a pass-through entry stores only its short prefix.
 _LLAMA_IMAGE_MEMO_MAX_ENTRIES = 256
 _llama_image_memo_chars = 0
@@ -50961,8 +50966,7 @@ _llama_image_memo_lock = threading.Lock()
 
 def _llama_image_data_url_from_b64(b64data: str, image_pixels: Optional[int] = None) -> str:
     global _llama_image_memo_chars
-    key = _hashlib.sha256(b64data.encode("utf-8", "surrogatepass")).digest()
-    key += (image_pixels or 0).to_bytes(8, "big")
+    key = _hashlib.sha256(b64data.encode("utf-8", "surrogatepass")).digest(), image_pixels
     with _llama_image_memo_lock:
         kept = _LLAMA_IMAGE_MEMO.get(key)
         if kept is not None:
@@ -50971,8 +50975,12 @@ def _llama_image_data_url_from_b64(b64data: str, image_pixels: Optional[int] = N
         # A bare prefix means the payload passed through unchanged.
         return kept + b64data if kept.endswith(",") else kept
     data_url = _llama_image_data_url(base64.b64decode(b64data), image_pixels)
-    prefix = data_url[: len(data_url) - len(b64data)]
-    kept = prefix if data_url.endswith(b64data) and prefix.endswith(";base64,") else data_url
+    prefix_len = data_url.index(",") + 1
+    kept = (
+        data_url[:prefix_len]
+        if len(data_url) == prefix_len + len(b64data) and data_url.endswith(b64data)
+        else data_url
+    )
     with _llama_image_memo_lock:
         if key not in _LLAMA_IMAGE_MEMO and len(kept) <= _LLAMA_IMAGE_MEMO_MAX_CHARS:
             _LLAMA_IMAGE_MEMO[key] = kept
