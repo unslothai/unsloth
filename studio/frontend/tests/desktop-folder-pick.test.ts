@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Issue 25585: Desktop attached to an Unsloth it did not start can still choose a working folder.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { folderName } from "../src/features/chat/lib/folder-path.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-/** Just enough React to rerun a hook after its state changes. */
 function hookRunner() {
   const cells: unknown[] = [];
   let at = 0;

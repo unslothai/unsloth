@@ -2706,7 +2706,6 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
-        # POST /api/chat/projects takes serverPath.
         "project_folder_paths_supported": True,
         # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),

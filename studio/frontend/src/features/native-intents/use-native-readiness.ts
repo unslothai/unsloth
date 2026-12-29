@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 const MAX_READINESS_POLLS = 720;
 
-/** `byPath`: the running backend cannot check this app's grants, but creates projects from a plain path. */
+/** `byPath`: the backend cannot check grants, but takes a plain folder path. */
 export function useNativePathLeases(): { supported: boolean; byPath: boolean } {
   const [supported, setSupported] = useState(false);
   const [byPath, setByPath] = useState(false);

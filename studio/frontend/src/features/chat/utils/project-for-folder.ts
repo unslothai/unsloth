@@ -5,7 +5,6 @@ import { createChatProject } from "../hooks/use-chat-projects";
 import type { WorkingFolderSelection } from "../hooks/use-desktop-folder-pick";
 import type { ProjectRecord } from "../types";
 
-/** The project that already uses the folder, or a new one. */
 export function projectForFolder(
   selection: WorkingFolderSelection,
 ): Promise<ProjectRecord> {

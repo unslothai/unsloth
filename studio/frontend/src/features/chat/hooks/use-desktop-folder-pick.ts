@@ -22,7 +22,6 @@ async function pickFolderPath(): Promise<ServerFolderSelection | null> {
   return serverPath ? { serverPath, displayName: folderName(serverPath) } : null;
 }
 
-/** The OS folder dialog. Unsloth started outside the app cannot check a grant, so it gets the path and decides. */
 export function useDesktopFolderPick(): DesktopFolderPick | null {
   const isOwner = useIsAccountOwner();
   const { supported, byPath } = useNativePathLeases();

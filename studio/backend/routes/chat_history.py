@@ -1758,7 +1758,7 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
             ensure_chat_project_workspace(project["id"])
             return _project_out(upsert_chat_project(project))
         if lease is None and get_chat_project(project["id"]) is not None:
-            # A retry whose first reply was lost. The folder goes first: a refusal must change nothing.
+            # Lost-reply retry: set the folder first, so a refusal changes nothing.
             set_project_working_folder(
                 project["id"], ChatProjectWorkingFolder(serverPath = server_path), current_subject
             )
