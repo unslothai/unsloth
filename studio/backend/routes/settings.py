@@ -2730,7 +2730,6 @@ def merge_pinned_models(
     payload: PinnedModelsPatch, current_subject: str = Depends(get_current_subject)
 ) -> PinnedModelsResponse:
     from storage.studio_db import compare_and_set_app_setting, get_app_setting
-
     for key, change in (
         (PINNED_MODELS_SETTING_KEY, payload.pinned),
         (PINNED_CONNECTED_MODELS_SETTING_KEY, payload.connected),

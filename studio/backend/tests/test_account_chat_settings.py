@@ -584,7 +584,12 @@ def test_pinned_models_rejects_bad_payloads(client, body):
     assert client.put("/settings/pinned-models", json = body).status_code == 422
 
 
-def _sync_pins(client, base, pins, name = "pinned"):
+def _sync_pins(
+    client,
+    base,
+    pins,
+    name = "pinned",
+):
     response = client.patch("/settings/pinned-models", json = {name: {"base": base, "pins": pins}})
     assert response.status_code == 200, response.text
     return response.json()[name]
@@ -642,7 +647,9 @@ def test_syncing_pins_skips_ones_that_cannot_be_stored(client):
     assert _sync_pins(client, [], ["a", "", too_long, "a", "b"]) == ["a", "b"]
 
 
-@pytest.mark.parametrize("body", [{"other": {"pins": []}}, {"pinned": {}}, {"pinned": {"pins": [1]}}])
+@pytest.mark.parametrize(
+    "body", [{"other": {"pins": []}}, {"pinned": {}}, {"pinned": {"pins": [1]}}]
+)
 def test_syncing_pins_rejects_bad_payloads(client, body):
     assert client.patch("/settings/pinned-models", json = body).status_code == 422
 
