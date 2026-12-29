@@ -124,9 +124,10 @@ def _gguf_load_module(path):
 
 
 def _stdlib_sibling_names(node, models_dir):
-    if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+    if not (isinstance(node, ast.ImportFrom) and node.level in (1, 2) and node.module):
         return {}
-    base = models_dir / node.module.replace(".", "/")
+    folder = models_dir if node.level == 1 else models_dir.parent
+    base = folder / node.module.replace(".", "/")
     source = next((p for p in (base.with_suffix(".py"), base / "__init__.py") if p.exists()), None)
     if source is None:
         return {}
