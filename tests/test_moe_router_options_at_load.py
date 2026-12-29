@@ -39,9 +39,7 @@ def loaded(tmp_path_factory):
 
 
 @pytest.mark.parametrize("coef", [0.02, 0])
-@pytest.mark.parametrize(
-    "name", ["qwen3_moe", "qwen3_5_moe"]
-)  # 3.5 nests the settings in text_config
+@pytest.mark.parametrize("name", ["qwen3_moe", "qwen3_5_moe"])
 def test_the_options_reach_the_model(loaded, name, coef):
     if importlib.util.find_spec(f"transformers.models.{name}") is None:
         pytest.skip(f"this transformers version has no {name}")
