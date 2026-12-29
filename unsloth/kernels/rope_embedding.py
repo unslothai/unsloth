@@ -956,6 +956,13 @@ def fast_rope_embedding(
     sin,
     rope_embedding_indices = None,
 ):
+    # Every path squeezes cos / sin and reads them as one [positions, head_dim] table for the batch.
+    if (cos.dim() > 2 and cos.shape[0] > 1) or (sin.dim() > 2 and sin.shape[0] > 1):
+        raise ValueError(
+            "fast_rope_embedding: cos and sin must be [positions, head_dim] tables shared by the "
+            f"batch, got {tuple(cos.shape)} and {tuple(sin.shape)}. For per-sequence positions, "
+            "pass the shared table and rope_embedding_indices."
+        )
     rope_embedding_indices = _batch_position_ids(rope_embedding_indices, Q.shape[0], Q.shape[2])
     if Q.is_cpu:
         return _host_rope_embedding(Q, K, cos, sin, rope_embedding_indices)

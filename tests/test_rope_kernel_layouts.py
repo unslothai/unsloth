@@ -243,3 +243,27 @@ def test_rope_broadcasts_one_row_position_ids(compiled):
         Q.clone(), K.clone(), cos, sin, one_row.expand(bsz, seq).contiguous()
     )
     assert torch.equal(got[0], want[0]) and torch.equal(got[1], want[1])
+
+
+@pytest.mark.parametrize("seq", [1, 2])
+def test_rope_rejects_per_sequence_tables(seq):
+    from unsloth.kernels.rope_embedding import fast_rope_embedding
+
+    b, h, kv, d = 3, 4, 2, 64
+    g = torch.Generator(device = "cuda").manual_seed(13)
+    cos, sin = _cos_sin(32, d, torch.float32)
+    pos = torch.arange(seq, device = "cuda") + torch.tensor([[5], [9], [13]], device = "cuda")
+    Q = torch.randn(b, h, seq, d, device = "cuda", generator = g)
+    K = torch.randn(b, kv, seq, d, device = "cuda", generator = g)
+    with pytest.raises(ValueError, match = "shared by the batch"):
+        fast_rope_embedding(Q.clone(), K.clone(), cos[pos], sin[pos])
+
+    q, k = fast_rope_embedding(Q.clone(), K.clone(), cos, sin, pos)
+    for got, x in ((q, Q), (k, K)):
+        ref, scale = _oracle(x, cos, sin, pos)
+        _assert_rounding_close(got, ref, scale, torch.float32)
+
+    q, k = fast_rope_embedding(Q[:1].clone(), K[:1].clone(), cos[None], sin[None])
+    for got, x in ((q, Q[:1]), (k, K[:1])):
+        ref, scale = _oracle(x, cos, sin, None)
+        _assert_rounding_close(got, ref, scale, torch.float32)
