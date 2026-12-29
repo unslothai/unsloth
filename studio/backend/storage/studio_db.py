@@ -7385,7 +7385,9 @@ def _may_hold_a_term(column: str) -> str:
     )
 
 
-_SEARCH_ATTACHMENT_MATCH = "(m.attachments_json LIKE ?2 ESCAPE '!' OR m.attachments_json LIKE ?3 ESCAPE '!')"
+_SEARCH_ATTACHMENT_MATCH = (
+    "(m.attachments_json LIKE ?2 ESCAPE '!' OR m.attachments_json LIKE ?3 ESCAPE '!')"
+)
 _SEARCH_MESSAGES_SQL = f"""
     SELECT m.thread_id, m.role, m.content_json,
            CASE WHEN {_SEARCH_ATTACHMENT_MATCH} THEN m.attachments_json END

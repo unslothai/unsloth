@@ -142,7 +142,10 @@ def test_only_annotation_comments_are_added_to_the_search_copy(history):
     message["attachments"].append({"content": [{"type": "text", "text": marks}]})
     studio_db.sync_chat_messages("t1", history)
     view = _batch("search")["t1"][0]
-    assert view["content"] == [{"type": "text", "text": "Aurora"}, {"type": "text", "text": "Maple"}]
+    assert view["content"] == [
+        {"type": "text", "text": "Aurora"},
+        {"type": "text", "text": "Maple"},
+    ]
     assert view["attachments"] == [{"content": [{"type": "text", "text": PASTED}]}]
     assert _batch()["t1"][0]["content"] == []
     assert _batch()["t1"][0]["attachments"] == message["attachments"]
