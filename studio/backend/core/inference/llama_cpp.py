@@ -18067,6 +18067,8 @@ def _old_cuda_draft_launch(
         for flag, value in list(zip(knobs[::2], knobs[1::2]))[1:]:
             put(flag, int(value))
     if "ngram-simple" in types:
+        # llama.cpp drafts nothing when the copy is shorter than the match.
+        put("--spec-ngram-simple-size-n", n_max)
         put("--spec-ngram-simple-size-m", n_max)
     return (out, env) if out != list(cmd) or env.get(_SPEC_LONG_ROWS_ENV) else None
 

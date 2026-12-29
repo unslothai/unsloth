@@ -115,7 +115,8 @@ def test_other_typed_arguments_keep_the_limit(user):
 )
 def test_ngram_simple_is_limited_too(slots, shares_rows, want):
     argv, env = _run(f"--parallel {slots} --spec-type ngram-simple", shares_rows = shares_rows)
-    tail = f"ngram-simple --spec-ngram-simple-size-m {want}" if want else "none"
+    sizes = f"--spec-ngram-simple-size-n {want} --spec-ngram-simple-size-m {want}"
+    tail = f"ngram-simple {sizes}" if want else "none"
     assert argv == f"--parallel {slots} --spec-type {tail}"
     assert env == ({ROWS: "4"} if want == 4 else {})
 
