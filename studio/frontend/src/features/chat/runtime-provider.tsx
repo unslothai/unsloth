@@ -3171,11 +3171,11 @@ function useStudioRuntimeAdapters(
           void refreshContextUsage({ threadId: remoteId });
         }
 
+        const hasParentIds = msgs.some((m) => m.parentId != null);
         const finish = (repo: ExportedMessageRepository) => {
           if (loaded) appliedHistory.record(remoteId, loaded, repo.messages);
           return completeLoad(repo, remoteId);
         };
-        const hasParentIds = msgs.some((m) => m.parentId != null);
         if (hasParentIds) {
           // Resolve legacy parents in storage order, before parent-first sort.
           const resolveParent = createParentResolver();
