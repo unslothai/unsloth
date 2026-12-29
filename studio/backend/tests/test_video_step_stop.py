@@ -148,6 +148,50 @@ def test_quick_blocks_queue_up_and_long_ones_do_not():
     assert _unfinished(0, short_call_s = 10.0) == 1
 
 
+class _Card:
+    def __init__(
+        self,
+        monkeypatch,
+        prepare = 0.06,
+    ):
+        self.now = self.free = self.idle = self.longest_stop = 0.0
+        self.prepare = prepare
+        clock = types.SimpleNamespace(monotonic = lambda: self.now, sleep = self._sleep)
+        monkeypatch.setattr(stop_pacing, "time", clock)
+
+    def _sleep(self, seconds):
+        self.now += seconds
+
+    def record(self):
+        done = self.free
+        return types.SimpleNamespace(query = lambda: self.now >= done)
+
+    def run(self, blocks):
+        check = stop_pacing.paced_check(
+            lambda: None, self.record, long_call_s = 0.5, short_call_s = 0.05
+        )
+        for seconds in blocks:
+            check()
+            self.longest_stop = max(self.longest_stop, self.free - self.now)
+            self.now += self.prepare
+            self.idle += max(0.0, self.now - self.free)
+            self.free = max(self.free, self.now) + seconds
+        return self
+
+
+def test_one_slow_block_does_not_hold_back_the_rest_of_the_clip(monkeypatch):
+    even = _Card(monkeypatch).run([0.25] * 100)
+    slow = _Card(monkeypatch).run([0.25] * 10 + [1.0] + [0.25] * 89)
+    assert slow.idle - even.idle < 4 * 0.06
+
+
+def test_blocks_that_are_all_slow_are_not_queued(monkeypatch):
+    card = _Card(monkeypatch).run([0.8] * 40)
+    late = _Card(monkeypatch).run([0.8] * 4)
+    assert card.longest_stop == late.longest_stop <= 0.8
+    assert card.idle > 30 * 0.06
+
+
 def test_a_device_that_is_never_behind_is_looked_at_less_often_until_it_is():
     polls, events, stop = [0], [], [False]
 

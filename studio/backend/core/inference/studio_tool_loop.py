@@ -1651,6 +1651,7 @@ async def _stream_with_studio_tools(
         transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))
     reprompts = 0
+    claude_nudges = []
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
     thought_nudged = False
@@ -1792,6 +1793,17 @@ async def _stream_with_studio_tools(
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
                 turn.note_reasoning_extra(extra)
+                if claude_nudges and isinstance(extra, dict):
+                    native = extra.get("anthropic")
+                    if isinstance(native, dict) and any(
+                        block.get("type") == "tool_use" for block in native.get("content", [])
+                    ):
+                        delta["extra_content"] = {
+                            **extra,
+                            "anthropic": {**native, "nudges": claude_nudges},
+                        }
+                        line = _sse(payload)
+                        claude_nudges = []
                 turn.note_hosted_tool_event(payload.get("_toolEvent"))
                 compaction = _openai_compaction_item(payload.get("_toolEvent"))
                 if compaction:
@@ -2062,6 +2074,7 @@ async def _stream_with_studio_tools(
                 reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
+                prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
                     # Without its own reply in the prompt the model answers the same message again.
@@ -2079,7 +2092,23 @@ async def _stream_with_studio_tools(
                         # Merge resumed partials: appending would split the turn mid-sentence.
                         continue_final_message = resumes_partial,
                     )
-                _append_user_turn(conversation, reprompt_to_act_message(tool_hint))
+                    native = (turn.reasoning_extra or {}).get("anthropic")
+                    if isinstance(native, dict) and isinstance(native.get("content"), list):
+                        claude_nudges.append(
+                            {"blocks": native["content"], "text": visible_answer, "prompt": prompt}
+                        )
+                _append_user_turn(conversation, prompt)
+                continue
+            if (
+                tools_available
+                and held
+                and exchange.get("may_drop_calls")
+                and decoding_tools != active_tools
+                and not truncated
+                and not visible_answer.strip()
+                and not controller.force_final_answer
+            ):
+                controller.release_mcp_listing = True
                 continue
             break
 

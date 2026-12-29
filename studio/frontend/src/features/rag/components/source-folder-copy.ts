@@ -30,8 +30,16 @@ export function linkedFolderDocumentsSummary(
   name: string,
   total: number,
   indexing: number,
+  uploaded = false,
 ): { label: string; title: string } {
   const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+  if (uploaded) {
+    const label =
+      indexing > 0
+        ? `${total - indexing} ready · ${indexing} indexing`
+        : files(total);
+    return { label, title: `${name}: ${label}, uploaded as a folder` };
+  }
   if (indexing <= 0) {
     return {
       label: files(total),

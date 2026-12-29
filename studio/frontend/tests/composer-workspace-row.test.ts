@@ -11,17 +11,15 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const UNUSED = `@/components/ui/button @/i18n @/i18n/en/surfaces @/lib/folder-icons @/lib/navigation-nonce @/lib/toast @hugeicons/react
   @tanstack/react-router ../utils/chat-uploads
   ../stores/active-chat-menu-store ../stores/chat-runtime-store ./chat-summary ./working-folder-picker
-  ../utils/draft-project-pick ../runtime-provider react/jsx-runtime`.split(/\s+/);
+  ../utils/draft-project-pick ../utils/project-for-folder ../runtime-provider react/jsx-runtime`.split(/\s+/);
 
 async function pick(selection: object, workingFolder?: string, refuse = false, workingFolderStatus = "ok") {
   const calls: string[] = [];
   const log = (id: string, ...parts: unknown[]) => (calls.push(parts.join(" ")), { id });
   const { projectForFolder } = loadWithStubs<{ projectForFolder: (selection: object) => Promise<{ id: string }> }>(
-    new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url),
+    new URL("../src/features/chat/utils/project-for-folder.ts", import.meta.url),
     {
-      ...Object.fromEntries(UNUSED.map((name) => [name, {}])),
       "../lib/folder-path": { sameFolder },
-      "../utils/composer-draft": { isQueryDraftId },
       "../api/chat-api": {
         listChatProjects: async () => (workingFolder ? [{ id: "p1", workingFolder, workingFolderStatus }] : []),
         setChatProjectWorkingFolderPath: async (id: string, path: string) => {
@@ -67,7 +65,6 @@ test("picking a project keeps a link's unsent prompt, and only that", async () =
     new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url),
     {
       ...Object.fromEntries(UNUSED.map((name) => [name, {}])),
-      "../lib/folder-path": {},
       "../api/chat-api": {},
       "../hooks/use-chat-projects": {},
       "../runtime-provider": { useInDetachedChat: () => false },

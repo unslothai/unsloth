@@ -142,7 +142,9 @@ need another redirect URL. Wait for Studio to exchange the code and list the too
 
 A custom connector left on **OAuth 2.0** whose server asks for no sign-in is saved without
 one. When a provider does not register apps automatically, Studio opens **Advanced** so you
-can enter the client ID and secret of an OAuth app you created with that provider.
+can enter the client ID and secret of an OAuth app you created with that provider. Servers
+that identify apps by their address, such as Home Assistant, need neither. Enter Home
+Assistant's address as its own network settings show it.
 
 Each connector's web sign-in is stored separately on the backend, even when two servers
 share a URL. Cancelling an account switch keeps the previous sign-in. A migrated legacy
@@ -470,6 +472,19 @@ On a later message, Unsloth looks up tools by itself when the message plainly as
 one ("show me my open issues"), and the chat shows it as **Unsloth found tools**. An
 ordinary reply ("give me more details") adds nothing, and the model can always run
 `mcp_tool_search` itself.
+
+On llama.cpp and Strata connections the tool list stays the same for the whole
+chat, so the server can reuse its prompt cache: new matches go after the message.
+For a custom, vLLM, SGLang or Ollama connection, turn on **Keep the MCP tool list
+fixed** in its **Advanced settings**. It is off by default, because servers treat a
+call to a tool missing from the request's own list differently:
+
+- oMLX and vLLM accept it.
+- SGLang drops it unless started with `SGLANG_FORWARD_UNKNOWN_TOOLS=true`, and so do
+  some Ollama models. If the reply comes back empty, Studio asks again with the tools
+  listed, so the server reads the whole chat.
+- llama.cpp can call a different tool instead. Use the **llama.cpp** connection type,
+  which handles this.
 
 To help a local model reuse its prompt cache when a follow-up mentions a new
 topic, start Studio with `UNSLOTH_STUDIO_MCP_SEARCH_ONLY=1`. For oversized

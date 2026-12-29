@@ -330,6 +330,12 @@ PROFILES = {
         "free_mib": 108777,
         "ram_mib": 32406,
         "avail_mib": 24576,
+        "wddm": {
+            "own": 98304,
+            "shared_total": 16203,
+            "Dedicated Usage": 1500,
+            "Shared Usage": 300,
+        },
     },
     # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {
@@ -1626,10 +1632,21 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
     _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
-    if group.split("-")[1] == "win":
-        sys.platform = "win32"
+    _pretend_system(group)
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
+
+
+def _pretend_system(group):
+    """Fake the group's PC on a Mac: a chip query there opens Metal, and macOS ends any fork that does."""
+    if sys.platform == "darwin":
+        import platform
+
+        platform.system = lambda: "Linux"
+        platform.machine = lambda: "x86_64"
+        sys.platform = "linux"
+    if group.split("-")[1] == "win":
+        sys.platform = "win32"
 
 
 def _import_studio(hf_home):
@@ -1933,8 +1950,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
         _move_home(base_home, os.path.join(workdir, "home"))
         _set_tools(run["group"], workdir)
         _log_to(workdir)
-        if run["group"].split("-")[1] == "win":
-            sys.platform = "win32"
+        _pretend_system(run["group"])
         _warm(todo, models_dir, workdir, studio)
         queue, fill = os.pipe()
 
@@ -2320,7 +2336,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     from core.inference import offload_layout as OL
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
-    L._linux_math_core_count = lambda *x, **k: phys
+    halves = PROFILES[cell["profile"]].get("halves")
+
+    def cores(
+        *_x,
+        halved = True,
+        **_k,
+    ):
+        return halves if halves and halved else phys
+
+    L._linux_math_core_count = cores
+    if hasattr(L, "_halved_p_cores"):
+        L._halved_p_cores.__defaults__ = (cores,)
     # The cells are x86 PCs without AMX, whatever machine plans them.
     L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None

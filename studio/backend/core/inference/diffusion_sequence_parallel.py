@@ -727,6 +727,8 @@ class _Rank:
 @contextlib.contextmanager
 def _as_rank(ctx: _Rank):
     """No CUDA graph capture or replay while this thread runs its half: a replay would skip the swaps."""
+    from .diffusion_native_quant import token_halves
+
     previous = getattr(_TLS, "ctx", None)
     _TLS.ctx = ctx
     try:
@@ -734,7 +736,7 @@ def _as_rank(ctx: _Rank):
     except Exception:  # noqa: BLE001 - no graph machinery: nothing records
         no_capture = contextlib.nullcontext
     try:
-        with no_capture():
+        with no_capture(), token_halves():
             yield
     finally:
         _TLS.ctx = previous

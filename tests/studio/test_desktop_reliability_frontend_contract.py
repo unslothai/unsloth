@@ -2190,17 +2190,23 @@ def test_the_top_bar_height_follows_the_ui_scale():
     assert re.search(r"6px \*\s+var\(--ui-space-scale, 1\)", create_top)
 
 
-def test_the_media_rail_fallback_is_the_width_hook_fallback():
+def test_every_media_page_sets_the_rail_width_its_panels_read():
     hook = (FRONTEND / "hooks/use-media-rail-width.ts").read_text(encoding = "utf-8")
-    default = re.search(r"const MEDIA_RAIL_WIDTH_DEFAULT = (\d+);", hook).group(1)
-    for panel in (CREATE_LAYOUT, DIFFUSION_TRAIN_PANEL):
-        fallbacks = re.findall(r"var\(--media-rail-width,(\d+)px\)", _ui_source(panel))
-        assert fallbacks and set(fallbacks) == {default}, (panel, fallbacks)
+    assert re.search(r'rootStyle: \{ "--media-rail-width": `\$\{rail\.width \* scale\}px` \}', hook)
+    fallbacks = {}
+    for path in sorted(FRONTEND.rglob("*.tsx")):
+        for width in re.findall(r"var\(--media-rail-width,(?:calc\()?(\d+)px", _ui_source(path)):
+            fallbacks.setdefault(width, []).append(path.name)
+    assert len(fallbacks) == 1, fallbacks
+    readers = {name for names in fallbacks.values() for name in names}
+    assert {CREATE_LAYOUT.name, DIFFUSION_TRAIN_PANEL.name} <= readers
+    shares = set()
     for kind, page in (("images", IMAGES_PAGE), ("video", VIDEO_PAGE), ("audio", AUDIO_PAGE)):
         block = hook.split(f"  {kind}: createPanelWidthStore(", 1)[1].split("}),", 1)[0]
-        assert "fallback: MEDIA_RAIL_WIDTH_DEFAULT," in block, (kind, block)
+        shares.add(re.search(r"share: ([\d.]+),", block).group(1))
         source = page.read_text(encoding = "utf-8")
         assert f'useMediaRailWidth("{kind}")' in source, page
         root = source.split('{...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}', 1)
         assert len(root) == 2, page
         assert "style={railRootStyle}" in root[1].split(">", 1)[0], page
+    assert len(shares) == 1, shares

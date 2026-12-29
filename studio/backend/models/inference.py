@@ -123,6 +123,9 @@ class LoadRequest(BaseModel):
     engine_mtp: Literal["auto", "on", "off"] = Field(
         "auto", description = "Strata's draft layer (strata launch --mtp)."
     )
+    strata_local_only: bool = Field(
+        False, description = "Use only local model weights for a Strata catalog load."
+    )
     engine_parallel_requests: Optional[int] = Field(
         None,
         ge = 1,
@@ -1898,6 +1901,13 @@ class _InferenceRuntimeFields(BaseModel):
             "not given."
         ),
     )
+    audio_tools: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Audio page tools (speak, clone, design, edit, convert, music, sounds, separate, clean) "
+            "the loaded audio.cpp model runs; None for other engines, whose workflows name them."
+        ),
+    )
     audio_reference_text: Optional[Literal["required", "optional", "unused"]] = Field(
         None,
         description = (
@@ -2259,6 +2269,8 @@ class _InferenceRuntimeFields(BaseModel):
             "MTP in Settings to force it. "
             "'mtp_not_in_model' -> MTP was chosen for a GGUF with neither an MTP head nor "
             "an MTP drafter. "
+            "'mtp_head_no_room' -> MTP was chosen for Qwen3.5 on a Mac whose memory has no "
+            "room for the draft head beside the model and this context. "
             "MLX loads report 'drafter_not_found' (no drafter of the requested kind "
             "is cached), 'drafter_incompatible' (the named or found drafter does not "
             "fit this model), 'drafter_no_memory' (a drafter whose weights and cache "
@@ -2736,6 +2748,7 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         False, description = "Whether the active model came from a local filesystem path"
     )
     gguf_variant: Optional[str] = Field(None, description = "GGUF quantization variant (e.g. Q4_K_M)")
+    audio_gguf_file: Optional[str] = Field(None, description = "Repo-relative audio.cpp file")
     memory_warning: Optional[str] = Field(
         None,
         description = "Non-blocking advisory about the active load, or null: the "
@@ -3736,10 +3749,10 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] Hidden RAG retrieval scope for the search_knowledge_base "
-            "tool: {kb_id?, kb_ids?, thread_id?, default_top_k?, mode?, autoinject?, "
-            "autoinject_min_score?}. Candidate pools and the RRF constant come from "
-            "server config. The model never sees this; the server resolves which "
-            "documents to search."
+            "tool: {kb_id?, kb_ids?, thread_id?, main_thread_id?, default_top_k?, mode?, "
+            "autoinject?, autoinject_min_score?}. main_thread_id is the chat a side chat is "
+            "beside. Candidate pools and the RRF constant come from server config. The model "
+            "never sees this; the server resolves which documents to search."
         ),
     )
     cancel_id: Optional[str] = Field(
@@ -4274,6 +4287,7 @@ class NetworkDecisionRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: str = Field(min_length = 1, max_length = 64)
     decision: Literal["allow", "always", "deny"]
+    clicked: bool = False
 
 
 class ToolApprovalStatusRequest(BaseModel):
@@ -5948,13 +5962,15 @@ class DiffusionGenerateRequest(BaseModel):
         1024,
         ge = 256,
         le = MAX_REQUEST_SIDE,
-        description = "Image width in pixels (multiple of 16; the loaded model may require more)",
+        description = "Image width in pixels (multiple of 16; the loaded model may require more). "
+        "Without width and height an edit or reference keeps the shape of init_image.",
     )
     height: int = Field(
         1024,
         ge = 256,
         le = MAX_REQUEST_SIDE,
-        description = "Image height in pixels (multiple of 16; the loaded model may require more)",
+        description = "Image height in pixels (multiple of 16; the loaded model may require more). "
+        "Without width and height an edit or reference keeps the shape of init_image.",
     )
     steps: int = Field(
         9,
@@ -7041,7 +7057,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
         "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
-        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
+        "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
+        "PyTorch and this install has none; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -7173,6 +7190,58 @@ class ConnectedImageModelsResponse(BaseModel):
         default_factory = list,
         description = "provider_id of the computers that have not answered yet; ask again shortly",
     )
+
+
+class PeerImageModel(BaseModel):
+    id: str = Field(..., min_length = 1, max_length = 300)
+    label: str = Field(..., min_length = 1, max_length = 300)
+
+
+class ReplacedModel(BaseModel):
+    # Not a Literal: an unknown kind of a newer Unsloth must not hide its whole list.
+    kind: str = Field(..., max_length = 20)
+    model: str = Field("", max_length = 300)
+
+
+class PeerImageModelsResponse(BaseModel):
+    """The downloaded image models another Unsloth may load here."""
+
+    models: list[PeerImageModel] = Field(default_factory = list, max_length = 500)
+    may_unload: list[ReplacedModel] = Field(
+        default_factory = list,
+        max_length = 16,
+        description = "Loaded models that such a load may take out of memory",
+    )
+
+
+class PeerImageLoadRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 300, description = "An id from peer-models")
+    load_token: str = Field(..., pattern = r"^[A-Za-z0-9_-]{8,128}$")
+
+
+class ComputerImageModels(PeerImageModelsResponse):
+    provider_id: str
+    provider_name: str
+
+
+class ComputerImageModelsResponse(BaseModel):
+    computers: list[ComputerImageModels] = Field(default_factory = list)
+
+
+class ComputerImageLoadRequest(BaseModel):
+    provider_id: str = Field(..., max_length = 200)
+    model: str = Field(..., min_length = 1, max_length = 300)
+
+
+class ComputerImageLoadResponse(BaseModel):
+    load_id: str
+    provider_id: str
+    model: str
+    label: str
+    phase: Literal["loading", "ready", "error", "cancelled"]
+    fraction: Optional[float] = None
+    message: Optional[str] = None
+    error: Optional[str] = None
 
 
 class ChatImageModelsResponse(BaseModel):
@@ -8398,6 +8467,7 @@ class AudioCatalogModel(BaseModel):
     workflows: List[
         Literal["speak", "clone", "edit", "convert", "music", "separate", "transcribe"]
     ] = Field(default_factory = list)
+    tools: Dict[str, str] = Field(default_factory = dict)
     description: Optional[str] = None
     languages: Optional[List[str]] = None
     status: Optional[Literal["supported", "community", "experimental", "testing", "wip"]] = None
@@ -8407,8 +8477,14 @@ class AudioCatalogModel(BaseModel):
     # The smallest variant a GPU runs: a row fits a card when that variant does.
     smallest_size_bytes: Optional[int] = None
     smallest_estimated_resident_gb: Optional[float] = None
+    sings: Optional[bool] = None
     downloaded: bool = False
+    downloaded_tools: List[str] = Field(default_factory = list)
     unsupported_reason: Optional[str] = None
+    downloads: Optional[int] = None
+    likes: Optional[int] = None
+    last_modified: Optional[str] = None
+    gated: bool = False
 
 
 class AudioCatalogResponse(BaseModel):
@@ -8418,6 +8494,13 @@ class AudioCatalogResponse(BaseModel):
     fetched_at: float
     runtime_specs: bool = False
     models: List[AudioCatalogModel] = Field(default_factory = list)
+
+
+class AudioSearchResponse(BaseModel):
+    """Community audio.cpp models found on the Hub, beyond the catalog's."""
+
+    models: List[AudioCatalogModel] = Field(default_factory = list)
+    pending: int = 0
 
 
 class AudioGalleryListResponse(BaseModel):

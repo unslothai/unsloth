@@ -127,6 +127,8 @@ function loadExporters(
     buildConversationMarkdown,
     stripSearchImageTokens,
     messageToMarkdown: (message: StoredMessage) => message.content,
+    withoutProjectPassages: (content: unknown) => content,
+    filesOutsideProject: async () => new Set(),
     messageToText: (message: StoredMessage) => message.content,
     csvEscape: (value: string) => value,
     csvDocument,

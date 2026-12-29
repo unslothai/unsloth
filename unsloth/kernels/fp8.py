@@ -2505,7 +2505,14 @@ def _fp8_unit_scale_epilogue(
     return out
 
 
-def _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, out_dtype):
+def _fp8_unit_scale_mm(
+    x_quantized,
+    weight,
+    x_scale,
+    weight_scale,
+    out_dtype,
+    use_fast_accum = True,
+):
     """Rowwise FP8 GEMM on the tensorwise torch._scaled_mm: unit scales, then the row and column scales in float32."""
     one = _fp8_unit_scale(x_quantized.device)
     acc = torch._scaled_mm(
@@ -2514,7 +2521,7 @@ def _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, out_dtype):
         scale_a = one,
         scale_b = one,
         out_dtype = torch.float32,
-        use_fast_accum = True,
+        use_fast_accum = use_fast_accum,
     )
     acc = acc[0] if isinstance(acc, tuple) else acc
     return _fp8_unit_scale_epilogue(acc, x_scale, weight_scale, out_dtype)
@@ -2748,6 +2755,8 @@ def _fp8_act_quant_per_row_kernel(
     BLOCK_K: tl.constexpr,  # block size along K (in features)
     ONE_BLOCK: tl.constexpr,  # row fits one BLOCK_K
     RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (sm_89 only; fixed per device)
+    LIKE_TORCHAO: tl.constexpr = False,  # scale rounded to the dtype of x, then IEEE division
+    smallest = 0.0,
 ):
     # Same fp32 math Inductor emits for _quantize_fp8_per_row; [1, BLOCK_K] tile is faster than 1D on sm120.
     row = tl.program_id(0).to(tl.int64)
@@ -2773,16 +2782,25 @@ def _fp8_act_quant_per_row_kernel(
         row_max = tl.minimum(
             row_max, tl.load(ub_ptr).to(tl.float32), propagate_nan = tl.PropagateNan.ALL
         )
-    scale = tl.maximum(row_max / 448.0, 1.0 / (448.0 * 512.0), propagate_nan = tl.PropagateNan.ALL)
+    if LIKE_TORCHAO:
+        row_max = tl.maximum(row_max, smallest, propagate_nan = tl.PropagateNan.ALL)
+        # On a card torch divides by a constant as a multiply with its reciprocal.
+        scale = (row_max * (1.0 / 448.0)).to(x_ptr.dtype.element_ty).to(tl.float32)
+    else:
+        scale = tl.maximum(
+            row_max / 448.0, 1.0 / (448.0 * 512.0), propagate_nan = tl.PropagateNan.ALL
+        )
     if ONE_BLOCK:
-        y = tl.maximum(x / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
+        y = tl.math.div_rn(x, scale[:, None]) if LIKE_TORCHAO else x / scale[:, None]
+        y = tl.maximum(y, -448.0, propagate_nan = tl.PropagateNan.ALL)
         y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
         tl.store(y_row + offs, _to_e4m3_paired(y, RN_CAST), mask = offs < K)
     else:
         for k in range(0, K, BLOCK_K):
             mask = k + offs < K
             xk = tl.load(x_row + k + offs, mask = mask, other = 0.0).to(tl.float32)
-            y = tl.maximum(xk / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
+            y = tl.math.div_rn(xk, scale[:, None]) if LIKE_TORCHAO else xk / scale[:, None]
+            y = tl.maximum(y, -448.0, propagate_nan = tl.PropagateNan.ALL)
             y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
             tl.store(y_row + k + offs, _to_e4m3_paired(y, RN_CAST), mask = mask)
     tl.store(s_ptr + row + tl.arange(0, 1), scale)
@@ -2798,7 +2816,12 @@ def _fp8_rowwise_dequant_kernel(w_ptr, s_ptr, y_ptr, numel, K, BLOCK: tl.constex
     tl.store(y_ptr + offs, (w * s).to(y_ptr.dtype.element_ty), mask = mask)
 
 
-def _fp8_rowwise_direct_route(X, weight, weight_scale):
+def _fp8_rowwise_direct_route(
+    X,
+    weight,
+    weight_scale,
+    max_rows = _FP8_ROWWISE_DIRECT_MAX_ROWS,
+):
     """The compiled branch an eager call would take, when the direct path reproduces it; else None."""
     if torch.is_grad_enabled() and (
         X.requires_grad or weight.requires_grad or weight_scale.requires_grad
@@ -2821,7 +2844,7 @@ def _fp8_rowwise_direct_route(X, weight, weight_scale):
         or X.shape[-1] != K
         or N <= 1
         or X.numel() == 0
-        or X.numel() > _FP8_ROWWISE_DIRECT_MAX_ROWS * K
+        or (max_rows is not None and X.numel() > max_rows * K)
         or weight_scale.dtype not in (torch.float32, torch.bfloat16, torch.float16)
     ):
         return None
@@ -2859,7 +2882,14 @@ def _fp8_rowwise_direct_route(X, weight, weight_scale):
     return "dequant"
 
 
-def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
+def _fp8_rowwise_direct(
+    X,
+    weight,
+    weight_scale,
+    bias,
+    route,
+    torchao = None,
+):
     K = X.shape[-1]
     output_shape = (*X.shape[:-1], -1)
     if route in ("scaled_mm", "tensorwise"):
@@ -2883,12 +2913,18 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 BLOCK_K = block_k,
                 ONE_BLOCK = block_k >= K,
                 RN_CAST = _fp8_rowwise_rn_cast(X.device),
+                LIKE_TORCHAO = torchao is not None,
+                smallest = 0.0 if torchao is None else torchao[1],
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
+        fast = torchao is None or torchao[0]
         if route == "tensorwise":
-            output = _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, X.dtype)
+            output = _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, X.dtype, fast)
         else:
+            inside = None
+            if torchao is not None and bias is not None and bias.dtype == X.dtype == torch.bfloat16:
+                inside, bias = bias, None
             output = torch._scaled_mm(
                 x_quantized,
                 weight.t(),
@@ -2896,9 +2932,9 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 scale_b = (
                     weight_scale if weight_scale.dtype == torch.float32 else weight_scale.float()
                 ).view(1, -1),
-                bias = _scaled_mm_fp16_bias(X, weight),
+                bias = _scaled_mm_fp16_bias(X, weight) if inside is None else inside,
                 out_dtype = _scaled_mm_out_dtype(X.dtype),
-                use_fast_accum = True,
+                use_fast_accum = fast,
             )
     else:
         W_deq = torch.empty(weight.shape, device = weight.device, dtype = X.dtype)
@@ -2921,6 +2957,47 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
     if output.dtype != X.dtype:
         output = output.to(X.dtype)
     return output.reshape(output_shape) if route != "dequant" else output
+
+
+@functools.lru_cache(maxsize = None)
+def _in_dtype(value, dtype):
+    return torch.tensor(value, dtype = dtype).item()
+
+
+# Timed on RTX 40 / L4 and RTX 50 only; H100, B200 and AMD keep torchao's launches.
+_FP8_EAGER_ROWS_TIMED_ON = ((8, 9), (12, 0))
+
+
+@functools.lru_cache(maxsize = None)
+def _fp8_eager_rows_timed(device):
+    if device.type != "cuda" or _is_rocm_torch(torch):  # gfx1200 is (12, 0) as well
+        return False
+    return tuple(torch.cuda.get_device_capability(device)) in _FP8_EAGER_ROWS_TIMED_ON
+
+
+def fp8_rowwise_eager_linear(
+    X,
+    weight,
+    weight_scale,
+    bias = None,
+    use_fast_accum = False,
+    smallest = None,
+):
+    if torch.compiler.is_compiling() or not _fp8_eager_rows_timed(X.device):
+        return None
+    if _fp8_rowwise_direct_route(X, weight, weight_scale, max_rows = None) is None:
+        return None
+    # Never "dequant": a 16-bit copy of the weight would cost memory on every short call.
+    route = _fp8_rowwise_backend(X.device)
+    if (
+        route not in ("scaled_mm", "tensorwise")
+        or weight.shape[0] % 16
+        or weight.shape[1] % 16
+        or (route == "scaled_mm" and not _scaled_mm_dtype_supported(X))
+    ):
+        return None
+    settings = (bool(use_fast_accum), _in_dtype(smallest or 0.0, X.dtype))
+    return _fp8_rowwise_direct(X, weight, weight_scale, bias, route, settings)
 
 
 def fbgemm_fp8_linear(

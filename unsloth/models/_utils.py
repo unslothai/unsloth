@@ -14021,7 +14021,6 @@ class _AutoCheckpointSkip:
         self,
         model,
         layers,
-        probe,
         quiet = False,
     ):
         self.model = model
@@ -14036,7 +14035,6 @@ class _AutoCheckpointSkip:
         self.forwards_seen = -1
         self.forward_count = None
         self.layers = layers
-        self.probe = probe
         self.handles = []
         self.started = None
         self.no_grad_forward = False
@@ -14134,7 +14132,7 @@ class _AutoCheckpointSkip:
             return None
         import functools, weakref
 
-        self = cls(model, layers, layers[eligible[-1]], quiet = quiet)
+        self = cls(model, layers, quiet = quiet)
         if cls.LIVE is None:
             cls.LIVE = weakref.WeakSet()
         cls.LIVE.add(self)
@@ -17002,6 +17000,7 @@ def _ignore_block_swap_params_for_ddp(model):
     from torch.nn.parallel import DistributedDataParallel
 
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
+    vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
     return added
 
 
