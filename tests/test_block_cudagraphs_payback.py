@@ -545,8 +545,9 @@ def test_each_run_may_have_its_own_length(monkeypatch):
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_no_compiled_block_outlives_its_pool(monkeypatch, checkpoint, isolate):
     """Real Dynamo: torch < 2.13 (isolate False) finds compiled code by an equal backend."""
-    layers, calls = _blocks(monkeypatch, n = 4)
-    monkeypatch.undo()
+    # Restore real Dynamo without undoing _clean's environment and state isolation.
+    with monkeypatch.context() as setup:
+        layers, calls = _blocks(setup, n = 4)
     if isolate and not bc._ISOLATE_RECOMPILES:
         pytest.skip("this torch has no isolate_recompiles")
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
