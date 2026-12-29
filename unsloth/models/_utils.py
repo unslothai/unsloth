@@ -313,6 +313,24 @@ def _set_generate_param(
         setattr(config, name, value)
 
 
+def _own_pad_token_id(model, eos_token_id):
+    """The model's pad id if it is not an EOS: without a mask, transformers finds the padding by it."""
+    generation = getattr(model, "generation_config", None)
+    pad = getattr(generation, "pad_token_id", None)
+    eos = getattr(generation, "eos_token_id", None)
+    if (
+        not isinstance(pad, int)
+        or pad < 0
+        or pad in (eos if isinstance(eos, (list, tuple)) else [eos])
+    ):
+        return eos_token_id
+    text = (
+        model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
+    )
+    rows = getattr(text, "vocab_size", None)
+    return eos_token_id if isinstance(rows, int) and pad >= rows else pad
+
+
 def _iter_wrapped_models(model):
     seen = set()
     current = model
