@@ -10,9 +10,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { projectForFolder } from "@/features/chat/components/folder-chooser";
 import { useFolderChoice } from "@/features/chat/components/working-folder-picker";
 import { createChatProject, useChatProjects } from "@/features/chat/hooks/use-chat-projects";
+import { projectForFolder } from "@/features/chat/utils/project-for-folder";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useRef, useState } from "react";
