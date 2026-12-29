@@ -2243,6 +2243,56 @@ def test_grpo_rows_without_a_prompt_are_left_out():
     assert "empty in every row" in host.progress[-1]["error"]
 
 
+@pytest.mark.parametrize(
+    "empty",
+    [
+        {"question": None, "choices": None, "answer": None},
+        {"question": " ", "choices": ["Mars", "Earth"], "answer": "unknown"},
+    ],
+)
+def test_grpo_skipped_prompts_do_not_hide_the_choices(empty):
+    question = "Which planet is larger?"
+    rows = [
+        {"question": question, "choices": ["Earth", "Mars"], "answer": "A"},
+        {"question": question, "choices": ["Mars", "Earth"], "answer": "B"},
+    ]
+    info, held = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([empty, *rows]),
+        _grpo(rewards = [{"type": "exact_match"}]),
+        eval_dataset = _dataset(rows),
+    )
+    for split in (info["dataset"], held):
+        assert [row["prompt"][-1]["content"] for row in split] == [
+            f"{question}\n\nA. Earth\nB. Mars",
+            f"{question}\n\nA. Mars\nB. Earth",
+        ]
+        assert list(split["answer"]) == ["A", "B"]
+
+
+def test_grpo_prompt_detection_ignores_unused_images(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict(
+        {
+            "question": [None, "2+2?"],
+            "answer": [None, "A"],
+            "choices": [None, ["4", "5"]],
+            "image": [None, str(tmp_path / "missing.png")],
+        }
+    ).cast_column("image", datasets.Image())
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert mapped[0]["prompt"][-1]["content"] == "2+2?\n\nA. 4\nB. 5"
+
+
+def test_grpo_skipped_prompts_do_not_hide_the_final_assistant_answer():
+    chat = [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}]
+    rows = _dataset([{"messages": None}, {"messages": []}, {"messages": chat}])
+    host = _prepare_harness()
+    result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows)
+    assert result is not None, host.progress
+    info, held = result
+    assert list(info["dataset"]) == list(held) == [{"prompt": chat[:1], "answer": "4"}]
+
+
 def test_prepare_grpo_dataset_keeps_qa_context():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
