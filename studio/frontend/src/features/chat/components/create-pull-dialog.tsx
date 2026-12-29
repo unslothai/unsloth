@@ -53,7 +53,8 @@ type Written = {
 const UNWRITTEN: Written = { title: null, branch: null, body: "" };
 const stamp = ({ head, changed }: GitState) => `${head} ${changed}`;
 
-type Draft = { title: string; body: string; branch: string; commit: boolean; pathsIn: (state: GitState) => string[] | null };
+type Choice = { count: number; paths: string[] | null };
+type Draft = { title: string; body: string; branch: string; choiceIn: (state: GitState) => Choice | null };
 
 async function latest(projectId: string): Promise<GitState> {
   const { state, refused } = await getGitState(projectId);
@@ -70,14 +71,14 @@ async function send(
 ): Promise<{ url: string; branch: string; sent?: string }> {
   let state = await latest(projectId);
   const { defaultBranch } = await getPullTarget(projectId);
+  const choice = draft.choiceIn(state);
   if (state.mainBranch || state.branch === defaultBranch) {
+    if (choice?.count === 0) throw Object.assign(new Error(), { code: "changed" });
     await gitSwitch(projectId, { name: draft.branch, create: true });
     lastGit.set(projectId, { ...state, branch: draft.branch, mainBranch: false });
     onBranch(draft.branch);
   }
-  const paths = draft.pathsIn(state);
-  if (draft.commit && state.changed > state.leftOut && paths?.length !== 0)
-    await gitCommit(projectId, { message: draft.title, paths, head: state.head });
+  if (choice?.count) await gitCommit(projectId, { message: draft.title, paths: choice.paths, head: state.head });
   state = await latest(projectId);
   const { branch, head } = state;
   if (!branch || !head) throw new Error();
@@ -152,23 +153,22 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const into = target?.repository ?? remote;
   const toParent = into.toLowerCase() !== remote.toLowerCase();
   const uncommitted = state ? state.changed - state.leftOut : 0;
-  const ticks = Object.fromEntries(unticked.map((path) => [path, false]));
-  const choiceIn = (at: GitState) =>
-    !picks
-      ? { count: at.changed - at.leftOut, paths: null }
-      : list
-        ? commitChoice(at, list.changes, ticks, list.truncated)
-        : null;
+  const choiceIn = (at: GitState): Choice | null => {
+    if (!picks) return { count: at.changed - at.leftOut, paths: null };
+    const ticks = Object.fromEntries(unticked.map((path) => [path, false]));
+    return list ? commitChoice(at, list.changes, ticks, list.truncated) : null;
+  };
   const choice = state && choiceIn(state);
   const count = choice?.count ?? 0;
   const title = typedTitle ?? (count > 0 || !choice || !state?.last ? (chat ?? "") : state.last.subject);
   const branch = typedBranch ?? branchNameFor(title);
   const committing = commit && count > 0;
+  const onBase = newBranch && state.branch === (target?.defaultBranch || state.branch);
   const asksTitle = kind !== "manual" || committing;
   const ready =
     state !== null &&
     choice !== null &&
-    (committing || !newBranch || uncommitted === 0 || state.ahead > 0 || toParent) &&
+    (committing || !onBase || uncommitted === 0 || state.ahead > 0 || toParent) &&
     !busy &&
     (!asksTitle || title.trim() !== "") &&
     (!newBranch || branch.trim() !== "") &&
@@ -190,8 +190,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
         title: title.trim(),
         body,
         branch: branch.trim(),
-        commit: committing,
-        pathsIn: (at) => choiceIn(at)?.paths ?? null,
+        choiceIn: (at) => (committing ? choiceIn(at) : null),
       };
       const { url, branch: pushed, sent } = await send(projectId, kind, draft, keepOn);
       if (sent) keepOn(pushed, sent);

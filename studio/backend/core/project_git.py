@@ -565,7 +565,7 @@ def _hidden(path: str) -> bool:
 
 def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str], list[str]]:
     large, secret = [], []
-    # In the order of the changes list, which is cut at the same length.
+    # Unsorted: cut at the same place as the changes list, so none on it is missed.
     for path in status.files:
         if path not in status.new or status.files[path] == "deleted" or _hidden(path):
             continue

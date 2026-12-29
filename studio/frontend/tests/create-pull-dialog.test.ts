@@ -14,6 +14,7 @@ type World = {
   git?: object;
   fresh?: object;
   into?: string;
+  base?: string;
   list?: () => Promise<object>;
   project?: string;
   folder?: string;
@@ -43,6 +44,8 @@ async function openWindow(world: World) {
   const commits: (string[] | null)[] = [];
   const pushes: unknown[] = [];
   const pages: string[] = [];
+  const branches: unknown[] = [];
+  const refusals: unknown[] = [];
   const state = {
     branch: "topic", head: "a", mainBranch: false, published: true, ahead: 1, remoteUrl: "github.com/a/b",
     changed: changed.length, leftOut: 0, large: [], secret: [], hidden: 0, identity: true,
@@ -75,7 +78,7 @@ async function openWindow(world: World) {
       },
       "../api/project-git-api": {
         getGitState: async () => ({ state: { ...state, ...fresh } }),
-        getPullTarget: async () => ({ defaultBranch: "main", repository: into ?? null }),
+        getPullTarget: async () => ({ defaultBranch: world.base ?? "main", repository: into ?? null }),
         gitCommit: async (_: string, { paths }: { paths: string[] | null }) => {
           if (world.commits === false) throw new Error();
           commits.push(paths);
@@ -86,6 +89,7 @@ async function openWindow(world: World) {
           pushes.push(body);
         },
         gitSwitch: async (_: string, { name }: { name: string }) => {
+          branches.push(name);
           await world.onSwitch?.();
           Object.assign(state, { branch: name, mainBranch: false, published: false });
         },
@@ -107,7 +111,7 @@ async function openWindow(world: World) {
       "./chat-files-menu": { useFilesProjectTurns: () => 0 },
       "./git-common": {
         LoadFailed: "LoadFailed",
-        useGitAction: () => ({ busy: false, act: (run: () => Promise<unknown>) => run().catch(() => {}) }),
+        useGitAction: () => ({ busy: false, act: (run: () => Promise<unknown>) => run().catch(({ code }) => refusals.push(code)) }),
         useGitState: () => ({ state: world.reading ? null : state }),
         useUnticked: (pick: (all: object) => unknown) => pick({ [untickedPlace(project, folder)]: { paths: unticked } }),
       },
@@ -128,6 +132,8 @@ async function openWindow(world: World) {
       state.branch = branch;
       return view.settle();
     },
+    branches,
+    refusals,
     ready: () => view.enabled("createPr"),
     failed: () => view.find("LoadFailed").length > 0,
     row: () => view.find("label").flatMap(({ props }) => props.children).find((text) => /^pullCommit/.test(text)),
@@ -164,13 +170,22 @@ test("Create PR sends only the commits when every file was unticked", async () =
 
 test("Create PR makes no empty branch from main when every file was unticked", async () => {
   const main = { branch: "main", mainBranch: true, ahead: 0 };
-  const ready = async (unticked: string[], git: object, into?: string) =>
-    (await openWindow({ changed: files("notes.md"), unticked, git, into })).ready();
+  const ready = async (unticked: string[], git: object, into?: string, base?: string) =>
+    (await openWindow({ changed: files("notes.md"), unticked, git, into, base })).ready();
   assert.equal(await ready(["notes.md"], main), false);
   assert.equal(await ready(["notes.md"], { ...main, ahead: 1 }), true);
   assert.equal(await ready([], main), true);
   assert.equal(await ready(["notes.md"], main, "A/b"), false);
   assert.equal(await ready(["notes.md"], main, "parent/b"), true, "commits already in the fork can still be sent");
+  assert.equal(await ready(["notes.md"], main, undefined, "develop"), true, "main can be sent to another default branch");
+});
+
+test("Create PR makes no branch when the last ticked file turns out to be private", async () => {
+  const git = { branch: "main", mainBranch: true, ahead: 0 };
+  const fresh = { secret: [".env"], leftOut: 1 };
+  const window = await openWindow({ changed: files(".env", "notes.md"), unticked: ["notes.md"], git, fresh });
+  await window.submit();
+  assert.deepEqual([window.branches, window.commits, window.pushes, window.refusals], [[], [], [], ["changed"]]);
 });
 
 test("Create PR says so when it cannot tell which files are ticked", async () => {
