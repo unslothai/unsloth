@@ -341,6 +341,7 @@ function belongsToText(
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
   const subscript = /^\(?\[["']?\d+["']?(?:[ \t]*,|\])/.test(marks);
   if (subscript) {
+    if (/,[ \t]*$/.test(before) && /^[ \t]*\]/.test(after)) return true;
     if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
     if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
     if (/[\w)\]]\((?:[^()]*,)?[ \t]*[\w.]*$/.test(before)) return true;

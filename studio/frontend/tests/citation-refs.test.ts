@@ -206,6 +206,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "Open report[1].Pdf or backup[1].7z.",
     "Open lease [1].pdf.",
     "Set thresholds = [1, 2];",
+    "matrix = [[0.5, 0.5], [1, 2]]",
     `labels = ["1"]; return ['2'];`,
     "values = ([1, 2]); array = np.array([1,2])",
     "values = np.array([1, 2], dtype=int); plot(x, [1, 2]);",
