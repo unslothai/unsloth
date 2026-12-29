@@ -346,7 +346,6 @@ export async function openChatFile(
     try {
       found = await read();
     } catch (error) {
-      // What the chat did to a file outlives it.
       if (!file.edits?.length || !isMissing(error)) throw error;
       diff ||= `@@ @@\n\\ ${translate("chatExtras.edits.noLines")}`;
       found = null;
