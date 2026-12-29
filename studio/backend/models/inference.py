@@ -532,6 +532,16 @@ class LoadRequest(BaseModel):
             "quant's table. A precision the repo does not publish is an error."
         ),
     )
+    audio_cpu_expert_layers: Optional[int] = Field(
+        None,
+        ge = 0,
+        le = 256,
+        description = (
+            "audio.cpp MoE audio models (Drama 3) only: how many routed expert layers "
+            "to keep in CPU RAM, the rest on the GPU. None (default) picks the fewest "
+            "that fit the GPU's free memory. Ignored for every other model."
+        ),
+    )
     audio_device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
         description = (
@@ -844,6 +854,16 @@ class ValidateModelRequest(BaseModel):
     # Follow-up /load opens no projector when set, so do not charge for one.
     disable_vision: bool = Field(False)
     gpu_ids: Optional[List[int]] = Field(None)
+    audio_cpu_expert_layers: Optional[int] = Field(
+        None,
+        ge = 0,
+        le = 256,
+        description = (
+            "audio.cpp MoE audio models (Drama 3) only: how many routed expert layers "
+            "to keep in CPU RAM, the rest on the GPU. None (default) picks the fewest "
+            "that fit the GPU's free memory. Ignored for every other model."
+        ),
+    )
     # Sized with too: preflighting a CPU load would refuse one that takes no VRAM.
     audio_device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
