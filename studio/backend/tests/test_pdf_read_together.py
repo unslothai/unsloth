@@ -214,13 +214,17 @@ def test_a_spare_reader_that_cannot_start_leaves_the_file_to_one_reader(monkeypa
     assert not pdf_worker.here()
 
 
-def test_stop_ends_all_readers_of_a_file():
+def test_stop_ends_all_readers_of_a_file(tmp_path):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(b"x")
+    busy = f"(open({str(path)!r}, 'rb'), {_BUSY})"
     stopped = threading.Event()
     timer = threading.Timer(3, stopped.set)
     timer.start()
     started = time.monotonic()
     with pytest.raises(pdf_worker.PdfCancelled), pdf_worker.stop_when(stopped.is_set):
-        pdf_worker.call_together(eval, [(_BUSY,), (_BUSY,), (_BUSY,)])
+        pdf_worker.call_together(eval, [(busy,)] * 3)
+    path.unlink()  # refused on Windows while a process has it open
     assert time.monotonic() - started < 60
     assert not pdf_worker._idle
 
@@ -243,6 +247,8 @@ def test_stop_ends_all_readers_of_a_file():
         (8, None, 3 * _GB - 1, 0, 0, 0),
         (8, None, _GB, 0, 0, 0),
         (8, None, None, 0, 0, 0),
+        (32, None, 5 * _GB, 1, 0, 1),
+        (32, None, 5 * _GB - 1, 1, 0, 0),
     ],
 )
 def test_readers_to_spare_follow_the_computer(monkeypatch, cpus, quota, free, files, spares, spare):
@@ -251,6 +257,100 @@ def test_readers_to_spare_follow_the_computer(monkeypatch, cpus, quota, free, fi
     monkeypatch.setattr(cpu_threads, "_usable_cpus", lambda: cpus)
     monkeypatch.setattr(cpu_threads, "_cpu_quota_cpus", lambda: quota)
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: free)
-    with pdf_worker._counted(files, spares):
-        assert pdf_worker.spare_readers() == spare
+    monkeypatch.setattr(pdf_worker, "_files", files)
+    monkeypatch.setattr(pdf_worker, "_spares", spares)
+    assert pdf_worker.spare_readers() == spare
     monkeypatch.undo()
+
+
+def _arrive_together(steps):
+    both, places = threading.Barrier(2), []
+    threads = [threading.Thread(target = steps, args = (both, places)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    return sorted(places)
+
+
+def test_files_that_arrive_together_never_take_the_same_place(monkeypatch):
+    def slow_answer():
+        taken = pdf_worker._spares
+        time.sleep(0.2)
+        return 3 - taken
+
+    def steps(both, places):
+        both.wait()
+        with pdf_worker.spare_places(3) as spare:
+            places.append(spare)
+            both.wait()
+
+    monkeypatch.setattr(pdf_worker, "spare_readers", slow_answer)
+    assert _arrive_together(steps) == [0, 3]
+
+
+def test_files_that_arrive_together_get_two_readers_each(monkeypatch):
+    def steps(both, places):
+        with pdf_worker.place_for_file():
+            assert pdf_worker.call(eval, ("1",), {}) == 1
+            both.wait()  # neither has a reader at this moment
+            with pdf_worker.spare_places(3) as spare:
+                places.append(spare)
+                both.wait()
+
+    monkeypatch.undo()
+    monkeypatch.setenv("UNSLOTH_STUDIO_PDF_WORKER", "1")
+    monkeypatch.setattr(cpu_threads, "_usable_cpus", lambda: 8)
+    monkeypatch.setattr(cpu_threads, "_cpu_quota_cpus", lambda: None)
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 32 * _GB)
+    assert _arrive_together(steps) == [1, 1]
+
+
+@pytest.mark.parametrize("end", ["error", "killed", "cancelled"])
+def test_places_are_free_again_after_a_reader_ends(monkeypatch, end):
+    monkeypatch.setattr(pdf_worker, "_slots", threading.BoundedSemaphore(1))
+    second = {"error": "1 / 0", "killed": "__import__('os')._exit(1)", "cancelled": _BUSY}[end]
+    started = time.monotonic()
+
+    def stopped():
+        return time.monotonic() - started > 3
+
+    for _ in range(2):
+        with pdf_worker.spare_places(1) as spare:
+            assert spare == 1 and pdf_worker._spares == 1
+            if end == "cancelled":
+                with pytest.raises(pdf_worker.PdfCancelled), pdf_worker.stop_when(stopped):
+                    pdf_worker.call_together(eval, [(_BUSY,), (second,)])
+            else:
+                assert pdf_worker.call_together(eval, [(_BUSY,), (second,)]) is None
+        assert not pdf_worker._files and not pdf_worker._spares
+    assert pdf_worker.call(eval, ("1",), {}) == 1
+
+
+@pytest.mark.parametrize("damage", ["password", "cut", "text"])
+def test_a_long_file_that_cannot_be_read_gives_the_same_error(tmp_path, monkeypatch, damage):
+    path = _report(tmp_path / "a.pdf", pages = 40)
+    if damage == "password":
+        with pymupdf.open(path) as doc:
+            doc.save(
+                path := str(tmp_path / "b.pdf"),
+                encryption = pymupdf.PDF_ENCRYPT_AES_256,
+                user_pw = "x",
+            )
+    else:
+        data = open(path, "rb").read()
+        path = str(tmp_path / "b.pdf")
+        with open(path, "wb") as f:
+            f.write(data[: len(data) // 2] if damage == "cut" else b"no PDF " * 10_000)
+
+    def outcome():
+        try:
+            return parsers._pdf(path, True)
+        except Exception as exc:  # noqa: BLE001
+            return type(exc), str(exc)
+
+    together = outcome()
+    monkeypatch.setattr(pdf_worker, "spare_readers", lambda: 0)
+    assert outcome() == together
+    if damage == "password":
+        assert together == (ValueError, "encrypted PDF requires a password")

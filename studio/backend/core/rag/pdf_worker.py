@@ -43,6 +43,7 @@ _unavailable_until = 0.0
 _stop: contextvars.ContextVar[Callable[[], object] | None] = contextvars.ContextVar(
     "pdf_stop", default = None
 )
+_placed: contextvars.ContextVar[bool] = contextvars.ContextVar("pdf_placed", default = False)
 
 
 class PdfStopped(ValueError):
@@ -192,15 +193,22 @@ def _take_reader() -> _Reader:
 
 
 @contextlib.contextmanager
-def _counted(files: int = 0, spares: int = 0):
-    global _files, _spares
-    with _count_lock:
-        _files, _spares = _files + files, _spares + spares
-    try:
+def place_for_file():
+    """One place for all calls inside, so that a file is counted from its first step to its last."""
+    global _files
+    if _placed.get():
         yield
-    finally:
+        return
+    with _slots if _stop.get() is None else contextlib.nullcontext():
         with _count_lock:
-            _files, _spares = _files - files, _spares - spares
+            _files += 1
+        token = _placed.set(True)
+        try:
+            yield
+        finally:
+            _placed.reset(token)
+            with _count_lock:
+                _files -= 1
 
 
 def call(
@@ -210,15 +218,8 @@ def call(
     seconds: float | None = None,
 ):
     """``function(*args, **kwargs)`` in a reader. ``seconds`` is for one page, or for a step without pages."""
-    stopped = _stop.get()
-    with _place_for_file(stopped):
-        return _call(function, args, kwargs, seconds, stopped)
-
-
-@contextlib.contextmanager
-def _place_for_file(stopped):
-    with _slots if stopped is None else contextlib.nullcontext(), _counted(files = 1):
-        yield
+    with place_for_file():
+        return _call(function, args, kwargs, seconds, _stop.get())
 
 
 def _call(
@@ -244,7 +245,8 @@ def _call(
     try:
         job = (function, args, kwargs, seconds or _MAX_PAGE_SECONDS)
         ok, value = reader.run(job, stopped, spare)
-        kept = reader.process.poll() is None and not reader.larger_than(_MAX_BYTES // 4)
+        limit = _MAX_SPARE_BYTES if spare else _MAX_BYTES
+        kept = reader.process.poll() is None and not reader.larger_than(limit // 4)
     finally:
         if kept:
             with _idle_lock:
@@ -268,20 +270,35 @@ def spare_readers() -> int:
         free = (usable_host_ram_mib() or 0) * 1024 * 1024
     except Exception:  # noqa: BLE001 - unknown means none to spare
         return 0
-    readers, files = min(_MAX_READERS, cpus // 2), _files + 1
+    readers, files = min(_MAX_READERS, cpus // 2), _files + (not _placed.get())
     return max(
         0,
         min(
             readers // files - 1,
             readers - files - _spares,
             # Room for each to reach its limit: a computer short of memory keeps reading with one.
-            (free - _MAX_BYTES) // _MAX_SPARE_BYTES - _spares,
+            (free - files * _MAX_BYTES) // _MAX_SPARE_BYTES - _spares,
         ),
     )
 
 
+@contextlib.contextmanager
+def spare_places(most: int):
+    """How many of ``most`` further readers may start; their places are taken until the end."""
+    global _spares
+    with _count_lock:  # asked and taken in one step: two files may arrive together
+        taken = max(0, min(most, spare_readers()))
+        _spares += taken
+    try:
+        yield taken
+    finally:
+        with _count_lock:
+            _spares -= taken
+
+
 def call_together(function: Callable, jobs: list[tuple]) -> list | None:
-    """``function(*args)`` for each job at the same time; the first one waits for a place as in call().
+    """``function(*args)`` for each job at the same time; the first one waits for a place as in call(),
+    the others have theirs from spare_places().
 
     None when it has to be done as one job: a job failed, but not by its time limit."""
     stopped = _stop.get()
@@ -294,7 +311,7 @@ def call_together(function: Callable, jobs: list[tuple]) -> list | None:
 
     def do(number: int) -> None:
         try:
-            with contextlib.nullcontext() if number else _place_for_file(stopped):
+            with contextlib.nullcontext() if number else place_for_file():
                 answers[number] = _call(function, jobs[number], {}, None, ended, spare = number > 0)
         except BaseException as exc:  # noqa: BLE001 - raised below
             errors.append(exc)
@@ -302,18 +319,17 @@ def call_together(function: Callable, jobs: list[tuple]) -> list | None:
                 failed.set()
 
     threads = []
-    with _counted(spares = len(jobs) - 1):
-        try:
-            for number in range(1, len(jobs)):
-                thread = threading.Thread(target = do, args = (number,), daemon = True)
-                thread.start()
-                threads.append(thread)
-        except RuntimeError as exc:  # the system has no thread left
-            errors.append(exc)
-            failed.set()
-        do(0)
-        for thread in threads:
-            thread.join()
+    try:
+        for number in range(1, len(jobs)):
+            thread = threading.Thread(target = do, args = (number,), daemon = True)
+            thread.start()
+            threads.append(thread)
+    except RuntimeError as exc:  # the system has no thread left
+        errors.append(exc)
+        failed.set()
+    do(0)
+    for thread in threads:
+        thread.join()
     if not errors:
         return answers
     for error in errors:

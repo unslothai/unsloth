@@ -1761,17 +1761,18 @@ def _read_pdf_together(
         or not pdf_worker.spare_readers()
     ):
         return _read_pdf(*whole)
-    total = _read_pdf(*whole, longest = short)
-    if not isinstance(total, int):
-        return total
-    pages = len(range(total)[first_page:][:max_pages])
-    readers = min(pages // _PAGES_PER_READER, 1 + pdf_worker.spare_readers())
-    # Every reader takes pages from the whole file: pages with slow tables often follow each other.
-    parts = readers > 1 and pdf_worker.call_together(
-        _read_pdf_part, [(*whole, (number, readers)) for number in range(readers)]
-    )
-    if not parts:
-        return _read_pdf(*whole)
+    with pdf_worker.place_for_file():
+        total = _read_pdf(*whole, longest = short)
+        if not isinstance(total, int):
+            return total
+        pages = len(range(total)[first_page:][:max_pages])
+        with pdf_worker.spare_places(pages // _PAGES_PER_READER - 1) as spare:
+            # Every reader takes pages from the whole file: pages with slow tables often follow each other.
+            parts = spare and pdf_worker.call_together(
+                _read_pdf_part, [(*whole, (number, 1 + spare)) for number in range(1 + spare)]
+            )
+        if not parts:
+            return _read_pdf(*whole)
     return (
         sorted((page for part in parts for page in part[0]), key = lambda page: page.page_number),
         sorted((image for part in parts for image in part[1]), key = lambda image: image.page_number),
