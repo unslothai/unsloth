@@ -194,9 +194,11 @@ def _generations_running() -> int:
     from core.inference.llama_keepwarm import other_inference_request_count
     from state import active_generations
 
-    external = active_generations.count() - active_generations.count(include_external = False)
-    running = other_inference_request_count(current_request_counted = False) - external
-    return running + sum(_chat_runs_starting.values())
+    # Of the external ones only a durable run holds a keep-warm count: a request drops its own.
+    counted = other_inference_request_count(current_request_counted = False)
+    counted -= active_generations.external_durable_count()
+    local = active_generations.count(include_external = False)
+    return max(counted, local) + sum(_chat_runs_starting.values())
 
 
 def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
