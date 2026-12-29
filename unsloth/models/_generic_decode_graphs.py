@@ -901,6 +901,8 @@ class _State:
         self.active = False
         self.unreplayed = 0
         self.call_stop = None
+        # G._wait_for_memory: the generate() calls left before a recording is tried again.
+        self.no_memory = {}
         self.ring_layers = []
         self.ring_mask_ok = True
 
@@ -917,6 +919,7 @@ class _State:
         self.fingerprint = None
         self.validated.clear()
         self.refused.clear()
+        self.no_memory.clear()
 
     def drop_kept(self):
         kept, self.kept, self.kept_bsz, self.kept_len = self.kept, None, None, None
@@ -954,13 +957,21 @@ def begin(
     state.recheck = True
     state.forwards = 0
     state.moved = None
-    state.key_captures.clear()
     state.step = 0
     state.check = _new_check()
     state.active = True
     state.unreplayed = 0
     state.call_stop = None
     state.call_eager = None
+    wait = state.no_memory.get(False)
+    if wait is not None:
+        wait[1] -= 1
+        if wait[1] > 0:
+            state.call_stop = "waiting after out of memory"
+        elif wait[1] < 0 and state.key_captures:
+            # The last call recorded and did not run out again.
+            state.no_memory.clear()
+    state.key_captures.clear()
     _unrotate_layers(state)
     state.ring_mask_ok = not attentions and (
         caller_mask is None or (isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2)
@@ -2823,6 +2834,22 @@ def _reset_rng_capture(cards):
         pass
 
 
+def _is_out_of_memory(error):
+    """PyTorch's OutOfMemoryError, or the driver's own error on a card that is full."""
+    from ..utils.attention_dispatch import _is_out_of_memory
+    return _is_out_of_memory(error)
+
+
+def _stop_for_memory(state, reason):
+    """Not refused: a later call may fit. A card that stays full is asked after 1, 2, 4 ... 64 calls."""
+    sig = state.cache_sig
+    state.clear()
+    state.cache_sig = sig
+    state.call_stop = reason
+    state.refusals[reason] += 1
+    G._wait_for_memory(state, False)
+
+
 def _capture(state, key, forward, kwargs, leaves, cache):
     """Runs this step eagerly (warm-up, its outputs are returned), then captures it."""
     if len(state.graphs) >= G.MAX_GRAPHS:
@@ -2847,18 +2874,13 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         it = iter([buffer.expand(leaf.shape) for buffer, leaf in zip(buffers, leaves)])
         static_kwargs = {k: _build(v, it, cache) for k, v in kwargs.items()}
     except Exception as error:
-        if isinstance(error, torch.cuda.OutOfMemoryError):
-            # Not refused: the next call may fit.
-            reason = "capture setup failed: out of memory"
-            sig = state.cache_sig
-            state.clear()
-            state.cache_sig = sig
-            state.call_stop = reason
+        if _is_out_of_memory(error):
+            _stop_for_memory(state, "capture setup failed: out of memory")
         else:
             reason = f"capture setup failed: {type(error).__name__}"
             state.pool = None
             state.refused[key] = reason
-        state.refusals[reason] += 1
+            state.refusals[reason] += 1
         setup_failed = True
     else:
         setup_failed = False
@@ -2912,16 +2934,11 @@ def _capture(state, key, forward, kwargs, leaves, cache):
     except Exception as error:
         if graph is None:
             raise
-        if isinstance(error, torch.cuda.OutOfMemoryError):
-            # Not refused: the next call may fit.
+        if _is_out_of_memory(error):
             reason = "capture failed: out of memory"
             if len(state.capture_errors) < 4:
                 state.capture_errors.append((reason, _where(error)))
-            sig = state.cache_sig
-            state.clear()
-            state.cache_sig = sig
-            state.call_stop = reason
-            state.refusals[reason] += 1
+            _stop_for_memory(state, reason)
             # The RNG reset allocates: run it after the error, whose traceback holds the failed graph, is gone.
             oom_cards = _capture_cards(error)
         else:

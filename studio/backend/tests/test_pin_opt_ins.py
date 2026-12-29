@@ -208,7 +208,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
-    "LLAMA_SERVER_WRITE_SHARE",
+    *("LLAMA_SERVER_WRITE_SHARE",) * 2,
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "GGML_CUDA_HC_STEP_FUSE",
@@ -5297,6 +5297,55 @@ def test_a_chat_keeps_writing_beside_inkling2_prompt_groups(tmp_path, linux, mon
         assert _write_share(tmp_path, link_gbps = link) is None, link
 
 
+@pytest.mark.parametrize(
+    "arch, model, other",
+    [
+        ("gemma4", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf"),
+        (
+            "qwen4exp",
+            "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        ),
+    ],
+)
+def test_a_chat_keeps_writing_beside_long_prompts(tmp_path, linux, monkeypatch, arch, model, other):
+    binary = _build(tmp_path, {"libllama-server-impl.so": (WRITE_SHARE,)})
+    args = ["-m", model, "--parallel", "2", "--fit", "on", *MTP, *CACHE]
+    card = {"arch": arch, "gpu_free_mib": (15849,), "link_gbps": 15.752, "cuda_sm": 120}
+
+    def share(extra = (), **kw):
+        return _run(binary, [*args, *extra], **{**card, **kw})[1].get(WRITE_SHARE)
+
+    assert share() == "5"
+    assert share(env = {WRITE_SHARE: "0"}) == "0"
+    for extra in (
+        ["--parallel", "1"],
+        ["--parallel", "4"],
+        ["-m", other],
+        ["--moe-cache-mib", "0"],
+        ["--spec-type", "none"],
+        ["--spec-draft-n-max", "3"],
+    ):
+        assert share(extra) is None, extra
+    for case in (
+        {"arch": "qwen35moe"},
+        {"backend": "rocm"},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+        {"gpu_free_mib": (11900,)},
+    ):
+        assert share(**case) is None, case
+    # However the launch got its prompt groups: only the switch of the share itself lifts the link limits.
+    for switch in ("UNSLOTH_MOE_PROMPT_ONE_PASS", "UNSLOTH_MOE_GROUPS", None):
+        with monkeypatch.context() as m:
+            if switch:
+                m.setenv(switch, "on")
+            for link in (7.88, 31.5, None):
+                assert share(link_gbps = link) is None, (switch, link)
+    monkeypatch.setenv("UNSLOTH_SERVER_WRITE_SHARE", "off")
+    assert share() is None
+
+
 def test_inkling2_prompt_groups_have_a_switch(tmp_path, linux, monkeypatch):
     for name in ("UNSLOTH_MOE_PROMPT_ONE_PASS", "UNSLOTH_MOE_GROUPS"):
         with monkeypatch.context() as m:
@@ -5973,9 +6022,10 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
     check(True)
     check(True, free = 14849)
     check(True, free = 15360)
+    check(True, gib = 18.52)
     for case in (
         {"free": 14848},
-        {"gib": 18.5},
+        {"gib": 17.52},
         {"gib": 21.2},
         {"types": {Q4_K, Q5_K, Q6_K}},
         {"types": {IQ4_XS, Q4_K, 21}},

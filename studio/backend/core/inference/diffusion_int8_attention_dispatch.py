@@ -55,6 +55,8 @@ AUTO_DITS = frozenset(
 )
 # Auto routes these only when quantized (measured against INT8-ConvRot); a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
+# Krea-2 pictures from 16-bit weights changed more than INT8 weights change them.
+ROCM_QUANTIZED_ONLY = frozenset({("Krea2Transformer2DModel", "gfx1151")})
 # On an fp16-only card INT8 was less accurate and barely faster for these.
 FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
 # Wan 2.2 A14B (two experts) drifts to another clip under the CUDA kernel, which rounds P and V to 8 bits.
@@ -959,7 +961,10 @@ def _auto_skip_reason(
     if speed_unset_only and name not in SPEED_UNSET_DITS and not half:
         return "Speed is unset and this load gives it no speed profile"
     if (
-        name in AUTO_QUANTIZED_ONLY
+        (
+            name in AUTO_QUANTIZED_ONLY
+            or (rocm and (name, _I8._gfx_arch(index)) in ROCM_QUANTIZED_ONLY)
+        )
         and not quantized_weights(dit)
         and not (half and is_native_quantised(dit))
         and not (rocm and _native_int8(dit))

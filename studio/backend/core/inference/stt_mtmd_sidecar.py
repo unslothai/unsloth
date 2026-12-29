@@ -44,6 +44,7 @@ from core.inference.stt_sidecar import (
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
+    plain_wav,
     _fallback_revisions,
     _HF_COMMIT_SHA,
     _prepare_stt_cache_for_http,
@@ -1021,7 +1022,7 @@ class MtmdSttSidecar:
         # No training guard: load() already pins the server to CPU while training runs.
         self._ensure_model_downloaded(model_id)
         if decoded_audio is None:
-            decoded_audio = _decode_audio_bounded(audio, cancel_event)
+            decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
@@ -1172,7 +1173,7 @@ class MtmdSttSidecar:
             )
             if keeps_window or not is_model_downloaded(model_id):
                 return None
-            decoded = _decode_audio_bounded(audio, cancel_event)
+            decoded = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         except Exception:  # noqa: BLE001 - transcribe re-raises it after the load
             return None
         if len(decoded) < _TARGET_SAMPLE_RATE // 1000:

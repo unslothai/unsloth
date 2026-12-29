@@ -469,7 +469,7 @@ from .video_stream_encode import (
     open_h3_stream_encode,
     open_stream_encode,
 )
-from utils.hardware import clear_gpu_cache
+from utils.hardware import clear_gpu_cache, lost_card
 
 from core.inference.inference_gate import holds_inference, pauses_background_embedding
 from utils.keep_awake import keeps_system_awake
@@ -4996,12 +4996,13 @@ def _h3_sink_decode_vae_gb(
     references: Any = None,
     rows: int = 1,
     below_gib: Optional[float] = None,
+    clip: Optional[tuple[int, int, int]] = None,
 ) -> Optional[float]:
     """GB for a decode streamed to a host uint8 clip; None means the full-clip price."""
     from .video_minimax_h3 import h3_sink_decode_floor_enabled
 
     pipe = getattr(state, "pipe", None)
-    if rows != 1 or references or pipe is None or not h3_sink_decode_floor_enabled():
+    if rows != 1 or pipe is None or not h3_sink_decode_floor_enabled():
         return None
     try:
         import torch
@@ -5009,11 +5010,34 @@ def _h3_sink_decode_vae_gb(
         from utils.hardware import trusted_mem_get_info
 
         from .diffusion_memory import _torch_is_rocm
-        from .video_minimax_h3 import H3_12GB_TIER_GPU_GIB
+        from .video_minimax_h3 import H3_8GB_TIER_GPU_GIB, H3_12GB_TIER_GPU_GIB
 
+        if references:
+            # Only one picture was measured on 8 GB; its rows are in the denoise price, not the decode.
+            if (
+                clip is None
+                or below_gib is not None
+                or references.videos
+                or references.audios
+                or len(references.images) != 1
+                or state.transformer_quant != "int8"
+                or not state.denoiser_streamed
+                or not state.te_streamed
+            ):
+                return None
+            width, height, frames = clip
+            usual_w, usual_h = state.family.ui_default_resolution
+            image_w, image_h = references.images[0].size
+            if frames > state.family.default_num_frames or width * height > usual_w * usual_h:
+                return None
+            # Fitted to 32 px steps, a phone picture comes out up to 6% above the clip's size.
+            if image_w * image_h > 1.1 * usual_w * usual_h:
+                return None
         # Measured on NVIDIA only, and not for the longer clips that fit from 12 GB on.
         total = trusted_mem_get_info(torch.device(state.device))[1]
         if _torch_is_rocm(torch) or total >= (below_gib or H3_12GB_TIER_GPU_GIB) * 1024**3:
+            return None
+        if references and total < H3_8GB_TIER_GPU_GIB * 1024**3:
             return None
         if not h3_decode_streams_to_host(pipe, fps):
             return None
@@ -9399,6 +9423,8 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
 
         if isinstance(exc, (H3MemoryRefusal, video_sd_cpp.NativeClipError)):
             return f"{VIDEO_GENERATION_FAILED_MSG} {exc}"
+        if lost_card.card_lost():
+            return f"{VIDEO_GENERATION_FAILED_MSG} {lost_card.CARD_LOST_DETAIL}"
         if isinstance(exc, NonFiniteFramesError):
             return f"{VIDEO_GENERATION_FAILED_MSG} {NON_FINITE_FRAMES_MSG}"
         native_memory = _native_memory_failure(exc)
@@ -9423,10 +9449,10 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
                 "frames or fewer steps."
             )
         text = str(exc).lower()
-        from .video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
+        from .video_vae_multigpu import CARD_LOST_NEEDLES
 
         if any(needle in text for needle in CARD_LOST_NEEDLES):
-            return f"{VIDEO_GENERATION_FAILED_MSG} {CARD_LOST_DETAIL}"
+            return f"{VIDEO_GENERATION_FAILED_MSG} {lost_card.CARD_LOST_DETAIL}"
         if any(needle in text for needle in _NATIVE_CRASH_NEEDLES):
             return f"{VIDEO_GENERATION_FAILED_MSG} The renderer crashed. See Settings > Logs."
         return f"{VIDEO_GENERATION_FAILED_MSG} {_failure_reason(exc)}"
@@ -10093,6 +10119,12 @@ class VideoBackend:
         )
 
         h3_native = is_h3_native(fam, resolve_video_model_kind(gguf_filename, model_kind))
+        # The native engine has its own process.
+        if not (
+            h3_native
+            or video_sd_cpp.runs_natively(fam, resolve_video_model_kind(gguf_filename, model_kind))
+        ):
+            lost_card.refuse_lost_card()
         # An install may hold the components under either repo id.
         claimed_assets = (H3_GGUF_REPO, H3_COMPONENT_REPO) if h3_native else ()
         if video_sd_cpp.runs_natively(fam, resolve_video_model_kind(gguf_filename, model_kind)):
@@ -14646,6 +14678,7 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         if not (is_h3_native(fam, kind) or video_sd_cpp.runs_natively(fam, kind)):
             _assert_diffusers_has(fam)
+            lost_card.refuse_lost_card()
         install_single_file_fp32_buffers(logger)
         install_diffusers_pickle_guard(logger)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
@@ -21343,7 +21376,11 @@ class VideoBackend:
                             _request_available_bytes(device_obj, device_module) + others_bytes
                         ) / 1_000_000_000
                         sink_vae_gb = _h3_sink_decode_vae_gb(
-                            state, out_fps, references = references, rows = batch_rows
+                            state,
+                            out_fps,
+                            references = references,
+                            rows = batch_rows,
+                            clip = (width, height, frames),
                         )
                         # Size from the engaged schemes: a declined quantization is recorded as None and keeps the dense floor.
                         required_vram_gb = estimate_h3_diffusers_vram_gb(
@@ -23847,6 +23884,19 @@ class VideoBackend:
         release_load_budget_fraction("video")
         self._teardown_epoch += 1
         state, self._state = self._state, None
+        if state is not None and lost_card.card_lost():
+            server_slot = getattr(getattr(state, "pipe", None), "server_slot", None)
+            if server_slot is not None:
+                with contextlib.suppress(Exception):
+                    server_slot.stop("unload")
+            prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
+            if prebuild is not None:
+                prebuild.cancel_all("video")
+            if getattr(getattr(state, "family", None), "name", None) == "ltx-2.5":
+                from .video_ltx25 import close_encoder
+                close_encoder(getattr(state, "pipe", None))
+            lost_card.keep(state)
+            return
         self._float_seeds = None
         from .video_minimax_h3_ref_cache import clear as clear_h3_ref_latents
 
@@ -23868,8 +23918,6 @@ class VideoBackend:
 
             video_batch_compile.close(state)
             # A prebuild child's CUDA context and VAE must not shadow the next load.
-            import sys
-
             prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
             if prebuild is not None:
                 prebuild.cancel_all("video")

@@ -13,6 +13,7 @@ os.environ.setdefault("ACCELERATE_MIXED_PRECISION", "no")
 
 import functools
 import importlib.util
+import multiprocessing
 import re
 import sys
 from pathlib import Path
@@ -242,6 +243,79 @@ def test_assistant_only_loss_does_not_change_another_vision_trainer(tmp_path):
     assert _first_batch(full)["labels"].tolist() == before
     assert _first_batch(trainer(False))["labels"].tolist() == before
     assert collator.train_on_responses_only is None
+
+
+@pytest.mark.parametrize("from_zoo", [False, True])
+def test_responses_only_does_not_change_another_vision_trainer(tmp_path, from_zoo):
+    from trl import SFTTrainer
+    from unsloth import trainer as unsloth_trainer
+    from unsloth.chat_templates import train_on_responses_only
+    from unsloth_zoo import vision_utils
+
+    if not hasattr(vision_utils, "_own_collator"):
+        pytest.skip("this unsloth_zoo masks the shared collator")
+    model, processor = _load(VLMS[2])
+    collator = (vision_utils if from_zoo else unsloth_trainer).UnslothVisionDataCollator(
+        model, processor
+    )
+    collator.max_seq_length = 8192
+
+    def trainer(only = False, max_length = None):
+        args = _config(tmp_path, only)
+        args.max_length = max_length
+        return SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = args,
+            data_collator = collator,
+            train_dataset = _vision_rows(),
+        )
+
+    full, replies = trainer(), trainer(max_length = 4096)
+    # SFTConfig's max_length already gave this trainer a copy, so the mask goes on a copy of a copy.
+    assert (replies.data_collator is collator) == from_zoo
+    before = _first_batch(full)["labels"].tolist()
+    parts = ("<start_of_turn>user\n", "<start_of_turn>model\n")
+    train_on_responses_only(replies, *parts)
+    kept = _kept(processor, _first_batch(replies))
+    assert "It is red." in kept and "What color is it?" not in kept
+    assert _first_batch(full)["labels"].tolist() == before
+    asked = trainer(True)
+    collator.pad_to_multiple_of = 512
+    for each in (full, replies, asked):
+        assert _first_batch(each)["input_ids"].shape[1] == 512
+
+
+def _collate_in_worker(collator, rows):
+    # Unpickling this name first makes a new process import this module, which applies the CUDA spoof.
+    return dict(collator(rows))
+
+
+@pytest.mark.parametrize("start_method", multiprocessing.get_all_start_methods())
+def test_a_number_set_on_the_trainers_own_collator_holds_in_workers(start_method):
+    from torch.utils.data import DataLoader
+    from unsloth.trainer import UnslothVisionDataCollator, _own_collator
+
+    rows = _vision_rows()
+    collator = UnslothVisionDataCollator(*_load(VLMS[2]), max_seq_length = 2048)
+    own = _own_collator(collator)
+    longest = own(rows)["input_ids"].shape[1]
+    # 300 and up: CPython shares smaller ints, which hides a comparison by identity.
+    collator.max_seq_length = own.max_seq_length = 300
+    own(rows)
+    own.max_seq_length, own.ignore_index = longest - 2, -700
+    collator.pad_to_multiple_of = 512
+    loader = DataLoader(
+        rows,
+        batch_size = 2,
+        collate_fn = functools.partial(_collate_in_worker, own),
+        num_workers = 1,
+        multiprocessing_context = start_method,
+    )
+    batch = next(iter(loader))
+    assert batch["attention_mask"].sum(-1).tolist() == [longest - 2] * 2
+    assert batch["input_ids"].shape[1] == 512
+    assert (batch["labels"] == -700).any() and not (batch["labels"] == -100).any()
 
 
 @pytest.mark.parametrize("max_length", [None, 4096])
