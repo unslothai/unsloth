@@ -84,6 +84,7 @@ from unsloth_zoo.training_utils import (
 from unsloth_zoo.vision_utils import (
     UnslothVisionDataCollator as _UnslothVisionDataCollatorBase,
 )
+from unsloth.models._config_reuse import config_for_trainer
 from unsloth.models.vision import check_dataset_for_missing_videos
 from unsloth_zoo.hf_utils import get_transformers_model_type
 from unsloth_zoo.utils import Version
@@ -2165,7 +2166,9 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 config = config_class(**{**dict_args, **additional_config_kwargs})
             else:
                 # Every trl config subclasses TrainingArguments: set moved values on the caller's config.
-                config = training_args
+                config = config_for_trainer(
+                    training_args, trainer_kwargs.get("model", args[0] if args else None)
+                )
                 for key, value in additional_config_kwargs.items():
                     if key in config_fields or key in moved_params or key in migrated:
                         setattr(config, key, value)
@@ -2222,13 +2225,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
 
     @wraps(original_init)
     def new_init(self, *args, **kwargs):
-        config_arg = None
-        if len(args) >= 2:
-            config_arg = args[1]
-        else:
-            config_arg = kwargs.get("args")
         # Set by a restart after default packing was skipped or refused: build this trainer unpacked.
         default_packing_off = self.__dict__.pop("_unsloth_default_packing_off", False)
+        config_arg = args[1] if len(args) >= 2 else kwargs.get("args")
+        if not default_packing_off:
+            config_arg = config_for_trainer(config_arg, args[0] if args else kwargs.get("model"))
+            if len(args) >= 2:
+                args = (args[0], config_arg, *args[2:])
+            elif config_arg is not None:
+                kwargs["args"] = config_arg
         if config_arg is not None:
             _restore_default_packing_batch(config_arg)
         # A config reused for another trainer decides again, unless the user changed packing since.

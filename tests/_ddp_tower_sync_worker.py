@@ -86,7 +86,7 @@ def reference(model, data):
     return model
 
 
-def run(module, out_dir, ga, towers_only):
+def run(module, out_dir, ga, towers_only, search):
     torch.manual_seed(0)
     model = TinyVLM()
     if towers_only:
@@ -103,7 +103,7 @@ def run(module, out_dir, ga, towers_only):
         lr_scheduler_type = "constant",
         optim = "sgd",
         max_grad_norm = 0,
-        ddp_find_unused_parameters = False,
+        ddp_find_unused_parameters = search,
         report_to = "none",
         save_strategy = "no",
         use_cpu = True,
@@ -141,9 +141,11 @@ def main(out_dir):
     spec = importlib.util.spec_from_file_location("_unsloth_ddp_defaults_towers", HELPER)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    for towers_only in (False, True):
+    for towers_only, search in ((False, False), (True, False), (True, True)):
         for ga in (1, 2):
-            run(module, os.path.join(out_dir, f"{towers_only}{ga}"), ga, towers_only)
+            run(
+                module, os.path.join(out_dir, f"{towers_only}{search}{ga}"), ga, towers_only, search
+            )
 
 
 if __name__ == "__main__":
