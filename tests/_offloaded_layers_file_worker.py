@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loads folders that hold two saves of a model with offload_layers and looks at the weights of the offloaded layer."""
-
 import json
 import sys
 from pathlib import Path
@@ -17,7 +15,6 @@ import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
 # conftest undoes the harness's spoof after the first file that loads it.
 _spoof.apply()
-# FastLanguageModel builds its rotary tables on the current device, given as a number.
 _is_cuda_device = _harness._is_cuda_dev
 _harness._is_cuda_dev = lambda device: type(device) is int or _is_cuda_device(device)
 
@@ -37,7 +34,6 @@ def _saved(
     saves,
     names = None,
 ):
-    """Saves other weights each time, and returns those that transformers loads of the folder."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     model = AutoModelForCausalLM.from_pretrained(TINY, dtype = torch.bfloat16)
@@ -57,7 +53,6 @@ def _saved(
 
 
 def _offloaded(monkeypatch, name, want, **kwargs):
-    """The names of the weights of the offloaded layer that differ from `want`."""
     from transformers import modeling_utils
     from unsloth import FastLanguageModel
     from unsloth.models import _utils
@@ -102,7 +97,7 @@ def _offloaded(monkeypatch, name, want, **kwargs):
 @pytest.mark.parametrize(
     "saves, names",
     [
-        ([SHARDS, SINGLE], None),  # the index of the first save is left, its shards are gone
+        ([SHARDS, SINGLE], None),
         ([SINGLE, SHARDS], None),
         ([SINGLE, SHARDS], "model.safetensors.index.json"),
         ([SINGLE, SHARDS], "chat.safetensors"),

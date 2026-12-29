@@ -7222,7 +7222,6 @@ def _checkpoint_index(name, kwargs):
             return None
 
     def taken(root):
-        """The file transformers takes of a folder that can hold more than one save."""
         named = named_in_config(root)
         if named is not None:
             from .loader_utils import _explicit_weights_filename

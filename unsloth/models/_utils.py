@@ -18234,7 +18234,6 @@ def _checkpoint_tensors(
     variant = None,
     files = None,
 ):
-    """`files` are those the load took; without them the Hub or the folder is searched again."""
     from safetensors import safe_open
     import json
 
@@ -18333,7 +18332,6 @@ def skip_swapped_checkpoint_keys(saved, kept):
 
 
 def record_checkpoint_files(saved, model_name):
-    """(list that the load of `model_name` fills with the weight files transformers picks, undo)."""
     import transformers.modeling_utils as hf
 
     files, original = [], getattr(hf, "_get_resolved_checkpoint_files", None)

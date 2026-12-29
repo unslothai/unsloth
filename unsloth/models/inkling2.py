@@ -581,7 +581,7 @@ def save_inkling2_merged_16bit(
     if os.path.exists(index_path):
         with open(index_path, encoding = "utf-8") as f:
             weight_map = json.load(f)["weight_map"]
-    # A single file that the index does not name is another save, and the one transformers loaded.
+    # A single file the index does not name is another save, the one transformers loaded.
     if not weight_map or (
         os.path.exists(single) and "model.safetensors" not in weight_map.values()
     ):

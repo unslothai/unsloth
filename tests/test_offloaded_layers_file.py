@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers reads the offloaded layers from the weight file that transformers takes for the others."""
-
 import importlib.util
 import json
 import os
@@ -20,7 +18,6 @@ def test_offloaded_layers_come_from_the_file_of_the_others():
     for name in ("torch", "trl"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"needs {name}")
-    # A real load patches Trainer for the whole process, so it gets its own.
     command = [
         sys.executable,
         "-m",
@@ -49,7 +46,6 @@ COMMIT = "a" * 40
 
 
 def _two_saves(folder):
-    """An index with its shard, and a single file of another save."""
     torch, safetensors = pytest.importorskip("torch"), pytest.importorskip("safetensors.torch")
     folder.mkdir(parents = True, exist_ok = True)
     shard, tensors = "model-00001-of-00001.safetensors", {"w.weight_scale": torch.ones(1)}
@@ -63,7 +59,6 @@ def _two_saves(folder):
 
 @pytest.fixture(params = ["folder", "hub"])
 def checkpoint(request, tmp_path, monkeypatch):
-    """(what to load, its folder, the shard)."""
     if request.param == "folder":
         return str(tmp_path), tmp_path, _two_saves(tmp_path)
     repo = tmp_path / "models--someone--two-saves"
