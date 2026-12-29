@@ -958,7 +958,8 @@ def test_invalid_named_chat_format_is_refused_before_selecting_any_slot(tmp_path
     assert exc.value.status_code==400 and "GGUF chat model" in str(exc.value.detail)
 
 
-def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retries(tmp_path,registry_db,signed_owner,monkeypatch):
+@pytest.mark.parametrize("tamper_kind", ["source", "bundle"])
+def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retries(tmp_path,registry_db,signed_owner,monkeypatch,tamper_kind):
     import asyncio
     from contextlib import ExitStack
     from fastapi import HTTPException
@@ -966,7 +967,7 @@ def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retrie
     from routes import inference as ri
     from models.inference import LoadRequest
     from utils.models.model_config import ModelConfig
-    pid,_=_register(tmp_path)
+    pid,binary=_register(tmp_path)
     weight=tmp_path/"model.gguf"
     weight.write_bytes(b"GGUF"+b"0"*64)
     config=ModelConfig(identifier=str(weight),display_name="model",path=str(weight),is_local=True,is_cached=True,is_vision=False,is_lora=False,is_gguf=True,gguf_file=str(weight))
@@ -993,11 +994,19 @@ def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retrie
     monkeypatch.setattr(ri,"_refuse_missing_adapter_base",lambda _:None)
     monkeypatch.setattr(ri,"_classify_diffusion_gguf",lambda _:False)
     request=LoadRequest(model_path="model",native_path_lease="fixture",llama_runtime_id=pid)
+    capture = ri._capture_request_runtime
+    checks = []
+    async def counted(request, *, verify_named_bytes = False):
+        checks.append(verify_named_bytes)
+        return await capture(request, verify_named_bytes = verify_named_bytes)
+    monkeypatch.setattr(ri, "_capture_request_runtime", counted)
     async def check():
         with ExitStack() as stack:
             prepared=ri._NamedLoadPreparation(stack)
             await ri._prepare_named_load(request,None,prepared)
+            assert checks == [True, True]
             await ri._prepare_named_load(request.model_copy(update={"gpu_layers":1}),None,prepared)
+            assert checks == [True, True, True]
             assert prepared.config is config and prepared.identifier==str(weight)
             assert counts=={"metadata":1,"lease":1,"materialize":1,"release":0}
             from test_openai_auto_switch import _FakeBackend
@@ -1018,7 +1027,10 @@ def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retrie
             with pytest.raises(HTTPException) as changed:
                 await ri._prepare_named_load(request.model_copy(update={"model_path":"another"}),None,prepared)
             assert changed.value.status_code==409
-            weight.write_bytes(b"changed")
+            if tamper_kind == "source":
+                weight.write_bytes(b"changed")
+            else:
+                (binary.parent / "unexpected.dll").write_bytes(b"changed")
             with pytest.raises(HTTPException) as changed:
                 await ri._check_named_load_preparation(request,prepared)
             assert changed.value.status_code==409
