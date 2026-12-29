@@ -108,6 +108,68 @@ def test_a_contact_link_in_capitals_keeps_its_target(target):
 
 
 @pytest.mark.parametrize(
+    "link",
+    [
+        "[Call us (9am to 5pm)](tel:+441134960000)",
+        "[Write to us (9am to 5pm)](mailto:hello@coffee.example)",
+        "[No answer on 0113 496 0000? Write](mailto:hello@coffee.example)",
+    ],
+)
+def test_a_contact_link_keeps_its_target_unless_it_is_printed(link):
+    label, target = link[1:-1].split("](")
+    assert link in _read(f"<footer><p><a href='{target}'>{label}</a></p></footer>")
+
+
+@pytest.mark.parametrize(
+    "target, label",
+    [
+        ("tel:+441134960000", "0113 496 0000 (9am to 5pm)"),
+        ("tel:+4930123456", "+49 (0)30 123456"),
+        ("mailto:Hello_us@coffee.example?subject=Beans", "hello_us@coffee.example"),
+    ],
+)
+def test_a_printed_contact_is_not_repeated(target, label):
+    out = _read(f"<footer><p><a href='{target}'>{label}</a></p></footer>")
+    assert target not in out and "](" not in out and label in out.replace("\\", "")
+
+
+def _row(*cells):
+    return "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        ("09:00", "17:00"),
+        ("9:00 am", "5:00 pm"),
+        ("9 a.m.", "to", "5 p.m."),
+        ("<b>9h00</b>", "<b>18h00</b>"),
+        ("9.00 Uhr", "-", "17.00 Uhr"),
+        ("오전 10시", "오후 6시"),
+    ],
+)
+def test_hours_in_two_table_cells_are_read(cells):
+    out = _read(f"<footer><table>{_row('Saturday', *cells)}</table></footer>")
+    assert "Saturday" in out and re.sub("<.*?>", "", cells[-1]) in out
+
+
+@pytest.mark.parametrize("cells", [("3.50", "4.50"), ("$12.50", "$14.20"), ("12.10", "24.12")])
+def test_prices_and_dates_in_table_cells_stay_out(cells):
+    assert "Flat white" not in _read(f"<footer><table>{_row('Flat white', *cells)}</table></footer>")
+
+
+def test_a_footer_line_is_never_cut():
+    lines = ["Saturday 9am to 4pm", "For questions please call our reception on 0113 496 0000"]
+    footer = "<footer>" + "".join(f"<p>{line}</p>" for line in lines) + "</footer>"
+    text = _read("")
+    whole = [text, f"{text}\n\n---\n\n{lines[0]}", f"{text}\n\n---\n\n" + "\n".join(lines)]
+    for size in range(len(text), len(whole[-1]) + 2):
+        assert _read(footer, max_chars = size) == max(
+            (page for page in whole if len(page) <= size), key = len
+        )
+
+
+@pytest.mark.parametrize(
     "line",
     [
         "Forum software footer",

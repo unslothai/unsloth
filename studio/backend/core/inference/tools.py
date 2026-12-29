@@ -20787,8 +20787,11 @@ def _render_page(
             return _truncate_page_text(text + footer, max_chars, start)
     if footer:
         # Only in the room left, or a page that just fits would lose links or text.
-        page = text + footer
-        text = page[: max(len(text), _between_lines(page, _dense_char_limit(page, max_chars)))]
+        room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
+        if room < len(footer):
+            footer = footer[: footer.rfind("\n", 0, room + 1)]
+        if footer.strip("\n-"):
+            text += footer
     return text
 
 

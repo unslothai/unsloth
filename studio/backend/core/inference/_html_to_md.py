@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from contextvars import ContextVar
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 __all__ = ["SiteLinks", "footer_contact", "html_to_markdown"]
 
@@ -3332,10 +3332,11 @@ _FOOTER_START = re.compile(r"<footer", re.IGNORECASE)
 _MAX_FOOTER_CHARS = 1_500
 _MAX_FOOTER_LINE_CHARS = 200
 _DASHES = "-‐-―−"
-_CLOCK = (
-    r"(?:[01]?\d|2[0-4])(?:\s?[:.hu]\s?[0-5]\d(?!\.?\d)"
-    r"|\s?(?:[ap]\.?\s?m\b|[hu]\b|uhr\b|uur\b|[時时点點시صم]))"
-)
+_HOUR = r"(?:[01]?\d|2[0-4])"
+_HOUR_UNIT = r"\s?(?:[ap]\.?\s?m\b|[hu]\b|uhr\b|uur\b|[時时点點시صم])"
+_CLOCK = rf"{_HOUR}(?:\s?[:.hu]\s?[0-5]\d(?!\.?\d)|{_HOUR_UNIT})"
+# 3.50 | 4.50 are prices
+_CELL_CLOCK = rf"{_HOUR}(?:\s?[:hu]\s?[0-5]\d(?!\.?\d)|(?:\.[0-5]\d)?{_HOUR_UNIT})"
 _UNTIL = rf"[{_DASHES}~〜/]|to|till|until|bis|tot|à|as|às|al?|alle|do|до|至|到|から|إلى"
 _NOT_IN_A_NUMBER = r"(?<![\d.,:/$€£-])"
 _YEAR = r"(?:19|20)\d\d"
@@ -3344,6 +3345,9 @@ _FOOTER_CONTACT = re.compile(
     # 9:00 до 18:00, 9-5pm
     rf"{_NOT_IN_A_NUMBER}{_CLOCK}[^\d\n,;|]{{1,15}}{_CLOCK}"
     rf"|{_NOT_IN_A_NUMBER}\d{{1,2}}\s?(?:{_UNTIL})\s?{_CLOCK}"
+    # | 9:00 | 18:00 |
+    rf"|{_NOT_IN_A_NUMBER}{_CELL_CLOCK}[^\d\n,;|]{{0,9}}\|(?:[^\d\n,;|]{{0,9}}\|)?"
+    rf"[^\d\n,;|]{{0,4}}{_CELL_CLOCK}"
     # phone numbers
     rf"|tel:\+?\d|(?<![\w/=.-])(?!{_DATE}|{_YEAR}[{_DASHES}\s/]*{_YEAR})"
     rf"(?=[{_DASHES}+\d\s()./]{{8,}}\d)"
@@ -3356,17 +3360,31 @@ _FOOTER_LINK = re.compile(r"\[(\[?[^\[\]]*\]?)\]\(((?:[^()]|\([^()]*\))*)\)")
 _BARE_HEADING = re.compile(r"#{1,6}\s\D*")
 
 
+def _ascii_digits(text: str) -> str:
+    return re.sub(r"\d", lambda digit: str(int(digit[0])), unicodedata.normalize("NFKC", text))
+
+
 def _has_contact(text: str) -> bool:
-    text = re.sub(r"\d", lambda digit: str(int(digit[0])), unicodedata.normalize("NFKC", text))
-    return _FOOTER_CONTACT.search(text) is not None
+    return _FOOTER_CONTACT.search(_ascii_digits(text)) is not None
 
 
 def _footer_link_words(link: re.Match[str]) -> str:
+    scheme, _, contact = link[2].partition(":")
+    scheme = scheme.lower()
+    if scheme not in ("tel", "mailto"):
+        return link[1]
     # "Call us" needs its number, a printed number doesn't.
-    only_in_target = link[2].lower().startswith(("tel:", "mailto:")) and not _has_contact(
-        link[1][:200]
-    )
-    return link[0] if only_in_target else link[1]
+    label = _ascii_digits(link[1][:200])
+    if scheme == "tel":
+        number = re.sub(r"\D", "", re.split("[,;]", unquote(contact))[0])
+        # +44 113 is printed as 0113
+        printed = number[-6:] in re.sub(r"\D", "", label)
+    else:
+        contact = contact.partition("?")[0]
+        printed = unquote(contact).strip().lower() in label.replace("\\", "").lower()
+    if printed and _has_contact(label):
+        return link[1]
+    return f"[{link[1]}]({link[2].partition('?')[0]})"
 
 
 def _footer_lines(segment: str, site_links: SiteLinks) -> list[str]:
