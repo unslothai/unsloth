@@ -2198,6 +2198,12 @@ def unsloth_save_model(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"
             "model which will save 4-16GB of disk space, allowing you to save on Kaggle/Colab."
         )
+        if tokenizer is not None:
+            # The tokenizer's own tokenizer.model may be in the cache that goes.
+            os.makedirs(tokenizer_save_settings["save_directory"], exist_ok = True)
+            _preserve_sentencepiece_tokenizer_assets(
+                tokenizer, tokenizer_save_settings["save_directory"], token = token
+            )
         _free_cached_model(internal_model)
 
     from collections import OrderedDict

@@ -4477,7 +4477,8 @@ class FastLlamaModel:
         if _prefetched and kwargs.get("force_download", False):
             kwargs["force_download"] = False
 
-        # Colab/Kaggle route the tokenizer to a special cache, so resolve the cache_dir it will actually use.
+        # Colab/Kaggle route a tokenizer from another repo to a special cache; the model's own one is in the cache
+        # its download has just filled.
         from ..tokenizer_utils import (
             IS_COLAB_ENVIRONMENT,
             IS_KAGGLE_ENVIRONMENT,
@@ -4488,7 +4489,8 @@ class FastLlamaModel:
             tokenizer_name if (isinstance(tokenizer_name, str) and tokenizer_name) else model_name
         )
         _tokenizer_cache_dir = kwargs.get("cache_dir")
-        if _tokenizer_cache_dir is None:
+        _tokenizer_beside_model = _tokenizer_repo == model_name and tokenizer_revision == revision
+        if _tokenizer_cache_dir is None and not _tokenizer_beside_model:
             if IS_COLAB_ENVIRONMENT:
                 _tokenizer_cache_dir = "huggingface_tokenizers_cache"
             elif IS_KAGGLE_ENVIRONMENT:
@@ -5169,8 +5171,8 @@ class FastLlamaModel:
         # Counteract saved tokenizers.
         tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
         _tokenizer_cache_kwargs = {}
-        if kwargs.get("cache_dir") is not None:
-            _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]
+        if kwargs.get("cache_dir") is not None or _tokenizer_beside_model:
+            _tokenizer_cache_kwargs["cache_dir"] = kwargs.get("cache_dir")
         tokenizer = load_correct_tokenizer(
             tokenizer_name = tokenizer_name,
             model_max_length = max_position_embeddings,
