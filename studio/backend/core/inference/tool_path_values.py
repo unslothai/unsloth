@@ -590,32 +590,65 @@ class _Values:
 
     def _given_back(self, callee, node, scope) -> list:
         values = self._read(callee, "return", scope, _START, _NEVER)
+        if len(callee.rows) < 2:
+            return values
         sent = self._sent.get((id(node), callee), [None])
-        lines_up = len(callee.held.get("return", ())) == 1 and len(values) == len(callee.rows)
-        if lines_up and None not in sent:
-            return [values[i] for i in sent]
-        return list(map(_maybe, values)) if len(callee.rows) > 1 else values
+        sources = callee.held.get("return", ())
+        if len(sources) == 1 and len(values) == len(callee.rows) and None not in sent:
+            expr = next(iter(sources)).value
+            if self._per_argument(expr, callee):
+                return [values[i] for i in sent]
+        return list(map(_maybe, values))
 
-    def _text_rows(self, pieces, scope):
+    def _per_argument(self, expr, scope) -> bool:
+        # Equal numbers of branches and callers do not establish an order.
+        for part in ast.walk(expr):
+            if isinstance(part, ast.Name):
+                if self._filled_by(part, scope) != {(scope, "args")}:
+                    return False
+            elif isinstance(part, ast.Call):
+                if not (
+                    isinstance(part.func, ast.Attribute)
+                    and part.func.attr == "get"
+                    and part.args
+                    and isinstance(part.args[0], ast.Constant)
+                ):
+                    return False
+            elif isinstance(part, ast.Attribute):
+                if part.attr != "get":
+                    return False
+            elif isinstance(part, ast.expr) and not isinstance(
+                part, (ast.Constant, ast.JoinedStr, ast.FormattedValue, ast.BinOp)
+            ):
+                return False
+        return True
+
+    def _combine_loops(self, pieces, scope):
         if sum(len(values) > 1 for values in pieces.values()) < 2:
-            yield from _rows(pieces.values()) or [()]
-            return
+            return pieces
         groups = {}
         for part, values in pieces.items():
             sources = self._filled_by(part, scope) if len(values) > 1 else ()
             source = next(iter(sources)) if len(sources) == 1 else None
             loop = source[1] if isinstance(source, tuple) else None
-            key = loop if isinstance(loop, (ast.For, ast.AsyncFor, ast.comprehension)) else None
+            key = (
+                loop
+                if loop == "args" or isinstance(loop, (ast.For, ast.AsyncFor, ast.comprehension))
+                else None
+            )
             groups.setdefault(key, {})[part] = values
         if len(groups) - (None in groups) < 2:
-            yield from _rows(pieces.values())
-            return
+            return pieces
         # Each loop contributes a row, not one independent choice per unpacked name.
         order = [part for group in groups.values() for part in group]
-        choices = itertools.product(*(_rows(group.values()) for group in groups.values()))
+        choices = itertools.product(
+            *(_rows(group.values()) or [(None,) * len(group)] for group in groups.values())
+        )
+        combined = {part: [] for part in pieces}
         for row in itertools.islice(choices, max(1, _MAX_ITEMS // len(order))):
-            values = dict(zip(order, itertools.chain.from_iterable(row)))
-            yield tuple(values[part] for part in pieces)
+            for part, value in zip(order, itertools.chain.from_iterable(row)):
+                combined[part].append(value)
+        return combined
 
     def _texts(self, node, scope) -> list:
         pieces, stack = {}, list(ast.iter_child_nodes(node))
@@ -629,7 +662,7 @@ class _Values:
             else:
                 stack.extend(ast.iter_child_nodes(part))
         out: list = []
-        for row in self._text_rows(pieces, scope):
+        for row in _rows(self._combine_loops(pieces, scope).values()) or [()]:
             known = {id(part): text for part, text in zip(pieces, row) if text is not None}
             try:
                 text = _gate._folded_path(node, None, self._ctors, self._joins, known)
@@ -643,16 +676,18 @@ class _Values:
     def _pass_on(self, node, scope, at) -> None:
         args: "list[list]" = []
         named: "dict[str | None, list]" = {}
+        parts = [*node.args, *(kw.value for kw in node.keywords)]
+        columns = self._combine_loops({p: self._values(p, scope) for p in parts}, scope)
         for argument in node.args:
             if isinstance(argument, ast.Starred):
-                held = self._values(argument.value, scope)
+                held = columns[argument]
                 args.extend(
                     map(list, itertools.zip_longest(*map(_placed, held), fillvalue = _OMITTED))
                 )
             else:
-                args.append(self._values(argument, scope))
+                args.append(columns[argument])
         for keyword in node.keywords:
-            values = self._values(keyword.value, scope)
+            values = columns[keyword.value]
             if keyword.arg is not None:
                 named[keyword.arg] = values
                 continue

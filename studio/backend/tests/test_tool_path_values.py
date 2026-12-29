@@ -186,15 +186,25 @@ def test_literal_calls_are_only_scanned_once():
     assert tool_path_approval._python_followed_operands(tree) == [(_FILE, False)]
 
 
-def test_independent_loops_read_each_filename_in_each_folder():
-    code = f"for root in ['{_A}', '{_B}']:\n    for name in ['x', 'y']:\n        open(root + '/' + name)"
+@pytest.mark.parametrize(
+    "use", ["open(root + '/' + name)", "read(root, name)", "read(root, name=name)"]
+)
+def test_independent_loops_read_each_filename_in_each_folder(use):
+    code = (
+        "def read(root, name): open(root + '/' + name)\n"
+        f"for root in ['{_A}', '{_B}']:\n    for name in ['x', 'y']:\n        {use}"
+    )
     assert set(_host_path_operands("python", code)) == {
         (root + "/" + name, False) for root in (_A, _B) for name in ("x", "y")
     }
 
 
-def test_paired_loop_keeps_each_filename_with_its_folder():
-    code = f"for root, name in [('{_A}', 'x'), ('{_B}', 'y')]:\n    open(root + '/' + name)"
+@pytest.mark.parametrize("use", ["open(root + '/' + name)", "read(root, name)"])
+def test_paired_loop_keeps_each_filename_with_its_folder(use):
+    code = (
+        "def read(root, name): open(root + '/' + name)\n"
+        f"for root, name in [('{_A}', 'x'), ('{_B}', 'y')]:\n    {use}"
+    )
     assert set(_host_path_operands("python", code)) == {(_A + "/x", False), (_B + "/y", False)}
 
 
@@ -222,11 +232,16 @@ def test_forwarded_write_or_unknown_mode(options):
     assert _host_path_operands("python", code) == [(_A, True)]
 
 
-def test_unaligned_returns_are_not_definite_writes():
-    code = (
-        "def file(p):\n    if p is None: return 'default.txt'\n    return p\n"
-        f"print(file('{_A}'))\nopen(file('{_B}'), 'w')"
-    )
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if p is None: return 'default.txt'\n    return p",
+        f"return '{_A}' if p == '{_B}' else '{_B}'",
+        f"choice = '{_A}' if p == '{_B}' else '{_B}'\n    return choice",
+    ],
+)
+def test_unaligned_returns_are_not_definite_writes(body):
+    code = f"def file(p):\n    {body}\n" f"print(file('{_A}'))\nopen(file('{_B}'), 'w')"
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
