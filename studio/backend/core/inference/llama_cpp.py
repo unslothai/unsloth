@@ -10596,6 +10596,7 @@ _DFLASH_BESIDE_TIMED = (
     ("qwen4-35b-a3b-ud-iq2_m", 120, (15 * 1024, 17 * 1024)),
     ("qwen4-35b-a3b-ud-q4_k_m", 86, (23 * 1024, 25 * 1024)),
     ("qwen4-35b-a3b-ud-q4_k_m", 89, (23 * 1024, 25 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_s", 86, (23 * 1024, 25 * 1024)),
     ("qwen4-35b-a3b-ud-q4_k_s", 89, (23 * 1024, 25 * 1024)),
 )
 # Elsewhere the 4-bit file is priced like the 8-bit one, so no plan changes.
@@ -18290,11 +18291,14 @@ def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
+def _several_chats_without_the_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (_extra_args_n_parallel(cmd, env) or 1) > 1 and not _moe_cache_on(cmd, env)
+
+
 def _several_chats_whole_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
-        (_extra_args_n_parallel(cmd, env) or 1) > 1
+        _several_chats_without_the_moe_cache(cmd, env)
         and _planned_without_fit(cmd, env)
-        and not _moe_cache_on(cmd, env)
         and not _argv_puts_moe_experts_on_cpu(cmd, env)
     )
 
@@ -18303,7 +18307,9 @@ def _several_chats_beside_the_moe_cache(cmd: Sequence[str], env: Mapping[str, st
     return (_extra_args_n_parallel(cmd, env) or 1) > 1 and _moe_cache_on(cmd, env)
 
 
-def _qwen4_whole_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _qwen4_whole_with_drafter(
+    cmd: Sequence[str], env: Mapping[str, str], *, name: str, chats: int
+) -> bool:
     """The whole model and its drafter on the card: the CUDA graphs of four long chats leave under 256 MiB."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
@@ -18313,11 +18319,8 @@ def _qwen4_whole_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         and not _moe_cache_on(cmd, env)
         and not _argv_puts_moe_experts_on_cpu(cmd, env)
         and _extra_args_requests_dflash(cmd, env)
-        and (
-            model.startswith(_QWEN4_Q4_K_S)
-            or model.startswith(_QWEN4_Q4_K_M)
-            and (_extra_args_n_parallel(cmd, env) or 1) > 1
-        )
+        and model.startswith(name)
+        and (_extra_args_n_parallel(cmd, env) or 1) >= chats
     )
 
 
@@ -19890,17 +19893,21 @@ _PIN_OPT_INS = (
         value = "128",
         free_mib = _KV_LEND_FREE_MIB_16,
     ),
-    # Without it 242 MiB stayed free with four long chats, with it 300, at the same speed. RTX 30 was not timed.
-    _PinOptIn(
-        _CUDA_GRAPH_RESERVE_ENV,
-        "UNSLOTH_DFLASH_BESIDE_GRAPH_RESERVE",
-        _GGML_CUDA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_whole_with_drafter,
-        value = "320",
-        gpu_only = True,
-        free_mib = _KV_LEND_FREE_MIB_24,
-        cuda_sms = frozenset({89}),
+    # Without it 242 MiB stayed free with four long chats, with it 300, at the same speed. On an RTX 3090 UD-Q4_K_M
+    # keeps 350 MiB without it; UD-Q4_K_S was timed there with it only (348 MiB).
+    *(
+        _PinOptIn(
+            _CUDA_GRAPH_RESERVE_ENV,
+            "UNSLOTH_DFLASH_BESIDE_GRAPH_RESERVE",
+            _GGML_CUDA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            when = functools.partial(_qwen4_whole_with_drafter, name = name, chats = chats),
+            value = "320",
+            gpu_only = True,
+            free_mib = _KV_LEND_FREE_MIB_24,
+            cuda_sms = frozenset(sms),
+        )
+        for name, chats, sms in ((_QWEN4_Q4_K_M, 2, (89,)), (_QWEN4_Q4_K_S, 1, (86, 89)))
     ),
     *(
         _PinOptIn(
@@ -21504,12 +21511,13 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
     ),
     # The mask over the whole chat memory took up to 1.8 GB a step; 64 covers four chats with 7 drafts.
+    # With part of the model in RAM (PC with 16 GB) a step asked for 4.7 GB, more than was free: the reply failed.
     _PinOptIn(
         _QSA_ALLFIT_LIMIT_ENV,
         _QSA_ALLFIT_LIMIT_SWITCH,
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
-        when = _several_chats_whole_on_the_card,
+        when = _several_chats_without_the_moe_cache,
         value = "64",
         single_gpu = False,
         gpu_only = True,
