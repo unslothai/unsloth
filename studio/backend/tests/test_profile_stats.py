@@ -2189,11 +2189,13 @@ def test_reimporting_the_external_prefix_keeps_studio_replies(stats_db):
 
 
 @pytest.mark.parametrize(
-    "mode", ["clear_first", "twice", "live", "overlap", "suffix", "legacy", "server"]
+    "mode", ["clear_first", "twice", "live", "overlap", "suffix", "legacy", "server", "estimate"]
 )
 def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
     start = datetime.now() - timedelta(hours = 1)
     for tid, metadata in (("a", {}), ("b", _metadata(100, 50))):
+        if mode == "estimate" and tid == "a":
+            metadata = {"timing": {"tokenCount": 200}}
         if mode == "server":
             metadata = (
                 {"timing": {"tokenCount": 50}}

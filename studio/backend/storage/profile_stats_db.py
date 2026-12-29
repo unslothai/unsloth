@@ -394,10 +394,21 @@ def _better_usage(first, second):
 
     def rank(raw):
         data = json.loads(raw)
-        prompt, completion, total, cached = _token_counts(
-            data.get("contextUsage", {}), data.get("serverTimings", {}), data.get("timing", {})
+        usage = data.get("contextUsage", {})
+        server = data.get("serverTimings", {})
+        timing = data.get("timing", {})
+        prompt, completion, total, cached = _token_counts(usage, server, timing)
+        # timing.tokenCount can be a character-based estimate, even on an interrupted reply.
+        reported = _as_int(usage.get("completionTokens")) or _as_int(server.get("predicted_n"))
+        return (
+            bool(reported or _as_int(usage.get("totalTokens"))),
+            bool(prompt),
+            total,
+            completion,
+            cached,
+            bool(usage.get("modelId")),
+            len(timing),
         )
-        return completion, total, prompt, cached
 
     return max(first, second, key = rank)
 
