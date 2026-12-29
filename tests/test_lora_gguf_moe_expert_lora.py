@@ -201,7 +201,10 @@ def _glm5_next_model():
         intermediate_size = 96,
         moe_intermediate_size = I,
         num_hidden_layers = LAYERS,
-        layer_types = ["linear_attention", "indexed_attention"],
+        layer_types = [
+            "linear_attention",
+            "full_attention",
+        ],  # the config maps it to its own indexed type
         mlp_layer_types = ["sparse"] * LAYERS,
         indexer_types = ["full"] * LAYERS,
         num_attention_heads = 2,

@@ -7950,6 +7950,11 @@ def patch_gradient_accumulation_fix(Trainer):
 
     # Before the early returns: a non-fla model loaded first would leave the fla patch uninstalled.
     patch_fla_autotuner_fast_path()
+    from transformers import TrainingArguments
+
+    from ..nccl_env import install_ddp_timeout
+
+    install_ddp_timeout(TrainingArguments)
     try:
         from ..optimizers.bf16_stochastic_rounding import patch_trainer_bf16_stochastic_rounding
         patch_trainer_bf16_stochastic_rounding(Trainer)
@@ -17000,6 +17005,7 @@ def _ignore_block_swap_params_for_ddp(model):
     from torch.nn.parallel import DistributedDataParallel
 
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
+    vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
     return added
 
 

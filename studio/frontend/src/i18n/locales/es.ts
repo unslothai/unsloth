@@ -177,6 +177,7 @@ export const es = {
     modelReady: "{model} está listo para editar",
     failedModel: "No se pudo preparar {model}",
     moreModels: "Editar con todos los modelos y ajustes",
+    getAnother: "Descargar otro modelo",
     thisComputer: "Este ordenador",
     connected: "Conectado",
     addReference: "Añadir una imagen de referencia",
@@ -3403,19 +3404,20 @@ export const es = {
       fullInstall: {
         label: "Tipo de instalación",
         description:
-          "Solo chat (GGUF). La instalación completa añade entrenamiento, exportación, vídeo, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF). La instalación completa añade entrenamiento, exportación, vídeo, modelos safetensors y más funciones de generación de imágenes.",
         descriptionMlx:
-          "Solo chat (GGUF/MLX). La instalación completa añade entrenamiento, exportación, vídeo, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF/MLX). La instalación completa añade entrenamiento, exportación, vídeo, modelos safetensors y más funciones de generación de imágenes.",
         descriptionCpu:
-          "Solo chat (GGUF). No se ha encontrado una GPU compatible, así que la instalación completa añade entrenamiento en la CPU.",
+          "Instalación ligera (GGUF). No se ha encontrado una GPU compatible, así que la instalación completa añade entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
         confirmTitle: "¿Actualizar a la instalación completa?",
         confirmDescription:
-          "Esta instalación de solo chat ejecuta modelos GGUF. La instalación completa añade PyTorch para la GPU de este equipo, lo que habilita el entrenamiento, la exportación, el vídeo, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan las conversaciones, los modelos y los ajustes. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF. La instalación completa añade PyTorch para la GPU de este equipo, lo que habilita el entrenamiento, la exportación, el vídeo, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan las conversaciones, los modelos y los ajustes. Puede tardar varios minutos.",
         confirmDescriptionMlx:
-          "Esta instalación de solo chat ejecuta modelos GGUF/MLX. La instalación completa añade PyTorch para la GPU de este equipo, lo que habilita el entrenamiento, la exportación, el vídeo, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan las conversaciones, los modelos y los ajustes. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF/MLX. La instalación completa añade PyTorch para la GPU de este equipo, lo que habilita el entrenamiento, la exportación, el vídeo, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan las conversaciones, los modelos y los ajustes. Puede tardar varios minutos.",
         confirmDescriptionCpu:
-          "Esta instalación de solo chat ejecuta modelos GGUF. No se ha encontrado una GPU compatible en este equipo, así que la instalación completa añade PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan las conversaciones, los modelos y los ajustes. Puede tardar varios minutos.",
+          "Esta instalación ligera ejecuta modelos GGUF. No se ha encontrado una GPU compatible en este equipo, así que la instalación completa añade PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan las conversaciones, los modelos y los ajustes. Puede tardar varios minutos.",
+        runCommand: "Cierra Unsloth y después ejecuta esto en el ordenador donde está instalado:",
         confirmAction: "Actualizar",
         keywords:
           "full install upgrade tipo de instalación instalación completa actualizar solo chat chat only gguf add training entrenamiento entrenar train fine-tune pytorch torch exportar vídeo generación de imágenes safetensors",
@@ -3428,8 +3430,6 @@ export const es = {
         confirmTitle: "¿Reparar esta instalación?",
         confirmDescription:
           "Detiene el servidor y vuelve a ejecutar el instalador, que reinstala PyTorch para la GPU de este equipo. Se conservan las conversaciones y los ajustes. Puede tardar varios minutos.",
-        confirmDescriptionChatOnly:
-          "Detiene el servidor y vuelve a ejecutar el instalador. Esta es una instalación de solo chat, así que el instalador también la actualiza a la instalación completa con PyTorch, varios gigabytes en total. Se conservan las conversaciones y los ajustes. Puede tardar varios minutos.",
         confirmAction: "Reparar ahora",
         recommendedTorch:
           "Se recomienda reparar: esta instalación tiene PyTorch {torch}, anterior al {managedTorch} gestionado con el que se admiten las GPU de la serie RTX 50.",
@@ -7974,7 +7974,7 @@ export const es = {
     checking: "Comprobando...",
     installPrompt: "Para instalar Unsloth, haz clic en Empezar.",
     getStarted: "Empezar",
-    chatOnly: "Solo chat: instalación más ligera, sin entrenamiento",
+    includeTraining: "Instalar también el entrenamiento (unos 5 GB). Puedes añadirlo más tarde.",
     installLocation: "Ubicación de instalación:",
     changeLocation: "Cambiar",
     useDefaultLocation: "Usar predeterminada",
@@ -8014,6 +8014,7 @@ export const es = {
         "Descargando PyTorch y sus bibliotecas para la GPU de este equipo. Esto puede tardar varios minutos.",
       wontTakeLong: "No tardará mucho.",
       upgradeFailed: "No se pudo pasar a la instalación completa",
+      keepCurrent: "Seguir usando Unsloth sin esto",
       updateFailed: "Error en la actualización",
     },
     closing: "Cerrando Unsloth Desktop...",
@@ -8273,6 +8274,7 @@ export const es = {
       ram: "{size} GB de RAM",
       chat: "Chat",
       train: "Entrenamiento",
+      trainLater: "Entrenamiento (se añade después)",
       image: "Imágenes",
       video: "Vídeo",
     },
@@ -9542,6 +9544,7 @@ export const es = {
       noModels: "No hay modelos",
       ggufMlxOnly: "Este dispositivo solo ejecuta modelos GGUF y MLX.",
       ggufOnly: "Este dispositivo solo ejecuta modelos GGUF.",
+      needsFullInstall: "Esta instalación ejecuta modelos GGUF. Los modelos Safetensors necesitan la instalación completa.",
     },
     connections: {
       fallbackName: "Proveedor",

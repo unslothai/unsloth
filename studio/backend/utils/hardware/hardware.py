@@ -2154,8 +2154,7 @@ def export_capability() -> dict:
         message = (
             f"Export on this Mac needs MLX, which requires {blocker}."
             if blocker
-            else "This install was set up without the training stack (--no-torch), so export is "
-            "disabled. Reinstall Unsloth Studio without --no-torch to enable export."
+            else _torch_required_for("Export")
         )
     elif is_apple_silicon():
         reason = "mlx_unavailable"
@@ -2212,10 +2211,10 @@ def _video_cpu_opt_in() -> bool:
         return False
 
 
-_VIDEO_NO_TORCH_INSTALL_MESSAGE = (
-    "This install was set up without PyTorch (--no-torch), so video generation is disabled. "
-    "Reinstall Unsloth Studio without --no-torch to enable it."
-)
+def _torch_required_for(feature: str) -> str:
+    # Lazy: this module is also loaded on its own, without the backend's packages.
+    from core.inference.torch_free import torch_required_for
+    return torch_required_for(feature)
 
 
 def video_capability() -> dict:
@@ -2278,7 +2277,7 @@ def _video_capability_verdict() -> dict:
         elif not _has_torch():
             reason = "pytorch_not_installed"
             message = (
-                _VIDEO_NO_TORCH_INSTALL_MESSAGE
+                _torch_required_for("Video generation")
                 if _installed_without_torch()
                 else "PyTorch is not installed. Video generation on Apple Silicon requires PyTorch "
                 "with Metal (MPS) support. Install PyTorch to enable video generation."
@@ -2313,7 +2312,7 @@ def _video_capability_verdict() -> dict:
                 "was found on this host."
             )
         elif _installed_without_torch():
-            message = _VIDEO_NO_TORCH_INSTALL_MESSAGE
+            message = _torch_required_for("Video generation")
         else:
             message = (
                 "PyTorch is not installed. Video generation requires PyTorch with an NVIDIA, AMD or "
@@ -7722,6 +7721,10 @@ def estimate_required_model_memory_gb(
     arch = extract_arch_config(config) if config is not None else None
 
     if arch is not None:
+        if arch.whisper_decoder_layers and training_method == "qlora":
+            # The trainer always loads Whisper in 16-bit.
+            training_method = vram_config.training_method = "lora"
+            load_in_4bit = vram_config.load_in_4bit = False
         # LoRA on fp8/ModelOpt keeps stored weights; Core drops 4-bit except on block fp8, which it converts to NF4.
         method = None
         if training_method == "lora" and _prequantized_bnb_4bit(

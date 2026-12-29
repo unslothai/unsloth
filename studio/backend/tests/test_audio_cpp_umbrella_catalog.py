@@ -133,6 +133,7 @@ SPEC_TASKS = {
 }
 
 TASK_PAGE = {"tts": "speak", "music": "music", "asr": "transcribe", "sep": "separate"}
+TOOL_PAGE = {"design": "speak", "sounds": "music", "clean": "separate"}
 
 CATALOG = Path(__file__).resolve().parents[2] / "frontend/src/features/audio/audio-cpp-catalog.ts"
 
@@ -163,20 +164,20 @@ def _catalog() -> tuple[dict[str, list[str]], set[str]]:
     for folder, task, workflows in re.findall(
         r'id: folder\("([^"]+)"\),\s*task: "(\w+)"(?:,\s*workflows: \[([^\]]*)\])?', source
     ):
-        seeded[folder] = re.findall(r'"(\w+)"', workflows) or [TASK_PAGE[task]]
+        tools = re.findall(r'"(\w+)"', workflows) or [TASK_PAGE[task]]
+        seeded[folder] = list(dict.fromkeys(TOOL_PAGE.get(tool, tool) for tool in tools))
     block = re.search(r"AUDIO_CPP_UNOFFERED_FOLDERS[^=]*=\s*\{(.*?)\};", source, re.S).group(1)
     return seeded, set(re.findall(r'^\s*"([^"]+)":', block, re.M))
 
 
 # Runnable, but the pickers hold them back until the Hub's main branch carries their files.
 NOT_ON_HUB_MAIN = {"VibeVoice-ASR-Streaming-7B-GGUF"}
-NOT_IN_PICKERS_YET = {("CosyVoice3-GGUF", "convert"), ("FireRedAudio-GGUF", "transcribe")}
 
 
 def test_the_pickers_offer_every_runnable_folder_on_its_pages():
     seeded, unoffered = _catalog()
     assert seeded == {
-        folder: [page for page in pages if (folder, page) not in NOT_IN_PICKERS_YET]
+        folder: pages
         for folder, (_, pages) in UMBRELLA.items()
         if pages and folder not in NOT_ON_HUB_MAIN
     }
