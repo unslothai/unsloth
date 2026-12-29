@@ -230,6 +230,7 @@ def saving(monkeypatch, tmp_path):
         "_write_trained_gemma_rope",
         "_is_main_rank",
         "_merge_base_resolver",
+        "_subfolder_merge_base",
         "_merge_reads_live_4bit_base",
         "_inkling2_writer_saves",
     }
