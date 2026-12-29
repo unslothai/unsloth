@@ -330,7 +330,6 @@ function specFallbackMessage({
     case "drafter_moe_spill":
       return translate("runSettings.specFallback.drafterMoeSpill", { drafter });
     case "mtp_head_no_room":
-    // Picked by hand, so "choose it in Settings" is no help here: a shorter context is.
     case "runtime_error":
       return translate("runSettings.specFallback.runtimeError", { drafter });
     case "drafter_unloadable":

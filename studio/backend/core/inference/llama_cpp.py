@@ -11363,7 +11363,6 @@ _SHARED_MTP_HEAD_METAL_MIB = {2560: 768, 4096: 848}
 _SHARED_MTP_HEAD_PROBE_CTX = 32768
 _SHARED_MTP_HEAD_ENV = "UNSLOTH_QWEN35_SHARED_MTP_HEAD"
 _SHARED_MTP_HEAD_MIN_SLOTS = 3
-# MTP picked by hand on a Mac: Auto's head and Auto's check for room; 0 = a head with its own matrices, unchecked.
 _MAC_PICKED_MTP_HEAD_ENV = "UNSLOTH_MAC_PICKED_MTP_HEAD"
 
 
@@ -41389,7 +41388,6 @@ class LlamaCppBackend:
         mtp_asked: bool = False,
         shares: bool = False,
     ) -> bool:
-        """``shares``: MTP was picked by hand and gets Auto's shared head, so Auto's check for room counts."""
         try:
             forced = _env_switch(os.environ, _QWEN35_MTP_HEAD_ENV, False)
             if not forced and self._mtp_draft_gpu_backend(binary) not in _QWEN35_MTP_HEAD_BACKENDS:
@@ -48146,7 +48144,6 @@ class LlamaCppBackend:
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
             self._mtp_head_no_room = False
-            # A layer count by hand can leave layers in RAM, where only a head with its own matrices works.
             _picked_mtp_shares = (
                 _spec_canon in ("mtp", "mtp+ngram")
                 and _metal_capable_host()
@@ -48434,7 +48431,6 @@ class LlamaCppBackend:
                                 and not self._mtp_head_no_room
                                 and _qwen35_mtp_head_on()
                             ):
-                                # Offline, or the download failed: a head built by an earlier version still drafts.
                                 mtp_draft_path = built_mtp_head(model_path)
                         if (
                             not dspark_draft_path
