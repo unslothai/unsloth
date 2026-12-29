@@ -85,12 +85,20 @@ export function ModelGenerationDefaults({
   const rememberedEntries = useChatRuntimeStore(
     useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
   );
-  const newest = <K extends keyof PersistedInferenceParams>(key: K) =>
-    checkpointIds
-      .map((id, i) => ({ value: rememberedEntries[i]?.[key], picked: pickedForModel(id, key) }))
-      .filter(({ value }) => value !== undefined)
-      .sort((a, b) => b.picked - a.picked)
-      .at(0);
+  const newest = <K extends keyof PersistedInferenceParams>(key: K, explicitOnly = false) => {
+    let best = explicitOnly ? 0 : -1;
+    let result: PersistedInferenceParams[K] | undefined;
+    for (let i = 0; i < checkpointIds.length; i++) {
+      const value = rememberedEntries[i]?.[key];
+      if (value === undefined) continue;
+      const order = pickedForModel(checkpointIds[i], key);
+      if (order > best) {
+        best = order;
+        result = value;
+      }
+    }
+    return result;
+  };
   const rememberParamsPerModel = useChatRuntimeStore(
     (state) => state.rememberParamsPerModel,
   );
@@ -112,16 +120,17 @@ export function ModelGenerationDefaults({
   );
   const { minPMode = null, ...sampling } = samplingEdits.values;
   const setMinPMode = samplingEdits.field("minPMode")[1];
-  const picked = (key: keyof PersistedInferenceParams) => {
-    const latest = newest(key);
-    return latest?.picked ? latest.value : undefined;
-  };
-  const otherEdits = useWindowForm<OtherEdits>(waiting ? null : `model-defaults:${modelId}`, () => ({}), [], () => ({
-    prompt: picked("systemPrompt"),
-    variables: picked("systemVariables"),
-    maxTokens: picked("maxTokens"),
-    seed: picked("seed"),
-  }));
+  const otherEdits = useWindowForm<OtherEdits>(
+    waiting ? null : `model-defaults:${modelId}`,
+    () => ({}),
+    [],
+    () => ({
+      prompt: newest("systemPrompt", true),
+      variables: newest("systemVariables", true),
+      maxTokens: newest("maxTokens", true),
+      seed: newest("seed", true),
+    }),
+  );
   const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.values;
   const setPrompt = otherEdits.field("prompt")[1];
   const [promptEditorOpen, setPromptEditorOpen] = useState(false);
@@ -189,12 +198,12 @@ export function ModelGenerationDefaults({
     ? minPMode === "custom"
     : sampling.minP !== undefined || saved?.minP !== undefined;
 
-  const shownPrompt = prompt ?? newest("systemPrompt")?.value ?? "";
-  const shownVariables = variables ?? newest("systemVariables")?.value ?? "";
+  const shownPrompt = prompt ?? newest("systemPrompt") ?? "";
+  const shownVariables = variables ?? newest("systemVariables") ?? "";
   const rememberedCap =
-    newest("maxTokens")?.value ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
+    newest("maxTokens") ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
   const shownCap = Math.min(maxTokens ?? rememberedCap, MAX_TOKENS_SLIDER_MAX);
-  const rememberedSeed = newest("seed")?.value ?? null;
+  const rememberedSeed = newest("seed") ?? null;
   const shownSeed =
     seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
   const typedSeed = parseSeed(shownSeed);
