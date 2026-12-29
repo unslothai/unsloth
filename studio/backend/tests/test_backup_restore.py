@@ -242,6 +242,20 @@ def _saved_skills(made):
     return sorted(n.partition("skills/")[2] for n in names if "skills/" in n)
 
 
+def test_skill_backups_do_not_include_previous_backups(root):
+    from utils import backup_settings
+
+    skills.create_skill("mine", "A skill.", "Do this.")
+    skill = _skills_folder() / "mine"
+    _write(skill / "assets.zip", b"example")
+    folder = skill / "backups"
+    folder.mkdir()
+    backup_settings.save({"folder": str(folder)})
+    for _ in range(3):
+        made = _back_up(root, backup_settings.folder_in_use())
+        assert _saved_skills(made) == ["mine/SKILL.md", "mine/assets.zip"]
+
+
 def _other_computer(
     tmp_path,
     monkeypatch,

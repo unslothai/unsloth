@@ -166,6 +166,9 @@ def left_out(entry: os.DirEntry) -> bool:
         venv, skill = (os.path.join(entry.path, file) for file in ("pyvenv.cfg", "SKILL.md"))
         return os.path.exists(venv) and not os.path.exists(skill)
     suffix = os.path.splitext(name)[1].lower()
+    if suffix == ".zip":
+        from core.backup.archive import is_generated_name
+        return is_generated_name(name)
     if suffix not in (".pem", ".key"):
         return _SIGN_IN_FILE.fullmatch(name) is not None
     # A .pem can hold certificates only, and a Keynote file is a ZIP named .key.
