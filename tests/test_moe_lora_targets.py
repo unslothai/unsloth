@@ -931,18 +931,19 @@ _STACKED = ["GptOss", "Qwen3Moe", "Qwen2Moe", "Olmoe", "Mixtral"]
 
 @pytest.mark.parametrize("name", _STACKED)
 @pytest.mark.parametrize(
-    "target_modules, attention",
-    [(None, False), (_MLP_LEAVES, False), (_MLP_LEAVES, True), (["q_proj", *_MLP_LEAVES], False)],
+    "target_modules, off",
+    [
+        (None, "finetune_attention_modules"),
+        (_MLP_LEAVES, "finetune_attention_modules"),
+        (_MLP_LEAVES, "finetune_vision_layers"),  # what FastLanguageModel passes
+        (["q_proj", *_MLP_LEAVES], "finetune_attention_modules"),
+    ],
 )
-def test_a_request_for_the_mlp_alone_trains_the_experts(
-    name, target_modules, attention, monkeypatch
-):
+def test_a_request_for_the_mlp_alone_trains_the_experts(name, target_modules, off, monkeypatch):
     model = _stacked_moe(name)
     if name == "Mixtral" and target_modules and any(".w1" in n for n, _ in model.named_modules()):
         pytest.skip(reason = "Transformers 4 names Mixtral's expert layers w1, w2 and w3")
-    model = _get_peft_model(
-        model, target_modules, monkeypatch, finetune_attention_modules = attention
-    )
+    model = _get_peft_model(model, target_modules, monkeypatch, **{off: False})
     trained = [n for n, p in model.named_parameters() if p.requires_grad]
     assert trained and all(".mlp." in n or ".block_sparse_moe." in n for n in trained), trained
     ids = torch.randint(1, 100, (2, 12))
@@ -955,13 +956,34 @@ def test_a_request_for_the_mlp_alone_trains_the_experts(
         assert len(grads) == 4  # gate_up_proj and down_proj in both layers
 
 
-@pytest.mark.parametrize("off", ["finetune_mlp_modules", "finetune_language_layers"])
-def test_nothing_to_train_still_stops(off, monkeypatch):
-    with pytest.raises(RuntimeError):
+@pytest.mark.parametrize("name", ["GptOss", "Qwen3Moe"])
+@pytest.mark.parametrize("target_modules", [None, _MLP_LEAVES])
+@pytest.mark.parametrize("layers", [{"finetune_last_n_layers": 1}, {"layers_to_transform": [1]}])
+def test_expert_only_requests_keep_their_layers(name, target_modules, layers, monkeypatch):
+    model = _get_peft_model(
+        _stacked_moe(name), target_modules, monkeypatch, finetune_attention_modules = False, **layers
+    )
+    trained = [n for n, p in model.named_parameters() if p.requires_grad]
+    assert trained and all(".layers.1.mlp.experts." in n for n in trained), trained
+
+
+@pytest.mark.parametrize(
+    "target_modules, off",
+    [
+        (None, "finetune_mlp_modules"),
+        (None, "finetune_language_layers"),
+        (_MLP_LEAVES, "finetune_language_layers"),
+        (["q_proj", "v_proj"], None),
+        (["up_porj"], None),
+    ],
+)
+def test_nothing_to_train_still_stops(target_modules, off, monkeypatch):
+    flags = {off: False} if off else {}
+    with pytest.raises(RuntimeError, match = "No (layers|modules) to finetune"):
         _get_peft_model(
             _stacked_moe("GptOss"),
-            None,
+            target_modules,
             monkeypatch,
             finetune_attention_modules = False,
-            **{off: False},
+            **flags,
         )
