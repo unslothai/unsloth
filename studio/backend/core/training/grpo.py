@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
@@ -1238,19 +1239,43 @@ def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
     return kinds[0]
 
 
+@lru_cache(maxsize = 64)
+def _choice_prefix(name: str):
+    dot = r"\.(?!\d)" if name.isdecimal() else r"\."
+    sep = rf"(?:[ \t]*(?:[)\]][.:]?|:)|{dot}|[ \t]+(?:\.(?!\d)|-(?=[ \t]))|[ \t])"
+    return _re.compile(
+        r"(?im)^[ \t]*(?:[-*][ \t]+)?(?P<mark>\*{1,3}|_{1,3}|`{1,3}|)"
+        rf"(?:option[ \t]+)?[(\[]?{_re.escape(name)}(?:(?P=mark){sep}|{sep}(?P=mark))[ \t]*"
+    )
+
+
+_CHOICE_END = _re.compile(r"(?m)[ \t]*\r?$")
+
+
+def _lists_choice(prompt: str, name: str, text: str) -> bool:
+    return text in prompt and any(
+        prompt.startswith(text, m.end()) and _CHOICE_END.match(prompt, m.end() + len(text))
+        for m in _choice_prefix(name).finditer(prompt)
+    )
+
+
 def _with_choices(prompt: str, value: Any, kind: str) -> str:
     labels, texts = _choices(value)
-    if not texts or all(f"{text}\n" in f"{prompt}\n" for text in texts):
+    if not texts:
         return prompt
     names = _option_names(kind, labels, texts)
-    if kind == "text" or names is None:
-        lines = [f"- {text}" for text in texts]
-    elif all(
+    bullets = kind == "text" or names is None
+    if bullets or all(
         _re.match(rf"\(?{_re.escape(name)}(?: *\)|[.:](?!\d))", text)
         for name, text in zip(names, texts)
     ):
-        lines = texts  # already "A) x"; "0.5" is not option 0
+        body = prompt + "\n"
+        if all(f"{text}\n" in body for text in texts):
+            return prompt
+        lines = [f"- {text}" for text in texts] if bullets else texts
     else:
+        if all(_lists_choice(prompt, name, text) for name, text in zip(names, texts)):
+            return prompt
         lines = [f"{name}. {text}" for name, text in zip(names, texts)]
     return "\n".join([f"{prompt.strip()}\n", *lines])
 
@@ -1326,8 +1351,7 @@ def build_prompt_dataset(
         elif pair == _CONTEXT_QA:
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
-            # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
-            prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
+            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
         # The context can mention every option without listing its label.
         if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
