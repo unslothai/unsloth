@@ -63,7 +63,7 @@ export function buildChatTourSteps({
     {
       id: "settings",
       target: "chat-settings",
-      title: "Run settings",
+      title: "Chat settings",
       body: (
         <>
           Temperature, top-p, top-k and the system prompt. Lower temperature

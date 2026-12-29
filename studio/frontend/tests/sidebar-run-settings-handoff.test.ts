@@ -56,3 +56,10 @@ test("Tools and Retrieval sit above Preset and Sampling in the sidebar", () => {
   assert.ok(tools > 0 && retrieval > tools);
   assert.ok(preset > retrieval && sampling > preset);
 });
+
+test("the sidebar names the model only after a failed load", () => {
+  assert.match(
+    page,
+    /modelConfig=\{[\s\S]*?runSettings && runSettings === failedRunSettings \?[\s\S]*?failed=\{true\}/,
+  );
+});

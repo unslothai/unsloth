@@ -6185,10 +6185,11 @@ export function ChatPage({
           setSettingsOpen(open);
         }}
         modelConfig={
-          runSettings ? (
+          // A loaded model's settings are under its gear in the picker; the row only offers a retry.
+          runSettings && runSettings === failedRunSettings ? (
             <SidebarRunSettingsRow
               displayName={runSettings.target.displayName}
-              failed={runSettings === failedRunSettings}
+              failed={true}
               onEdit={editRunSettings}
             />
           ) : null

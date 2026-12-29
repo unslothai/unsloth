@@ -1968,9 +1968,9 @@ test("run settings keep Back and the title pinned, as the Library header", () =>
   );
   assert.match(
     page,
-    /<>\s*<div\s+data-config-eyebrow=""[\s\S]*?\{t\("runSettings\.title"\)\}\s*<\/div>\s*<div\s+data-config-header=""\s+data-config-header-row=""\s+className="mt-1\.5 flex items-center gap-2\.5 pb-5"\s*>/,
+    /<>\s*<div\s+data-config-eyebrow=""[\s\S]*?\{t\("composerModelPicker\.row\.runSettings"\)\}\s*<\/div>\s*<div\s+data-config-header=""\s+data-config-header-row=""\s+className="mt-1\.5 flex items-center gap-2\.5 pb-5"\s*>/,
   );
-  assert.equal(enText("runSettings.title"), "Run settings");
+  assert.equal(enText("composerModelPicker.row.runSettings"), "Run settings");
   const css = readSrc("index.css");
   assert.match(
     css,

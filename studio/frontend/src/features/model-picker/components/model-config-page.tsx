@@ -4874,7 +4874,7 @@ export function ModelConfigPage({
               onBack && "pl-6.75",
             )}
           >
-            {t("runSettings.title")}
+            {t("composerModelPicker.row.runSettings")}
           </div>
           <div
             data-config-header=""
