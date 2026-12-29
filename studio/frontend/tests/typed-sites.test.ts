@@ -87,6 +87,7 @@ test("an address the user typed needs no card, a lookalike still does", async ()
     ["localhost", "curl localhost:3000"],
     ["xn--bcher-kva.example", "read https://bücher.example/"],
     ["xn--strae-oqa.de", "read https://straße.de/page"],
+    ["xn--53h.ws", "read https://☕.ws/"],
     ["nas", "curl http://nas/"],
     ["printer", "read printer:8080/status at 10:30"],
     ["my_host.example.com", "curl https://my_host.example.com/status"],

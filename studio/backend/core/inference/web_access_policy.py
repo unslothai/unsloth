@@ -12,7 +12,7 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
-import idna
+from pydantic_core import Url
 
 from utils import network_firewall
 
@@ -59,7 +59,7 @@ def _normalize_domain(value: Any) -> str:
     if not domain:
         raise ValueError("Website domains cannot be empty")
     if any(ord(char) < 32 for char in domain) or any(
-        char in domain for char in ("\\", "/", "@", "?", "#")
+        char in domain for char in ("\\", "/", "@", "?", "#", "%")
     ):
         raise ValueError(f"Invalid website domain: {value!r}")
     bracketed = domain.startswith("[") and domain.endswith("]")
@@ -72,22 +72,17 @@ def _normalize_domain(value: Any) -> str:
         pass
     if ":" in domain:
         raise ValueError("Website limits must contain domains without schemes or ports")
-    numeric_parts = domain.split(".")
-    if len(numeric_parts) <= 4 and all(
-        re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", part) for part in numeric_parts
-    ):
+    if not domain.isascii():
+        try:
+            domain = Url(f"https://{domain}").host or ""
+        except ValueError as exc:
+            raise ValueError(f"Invalid website domain: {value!r}") from exc
+    labels = domain.split(".")
+    if len(labels) <= 4 and all(re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", part) for part in labels):
         raise ValueError("Non-canonical numeric IP hostnames are not allowed")
-    try:
-        ascii_domain = domain
-        if not domain.isascii():
-            ascii_domain = idna.encode(domain.replace("\u00ad", ""), uts46 = True).decode("ascii")
-    except UnicodeError as exc:
-        raise ValueError(f"Invalid website domain: {value!r}") from exc
-    if len(ascii_domain) > 253 or not all(
-        _DOMAIN_LABEL.fullmatch(label) for label in ascii_domain.split(".")
-    ):
+    if len(domain) > 253 or not all(_DOMAIN_LABEL.fullmatch(label) for label in labels):
         raise ValueError(f"Invalid website domain: {value!r}")
-    return ascii_domain
+    return domain
 
 
 _cached_domain = lru_cache(maxsize = 256)(_normalize_domain)

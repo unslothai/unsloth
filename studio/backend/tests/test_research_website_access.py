@@ -195,7 +195,12 @@ def test_a_site_named_without_a_link_is_read(web, monkeypatch, site):
 
 
 @pytest.mark.parametrize(
-    "site, mark", [("bücher.example", "xn--bcher-kva.example"), ("straße.de", "xn--strae-oqa.de")]
+    "site, mark",
+    [
+        ("bücher.example", "xn--bcher-kva.example"),
+        ("straße.de", "xn--strae-oqa.de"),
+        ("☕.ws", "xn--53h.ws"),
+    ],
 )
 def test_a_link_in_another_script_is_read(web, monkeypatch, site, mark):
     question = f"Was steht auf https://www.{site}/liste?"

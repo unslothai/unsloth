@@ -3,7 +3,7 @@
 
 import { sentMessageTexts } from "./message-recall.ts";
 
-const LABEL = String.raw`[\p{L}\p{M}\p{N}-]+(?:_+[\p{L}\p{M}\p{N}-]+)*`;
+const LABEL = String.raw`[\p{L}\p{M}\p{N}\p{So}-]+(?:_+[\p{L}\p{M}\p{N}\p{So}-]+)*`;
 const HOST = `${LABEL}(?:[.。．｡]${LABEL})*`;
 const ADDRESS = new RegExp(`(?:((?:^|https?:)//)(?:[^/@]*@)?)?(${HOST})(:\\d+)?`, "giu");
 const ONE_ADDRESS = new RegExp(`^(?:(?:https?:)?//(?:[^\\s/@]*@)?)?(${HOST})(?::\\d+)?(?:[/?#]\\S*)?$`, "iu");
@@ -28,7 +28,7 @@ function siteOf(host: string): string {
 
 function addressesIn(text: string): Address[] {
   const found: Address[] = [];
-  for (const { 0: word, index: start } of text.matchAll(/[\p{L}\p{M}\p{N}_.。．｡~:/?#@!$&*+,;=%-]+/gu)) {
+  for (const { 0: word, index: start } of text.matchAll(/[\p{L}\p{M}\p{N}\p{So}_.。．｡~:/?#@!$&*+,;=%-]+/gu)) {
     if (!/[.。．｡:/]|localhost/i.test(word)) continue;
     for (const [, scheme, host, port] of word.matchAll(ADDRESS)) {
       if (scheme || /[.。．｡]/.test(host) || (port && /[a-z]/i.test(host)) || /^localhost$/i.test(host)) {
