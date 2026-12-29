@@ -137,7 +137,7 @@ from core.inference.engram_tables import (
     engram_tables,
     find_engram_table,
 )
-from core.inference.model_ids import hf_cache_repo_id, is_qwen3_instruct_2507
+from core.inference.model_ids import hf_cache_repo_id, is_lfm3_omni, is_qwen3_instruct_2507
 from core.inference.lookup_tables import (
     HOST_FORCED_TABLE_ARCHS as _HOST_FORCED_TABLE_ARCHS,
     HOST_FORCED_TABLE_MARKER as _HOST_FORCED_TABLE_MARKER,
@@ -5198,7 +5198,10 @@ def detect_reasoning_flags(
         if ("reasoning_effort" in tpl and "enable_thinking" in tpl)
         else []
     )
-    if effort_levels:
+    reasons = not is_lfm3_omni(model_identifier)
+    if not reasons:
+        pass
+    elif effort_levels:
         # DeepSeek-V4 takes high but its template only branches on max; whole segments keep deepseek-v40 out.
         from core.inference.model_ids import hf_cache_repo_id
 
@@ -5245,14 +5248,14 @@ def detect_reasoning_flags(
             _log(f"{prefix}model supports reasoning (DeepSeek thinking)")
 
     # Instruct-2507 only uses think tags for assistant history.
-    if not flags["supports_reasoning"] and not is_qwen3_instruct_2507(model_identifier):
+    if reasons and not flags["supports_reasoning"] and not is_qwen3_instruct_2507(model_identifier):
         if ("<think>" in tpl and "</think>" in tpl) or "reasoning_content" in tpl:
             flags["supports_reasoning"] = True
             flags["reasoning_always_on"] = True
             _log(f"{prefix}model always reasons (<think> tags in template)")
 
     # On wherever it works: a model that cannot see its earlier thoughts works them out again.
-    if "preserve_thinking" in tpl:
+    if reasons and "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
         own, on = _template_keeps_thoughts(tpl) if isinstance(tpl, str) else (False, False)
         flags["preserve_thinking_default"] = on

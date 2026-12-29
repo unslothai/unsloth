@@ -85,6 +85,13 @@ def is_qwen3_instruct_2507(identifier: Optional[str]) -> bool:
     return bool(QWEN3_INSTRUCT_2507_RE.search(name or ""))
 
 
+def is_lfm3_omni(identifier: Optional[str]) -> bool:
+    """Its template branches on enable_thinking, but the model card says it does not reason."""
+    # A cached snapshot's last component is the revision, so read it as its repo id first.
+    name = hf_cache_repo_id(identifier) or identifier or ""
+    return "lfm3-omni" in name.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
 def model_id_matches(requested: Optional[str], internal: Optional[str]) -> bool:
     """The raw internal id is accepted for clients that cached a legacy path."""
     if requested is None or internal is None:

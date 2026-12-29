@@ -4177,7 +4177,12 @@ from state.tool_approvals import (
     tool_decision_is_pending,
 )
 
-from core.inference.model_ids import display_model_name, model_id_matches, public_model_id
+from core.inference.model_ids import (
+    display_model_name,
+    is_lfm3_omni,
+    model_id_matches,
+    public_model_id,
+)
 from core.inference.api_monitor import api_monitor
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
@@ -5054,7 +5059,7 @@ def _detect_safetensors_features(
         if (probed_info.get("renderer_tools") or {}).get("supports_tools") is True:
             flags["supports_tools"] = True
     # The fallback widens to the tokenizer body, wrong when ONE body was asked about.
-    if not flags.get("supports_reasoning") and reasoning_fallback:
+    if not flags.get("supports_reasoning") and reasoning_fallback and not is_lfm3_omni(model_id):
         try:
             from core.inference.chat_template_helpers import (
                 detect_reasoning_channel_markers_from_template,
