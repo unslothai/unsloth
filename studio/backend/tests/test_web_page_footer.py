@@ -155,7 +155,9 @@ def test_hours_in_two_table_cells_are_read(cells):
 
 @pytest.mark.parametrize("cells", [("3.50", "4.50"), ("$12.50", "$14.20"), ("12.10", "24.12")])
 def test_prices_and_dates_in_table_cells_stay_out(cells):
-    assert "Flat white" not in _read(f"<footer><table>{_row('Flat white', *cells)}</table></footer>")
+    assert "Flat white" not in _read(
+        f"<footer><table>{_row('Flat white', *cells)}</table></footer>"
+    )
 
 
 def test_a_footer_line_is_never_cut():
