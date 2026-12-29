@@ -259,7 +259,16 @@ def test_decode_linear_rejects_invalid_ws(monkeypatch):
     wq = torch.zeros((N, K), device = device, dtype = torch.int8)
     launched = []
 
-    def launch(x, q, s, a = None, b = None, scale = 1.0, out = None, config = None):
+    def launch(
+        x,
+        q,
+        s,
+        a = None,
+        b = None,
+        scale = 1.0,
+        out = None,
+        config = None,
+    ):
         launched.append(s)
         return torch.zeros(x.shape[0], N, device = device, dtype = x.dtype)
 
@@ -275,11 +284,26 @@ def test_decode_linear_rejects_invalid_ws(monkeypatch):
         torch.ones(N, device = device, dtype = torch.float64),
     ]
     with torch.no_grad():
-        assert int8_decode.decode_linear_for_state(SimpleNamespace(wq = wq, ws = None), X, None, None, None, None) is not None
-        assert int8_decode.decode_linear_for_state(SimpleNamespace(wq = wq, ws = valid_ws), X, None, None, None, None) is not None
+        assert (
+            int8_decode.decode_linear_for_state(
+                SimpleNamespace(wq = wq, ws = None), X, None, None, None, None
+            )
+            is not None
+        )
+        assert (
+            int8_decode.decode_linear_for_state(
+                SimpleNamespace(wq = wq, ws = valid_ws), X, None, None, None, None
+            )
+            is not None
+        )
         for ws in bad_cases:
             before = int8_decode.STATS["rejected"]
-            assert int8_decode.decode_linear_for_state(SimpleNamespace(wq = wq, ws = ws), X, None, None, None, None) is None
+            assert (
+                int8_decode.decode_linear_for_state(
+                    SimpleNamespace(wq = wq, ws = ws), X, None, None, None, None
+                )
+                is None
+            )
             assert int8_decode.STATS["rejected"] == before + 1
     assert len(launched) == 2
 
