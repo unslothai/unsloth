@@ -3119,7 +3119,6 @@ class ChatNetChange(BaseModel):
     status: Literal["added", "modified", "deleted", "unchanged"]
     added: int = 0
     removed: int = 0
-    # None: changed, but there are no lines to show.
     diff: Optional[str] = ""
     truncated: bool = False
 

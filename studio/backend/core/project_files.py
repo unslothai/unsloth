@@ -749,7 +749,6 @@ def _text_lines(data: Optional[bytes]) -> list[str]:
 
 def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     """Equal (old, new, length) index runs of a shortest diff, by Myers' algorithm; None if too slow."""
-    # A line only one side has is in no run, so leaving it out changes only the time.
     shared = set(old).intersection(new)
     if not shared:
         return []

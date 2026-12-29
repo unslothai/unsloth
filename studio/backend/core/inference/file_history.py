@@ -1314,7 +1314,7 @@ class FileHistory:
                 one[4] != two[3] or one[4][0] == "untracked"
                 for one, two in zip(own, own[1:])
             ):
-                continue  # someone else's change is, or may be, among them
+                continue
             yield rel, before, after
 
     def _trim_chat(self, chat_id) -> None:
