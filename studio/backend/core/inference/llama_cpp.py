@@ -14785,7 +14785,6 @@ _GEMMA_HIP_AUTO_SWITCH = "UNSLOTH_GEMMA_HIP_AUTO"
 _GEMMA_HIP_AUTO_FREE_MIB = 624
 # 16 GB class only: 12 GB and 20/24 GB cards were not measured.
 _GEMMA_HIP_AUTO_VRAM_MIB = (15872, 16896)
-# With a desktop on the card Studio plans 8-bit K/V; without these settings that left 16 MiB free.
 _GEMMA_HIP_AUTO_DESKTOP_FREE_MIB = 13 * 1024
 _GEMMA_HIP_AUTO_UBATCH = 2048
 _GEMMA_HIP_AUTO_GROUP = 4
@@ -14899,7 +14898,6 @@ def _gemma_hip_auto_launch(
         return None
     trial = list(cmd)
     if value("--cache-type-k") == "q8_0":
-        # Measured with 179,200 tokens: 1200 leaves 326 MiB, and more only slows writing.
         n_ctx = min(n_ctx, _GEMMA_HIP_AUTO_TRANSIENT_CTX)
     trial[trial.index("--fit-target") + 1] = str(_gemma_hip_auto_margin_mib(n_ctx))
     return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
@@ -19705,7 +19703,7 @@ _PROMPT_FREE_FLOORS = (
             ((11 * 1024, _KV_LEND_FREE_MIB[1]), 1536, 928, None),
         )
     ),
-    # Last (rows match in order). No staging copies: with them a first 30K prompt took 386 MiB more.
+    # Rows match in order, so these come last. No staging copies: they added 386 MiB to a first 30K prompt.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -19722,7 +19720,6 @@ _PROMPT_FREE_FLOORS = (
         for kv, small, target, floor, grow in (
             ("f16", True, 960, 320, ()),
             ("f16", False, 1024, 384, ()),
-            # Long context: a higher floor halves prompt speed; under 2 tokens of experts per layer, CPU lookups run at 0.68x.
             (None, False, 912, 240, ((_LM_GROW_ENV, "32"), (_MOE_CACHE_DEVICE_ENV, "1"))),
         )
     ),
