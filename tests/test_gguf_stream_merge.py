@@ -1231,7 +1231,6 @@ def test_gemma4_moe_cast_to_float16_still_streams_and_a_small_edit_does_not(tmp_
 
 
 def test_gemma4_moe_router_lora_merges_into_the_gguf(tmp_path):
-    """`all-linear` also adapts router.proj; the router's own `ffn_gate_inp.scale` is a parameter, no weight scale."""
     _skip_unless_packed_experts()
     peft = pytest.importorskip("peft")
     gguf = pytest.importorskip("gguf")
