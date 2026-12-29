@@ -13737,6 +13737,9 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
         return False
     if model is None:
         return False
+    if model.unsupported:
+        # A file that is not downloaded resolves to the folder's default one.
+        return True
     entry = getattr(backend, "models", {}).get(active) or {}
     # The key of one file differs between the Hub's listing and the cache's.
     if entry.get("audio_file"):

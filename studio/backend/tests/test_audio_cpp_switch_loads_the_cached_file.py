@@ -128,6 +128,55 @@ def test_the_loaded_file_is_reused_by_every_name(loads, hub, monkeypatch, online
     assert loaded[1:] == ["MossFormer2-GGUF/mossformer2-sr-48k-f16.gguf"]
 
 
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("online", [False, True])
+@pytest.mark.parametrize("wanted", ["/{name}", ":{name}", ":sr-48k/F16", ":sr-48k", ":F32"])
+def test_a_file_that_is_not_downloaded_is_not_answered_by_the_loaded_one(
+    loads,
+    hub,  # noqa: F811
+    monkeypatch,
+    wanted,
+    online,
+    indexed,
+):
+    from fastapi import HTTPException
+
+    from core.inference import local_model_resolver
+    from core.inference.audio_cpp_backend import model_info_fields
+    from core.inference.orchestrator import _mirrored_model_entry
+
+    name = "MossFormer2-GGUF/mossformer2-ss-16k-f16.gguf"
+    spec = {"tasks": ["sep", "s2s"]}
+    _put(_snapshot(hub), name, _gguf_bytes(family = "mossformer2", spec = spec))
+    monkeypatch.setattr(audio_cpp_server, "model_runtime_problem", lambda model: model.unsupported)
+    monkeypatch.setattr(local_model_resolver, "index_is_built", lambda: indexed)
+    if online:
+        monkeypatch.delenv("HF_HUB_OFFLINE")
+        monkeypatch.setattr(acm, "_listing_cache", {})
+        monkeypatch.setattr(acm, "_hub_listing", lambda *_a: LISTED)
+    acm.forget()
+    backend = orchestrator._inference_backend
+    backend.active_model_name = FOLDER
+    backend.models[FOLDER] = _mirrored_model_entry(
+        model_info_fields(acm.resolve(FOLDER, name)), FOLDER
+    )
+    requested = FOLDER + wanted.format(name = "mossformer2-sr-48k-f16.gguf")
+    with pytest.raises(HTTPException) as refused:
+        run_as(
+            OWNER,
+            asyncio.run,
+            inf._maybe_auto_switch_model(
+                requested,
+                None,
+                "s",
+                claim_resident = False,
+                require_audio_workflow = "separate",
+            ),
+        )
+    assert "not found" in str(refused.value.detail)
+    assert loads == []
+
+
 def test_a_package_that_shares_its_gguf_keeps_its_own_name(monkeypatch):
     from types import SimpleNamespace
 
