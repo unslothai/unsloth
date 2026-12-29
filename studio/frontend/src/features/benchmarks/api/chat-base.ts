@@ -273,6 +273,9 @@ export function chatBaseLoad(
     if (s.chatTemplateOverride?.trim())
       base.chat_template_override = s.chatTemplateOverride;
     if (s.engramPrecision != null) base.engram_precision = s.engramPrecision;
+    // Chat reads Auto for a size it didn't save, and Auto can come back at the model's maximum.
+    if (s.customContextLength == null && s.loadedCustomContextLength == null)
+      base.max_seq_length = status.requested_context_length ?? 0;
   }
   return base;
 }
