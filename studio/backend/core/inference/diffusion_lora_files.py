@@ -1320,6 +1320,23 @@ def _down_up_names(state: dict) -> dict:
     }
 
 
+# diffusers applies a ``.alpha`` beside its own layer names in these families itself.
+_ALPHA_READ_FAMILIES = ("flux.1", "flux.1-kontext", "chroma")
+_DIFFUSERS_PARTS = (".lora_A.weight", ".lora_B.weight", ".lora.down.weight", ".lora.up.weight")
+
+
+def _alpha_misread(keys: list, family: Optional[str]) -> bool:
+    """diffusers converts its own layer names twice, or refuses the file, when ``.alpha`` keys sit beside them."""
+    if family in _ALPHA_READ_FAMILIES or not any(k.endswith(".alpha") for k in keys):
+        return False
+    own = {k for k in keys if not k.startswith(("text_encoder.", "text_encoder_2."))}
+    if not all(k.startswith(("transformer.", "unet.")) for k in own):
+        return False
+    # an alpha of no layer would be dropped without a word; _without_half_layers reports half a layer
+    stems = [k[: -len(".alpha")] for k in own if k.endswith(".alpha")]
+    return all(any(s + part in own for part in _DIFFUSERS_PARTS) for s in stems)
+
+
 def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
     """The weights as ``.lora_A`` / ``.lora_B`` with their strength folded in; None when diffusers reads the file."""
     from safetensors import safe_open
@@ -1329,7 +1346,7 @@ def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
             keys = list(getattr(handle, "offset_keys", handle.keys)())
     except Exception:  # not a safetensors file: diffusers' loader reports it as before
         return None
-    if not _diffusers_misreads(keys):
+    if not _diffusers_misreads(keys) and not _alpha_misread(keys, family):
         return None
     state = _down_up_names(read_lora_file(path))
     encoders: dict = {}
