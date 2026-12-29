@@ -173,8 +173,7 @@ def _mps_untiled_fits(vae: Any, z: Any) -> bool:
     try:
         if want <= _mps_free_bytes():
             return True
-        # A GGUF DiT's kept dense weights and torch's cached blocks must not turn an untiled decode into a tiled one
-        # (different pixels).
+        # Kept GGUF dense weights or torch's cached blocks must not force tiles (different pixels).
         release_kept("the untiled video decode needs the memory")
         _empty_cache(getattr(z, "device", None))
         return want <= _mps_free_bytes()

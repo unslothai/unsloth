@@ -97,6 +97,7 @@ def _driver_ready():
         if _DRIVER["ready"] is None:
             try:
                 from triton.runtime import driver
+
                 # Triton 3.2 to 3.4 build the driver at the first attribute, not at `active`.
                 getattr(driver.active, "get_current_device", None)
                 _DRIVER["ready"] = True

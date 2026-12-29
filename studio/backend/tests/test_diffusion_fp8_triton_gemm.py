@@ -1612,7 +1612,15 @@ def test_a_nan_from_either_short_sum_tile_fails_the_check(monkeypatch, bad):
     stored = []
     monkeypatch.setattr(tg, "_persist", lambda *a: stored.append(a))
 
-    def launch(a, sa, b, sb, bias, dtype, tile = None):
+    def launch(
+        a,
+        sa,
+        b,
+        sb,
+        bias,
+        dtype,
+        tile = None,
+    ):
         out = (a.float() * sa) @ (b.float() * sb) + (0 if bias is None else bias.float())
         out = out.to(dtype)
         if bad is not None and a.shape == (64, 256) and tile == getattr(tg, bad):
