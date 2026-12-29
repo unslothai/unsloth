@@ -276,6 +276,7 @@ def test_worker_lock_blocks_independent_owner_and_releases_on_exit(tmp_path):
 
 
 def test_os_worker_lock_is_exclusive_between_processes_and_released_after_crash(tmp_path):
+    from pathlib import Path
     import subprocess
     import sys
     import uuid
@@ -296,7 +297,7 @@ except RuntimeError:
     os._exit(17)
 """
     args = [sys.executable, "-X", "utf8", "-B", "-c", child, str(dest), identifier]
-    kwargs = dict(capture_output = True, timeout = 30, creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    kwargs = dict(capture_output = True, timeout = 30, creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0), cwd = str(Path(__file__).resolve().parents[1]))
     with jobs.worker_lock(dest, identifier):
         result = subprocess.run(args, **kwargs)
         assert result.returncode == 17, result.stderr.decode(errors = "replace")

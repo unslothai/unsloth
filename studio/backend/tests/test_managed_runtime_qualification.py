@@ -340,6 +340,11 @@ def test_cached_browser_profile_ids_require_same_reviewed_repo_snapshot_and_byte
         assert pid=="exact" and kwargs["verify_bytes"] is False and kwargs["fresh_host"] is False
         return SimpleNamespace(release=release)
     monkeypatch.setattr(q,"require_profile",profile)
+    # Host filtering is part of the contract; isolate the platform and evidence cache.
+    monkeypatch.setattr(q.host_evidence,"_status_cache",{})
+    monkeypatch.setattr(q.host_evidence,"platform_tuple",lambda:("linux","x64"))
+    assert q.qualified_cached_profile_ids(claim.repo,claim.model.filename,claim.model.size_bytes,str(cache),manifest=manifest)==[]
+    monkeypatch.setattr(q.host_evidence,"platform_tuple",lambda:("windows","x64"))
     assert q.qualified_cached_profile_ids(claim.repo,claim.model.filename,claim.model.size_bytes,str(cache),manifest=manifest)==["exact"]
     assert q.qualified_cached_profile_ids("different/repo",claim.model.filename,claim.model.size_bytes,str(cache),manifest=manifest)==[]
     assert q.qualified_cached_profile_ids(claim.repo,claim.model.filename,claim.model.size_bytes,None,manifest=manifest)==[]
