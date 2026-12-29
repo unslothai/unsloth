@@ -350,7 +350,8 @@ def test_dpo_trains_on_cpu(tmp_path):
     DPOTrainer(model = model, processing_class = tok, args = cfg, train_dataset = ds).train()
 
 
-def test_grpo_evaluates_with_an_explicit_eval_batch_size(tmp_path):
+@pytest.mark.parametrize("num_generations", [2, 4])
+def test_grpo_evaluates_with_an_explicit_eval_batch_size(tmp_path, num_generations):
     _skip_if_unsloth_refuses_grpo()
     from datasets import Dataset
     from trl import GRPOConfig, GRPOTrainer
@@ -363,7 +364,7 @@ def test_grpo_evaluates_with_an_explicit_eval_batch_size(tmp_path):
         per_device_train_batch_size = 2,
         gradient_accumulation_steps = 2,
         per_device_eval_batch_size = 8,
-        num_generations = 4,
+        num_generations = num_generations,
         eval_strategy = "steps",
         max_completion_length = 8,
         report_to = "none",
