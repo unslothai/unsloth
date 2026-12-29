@@ -134,11 +134,11 @@ def write_streamed_merge_base(model, directory, dtype, merged):
     packed = list(_bnb_weights(model))
     if not packed and not merged:
         return False
-    from .gguf_packed import _dense_shard_bytes, _write_gguf_dense_base
+    from .gguf_packed import _decoded_tables_beside, _dense_shard_bytes, _write_gguf_dense_base
 
     dtype = dtype or _export_dtype(model)
     items = _dense_base_items(model, dtype, packed, merged = merged)
-    with saved_as_dense(model):
+    with saved_as_dense(model), _decoded_tables_beside(directory):
         _write_gguf_dense_base(model, directory, dtype, _dense_shard_bytes(), state_items = items)
     return True
 

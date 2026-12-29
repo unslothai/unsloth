@@ -184,6 +184,43 @@ def test_a_lora_after_full_finetuning_keeps_the_finetuning(tmp_path):
     assert _error(_saved(model, str(tmp_path / "out")), _logits(model)) < 0.03
 
 
+def test_changed_base_keeps_frozen_tables(tmp_path, monkeypatch):
+    from safetensors.torch import load_file, save_file
+    from unsloth.models import gguf_packed
+    from unsloth_zoo.frozen_table_store import FrozenTableStore, UnslothFrozenTableEmbedding
+
+    base = _lora(_load(tmp_path / "base", 4), 1).merge_and_unload()
+    rows = torch.arange(96).view(12, 8).to(base.dtype)
+    path = str(tmp_path / "table.safetensors")
+    save_file({"emb.weight": rows}, path)
+    base.emb = UnslothFrozenTableEmbedding(12, 8, dtype = rows.dtype, table_name = "emb")
+    base.emb.export_decoded = "weight"
+    base.emb.frozen_table_store = FrozenTableStore.from_checkpoint(
+        path, {"weight": ["emb.weight"]}, mode = "disk"
+    )
+    monkeypatch.setattr(gguf_packed, "_FROZEN_STREAM_BYTES", 0)
+    folder = tmp_path / "dense"
+    try:
+        save.write_changed_base(_lora(base, 2), str(folder))
+        weights = {k: v for f in folder.glob("*.safetensors") for k, v in load_file(f).items()}
+        assert torch.equal(weights["emb.weight"], rows)
+    finally:
+        base.emb.frozen_table_store.close()
+
+
+def test_changed_base_keeps_shared_embeddings(tmp_path):
+    config = transformers.T5Config(vocab_size = 32, d_model = 16, d_ff = 32, num_layers = 1, num_heads = 2)
+    base = transformers.T5ForConditionalGeneration(config).bfloat16()
+    lora = peft.LoraConfig(r = 2, target_modules = ["q"], task_type = "SEQ_2_SEQ_LM")
+    base = peft.get_peft_model(base, lora).merge_and_unload()
+    model = peft.get_peft_model(base, lora)
+    model.merge_adapter()
+    save.write_changed_base(model, str(tmp_path))
+    saved = transformers.T5ForConditionalGeneration.from_pretrained(tmp_path)
+    for layer in (saved.shared, saved.encoder.embed_tokens, saved.decoder.embed_tokens):
+        assert torch.equal(layer.weight, base.shared.weight)
+
+
 def test_changed_base_flushes_before_decoding_all_weights(tmp_path, monkeypatch):
     bnb = pytest.importorskip("bitsandbytes.functional")
     from unsloth.models import gguf_packed

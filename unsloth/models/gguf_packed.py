@@ -7772,7 +7772,8 @@ def _base_state_items(
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     resident = _ResidentLayers(base)
     try:
-        yield from _base_state_items_of(base, dtype, resident, stream_to)
+        items = _base_state_items_of(base, dtype, resident)
+        yield from _with_frozen_tables(base, dtype, stream_to, items)
     finally:
         resident.close()
 
@@ -7789,12 +7790,7 @@ def _frozen_tiles(module, dtype, row_bytes, start, stop):
         yield lo, module.frozen_table_store.gather(ids, dtype = dtype).detach().cpu()
 
 
-def _base_state_items_of(
-    base,
-    dtype,
-    resident,
-    stream_to = None,
-):
+def _with_frozen_tables(base, dtype, stream_to, items):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
     direct, buffered = set(), []
@@ -7812,12 +7808,39 @@ def _base_state_items_of(
                 f"{stream_to[0]}, and {free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
             )
     _check_disk_room(buffered)
+    seen = set()
+    for name, value in items:
+        if name not in seen:
+            seen.add(name)
+            yield name, value
+        del value
+    # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
+    # save_pretrained: without their decoded rows the saved model reloads a random table.
+    for name, module, out_dtype, nbytes in tables:
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in direct:
+            stream_to[1].append((name, module, out_dtype, nbytes))
+            continue
+        _check_host_room(name, out_dtype, nbytes)
+        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
+        row_bytes = math.prod(module.row_shape) * value.element_size()
+        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
+            value[lo : lo + len(tile)] = tile
+            del tile
+        # A tensor over a mapped file cannot be resized, one in RAM can.
+        value._unsloth_in_file = not value.untyped_storage().resizable()
+        yield name, value
+        del value
+
+
+def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
     merged_dense = _merged_dense_bases(base)
     adapted = _adapted_weights(base) if _REQUANT_STEP.get() is not None else {}
-    seen = set()
     # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
     with _deferred_swapped_reads() as resolve:
         state = base.state_dict(keep_vars = True)
@@ -7882,28 +7905,6 @@ def _base_state_items_of(
         layer = adapted.get((id(owner), leaf.removesuffix("_packed")))
         if layer is not None:
             value = _moved_for_requant(value, layer, tensor, name)
-        if name not in seen:
-            seen.add(name)
-            yield name, value
-        # Freed before the next weight is decoded: the card never holds two.
-        del value
-    # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
-    # save_pretrained: without their decoded rows the saved model reloads a random table.
-    for name, module, out_dtype, nbytes in tables:
-        if name in seen:
-            continue
-        seen.add(name)
-        if name in direct:
-            stream_to[1].append((name, module, out_dtype, nbytes))
-            continue
-        _check_host_room(name, out_dtype, nbytes)
-        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
-        row_bytes = math.prod(module.row_shape) * value.element_size()
-        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
-            value[lo : lo + len(tile)] = tile
-            del tile
-        # A tensor over a mapped file cannot be resized, one in RAM can.
-        value._unsloth_in_file = not value.untyped_storage().resizable()
         yield name, value
         del value
 
@@ -8182,6 +8183,7 @@ def _write_gguf_dense_base(
     release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
+    storages = set()
     ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
     ngram_written = None
     model_type = getattr(base.config, "model_type", None)
@@ -8195,6 +8197,7 @@ def _write_gguf_dense_base(
             for name in shard:
                 weight_map[name] = file
         shard, size = {}, 0
+        storages.clear()
 
     deferred = []
     stream_to = None
@@ -8206,6 +8209,8 @@ def _write_gguf_dense_base(
         stream_to = (directory, deferred)
     if state_items is None:
         state_items = _base_state_items(model, dtype, stream_to)
+    else:
+        state_items = _with_frozen_tables(base, dtype, stream_to, state_items)
     for name, value in state_items:
         if tied and name == "lm_head.weight":
             continue
@@ -8220,8 +8225,11 @@ def _write_gguf_dense_base(
             _ngram_table_shards(name, value.contiguous(), ngram_parts), 1
         ):
             nbytes = value.numel() * value.element_size()
-            if size and size + nbytes > max_shard_bytes:
+            # Safetensors cannot store aliases (e.g. T5's shared embeddings) in the same shard.
+            storage = value.untyped_storage().data_ptr()
+            if size and (size + nbytes > max_shard_bytes or storage in storages):
                 flush()
+            storages.add(storage)
             # Together in one shard: a shard holding part of a stack would keep all of it in host memory.
             shard.update(_release_tensors(piece, value, model_type))
             size += nbytes
