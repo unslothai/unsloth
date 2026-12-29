@@ -1640,6 +1640,8 @@ class MlxDiffusionBackend:
         # Accepted and ignored: MLX has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
+        # Accepted and ignored: native sd.cpp only.
+        sd_cpp_args: Optional[list[str]] = None,
         **_ignored: Any,
     ) -> dict[str, Any]:
         if isinstance(hf_token, str):

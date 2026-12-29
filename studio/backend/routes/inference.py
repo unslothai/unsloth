@@ -59660,6 +59660,12 @@ async def load_diffusion_model_gated(
                 attention_backend = request.attention_backend,
                 # Only when set: older engines and test doubles take no such argument.
                 **({"int8_attention": request.int8_attention} if request.int8_attention else {}),
+                # Only the native engine reads them.
+                **(
+                    {"sd_cpp_args": list(request.sd_cpp_args)}
+                    if request.sd_cpp_args and activated == ENGINE_SD_CPP
+                    else {}
+                ),
                 **_lora_fuse_kwarg(engine.begin_load, request.lora_fuse),
                 transformer_cache = request.transformer_cache,
                 transformer_cache_threshold = request.transformer_cache_threshold,
