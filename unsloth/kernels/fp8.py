@@ -2963,6 +2963,15 @@ def _in_dtype(value, dtype):
     return torch.tensor(value, dtype = dtype).item()
 
 
+# RTX 40 / L4 and RTX 50 / RTX PRO 6000. Not timed on H100 and B200, which keep torchao's launches.
+_FP8_EAGER_ROWS_TIMED_ON = ((8, 9), (12, 0))
+
+
+@functools.lru_cache(maxsize = None)
+def _fp8_eager_rows_timed(device):
+    return tuple(torch.cuda.get_device_capability(device)) in _FP8_EAGER_ROWS_TIMED_ON
+
+
 def fp8_rowwise_eager_linear(
     X,
     weight,
@@ -2975,6 +2984,8 @@ def fp8_rowwise_eager_linear(
     if torch.compiler.is_compiling():
         return None
     if _fp8_rowwise_direct_route(X, weight, weight_scale, max_rows = None) is None:
+        return None
+    if not _fp8_eager_rows_timed(X.device):
         return None
     # Never "dequant": a 16-bit copy of the weight would cost memory on every short call.
     route = _fp8_rowwise_backend(X.device)

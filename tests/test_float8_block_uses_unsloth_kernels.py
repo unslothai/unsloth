@@ -136,17 +136,23 @@ def test_an_eager_row_layer_runs_in_unsloths_kernel(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "backend, shape, runs",
+    "backend, shape, card, runs",
     [
-        ("scaled_mm", (256, 512), True),
-        ("tensorwise", (256, 512), True),
-        ("scaled_mm", (250, 512), False),
-        ("fbgemm", (256, 512), False),
-        ("dequant", (256, 512), False),
+        ("scaled_mm", (256, 512), (8, 9), True),
+        ("scaled_mm", (256, 512), (12, 0), True),
+        ("tensorwise", (256, 512), (12, 0), True),
+        ("scaled_mm", (250, 512), (8, 9), False),
+        ("fbgemm", (256, 512), (8, 9), False),
+        ("dequant", (256, 512), (8, 9), False),
+        # Not timed there.
+        ("scaled_mm", (256, 512), (9, 0), False),
+        ("scaled_mm", (256, 512), (10, 0), False),
     ],
 )
-def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, runs):
+def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, card, runs):
     routes = []
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: card)
+    monkeypatch.setattr(F8, "_fp8_eager_rows_timed", F8._fp8_eager_rows_timed.__wrapped__)
     monkeypatch.setattr(F8, "_fp8_rowwise_direct_route", lambda *a, **k: "dequant")
     monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: backend)
     monkeypatch.setattr(
@@ -169,6 +175,7 @@ def row_kernel_calls(monkeypatch):
 
     monkeypatch.setattr(F8, "_fp8_rowwise_direct_route", lambda *a, **k: "dequant")
     monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: "scaled_mm")
+    monkeypatch.setattr(F8, "_fp8_eager_rows_timed", lambda device: True)
     monkeypatch.setattr(F8, "_fp8_rowwise_direct", multiply)
     return calls
 
