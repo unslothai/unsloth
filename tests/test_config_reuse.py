@@ -3,6 +3,7 @@
 
 """One DPOConfig / SFTConfig for two trainers: the second model must not keep the limits of the first."""
 
+import gc
 import importlib.util
 import json
 import os
@@ -27,6 +28,11 @@ def reuse():
     return module
 
 
+@pytest.fixture
+def config(reuse):
+    return type("Config", (SimpleNamespace,), {"__setattr__": reuse.set_by_caller})
+
+
 def _trainer(
     reuse,
     args,
@@ -48,16 +54,16 @@ def _trainer(
     return args
 
 
-def test_the_first_trainer_keeps_the_config_object(reuse):
-    args = SimpleNamespace(max_length = 1024)
+def test_the_first_trainer_keeps_the_config_object(reuse, config):
+    args = config(max_length = 1024)
     assert _trainer(reuse, args, 64) is args
     assert _trainer(reuse, args, 64) is args
-    assert _trainer(reuse, SimpleNamespace(max_length = 32), 64).max_length == 32
+    assert _trainer(reuse, config(max_length = 32), 64).max_length == 32
 
 
-def test_each_later_trainer_starts_from_the_callers_value(reuse):
+def test_each_later_trainer_starts_from_the_callers_value(reuse, config):
     state = object()
-    args = SimpleNamespace(max_length = 1024, distributed_state = state)
+    args = config(max_length = 1024, distributed_state = state)
     first = _trainer(reuse, args, 64)
     second = _trainer(reuse, args, 512)
     third = _trainer(reuse, second, 4096)
@@ -65,22 +71,46 @@ def test_each_later_trainer_starts_from_the_callers_value(reuse):
     assert second is not args and second.distributed_state is state
 
 
-def test_a_trainer_that_fails_leaves_nothing_behind(reuse):
-    args = SimpleNamespace(max_length = 1024)
+def test_a_trainer_that_fails_leaves_nothing_behind(reuse, config):
+    args = config(max_length = 1024)
     _trainer(reuse, args, 64, fails = True)
     assert _trainer(reuse, args, 512).max_length == 512
 
 
-def test_a_value_changed_by_the_caller_is_kept(reuse):
-    args = SimpleNamespace(max_length = 1024)
+@pytest.mark.parametrize("value", [100, 64])
+def test_a_value_set_by_the_caller_is_kept(reuse, config, value):
+    args = config(max_length = 1024)
     _trainer(reuse, args, 64)
-    args.max_length = 100
-    assert _trainer(reuse, args, 512).max_length == 100
+    args.max_length = value  # also when it equals what the trainer filled in
+    assert _trainer(reuse, args, 512).max_length == value
 
 
-def test_the_switch_keeps_the_first_trainers_values(reuse, monkeypatch):
+def test_nothing_is_stored_on_the_config_or_kept_after_it(reuse, config):
+    args = config(max_length = 1024)
+    for limit in (64, 64, 32):
+        args = _trainer(reuse, args, limit)
+        assert vars(args) == {"max_length": limit}
+    assert reuse._FILLED
+    del args
+    gc.collect()
+    assert not reuse._FILLED
+
+
+def test_a_trainer_built_on_another_one(reuse, config):
+    args = config(max_length = 1024)
+    model = SimpleNamespace(max_seq_length = 64)
+    for _ in range(2):
+        assert reuse.config_for_trainer(args, model) is args
+        given = reuse.config_values(args)
+        args.max_length = 64
+        with reuse.noting_config_changes(args, given, model):
+            assert _trainer(reuse, args, 64) is args
+    assert _trainer(reuse, args, 512).max_length == 512
+
+
+def test_the_switch_keeps_the_first_trainers_values(reuse, config, monkeypatch):
     monkeypatch.setenv("UNSLOTH_KEEP_TRAINER_CONFIG_VALUES", "1")
-    args = SimpleNamespace(max_length = 1024)
+    args = config(max_length = 1024)
     _trainer(reuse, args, 64)
     assert _trainer(reuse, args, 512) is args and args.max_length == 64
 
