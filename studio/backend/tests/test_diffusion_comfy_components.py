@@ -312,6 +312,94 @@ def test_clip_l_full_clip_export_loads_strictly_and_matches(tmp_path):
     assert torch.allclose(got, want, atol = 1e-5)
 
 
+def test_a_published_clip_l_loads_under_every_transformers(tmp_path):
+    """The published file nests its layers under text_model; newer transformers do not."""
+    cfg, ref = _tiny_clip()
+    state = {"text_model." + k.removeprefix("text_model."): v for k, v in ref.state_dict().items()}
+    path = _save(tmp_path / "clip_l.safetensors", state)
+    assert C.classify_text_encoder(state) == "clip_l"
+    got = C.build_text_encoder(
+        path, encoder_cls = transformers.CLIPTextModel, config = cfg, dtype = torch.float32
+    ).state_dict()
+    for key, value in ref.state_dict().items():
+        assert torch.equal(got[key], value), key
+
+
+def _tiny_vision_language(name):
+    if not hasattr(transformers, f"{name}Model"):
+        pytest.skip(f"this transformers has no {name}")
+    text = dict(
+        vocab_size = 32,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 1,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+    )
+    if name == "Qwen3_5":
+        text["layer_types"] = ["linear_attention"]
+    vision = dict(
+        depth = 1,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_heads = 2,
+        out_hidden_size = 64,
+        num_position_embeddings = 16,
+    )
+    if name == "Qwen3VL":
+        vision["deepstack_visual_indexes"] = [0]
+    cfg = getattr(transformers, f"{name}Config")(text_config = text, vision_config = vision)
+    torch.manual_seed(0)
+    cls = getattr(transformers, f"{name}Model")
+    return cls, cfg, cls(cfg).state_dict()
+
+
+@pytest.mark.parametrize("name, kind", [("Qwen3VL", "qwen3_vl"), ("Qwen3_5", "qwen3_5")])
+def test_a_text_encoder_saved_without_its_outer_model_prefix_loads(tmp_path, name, kind):
+    """unsloth/Krea-2-Turbo-FP8 and unsloth/MOSS-Image-SFT-FP8: language_model.layers.*, visual.*"""
+    cls, cfg, state = _tiny_vision_language(name)
+    assert any(k.startswith("language_model.layers.") for k in state)
+    assert C.classify_text_encoder(state) == kind
+    path = _save(tmp_path / "text_encoder.safetensors", state)
+    assert C.validate_component_specs([path], None, model_path = None)
+    got = C.build_text_encoder(path, encoder_cls = cls, config = cfg, dtype = torch.float32)
+    for key, value in state.items():
+        assert torch.equal(got.state_dict()[key], value), key
+
+
+def test_qwen35_text_encoder_leaves_out_only_its_next_token_branch(tmp_path):
+    """The published qwen3.5_9b files: the encoder class has no layers for mtp.*, and transformers skips it too."""
+    cls, cfg, ref = _tiny_vision_language("Qwen3_5")
+    state = {"model." + k: v for k, v in ref.items()}
+    said = []
+    logger = types.SimpleNamespace(info = lambda text, *args: said.append(text % args))
+
+    def load(
+        extra,
+        cls = cls,
+        cfg = cfg,
+        state = state,
+    ):
+        path = _save(tmp_path / "qwen3.5_9b_bf16.safetensors", {**state, **extra})
+        return C.build_text_encoder(
+            path, encoder_cls = cls, config = cfg, dtype = torch.float32, logger = logger
+        )
+
+    mtp = {"mtp.fc.weight": torch.ones(64, 128), "mtp.norm.weight": torch.ones(64)}
+    got = load(mtp).state_dict()
+    assert got.keys() == ref.keys()
+    for key, value in ref.items():
+        assert torch.equal(got[key], value), key
+    assert any("left out 2 weights that Qwen3_5Model does not use, e.g. mtp." in m for m in said)
+    for other in ("mtpx.fc.weight", "model.mtp.fc.weight", "extra.weight"):
+        with pytest.raises(C.ComponentFileError, match = "1 unexpected"):
+            load({other: torch.ones(2, 2)})
+    qwen3, qwen3_ref = _tiny_qwen3()
+    with pytest.raises(C.ComponentFileError, match = "2 unexpected"):
+        load(mtp, transformers.Qwen3Model, qwen3, qwen3_ref.state_dict())
+
+
 def _tiny_t5():
     cfg = transformers.T5Config(
         vocab_size = 64,
@@ -765,6 +853,50 @@ def test_ldm_ae_vae_loads_strictly_into_autoencoderkl(tmp_path):
     )
     with torch.no_grad():
         assert vae.decode(torch.randn(1, 4, 8, 8)).sample.shape == (1, 3, 16, 16)
+
+
+def test_flux2_vae_with_the_quant_convs_inside_the_halves(tmp_path):
+    """The published flux2-vae.safetensors for FLUX.2 klein: encoder.quant_conv, decoder.post_quant_conv."""
+    diffusers = pytest.importorskip("diffusers")
+    if not hasattr(diffusers, "AutoencoderKLFlux2"):
+        pytest.skip("this diffusers has no FLUX.2 VAE")
+    cls = diffusers.AutoencoderKLFlux2
+    config = dict(_tiny_kl_config(), use_quant_conv = True, use_post_quant_conv = True)
+    torch.manual_seed(0)
+    state = {k: torch.randn(shape) * 0.02 for k, shape in _ldm_vae_header().items()}
+    own = {
+        k: torch.randn(v.shape) if v.is_floating_point() else v
+        for k, v in cls.from_config(config).state_dict().items()
+        if k.startswith(("bn.", "quant_conv.", "post_quant_conv."))
+    }
+    halves = {"quant_conv": "encoder.quant_conv", "post_quant_conv": "decoder.post_quant_conv"}
+    nested = {
+        f"{halves.get(k.split('.')[0], k.split('.')[0])}.{k.split('.', 1)[1]}": v
+        for k, v in own.items()
+    }
+
+    def load(name, weights):
+        path = _save(tmp_path / name, {**state, **weights})
+        return C.build_vae(path, vae_cls = cls, config = config, dtype = torch.float32)
+
+    got, want = load("flux2-vae.safetensors", nested), load("top.safetensors", own)
+    assert sum(".quant_conv." in k or ".post_quant_conv." in k for k in nested) == 4
+    for key, value in want.state_dict().items():
+        assert torch.equal(got.state_dict()[key], value), key
+    for key in own:
+        assert torch.equal(got.state_dict()[key], own[key]), key
+    x = torch.randn(1, 3, 16, 16)
+    with torch.no_grad():
+        z = got.encode(x).latent_dist.mode()
+        assert torch.equal(z, want.encode(x).latent_dist.mode())
+        assert torch.equal(got.decode(z).sample, want.decode(z).sample)
+    for name, change, words in (
+        ("gone", {}, "1 missing"),
+        ("short", {"decoder.post_quant_conv.bias": torch.zeros(2)}, "1 shape mismatches"),
+    ):
+        rest = {k: v for k, v in nested.items() if k != "decoder.post_quant_conv.bias"}
+        with pytest.raises(C.ComponentFileError, match = words):
+            load(f"{name}.safetensors", {**rest, **change})
 
 
 def test_vae_missing_tensor_refused(tmp_path):

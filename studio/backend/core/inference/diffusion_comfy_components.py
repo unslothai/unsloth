@@ -75,6 +75,12 @@ _DEAD_UNEXPECTED = (
     re.compile(r"^lm_head\.weight$"),  # class without (or a trimmed) lm_head
     re.compile(r"(^|\.)num_batches_tracked$"),
 )
+# Per encoder class, a branch of the published file that the class has no layers for.
+_UNREAD_BRANCH = {
+    "Qwen3_5Model": re.compile(
+        r"^mtp\."
+    ),  # Qwen3.5's next-token predictor; transformers skips it too
+}
 _DEAD_MISSING = (
     re.compile(r"(^|\.)position_ids$"),
     re.compile(r"^encoder\.embed_tokens\.weight$"),  # T5 / UMT5: tied to shared.weight
@@ -242,7 +248,10 @@ def classify_text_encoder(
             for k in keyset
         )
         return "umt5" if umt5 else "t5"
-    lm_prefix = "model.language_model." if has("model.language_model.layers.") else "model."
+    # A headless export (Qwen3VLModel, Qwen3_5Model) has no outer "model.".
+    lm_prefix = next(
+        (p for p in ("model.language_model.", "language_model.") if has(p + "layers.")), "model."
+    )
     if not has(lm_prefix + "layers."):
         return None
     if has(lm_prefix + "layers.0.linear_attn."):
@@ -324,9 +333,15 @@ def _rule_nest_language_model(key: str) -> str:
     return key
 
 
+def _rule_strip_text_model(key: str) -> str:
+    # Newer transformers keep CLIPTextModel's layers at the top; every published CLIP file nests them.
+    return key.removeprefix("text_model.")
+
+
 KEY_RULES: tuple[tuple[str, Callable[[str], Optional[str]]], ...] = (
     ("identity", _rule_identity),
     ("strip_model_prefix", _rule_strip_model),
+    ("strip_text_model_prefix", _rule_strip_text_model),
     ("nest_language_model", _rule_nest_language_model),
     ("nest_language_model_headless", lambda k: _rule_strip_model(_rule_nest_language_model(k))),
 )
@@ -350,8 +365,11 @@ def match_keys(
     *,
     tied_missing: Iterable[str] = (),
     rules: Sequence[tuple[str, Callable[[str], Optional[str]]]] = KEY_RULES,
+    unread: Optional[re.Pattern] = None,
 ) -> KeyMapping:
-    """First rename rule that loads strictly wins; tied_missing tensors must be re-tied after loading."""
+    """First rename rule that loads strictly wins; tied_missing tensors must be re-tied after loading.
+
+    unread: names in the file that are left out beside _DEAD_UNEXPECTED."""
     tied = set(tied_missing)
     best: Optional[tuple[int, str, list, list, list]] = None
     for name, rule in rules:
@@ -374,7 +392,11 @@ def match_keys(
             if k not in reverse and k not in tied and not _is_dead(k, _DEAD_MISSING)
         ]
         unexpected = [
-            k for k, v in mapping.items() if v not in expected and not _is_dead(v, _DEAD_UNEXPECTED)
+            k
+            for k, v in mapping.items()
+            if v not in expected
+            and not _is_dead(v, _DEAD_UNEXPECTED)
+            and not (unread is not None and unread.search(k))
         ]
         mismatched = [
             f"{k} {list(file_shapes[k])} != {list(expected[v])}"
@@ -547,7 +569,12 @@ def _fit_text_encoder(
     if config_ties_lm_head(config) and "lm_head.weight" in expected:
         tied = ("lm_head.weight",)
     try:
-        mapping = match_keys(_file_logical_shapes(header, layers), expected, tied_missing = tied)
+        mapping = match_keys(
+            _file_logical_shapes(header, layers),
+            expected,
+            tied_missing = tied,
+            unread = _UNREAD_BRANCH.get(encoder_cls.__name__),
+        )
     except ComponentFileError as exc:
         raise ComponentFileError(
             f"'{os.path.basename(path)}' does not fit this pipeline's {encoder_cls.__name__}: {exc}"
@@ -723,6 +750,16 @@ def build_text_encoder(
             kept_int8,
             len(mapping.dead_unexpected),
         )
+        branch = _UNREAD_BRANCH.get(encoder_cls.__name__)
+        left_out = [k for k in mapping.dead_unexpected if branch is not None and branch.search(k)]
+        if left_out:
+            logger.info(
+                "diffusion.comfy_components: %s: left out %d weights that %s does not use, e.g. %s",
+                name,
+                len(left_out),
+                encoder_cls.__name__,
+                left_out[0],
+            )
     return encoder
 
 
@@ -828,6 +865,14 @@ def _fit_vae(name: str, raw: dict, kind: str, vae_cls: Any, config: dict) -> tup
     with init_empty_weights():
         vae = vae_cls.from_config(config)
     expected = _expected_shapes(vae)
+    if kind == "ldm_kl":
+        # The published flux2-vae.safetensors nests these; diffusers' converter reads the top-level names only.
+        for nested in ("encoder.quant_conv", "decoder.post_quant_conv"):
+            for part in ("weight", "bias"):
+                source = f"{nested}.{part}"
+                target = source.partition(".")[2]
+                if source in raw and target in expected and target not in converted:
+                    converted[target] = raw[source]
     converted = fit_conv_shapes(converted, expected)
     try:
         match_keys(
