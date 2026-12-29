@@ -3,12 +3,12 @@
 
 import pytest
 
-from test_energy_service import EnergyService, EnergyStore, PLAN, Rig
+from test_energy_service import EnergyService, EnergyStore, PLAN as BASE_PLAN, Rig
 
 
 OWNER = ("owner", "admin")
 PLAN = dict(
-    PLAN, rates = ["2", "8"], slots = [dict(start = "00:00", zone = 0), dict(start = "01:01", zone = 1)]
+    BASE_PLAN, rates = ["2", "8"], slots = [dict(start = "00:00", zone = 0), dict(start = "01:01", zone = 1)]
 )
 
 

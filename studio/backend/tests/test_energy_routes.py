@@ -94,6 +94,37 @@ def test_import_is_atomic_single_use_and_isolated(api):
         assert client.put("settings", json = {}).status_code == expected
 
 
+def test_archive_summary_avoids_user_directory_and_enforces_account(api, tmp_path):
+    from test_energy_archive_resilience import _sealed
+    from test_energy_host import OWNER
+
+    client, who = api
+    _, service, key = _sealed(tmp_path)
+    client.app.state.energy = service
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    path = "archive/" + key
+    calls = []
+    directory = service.directory
+
+    def counted():
+        calls.append(True)
+        return directory()
+
+    service.directory = counted
+    summary = client.get(path, params = dict(detail = "false")).json()
+    assert not calls
+    assert summary["count"] == 2 and all("rows" not in day for day in summary["days"])
+    for params in ({}, dict(detail = "true", first = "2026-01-02", last = "2026-01-02", limit = 1)):
+        days = client.get(path, params = params).json()["days"]
+        assert days[0]["rows"][0]["tokens"] == 35
+        assert days[0]["cost"] == summary["days"][0]["cost"]
+    assert len(calls) == 2
+    who[0] = AccountContext("x", "Alice", "member", "session")
+    for detail in ("true", "false"):
+        assert client.get(path, params = dict(detail = detail)).status_code == 404
+    assert len(calls) == 2
+
+
 def test_archive_access_and_revision_do_not_cross_accounts(api):
     from test_energy_store import disk
 
