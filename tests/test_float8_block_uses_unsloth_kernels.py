@@ -22,10 +22,11 @@ if U.Float8Tensor is type(None):
 
 def _weight(monkeypatch, mode, out_features, in_features):
     import torchao.float8.inference as hardware
-    from torchao.quantization import quantize_
+    from torchao.quantization import quant_api, quantize_
 
     for check in ("is_sm_at_least_89", "is_MI300"):  # quantizing itself runs on the CPU
-        monkeypatch.setattr(hardware, check, lambda: True)
+        for module in (hardware, quant_api):  # quant_api asks only when a card is visible
+            monkeypatch.setattr(module, check, lambda: True, raising = False)
     torch.manual_seed(out_features)
     layer = torch.nn.Linear(in_features, out_features, bias = False, dtype = torch.bfloat16)
     quantize_(layer, loader_utils._get_torchao_fp8_config(mode))
