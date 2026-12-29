@@ -11286,6 +11286,7 @@ _SPEC_LONG_ROWS_NGRAM_MATCH = 64
 _SHARED_MTP_HEAD_MIN_MIB = 8704
 _SHARED_MTP_HEAD_SMALL_WIDTH = 2560
 _SHARED_MTP_HEAD_AUTO_WIDTHS = frozenset({2560})
+# MiB of Metal's budget the finished plan must leave, by model width: measured growth plus 256.
 _SHARED_MTP_HEAD_METAL_MIB = {2560: 768, 4096: 848}
 _SHARED_MTP_HEAD_PROBE_CTX = 32768
 _SHARED_MTP_HEAD_ENV = "UNSLOTH_QWEN35_SHARED_MTP_HEAD"
@@ -42871,6 +42872,7 @@ class LlamaCppBackend:
                 hf_repo,
                 near_path,
                 cancel = cancel_event,
+                # Unanswered listing: a request now would only wait, then block the head for a day.
                 offline = hf_env_offline() or self._mtp_absence_unproven,
                 shared = shared_head,
                 wanted = head_pays,
