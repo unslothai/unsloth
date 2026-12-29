@@ -13763,10 +13763,10 @@ def _audio_cpp_switch_target(
 
 
 def _chat_variant(model) -> Optional[str]:
-    """The file of an audio.cpp repo that llama.cpp can chat with, never a voice or codec."""
+    """The file of an audio.cpp repo that llama.cpp can chat with, never a voice or image model."""
     from core.inference.local_model_resolver import local_gguf_files
+    from hub.services.models.catalog_classification import _arch_to_task
     from hub.utils.gguf_plan import is_companion_gguf_path
-    from utils.gguf_archs import is_foreign_asr_gguf_architecture, is_speech_gguf_architecture
     from utils.models.gguf_metadata import read_gguf_architecture
     from utils.models.model_config import _pick_best_gguf
 
@@ -13776,9 +13776,7 @@ def _chat_variant(model) -> Optional[str]:
     chats = {}
     for variant, name, path in local_gguf_files(model.repo_id) if others else ():
         arch = read_gguf_architecture(path) if name in others else None
-        if arch is None or is_speech_gguf_architecture(arch):
-            continue
-        if not is_foreign_asr_gguf_architecture(arch):
+        if arch and _arch_to_task(arch, (name,)) == "text-generation":
             chats[name] = variant
     return chats[_pick_best_gguf(list(chats)) or next(iter(chats))] if chats else None
 

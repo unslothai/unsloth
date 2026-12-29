@@ -231,8 +231,9 @@ def test_a_chat_request_does_not_wait_for_a_new_scan(loads, hub, index, monkeypa
     assert inf._chat_file_ref(REPO) == f"{REPO}:Chat/chat-Q4_K_M" and warmed
 
 
-def test_the_codec_of_another_engine_is_no_chat_model(loads, hub, index):  # noqa: F811
-    _put(_snapshot(hub, REPO), "codec-F16.gguf", _gguf_bytes(arch = "mimi"))
+@pytest.mark.parametrize("arch", ["mimi", "flux", "wan", "parakeet"])
+def test_a_file_of_another_engine_is_no_chat_model(loads, hub, index, arch):  # noqa: F811
+    _put(_snapshot(hub, REPO), "other-F16.gguf", _gguf_bytes(arch = arch))
     acm.forget()
     _ask(REPO, "speak")
     assert not inf._loaded_file_does_other_work(REPO, inf._CHAT_WORK)
