@@ -73814,12 +73814,11 @@ class LlamaCppBackend:
                     sock.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-                try:
-                    sock.close()
-                except OSError:
-                    pass
         except Exception:
             logger.debug("Could not shutdown active httpx socket", exc_info = True)
+        # Only the reader may close: a freed descriptor is reused, and its poll() then waits on another socket.
+        if sys.platform != "win32":
+            return
         try:
             client.close()
         except Exception:
@@ -73911,9 +73910,10 @@ class LlamaCppBackend:
                         try:
                             # close() can't wake a blocked recv(); shut the socket down first.
                             LlamaCppBackend._shutdown_active_httpx_sockets(client)
-                            if r is not None:
-                                r.close()
-                            return
+                            if sys.platform == "win32":
+                                if r is not None:
+                                    r.close()
+                                return
                         except Exception as e:
                             logger.debug(f"Error closing request in cancel watcher: {e}")
                         _cancel_closed.wait(timeout = 0.1)
