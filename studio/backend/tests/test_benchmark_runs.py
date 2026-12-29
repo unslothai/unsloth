@@ -766,6 +766,38 @@ def test_a_lease_waits_out_a_reply_that_was_already_running(monkeypatch):
     llama_keepwarm._note_unpending()
 
 
+def test_a_lease_waits_out_a_chat_turn_still_being_set_up(monkeypatch):
+    """It hashes attachments and writes its row before it registers as a generation."""
+    import asyncio
+
+    import pytest
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(benchmarks_routes, "LEASE_DRAIN_SECONDS", 0.1)
+    lease = benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa")
+
+    async def main():
+        ready = asyncio.Event()
+
+        async def endpoint(scope, receive, send):
+            await ready.wait()
+
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+        scope = {"type": "http", "method": "POST", "path": "/api/inference/chat-runs", "headers": []}
+        turn = asyncio.ensure_future(app(scope, None, None))
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as refused:
+            await benchmarks_routes.take_lease(lease, current_subject = "unsloth")
+        assert refused.value.detail["error"] == "generation_running"
+        ready.set()
+        await turn
+        await benchmarks_routes.take_lease(lease, current_subject = "unsloth")
+
+    asyncio.run(main())
+
+
 def test_a_model_swap_outside_the_load_routes_is_fenced_like_a_load(monkeypatch):
     import time
     from pathlib import Path

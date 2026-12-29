@@ -33,6 +33,8 @@ _loads_in_flight: dict[Optional[str], int] = {}
 _loads_waiting: dict[str, int] = {}
 # A sweep's own generations still running, by lease header.
 _generations_in_flight: dict[str, int] = {}
+# Chat turns being set up, before they register as a generation.
+_chat_runs_starting: dict[Optional[str], int] = {}
 # Bounds the wait for a dropped generation to end; past it the load route answers as usual.
 GENERATION_DRAIN_SECONDS = 10.0
 # How long a new run waits for a running reply: a just-stopped one takes a moment to end.
@@ -193,7 +195,8 @@ def _generations_running() -> int:
     from state import active_generations
 
     external = active_generations.count() - active_generations.count(include_external = False)
-    return other_inference_request_count(current_request_counted = False) - external
+    running = other_inference_request_count(current_request_counted = False) - external
+    return running + sum(_chat_runs_starting.values())
 
 
 def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
@@ -481,6 +484,17 @@ class BenchmarkTrafficMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path") or ""
+        if scope.get("method") != "POST" or path.rstrip("/") != CHAT_RUN_PATH:
+            await self._serve(scope, receive, send, path)
+            return
+        # Counted before the lease is read, so a new lease sees this turn or this turn sees the lease.
+        _step(_chat_runs_starting, None, 1)
+        try:
+            await self._serve(scope, receive, send, path)
+        finally:
+            _step(_chat_runs_starting, None, -1)
+
+    async def _serve(self, scope, receive, send, path):
         if (
             scope.get("type") == "http"
             and scope.get("method") == "POST"
