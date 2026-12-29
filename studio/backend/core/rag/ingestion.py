@@ -666,7 +666,9 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
     if not embeddings.media_embedding_possible(model_name):
         endpoint = captioner.vision_endpoint()
         if endpoint is None:
-            raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE)
+            raise media.MediaEmbeddingUnsupported(
+                captioner.out_of_tokens() or media.NO_MEDIA_PATH_MESSAGE
+            )
     items = media.items(stored_path, label)
     _progress(conn, job_id, "embedding", 0.3)
 
@@ -681,7 +683,9 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
             if endpoint is None:
                 if str(exc) != media.UNSUPPORTED_MESSAGE:
                     raise
-                raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
+                raise media.MediaEmbeddingUnsupported(
+                    captioner.out_of_tokens() or media.NO_MEDIA_PATH_MESSAGE
+                ) from None
     if endpoint is not None:
         with _vision_turns.turn(scope):
             # The model can have been switched during the wait.
@@ -689,7 +693,7 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
             described = [_described(item, endpoint) for item in items]
         # The description is the only content indexed here, so none at all fails the job for a retry.
         if items and described == [item.text for item in items]:
-            raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
+            raise RuntimeError(captioner.out_of_tokens() or media.DESCRIBE_FAILED_MESSAGE)
         items = [
             media.MediaItem(item.kind, text, item.jpeg) for item, text in zip(items, described)
         ]
@@ -761,7 +765,9 @@ def _run(
                 if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                     conn.rollback()
                     raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-                raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
+                raise pdf_ocr.unreadable_pages_error(
+                    scanned_pages - covered, captioner.out_of_tokens()
+                )
             if _abort_if_document_deleted(conn, job_id, document_id):
                 return
             conn.rollback()
@@ -829,7 +835,7 @@ def _run(
             if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                 conn.rollback()
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-            raise pdf_ocr.unreadable_pages_error(unread)
+            raise pdf_ocr.unreadable_pages_error(unread, captioner.out_of_tokens())
         store.set_document_unread_pages(
             conn, document_id, unread, tried = _scan_readers(ocr_on, caption_on)
         )

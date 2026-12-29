@@ -535,6 +535,37 @@ def test_the_status_route_model_carries_the_replicas_block(monkeypatch, tmp_path
     assert DiffusionStatusResponse(**b.status()).replicas["cards"][1]["card"] == "cuda:1"
 
 
+def test_a_new_load_is_worth_it_once_a_lost_second_server_could_start(monkeypatch, tmp_path):
+    room = [100_000]
+    b, rig = _auto_load(monkeypatch, tmp_path, host_room = lambda: room[0])
+    pool = b._replicas
+    assert pool.lost_a_server() is False
+    room[0] = 1_000
+    _two_renders_on_one_card(b, rig)
+    assert b.status()["replicas"]["cards"][1]["status"] == "refused"
+    assert pool.lost_a_server() is False
+    room[0] = 100_000
+    assert pool.lost_a_server() is True
+    pool.lanes[0].status = "ready"
+    pool.lanes[0].server = types.SimpleNamespace(is_alive = lambda: True)
+    assert pool.lost_a_server() is False
+    pool.lanes[0].server = types.SimpleNamespace(is_alive = lambda: False)
+    assert pool.lost_a_server() is True
+    pool.lanes[0].server = None
+    b.unload()
+    assert pool.lost_a_server() is False
+
+
+def _two_renders_on_one_card(b, rig):
+    first = _start(b, "a")
+    rig.wait(lambda: len(rig.entered) == 1)
+    second = _start(b, "b")
+    rig.wait(lambda: b.status()["replicas"]["cards"][1]["status"] != "spawning")
+    rig.gate.release(2)
+    first.join(5), second.join(5)
+    assert first.error is None and second.error is None
+
+
 def _two_renders(b, rig):
     first = _start(b, "a")
     rig.wait(lambda: len(rig.entered) == 1)

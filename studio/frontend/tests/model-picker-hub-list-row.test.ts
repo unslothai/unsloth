@@ -94,6 +94,7 @@ function rowIn(list: (typeof LISTS)[number], id: string, over = {}) {
     expanderGpuGb: 24,
     expanderSystemGpuGb: 48,
     mediaGpuGb: () => undefined,
+    rowNote: undefined,
     focusFirstChildOption: () => true,
     ...over,
   });
@@ -129,6 +130,15 @@ test("a row is judged by the card it loads on in all three lists", () => {
     const { props } = rowIn(list, "org/model-GGUF", { mediaGpuGb: () => 12 })
       .children[0];
     assert.equal(props.gpuGb, 12, list);
+  }
+});
+
+test("the page's own note on a model stands in all three lists", () => {
+  for (const list of LISTS) {
+    const rowNote = (id: string) => `Note on ${id}`;
+    const { props } = rowIn(list, "org/model-GGUF", { rowNote }).children[0];
+    assert.equal(props.note, "Note on org/model-GGUF", list);
+    assert.equal(rowIn(list, "org/model-GGUF").children[0].props.note, undefined);
   }
 });
 

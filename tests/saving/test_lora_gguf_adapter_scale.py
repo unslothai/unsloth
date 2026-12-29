@@ -120,7 +120,8 @@ def _config(folder):
 def test_converter_input_applies_to_the_original_base(tmp_path, monkeypatch, config_kwargs):
     model, original = _trained_model(tmp_path, **config_kwargs)
     trained = copy.deepcopy(model).merge_and_unload().state_dict()
-    save_before = model.save_pretrained
+    # The model's own attributes: a first export in a process may still patch PeftModel itself.
+    own_before = dict(vars(model))
 
     out, converter_input = _export(model, tmp_path, monkeypatch)
 
@@ -137,7 +138,9 @@ def test_converter_input_applies_to_the_original_base(tmp_path, monkeypatch, con
     assert (native["r"], native["lora_alpha"]) == (R, 8)
     assert native.get("alpha_pattern", {}) == config_kwargs.get("alpha_pattern", {})
     assert native["use_rslora"] == config_kwargs.get("use_rslora", False)
-    assert model.save_pretrained == save_before
+    own_after = vars(model)
+    for name in ("save_pretrained", "load_adapter", "_unsloth_residual_save"):
+        assert own_after.get(name) is own_before.get(name), name
 
 
 def test_plain_lora_is_handed_over_as_saved(tmp_path, monkeypatch):

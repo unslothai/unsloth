@@ -22,10 +22,12 @@ transformers = pytest.importorskip("transformers")
 from safetensors.torch import save_file
 
 from core.inference import diffusion as diff
+from core.inference import diffusion_cfg_batch as cfg_batch
 from core.inference import diffusion_lora as dl
 from core.inference import diffusion_lora_files as dlf
 from core.inference import diffusion_lora_memory, diffusion_lora_placement
 from core.inference import diffusion_memory as dm
+from core.inference import diffusion_offload_prefetch as prefetch
 
 LOG = logging.getLogger("test")
 PRICE = getattr(diffusion_lora_memory, "price_kept_lora", None)
@@ -41,6 +43,7 @@ LAYERS = {
         "transformer_blocks.0.attn.to_q",
         "single_transformer_blocks.3.attn.to_out",
     ),
+    "krea-2": ("img_in", "transformer_blocks.0.attn.to_q", "transformer_blocks.4.ff.up"),
 }
 
 
@@ -95,6 +98,38 @@ def _pipe(family):
         return diffusers.Flux2KleinPipeline(
             **common, text_encoder = _encoder(), tokenizer = None, transformer = dit
         )
+    if family == "krea-2":
+        dit = diffusers.Krea2Transformer2DModel(
+            in_channels = 16,
+            num_layers = 8,
+            attention_head_dim = 64,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            intermediate_size = 512,
+            timestep_embed_dim = 64,
+            text_hidden_dim = 64,
+            num_text_layers = 2,
+            text_num_attention_heads = 2,
+            text_num_key_value_heads = 2,
+            text_intermediate_size = 128,
+            num_layerwise_text_blocks = 1,
+            num_refiner_text_blocks = 1,
+            axes_dims_rope = (16, 24, 24),
+        ).eval()
+        common["vae"] = diffusers.AutoencoderKLQwenImage(
+            base_dim = 8,
+            z_dim = 4,
+            dim_mult = [1, 1],
+            num_res_blocks = 1,
+            temperal_downsample = [False],
+        )
+        return diffusers.Krea2Pipeline(
+            **common,
+            text_encoder = _encoder(),
+            tokenizer = None,
+            transformer = dit,
+            text_encoder_select_layers = [0, 1],
+        )
     dit = diffusers.ZImageTransformer2DModel(
         in_channels = 16,
         dim = 240,
@@ -108,6 +143,17 @@ def _pipe(family):
     ).eval()
     return diffusers.ZImagePipeline(
         **common, text_encoder = _encoder(), tokenizer = None, transformer = dit
+    )
+
+
+def _krea_step(latents, text, t):
+    ids = torch.zeros(text.shape[1] + latents.shape[1], 3)
+    ids[text.shape[1] :, 1] = torch.arange(latents.shape[1])
+    return dict(
+        hidden_states = latents,
+        encoder_hidden_states = text,
+        timestep = torch.tensor([t]),
+        position_ids = ids,
     )
 
 
@@ -131,6 +177,8 @@ def _run(dit, family):
             img_ids = torch.zeros(1, 16, 4),
             txt_ids = torch.zeros(1, 6, 4),
         )
+    elif family == "krea-2":
+        inputs = _krea_step(r(1, 16, 16), r(1, 6, 2, 64), 0.5)
     else:
         inputs = dict(x = [r(16, 1, 8, 8)], t = torch.tensor([0.5]), cap_feats = [r(5, 256)])
     with torch.no_grad():
@@ -416,12 +464,114 @@ def test_a_lokr_reserves_room_for_a_forward_nobody_priced(rig, monkeypatch):
     assert torch.equal(_run(rig.dit, rig.family), bare)
 
 
-def test_too_few_resident_blocks_stream_the_lora_as_before(rig, monkeypatch):
+def test_a_lora_without_room_streams_in_the_blocks_it_belongs_to(rig, monkeypatch):
     _forward_takes(monkeypatch, 100_000)
-    bare = _run(rig.dit, rig.family)
-    assert torch.equal(rig.apply([("a", 1.0)]), rig.expected([("a", 1.0)]))
-    assert not _resident(rig.dit)
+    from diffusers.hooks import group_offloading as go
+
+    monkeypatch.setattr(go, "_apply_group_offloading", lambda *_a: pytest.fail("hooks rebuilt"))
+    ahead = prefetch.GroupPrefetcher(rig.dit, dm._offload_groups(rig.dit), "cpu", 2)
+    monkeypatch.setitem(vars(rig.dit), prefetch.PREFETCHER_ATTR, ahead)
+    window, sizes = ahead.window, dict(ahead.nbytes)
+    bare, blocks, ram = _run(rig.dit, rig.family), _resident(rig.dit), _in_ram(rig.pipe)
+    groups = _groups(rig.dit), _groups(rig.encoder)
+    for loras in ([("a", 1.0)], [("a", 0.3)], [("a", 0.5), ("b", 1.0)], [("b", 1.0)]):
+        assert torch.equal(rig.apply(loras), rig.expected(loras)), loras
+        assert not _resident(rig.dit) and _in_ram(rig.pipe)[1] > ram[1]
+        embedder = LAYERS[rig.family][0] + ".lora_"
+        added = {n: p.nbytes for n, p in rig.dit.named_parameters() if ".lora_" in n}
+        added = sum(size for n, size in added.items() if not n.startswith(embedder))
+        assert sum(ahead.nbytes.values()) == sum(sizes.values()) + added
+        assert window < ahead.window <= window + 3 * added
     assert torch.equal(rig.apply([]), bare)
+    assert (_groups(rig.dit), _groups(rig.encoder)) == groups
+    assert _resident(rig.dit) == blocks and _in_ram(rig.pipe) == ram
+    assert (ahead.window, ahead.nbytes) == (window, sizes)
+
+
+def test_blocks_come_back_after_a_larger_lora_replaced_one_that_streamed(rig, monkeypatch):
+    _forward_takes(monkeypatch, 100_000)
+    bare, blocks = _run(rig.dit, rig.family), _resident(rig.dit)
+    name = LAYERS[rig.family][1]
+    layer, g = rig.dit.get_submodule(name), torch.Generator().manual_seed(1)
+    rank = (6 << 20) // (4 * (layer.in_features + layer.out_features))
+    a, b = (
+        torch.randn(*shape, generator = g) * 0.01
+        for shape in ((rank, layer.in_features), (layer.out_features, rank))
+    )
+    save_file(
+        {f"transformer.{name}.lora_A.weight": a, f"transformer.{name}.lora_B.weight": b},
+        rig.path / "large.safetensors",
+    )
+    for loras in ([("a", 1.0)], [("large", 1.0)]):
+        assert torch.equal(rig.apply(loras), rig.expected(loras)), loras
+    assert torch.equal(rig.apply([]), bare)
+    assert _resident(rig.dit) == blocks
+
+
+def test_a_lokr_strength_set_before_the_first_step_reaches_the_streamed_copy(rig, monkeypatch):
+    _forward_takes(monkeypatch, 100_000)
+    # pinning copies: the block then uploads another tensor than the one the layer held
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda _t: True)
+    monkeypatch.setattr(prefetch, "_pin_or_pageable", lambda t: t.clone())
+    bare = _run(rig.dit, rig.family)
+    layer = rig.dit.get_submodule(LAYERS[rig.family][1])
+    w1, w2 = torch.ones(4, 4), torch.ones(layer.out_features // 4, layer.in_features // 4)
+    with diffusion_lora_placement.keep_placement(rig.pipe):
+        kron = dlf.KronAdapter(rig.dit, layer, w1, w2, 1.0)
+        rig.pipe.__dict__[dlf.KRON_ATTR] = {"k": [kron]}
+    dlf.set_kron_weights(rig.pipe, {"k": 0.0})
+    assert torch.equal(_run(rig.dit, rig.family), bare)
+    dlf.set_kron_weights(rig.pipe, {"k": 1.0})
+    assert not torch.equal(_run(rig.dit, rig.family), bare)
+    dlf.unload_adapters(rig.pipe)
+    assert torch.equal(_run(rig.dit, rig.family), bare)
+
+
+def _guided(pipe, seed = 3):
+    """Four guided steps, each branch its own call as the pipelines make them."""
+    g = torch.Generator().manual_seed(seed)
+    latents, text = torch.randn(1, 16, 16, generator = g), torch.randn(2, 6, 2, 64, generator = g)
+    with torch.no_grad():
+        for i in range(4):
+            x = latents.clone()
+            yes, no = (
+                pipe.transformer(**_krea_step(x, text[b : b + 1], 1 - i / 4), return_dict = False)[0]
+                for b in (0, 1)
+            )
+            latents = latents - 0.2 * (no + 3 * (yes - no))
+    cfg_batch.end_cfg_batch_render(pipe)
+    return latents
+
+
+@pytest.mark.parametrize("rig", ["krea-2"], indirect = True)
+@pytest.mark.parametrize("why", ["room", "no room", "switched off", "a file that fails"])
+def test_guidance_draws_the_same_picture_after_a_lora_as_before(rig, monkeypatch, why):
+    if why == "no room":
+        _forward_takes(monkeypatch, 100_000)
+    if why in ("switched off", "a file that fails"):
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT", "0")
+    assert cfg_batch.install_cfg_batch(rig.pipe, offload_policy = "group") is None
+    router = cfg_batch.router_for(rig.pipe)
+    steps = lambda: router.stats["batched_steps"] + router.stats["paired_steps"]  # noqa: E731
+    fresh = _guided(rig.pipe)
+    per_picture = steps()
+    assert per_picture
+    if why == "a file that fails":
+        with monkeypatch.context() as m, pytest.raises(ValueError):
+            m.setattr(
+                dlf, "set_adapter_weights", lambda *_a: (_ for _ in ()).throw(ValueError("no"))
+            )
+            rig.apply([("a", 1.0)])
+    else:
+        rig.apply([("a", 1.0)])
+        router.end_render()
+        assert not torch.equal(_guided(rig.pipe), fresh)
+        assert steps() == 2 * per_picture
+        rig.apply([])
+    router.end_render()
+    before = steps()
+    assert torch.equal(_guided(rig.pipe), fresh)
+    assert steps() - before == per_picture
 
 
 def _adapters_in_groups(rig, base):

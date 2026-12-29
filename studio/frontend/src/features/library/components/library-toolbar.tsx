@@ -24,6 +24,7 @@ import {
   Presentation01Icon,
   Search01Icon,
   Upload01Icon,
+  MusicNoteSquare02Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { type TranslationKey, useT } from "@/i18n";
@@ -37,7 +38,7 @@ import type { LibrarySource } from "../api";
 import type { LibraryAudioWorkflow } from "../audio-items";
 import type { LibraryTypeFilter } from "../file-kind";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive } from "../filters";
-import type { LibrarySortKey, LibraryView } from "../settings-store";
+import { type LibrarySortKey, type LibraryView, useLibrarySettingsStore } from "../settings-store";
 import { Tick02Icon } from "@/lib/tick-icon";
 
 const ICON = "size-icon";
@@ -119,6 +120,7 @@ function FilterMenu({
   workflows: readonly LibraryAudioWorkflow[];
 }) {
   const t = useT();
+  const plainArt = useLibrarySettingsStore((state) => state.plainAudioArt);
   const option = (
     { value, icon }: { value: string; icon: IconSvgElement },
     label: string,
@@ -165,6 +167,14 @@ function FilterMenu({
         >
           <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.75} className={ICON} />
           {t("library.toolbar.unfiledOnly")}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuCheckboxItem
+          checked={plainArt}
+          onCheckedChange={(checked) => useLibrarySettingsStore.getState().set({ plainAudioArt: checked === true })}
+          onSelect={(event) => event.preventDefault()}
+        >
+          <HugeiconsIcon icon={MusicNoteSquare02Icon} strokeWidth={1.75} className={ICON} />
+          {t("library.toolbar.simpleAudioIcons")}
         </DropdownMenuCheckboxItem>
         <DropdownMenuSeparator className="mx-3" />
         {showTypes && (

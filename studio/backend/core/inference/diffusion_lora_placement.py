@@ -3,7 +3,8 @@
 
 """Holds back diffusers' rebuild of the offload groups on a LoRA change: it would put every resident block in RAM.
 
-The groups keep the base weights only (``_narrow``), the adapters stay on the card.
+The groups keep the base weights only (``_narrow``), the adapters stay on the card. Without room there they stream
+in the groups of their blocks (``_stream_along``).
 """
 
 from __future__ import annotations
@@ -84,6 +85,81 @@ def _widen(group: Any) -> None:
         group.parameters, group.buffers = group.__dict__.pop("_unsloth_whole_tensors")
 
 
+def _host_copies(group: Any) -> list:
+    from .diffusion_memory import TOP_GROUP_HOST_ATTR
+    maps = (getattr(group, "cpu_param_dict", None), getattr(group, TOP_GROUP_HOST_ATTR, None))
+    return [m for m in maps if isinstance(m, dict) and m]
+
+
+def _streams_along(groups: list) -> bool:
+    """A block still on the card, or with no copies to add to, needs the rebuild."""
+    from .diffusion_offload_prefetch import _group_tensors
+    return all(
+        not getattr(g, "_unsloth_resident", False)
+        and (_host_copies(g) or getattr(g, "stream", None) is None or not _group_tensors(g))
+        for g in groups
+    )
+
+
+def _stream_along(module: Any, groups: list, base: dict, new: list) -> None:
+    """The adapters move with the block they belong to, so the block's own copies and prefetch stay."""
+    from .diffusion_offload_prefetch import _BG_PIN_ATTR, _group_tensors, _pin_or_pageable
+
+    outside = {id(t): t for t in new}
+    for group in groups:
+        _widen(group)
+        pinner = getattr(group, _BG_PIN_ATTR, None)
+        if pinner is not None:
+            pinner.wait(group)
+        copies = _host_copies(group)
+        for t in _group_tensors(group):
+            if id(t) in base:
+                continue
+            outside.pop(id(t), None)
+            t.data = t.data.to(group.offload_device)
+            for copy in copies:
+                if next(iter(copy.values())).is_pinned():
+                    t.data = _pin_or_pageable(t.data)
+                copy[t] = (
+                    t.data
+                )  # the same memory: a LoKr strength is written into the layer's tensor
+    # an embedder's group holds the layer the adapter now wraps, not the adapter: a few MiB, they stay on the card
+    for t in outside.values():
+        t.data = t.data.to(groups[0].onload_device)
+    _resize_prefetch(module)
+
+
+def _forget_adapters(module: Any, groups: list, base: dict) -> None:
+    for group in groups:
+        for copy in _host_copies(group):
+            for t in [t for t in copy if id(t) not in base]:
+                del copy[t]
+        _narrow(group, base)  # a restore must not price and move the adapters that came since
+    _resize_prefetch(module)
+
+
+def _resize_prefetch(module: Any) -> None:
+    from .diffusion_offload_prefetch import (
+        _group_nbytes,
+        bump_placement_epoch,
+        module_prefetcher,
+    )
+
+    pf = module_prefetcher(module)
+    if pf is None:
+        return
+    nbytes = {gid: _group_nbytes(g) for gid, g in pf.by_id.items()}
+    if nbytes == pf.nbytes:
+        return
+    grown = max(nbytes.values()) - max(pf.nbytes.values())
+    pf.nbytes = nbytes
+    pf.window += (pf.depth + 1) * grown
+    if hasattr(pf, "_unsloth_base_window"):
+        pf._unsloth_base_window += (pf._unsloth_base_depth + 1) * grown
+    pf.disable_slots()  # carved for the tensors a block had before
+    bump_placement_epoch()
+
+
 def _dora_under_a_block_hook(module: Any, groups: list) -> bool:
     """DoRA reads the base weight outside the base layer's forward, where a hook on that layer has it off the card."""
     leaders = {id(g.offload_leader) for g in groups}
@@ -150,6 +226,9 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any, request: dict) -
         new = [t for t in _tensors(module) if id(t) not in state["base"]]
         if new:
             added[key] = new
+    for key in state.pop("along", ()):
+        if key in streamed:
+            _forget_adapters(*streamed[key], state["base"])
     restore = state.pop("restore", None)
     # groups diffusers built around an adapter hold its copies until they are built again
     again = state.pop("stock", ())
@@ -170,7 +249,13 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any, request: dict) -
             for group in streamed[key][1]:
                 _narrow(group, state["base"])
         if moves and not _make_room(pipe, state, moves, request):
-            by_stock = list(streamed)
+            along = moves.keys() & streamed.keys()
+            if all(_streams_along(streamed[key][1]) for key in along):
+                for key in along:
+                    _stream_along(*streamed[key], state["base"], moves[key])
+                state["along"] = along
+            else:
+                by_stock = list(streamed)
         else:
             for key in moves.keys() & streamed.keys():
                 for t in moves[key]:

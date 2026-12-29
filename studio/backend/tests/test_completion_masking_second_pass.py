@@ -128,3 +128,22 @@ def test_unusual_datasets_are_read_row_by_row():
         rows.select([2, 1, 0]), lambda ids, starts: seen.append((*ids.tolist(), *starts.tolist()))
     )
     assert seen == [(3, 1, 2, 0, 0, 1)]
+
+
+def test_a_corrected_row_keeps_targets_that_differ_from_its_input(monkeypatch):
+    """gpt-oss reads <|end|> after an earlier answer and is trained to write <|return|> there."""
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    tokenizer = _chatml_tokenizer()
+    end, stop = tokenizer.convert_tokens_to_ids("<|im_end|>"), tokenizer("~")["input_ids"][-1]
+    original = zoo.train_on_responses_only
+
+    def masker(*args, **kwargs):
+        mask = original(*args, **kwargs)
+        swap = lambda row: [stop if label == end else label for label in row]
+        return lambda batch: {"labels": [swap(row) for row in mask(batch)["labels"]]}
+
+    monkeypatch.setattr(zoo, "train_on_responses_only", masker)
+    rows, passes = _masked(tokenizer, [CLEAN, QUOTED], monkeypatch, quick = True)
+    assert passes == ["_ignore_forged_markers"]
+    for labels in rows["labels"]:
+        assert stop in labels and end not in labels

@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const REMOTE_HISTORY_POLL_MS = 4_000;
+/** The server answers 400 above this many ids (`_REVISION_THREADS_MAX`). */
+const REVISION_IDS_PER_REQUEST = 50;
 
 export type RemoteHistoryRevision = {
   revision: number;
@@ -54,6 +56,29 @@ function advance(steps: OwnSteps | undefined, from: number): number {
   return at;
 }
 
+async function fetchRevisions(
+  fetchRevision: RemoteHistorySyncDeps["fetchRevision"],
+  ids: readonly string[],
+): Promise<RemoteHistoryRevision | null> {
+  const requests: ReturnType<typeof fetchRevision>[] = [];
+  let at = 0;
+  do {
+    requests.push(fetchRevision(ids.slice(at, at + REVISION_IDS_PER_REQUEST)));
+    at += REVISION_IDS_PER_REQUEST;
+  } while (at < ids.length);
+  // No prototype: a chat id may be "__proto__".
+  const merged: RemoteHistoryRevision = {
+    revision: 0,
+    threads: Object.create(null),
+  };
+  for (const part of await Promise.all(requests)) {
+    if (part === null) return null;
+    merged.revision = Math.max(merged.revision, part.revision);
+    Object.assign(merged.threads, part.threads);
+  }
+  return merged;
+}
+
 export function createRemoteHistorySync(
   deps: RemoteHistorySyncDeps,
 ): RemoteHistorySync {
@@ -85,7 +110,7 @@ export function createRemoteHistorySync(
     const writesAtSend = ownWrites;
     let result: RemoteHistoryRevision | null;
     try {
-      result = await deps.fetchRevision([...ids]);
+      result = await fetchRevisions(deps.fetchRevision, [...ids]);
     } catch {
       return;
     }

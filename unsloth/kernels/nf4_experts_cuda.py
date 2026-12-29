@@ -373,10 +373,10 @@ class _Arguments:
         with _LOCK:
             for slot, value in zip(self.slots, values):
                 slot.value = value
-            code = self.launch(
-                self.function, x, y, 1, self.threads, 1, 1, 0, stream, self.pointers, None
-            )
-        C.check(code, "cuLaunchKernel")
+            arguments = (self.function, x, y, 1, self.threads, 1, 1, 0, stream, self.pointers, None)
+            code = self.launch(*arguments)
+            if code:
+                C.launch_failed(code, self.launch, arguments)
 
 
 _MAIN = [ctypes.c_void_p] * 13 + [ctypes.c_float] * 3 + [ctypes.c_longlong] * 4 + [ctypes.c_int] * 8

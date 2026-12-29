@@ -96,9 +96,20 @@ def _chat_template_kwargs() -> dict:
     }
 
 
-def get_tokenizer_chat_template(tokenizer, model_name):
+def _import_chat_template():
+    from utils.security.dataset_media import restore_after_unsloth_import
+
     try:
         from unsloth.chat_templates import get_chat_template
+
+        return get_chat_template
+    finally:
+        restore_after_unsloth_import()
+
+
+def get_tokenizer_chat_template(tokenizer, model_name):
+    try:
+        get_chat_template = _import_chat_template()
     except ImportError:
         return tokenizer
 
@@ -149,7 +160,7 @@ def get_training_chat_template(tokenizer, model_name, final_format):
     if final_format != "alpaca":
         return tokenizer
     try:
-        from unsloth.chat_templates import get_chat_template
+        get_chat_template = _import_chat_template()
         tokenizer = get_chat_template(
             tokenizer,
             chat_template = "alpaca",

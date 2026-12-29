@@ -15,6 +15,7 @@ UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 SRC = open(UTILS, encoding = "utf-8").read()
 NAMES = (
     "_kept_decoded_bytes",
+    "_within_host_ram",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",

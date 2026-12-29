@@ -59,6 +59,8 @@ import base64 as _b64
 from io import BytesIO as _BytesIO
 from types import SimpleNamespace
 
+from ._loop_probe import LoopProbe
+
 
 def _chunk(finish_reason = None, **delta):
     """One OpenAI streaming chunk carrying ``delta`` on its single choice."""
@@ -2212,25 +2214,25 @@ class TestAnthropicToolNonStreaming:
     def test_complete_response_build_keeps_event_loop_responsive(self, helper, event):
         loop_thread = threading.current_thread()
         generator_threads = []
+        probe = LoopProbe()
 
         def _run_gen():
             generator_threads.append(threading.current_thread())
-            time.sleep(0.08)
+            probe.block()
             yield event
 
         async def _run():
             task = asyncio.create_task(helper(_connected_request(), _run_gen, "msg_1", "m"))
-            await asyncio.sleep(0)
-            heartbeat_ticks = 0
-            while not task.done():
-                heartbeat_ticks += 1
-                await asyncio.sleep(0.005)
-            return await task, heartbeat_ticks
+            ticker = asyncio.create_task(probe.tick())
+            try:
+                return await task
+            finally:
+                ticker.cancel()
 
-        response, heartbeat_ticks = asyncio.run(_run())
+        response = asyncio.run(_run())
 
         assert response.status_code == 200
-        assert heartbeat_ticks > 0
+        assert probe.loop_stayed_free
         assert len(generator_threads) == 1
         assert generator_threads[0] is not loop_thread
 
@@ -2238,11 +2240,12 @@ class TestAnthropicToolNonStreaming:
         import routes.inference as inf_mod
 
         reduction_threads = []
+        probe = LoopProbe()
         real_strip = inf_mod._strip_tool_xml_for_display
 
         def _slow_strip(*args, **kwargs):
             reduction_threads.append(threading.current_thread())
-            time.sleep(0.08)
+            probe.block()
             return real_strip(*args, **kwargs)
 
         monkeypatch.setattr(inf_mod, "_strip_tool_xml_for_display", _slow_strip)
@@ -2255,17 +2258,16 @@ class TestAnthropicToolNonStreaming:
             task = asyncio.create_task(
                 _anthropic_tool_non_streaming(_connected_request(), _run_gen, "msg_1", "m")
             )
-            await asyncio.sleep(0)
-            heartbeat_ticks = 0
-            while not task.done():
-                heartbeat_ticks += 1
-                await asyncio.sleep(0.005)
-            return await task, heartbeat_ticks
+            ticker = asyncio.create_task(probe.tick())
+            try:
+                return await task
+            finally:
+                ticker.cancel()
 
-        response, heartbeat_ticks = asyncio.run(_run())
+        response = asyncio.run(_run())
 
         assert response.status_code == 200
-        assert heartbeat_ticks > 0
+        assert probe.loop_stayed_free
         assert len(reduction_threads) == 1
         assert reduction_threads[0] is not threading.current_thread()
         assert reduction_threads[0].daemon is True

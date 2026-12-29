@@ -77,13 +77,15 @@ def test_the_original_edit_checkpoint_keeps_one_image(fake_runtime, tmp_path):
 def test_status_advertises_the_multi_image_edit(qwen_edit):
     c = qwen_edit.status()["conditioning"]
     assert c["max_condition_images"] == 3 and c["multi_image_edit"] is True
-    assert c["unified_edit"] is False and c["localized_edit_modes"] == []
+    assert c["unified_edit"] is True and c["localized_edit_modes"] == []
 
 
 def test_extra_images_reach_the_pipeline_in_request_order(qwen_edit):
     pipe = qwen_edit._state.pipe
     qwen_edit.generate(
         prompt = "the person in image 1 holds the cup from image 2 in the room of image 3",
+        width = None,
+        height = None,
         steps = 4,
         guidance = 4.0,
         seed = 1,
@@ -93,11 +95,7 @@ def test_extra_images_reach_the_pipeline_in_request_order(qwen_edit):
     images = pipe.last_kwargs["image"]
     assert isinstance(images, list) and len(images) == 3
     assert [img.getpixel((0, 0)) for img in images] == COLORS
-    # The output takes the source's size, not the last image's.
-    assert (pipe.last_kwargs.get("width"), pipe.last_kwargs.get("height")) in (
-        (64, 48),
-        (None, None),
-    )
+    assert (pipe.last_kwargs["width"], pipe.last_kwargs["height"]) == (1184, 896)
 
 
 def test_a_single_image_edit_still_passes_the_bare_image(qwen_edit):

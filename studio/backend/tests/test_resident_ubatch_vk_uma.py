@@ -360,6 +360,39 @@ def test_windows_vulkan_strix_halo_at_1m_steps_to_1024(tmp_path, _host, _inkling
     ), _inkling_log
 
 
+@pytest.mark.parametrize(
+    "ctx, env, ubatch",
+    [
+        (262_144, {}, ["1024"]),
+        (524_288, {}, []),
+        (1_048_576, {}, []),
+        (1_048_576, {_ENV: "1"}, ["1024"]),
+        (1_048_576, {"UNSLOTH_INKLING_UBATCH": "1"}, ["1024"]),
+        (1_048_576, {"UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES": "0"}, ["1024"]),
+    ],
+)
+def test_strix_halo_inkling_keeps_512_where_1024_only_costs_memory(
+    tmp_path, _host, _inkling_log, ctx, env, ubatch
+):
+    _strix_win(_host)
+    for name, value in env.items():
+        _host.setenv(name, value)
+    _b, cmd = _inkling_launch(tmp_path, n_ctx = ctx, context_length = 1_048_576, kv_per_cell = 8)
+
+    assert _ubatch_values(cmd) == ubatch, (cmd, _inkling_log)
+    assert _ctx(cmd) == ctx
+
+
+def test_hip_large_apu_inkling_keeps_1024_at_1m(tmp_path, _host, _inkling_log):
+    _as(_host, apu = True)
+    _host.setattr(
+        llama_cpp_module.LlamaCppBackend, "_rocm_large_apu_gpu_ids", staticmethod(lambda: {0})
+    )
+    _b, cmd = _inkling_launch(tmp_path, n_ctx = 1_048_576, context_length = 1_048_576, kv_per_cell = 8)
+
+    assert _ubatch_values(cmd) == ["1024"], (cmd, _inkling_log)
+
+
 def test_windows_vulkan_desktop_igpu_is_unchanged_by_the_switch(tmp_path, _host, _inkling_log):
     _strix_win(_host, name = "AMD Radeon(TM) 780M Graphics")
     _host.setenv(_ENV, "1")

@@ -142,12 +142,12 @@ export function catalogModelOption(row: AudioCatalogRow): ModelOption & {
 }
 
 const WORKFLOW_LABELS: Readonly<Record<string, string>> = {
-  speak: "Text to Speech",
-  clone: "Clone",
-  edit: "Edit",
-  convert: "Convert",
+  speak: "Speech",
+  clone: "Copied voice",
+  edit: "Edit words",
+  convert: "Change voice",
   music: "Music",
-  separate: "Separate",
+  separate: "Clean & split",
   transcribe: "Transcribe",
 };
 

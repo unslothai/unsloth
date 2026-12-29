@@ -287,9 +287,9 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
     return list(layers.values())
 
 
-def _host_room(layers: list) -> bool:
+def _host_room(layers: list, share: int = 1) -> bool:
     nbytes = sum(
-        t.numel() * t.element_size()
+        t.numel() * t.element_size() // share
         for e in layers
         for t in _tensors(e.module.weight, _weight_kind(e.module.weight)).values()
     )
@@ -415,6 +415,7 @@ def merge(
         _restore([e for e in layers if e.backup])
         for entry in layers:
             entry.backup = {}
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "diffusion.lora_merge: merge failed, keeping the adapter layers: %s", exc
@@ -586,9 +587,28 @@ def _original(entry: _Layer, device: Any) -> bool:
     if kind != "fp8":
         return True
     # a row shifted for short sums can have lost its lowest bits
-    from .diffusion_fp8_triton_gemm import _known
+    from .diffusion_fp8_triton_gemm import _ACC16_K, _known
+    from .diffusion_fp8_unit_scale import _STATE as unit_scale
 
-    return not _known(live)
+    known = _known(live)
+    if known is None and live.device.index in (unit_scale.get("triton_acc16") or ()):
+        # placement shifted it here; since then it was moved, or a shift of it failed
+        return bool(live.shape[1] % _ACC16_K)
+    return not known
+
+
+def unmerged_weights(pipe: Any) -> set:
+    """ids of fp8 weights to keep lost codes for; none if RAM is short (losses: 5-6% of FLUX, Qwen-Image files)."""
+    state = getattr(pipe, _MERGED_ATTR, None)
+    if state is None:
+        return set()
+    merged_now = {id(e.module) for e in state["layers"]}
+    free = [
+        _Layer(m, 0, "")
+        for m in state["linears"].values()
+        if id(m) not in merged_now and _weight_kind(m.weight) == "fp8"
+    ]
+    return {id(e.module.weight) for e in free} if free and _host_room(free, 8) else set()
 
 
 def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
@@ -600,12 +620,13 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
         return False
     from . import diffusion_lora_changes as lora_changes
     from . import diffusion_lora_files as lora_files
+    from .diffusion_fp8_triton_gemm import can_unshift, forget_lost, shift_back_, unshift_
     from .diffusion_memory import _offload_groups
 
     # a large request gave them hooks, which a new adapter would take off and put back
     if any(map(_offload_groups, denoisers)):
         return False
-    old, device, layers = state["layers"], _live_device(state), []
+    old, device, layers, back = state["layers"], _live_device(state), [], []
     # the old set's norm and bias changes leave with it, and come back when the new set fails
     lora_changes.set_weights(pipe, {})
     changes = pipe.__dict__.pop(lora_changes._STATE_ATTR, None)
@@ -617,7 +638,9 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
         layers = plan(pipe, denoisers) or []
         backups = {id(e.module): e.backup for e in old}
         added = [e for e in layers if id(e.module) not in backups]
-        if not layers or not all(_original(e, device) for e in added):
+        if not layers or not all(
+            can_unshift(e.module.weight) or _original(e, device) for e in added
+        ):
             raise LoraMergeError(
                 "these adapters need layers whose original weights are not at hand"
             )
@@ -628,6 +651,9 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
         for entry in layers:
             entry.backup = backups.get(id(entry.module)) or {}
             if not entry.backup:
+                if can_unshift(entry.module.weight):
+                    back.append(entry)
+                    unshift_(entry.module.weight)
                 _back_up(entry)
         _apply(layers, weights, device, _live(layers, weights))
         lora_changes.set_weights(pipe, weights)
@@ -649,6 +675,9 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
                 parent = denoisers[i].get_submodule(parent)
                 if getattr(parent, leaf) is not module:
                     setattr(parent, leaf, module)
+            for entry in back:
+                if not entry.backup:
+                    shift_back_(entry.module.weight)
             _restore([e for e in layers if e.backup])
             if changes:
                 pipe.__dict__[lora_changes._STATE_ATTR] = changes
@@ -662,6 +691,8 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
                 state["weights"] = {}
                 lora_changes.set_weights(pipe, {})
         raise
+    for entry in back:
+        forget_lost(entry.module.weight)
     state.update(layers = layers, weights = dict(weights), device = device)
     return True
 

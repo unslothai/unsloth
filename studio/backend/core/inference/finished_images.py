@@ -19,6 +19,9 @@ _CURRENT: contextvars.ContextVar[Optional["FinishedImages"]] = contextvars.Conte
     "finished_images", default = None
 )
 _running: list["FinishedImages"] = []
+_SAVED_IDS: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "finished_image_ids", default = None
+)
 
 
 class FinishedImages:
@@ -67,6 +70,18 @@ class FinishedImages:
     def wait(self) -> None:
         for future in self._pending:
             future.result()
+        ids = _SAVED_IDS.get()
+        if ids is not None:
+            ids[:] = [self.records[index]["id"] for index in sorted(self.records)]
+
+
+@contextmanager
+def ids_kept_in(ids: list[str]) -> Iterator[None]:
+    token = _SAVED_IDS.set(ids)
+    try:
+        yield
+    finally:
+        _SAVED_IDS.reset(token)
 
 
 @contextmanager

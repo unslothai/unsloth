@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { audioWorkflowTab } from "./workflows";
 import {
   useCallback,
   useEffect,
@@ -15,22 +14,8 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ArchiveIcon,
   Download01Icon,
-  ClosedCaptionIcon,
-  MoreVerticalIcon,
+  MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
-import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import {
-  CLIPS_HEADER_LINK,
-  CLIPS_LIST,
-  CLIP_ROW,
-  CLIP_ROW_DURATION,
-  CLIP_ROW_ICON,
-  CLIP_ROW_MENU,
-  CLIP_ROW_SELECT,
-  CLIP_ROW_TILE,
-  ClipsCard,
-  ClipsCardEmpty,
-} from "./components/clips-card";
 import { Copy01Icon } from "@/lib/copy-icon";
 import {
   AlertDialog,
@@ -42,18 +27,22 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LoadFailed, SmallButton } from "./simple/look";
+import { SimpleTranscripts } from "./simple/transcript-list";
 import { downloadTranscript } from "./transcript-download";
 import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
-import { cn } from "@/lib/utils";
+import { offerUndoDelete } from "@/lib/undoable-delete";
 import { archiveTranscript, deleteTranscript, listTranscripts } from "./api";
 import {
   type ClipSendHandlers,
@@ -67,35 +56,40 @@ import {
   toTxt,
   transcriptExportFromRecord,
 } from "./transcript-export";
-import {
-  type TranscriptSource,
-  formatTimestamp,
-} from "./transcript-model";
+import { useCreateView } from "@/features/create/create-store";
+import { useSimpleFilter } from "./simple/filter";
+import type { TranscriptSource } from "./transcript-model";
 import type { TranscriptRecord } from "./transcript-stream";
+
+const FORMAT_LABELS: Record<TranscriptExportFormat, [name: string, kind: string]> = {
+  srt: ["Subtitles", ".srt"],
+  docx: ["Word", ".docx"],
+  pdf: ["PDF", ".pdf"],
+  txt: ["Plain text", ".txt"],
+  vtt: ["Web subtitles", ".vtt"],
+  json: ["Data", ".json"],
+};
 
 export function TranscriptExportItems({
   timed,
-  label,
   onExport,
 }: {
   timed: boolean;
-  label: (format: TranscriptExportFormat) => ReactNode;
   onExport: (format: TranscriptExportFormat) => void;
 }) {
   return TRANSCRIPT_EXPORT_FORMATS.map((format) => {
     const blocked = !timed && (format === "srt" || format === "vtt");
+    const [name, kind] = FORMAT_LABELS[format];
     return (
       <DropdownMenuItem
         key={format}
         disabled={blocked}
         onClick={() => onExport(format)}
       >
-        {label(format)}
-        {blocked ? (
-          <span className="ml-auto pl-3 text-ui-11p5 text-muted-foreground">
-            Needs timestamps
-          </span>
-        ) : null}
+        {name}
+        <span className="ml-auto pl-3 text-ui-11p5 text-muted-foreground">
+          {blocked ? "Needs times" : kind}
+        </span>
       </DropdownMenuItem>
     );
   });
@@ -152,23 +146,11 @@ async function copyRecord(
   else toast.error("Could not copy transcript.");
 }
 
-function recordBadge(record: TranscriptRecord): string | null {
-  const speakers = record.speakers?.length ?? 0;
-  if (speakers > 0)
-    return speakers === 1 ? "1 speaker" : `${speakers} speakers`;
-  return (record.segment_count ?? 0) > 0 ? "Timestamps" : null;
-}
-
 export type TranscriptSendHandlers = (transcript: {
   text: string;
   source?: TranscriptSource | null;
   duration: number | null;
 }) => ClipSendHandlers;
-
-const ROW_MENU_TRIGGER =
-  "size-6 rounded-full text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 any-pointer-coarse:opacity-100";
-const TOP_MENU_TRIGGER =
-  "size-[calc(32px*var(--ui-space-scale,1))] shrink-0 rounded-full text-muted-foreground hover:text-foreground";
 
 export function TranscriptGallery({
   active,
@@ -177,15 +159,13 @@ export function TranscriptGallery({
   onSelect,
   onDelete,
   canSelect,
-  autoSelect,
   sendHandlersFor,
   top,
-  emptyText,
+  listed = true,
 }: {
   top: (currentMenu: ReactNode) => ReactNode;
-  emptyText: string;
+  listed?: boolean;
   active: boolean;
-  autoSelect: boolean;
   currentId: string | null;
   latest: TranscriptRecord | null;
   onSelect: (record: TranscriptRecord) => void;
@@ -194,40 +174,52 @@ export function TranscriptGallery({
   sendHandlersFor: TranscriptSendHandlers;
 }) {
   const [records, setRecords] = useState<TranscriptRecord[]>([]);
-  const [archived, setArchived] = useState(false);
+  const archived = useSimpleFilter((state) => state.archived);
+  const sort = useCreateView((state) => state.sorts.audio);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [copyLoad, setCopyLoad] = useState<CopyLoad | null>(null);
+  const [archivedIds, setArchivedIds] = useState<readonly string[]>([]);
+  const [menuOf, setMenuOf] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState<readonly string[]>([]);
+  const query = useCreateView((state) => state.query);
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(query.trim()), query ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [query]);
   const generation = useRef(0);
   const loadingRef = useRef(false);
   const currentIdRef = useRef(currentId);
-  const selectionRef = useRef({ autoSelect, onSelect, onDelete });
+  const selectionRef = useRef({ onDelete });
   useLayoutEffect(() => {
     currentIdRef.current = currentId;
-    selectionRef.current = { autoSelect, onSelect, onDelete };
-  }, [currentId, autoSelect, onSelect, onDelete]);
+    selectionRef.current = { onDelete };
+  }, [currentId, onDelete]);
   const refresh = useCallback(() => {
     const ticket = ++generation.current;
     loadingRef.current = true;
-    return listTranscripts(archived)
+    return listTranscripts(archived, null, search, sort)
       .then((page) => {
         if (ticket !== generation.current) return;
         setRecords(page.transcripts);
         setCursor(page.next_cursor);
-        if (
-          selectionRef.current.autoSelect &&
-          !currentIdRef.current &&
-          page.transcripts[0]
-        ) {
-          selectionRef.current.onSelect(page.transcripts[0]);
-        }
+        setFailed(false);
+        if (page.transcripts.length > 0) setArchivedIds([]);
+        else if (!(archived || search))
+          void listTranscripts(true).then(
+            (kept) => setArchivedIds(kept.transcripts.map(({ id }) => id)),
+            () => undefined,
+          );
       })
       .catch((error: unknown) => {
         if (ticket !== generation.current) return;
         // Rows and cursor belong to the view just left; keeping them mislabels and mispages.
         setRecords([]);
         setCursor(null);
+        setFailed(true);
         toast.error(
           error instanceof Error ? error.message : "Could not load transcripts.",
         );
@@ -238,7 +230,7 @@ export function TranscriptGallery({
           setLoading(false);
         }
       });
-  }, [archived]);
+  }, [archived, search, sort]);
   const refreshRef = useRef(refresh);
   useLayoutEffect(() => {
     refreshRef.current = refresh;
@@ -256,7 +248,7 @@ export function TranscriptGallery({
     loadingRef.current = true;
     setLoading(true);
     try {
-      const page = await listTranscripts(archived, cursor);
+      const page = await listTranscripts(archived, cursor, search, sort);
       if (ticket !== generation.current) return;
       setRecords((current) => [
         ...current,
@@ -295,192 +287,126 @@ export function TranscriptGallery({
       );
     }
   };
-  const recordMenu = (record: TranscriptRecord, triggerClassName: string) => (
-      <DropdownMenu onOpenChange={(open) => open && setCopyLoad(preloadCopy(record))}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            className={triggerClassName}
-            title="More"
-            aria-label="Transcript actions"
-          >
-            <HugeiconsIcon icon={MoreVerticalIcon} className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <ClipSendToMenu handlers={sendHandlersFor(record)} />
-          <TranscriptExportItems
-            timed={(record.segment_count ?? 0) > 0}
-            label={(format) => (
-              <>
-                <HugeiconsIcon icon={Download01Icon} />
-                Download .{format}
-              </>
-            )}
-            onExport={(format) => void downloadRecord(record, format)}
-          />
-          <DropdownMenuItem
-            onClick={() =>
-              void copyRecord(
-                record,
-                copyLoad?.id === record.id ? copyLoad : undefined,
-              )
-            }
-          >
-            <HugeiconsIcon icon={Copy01Icon} />
-            Copy
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={() =>
-              void mutate(
-                () => archiveTranscript(record.id, !record.archived),
-                [record.id],
-              )
-            }
-          >
-            <HugeiconsIcon icon={ArchiveIcon} />
-            {record.archived ? "Unarchive" : "Archive"}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            variant="destructive"
-            onClick={() =>
-              void mutate(() => deleteTranscript(record.id), [record.id])
-            }
-          >
-            <HugeiconsIcon icon={TrashIcon} />
-            Delete
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+  const remove = async (record: TranscriptRecord) => {
+    const back = async () => {
+      if (!record.archived) await archiveTranscript(record.id, false);
+      setLeaving((ids) => ids.filter((id) => id !== record.id));
+      await refreshRef.current();
+    };
+    try {
+      if (!record.archived) await archiveTranscript(record.id, true);
+    } catch (error) {
+      toast.error("Could not delete the transcript", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+      return;
+    }
+    setLeaving((ids) => [...ids, record.id]);
+    if (record.id === currentIdRef.current)
+      selectionRef.current.onDelete([record.id]);
+    await refreshRef.current();
+    offerUndoDelete("Transcript deleted", {
+      undo: back,
+      commit: (closing) => deleteTranscript(record.id, { keepalive: closing }),
+    });
+  };
+  const recordMenu = (record: TranscriptRecord, open: boolean) => (
+    <DropdownMenu modal={!open} onOpenChange={(shown) => {
+        setMenuOf(shown ? record.id : null);
+        if (shown) setCopyLoad(preloadCopy(record));
+      }}>
+      <DropdownMenuTrigger asChild>
+        <SmallButton icon={MoreHorizontalIcon} label="More" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="create-menu">
+        <ClipSendToMenu handlers={sendHandlersFor(record)} />
+        {open ? null : (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <HugeiconsIcon icon={Download01Icon} />
+              Save as
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="create-menu w-60">
+              <TranscriptExportItems
+                timed={(record.segment_count ?? 0) > 0}
+                onExport={(format) => void downloadRecord(record, format)}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
+        <DropdownMenuItem
+          onClick={() =>
+            void copyRecord(
+              record,
+              copyLoad?.id === record.id ? copyLoad : undefined,
+            )
+          }
+        >
+          <HugeiconsIcon icon={Copy01Icon} />
+          Copy the text
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() =>
+            void mutate(
+              () => archiveTranscript(record.id, !record.archived),
+              [record.id],
+            )
+          }
+        >
+          <HugeiconsIcon icon={ArchiveIcon} />
+          {record.archived ? "Unarchive" : "Archive"}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          variant="destructive"
+          onClick={() => void remove(record)}
+        >
+          <HugeiconsIcon icon={TrashIcon} />
+          Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
-  // The open transcript leaves the list, so its row menu moves onto the top row.
   const current =
     records.find((record) => record.id === currentId) ??
     (latest && latest.id === currentId ? latest : null);
-  const topRow = top(current ? recordMenu(current, TOP_MENU_TRIGGER) : null);
+  const topRow = top(current ? recordMenu(current, true) : null);
+  const others = records.filter(
+    ({ id }) => !(leaving.includes(id) || (topRow && id === currentId)),
+  );
+  const hasArchived = archivedIds.some((id) => !leaving.includes(id));
+  const listShown =
+    listed && (others.length > 0 || cursor || archived || hasArchived || query !== "");
+  const rows = listed && failed ? (
+    <LoadFailed
+      busy={loading}
+      onRetry={() => {
+        setLoading(true);
+        void refresh();
+      }}
+    >
+      Could not load your transcripts.
+    </LoadFailed>
+  ) : listShown && (
+    <SimpleTranscripts
+      records={others}
+      query={query}
+      loading={loading}
+      archived={archived}
+      byDay={sort.by === "updated"}
+      onClear={!archived && !query.trim() && records.length > 0 ? () => setConfirmingClear(true) : null}
+      onMore={cursor ? () => void loadMore() : null}
+      onOpen={(record) => {
+        if (canSelect()) onSelect(record);
+      }}
+      menuOf={(record) => recordMenu(record, false)}
+      held={menuOf}
+    />
+  );
   return (
-    // `contents`: the card is the layout box; this wrapper only holds it and the confirm dialog.
     <div className="contents">
-      <ClipsCard
-        label="Transcripts"
-        title={
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="-mx-1.5 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 transition-colors hover:bg-wash-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {archived ? "Archived transcripts" : "Transcripts"}
-                <HugeiconsIcon
-                  icon={ChevronDownStandardIcon}
-                  className="size-3.5 text-muted-foreground"
-                />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem onClick={() => setArchived(false)}>
-                Transcripts
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setArchived(true)}>
-                Archived transcripts
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        }
-        count={records.length}
-        countMore={Boolean(cursor)}
-        action={
-          !archived && records.length > 0 ? (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setConfirmingClear(true)}
-              className={cn(
-                CLIPS_HEADER_LINK,
-                "h-auto px-0 py-0 font-normal hover:bg-transparent dark:hover:bg-transparent",
-              )}
-            >
-              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
-              Delete all
-            </Button>
-          ) : null
-        }
-      >
-        {topRow}
-        {!topRow && !archived && !loading && records.length === 0 ? (
-          <ClipsCardEmpty
-            icon={audioWorkflowTab("transcribe").icon}
-            title="Transcripts will appear here"
-            text={emptyText}
-          />
-        ) : null}
-        {/* The open transcript is the top row, so the list leaves it out. */}
-        {records.some((record) => !topRow || record.id !== currentId) ||
-        (archived && !loading) ||
-        cursor ? (
-      <div
-        className={cn(CLIPS_LIST, !topRow && "mt-0 border-t-0 pt-0")}
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40)
-            void loadMore();
-        }}
-      >
-        {records
-          .filter((record) => !topRow || record.id !== currentId)
-          .map((record) => (
-          <div
-            key={record.id}
-            className={CLIP_ROW}
-          >
-            <span aria-hidden="true" className={CLIP_ROW_TILE}>
-              <HugeiconsIcon icon={ClosedCaptionIcon} strokeWidth={1.75} className={CLIP_ROW_ICON} />
-            </span>
-            <button
-              type="button"
-              className={CLIP_ROW_SELECT}
-              onClick={() => {
-                if (canSelect()) onSelect(record);
-              }}
-            >
-              <span className="grid min-w-0 flex-1 gap-0.5">
-                <span className="truncate text-ui-13" title={record.title}>
-                  {record.title}
-                </span>
-                <span className="truncate text-ui-11p5 text-muted-foreground">
-                  {new Date(record.created_at).toLocaleDateString()}
-                  {recordBadge(record) ? ` · ${recordBadge(record)}` : ""}
-                </span>
-              </span>
-              {record.duration ? (
-                <span className={CLIP_ROW_DURATION}>
-                  {formatTimestamp(record.duration)}
-                </span>
-              ) : null}
-            </button>
-            <span className={CLIP_ROW_MENU}>{recordMenu(record, ROW_MENU_TRIGGER)}</span>
-          </div>
-        ))}
-        {archived && !loading && !records.length ? (
-          <p className="px-3 py-1.5 text-ui-13 text-muted-foreground">
-            No archived transcripts.
-          </p>
-        ) : null}
-        {cursor && (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={loading}
-            onClick={() => void loadMore()}
-          >
-            {loading ? "Loading…" : "Load more"}
-          </Button>
-        )}
-      </div>
-        ) : null}
-      </ClipsCard>
+      {topRow}
+      {rows}
       <AlertDialog open={active && confirmingClear} onOpenChange={setConfirmingClear}>
         <AlertDialogContent size="sm">
           <AlertDialogHeader>

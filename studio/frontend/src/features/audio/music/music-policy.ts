@@ -3,6 +3,7 @@
 
 // No app imports: the node test runner loads this directly.
 
+import { formatSeconds } from "../components/waveform-peaks.ts";
 import type {
   AudioOptionScalar,
   AudioTextRunRequest,
@@ -19,30 +20,6 @@ import type {
   MusicSongDraft,
 } from "./music-types";
 
-export const MUSIC_MODE_LABELS: Record<MusicMode, string> = {
-  song: "Song",
-  sfx: "Sound effect",
-  edit: "Edit",
-};
-
-export const MUSIC_MODE_HINTS: Record<MusicMode, string> = {
-  song: "A song or an instrumental from a description and lyrics.",
-  sfx: "A short sound from a description.",
-  edit: "Change part of a clip, extend it, or give it a new style.",
-};
-
-export function musicModeLabel(rule: MusicModeRule): string {
-  return rule.id === "song" && rule.instrumental === "always"
-    ? "Instrumental"
-    : MUSIC_MODE_LABELS[rule.id];
-}
-
-export function musicModeHint(rule: MusicModeRule): string {
-  return rule.id === "song" && rule.instrumental === "always"
-    ? "Music without vocals, from a description."
-    : MUSIC_MODE_HINTS[rule.id];
-}
-
 export const MUSIC_MAX_VARIATIONS = 4;
 
 export function effectiveMusicMode(
@@ -53,17 +30,6 @@ export function effectiveMusicMode(
     capabilities.modes.find((rule) => rule.id === picked) ??
     capabilities.modes[0]
   );
-}
-
-/** A clip sent to edit stays in view even when the model cannot edit; Edit then says to load one that can. */
-export function withWaitingEdit(
-  capabilities: MusicCapabilities,
-  editWaiting: boolean,
-): MusicCapabilities {
-  if (!editWaiting || capabilities.modes.some((rule) => rule.id === "edit")) {
-    return capabilities;
-  }
-  return { modes: [...capabilities.modes, { id: "edit" }] };
 }
 
 const SECTION_NAMES = [
@@ -116,38 +82,8 @@ export function insertSectionTag(
   };
 }
 
-export interface InstrumentalChoice {
-  shown: boolean;
-  enabled: boolean;
-  value: boolean;
-  reason: string | null;
-}
-
-export function instrumentalChoice(
-  rule: MusicModeRule,
-  picked: boolean,
-): InstrumentalChoice {
-  switch (rule.instrumental) {
-    case "toggle":
-      return { shown: true, enabled: true, value: picked, reason: null };
-    case "always":
-      return {
-        shown: false,
-        enabled: false,
-        value: true,
-        reason: "This model makes instrumentals only.",
-      };
-    case "never":
-      return {
-        shown: true,
-        enabled: false,
-        value: false,
-        reason: "This model always sings the lyrics.",
-      };
-    default:
-      return { shown: false, enabled: false, value: false, reason: null };
-  }
-}
+export const isInstrumental = (rule: MusicModeRule, picked: boolean): boolean =>
+  rule.instrumental === "toggle" ? picked : rule.instrumental === "always";
 
 export function lyricsShown(
   rule: MusicModeRule,
@@ -158,12 +94,6 @@ export function lyricsShown(
   return !instrumental;
 }
 
-export function durationLabel(rule: MusicModeRule): string {
-  return rule.duration?.approximate
-    ? "Length (seconds, approximate)"
-    : "Length (seconds)";
-}
-
 export function musicDurationFor(
   rule: MusicModeRule,
   picked: number | null,
@@ -172,6 +102,27 @@ export function musicDurationFor(
   if (!duration) return null;
   if (picked === null || !Number.isFinite(picked)) return duration.default;
   return Math.min(duration.max, Math.max(duration.min, picked));
+}
+
+export const wantedDuration = (rule: MusicModeRule, picked: number | null) =>
+  picked !== null && Number.isFinite(picked) ? picked : (rule.duration?.default ?? 0);
+
+export function durationNote(
+  rule: MusicModeRule,
+  picked: number | null,
+  modelName: string | null,
+): string | null {
+  const { duration } = rule;
+  if (!duration || !modelName) return null;
+  if (duration.self_ending_s)
+    return picked === null
+      ? null
+      : `${modelName} ends the song itself, after ${formatSeconds(duration.self_ending_s)} at most.`;
+  const used = musicDurationFor(rule, picked);
+  if (picked === null || used === null || used === picked) return null;
+  return used < picked
+    ? `${modelName} makes ${formatSeconds(used)} at most, so it will be that long.`
+    : `${modelName} makes ${formatSeconds(used)} at least, so it will be that long.`;
 }
 
 export function variationsMax(rule: MusicModeRule): number | null {
@@ -195,54 +146,8 @@ export function reloadNotice(
   if (!rules || rules.how !== "batch" || variations <= rules.loaded)
     return null;
   const name = modelName?.trim() || "the model";
-  return `Reloads ${name} to make ${variations} variations at once, about 15 s the first time.`;
+  return `Reloads ${name} to make ${variations} takes at once, about 15 s the first time.`;
 }
-
-export const MUSIC_EXAMPLES = {
-  description: [
-    {
-      label: "Acoustic pop",
-      text: "Upbeat acoustic pop, bright female vocals, guitar and light drums, 100 BPM",
-    },
-    {
-      label: "Lo-fi hip hop",
-      text: "Lo-fi hip hop beat, warm vinyl crackle, mellow piano, relaxed",
-    },
-    {
-      label: "Orchestral",
-      text: "Epic orchestral trailer music, big drums, rising strings",
-    },
-  ],
-  instrumental: [
-    {
-      label: "Lo-fi",
-      text: "Warm lo-fi hip hop beat, vinyl crackle, mellow piano, relaxed",
-    },
-    {
-      label: "House",
-      text: "Uplifting house music with bright synths, 124 BPM",
-    },
-    {
-      label: "Orchestral",
-      text: "Epic orchestral trailer music, big drums, rising strings",
-    },
-  ],
-  lyrics: [
-    {
-      label: "River song",
-      text: "Sunlight on the river, golden in the morning\nWe walk along the water, singing as we go\n\nOh, oh, the river runs\nOh, oh, into the sun",
-    },
-  ],
-  sfx: [
-    { label: "Rain", text: "Heavy rain on a tin roof with distant thunder" },
-    { label: "Footsteps", text: "Footsteps on gravel, slow walk" },
-    { label: "Creaky door", text: "A door creaking open in an empty hall" },
-  ],
-  edit: [
-    "Same melody with a saxophone lead",
-    "Softer, with only piano and strings",
-  ],
-} as const;
 
 export function exampleLyrics(
   sectionCase: MusicModeRule["section_case"],
@@ -269,10 +174,7 @@ export interface MusicInputs {
 export function musicBlocker(inputs: MusicInputs): string | null {
   const { rule } = inputs;
   if (rule.id === "song") {
-    const instrumental = instrumentalChoice(
-      rule,
-      inputs.song.instrumental,
-    ).value;
+    const instrumental = isInstrumental(rule, inputs.song.instrumental);
     const description = inputs.description.trim();
     const lyrics = inputs.lyrics.trim();
     if (rule.description === "required" && !description)
@@ -304,10 +206,7 @@ export function buildMusicRunRequest(
     seed: inputs.seed ?? null,
   };
   if (rule.id === "song") {
-    const instrumental = instrumentalChoice(
-      rule,
-      inputs.song.instrumental,
-    ).value;
+    const instrumental = isInstrumental(rule, inputs.song.instrumental);
     const sendLyrics = lyricsShown(rule, instrumental);
     return {
       ...base,

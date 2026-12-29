@@ -170,7 +170,7 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading \|\|\s*busyKbs\.length > 0;/,
+    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading \|\|\s*busyKbs\.length > 0 \|\|\s*besideIndexing \|\|\s*besideListLoading;/,
   );
 });
 
@@ -595,7 +595,6 @@ test("a queue in a chat with no row still waits on its project", () => {
     THREAD,
     /const queueProjectId = item\.target\.getQueueProjectId\(\);\s*const projectId = threadId\s*\?\s*await resolveProjectId\(threadId, undefined, \{\s*rethrowReadFailure: true,\s*composerProjectId: queueProjectId,\s*\}\)\s*:\s*queueProjectId;/,
   );
-  assert.match(THREAD, /if \(threadId && item\.target\.usesThreadDocuments\) \{/);
 });
 
 test("unlinking a folder announces for the project it was for", () => {
@@ -648,7 +647,7 @@ test("a knowledge-base queue still waits on project sources", () => {
   assert.doesNotMatch(THREAD, /usesKnowledgeBase/);
   assert.match(
     CHAT_ADAPTER,
-    /ragEnabled && ragSource\.type === "kb"\s*\? kbRagScope\(ragSource\)\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
+    /ragEnabled && ragSource\.type === "kb"\s*\? kbRagScope\(ragSource\)\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId, main_thread_id: mainThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
   );
 });
 
@@ -773,6 +772,33 @@ test("a queued prompt waits for the files its chat is still sent", async () => {
     knowledgeBaseId: null,
   };
   assert.equal(await probe({ target }), true, "the files on their way have no row yet");
+});
+
+test("a prompt queued in a side chat waits for the main chat's files too", async () => {
+  let status = "running";
+  const probe = threadFunction<(item: unknown) => Promise<boolean>>("targetHasIndexingDocuments", {
+    knowledgeBaseUploadCount: () => 0,
+    listThreadDocuments: async (id: string) => (id === "main" ? [{ id: "doc", status }] : []),
+    indexingDocument: (doc: Row) => doc.status === "pending" || doc.status === "running",
+    resolveProjectId: async () => null,
+    useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
+  });
+  const target = {
+    isIndexing: () => false,
+    getDocumentThreadId: () => "side",
+    getBesideThreadId: () => "main",
+    getQueueProjectId: () => null,
+    usesThreadDocuments: true,
+    knowledgeBaseIds: [],
+  };
+  for (const own of ["side", null]) {
+    const queued = { ...target, getDocumentThreadId: () => own };
+    status = "running";
+    assert.equal(await probe({ target: queued }), true, `own id ${own}`);
+    assert.equal(await probe({ target: { ...queued, usesThreadDocuments: false } }), false);
+    status = "completed";
+    assert.equal(await probe({ target: queued }), false);
+  }
 });
 
 test("live indexing holds a queued prompt only for the knowledge base it was queued with", () => {

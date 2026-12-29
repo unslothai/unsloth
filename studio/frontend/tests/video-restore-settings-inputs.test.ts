@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
+import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 
 function restoreSettings(extra: Record<string, unknown> = {}) {
   const source = readSrc("features/video/video-page.tsx");
@@ -32,8 +34,15 @@ function restoreSettings(extra: Record<string, unknown> = {}) {
     fitVideoSize: (width: number, height: number) => [width, height],
     videoSizeAspect: () => ({ key: "16:9", portrait: false }),
     toast: { success: (message: string) => toasts.push(message) },
+    recipeModelToReload,
+    restoreStatusRef: { current: null },
+    clipPrecisionSelection,
+    clipTextEncoderPrecisionSelection,
+    transformerQuant: "auto",
+    textEncoderQuant: "auto",
     ...extra,
   };
+  Object.assign(known, restoredPrecisionOver(known));
   const scope = new Proxy(known, {
     has: (target, key) => typeof key === "string" && (key in target || !(key in globalThis)),
     get: (target, key) =>
@@ -44,7 +53,7 @@ function restoreSettings(extra: Record<string, unknown> = {}) {
           },
   });
   const restore = new Function("scope", `with (scope) { ${outputText} }`)(scope);
-  return { restore, state, toasts };
+  return { restore, state, toasts, known };
 }
 
 const recipe = {
@@ -110,7 +119,6 @@ test("restoring a restyle recipe reopens Restyle with its prompt and seed, leavi
 });
 
 test("restoring a clip restores the text encoder precision it ran with, beside the transformer one", () => {
-  const helpers = { clipPrecisionSelection, clipTextEncoderPrecisionSelection };
   for (const [recorded, want] of [
     ["fp8", "fp8"],
     ["fp8_dynamic", "fp8_dynamic"],
@@ -120,15 +128,15 @@ test("restoring a clip restores the text encoder precision it ran with, beside t
     // null beside model_kind is a dense run, so restore pins dense, not Auto.
     [null, "none"],
   ] as const) {
-    const { restore, state } = restoreSettings(helpers);
+    const { restore, known } = restoreSettings();
     restore({ ...recipe, model_kind: "pipeline", transformer_quant: "int8", text_encoder_quant: recorded });
-    assert.equal(state.setTransformerQuant, "int8");
-    assert.equal(state.setTextEncoderQuant, want, String(recorded));
+    assert.equal(known.transformerQuant, "int8");
+    assert.equal(known.textEncoderQuant, want, String(recorded));
   }
   // an old clip with no precision record keeps the current pick
-  const { restore, state } = restoreSettings(helpers);
+  const { restore, known } = restoreSettings({ textEncoderQuant: "fp8" });
   restore({ ...recipe });
-  assert.ok(!("setTextEncoderQuant" in state));
+  assert.equal(known.textEncoderQuant, "fp8");
 });
 
 test("the video load sends the text encoder precision the select holds", () => {
@@ -136,7 +144,7 @@ test("the video load sends the text encoder precision the select holds", () => {
   assert.match(source, /label="Text encoder precision"/);
   assert.match(
     source,
-    /text_encoder_quant: controls\.textEncoderQuant === "auto" \? undefined : controls\.textEncoderQuant/,
+    /text_encoder_quant: textEncoderQuant === "auto" \? undefined : textEncoderQuant/,
   );
   assert.equal(source.match(/text_encoder_quant: advanced\.text_encoder_quant/g)?.length, 3);
 });

@@ -174,7 +174,8 @@ def _device_free_bytes(index: Optional[int] = None) -> Optional[int]:
             # A per-rank CUDA_VISIBLE_DEVICES leaves one card while LOCAL_RANK counts ranks.
             index = _current_index() if index is None else index % torch.cuda.device_count()
             if torch.version.hip is not None or torch.cuda.get_device_capability(index)[0] >= 8:
-                free = int(torch.cuda.mem_get_info(index)[0])
+                from ._uma_safetensors import cuda_mem_get_info
+                free = int(cuda_mem_get_info(index)[0])
     except Exception:
         free = -1
     try:

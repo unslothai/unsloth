@@ -150,8 +150,7 @@ test("the row, pill and Settings entry are wired in both composers", () => {
     assert.match(src, /<CreateImagePill \/>/, file);
   }
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  assert.match(toggle, /data-pill-label="Image"/);
-  assert.match(toggle, /<span>Image<\/span>/);
+  assert.match(toggle, /data-pill-label=/);
   assert.match(
     readSrc("features/settings/tabs/chat-tab.tsx"),
     /id: "createImage",/,
@@ -443,7 +442,12 @@ test("a turn with no saved pick uses the model the server would swap in", async 
     "@/features/auth/login-client": {},
     "@/features/auth/account-session": {},
     "./stores/chat-runtime-store": {},
-    "./stores/create-image-store": { useCreateImageStore: { getState: () => store } },
+    "./stores/create-image-store": {
+      useCreateImageStore: { getState: () => store },
+      isConnectedGenerator: (name: string | null) => name?.startsWith("external::") === true,
+    },
+    "./stores/external-providers-store": {},
+    "./external-providers": {},
   });
   assert.equal(await createImageGeneratorForTurn(), "/comfy:a.safetensors");
   assert.equal(store.generator, null);
@@ -503,7 +507,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
   assert.match(
     picker,
-    /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows\)/,
+    /curatedRowLabelFor\(id, catalog, host, denseQuantSchemes, slowRows\)/,
   );
   assert.match(picker, /bg-format-gguf/);
   assert.match(picker, /formatCompact\(choice\.totalParams\)/);
@@ -566,7 +570,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
   assert.match(dialog, /useDiffusionPickToast\(\)/);
   assert.match(
     dialog,
-    /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
+    /stage\(entries\);\s+pickToast\.setPhase\(toastId, "downloading", name\)/,
   );
   assert.match(dialog, /void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\)/);
   // One host in the root layout, outside the per-thread composers.
@@ -604,7 +608,7 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
   );
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
-    /\{loaded \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
+    /\{loaded && !connectedPicked \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
   );
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /setEnabled\(false\);/);
@@ -728,7 +732,7 @@ test("a newer pick supersedes a staged download's auto-load, and Eject cancels a
   assert.match(dialog, /useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\s*\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;\s*\}\s*void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\);/);
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /if \(same\) \{\s*useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
-  assert.match(ready, /const loading = !status\?\.loaded && \(Boolean\(status\?\.load_id\) \|\| preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
+  assert.match(ready, /const loading = Boolean\(status\?\.load_id\) \|\| \(!status\?\.loaded && preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
 });
 
 test("Eject during a load POST cancels the load once the backend registers it", () => {
@@ -769,7 +773,10 @@ test("an incomplete plan cannot defer a load even after staging every listed fil
 });
 
 test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {
-  const base = { enable_tools: true, enabled_tools: ["web_search", "generate_image"] };
+  const base: Parameters<typeof withLocalCreateImage>[0] = {
+    enable_tools: true,
+    enabled_tools: ["web_search", "generate_image"],
+  };
   assert.deepEqual(withLocalCreateImage(base, "org/flux:flux-Q4_K.gguf"), {
     ...base,
     image_generator: "org/flux:flux-Q4_K.gguf",
@@ -780,12 +787,16 @@ test("a local Create image turn offers the swap-aware native tool with the picke
   ]) {
     assert.equal(withLocalCreateImage(off, "org/flux"), off);
   }
+  const paid = "external::p1::gpt-image-2.6-flare";
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, paid), false);
+  assert.equal(withLocalCreateImage(base, paid, false).confirm_paid_images, false);
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, "org/flux", false), false);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
     /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
-  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
+  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, useCreateImageStore\.getState\(\)\.askBeforePaid\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);

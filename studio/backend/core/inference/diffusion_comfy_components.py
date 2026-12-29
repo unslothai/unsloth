@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 COMPONENT_VAE = "vae"
 TEXT_ENCODER_COMPONENTS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
 MAX_TEXT_ENCODER_FILES = len(TEXT_ENCODER_COMPONENTS)
@@ -581,6 +583,7 @@ def build_text_encoder(
     kept_int8 = 0
     with safe_open(path, framework = "pt", device = "cpu") as handle:
         for src, dst in mapping.mapping.items():
+            raise_if_load_stopped()
             layer = layers.get(src[: -len(".weight")]) if src.endswith(".weight") else None
             if layer is None:
                 tensor = handle.get_tensor(src)
@@ -866,6 +869,7 @@ def build_vae(
     for key, tensor in converted.items():
         if key not in expected:
             continue
+        raise_if_load_stopped()
         if tensor.is_floating_point() and dtype is not None and tensor.dtype != dtype:
             tensor = tensor.to(dtype)
         state[key] = tensor.contiguous()

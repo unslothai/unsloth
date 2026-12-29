@@ -30,6 +30,8 @@ _NVFP4_NAMES_ATTR = "_unsloth_modelopt_nvfp4_names"
 _FP8_LINEARS_ATTR = "_unsloth_modelopt_fp8_linears"
 _MXFP8_NAMES_ATTR = "_unsloth_modelopt_mxfp8_names"
 _BLOCKS_ATTR = "_unsloth_modelopt_blocks"
+_INDEX_ATTR = "_unsloth_modelopt_scale_index"
+_DECODED_ATTR = "_unsloth_modelopt_decoded"
 _MXFP8_BLOCK = 32
 # Serialized with the config: a saved base checkpoint (compressed-tensors) has no other record of its FP8 tables.
 FP8_TABLES_SAVED_ATTR = "unsloth_fp8_embedding_tables"
@@ -98,6 +100,16 @@ def use_one_modelopt_name(config) -> str:
     quant["quant_method"] = "modelopt"
     config.quantization_config = quant
     return "modelopt"
+
+
+def name_modelopt_config(config) -> bool:
+    """Writes the "quant_method" that a ModelOpt checkpoint up to 0.33 leaves out, for all later readers."""
+    quant = getattr(config, "quantization_config", None)
+    named = _as_dict(quant)
+    if named is quant or named is None or named.get("quant_method") != "modelopt":
+        return False
+    config.quantization_config = named
+    return True
 
 
 def _group_ok(group, mixed: bool = False) -> bool:
@@ -481,9 +493,27 @@ def _expect_fp8_scales(model, files) -> None:
     model.__dict__[_FP8_LINEARS_ATTR] = plan
 
 
-def _scale_fp8_linears(model) -> int:
+def _loaded(data):
+    param = torch.nn.Parameter(data, requires_grad = False)
+    # A layer finished mid-load: transformers must not take it for a weight the checkpoint lacks.
+    param._is_hf_initialized = True
+    return param
+
+
+def _take(model, attr, layer):
+    if layer is None:
+        return model.__dict__.pop(attr, None) or []
+    plan = model.__dict__.get(attr)
+    if not plan:
+        return []
+    inside = {id(m) for m in layer.modules()}
+    model.__dict__[attr] = [entry for entry in plan if id(entry[1]) not in inside]
+    return [entry for entry in plan if id(entry[1]) in inside]
+
+
+def _scale_fp8_linears(model, layer = None) -> int:
     """FP8 Linears of a MIXED_PRECISION export: their weight holds the bare e4m3 values, multiply by `weight_scale`."""
-    linears = model.__dict__.pop(_FP8_LINEARS_ATTR, None)
+    linears = _take(model, _FP8_LINEARS_ATTR, layer)
     if not linears:
         return 0
     from safetensors import safe_open
@@ -503,10 +533,9 @@ def _scale_fp8_linears(model) -> int:
                 handles[path] = safe_open(path, framework = "pt", device = "cpu")
             values = weight.data.float().mul_(handles[path].get_tensor(key).float().item())
             if weight.dtype == torch.float8_e4m3fn:
-                module.weight = torch.nn.Parameter(values.to(torch.bfloat16), requires_grad = False)
+                module.weight = _loaded(values.to(torch.bfloat16))
             else:
                 weight.data.copy_(values)
-    print(f"Unsloth: decoded {len(linears)} ModelOpt FP8 Linears to 16 bit.")
     return len(linears)
 
 
@@ -587,10 +616,14 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
         model.__dict__[_BLOCKS_ATTR] = plan
 
 
-def _decode_blocks(model, rows = 8192) -> int:
-    plan = model.__dict__.pop(_BLOCKS_ATTR, None)
+def _decode_blocks(
+    model,
+    layer = None,
+    rows = 8192,
+) -> tuple:
+    plan = _take(model, _BLOCKS_ATTR, layer)
     if not plan:
-        return 0
+        return 0, 0
     from safetensors import safe_open
     from ..kernels.nvfp4 import nvfp4_dequantize
 
@@ -611,9 +644,7 @@ def _decode_blocks(model, rows = 8192) -> int:
                 if weight.dtype.is_floating_point and weight.element_size() > 1:
                     weight.data.copy_(values)
                 else:
-                    module.weight = torch.nn.Parameter(
-                        values.to(torch.bfloat16), requires_grad = False
-                    )
+                    module.weight = _loaded(values.to(torch.bfloat16))
                 continue
             (path, key, _), dtype = table
             scale = params.pop("weight_scale")
@@ -628,12 +659,9 @@ def _decode_blocks(model, rows = 8192) -> int:
             for i in range(0, len(out), rows):
                 part = weight.data[i : i + rows], scale[i : i + rows].float()
                 out[i : i + rows] = nvfp4_dequantize(*part, total, dtype = dtype)
-            module.weight = torch.nn.Parameter(out, requires_grad = False)
+            module.weight = _loaded(out)
     tables = sum(table is not None for *_, table in plan)
-    print(
-        f"Unsloth: decoded {len(plan) - tables} ModelOpt MXFP8 Linears and {tables} NVFP4 embedding tables to 16 bit."
-    )
-    return len(plan)
+    return len(plan) - tables, tables
 
 
 def arm_saved_fp8_tables(config) -> bool:
@@ -689,25 +717,41 @@ def _before_loading(model, checkpoint_files):
         )
         renamed.append((name, module))
     _ignore_unexpected(model, _DROPPED)
-    model.__dict__[_PLAN_ATTR] = {"modules": renamed, "index": index}
+    model.__dict__[_PLAN_ATTR], model.__dict__[_INDEX_ATTR] = renamed, index
 
 
-def _after_loading(model):
-    _scale_fp8_linears(model)
-    _decode_blocks(model)
-    plan = model.__dict__.pop(_PLAN_ATTR, None)
-    if not plan:
-        return 0
-    index = plan["index"]
-    if index is None:
+def _after_loading(model, layer = None):
+    done = model.__dict__.setdefault(_DECODED_ATTR, [0, 0, 0])
+    counts = (_scale_fp8_linears(model, layer), *_decode_blocks(model, layer))
+    done[:] = [a + b for a, b in zip(done, counts)]
+    _rename_packed(model, layer)
+    if layer is not None:
+        return
+    fp8, mxfp8, tables = model.__dict__.pop(_DECODED_ATTR)
+    if fp8:
+        print(f"Unsloth: decoded {fp8} ModelOpt FP8 Linears to 16 bit.")
+    if mxfp8 or tables:
+        print(
+            f"Unsloth: decoded {mxfp8} ModelOpt MXFP8 Linears and {tables} NVFP4 embedding tables to 16 bit."
+        )
+
+
+def _rename_packed(model, layer = None):
+    modules = _take(model, _PLAN_ATTR, layer)
+    index = model.__dict__.pop(_INDEX_ATTR, None)
+    if modules and index is None:
         files = _files_from_name(model.config)
         index = _global_scale_index(files) if files else {}
+    if layer is not None:
+        model.__dict__[_INDEX_ATTR] = index
+    if not modules:
+        return
     tails = {}
     handles = {}
     from safetensors import safe_open
 
     with torch.no_grad():
-        for name, module in plan["modules"]:
+        for name, module in modules:
             params = module._parameters
             packed = params.pop("weight")
             loaded = params.pop("weight_scale_2")
@@ -725,11 +769,8 @@ def _after_loading(model):
                     "checkpoint shards; refusing to load it with a rounded global scale."
                 )
             ws2 = ws2.to(device = packed.device, dtype = torch.float32).reshape(1)
-            params["weight_packed"] = torch.nn.Parameter(packed.data, requires_grad = False)
-            params["weight_global_scale"] = torch.nn.Parameter(
-                torch.reciprocal(ws2), requires_grad = False
-            )
-    return len(plan["modules"])
+            params["weight_packed"] = _loaded(packed.data)
+            params["weight_global_scale"] = _loaded(torch.reciprocal(ws2))
 
 
 _INSTALLED = False
@@ -746,6 +787,8 @@ def install_modelopt_nvfp4_loading() -> bool:
         )
     except Exception:
         return False
+    from .compressed_tensors_bnb import finish_layer_before_spill
+
     before = CompressedTensorsHfQuantizer._process_model_before_weight_loading
     after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
 
@@ -753,10 +796,13 @@ def install_modelopt_nvfp4_loading() -> bool:
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
         _before_loading(model, kwargs.get("checkpoint_files"))
+        if any(attr in model.__dict__ for attr in (_PLAN_ATTR, _FP8_LINEARS_ATTR, _BLOCKS_ATTR)):
+            finish_layer_before_spill(model, "modelopt", functools.partial(_after_loading, model))
         return result
 
     @functools.wraps(after)
     def _process_model_after_weight_loading(self, model, **kwargs):
+        finish_layer_before_spill(model, "modelopt", None)
         _after_loading(model)
         return after(self, model, **kwargs)
 

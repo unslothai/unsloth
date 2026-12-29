@@ -13,7 +13,11 @@ import pytest
 import test_llama_cpp_tool_loop as loop
 
 from core.inference import cloud_compaction, cut_thought, llama_cpp, tools, turn_record
-from core.inference.context_window import counted_without_thoughts
+from core.inference.context_window import (
+    counted_without_thoughts,
+    local_fit_limits,
+    prompt_ceiling,
+)
 from core.rag import config as rag_config
 
 CHAT = "run"
@@ -79,7 +83,9 @@ class Chat:
         monkeypatch.setattr(llama_cpp, "_backend_supports_tools", lambda *_a: True)
         monkeypatch.setattr(
             "core.inference.tools.execute_tool",
-            lambda _name, arguments, **_kw: self.output(arguments["command"]),
+            lambda name, arguments, **_kw: tools._ask_user_result(arguments)
+            if name == "ask_user"
+            else self.output(arguments["command"]),
         )
         self.streams, self.payloads = [], []
         self.backend = loop._make_backend(monkeypatch, self.streams, self.payloads)
@@ -139,6 +145,8 @@ class Chat:
         calls = 0,
         notice_at = None,
         stop_after = None,
+        tools = None,
+        ends_with = None,
         **asked,
     ):
         """One message; returns the prompts sent for it and the merged report the page saves."""
@@ -160,11 +168,16 @@ class Chat:
             self.streams.insert(
                 notice_at, [loop._sse({"content": plan}), loop._finish("stop"), loop._done()]
             )
-        self.streams.append([loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()])
+        if ends_with:
+            self.streams.append(loop._structured_tool_call("ask_user", ends_with, f"ask-{first}"))
+        else:
+            self.streams.append(
+                [loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()]
+            )
         report, started, cards = {}, {}, []
         for event in self.backend.generate_chat_completion_with_tools(
             messages = [dict(message) for message in self.history],
-            tools = TOOLS,
+            tools = TOOLS if tools is None else tools,
             max_tool_iterations = 999,
             context_overflow = "truncate_oldest",
             max_tokens = WINDOW,
@@ -205,7 +218,7 @@ class Chat:
                     "result": result,
                 }
             )
-        if not stop_after:
+        if not stop_after and not ends_with:
             self.history.append({"role": "assistant", "content": "Done."})
             parts += _text("Done.")
         self._save("assistant", parts, report or None)
@@ -473,14 +486,50 @@ def test_the_first_message_looks_up_what_the_run_lost(chat, tools):
 def test_the_first_message_goes_on_only_with_room_for_the_look_up(chat, reserve):
     chat = chat(reserve = reserve)
     sent, _ = chat.say("Read all files.", calls = CALLS)
-    room = WINDOW * 3 // 4 - _tokens(chat.payloads[-1]["messages"])
+    room = WINDOW * 13 // 16 - _tokens(chat.payloads[-1]["messages"])
     assert 500 < room - 100 < 3000
     _, report = chat.say("What did step 0-3 print?")
     assert report["checkpoint_started"] == (reserve > room)
     assert _look_ups(chat.payloads[-1]["messages"])
 
 
-@pytest.mark.parametrize("calls", [56, 60])
+@pytest.mark.parametrize("share, goes_on", [(0.77, True), (0.80, True), (0.83, False)])
+def test_a_message_just_over_the_line_does_not_have_the_run_read_again(chat, share, goes_on):
+    chat = chat(thought = "Read on. ")
+    chat.say("Read all files.", calls = CALLS)
+    before = _own(chat.say("Go on.")[0][-1])
+    rows = [m for m in chat.payloads[-1]["messages"] if "conv_recall" not in json.dumps(m)]
+    size = _tokens([*rows, {"content": "Done."}, {}])
+    assert size < WINDOW * 0.7
+    sent, _ = chat.say("x" * 3 * int(WINDOW * share - size))
+    assert (_own(sent[0])[: len(before)] == before) == goes_on
+
+
+def test_the_look_up_keeps_its_room_in_a_large_window(chat, monkeypatch):
+    monkeypatch.setitem(globals(), "WINDOW", 8 * WINDOW)
+    chat = chat(reserve = 2048)
+    chat.say("Read all files.", calls = 8 * CALLS)
+    before = chat.payloads[-1]["messages"]
+    question = "What did step 0-3 print? "
+    question += "x" * 3 * int(WINDOW * 0.77 - _tokens(before) - len(question))
+    chat.say(question)
+    sent = chat.payloads[-1]["messages"]
+    assert sent[: len(before)] == before
+    assert len(_look_ups(sent)) == len(_look_ups(before)) + 1
+    assert WINDOW * 3 // 4 < _tokens(sent) <= WINDOW * 13 // 16
+
+
+@pytest.mark.parametrize("max_tokens, kept", [(400, 400), (2048, 2048), (4000, 1536), (None, 1536)])
+def test_a_reply_limit_that_had_its_whole_room_keeps_it(max_tokens, kept):
+    assert WINDOW - prompt_ceiling(WINDOW, max_tokens) == kept
+
+
+def test_auto_compact_at_a_high_share_keeps_the_room_of_a_reply_limit():
+    limits = local_fit_limits(WINDOW, 700, 90)
+    assert WINDOW - prompt_ceiling(*limits, (WINDOW, 700)) == 700
+
+
+@pytest.mark.parametrize("calls", [56, 64])
 def test_names_of_files_and_rules_in_the_prompt_leave_the_look_up_its_room(
     chat, monkeypatch, calls
 ):
@@ -491,7 +540,7 @@ def test_names_of_files_and_rules_in_the_prompt_leave_the_look_up_its_room(
     _, report = chat.say("Read all files.", calls = calls)
     before, first = chat.payloads[-1]["messages"], len(chat.payloads)
     assert "plan.txt" in before[0]["content"] and report["boundary_notes"]
-    goes_on = WINDOW * 3 // 4 - _tokens(before) > 2100
+    goes_on = WINDOW * 13 // 16 - _tokens(before) > 2100
     assert goes_on == (calls == 56)
     _, after = chat.say("What did step 2-3 print?")
     assert after["checkpoint_started"] != goes_on
@@ -891,3 +940,42 @@ def test_two_temporary_chats_that_open_the_same_way(chat, monkeypatch, differs):
     sent, report = chat.say("Make a commit.")
     assert sent[0] == [*map(_plain, other), ("user", "Make a commit.", [])] and not report
     assert turn_record._SENT == record
+
+
+@pytest.mark.parametrize("why", ["queued", "skipped", "asked"])
+def test_a_message_that_cannot_ask_goes_on_from_the_run(chat, monkeypatch, why):
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _select_request_tools
+
+    async def offered(text, **fields):
+        request = ChatCompletionRequest(
+            model = "m",
+            messages = [*chat.history, {"role": "user", "content": text}],
+            enabled_tools = ["terminal", "ask_user"],
+            thread_id = CHAT,
+            context_overflow = "truncate_oldest",
+            **fields,
+        )
+        listed = await _select_request_tools(request, tools_on = True, mcp_allowed = False)
+        return listed, tools._ask_user_result(question).startswith("Asked the user:")
+
+    # The page saves a message before it sends it.
+    monkeypatch.setattr("routes.inference._thread_may_archive", lambda _payload: True)
+    question = {"question": "Which colour?", "options": ["Red", "Blue"]}
+    chat = chat(template = "{% if tools %}{{ tools | tojson }}{% endif %}" + KEEPS)
+    listed, asks = asyncio.run(offered("Read all files."))
+    sent, report = chat.say(
+        "Read all files.",
+        calls = CALLS,
+        tools = listed,
+        ends_with = None if why == "queued" else question,
+    )
+    assert asks and report["checkpoint_started"] and len(_results(sent[-1])) < CALLS
+    if why == "asked":
+        sent, _ = chat.say("Red.", tools = listed, ends_with = question)
+    fields = {} if why == "asked" else {"no_questions": why}
+    listed, asks = asyncio.run(offered("Go on.", **fields))
+    after, report = chat.say("Go on.", tools = listed)
+    assert not asks and not report["checkpoint_started"]
+    before = _own(sent[-1])
+    assert _own(after[0])[: len(before)] == before

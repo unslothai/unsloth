@@ -13,7 +13,8 @@ export interface VideoFailureToast {
 export function videoFailureToast(error: string | null | undefined): VideoFailureToast | null {
   const msg = error?.trim() || VIDEO_GENERATION_FAILED;
   if (!msg.startsWith(VIDEO_GENERATION_FAILED)) {
-    if (msg.toLowerCase().includes("cancelled")) return null;
+    // Only our own: a provider's reason can hold the word too.
+    if (msg.toLowerCase().includes("cancelled") && !msg.startsWith("The provider")) return null;
     return { title: msg, errorType: null, detail: null };
   }
   const reason = msg.slice(VIDEO_GENERATION_FAILED.length).trim();

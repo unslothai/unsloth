@@ -108,8 +108,9 @@ const whole = (value: unknown): number | undefined =>
 const MAX_EDIT_CHARS = 500_000;
 // browser_agent._MAX_WORKSPACE_FILE_BYTES, as base64
 const MAX_WORKSPACE_DATA_CHARS = Math.ceil((2 * 1024 * 1024) / 3) * 4;
+// Uncapped: the server limits each list, and a cut would let a blocked site through.
 const strings = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").slice(0, 100) : [];
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 
 export function parseBrowserAction(value: unknown): BrowserAction | null {
   if (!value || typeof value !== "object") return null;
@@ -1719,7 +1720,8 @@ async function screenshot(tab: BrowserTab, context: Run): Promise<Result> {
   if (entry.kind === "file" && kind === "image") return imageFile(entry);
   if (entry.kind === "file" && !chatOnScreen(context)) return { ok: false, error: OFF_SCREEN };
   if (!isTauri) return { ok: false, error: "screenshots of the browser panel need the desktop app; use browser_snapshot." };
-  const hidden = !chatOnScreen(context) && hasNativeView(tab.id);
+  // A file can still have the view of the page before it, so only a web entry counts.
+  const hidden = entry.kind === "web" && (document.hidden || !chatOnScreen(context)) && hasNativeView(tab.id);
   const pages = document.querySelectorAll<HTMLElement>("[data-browser-page]");
   const element = pages[pages.length - 1];
   if (!hidden && !element) return { ok: false, error: "the browser panel is not on screen." };

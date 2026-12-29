@@ -407,11 +407,46 @@ def test_the_second_load_stays_on_the_card_that_reads_the_files_from_disk(pc_32g
         assert pc_32gb.takes() is True
 
 
-def test_graphics_that_share_the_ram_keep_the_processor_after_a_restart(pc_32gb):
-    assert pc_32gb.load(HALO, gguf_filename = DEFAULT).status()["device"] == "cpu"
+def test_measured_graphics_that_share_the_ram_take_a_capped_part_of_it(pc_32gb):
+    for restarted in (False, True):
+        if restarted:
+            pc_32gb.restart()
+        backend = pc_32gb.load(HALO, gguf_filename = DEFAULT)
+        assert backend.status()["device"] == "vulkan"
+        flags = backend._state.pipe.offloaded_flags
+        assert "--mmap" in flags and flags[flags.index("--max-vram") + 1] == "6.00"
+        assert pc_32gb.takes() is True
+
+
+@pytest.mark.parametrize(
+    "listing, maps",
+    [
+        (RX5700, True),
+        (HALO, True),
+        (_listing("AMD Radeon(TM) 8060S Graphics", 1), True),
+        (_listing("AMD Radeon 780M Graphics (RADV PHOENIX)", 1), False),
+        (HALO.replace(" | uma: 1", ""), False),
+    ],
+    ids = ["discrete", "halo", "halo_windows", "780m", "unreadable"],
+)
+def test_with_rocm_torch_only_measured_graphics_map_the_files(pc_32gb, listing, maps):
+    target = types.SimpleNamespace(backend = "rocm", device = "cuda", dtype = None)
+    patch = pc_32gb.monkeypatch.setattr
+    patch(video_mod, "resolve_diffusion_device_target", lambda *_a, **_k: target)
+    patch(sd_cpp_backend, "h3_install_accelerator", lambda *_a: "vulkan")
+    if maps:
+        pipe = pc_32gb.load(listing, gguf_filename = DEFAULT)._state.pipe
+        assert pipe.fit_inputs.mappable and "--mmap" in pipe.offloaded_flags
+        return
+    with pytest.raises(RuntimeError, match = "in system RAM while it renders"):
+        pc_32gb.load(listing, gguf_filename = DEFAULT)
+
+
+def test_unmeasured_graphics_that_share_the_ram_keep_the_processor_after_a_restart(pc_32gb):
+    assert pc_32gb.load(DESKTOP_RYZEN, gguf_filename = DEFAULT).status()["device"] == "cpu"
     pc_32gb.restart()
     assert pc_32gb.takes() is False
-    assert pc_32gb.load(HALO, gguf_filename = DEFAULT).status()["device"] == "cpu"
+    assert pc_32gb.load(DESKTOP_RYZEN, gguf_filename = DEFAULT).status()["device"] == "cpu"
 
 
 def test_a_load_refused_for_little_free_ram_is_tried_again_once_there_is_more(pc_32gb):
@@ -432,6 +467,7 @@ def test_a_load_refused_for_little_free_ram_is_tried_again_once_there_is_more(pc
     [
         ("AMD Radeon RX 5700 XT", False, True, True),
         ("AMD Radeon 780M Graphics", True, True, False),
+        ("AMD Radeon 8060S Graphics (RADV GFX1151)", True, True, True),
         ("AMD Radeon RX 5700 XT", False, False, False),
         ("Intel(R) Arc(TM) A770 Graphics", False, True, False),
     ],

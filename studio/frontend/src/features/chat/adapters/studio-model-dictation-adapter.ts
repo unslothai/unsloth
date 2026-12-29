@@ -43,7 +43,6 @@ import { startDictationLevelMeter } from "./dictation-level";
 import { createDictationEvents, createDictationProgress } from "./dictation-progress";
 import { type SegmentRecorder, createAudioRecorder } from "./pcm-recorder";
 import { SttModelNotDownloadedError, sttRequestError } from "./stt-errors";
-// re-export preserves the public dictation entry point
 export { SttModelNotDownloadedError } from "./stt-errors";
 import {
   beginDictationSession,
@@ -63,7 +62,6 @@ const SEGMENT_TIMESLICE_MS = 250;
 const MIN_SEGMENT_MS = 20_000;
 const MAX_SEGMENT_MS = 28_000;
 const SILENCE_CUT_MS = 280;
-// Raw RMS (0..1) above which a frame counts as speech.
 const VOICE_RMS = 0.015;
 
 const PREFERRED_MIME_TYPES = [
@@ -155,11 +153,6 @@ export async function transcribeAudioBlob(
 
   if (usesExternalEndpoint) {
     const providersState = useExternalProvidersStore.getState();
-    if (!providersState.connectionsEnabled) {
-      throw new Error(
-        "Model providers are turned off. Enable them before using custom transcription.",
-      );
-    }
     if (!providerId || !model) {
       throw new Error(
         "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
@@ -277,7 +270,6 @@ export interface SttDownloadStatus {
   variant?: string | null;
   error: string | null;
   cancelled?: boolean;
-  /** cancellation target retained after the worker clears `model` */
   cancelled_model?: string | null;
   bytes_total: number | null;
   bytes_done: number | null;
@@ -290,7 +282,6 @@ export type WhisperCppProblem =
   | "failed";
 
 export interface SttEngineStatus {
-  /** Null when the Transformers check was skipped. */
   available: boolean | null;
   unavailable_reason?: WhisperCppProblem | null;
   loaded_model: string | null;
@@ -312,7 +303,6 @@ export interface SttStatus {
   keep_alive_seconds: number;
   default_model: string;
   models: string[];
-  /** Absent on servers predating the engine split. */
   transformers?: SttEngineStatus;
   gguf?: SttEngineStatus;
   mtmd?: SttEngineStatus;
@@ -354,7 +344,6 @@ export function fetchSttStatusLight(model?: string): Promise<SttStatus> {
   return fetchSttStatus(undefined, model, undefined, false);
 }
 
-/** Without whisper-server a curated Whisper is served by Transformers, so fall back to it. */
 export function sttEngineStatusFor(
   status: SttStatus,
   model: string,
@@ -479,7 +468,6 @@ export async function startSttDownload(
   return (await response.json()) as SttDownloadStatus;
 }
 
-/** Partial files stay cached, so restarting resumes. */
 export async function cancelSttDownload(
   model: string,
   engine?: SttEngine,
@@ -518,7 +506,6 @@ export function unloadSttModel(
     const params = new URLSearchParams();
     if (engine) params.set("engine", engine);
     if (model) params.set("model", model);
-    // By default the unload drains in-flight transcription.
     if (options?.wait === false) params.set("wait", "false");
     const query = params.size ? `?${params}` : "";
     const response = await authFetch(
@@ -661,7 +648,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       if (reportedTranscriptionError || cancelled || ended) return;
       reportedTranscriptionError = true;
       console.error("STT transcription error:", error);
-      // undownloaded models require confirmation; never download from dictation
       if (
         !usesExternalEndpoint &&
         error instanceof SttModelNotDownloadedError
@@ -966,7 +952,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           void session.stop();
         });
         if (!usesExternalEndpoint && sessionEngine) {
-          // The backend never downloads here.
           void loadSttModel(
             sessionModel,
             sessionEngine,

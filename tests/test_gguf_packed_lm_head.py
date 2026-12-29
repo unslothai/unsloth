@@ -357,3 +357,28 @@ def test_radeon_unpacks_the_head_with_the_kernel(pair, monkeypatch, rocm, arch, 
         assert len(calls) == (4 if kernel else 0)
     finally:
         gph._kernel_decode.cache_clear()
+
+
+def test_eager_cuda_head_uses_kernel_when_the_decode_cannot_be_traced(monkeypatch):
+    reference, eager = SimpleNamespace(name = "reference"), object()
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
+    monkeypatch.setattr(gph, "_kernel_decode", lambda: eager)
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: device.type == "cuda")
+    monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
+    monkeypatch.delenv("UNSLOTH_GGUF_HEAD_KERNEL", raising = False)
+    cuda = SimpleNamespace(device = torch.device("cuda", 0))
+    assert gph._head_ops(torch.empty(1, device = "cpu")) is reference
+    assert gph._head_ops(cuda) is eager
+    monkeypatch.setenv("UNSLOTH_GGUF_HEAD_KERNEL", "0")
+    assert gph._head_ops(cuda) is reference
+    monkeypatch.delenv("UNSLOTH_GGUF_HEAD_KERNEL")
+    monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", "reference")
+    assert gph._head_ops(cuda) is reference
+    monkeypatch.delenv("UNSLOTH_GGUF_KERNELS")
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    assert gph._head_ops(cuda) is reference
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
+    assert gph._head_ops(cuda) is eager
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: False)
+    assert gph._head_ops(cuda) is reference

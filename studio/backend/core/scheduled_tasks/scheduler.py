@@ -22,6 +22,7 @@ from starlette.requests import Request
 from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
 from core.inference.sse_control_frames import delta_reasoning_text
+from core.inference.usage_cap import TokenLimitReached
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -215,12 +216,15 @@ def _run_instructions(
     character_system: Optional[str] = None,
 ) -> str:
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
-    instructions = project["instructions"].strip() if project and not project["archived"] else ""
+    instructions = project_instructions_text(project)
+    if "{{" in instructions:
+        instructions = _resolve_prompt_variables(instructions, None, task, now_ms).strip()
     chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
@@ -1684,6 +1688,8 @@ async def generate_answer(
                     raise RunFailed(budget()[1])
             try:
                 response = producer.result()
+            except TokenLimitReached as exc:
+                raise RunFailed(None, str(exc)) from None
             except HTTPException as exc:
                 if refused:
                     raise RunFailed("model_busy") from None

@@ -475,8 +475,37 @@ NVIDIA_SMI_ABSENT = object()
 _inventory_exit = threading.local()
 
 
+_CM_GETIDLIST_FILTER_PRESENT = 0x100
+_CR_BUFFER_SMALL = 0x1A
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+
+
+def _windows_has_no_nvidia_pci_device() -> bool:
+    # A PCI-only filter misses Hyper-V's PCIP devices. The registry also lists removed cards.
+    try:
+        cfgmgr = ctypes.WinDLL("cfgmgr32.dll", winmode = _LOAD_LIBRARY_SEARCH_SYSTEM32)
+        flags = _CM_GETIDLIST_FILTER_PRESENT
+        for _ in range(3):
+            size = ctypes.c_ulong()
+            if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), None, flags) != 0:
+                return False
+            buf = ctypes.create_unicode_buffer(size.value)
+            rc = cfgmgr.CM_Get_Device_ID_ListW(None, buf, size.value, flags)
+            if rc == _CR_BUFFER_SMALL:
+                continue
+            if rc != 0:
+                return False
+            ids = buf[:].upper()
+            return r"PCI\VEN_" in ids and "VEN_10DE" not in ids and "VEN_1414&DEV_008E" not in ids
+    except (AttributeError, OSError, ValueError) as e:
+        logger.debug("Device listing failed: %s", e)
+    return False
+
+
 def _query_gpu_inventory(caller: str) -> Any:
     """None means nvidia-smi could not answer, unlike an empty list."""
+    if platform.system() == "Windows" and _windows_has_no_nvidia_pci_device():
+        return NVIDIA_SMI_ABSENT
     try:
         result = run_smi(
             "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits", timeout = 10
@@ -806,7 +835,7 @@ class _NvmlMemory(ctypes.Structure):
     _fields_ = [(name, ctypes.c_ulonglong) for name in ("total", "free", "used")]
 
 
-def _wddm_card(uuid: str) -> Any:
+def nvml_card(uuid: str) -> Any:
     """(library, handle) for a card, opened once; None when NVML does not know it."""
     with _nvml_lock:
         if uuid not in _nvml_cards:
@@ -834,7 +863,7 @@ def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
     if os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return None
     try:
-        card = _wddm_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
+        card = nvml_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
         if card is None:
             return None
         lib, handle = card

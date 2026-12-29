@@ -25,7 +25,7 @@ const SAVED = {
 store.set(KEY, JSON.stringify({ state: SAVED, version: 1 }));
 store.set(
   "unsloth_audio_clone_v1",
-  JSON.stringify({ state: { text: "Clone draft." }, version: 1 }),
+  JSON.stringify({ state: { text: "Clone draft." }, version: 2 }),
 );
 
 const { AUDIO_EDIT_STORAGE_KEY, useAudioEditStore } = await import(
@@ -43,9 +43,12 @@ test("the edit draft comes back after a reload", () => {
   }
 });
 
-test("② follows ① until the user types in it, and Reset puts it back", () => {
+test("② follows ① until the user types in it", () => {
   const draft = () => [state().edited, state().transcriptFor];
-  state().resetEdited();
+  useAudioEditStore.setState({
+    edited: state().transcript,
+    editedTouched: false,
+  });
   assert.deepEqual(draft(), ["wasn't a human voice.", "in1"]);
   state().setTranscript("It was a fine day.", "in2");
   assert.deepEqual(draft(), ["It was a fine day.", "in2"]);

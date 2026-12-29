@@ -17,6 +17,7 @@ import time
 import uuid
 import weakref
 import wave
+from collections import OrderedDict
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Sequence, Union
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
@@ -48,6 +49,7 @@ from core.inference.cloud_compaction import (
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
+from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from core.inference.steady_http import SteadyAsyncClient, transport_error_text
 from utils.first_token_timeout import (
@@ -810,8 +812,38 @@ def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
     )
 
 
-def _refuses_thinking(line: str) -> bool:
-    return "bound to a different conversation" in line and '"error"' in line
+_THINKING_REFUSAL = re.compile(
+    r"bound to a different conversation|Invalid `\w+` in `(redacted_)?thinking`"
+)
+_refused_thinking: OrderedDict[int, None] = OrderedDict()
+_REFUSED_THINKING_MAX = 4096
+
+
+class _ThinkingReplay:
+    def __init__(self, scope: int, refused: Optional[OrderedDict[int, None]]):
+        self.scope = scope
+        self.refused = refused if refused is not None else OrderedDict()
+        self.sent: list[dict[str, Any]] = []
+
+    def key(self, block: dict[str, Any]) -> Optional[int]:
+        if block.get("type") not in ("thinking", "redacted_thinking"):
+            return None
+        return hash((self.scope, block.get("signature") or block.get("data")))
+
+    def remember(self, refusal: str = "") -> bool:
+        named = re.search(r"messages\.(\d+)\.content\.(\d+)", refusal)
+        start = (int(named[1]), int(named[2])) if named else (0, 0)
+        rejected = [
+            key
+            for i, message in enumerate(self.sent)
+            if isinstance(message["content"], list)
+            for j, block in enumerate(message["content"])
+            if (i, j) >= start and (key := self.key(block)) is not None
+        ]
+        self.refused.update(dict.fromkeys(rejected))
+        while len(self.refused) > _REFUSED_THINKING_MAX:
+            self.refused.popitem(last = False)
+        return bool(rejected)
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -2119,6 +2151,30 @@ class _StreamBounds:
             await lines.aclose()
 
 
+def _kimi_search(enabled_tools, tool_choice):
+    disabled = isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
+    forced = (
+        isinstance(tool_choice, dict)
+        and tool_choice.get("type") == "function"
+        and isinstance(tool_choice.get("function"), dict)
+        and bool(tool_choice["function"].get("name"))
+    )
+    return not disabled and not forced and "web_search" in (enabled_tools or ())
+
+
+def _chat_source(client, params):
+    if client.provider_type == "claude_agent" or (
+        client.provider_type == "kimi"
+        and _kimi_search(params.get("enabled_tools"), params.get("tool_choice"))
+    ):
+        return None
+    return client.token_source()
+
+
+def _b64_images(payload: dict[str, Any]) -> list[str]:
+    return [str(item.get("b64_json") or "") for item in payload["data"]]
+
+
 class ExternalProviderClient:
     def __init__(
         self,
@@ -2147,8 +2203,9 @@ class ExternalProviderClient:
         self.extra_headers = normalize_provider_extra_headers(extra_headers)
         self._header_vars: dict[str, str] = {}
         validate_provider_reasoning_contract(provider_type, self.api_type, self.reasoning_config)
-        from core.inference.providers import validate_provider_base_url
+        from core.inference.providers import provider_base_url_for_key, validate_provider_base_url
 
+        base_url = provider_base_url_for_key(provider_type, base_url, api_key)
         self.base_url = (
             base_url.rstrip("/")
             if managed_loopback or provider_type == "claude_agent"
@@ -2156,7 +2213,6 @@ class ExternalProviderClient:
         )
         self._managed_loopback = managed_loopback
         self.earlier_thoughts_left = False
-        self.signed_thinking_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2297,6 +2353,11 @@ class ExternalProviderClient:
             return True
         return not self._is_openai_compatible() and self.provider_type != "gemini"
 
+    def token_source(self) -> str:
+        managed = getattr(self, "_managed_loopback", False)
+        return usage_cap.source_of(self.base_url, managed = managed)
+
+    @usage_cap.meters_chat_lines(_chat_source)
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -2328,6 +2389,7 @@ class ExternalProviderClient:
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
         compact: bool = False,
+        refused_thinking: Optional[OrderedDict[int, None]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
@@ -2398,7 +2460,13 @@ class ExternalProviderClient:
                     yield line
                 return
 
+            replay = _ThinkingReplay(
+                hash((self.api_key, model, thread_id)),
+                _refused_thinking if thread_id else refused_thinking,
+            )
+
             def _ask_claude() -> AsyncGenerator[str, None]:
+                replay.sent.clear()
                 return self._stream_anthropic(
                     messages,
                     model,
@@ -2418,16 +2486,28 @@ class ExternalProviderClient:
                     response_format = response_format,
                     read_timeout = read_timeout,
                     compact = compact,
+                    thinking_replay = replay,
                 )
 
-            async def _without_signed_thinking():
-                if self.signed_thinking_left:
-                    return None
-                self.signed_thinking_left = True
-                return _ask_claude
+            refusal = ""
+
+            def _refuses_thinking(line: str) -> bool:
+                nonlocal refusal
+                refusal = line
+                return '"error"' in line and _THINKING_REFUSAL.search(line) is not None
+
+            async def _without_refused_thinking():
+                return _ask_claude if replay.remember(refusal) else None
+
+            async def _without_thinking():
+                return _ask_claude if replay.remember() else None
 
             async for line in stream_with_overflow_retry(
-                _ask_claude, _without_signed_thinking, _refuses_thinking
+                lambda: stream_with_overflow_retry(
+                    _ask_claude, _without_refused_thinking, _refuses_thinking
+                ),
+                _without_thinking,
+                _refuses_thinking,
             ):
                 yield line
             return
@@ -2458,19 +2538,7 @@ class ExternalProviderClient:
             return
 
         # Kimi $web_search: 2-call round-trip with thinking off; forced-function tool_choice suppresses it.
-        _kimi_tool_choice_forced_function = (
-            isinstance(tool_choice, dict)
-            and tool_choice.get("type") == "function"
-            and isinstance(tool_choice.get("function"), dict)
-            and bool(tool_choice["function"].get("name"))
-        )
-        if (
-            self.provider_type == "kimi"
-            and not tool_choice_disabled
-            and not _kimi_tool_choice_forced_function
-            and enabled_tools
-            and "web_search" in enabled_tools
-        ):
+        if self.provider_type == "kimi" and _kimi_search(enabled_tools, tool_choice):
             async for line in self._stream_kimi_web_search(
                 messages,
                 model,
@@ -2945,6 +3013,20 @@ class ExternalProviderClient:
                 self.provider_type,
             )
 
+    @contextlib.asynccontextmanager
+    async def _kimi_post(self, bounds, url, body):
+        async with (
+            usage_cap.ModelCall(self.token_source(), body) as call,
+            bounds.opened(
+                _client().stream(
+                    "POST", url, json = body, headers = self._auth_headers(), timeout = bounds.timeout
+                )
+            ) as response,
+        ):
+            if response.status_code != 200:
+                call.read({"error": True})
+            yield response, call
+
     async def _stream_kimi_web_search(
         self,
         messages: list[dict[str, Any]],
@@ -2987,15 +3069,7 @@ class ExternalProviderClient:
         reasoning_parts: list[str] = []
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3028,6 +3102,7 @@ class ExternalProviderClient:
                             parsed = _json.loads(data_str)
                         except Exception:
                             continue
+                        call.read(parsed)
                         for choice in parsed.get("choices") or []:
                             if not isinstance(choice, dict):
                                 continue
@@ -3084,15 +3159,7 @@ class ExternalProviderClient:
             fallback_body["stream_options"] = {"include_usage": True}
             try:
                 bounds = self._stream_bounds()
-                async with bounds.opened(
-                    _client().stream(
-                        "POST",
-                        url,
-                        json = fallback_body,
-                        headers = self._auth_headers(),
-                        timeout = bounds.timeout,
-                    )
-                ) as response:
+                async with self._kimi_post(bounds, url, fallback_body) as (response, call):
                     if response.status_code != 200:
                         error_body = await response.aread()
                         error_text = error_body.decode("utf-8", errors = "replace")
@@ -3117,6 +3184,7 @@ class ExternalProviderClient:
                             except StopAsyncIteration:
                                 break
                             if line.strip():
+                                call.read_line(line)
                                 # Never let the endpoint emit Unsloth's control vocabulary.
                                 relayed = sanitize_provider_sse_line(line)
                                 if relayed is not None:
@@ -3190,15 +3258,7 @@ class ExternalProviderClient:
         # Keep the tool on the second call so the model can search again mid-turn.
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = followup_body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, followup_body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3234,6 +3294,7 @@ class ExternalProviderClient:
                                 except Exception:
                                     parsed = None
                                 if isinstance(parsed, dict):
+                                    call.read(parsed)
                                     usage = parsed.get("usage")
                                     if isinstance(usage, dict):
                                         last_usage = usage
@@ -3327,11 +3388,12 @@ class ExternalProviderClient:
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
         compact: bool = False,
+        thinking_replay: Optional[_ThinkingReplay] = None,
     ) -> AsyncGenerator[str, None]:
         import json as _json
 
         system_parts: list[str] = []
-        filtered: list[dict[str, Any]] = []
+        filtered = thinking_replay.sent if thinking_replay is not None else []
         compaction_replayed = False
         signed_block = False
         for msg in messages:
@@ -3416,9 +3478,9 @@ class ExternalProviderClient:
                             block.get("type") != "compaction"
                             or _anthropic_supports_compaction(model)
                         )
-                        and not (
-                            self.signed_thinking_left
-                            and block.get("type") in ("thinking", "redacted_thinking")
+                        and (
+                            thinking_replay is None
+                            or thinking_replay.key(block) not in thinking_replay.refused
                         )
                     ]
                     if msg.get("role") == "assistant" and isinstance(native_content, list)
@@ -3806,6 +3868,9 @@ class ExternalProviderClient:
                     body.pop("thinking")
 
         client_tool_names = {tool["name"] for tool in body.get("tools", [])}
+        if _anthropic_tool_choice_disabled and client_tool_names:
+            # tool_choice bars them; undeclaring them would change the prompt from its first token.
+            _anthropic_hosted_builtins_allowed = True
 
         if "web_search" in pending_hosted_tools or (
             _anthropic_hosted_builtins_allowed
@@ -7734,26 +7799,83 @@ class ExternalProviderClient:
             pass
         return parse_voice_listing(voices)
 
-    async def create_images(self, prompt: str, model: str, n: int, size: str) -> list[str]:
+    async def create_hosted_images(
+        self,
+        spec: Any,
+        prompt: str,
+        n: int,
+        size: Optional[tuple[int, int]],
+        choices: dict[str, str],
+        images: list[bytes],
+    ) -> list[str]:
+        from core.inference import hosted_images
+
+        if spec.api == "openai":
+            options: dict[str, Any] = dict(choices)
+            if size is not None:
+                options["size"] = hosted_images.gpt_size(*size)
+            if images:
+                return await self.create_image_edits(prompt, spec.id, n, images, options)
+            return await self.create_images(prompt, spec.id, n, None, options)
+
+        body = hosted_images.gemini_body(spec, prompt, images, size, choices)
+
+        async def _one() -> str:
+            response = await _client().post(
+                _append_provider_path(
+                    self.base_url, f"/models/{quote(spec.id, safe = '')}:generateContent"
+                ),
+                headers = self._auth_headers(),
+                json = body,
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            return hosted_images.gemini_image(response.json())
+
+        # Each picture is its own paid call: a refusal may not lose the others.
+        answers = await asyncio.gather(*(_one() for _ in range(max(1, n))), return_exceptions = True)
+        pictures = [answer for answer in answers if isinstance(answer, str)]
+        if not pictures:
+            raise answers[0]
+        return pictures
+
+    async def create_images(
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        size: Optional[str],
+        options: Optional[dict[str, Any]] = None,
+    ) -> list[str]:
+        from core.inference.hosted_images import is_gpt_image
+
+        body: dict[str, Any] = {"model": model, "prompt": prompt, "n": n, **(options or {})}
+        if size is not None:
+            body["size"] = size
+        if not is_gpt_image(model):
+            body["response_format"] = "b64_json"
         response = await _client().post(
             _append_provider_path(self.base_url, "/images/generations"),
             headers = self._auth_headers(),
-            json = {
-                "model": model,
-                "prompt": prompt,
-                "n": n,
-                "size": size,
-                "response_format": "b64_json",
-            },
+            json = body,
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_image_edits(
-        self, prompt: str, model: str, n: int, images: list[bytes]
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        images: list[bytes],
+        options: Optional[dict[str, Any]] = None,
     ) -> list[str]:
         """No ``size`` is sent: the server picks the output size."""
+        from core.inference.hosted_images import is_gpt_image
+        from core.inference.image_sources import media_type
+
+        kinds = [media_type(image) or "image/png" for image in images]
         field = "image" if len(images) == 1 else "image[]"
         headers = self._auth_headers()
         headers.pop("Content-Type", None)
@@ -7765,16 +7887,17 @@ class ExternalProviderClient:
                 "model": model,
                 "prompt": prompt,
                 "n": str(n),
-                "response_format": "b64_json",
+                **({} if is_gpt_image(model) else {"response_format": "b64_json"}),
+                **{key: str(value) for key, value in (options or {}).items()},
             },
             files = [
-                (field, (f"image-{index}.png", image, "image/png"))
-                for index, image in enumerate(images, start = 1)
+                (field, (f"image-{index}.{kind.rpartition('/')[2]}", image, kind))
+                for index, (image, kind) in enumerate(zip(images, kinds), start = 1)
             ],
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_transcription(
         self,
