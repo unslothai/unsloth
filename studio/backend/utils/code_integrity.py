@@ -205,6 +205,14 @@ def _refused_in_this_process() -> list[str]:
     return list(dict.fromkeys(re.split(r"[\\/]", str(file))[-1] for _, file, _ in refused))
 
 
+def _names_missing_torch(error: BaseException | None) -> bool:
+    while error is not None:
+        if isinstance(error, ModuleNotFoundError) and (error.name or "").split(".")[0] == "torch":
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
 def failed_import_message(
     error: BaseException,
     feature: str,
@@ -214,6 +222,11 @@ def failed_import_message(
     message = refused_library_message(error, feature)
     if message is not None:
         return message
+    from core.inference.torch_free import torch_absent, torch_required_for
+
+    # The pages answer this wording with the upgrade; the import error only names a module.
+    if _names_missing_torch(error) and torch_absent():
+        return torch_required_for(feature)
     message = f"Failed to import ML libraries: {error}" if otherwise is None else otherwise
     refused = _refused_in_this_process()
     if refused:
