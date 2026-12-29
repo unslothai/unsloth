@@ -198,6 +198,18 @@ def test_files_that_usually_hold_a_login_start_left_out(repo):
     assert ".npmrc" not in repo.sees("secret")[0]
 
 
+def test_a_private_or_large_file_on_a_cut_changes_list_is_known_as_one(repo, monkeypatch):
+    monkeypatch.setattr(project_git, "LARGE_FILE_BYTES", 100)
+    monkeypatch.setattr(project_git.project_files, "CHANGES_MAX", 3)
+    repo.stage({"z.bin": "x" * 101, "z.pem": "x"})
+    repo.write({"a.txt": "new", **{f"b{n}.bin": "x" * 101 for n in range(3)}})
+    repo.write({f"b{n}.pem": "x" for n in range(3)})
+    listed = project_git.project_files.git_changes(repo.path, counts = True)["changes"]
+    assert [change["path"] for change in listed] == ["a.txt", "z.bin", "z.pem"]
+    large, secret = repo.sees("large", "secret")
+    assert "z.bin" in large and "z.pem" in secret
+
+
 def test_a_refused_commit_changes_nothing(repo):
     repo.write(new_txt = "new")
     refused("changed", repo.commit, "x", None, NOBODY)
