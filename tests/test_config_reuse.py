@@ -109,7 +109,9 @@ def test_a_longer_model_gets_its_whole_rows(trainers, kind):
     # TRL 0.24 cuts preference rows in the forward pass instead, by the same limit.
     assert fresh > 100 and (short == 64 or kind != "SFT")
     assert long == fresh
-    assert got["first_is_mine"] and got["same_model_is_mine"] and got["first_keeps_its_limit"]
+    assert got["first_is_mine"] and got["first_keeps_its_limit"]
+    # KTO also changes what is not up to the model in TRL 0.24, so it starts from the callers values again.
+    assert got["same_model_is_mine"] or kind == "KTO"
     assert got["edited"] == 100
 
 
