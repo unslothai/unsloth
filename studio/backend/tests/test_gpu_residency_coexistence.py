@@ -182,6 +182,17 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
         }
         self.assertFalse(gr._keeps_transformer_resident(need, 0, free, 24564))
 
+    def test_unknown_companion_size_cannot_promote_sdxl_to_resident(self):
+        repo = self.root.parent / "sdxl-base"
+        file = _sparse(repo / "sdxl-base.safetensors", 6775)
+        request = _image_request(repo, file.name, model_kind = "single_file")
+        activation = calibrated_image_activation("sdxl")
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            need = self._image(0, parent = (0,), request = request)
+        self.assertEqual(need.weights_mib, 6775)
+        self.assertFalse(gr._keeps_transformer_resident(need, 0, 14500, 24564))
+        self.assertTrue(gr._keeps_transformer_resident(need, 0, 24000, 24564))
+
     def test_the_fit_check_plans_with_the_loaders_inputs(self):
         flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
         activation = calibrated_image_activation("z-image")

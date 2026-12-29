@@ -1008,17 +1008,12 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
             base = klein_base_for_pick(fam, base, repo, name, allow_network = False)
         base = resolve_base_repo(fam, base)
         if not whole:
-            companions = max(
-                DB._companion_cache_bytes(prefer_ungated_mirror(base)),
-                DB._companion_cache_bytes(base),
-            )
+            sources = dict.fromkeys((prefer_ungated_mirror(base), base))
+            companions = max(DB._companion_cache_bytes(source) for source in sources)
             if not companions:
                 return None
             weights = (weights or 0) + companions // mib
-            encoders = max(
-                DB._text_encoder_cache_bytes(prefer_ungated_mirror(base)),
-                DB._text_encoder_cache_bytes(base),
-            )
+            encoders = max(DB._text_encoder_cache_bytes(source) for source in sources)
             if encoders:
                 extra = {
                     "companion_mib": companions // mib,
@@ -1350,13 +1345,12 @@ def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_
     )
 
     ordinal = _ordinal_for_physical(gpu)
-    companion, encoder = need.companion_mib or 0, need.text_encoder_mib or 0
     plan = plan_diffusion_memory(
         target = SimpleNamespace(supports_model_cpu_offload = True),
         device_memory = DeviceMemory("cuda", f"cuda:{ordinal}", "discrete_vram", free_mib, total_mib),
         model_dense_mib = need.weights_mib,
-        companion_dense_mib = companion,
-        text_encoder_dense_mib = encoder,
+        companion_dense_mib = need.companion_mib,
+        text_encoder_dense_mib = need.text_encoder_mib,
         **(need.planner or {"runtime_headroom_mib": need.headroom_mib}),
         # Planned as auto: Balanced and Low VRAM hold less than a resident auto plan.
         requested_mode = None,
