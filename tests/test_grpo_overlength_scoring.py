@@ -4,6 +4,7 @@
 import importlib
 import threading
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import torch
@@ -208,6 +209,43 @@ def test_overlapping_scopes_do_not_leave_the_flag_on_or_drop_it_early():
     with pytest.raises(ZeroDivisionError), allow_overlength(model):
         1 / 0
     assert _scored_length(model) == MAX_SEQ_LENGTH
+
+
+def test_pipeline_stages_hear_that_the_scope_has_ended():
+    from unsloth.models.pp_driver import PipelineDriver
+    from unsloth.utils.packing import allow_overlength
+
+    model, sent = _model(), []
+
+    class _Driver(PipelineDriver):
+        def _tell(self, message):
+            sent.append(message["attrs"]["_unsloth_allow_packed_overlength"])
+            raise _Captured
+
+        def _taken(self, records):
+            return []
+
+        _parts = _adapters = _autocast = lambda self, *args: 1
+
+    driver = _Driver.__new__(_Driver)
+    vars(driver).update(
+        numbers = iter(range(9)),
+        ctx = SimpleNamespace(ple = None, moe = None),
+        parts = SimpleNamespace(decoder = model, inner = model),
+        model = model,
+        stage = MagicMock(shared_experts = False),
+        dropped_records = [],
+        dropped_caches = [],
+    )
+
+    def forward():
+        with pytest.raises(_Captured):
+            driver.run_decoder(input_ids = torch.ones(2, 3, dtype = torch.long), use_cache = False)
+
+    with allow_overlength(model):
+        forward()
+    forward()
+    assert sent == [True, False]
 
 
 class _CaptureLayer(torch.nn.Module):
