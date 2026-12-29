@@ -1343,20 +1343,23 @@ function AdvancedSettingsToggle({
   return (
     <div className={ROW_CLASS}>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-muted-foreground">
+        <button
+          type="button"
+          aria-expanded={checked}
+          onClick={() => onCheckedChange(!checked)}
+          data-advanced-settings-toggle=""
+          className="flex min-w-0 items-center gap-1 rounded-sm text-start text-ui-13 font-medium leading-[1.25] tracking-nav text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
           {t("modelConfigPage.advanced.label")}
-        </span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className={checked ? "size-3.5 shrink-0 transition-transform" : "size-3.5 shrink-0 -rotate-90 transition-transform rtl:rotate-90"}
+          />
+        </button>
         <InfoHint>
           {t("modelConfigPage.advanced.hint")}
         </InfoHint>
       </div>
-      <Switch
-        className="shrink-0"
-        checked={checked}
-        onCheckedChange={onCheckedChange}
-        aria-label={t("modelConfigPage.advanced.showAria")}
-        data-advanced-settings-switch=""
-      />
     </div>
   );
 }
