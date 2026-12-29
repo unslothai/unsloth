@@ -442,6 +442,17 @@ export function simplestTied<T extends Spread & { label: string }>(
   return { pick, fastest: pick === fastest ? null : fastest };
 }
 
+/** Over the baseline, for the pick when it beats it, else the fastest challenger (below 1 when nothing did). */
+export function speedupOver(
+  pick: Spread | null,
+  challenger: Spread | null,
+  base: Spread | null,
+): number | null {
+  if (!challenger || !base || base.mean <= 0) return null;
+  const row = pick && pick.mean > base.mean ? pick : challenger;
+  return row.mean / base.mean;
+}
+
 export function tuneVerdict(
   rows: AggRow[],
   variants: Variant[],
@@ -1317,11 +1328,11 @@ export function highlights(rows: AggRow[], variants: Variant[] = []): Highlights
   const others = rows.filter((r) => !r.isBaseline);
   // The fastest row, which can be the baseline, or the simplest tied with it.
   const chosen = simplestTied(rows, variants);
-  // The best challenger against the baseline, below 1 when nothing beat it.
-  const speedup =
-    others[0] && baseline && baseline.mean > 0
-      ? others[0].mean / baseline.mean
-      : null;
+  const speedup = speedupOver(
+    chosen?.pick ?? null,
+    others[0] ?? null,
+    baseline,
+  );
   const withAccept = others.filter((r) => r.acceptRate !== null);
   const bestAccept = withAccept.length
     ? withAccept.reduce((a, b) =>
