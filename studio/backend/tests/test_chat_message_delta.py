@@ -75,6 +75,8 @@ def _full(client) -> list[dict]:
     assert client.get(CHAT, params = page).json()["messages"] == whole
     changed = client.post(f"{CHAT}:changed", json = {"known": {}, **page}).json()
     assert changed["messages"] == whole
+    after = client.post(f"{CHAT}:after", json = {"after": whole[0]["id"], **page}).json()
+    assert after["messages"] == whole[1:]
     return whole
 
 

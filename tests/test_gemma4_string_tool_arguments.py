@@ -278,6 +278,45 @@ def test_dataset_rows_render_as_they_were_written(fixed, name, tools_in_dataset)
         assert (row["messages"], row_tools) == before
 
 
+_PLACE = {"type": "object", "properties": {"city": _TEXT, "radius": {"type": "number"}}}
+_TAGS = {
+    "type": "array",
+    "items": {"type": "object", "properties": {"name": _TEXT, "weight": _TEXT}},
+}
+_ONE_TOOL = [
+    _tool("search", ["query"], query = _TEXT, limit = {"type": "integer"}, place = _PLACE, tags = _TAGS)
+]
+_ONE_TOOL_CALLS = [
+    {"query": "cats"},
+    {"query": "dogs", "limit": 3},
+    {"query": "owls", "place": {"city": "Paris"}, "tags": [{"name": "a"}, {"weight": "b"}]},
+    {"query": "bats", "place": {"radius": 2.5}, "tags": [{"name": "c", "weight": "d"}]},
+]
+
+
+@pytest.mark.parametrize("name", ["gemma4_template", "qwen25_template", "llama31_template"])
+def test_rows_of_a_single_tool_render_as_they_were_written(fixed, name):
+    rows = [{"messages": _calling("search", call), "tools": _ONE_TOOL} for call in _ONE_TOOL_CALLS]
+    render = functools.partial(_tokenizer(_template(name)).apply_chat_template, tokenize = False)
+    for row, written in zip(pytest.importorskip("datasets").Dataset.from_list(rows), rows):
+        before = copy.deepcopy(row)
+        assert render(row["messages"], tools = row["tools"]) == render(
+            written["messages"], tools = _ONE_TOOL
+        )
+        assert row == before
+
+
+def test_missing_limit_does_not_erase_explicit_nulls(fixed):
+    tools = [_tool("update", [], limit = {"type": "integer"}, note = _NULLABLE, place = _PLACE)]
+    written = {"note": None, "place": {"city": "Paris"}}
+    other = {"note": "ok", "limit": 3, "place": {"radius": 2.5}}
+    rows = [{"messages": _calling("update", args)} for args in (written, other)]
+    row = pytest.importorskip("datasets").Dataset.from_list(rows)[0]
+    render = _tokenizer(MISREADS["encodes twice"]).apply_chat_template
+    text = render(row["messages"], tools = tools, tokenize = False)
+    assert json.loads(text.removeprefix("<update ").removesuffix(">")) == written
+
+
 _ROWS = _tool("rows", ["table"], table = _TEXT, limit = _NULLABLE)
 _OPEN = _tool("rows", ["table"], table = _TEXT)
 _OPEN["function"]["parameters"]["additionalProperties"] = {}

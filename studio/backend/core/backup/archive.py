@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import io
 import json
 import os
 import re
@@ -16,7 +18,7 @@ import uuid
 import zipfile
 import zlib
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from itertools import zip_longest
 from pathlib import Path
@@ -29,7 +31,7 @@ from storage import sqlite_gate, usage_cap_db
 logger = get_logger(__name__)
 
 FORMAT = "unsloth-backup"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
 # Restoring an older token limit or its counter would undo a cap already reached.
@@ -55,6 +57,8 @@ _STORED_SUFFIXES = frozenset(
 DAMAGED = "This backup is damaged and cannot be used."
 _CHANGED = "Files changed during backup. Try again when idle."
 _FOREIGN = "This file is not an Unsloth backup."
+_NO_ROOM = "The files chat made did not fit on the disk and were left out."
+_FULL = (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC))
 
 Progress = Callable[[float], None]
 
@@ -76,6 +80,7 @@ class Manifest:
     install_id: str
     accounts: tuple[str, ...]
     entries: tuple[Entry, ...] = field(repr = False)
+    chat_files_skipped: bool = False
 
     @property
     def total_bytes(self) -> int:
@@ -117,7 +122,24 @@ def drop_local_tables(conn: sqlite3.Connection) -> None:
         conn.execute(f"DROP TABLE IF EXISTS main.{table}")
 
 
-def copy_database(source: contents.Source, target: Path, missing: set[str]) -> None:
+def chat_labels(conn: sqlite3.Connection) -> dict[str, str]:
+    columns = conn.execute("PRAGMA table_info(library_entries)")
+    if "fingerprint" not in {row[1] for row in columns}:
+        return {}
+    return dict(
+        conn.execute(
+            "SELECT item_id, fingerprint FROM library_entries "
+            "WHERE item_id LIKE 'sandbox:%' AND fingerprint IS NOT NULL"
+        )
+    )
+
+
+def copy_database(
+    source: contents.Source,
+    target: Path,
+    missing: set[str],
+    fingerprints: Optional[dict[str, Optional[str]]] = None,
+) -> None:
     uri = f"{source.path.resolve().as_uri()}?mode=rw"
     with closing(sqlite_gate.connect(uri, uri = True, timeout = 30.0)) as live:
         with closing(sqlite_gate.connect(target)) as copy, copy:
@@ -126,6 +148,15 @@ def copy_database(source: contents.Source, target: Path, missing: set[str]) -> N
             account, name = contents.split_account(source.name)
             if name == "studio.db":
                 drop_local_tables(copy)
+                if fingerprints:
+                    prefix = contents.account_prefix(account)
+                    stale = []
+                    for item, saved in chat_labels(copy).items():
+                        actual = fingerprints.get(prefix + item.replace(":", "/", 2))
+                        if actual is not None and actual != saved:
+                            stale.append((item,))
+                    if stale:
+                        copy.executemany("DELETE FROM library_entries WHERE item_id = ?", stale)
                 if copy.execute("PRAGMA table_info(app_settings)").fetchone():
                     copy.execute("DELETE FROM app_settings WHERE key='network_settings'")
             elif name == "file_history/index.sqlite":
@@ -155,7 +186,7 @@ def _free_name(folder: Path) -> str:
 
 
 def _zip_info(source: contents.Source) -> zipfile.ZipInfo:
-    moment = time.localtime(source.mtime_ns / 1e9)[:6]
+    moment = time.localtime(min(max(source.mtime_ns / 1e9, 0), 2**32))[:6]
     info = zipfile.ZipInfo(
         source.name, min(max(moment, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 58))
     )
@@ -164,6 +195,50 @@ def _zip_info(source: contents.Source) -> zipfile.ZipInfo:
     info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
     info._compresslevel = None if stored else 1
     return info
+
+
+class _Output(io.FileIO):
+    """Unbuffered, so after an error nothing is left that would still be written."""
+
+    def write(self, data: bytes) -> int:
+        rest = memoryview(data)
+        while rest:
+            written = super().write(rest)
+            if not written:
+                raise OSError(errno.EIO, "Could not write the backup")
+            rest = rest[written:]
+        return len(data)
+
+
+class _ChatFile:
+    def __init__(self, source: contents.Source):
+        from core.library import _fingerprint, _open_regular
+
+        self._file, self._left = _open_regular(str(source.path)), source.size
+        try:
+            if _fingerprint(os.fstat(self._file.fileno())) == source.fingerprint:
+                return
+        except OSError as exc:
+            self._file.close()
+            raise LookupError(str(exc)) from exc
+        self._file.close()
+        raise LookupError("File replaced during backup")
+
+    def __enter__(self) -> "_ChatFile":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._file.close()
+
+    def read(self, size: int) -> bytes:
+        try:
+            chunk = self._file.read(min(size, self._left))
+        except OSError as exc:
+            raise LookupError(str(exc)) from exc
+        if not chunk and self._left:
+            raise LookupError("File shortened during backup")
+        self._left -= len(chunk)
+        return chunk
 
 
 @dataclass
@@ -208,13 +283,18 @@ def create(
     automatic: bool,
     app_version: str,
     install_id: str,
+    later_backups: int = 1,
+    warn: Callable[[str], None] = lambda _text: None,
     progress: Progress = lambda _fraction: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Path:
+    chat_files = list(contents.chat_files(root, account_ids, include_media))
+    fingerprints = {s.name: s.fingerprint for s in chat_files}
     sources = sorted(
         contents.sources(root, account_ids, include_media), key = lambda s: not s.database
     )
     total = sum(source.size for source in sources) or 1
+    extra = sum(source.size for source in chat_files)
     largest_copy = max((s.size for s in sources if s.database), default = 0)
     require_free_space([(folder, total), (root, largest_copy)])
 
@@ -223,21 +303,21 @@ def create(
     work = root / WORK_FOLDER / uuid.uuid4().hex
     entries: list[dict] = []
     missing: set[str] = set()
-    transfer = _Transfer(total, progress, cancelled)
+    transfer = _Transfer(total + extra, progress, cancelled)
 
     try:
         work.mkdir(parents = True, mode = 0o700)
         handle = os.open(
             partial, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600
         )
-        with os.fdopen(handle, "w+b") as output:
+        with _Output(handle, "w+b") as output:
             with zipfile.ZipFile(output, "w", allowZip64 = True) as archive:
                 for source in sources:
                     transfer.checkpoint()
                     path = source.path
                     if source.database:
                         path = work / uuid.uuid4().hex
-                        copy_database(source, path, missing)
+                        copy_database(source, path, missing, fingerprints)
                     try:
                         handle_in = open(path, "rb")
                     except OSError as exc:
@@ -269,9 +349,44 @@ def create(
                 after = (s for s in current if not s.database)
                 if any(a != b for a, b in zip_longest(before, after)):
                     raise BackupError(_CHANGED)
+                end, count = archive.start_dir, len(entries)
+                try:
+                    if chat_files:
+                        later = total + (later_backups - 1) * end
+                        require_free_space([(folder, extra + later), (root, largest_copy)])
+                    for source in chat_files:
+                        transfer.checkpoint()
+                        info = _zip_info(source)
+                        try:
+                            with _ChatFile(source) as file:
+                                with archive.open(info, "w", force_zip64 = True) as out:
+                                    size, digest = transfer.copy(file, out)
+                        except LookupError:
+                            if archive.NameToInfo.pop(source.name, None):
+                                archive.filelist.pop()
+                                archive.start_dir = info.header_offset
+                                output.truncate(archive.start_dir)
+                            logger.warning("backup.file_skipped", name = repr(source.name))
+                            continue
+                        entries.append(
+                            {
+                                "path": source.name,
+                                "size": size,
+                                "sha256": digest,
+                                "mtime_ns": source.mtime_ns,
+                            }
+                        )
+                except (BackupError, OSError) as exc:
+                    if isinstance(exc, OSError) and exc.errno not in _FULL:
+                        raise
+                    logger.warning("backup.chat_files_left_out", error = str(exc))
+                    warn(_NO_ROOM)
+                    output.truncate(end)
+                    archive.start_dir = end
+                    del archive.filelist[count:], entries[count:]
                 manifest = {
                     "format": FORMAT,
-                    "format_version": FORMAT_VERSION,
+                    "format_version": FORMAT_VERSION if len(entries) > count else 1,
                     "app_version": app_version,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
                     "automatic": automatic,
@@ -418,6 +533,7 @@ def extract(
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Manifest:
     known = {None, *known_accounts}
+    skipped = False
     with _opened(path) as (archive, manifest, members):
         required = sum(
             entry.size
@@ -433,19 +549,28 @@ def extract(
             destination = nullcontext()
             if place is not None:
                 try:
+                    if not contents.is_plain_name(entry.name):
+                        raise OSError("This computer does not take this name.")
                     place.parent.mkdir(parents = True, exist_ok = True)
                     destination = open(place, "xb")
-                except (FileExistsError, NotADirectoryError, IsADirectoryError):
-                    raise BackupError(
-                        "This backup holds two files whose names are the same on this computer."
-                    ) from None
+                except OSError as exc:
+                    if contents.is_chat_file(entry.name):
+                        logger.warning("restore.chat_file_left_out", error = str(exc))
+                        skipped = True
+                        place = None
+                    elif isinstance(exc, (FileExistsError, NotADirectoryError, IsADirectoryError)):
+                        raise BackupError(
+                            "This backup holds two files whose names are the same on this computer."
+                        ) from None
+                    else:
+                        raise
             with destination as output:
                 with archive.open(member) as handle:
                     if transfer.copy(handle, output, entry.size) != (entry.size, entry.sha256):
                         raise BackupError(DAMAGED)
                 if output is not None:
                     output.flush()
-                    if os.name == "posix" and contents.executable_skill(
+                    if os.name == "posix" and contents.is_executable(
                         inner, member.external_attr >> 16
                     ):
                         os.fchmod(output.fileno(), 0o700)
@@ -455,7 +580,7 @@ def extract(
                     os.utime(place, ns = (entry.mtime_ns, entry.mtime_ns))
                 except (OSError, OverflowError):
                     pass
-    return manifest
+    return replace(manifest, chat_files_skipped = skipped)
 
 
 def check_database(path: Path) -> None:

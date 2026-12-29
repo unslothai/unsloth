@@ -69,7 +69,9 @@ function harness(header: string | null) {
                     get: (name: string) =>
                       name.toLowerCase() === "x-unsloth-chat-revision"
                         ? header
-                        : "db",
+                        : name.toLowerCase() === "x-unsloth-chat-source"
+                          ? "db"
+                          : null,
                   },
                   async json() {
                     return body;

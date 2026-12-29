@@ -55,6 +55,19 @@ test("a chat file takes its net diff, no edits when it is back, and its own list
   assert.deepEqual(withNetEdits([file("changed")], [unclear], () => "s")[0]?.edits, [""], "still marked as edited");
 });
 
+test("a creation without a receipt diff shows the command's addition in Files", () => {
+  const named = (name: string, sessionId = "s"): ChatFile => ({
+    id: name, name, kind: "file", messageId: "reply", prompt: null, sandbox: { sessionId, name },
+  });
+  const diff = "@@ -0,0 +1,2 @@\n+First\n+Tail";
+  const files = [named("listed"), named("notes", "other"), named("notes"), named("back")];
+  const edits = [
+    { path: "notes", net: { status: "added", diff } },
+    { path: "back", net: { status: "unchanged", diff: "" } },
+  ] as EditedFile[];
+  assert.deepEqual(withNetEdits(files, edits, () => "s").map((file) => file.edits), [undefined, undefined, [diff], []]);
+});
+
 test("the summary's chat changes leave out files that are back where they started", () => {
   assert.match(readSrc("features/chat/components/chat-summary.tsx"), /const edits = stillChanged\(useChatEdits\(\)\);/);
 });

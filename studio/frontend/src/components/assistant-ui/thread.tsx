@@ -96,6 +96,12 @@ import {
   GeneratedImageOverlayProvider,
   useGeneratedImageOverlay,
 } from "@/components/assistant-ui/generated-image-overlay-context";
+import { withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
+import {
+  type MessageParts,
+  citationsByNumber,
+  numberedCitations,
+} from "@/components/assistant-ui/citation-utils";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
@@ -10154,6 +10160,18 @@ const RewindMessageButton: FC = () => {
   );
 };
 
+function replyText(
+  message: ReturnType<ReturnType<typeof useAui>["message"]>,
+): string {
+  const cited = citationsByNumber(
+    numberedCitations(message.getState().parts as MessageParts),
+  );
+  return withoutSourceMarks(
+    stripSearchImageTokens(message.getCopyText()),
+    [...cited].map(([number, { text }]) => ({ number, text })),
+  );
+}
+
 const CopyButton: FC = () => {
   const t = useT();
   const aui = useAui();
@@ -10161,7 +10179,7 @@ const CopyButton: FC = () => {
 
   const handleCopy = () => {
     const pasted = attachmentsPastedText(aui.message().getState().attachments);
-    const text = [stripSearchImageTokens(aui.message().getCopyText()), pasted]
+    const text = [replyText(aui.message()), pasted]
       .filter((part) => part.length > 0)
       .join("\n\n");
     void copy(text);
@@ -10188,7 +10206,7 @@ const SendToMainChatButton: FC = () => {
     if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
   }, []);
   const send = () => {
-    const text = stripSearchImageTokens(aui.message().getCopyText());
+    const text = replyText(aui.message());
     if (!sendToMainChat(origin(), text)) {
       toast.info(t("messageActions.mainChatGone"));
       return;

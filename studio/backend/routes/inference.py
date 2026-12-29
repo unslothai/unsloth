@@ -3942,6 +3942,7 @@ from models.inference import (
     AudioVoicePatch,
     AudioCatalogModel,
     AudioCatalogResponse,
+    AudioSearchResponse,
     TranscribeSourceRequest,
     TranscriptPatch,
     LoadResponse,
@@ -10554,6 +10555,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
             else None
         ),
         audio_workflows = None,
+        audio_tools = None,
         audio_reference_text = None,
         audio_required_inputs = None,
         audio_request_inputs = None,
@@ -11693,14 +11695,20 @@ def _target_speech_audio_type(
 
 
 def _target_audio_workflows(target_id: str, speech_type: Optional[str]) -> list[str]:
-    """The Audio page workflows a switch target runs, answered from the HF cache alone."""
     from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_voices import VOICES_BESIDE
     from core.inference.audio_workflows import status_audio_workflows
+    from utils.utils import hf_env_offline
 
-    if not looks_like_audio_cpp(target_id):
-        return status_audio_workflows(speech_type is not None, speech_type)
+    if speech_type is not None and not looks_like_audio_cpp(target_id):
+        return status_audio_workflows(True, speech_type)
     try:
         model = resolve(target_id, network = False)
+        voiceless = (
+            model is not None and model.family in VOICES_BESIDE and "speak" not in model.workflows
+        )
+        if voiceless and not hf_env_offline():
+            model = resolve(target_id) or model
     except Exception:  # noqa: BLE001 - unreadable from the cache: it runs nothing
         return []
     return list(model.workflows) if model is not None else []
@@ -13720,7 +13728,7 @@ def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
         raise HTTPException(status_code = 400, detail = message)
 
 
-def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
+def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) -> Optional[tuple]:
     """HF cache only: the local index can't key umbrella ids, and llama-server must not get audio.cpp GGUFs."""
     from core.inference import audio_cpp_files
     from core.inference.audio_cpp_models import parse_identifier, resolve, split_variant_ref
@@ -13728,14 +13736,16 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
 
     if not isinstance(requested_model, str):
         return None
-    base, _variant = split_variant_ref(requested_model)
+    base, named = split_variant_ref(requested_model)
     if parse_identifier(base) is None:
         return None
-    _refuse_audio_cpp_asr(requested_model)
     try:
         model = resolve(requested_model, network = False)
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
         return None
+    if model is not None and model.others and not named and not for_audio:
+        return None
+    _refuse_audio_cpp_asr(requested_model)
     if model is None or model.audio_type is None or not audio_cpp_files.is_downloaded(model):
         return None
     # Refuse before the switch evicts the resident model.
@@ -14286,7 +14296,11 @@ async def _maybe_auto_switch_model(
         stashed_intent = None
         if auto_switch_on and not reload_only:
             # audio.cpp GGUFs load via the audio worker, not llama-server.
-            resolved = await asyncio.to_thread(_audio_cpp_switch_target, requested_model)
+            resolved = await asyncio.to_thread(
+                _audio_cpp_switch_target,
+                requested_model,
+                bool(require_speech or require_audio_workflow),
+            )
             if resolved is None:
                 resolved = resolve_trusted_cached_local_gguf(
                     requested_model,
@@ -20671,6 +20685,17 @@ _OFFERED_ENGINES_FOR = {
 }
 
 
+def _checkpoint_quantization(metadata):
+    if not isinstance(metadata, dict):
+        return None, ""
+    text_config = metadata.get("text_config")
+    quant = metadata.get("quantization_config") or (
+        text_config.get("quantization_config") if isinstance(text_config, dict) else None
+    )
+    method = quant.get("quant_method") if isinstance(quant, dict) else None
+    return quant, method.strip().lower() if isinstance(method, str) else ""
+
+
 def _managed_engine_offer(
     metadata, *, engine, is_gguf, is_lora, is_audio, supported
 ) -> Optional[dict]:
@@ -20683,14 +20708,7 @@ def _managed_engine_offer(
         or not isinstance(metadata, dict)
     ):
         return None
-    text_config = metadata.get("text_config")
-    quant = metadata.get("quantization_config") or (
-        text_config.get("quantization_config") if isinstance(text_config, dict) else None
-    )
-    method = quant.get("quant_method") if isinstance(quant, dict) else None
-    if not isinstance(method, str):
-        return None
-    method = method.strip().lower()
+    _, method = _checkpoint_quantization(metadata)
     if method not in _MANAGED_ENGINE_QUANTIZATIONS:
         return None
     import importlib.util
@@ -20722,30 +20740,52 @@ def _managed_engine_offer(
     }
 
 
-def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
+def _managed_engine_offer_for(
+    config,
+    hf_token,
+    *,
+    loading = False,
+) -> Optional[dict]:
+    if getattr(config, "is_gguf", False):
+        return None
     try:
-        if config.is_local:
-            path = Path(config.path) / "config.json"
+        folder = getattr(config, "config_dir", None) or (config.path if config.is_local else None)
+        if folder:
+            metadata = json.loads((Path(folder) / "config.json").read_text(encoding = "utf-8-sig"))
         else:
-            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+            from huggingface_hub import try_to_load_from_cache
+            from hub.utils.hf_tokens import cached_read_refused
+            from utils.hf_cache_settings import active_hf_hub_cache
+            from utils.models.model_config import _read_raw_config_json
 
-            # Resolving the model already cached config.json; this avoids a Hub round trip.
-            cached = try_to_load_from_cache(config.identifier, "config.json")
-            path = Path(
-                cached
-                if isinstance(cached, str)
-                else hf_hub_download(config.identifier, "config.json", token = hf_token)
+            cached = try_to_load_from_cache(
+                config.identifier, "config.json", cache_dir = active_hf_hub_cache()
             )
-        metadata = json.loads(path.read_text(encoding = "utf-8"))
+            if isinstance(cached, str):
+                if cached_read_refused(hf_token, repo_id = config.identifier, is_cached = lambda: True):
+                    return None
+                metadata = json.loads(Path(cached).read_text(encoding = "utf-8-sig"))
+            else:
+                metadata = _read_raw_config_json(config.identifier, hf_token)
+    except Exception as exc:
+        logger.debug("Managed engine metadata unavailable for '%s': %s", config.identifier, exc)
+        return None
+
+    quant, method = _checkpoint_quantization(metadata)
+    if loading and method != "exl3":
+        return None
+    reasons = []
+    try:
         from core.inference.engine_install import (
             _driver_rows,
             gpu_platform,
             rocm_loads_quantization,
             support_reason,
         )
-
         def supported(name, method):
-            if support_reason(name) is not None:
+            reason = support_reason(name)
+            if reason is not None:
+                reasons.append(reason)
                 return False
             if name not in _OFFERED_ENGINES:
                 return True
@@ -20753,15 +20793,7 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
                 if method in ("auto-round", "fbgemm_fp8"):
                     # Unmeasured on ROCm vLLM; an explicit vLLM load still gets to try (#7997).
                     return False
-                text_config = metadata.get("text_config")
-                return rocm_loads_quantization(
-                    metadata.get("quantization_config")
-                    or (
-                        text_config.get("quantization_config")
-                        if isinstance(text_config, dict)
-                        else None
-                    )
-                )
+                return rocm_loads_quantization(quant)
             if name != "sglang" or method != "compressed-tensors":
                 return True
             # SGLang 0.5.20's compressed-tensors NVFP4 needs SM 10.0; vLLM falls back to Marlin from 7.5.
@@ -20772,7 +20804,7 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
             except ValueError:
                 return False
 
-        return _managed_engine_offer(
+        offer = _managed_engine_offer(
             metadata,
             engine = "auto",
             is_gguf = getattr(config, "is_gguf", False),
@@ -20782,7 +20814,17 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
         )
     except Exception as exc:
         logger.debug("Managed engine offer check failed for '%s': %s", config.identifier, exc)
-        return None
+        offer = None
+
+    if method == "exl3" and (loading or not offer):
+        message = "EXL3 models do not run on the Default engine."
+        if offer:
+            names = " or ".join(offer["names"].values())
+            message += f" Set Inference engine to {names} in the run settings."
+        elif reasons:
+            message += " " + " ".join(dict.fromkeys(reasons))
+        raise HTTPException(status_code = 400, detail = message)
+    return offer
 
 
 def _diagnosis_text(msg: str) -> str:
@@ -23561,6 +23603,7 @@ async def _load_model_impl(
                     has_video_input = _model_info.get("has_video_input", False),
                     speaks = bool(_model_info.get("speaks", False)),
                     audio_workflows = _model_info.get("audio_workflows"),
+                    audio_tools = _model_info.get("audio_tools"),
                     audio_options = _model_info.get("audio_options"),
                     chat_audio = bool(_model_info.get("chat_audio", False)),
                     is_mlx = bool(_model_info.get("is_mlx", False)),
@@ -23676,6 +23719,15 @@ async def _load_model_impl(
                     raise HTTPException(status_code = 400, detail = str(exc)) from exc
         gguf_intent: Optional[GgufLoadIntent] = None
         _tensor_intent_overall = False
+        if request.engine == "auto" and not config.is_gguf:
+            await asyncio.to_thread(
+                _offline_guarded,
+                config.identifier,
+                _managed_engine_offer_for,
+                config,
+                False if anonymous_hf_access else request.hf_token,
+                loading = True,
+            )
         if request.engine != "auto":
             _reject_unsupported_managed_kind(request, config)
             if _server_engine_takes_gguf(request, config):
@@ -24461,6 +24513,7 @@ async def _load_model_impl(
             audio_family = _model_info.get("audio_family"),
             audio_options = _model_info.get("audio_options"),
             audio_workflows = _model_info.get("audio_workflows"),
+            audio_tools = _model_info.get("audio_tools"),
             audio_reference_text = _model_info.get("audio_reference_text"),
             audio_options_by_workflow = _model_info.get("audio_options_by_workflow"),
             audio_workflow_tasks = _model_info.get("audio_workflow_tasks"),
@@ -27529,6 +27582,7 @@ async def _slot_status(current_subject: str):
             audio_family = model_info.get("audio_family"),
             audio_options = model_info.get("audio_options"),
             audio_workflows = model_info.get("audio_workflows"),
+            audio_tools = model_info.get("audio_tools"),
             audio_options_by_workflow = model_info.get("audio_options_by_workflow"),
             audio_workflow_tasks = model_info.get("audio_workflow_tasks"),
             audio_server_task = model_info.get("audio_server_task"),
@@ -30149,6 +30203,8 @@ async def openai_audio_transcriptions(
         )
     # Qwen3-ASR times words only with the aligner that Studio's own timestamps load.
     align = bool(granularities) or (timed and wants_spans and caps["timestamps"] == "on_request")
+    if timed and fmt == "diarized_json":
+        runtime_options = {**stt_details.speaker_options(caps["family"]), **runtime_options}
     extra = {k: v for k, v in (("prompt", prompt), ("options", runtime_options)) if v}
     # Redacted up front: on failure the row would keep a raw string that may be a host path.
     _opening_label = sidecar_model or "whisper-1"
@@ -30332,7 +30388,7 @@ async def openai_audio_translations(
 def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     if not model:
         return None
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve_for_stt
     from core.inference.stt_mtmd_sidecar import is_mtmd_model
 
     # Force only mtmd and audio.cpp ids; Whisper ids also work on Transformers.
@@ -30341,10 +30397,10 @@ def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     if looks_like_audio_cpp(model.strip()):
         return "audiocpp"
     try:
-        audio_cpp_model = resolve(model.strip(), network = False)
+        audio_cpp_model = resolve_for_stt(model.strip())
     except Exception:  # noqa: BLE001 - unreadable from the cache: leave the default
         audio_cpp_model = None
-    if audio_cpp_model is not None and audio_cpp_model.task == "asr":
+    if audio_cpp_model is not None and audio_cpp_model.transcribes:
         return "audiocpp"
     return None
 
@@ -31710,6 +31766,7 @@ async def transcribe_audio_source(
             translate = body.translate,
             context_length = body.context_length,
             prompt = prompt,
+            options = stt_details.speaker_options(caps["family"]) if body.speakers else None,
         )
 
     async def _run(on_progress):
@@ -40377,6 +40434,7 @@ async def produce_openai_chat_completions(
             payload,
             llama_backend.is_vision,
             _gguf_replayed_image_parts,
+            _image_pixels_needed(llama_backend),
         )
         gguf_messages = _place_system_prompt(gguf_messages, system_prompt, _keep_late_system)
         gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
@@ -51028,15 +51086,46 @@ def _stb_reads_png(raw: bytes) -> bool:
     return False
 
 
-def _llama_image_data_url(raw: bytes) -> str:
+_LLAMA_IMAGE_SIDE = 2048
+_LLAMA_IMAGE_MIN_SAVING = 0.25
+_JPEG_MAX_DIMENSION = 65_500
+
+
+def _image_pixels_needed(llama_backend) -> Optional[int]:
+    if not getattr(llama_backend, "is_vision", False):
+        return None
+    return _positive_int_or_none(getattr(llama_backend, "image_pixels_needed", None))
+
+
+def _llama_image_size(size: tuple[int, int], pixels: Optional[int]) -> tuple[int, int]:
+    if pixels is None:
+        return size
+    width, height = size
+    share = max((_LLAMA_IMAGE_SIDE / max(size)) ** 2, pixels / (width * height))
+    if share > 1 - _LLAMA_IMAGE_MIN_SAVING:
+        return size
+    scale = share**0.5
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def _llama_image_data_url(raw: bytes, image_pixels: Optional[int] = None) -> str:
     """Re-encodes what stb_image can't read or EXIF rotates; Pillow rejects truncated JPEGs stb accepts."""
     from PIL import Image, JpegImagePlugin
 
     with Image.open(io.BytesIO(raw)) as img:
         img.load()
         upright = exif_upright(img)
-        # 16-bit tRNS keys cannot survive 8-bit scaling, so I;16 passes through.
-        if img.has_transparency_data and not img.mode.startswith("I;16"):
+        size = _llama_image_size(upright.size, image_pixels)
+        # A 16-bit tRNS key cannot survive the conversion to 8-bit RGB.
+        keyed_16 = img.has_transparency_data and img.mode.startswith("I;16")
+        if size != upright.size and not keyed_16 and max(size) <= _JPEG_MAX_DIMENSION:
+            if upright.mode not in ("RGB", "L") or upright.has_transparency_data:
+                upright = _mcp_flattened_rgb(upright)
+            buf = io.BytesIO()
+            smaller = upright.resize(size, Image.Resampling.LANCZOS)
+            smaller.save(buf, format = "JPEG", quality = 95, subsampling = 0)
+            return f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+        if img.has_transparency_data and not keyed_16:
             bands = img.getbands()
             alpha = img.getchannel("A") if "A" in bands else img.convert("RGBA").getchannel("A")
             if alpha.getextrema()[0] < 255:
@@ -51065,7 +51154,9 @@ def _llama_image_data_url(raw: bytes) -> str:
     return f"data:image/png;base64,{_image_bytes_to_png_b64(raw)}"
 
 
-_LLAMA_IMAGE_MEMO: "collections.OrderedDict[bytes, str]" = collections.OrderedDict()
+_LLAMA_IMAGE_MEMO: "collections.OrderedDict[tuple[bytes, Optional[int]], str]" = (
+    collections.OrderedDict()
+)
 _LLAMA_IMAGE_MEMO_MAX_CHARS = 64 * 1024 * 1024
 # Also bound the entry count: a pass-through entry stores only its short prefix.
 _LLAMA_IMAGE_MEMO_MAX_ENTRIES = 256
@@ -51073,9 +51164,9 @@ _llama_image_memo_chars = 0
 _llama_image_memo_lock = threading.Lock()
 
 
-def _llama_image_data_url_from_b64(b64data: str) -> str:
+def _llama_image_data_url_from_b64(b64data: str, image_pixels: Optional[int] = None) -> str:
     global _llama_image_memo_chars
-    key = _hashlib.sha256(b64data.encode("utf-8", "surrogatepass")).digest()
+    key = _hashlib.sha256(b64data.encode("utf-8", "surrogatepass")).digest(), image_pixels
     with _llama_image_memo_lock:
         kept = _LLAMA_IMAGE_MEMO.get(key)
         if kept is not None:
@@ -51083,9 +51174,13 @@ def _llama_image_data_url_from_b64(b64data: str) -> str:
     if kept is not None:
         # A bare prefix means the payload passed through unchanged.
         return kept + b64data if kept.endswith(",") else kept
-    data_url = _llama_image_data_url(base64.b64decode(b64data))
-    prefix = data_url[: len(data_url) - len(b64data)]
-    kept = prefix if data_url.endswith(b64data) and prefix.endswith(";base64,") else data_url
+    data_url = _llama_image_data_url(base64.b64decode(b64data), image_pixels)
+    prefix_len = data_url.index(",") + 1
+    kept = (
+        data_url[:prefix_len]
+        if len(data_url) == prefix_len + len(b64data) and data_url.endswith(b64data)
+        else data_url
+    )
     with _llama_image_memo_lock:
         if key not in _LLAMA_IMAGE_MEMO and len(kept) <= _LLAMA_IMAGE_MEMO_MAX_CHARS:
             _LLAMA_IMAGE_MEMO[key] = kept
@@ -51361,7 +51456,11 @@ def _inline_served_remote_images(payload, several: bool) -> None:
         part.image_url.url = fetches.inline(part.image_url.url)
 
 
-def _normalize_openai_image_parts_for_llama(openai_messages: list[dict], on_image = None) -> bool:
+def _normalize_openai_image_parts_for_llama(
+    openai_messages: list[dict],
+    on_image = None,
+    image_pixels: Optional[int] = None,
+) -> bool:
     has_image = False
     fetches = _RemoteImageFetches()
     for msg in openai_messages:
@@ -51386,7 +51485,7 @@ def _normalize_openai_image_parts_for_llama(openai_messages: list[dict], on_imag
             try:
                 # llama-server accepts bare base64; decode it here too, or FFmpeg reads it unchecked.
                 b64data = url.split(",", 1)[1] if url.startswith("data:") else url
-                data_url = _llama_image_data_url_from_b64(b64data)
+                data_url = _llama_image_data_url_from_b64(b64data, image_pixels)
             except Exception:
                 raise HTTPException(
                     status_code = 400,
@@ -51397,7 +51496,11 @@ def _normalize_openai_image_parts_for_llama(openai_messages: list[dict], on_imag
     return has_image
 
 
-def _normalize_anthropic_openai_images(openai_messages: list[dict], is_vision: bool) -> bool:
+def _normalize_anthropic_openai_images(
+    openai_messages: list[dict],
+    is_vision: bool,
+    image_pixels: Optional[int] = None,
+) -> bool:
     def _guard():
         if not is_vision:
             raise HTTPException(
@@ -51405,7 +51508,7 @@ def _normalize_anthropic_openai_images(openai_messages: list[dict], is_vision: b
                 detail = "Image provided but current GGUF model does not support vision.",
             )
 
-    return _normalize_openai_image_parts_for_llama(openai_messages, on_image = _guard)
+    return _normalize_openai_image_parts_for_llama(openai_messages, _guard, image_pixels)
 
 
 def _validate_anthropic_client_tools(tools) -> None:
@@ -54096,6 +54199,7 @@ async def anthropic_messages(
                 _normalize_anthropic_openai_images,
                 openai_messages,
                 llama_backend.is_vision,
+                _image_pixels_needed(llama_backend),
             )
         else:
             _normalize_anthropic_openai_images(openai_messages, llama_backend.is_vision)
@@ -56606,6 +56710,7 @@ def _openai_messages_for_passthrough(
     vision: bool = False,
     normalize_images: bool = True,
     promote_mcp_images: bool = True,
+    image_pixels: Optional[int] = None,
 ) -> list[dict]:
     messages = _strip_provider_synthetic_tool_history(
         _drop_empty_assistant_sentinels([m.model_dump(exclude_none = True) for m in payload.messages])
@@ -56615,14 +56720,14 @@ def _openai_messages_for_passthrough(
         messages = promote_mcp_history_images(messages, vision = vision)
 
     if normalize_images:
-        _normalize_openai_image_parts_for_llama(messages)
+        _normalize_openai_image_parts_for_llama(messages, image_pixels = image_pixels)
 
     if not _legacy_image_is_distinct(payload):
         return messages
 
     if normalize_images:
         try:
-            data_url = _llama_image_data_url_from_b64(payload.image_base64)
+            data_url = _llama_image_data_url_from_b64(payload.image_base64, image_pixels)
         except Exception:
             raise HTTPException(
                 status_code = 400,
@@ -56682,6 +56787,7 @@ def _openai_messages_for_gguf_chat(
     payload,
     is_vision: bool,
     promoted_out: "Optional[list]" = None,
+    image_pixels: Optional[int] = None,
 ) -> tuple[list[dict], bool]:
     from core.inference.tool_loop_controller import restore_replayed_tool_results
 
@@ -56716,7 +56822,7 @@ def _openai_messages_for_gguf_chat(
             },
         }
         _splice_image_into_last_user(messages, image_part)
-    has_image = _normalize_anthropic_openai_images(messages, is_vision)
+    has_image = _normalize_anthropic_openai_images(messages, is_vision, image_pixels)
     return (
         promote_mcp_history_images(
             messages,
@@ -56732,6 +56838,7 @@ async def _openai_messages_for_gguf_chat_async(
     payload,
     is_vision: bool,
     promoted_out: "Optional[list]" = None,
+    image_pixels: Optional[int] = None,
 ) -> tuple[list[dict], bool]:
     # Restoring a tool result may parse its envelope or source map.
     if (
@@ -56740,9 +56847,9 @@ async def _openai_messages_for_gguf_chat_async(
         or any(getattr(message, "role", None) == "tool" for message in payload.messages)
     ):
         return await asyncio.to_thread(
-            _openai_messages_for_gguf_chat, payload, is_vision, promoted_out
+            _openai_messages_for_gguf_chat, payload, is_vision, promoted_out, image_pixels
         )
-    return _openai_messages_for_gguf_chat(payload, is_vision, promoted_out)
+    return _openai_messages_for_gguf_chat(payload, is_vision, promoted_out, image_pixels)
 
 
 def _extract_response_format(payload):
@@ -56894,7 +57001,9 @@ def _build_openai_passthrough_body(
 ) -> dict:
     """Forwards only known OpenAI and llama-server fields, so Unsloth extensions never leak."""
     messages = _openai_messages_for_passthrough(
-        payload, vision = bool(getattr(llama_backend, "is_vision", False))
+        payload,
+        vision = bool(getattr(llama_backend, "is_vision", False)),
+        image_pixels = _image_pixels_needed(llama_backend),
     )
     _translate_video_parts(messages)
     system_prompt, _, _ = _extract_content_parts(payload.messages)
@@ -61981,28 +62090,51 @@ async def audio_catalog(current_subject: str = Depends(get_current_subject)):
             status_code = 503,
             detail = "Unsloth Studio could not list audio models right now.",
         ) from None
-
-    def _estimate_rows() -> None:
-        from core.inference.audio_cpp_failures import gpu_estimate_applies
-        from core.inference.audio_cpp_models import audio_type_for_task
-
-        # Off the event loop: YuE2's estimate runs nvidia-smi.
-        applies = {
-            task: gpu_estimate_applies(audio_type_for_task(task))
-            for task in {row.get("task") for row in rows}
-        }
-        for row in rows:
-            if not applies[row.get("task")]:
-                continue
-            for size_key, estimate_key in (
-                ("size_bytes", "estimated_resident_gb"),
-                ("smallest_size_bytes", "smallest_estimated_resident_gb"),
-            ):
-                if row.get(size_key):
-                    row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
-
-    await asyncio.to_thread(_estimate_rows)
+    await asyncio.to_thread(_estimate_audio_rows, rows)
     return payload.model_copy(update = {"models": [AudioCatalogModel(**r) for r in rows]})
+
+
+def _estimate_audio_rows(rows: list[dict]) -> None:
+    from core.inference.audio_cpp_failures import gpu_estimate_applies
+    from core.inference.audio_cpp_models import audio_type_for_task
+
+    applies = {
+        task: gpu_estimate_applies(audio_type_for_task(task))
+        for task in {row.get("task") for row in rows}
+    }
+    for row in rows:
+        if not applies[row.get("task")]:
+            continue
+        for size_key, estimate_key in (
+            ("size_bytes", "estimated_resident_gb"),
+            ("smallest_size_bytes", "smallest_estimated_resident_gb"),
+        ):
+            if row.get(size_key):
+                row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
+
+
+@studio_router.get("/audio/search", response_model = AudioSearchResponse)
+async def audio_search(
+    q: str = Query("", max_length = 200), current_subject: str = Depends(get_current_subject)
+):
+    """audio.cpp models other people publish on Hugging Face. Ask again while ``pending`` is not 0."""
+    from core.inference import audio_cpp_search
+
+    try:
+        found = await asyncio.to_thread(audio_cpp_search.search, q)
+        rows = await asyncio.to_thread(
+            account_access.filter_model_rows, [m.model_dump() for m in found.models]
+        )
+    except audio_cpp_search.HubUnreachable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+    except Exception:  # noqa: BLE001 - no exception text reaches the client
+        logger.debug("audio.cpp search failed", exc_info = True)
+        raise HTTPException(
+            status_code = 503,
+            detail = "Unsloth Studio could not search for audio models right now.",
+        ) from None
+    await asyncio.to_thread(_estimate_audio_rows, rows)
+    return found.model_copy(update = {"models": [AudioCatalogModel(**r) for r in rows]})
 
 
 @studio_router.get("/media/catalog")

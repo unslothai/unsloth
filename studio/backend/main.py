@@ -2357,6 +2357,7 @@ app.add_middleware(
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
         "X-Unsloth-Chat-Source",
+        "X-Unsloth-Chat-After",
         "X-Unsloth-Refusal",
         "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
