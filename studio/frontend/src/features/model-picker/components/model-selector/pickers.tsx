@@ -3156,12 +3156,20 @@ function GgufVariantExpander({
     }
     return Array.from(byKey.values());
   }, [displayVariants, recommendedQuantForVariant]);
+  // Free memory reorders the rows with every poll; only another file is another question.
+  const footprintFiles = JSON.stringify(
+    footprintVariants.map((v) => [v.filename, v.dependency_key, v.downloaded, ggufVariantExpectedBytes(v)]),
+  );
   const [companionBytesByKey, setCompanionBytesByKey] = useState<
     Map<string, number>
   >(() => new Map());
+  const sizedRepo = useRef(repoId);
   useEffect(() => {
     let cancelled = false;
-    setCompanionBytesByKey(new Map());
+    if (sizedRepo.current !== repoId) {
+      sizedRepo.current = repoId;
+      setCompanionBytesByKey(new Map());
+    }
     // Resolve local paths too: only the checkpoint is on disk, and its remote base is the larger half.
     if (!resolveDownloadFootprint || !variantsAreGguf) {
       return () => {
@@ -3189,13 +3197,14 @@ function GgufVariantExpander({
               ? footprint.checkpointBytes
               : expectedBytes;
           const companion = footprint.requiredBytes - checkpoint;
-          if (Number.isFinite(companion) && companion > 0) {
-            setCompanionBytesByKey((previous) => {
-              const next = new Map(previous);
-              next.set(dependencyKey, companion);
-              return next;
-            });
-          }
+          setCompanionBytesByKey((previous) => {
+            const known = Number.isFinite(companion) && companion > 0 ? companion : undefined;
+            if (previous.get(dependencyKey) === known) return previous;
+            const next = new Map(previous);
+            if (known === undefined) next.delete(dependencyKey);
+            else next.set(dependencyKey, known);
+            return next;
+          });
         })
         .catch(() => {
           // Keep the checkpoint size when the companion footprint is unavailable.
@@ -3204,9 +3213,10 @@ function GgufVariantExpander({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     checkpointIsLocal,
-    footprintVariants,
+    footprintFiles,
     isLocalPath,
     repoId,
     resolveDownloadFootprint,

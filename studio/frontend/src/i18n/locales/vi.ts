@@ -177,6 +177,7 @@ export const vi = {
     modelReady: "{model} đã sẵn sàng chỉnh sửa",
     failedModel: "Không thể chuẩn bị {model}",
     moreModels: "Chỉnh sửa với mọi mô hình và cài đặt",
+    getAnother: "Tải mô hình khác",
     thisComputer: "Máy tính này",
     connected: "Đã kết nối",
     addReference: "Thêm hình ảnh tham chiếu",
