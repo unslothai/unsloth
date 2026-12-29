@@ -5134,6 +5134,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
 
+    try:
+        _wrap_precompute_attention_dropout(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    except Exception as e:
+        logger.info(f"Unsloth: Could not wrap {RLTrainer_name}'s reference scoring: {e}")
+
     if trainer_file in ("grpo_trainer", "rloo_trainer", "dpo_trainer"):
         try:
             from ._repeated_images import install_repeated_images
@@ -5218,7 +5223,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 pass
     if trainer_file == "ppo_trainer":
         try:
-            _wrap_ppo_train(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+            ppo_trainer = getattr(created_module, f"Unsloth{RLTrainer_name}")
+            _wrap_ppo_train(ppo_trainer)
+            if not getattr(ppo_trainer.train, "_unsloth_marks_models", False):
+                # PPO has its own train(), which never calls Trainer.train.
+                from ._utils import _trainer_marking_wrapper
+                ppo_trainer.train = _trainer_marking_wrapper(ppo_trainer.train, "before")
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap PPO rollouts for {RLTrainer_name}: {e}")
     if trainer_file in ("distillation_trainer", "server_distillation_trainer"):
@@ -5750,6 +5760,27 @@ def _wrap_fsdp2_precompute_reshard(trainer_class):
 
     _precompute_ref_logps._unsloth_fsdp2_reshard = True
     trainer_class._precompute_ref_logps = _precompute_ref_logps
+
+
+def _wrap_precompute_attention_dropout(trainer_class):
+    """TRL precomputes the reference before train(), on a model in evaluation mode; Unsloth's is in training mode."""
+    from ._on_policy_distillation import _draws_attention_dropout, _dropout_off
+
+    def wrap(original):
+        @functools.wraps(original)
+        def score(self, *args, **kwargs):
+            if not getattr(self.args, "precompute_ref_log_probs", False):
+                return original(self, *args, **kwargs)
+            with _dropout_off([m for m in self.model.modules() if _draws_attention_dropout(m)]):
+                return original(self, *args, **kwargs)
+
+        score._unsloth_no_attention_dropout = True
+        return score
+
+    for name in ("compute_ref_log_probs", "compute_reference_log_probs"):
+        original = getattr(trainer_class, name, None)
+        if callable(original) and not hasattr(original, "_unsloth_no_attention_dropout"):
+            setattr(trainer_class, name, wrap(original))
 
 
 def _rope_cache_key(model):

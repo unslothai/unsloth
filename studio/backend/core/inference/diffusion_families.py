@@ -1683,9 +1683,10 @@ def _family_from_content(
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
     from .diffusion_own_files import own_prequant_file
+    from utils.models.gguf_metadata import is_tokenized_llama_gguf
 
     path = local_pick_file(repo_id, gguf_filename)
-    if not path:
+    if not path or (fam is None and is_tokenized_llama_gguf(path)):
         return fam
     needles = [repo_id] + ([f"{repo_id}/{gguf_filename}"] if gguf_filename else [])
     vetoed = fam is None and any(

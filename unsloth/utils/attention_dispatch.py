@@ -1711,6 +1711,53 @@ class AttentionConfig:
     sdpa_kwargs: Optional[dict[str, Any]] = None
     xformers_kwargs: Optional[dict[str, Any]] = None
 
+    def with_dropout(self, dropout_p):
+        if dropout_p:
+            self.flash_dense_kwargs = {**(self.flash_dense_kwargs or {}), "dropout_p": dropout_p}
+            self.flash_varlen_kwargs = {**(self.flash_varlen_kwargs or {}), "dropout_p": dropout_p}
+            self.sdpa_kwargs = {**(self.sdpa_kwargs or {}), "dropout_p": dropout_p}
+            self.xformers_kwargs = {**(self.xformers_kwargs or {}), "p": dropout_p}
+        return self
+
+
+def training_dropout(attention):
+    return (getattr(attention, "attention_dropout", None) or 0.0) if attention.training else 0.0
+
+
+_OPT_IN_DROPOUT_FORWARDS = (
+    "LlamaAttention_fast_forward",
+    "MistralAttention_fast_forward",
+    "Qwen3Attention_fast_forward",
+)
+
+
+def ignore_config_dropout(model):
+    """These forwards never used a released config's rate, so only a rate the caller passes is used."""
+    rate = 0
+    for module in model.modules():
+        p = getattr(module, "attention_dropout", None)
+        if (
+            isinstance(p, (int, float))
+            and p > 0
+            and type(module).forward.__name__ in _OPT_IN_DROPOUT_FORWARDS
+        ):
+            module.attention_dropout = 0.0
+            rate = p
+    if rate:
+        model._unsloth_ignored_attention_dropout = rate
+
+
+def note_ignored_dropout(trainer):
+    rate = getattr(trainer.model, "_unsloth_ignored_attention_dropout", None)
+    if not rate:
+        return
+    trainer.model._unsloth_ignored_attention_dropout = None
+    if trainer.is_world_process_zero():
+        print(
+            f"Unsloth: The model's config has attention_dropout = {rate}, but Unsloth trains without it. "
+            f"To use it, pass attention_dropout = {rate} to FastLanguageModel.from_pretrained."
+        )
+
 
 @dataclass
 class AttentionContext:
@@ -1719,6 +1766,7 @@ class AttentionContext:
     kv_seq_len: int
     n_heads: int
     head_dim: int
+    # Also true with dropout: a checkpoint's no_grad pass must take the replay's route to draw its mask.
     requires_grad: bool
     seq_info: Optional[Tuple[Tensor, Tensor, int]]
     attention_mask: Optional[Tensor]
@@ -1754,6 +1802,12 @@ def select_attention_backend(use_varlen: bool = False, dropout_p: float = 0.0) -
             raise ValueError(
                 "Unsloth: ring context parallelism does not support packing / padding-free; "
                 "use context_parallel_backend = 'ulysses'."
+            )
+        if dropout_p:
+            # torch's ring backward replays every step with the first step's dropout seed.
+            raise ValueError(
+                "Unsloth: ring context parallelism does not support attention dropout; use "
+                "context_parallel_backend = 'ulysses' or set the model's attention_dropout to 0."
             )
         return SDPA
     if HAS_FLASH_ATTENTION:

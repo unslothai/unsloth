@@ -60,10 +60,6 @@ def _others_mib(ordinal: Optional[int]) -> Optional[int]:
 
 
 def _video_companions(family: Any, picked: str) -> tuple[str, ...]:
-    if getattr(family, "is_moe", False):
-        from .video_moe_pair import moe_partner_filename
-        partner = moe_partner_filename(picked)
-        return (partner,) if partner else ()
     name = getattr(family, "name", None)
     if name == "minimax-h3":
         from .video_minimax_h3 import H3_AUDIO_VAE, H3_VIDEO_VAE, h3_text_encoder_filename
@@ -72,6 +68,19 @@ def _video_companions(family: Any, picked: str) -> tuple[str, ...]:
         from .video_ltx25 import LTX25_SINGLE_COMPANIONS
         return LTX25_SINGLE_COMPANIONS
     return ()
+
+
+def _companion_paths(
+    reference: str, filename: Optional[str], family: Any, picked: str
+) -> list[Path]:
+    from .video_release_files import companion_folder, local_partner
+
+    if getattr(family, "is_moe", False):
+        partner = local_partner(reference, filename)
+        return [partner] if partner else []
+    names = _video_companions(family, picked)
+    folders = [(companion_folder(reference, name), name) for name in names]
+    return [folder / name for folder, name in folders if folder is not None]
 
 
 def _on_disk(
@@ -83,7 +92,8 @@ def _on_disk(
     if path.exists():
         folder, picked = (path, filename) if path.is_dir() else (path.parent, path.name)
         files = [folder / picked] if picked else sorted(path.glob("*")) + sorted(path.glob("*/*"))
-        files += [folder / name for name in _video_companions(family, picked or "")]
+        if family is not None:
+            files += _companion_paths(reference, filename, family, picked or "")
         return tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files if f.is_file())
     if reference.count("/") != 1:
         return None

@@ -460,6 +460,15 @@ pub async fn pick_native_model_folder(
     pick_local_folder(&app, "Choose a model folder").await
 }
 
+#[tauri::command]
+pub async fn pick_native_working_folder(
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<Option<String>, String> {
+    ensure_main_window(&webview)?;
+    pick_local_folder(&app, "Choose a working folder").await
+}
+
 async fn pick_local_folder(app: &AppHandle, title: &str) -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
