@@ -137,10 +137,11 @@ export function buildRecipePayload(
       errors.push(`${config.name}: ${error}`);
     }
     if (config.kind !== "seed") {
-      if (nameSet.has(config.name)) {
-        errors.push(`Duplicate node name: ${config.name}.`);
+      const name = config.name.trim();
+      if (nameSet.has(name)) {
+        errors.push(`Duplicate node name: ${name}.`);
       }
-      nameSet.add(config.name);
+      nameSet.add(name);
     }
 
     if (config.kind === "sampler") {

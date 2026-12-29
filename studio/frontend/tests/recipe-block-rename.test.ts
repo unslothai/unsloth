@@ -232,6 +232,44 @@ test("a repeated name blocks a run and the saved recipe still opens", () => {
   );
 });
 
+test("a name that only differs in outer spaces is a repeated name", () => {
+  open({
+    one: { kind: "markdown_note", name: "note_1", markdown: "a" },
+    ten: { kind: "markdown_note", name: "note_10", markdown: "b" },
+  });
+  setName("ten", "note_1 ");
+  assert.equal(title("ten"), "note_1 ");
+  assert.ok(errors().some((error) => error.includes("Duplicate node name")));
+  assert.deepEqual(
+    reopen().map((config) => config.name),
+    ["note_1", "note_10"],
+  );
+});
+
+test("a saved recipe opens when a block is called like the source block", () => {
+  open({
+    source: {
+      kind: "seed",
+      name: "seed",
+      seed_source_type: "hf",
+      hf_repo_id: "a/b",
+      hf_path: "a/b/x.parquet",
+    },
+    city: category("city"),
+    llm: text("story", "{{ city }}"),
+  });
+  retype("city", "seed");
+  assert.equal(get("llm").prompt, "{{ seed }}");
+  assert.deepEqual(
+    reopen().map((config) => [config.kind, config.name]),
+    [
+      ["seed", "seed_1"],
+      ["sampler", "seed"],
+      ["llm", "story"],
+    ],
+  );
+});
+
 test("a repeated name is taken once the other block gives it up", () => {
   const blocks = () => ({
     one: category("category_1"),

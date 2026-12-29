@@ -26,19 +26,22 @@ export function applyBlockNames(
     (config) => config.kind !== "seed",
   );
   const uses = new Map<string, number>();
-  for (const { name } of shown) {
+  for (const config of shown) {
+    const name = config.name.trim();
     uses.set(name, (uses.get(name) ?? 0) + 1);
   }
   let ready = renamed.filter(
-    (id) => names[id].trim() && uses.get(names[id]) === 1,
+    (id) => names[id].trim() && uses.get(names[id].trim()) === 1,
   );
   // A block that cannot take its new name yet still holds its old one.
   for (let count = -1; count !== ready.length; ) {
     count = ready.length;
     const held = new Set(
-      renamed.filter((id) => !ready.includes(id)).map((id) => base[id].name),
+      renamed
+        .filter((id) => !ready.includes(id))
+        .map((id) => base[id].name.trim()),
     );
-    ready = ready.filter((id) => !held.has(names[id]));
+    ready = ready.filter((id) => !held.has(names[id].trim()));
   }
 
   let configs = base;
