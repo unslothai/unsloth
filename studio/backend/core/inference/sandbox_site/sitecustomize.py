@@ -853,7 +853,6 @@ if os.environ.get("MPLBACKEND", "").lower() == "agg":
 
 def _show_all_columns(config_init):
     options = config_init.cf
-    # Skip notebooks (own limit) and pytest (tests may compare tables).
     if options.get_option("display.max_columns") == 0 and "pytest" not in sys.modules:
         options.set_option("display.width", 160, "display.max_columns", 50)
 
