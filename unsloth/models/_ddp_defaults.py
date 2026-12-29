@@ -192,7 +192,10 @@ def _lora_uses_every_trainable_param(model):
         base, ("get_input_embeddings", "get_output_embeddings")
     )
     if getattr(cfg, "trainable_token_indices", None):
-        embedding_copies |= _token_row_ids(base)
+        token_rows = _token_row_ids(base)
+        if not token_rows:
+            return False
+        embedding_copies |= token_rows
     n_trainable = 0
     for name, param in model.named_parameters():
         if not param.requires_grad:
