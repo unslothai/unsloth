@@ -118,6 +118,7 @@ from .loader_utils import (
     _resolve_checkpoint_tokenizer_name,
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
+    fsdp2_requested,
 )
 import os, contextlib, contextvars, functools, re, sys, weakref
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
@@ -470,6 +471,14 @@ def _loaded_skip_modules(model_config):
     )
 
 
+_BNB_PACKING = (
+    "bnb_4bit_quant_storage",
+    "bnb_4bit_quant_type",
+    "bnb_4bit_use_double_quant",
+    "llm_int8_skip_modules",
+)
+
+
 def _bnb_config_for_saves(model_config):
     """What a later save writes next to the packed weights: the settings they were loaded with, else Unsloth's own."""
     loaded = getattr(model_config, "quantization_config", None)
@@ -483,12 +492,13 @@ def _bnb_config_for_saves(model_config):
         )
     elif loaded.get("load_in_8bit"):
         return {**loaded, "quant_method": "bitsandbytes"}
+    # A field missing in the checkpoint means the default of BitsAndBytesConfig.
+    storage = str(loaded.get("bnb_4bit_quant_storage") or "uint8").split(".")[-1]
+    if fsdp2_requested():
+        storage = "uint8"  # FSDP2 holds the packed bytes in a float dtype, its export writes them as uint8
     return {
         "bnb_4bit_compute_dtype": dtype_from_config(model_config),
-        # A field missing in the checkpoint means the default of BitsAndBytesConfig.
-        "bnb_4bit_quant_storage": str(loaded.get("bnb_4bit_quant_storage") or "uint8").split(".")[
-            -1
-        ],
+        "bnb_4bit_quant_storage": storage,
         "bnb_4bit_quant_type": loaded.get("bnb_4bit_quant_type", "fp4"),
         "bnb_4bit_use_double_quant": loaded.get("bnb_4bit_use_double_quant", False),
         "llm_int8_enable_fp32_cpu_offload": False,
@@ -500,6 +510,16 @@ def _bnb_config_for_saves(model_config):
         "load_in_8bit": False,
         "quant_method": "bitsandbytes",
     }
+
+
+def _asked_config_for_saves(model_config, asked):
+    """A checkpoint that is already in 4 or 8 bit keeps its own packing, whatever config the caller passed."""
+    if _loaded_quant_method(model_config) != "bitsandbytes":
+        return asked
+    packed = _bnb_config_for_saves(model_config)
+    if packed["load_in_8bit"]:
+        return packed
+    return {**asked, **{name: packed.get(name) for name in _BNB_PACKING}}
 
 
 def _config_uses_remote_code(config):
@@ -3177,8 +3197,9 @@ class FastLanguageModel(FastLlamaModel):
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
                 if hasattr(quantization_config, "to_dict"):
-                    model.config.update({"quantization_config": quantization_config.to_dict()})
-                elif isinstance(quantization_config, dict):
+                    quantization_config = quantization_config.to_dict()
+                if isinstance(quantization_config, dict):
+                    quantization_config = _asked_config_for_saves(model.config, quantization_config)
                     model.config.update({"quantization_config": quantization_config})
 
         if load_in_fp8 != False:
@@ -4688,8 +4709,9 @@ class FastModel(FastBaseModel):
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
                 if hasattr(quantization_config, "to_dict"):
-                    model.config.update({"quantization_config": quantization_config.to_dict()})
-                elif isinstance(quantization_config, dict):
+                    quantization_config = quantization_config.to_dict()
+                if isinstance(quantization_config, dict):
+                    quantization_config = _asked_config_for_saves(model.config, quantization_config)
                     model.config.update({"quantization_config": quantization_config})
 
         if load_in_fp8 != False:
