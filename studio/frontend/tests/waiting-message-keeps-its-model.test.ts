@@ -57,6 +57,7 @@ return async function send(send = {}) {
   const { shownThreadId = useChatRuntimeStore.getState().activeThreadId } = send;
   let runtime = useChatRuntimeStore.getState();
   let queuedEmptyModelRuntime = null, speakerChatModel;
+  const runModelIntentAtStart = persistChatModelSelection.intent();
   const clearSelectedImageEditReference = () => {}, queuedEmptyModelSampling = () => ({});
 ${cut("          store.clearPendingImageEditReference();\n        }\n      };\n", "      if (\n        options.pairId &&\n        (options.modelType").replace(/^.*\n.*\n.*\n/, "")}
   return params.checkpoint;
@@ -70,8 +71,13 @@ const deps: Record<string, unknown> = {
   withRunThreadScopedSettings,
   modelDisplayName,
   isExternalModelId,
+  persistChatModelSelection,
   toast: { info() {}, error() {} },
   resolveQueuedEmptyLocalModel: async () => {
+    if (serverLoads) {
+      await serverLoads;
+      return { loaded: true, modelRuntime: null };
+    }
     store.getState().setCheckpoint(OLD);
     return { loaded: true, modelRuntime: { checkpoint: OLD } };
   },
@@ -90,6 +96,7 @@ const deps: Record<string, unknown> = {
       : { runtime },
   restoreDisplacedChatModel: async () => {},
 };
+let serverLoads: Promise<void> | null = null;
 let character: (threadId: string) => unknown = () => null;
 const send = new Function(...Object.keys(deps), js)(...Object.values(deps)) as (
   options?: Record<string, unknown>,
@@ -173,6 +180,25 @@ test("a message sent with no model selected stays on the model that was loaded f
   const autoLoad = send();
   store.getState().setCheckpoint(CLOUD);
   assert.equal(await autoLoad, OLD);
+});
+
+test("a connected model picked by hand while Studio looks for a running one gets the message", async () => {
+  for (const threadId of ["chat-a", "chat-b"]) {
+    store.getState().setCheckpoint("");
+    store.setState({ localPick: null, modelLoading: false });
+    serverLoads = new Promise((resolve) => {
+      later(() => {
+        pickedByHand(threadId, CLOUD);
+        store.getState().setCheckpoint(CLOUD);
+        resolve();
+      });
+    });
+    const sent = send().finally(() => { serverLoads = null; });
+    if (threadId === "chat-a") {
+      assert.equal(await sent, CLOUD);
+      assert.equal(checkpoint(), CLOUD, "and the pick stays");
+    } else assert.notEqual(await sent.catch(() => "not sent"), CLOUD, "one picked in another chat does not");
+  }
 });
 
 test("a connected model picked by hand in this chat meanwhile gets the message, in another chat not", async () => {

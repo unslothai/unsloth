@@ -5792,8 +5792,12 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      // Read again: looking for a running model can take minutes.
+      const connectedPickedSince = chatIds.some(
+        (id) => id && isExternalModelId(persistChatModelSelection.supersededBy(id, runModelIntentAtStart)?.modelId),
+      );
       const isUnpicked = ({ params: { checkpoint } }: ChatRuntimeState) =>
-        !mayUseConnected && !bringsItsModel && isExternalModelId(checkpoint);
+        !(mayUseConnected || connectedPickedSince) && !bringsItsModel && isExternalModelId(checkpoint);
       const loaded = pick?.state === "loaded" || queuedEmptyModelRuntime ? lastLocalRuntime : null;
       if (loaded && isUnpicked(runtime)) {
         runtime = withChatFullAccess(
