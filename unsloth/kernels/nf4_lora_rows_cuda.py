@@ -564,7 +564,10 @@ def _most_rows(index, lora):
             elif _ENV.isdigit() and int(_ENV) > 1:
                 rows = min(int(_ENV), MAX_ROWS)
             else:
-                rows = _ROWS.get(C.arch(index), (0, 0))[0 if lora else 1]
+                arch = C.arch(index)
+                rows = _ROWS.get(arch, (0, 0))[0 if lora else 1]
+                if arch == 80 and not lora and _stand_in():
+                    rows = 0  # timed beside the package only
         _TAKES[index, lora] = rows
     return 0 if _FAILED else rows
 
