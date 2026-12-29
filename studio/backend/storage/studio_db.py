@@ -756,11 +756,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             start_mark INTEGER NOT NULL DEFAULT 0,
             height INTEGER,
             data_json TEXT,
+            write_seqs TEXT,
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (message_id, page_key)
         ) WITHOUT ROWID
         """
     )
+    if not any(row[1] == "write_seqs" for row in conn.execute("PRAGMA table_info(live_pages)")):
+        conn.execute("ALTER TABLE live_pages ADD COLUMN write_seqs TEXT")
     tombstone_schema = """
         CREATE TABLE chat_attachment_tombstones (
             thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
@@ -3090,6 +3093,18 @@ def update_chat_thread(
         conn.close()
 
 
+def _advance_write(seqs: dict, writer: str, seq: int) -> bool:
+    seen = seqs.get(writer)
+    if isinstance(seen, int) and seq <= seen:
+        return False
+    # Evict by last use, never by counter: each tab starts at 1.
+    seqs.pop(writer, None)
+    seqs[writer] = seq
+    while len(seqs) > _MAX_SETTINGS_WRITERS:
+        seqs.pop(next(iter(seqs)))
+    return True
+
+
 def _write_chat_thread_settings_in_conn(
     conn,
     id: str,
@@ -3112,17 +3127,8 @@ def _write_chat_thread_settings_in_conn(
         return None
     seqs = _json_loads(row["settings_seqs"], None) if "settings_seqs" in row.keys() else None
     seqs = seqs if isinstance(seqs, dict) else {}
-    if seq is not None and writer is not None:
-        seen = seqs.get(writer)
-        if isinstance(seen, int) and seq <= seen:
-            # Older than the stored snapshot is a straggler; per-writer watermark survives other tabs' writes.
-            return False
-        # Re-inserted to keep LRU order.
-        seqs.pop(writer, None)
-        seqs[writer] = seq
-        # Evict by last use, never by counter: each session's counter starts at 1.
-        while len(seqs) > _MAX_SETTINGS_WRITERS:
-            seqs.pop(next(iter(seqs)))
+    if seq is not None and writer is not None and not _advance_write(seqs, writer, seq):
+        return False
     stored = _json_loads(row["settings_json"], None)
     stored = stored if isinstance(stored, dict) else {}
     settings = None
@@ -6786,7 +6792,13 @@ def list_live_pages(thread_id: str) -> Optional[list[dict]]:
 
 
 def save_live_page(
-    thread_id: str, message_id: str, page_key: str, changes: dict[str, Any]
+    thread_id: str,
+    message_id: str,
+    page_key: str,
+    changes: dict[str, Any],
+    *,
+    writer: Optional[str] = None,
+    seq: Optional[int] = None,
 ) -> Optional[dict]:
     values: dict[str, Any] = {"updated_at": now_ms()}
     if "startMark" in changes:
@@ -6806,6 +6818,16 @@ def save_live_page(
         if owner is None:
             conn.rollback()
             return None
+        if writer is not None and seq is not None:
+            previous = conn.execute(
+                "SELECT * FROM live_pages WHERE message_id = ? AND page_key = ?",
+                (message_id, page_key),
+            ).fetchone()
+            seqs = _json_loads(previous["write_seqs"], {}) if previous else {}
+            if not _advance_write(seqs, writer, seq):
+                conn.rollback()
+                return _live_page_from_row(previous)
+            values["write_seqs"] = json.dumps(seqs)
         row = conn.execute(
             f"INSERT INTO live_pages (message_id, page_key, {', '.join(values)}) "
             f"VALUES (?, ?{', ?' * len(values)}) ON CONFLICT(message_id, page_key) DO UPDATE SET "

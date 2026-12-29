@@ -2940,6 +2940,8 @@ def save_thread_live_page(
     page_key: Annotated[str, Path(pattern = r"^[0-9a-z-]{1,32}$")],
     payload: LivePageChanges,
     current_subject: str = Depends(get_current_subject),
+    writer: Annotated[Optional[str], Query(pattern = r"^[a-zA-Z0-9-]{1,64}$")] = None,
+    seq: Annotated[Optional[int], Query(ge = 1, le = 2**53 - 1)] = None,
 ):
     if get_chat_thread(thread_id) is None:
         raise _missing_thread_error(thread_id)
@@ -2952,7 +2954,14 @@ def save_thread_live_page(
             ) from exc
         if size > LIVE_PAGE_DATA_MAX_BYTES:
             raise HTTPException(status_code = 413, detail = "Live page data is too large")
-    saved = save_live_page(thread_id, message_id, page_key, payload.model_dump(exclude_unset = True))
+    saved = save_live_page(
+        thread_id,
+        message_id,
+        page_key,
+        payload.model_dump(exclude_unset = True),
+        writer = writer,
+        seq = seq,
+    )
     if saved is None:
         raise HTTPException(status_code = 404, detail = f"Message {message_id} not found")
     return ChatLivePage(**saved)

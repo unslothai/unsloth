@@ -39,7 +39,7 @@ export type PageRequest = {
   startsItself: boolean;
   clicked?: boolean;
   python?: SandboxHtmlTarget;
-  place: Pick<Node, "compareDocumentPosition">;
+  occurrence: number;
 };
 
 export interface ManagedPage {
@@ -108,7 +108,6 @@ type Frame = {
 };
 type Page = PageRequest & {
   id: LivePageId;
-  number: number;
   state: "reading" | "waiting" | "queued" | "active" | "stopped";
   line: PageLine | null;
   onScreen: boolean;
@@ -126,7 +125,6 @@ type Page = PageRequest & {
   listeners: Set<() => void>;
 };
 
-const FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING
 const NONE: readonly never[] = [];
 
 export const newView = (height: number | null): PageView => ({
@@ -483,17 +481,10 @@ export function createPageManager(deps: PageManagerDeps) {
 
   return {
     add(request: PageRequest): ManagedPage {
-      const { chatId, messageId, hash, place } = request;
-      const twins = [...pages].filter(
-        (other) => other.chatId === chatId && other.messageId === messageId && other.hash === hash,
-      );
-      const before = twins.filter((twin) => !(place.compareDocumentPosition(twin.place as Node) & FOLLOWING));
-      let number = before.length + 1;
-      while (twins.some((twin) => twin.number === number)) number += 1;
+      const { chatId, messageId, hash, occurrence } = request;
       const page: Page = {
         ...request,
-        number,
-        id: { chatId, messageId, pageKey: number > 1 ? `${hash}-${number}` : hash },
+        id: { chatId, messageId, pageKey: occurrence > 1 ? `${hash}-${occurrence}` : hash },
         state: "reading",
         line: null,
         onScreen: false,

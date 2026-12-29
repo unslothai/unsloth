@@ -187,7 +187,7 @@ export default function LivePage({
   const detachFromBottom = useDetachThreadFromBottom();
   const expansion = useExpansion();
   const { open: expanded, close } = expansion;
-  const { page, view, height, placeHeight, onScreen, title, source, lang, file, fault, loadAgain } = useLivePage(
+  const { page, slot, view, height, placeHeight, onScreen, title, source, lang, file, fault, loadAgain } = useLivePage(
     fence,
     place,
     expanded,
@@ -250,7 +250,7 @@ export default function LivePage({
   );
   if (state === "stopped" && line?.line === "unavailable") {
     return (
-      <div ref={place} tabIndex={-1} className="outline-none">
+      <div ref={place} data-live-page={slot} tabIndex={-1} className="outline-none">
         <CodeWithNote
           code={codeOf(source)}
           note={
@@ -273,6 +273,7 @@ export default function LivePage({
   return (
     <div
       ref={place}
+      data-live-page={slot}
       role="group"
       aria-label={title}
       tabIndex={-1}

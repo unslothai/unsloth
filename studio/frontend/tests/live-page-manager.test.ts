@@ -80,20 +80,16 @@ function world(row?: Partial<LivePageRow>) {
     clearTimeout,
   });
 
-  const open = (name: string, { startsItself = true, file = "", onScreen = true } = {}) => {
-    const place = {
-      order: ids++,
-      compareDocumentPosition: (other: unknown) => ((other as { order: number }).order > place.order ? 4 : 2),
-    };
+  const open = (name: string, { startsItself = true, file = "", onScreen = true, occurrence = 1 } = {}) => {
     const page = manager.add({
       chatId: "chat",
       messageId: "reply",
       hash: name,
+      occurrence,
       block: { source: name, lang: "html", title: name },
       startsItself,
       clicked: false,
       python: file ? { sessionId: "chat", file } : undefined,
-      place,
     });
     const state = { hung: false, frame: 0, starts: 0 };
     const say = (message: FrameMessage, frame = state.frame) => page.hear(frame, message);
@@ -197,6 +193,26 @@ for (const [when, ms] of [["before it loads", 0], ["just after loading", 5000]] 
     assert.deepEqual([a.shows(), w.marked("a")], ["stopped: noAnswer", true]);
   });
 }
+
+test("repeated pages keep their message order even when the second one loads first", () => {
+  const w = world();
+  const second = w.open("a", { occurrence: 2 });
+  const first = w.open("a");
+  assert.deepEqual([first.page.id.pageKey, second.page.id.pageKey], ["a", "a-2"]);
+});
+
+test("an older response does not overwrite a closing save in memory", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(START_MS);
+  w.server.delay = 500;
+  const old = w.store.save(a.page.id, { data: { hours: "8" } });
+  w.server.delay = 0;
+  await w.store.save(a.page.id, { data: { hours: "10" } }, true);
+  await w.pass(600);
+  await old;
+  assert.deepEqual(w.store.row(a.page.id)?.data, { hours: "10" });
+});
 
 test("progress whose save fails isn't lost", async () => {
   const w = world({ data: { best: "1" } });

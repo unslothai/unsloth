@@ -653,8 +653,13 @@ def test_built_docs_leave_rows_for_the_sources(tmp_path, monkeypatch):
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_docs1"))
     before = tools._snapshot_workdir_files(str(workdir))
-    sources = [f"src/m{n:02}.py" for n in range(10)]
-    _write(workdir, *sources, *(f"build/docs/api/v1/c{n:02}.html" for n in range(40)))
+    sources = ["analysis.csv", *(f"src/m{n:02}.py" for n in range(10))]
+    _write(
+        workdir,
+        *sources,
+        *(f"build/docs/api/v1/c{n:02}.html" for n in range(40)),
+        *(f"reports/{n}.html" for n in range(30)),
+    )
     offered = _offered(tools, workdir, before)
     assert set(sources) <= set(offered)
     assert len(offered) == tools._MAX_REPORTED_FILES

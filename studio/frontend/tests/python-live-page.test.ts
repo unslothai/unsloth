@@ -32,6 +32,12 @@ test("an exact path beats a recent basename, and ambiguous aliases aren't guesse
   assert.deepEqual(savedPages("index.html", messages, "two", 1), [{ sessionId: "chat", file: "index.html" }]);
 });
 
+test("a listed project page stays in its original folder", () => {
+  const result = { text: "", images: [], sessionId: "project-p", folder: 3, files: [{ name: "beam.html", version: VERSION }] };
+  const messages = [{ id: "m", parts: [{ type: "tool-call", toolName: "python", result }] }];
+  assert.deepEqual(savedPages("beam.html", messages, "m", 1), [{ ...PAGE, sessionId: "project-p@3" }]);
+});
+
 test("a page is loaded in its version, or not at all", async () => {
   const asked: string[] = [];
   const answer = (status: number) => async (address: string) => {

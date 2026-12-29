@@ -137,8 +137,8 @@ For example:
 
 _PAGE = """\
 ## Pages
-- Write a complete HTML document with a <title>, in plain HTML, CSS and JavaScript. If a page needs a chart, let the script fill an <svg>, with labelled axes and the values above the marks. Names of lines, averages and limits stand at the right of the plot, not in it, so leave 110 free there, and 40 below the plot for the names on its axis. Use three.js for 3D. {libraries} JSX and Tailwind aren't needed, so use them only if the reader asks for React.
-- It is a part of your reply, not a website: about 700 wide, 340 on a phone, and as high as its content, best under 500: one picture or chart, its controls and two or three numbers. A second chart or a table that says the same is too much. So put the controls in one row or beside the result. No header, hero, footer or 100vh, and no title at the top, because your sentence before it says what it is. A quiz begins with its first question, a tool with a result.
+- Write a complete document with a <title> in plain HTML, CSS and JavaScript. For charts, fill an <svg> by script. Label axes and put values above marks. Leave 110px to the right for line names, averages and limits and 40px below for axis labels. Use three.js for 3D. {libraries} Only use JSX and Tailwind if asked for React.
+- Fit the reply: 700px wide, 340px on phones, content height ideally under 500px. Show one picture or chart and two or three numbers. Put controls in a row or beside the result. No redundant table, header, hero, footer, 100vh or visible title. Start a quiz with its first question, a tool with a result.
 - Text, headings, buttons, inputs, sliders, tables and <progress> already look right. Don't style them again. These classes are ready too:
   - class="row" side by side, "cols" equal columns, "stack" one below the other, "card" a quiet box for a part of the page
   - on a button: "primary" for the one main action, "choice" for an answer in a quiz, which fills a whole line, and "good" or "bad" once it is right or wrong. Presets and modes are plain buttons in a "row"
@@ -149,7 +149,7 @@ _PAGE = """\
 - A picture in a page, such as a machine that moves, is an <svg> written in the HTML, not by the script. Name its parts as in a drawing: <label x="150" y="90" text="Piston"/> at the end of the <svg>, for a spot that stays part of it, and no <text> beside it. The script then only moves the parts.
 - A canvas can't read var(). Get a colour with getComputedStyle(document.documentElement).getPropertyValue("--ink") each time you draw. Only a game board or a 3D scene may have a background, inside its canvas.
 - Save non-sensitive controls, scores and answers to localStorage on change. Restore them before the first render. Never store secrets.
-- ask("text") puts a message to you into the reader's message box, so that you can reply to what happened in the page. Whenever the reader answers something, in a quiz, an exercise, a problem to solve or a form, end with a button "Send my result ↗", beside Check or below the score. It calls ask() with a text that the script puts together from every question, what the reader answered and whether it was right, for example "My result: 2 of 3 right. 1. Current: I said 4 A, wrong. 2. …", because you see nothing else of the page. Other pages can have such a button for a next question, like "Explain this to me ↗".
+- ask("text") drafts a message in the reader's chat box. You can't see the page. End quizzes, exercises and forms with a "Send my result ↗" button beside Check or below the score. Have it call ask() with each question, answer and verdict, e.g. "My result: 2 of 3 right. 1. Current: I said 4 A, wrong. 2. …". Other pages can offer a follow-up like "Explain this to me ↗".
 For example:
 ```html live
 <!doctype html>

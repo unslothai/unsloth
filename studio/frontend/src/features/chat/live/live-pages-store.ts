@@ -140,15 +140,18 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     return chat.read;
   };
 
-  const send = (key: string, id: LivePageId, changes: LivePageChanges): Promise<LivePageSaveAnswer> => {
+  const send = (key: string, id: LivePageId, changes: LivePageChanges, closing = false): Promise<LivePageSaveAnswer> => {
     const { chatId, messageId, pageKey } = id;
     const sent = withEarlier(id, changes);
-    const request = (signal: AbortSignal) => save(chatId, messageId, pageKey, sent, { signal });
+    const request = closing
+      ? save(chatId, messageId, pageKey, sent, { keepalive: true })
+      : limited((signal) => save(chatId, messageId, pageKey, sent, { signal }), "noAnswer" as const);
     failed.delete(key);
     const saving: Saving = {
       id,
       next: null,
-      done: limited(request, "noAnswer" as const).then((answer) => {
+      done: request.then((answer) => {
+        if (saves.get(key) !== saving) return answer;
         const { next } = saving;
         saves.delete(key);
         confirm(id, sent, answer);
@@ -199,15 +202,8 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       const running = saves.get(key);
       if (closing) {
         const next = running?.next;
-        if (running) running.next = null;
-        failed.delete(key);
-        const all = withEarlier(id, { ...next?.changes, ...changes });
-        const sent = save(chatId, messageId, pageKey, all, { keepalive: true });
-        // A window that the browser brings back must not send this again over newer progress.
-        void sent.then((answer) => {
-          confirm(id, all, answer);
-          next?.settle(answer);
-        });
+        const sent = send(key, id, { ...next?.changes, ...changes }, true);
+        if (next) void sent.then(next.settle);
         return sent;
       }
       if (!running) return send(key, id, changes);

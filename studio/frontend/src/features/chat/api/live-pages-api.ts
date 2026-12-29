@@ -23,6 +23,9 @@ export async function readLivePages(threadId: string, signal?: AbortSignal): Pro
   return ((await response.json()) as { pages: LivePageRow[] }).pages;
 }
 
+const writer = crypto.randomUUID();
+let seq = 0;
+
 export async function saveLivePage(
   threadId: string,
   messageId: string,
@@ -34,7 +37,7 @@ export async function saveLivePage(
   const release = keepalive ? reserveKeepaliveBody(body) : null;
   try {
     const response = await authFetch(
-      `${pagesUrl(threadId)}/messages/${encodeURIComponent(messageId)}/live-pages/${pageKey}`,
+      `${pagesUrl(threadId)}/messages/${encodeURIComponent(messageId)}/live-pages/${pageKey}?writer=${writer}&seq=${++seq}`,
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },

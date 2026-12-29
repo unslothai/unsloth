@@ -5,6 +5,7 @@ import {
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
   type SandboxFile,
+  folderSession,
   isSandboxToolResult,
   replySandboxSession,
 } from "../../../components/assistant-ui/sandbox-files.ts";
@@ -26,7 +27,8 @@ const PICTURES_MS = 10_000;
 function listedFiles(part: unknown): SavedPage[] {
   const { toolName, result } = part as { toolName?: unknown; result?: unknown };
   if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName) || !isSandboxToolResult(result)) return [];
-  const { sessionId, files } = result as { sessionId: string; files?: SandboxFile[] | null };
+  const sessionId = folderSession(result);
+  const { files } = result as { files?: SandboxFile[] | null };
   return (files ?? []).map(({ name, version = "" }) =>
     VERSION_RE.test(version) ? { sessionId, file: name, version } : { sessionId, file: name },
   );

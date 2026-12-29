@@ -27722,10 +27722,10 @@ def _created_file_sentinels(
             digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
             if token is not None and not token.get("shared"):
                 _note_attachment_edit(workdir, name, digest)
-    changed.sort(key = lambda name: not _is_page(name))
-    # A page keeps its row however deep a build put it; a few, so built docs hide no other file.
-    pages = _card_rows([name for name in changed if _is_page(name)], after, _MAX_PAGES_FIRST)
-    rest = [name for name in changed if name not in pages]
+    html = [name for name in changed if _is_page(name)]
+    pages = _card_rows(html, after, _MAX_PAGES_FIRST)
+    rest = [name for name in changed if not _is_page(name)]
+    rest.extend(name for name in html if name not in pages)
     listed = pages + _card_rows(rest, after, _MAX_REPORTED_FILES - len(pages))
 
     import json as _json

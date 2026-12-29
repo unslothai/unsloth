@@ -61,6 +61,16 @@ def test_a_save_keeps_the_other_fields_and_a_fork_copies_them():
     assert studio_db.list_live_pages("fork") == [{"messageId": "copy", **saved}]
 
 
+def test_a_late_save_cannot_undo_an_unload_save(client):
+    url = f"/api/chat/threads/one/messages/m1/live-pages/{PAGE_KEY}"
+    for writer, seq, value in (("a", 2, "10"), ("b", 1, "11"), ("a", 1, "8")):
+        response = client.put(
+            url, params = {"writer": writer, "seq": seq}, json = {"data": {"hours": value}}
+        )
+        assert response.status_code == 200
+    assert response.json()["data"] == studio_db.list_live_pages("one")[0]["data"] == {"hours": "11"}
+
+
 def test_deleting_a_message_deletes_its_live_pages():
     studio_db.save_live_page("one", "m1", PAGE_KEY, {"height": 300})
     studio_db.sync_chat_messages("one", [_message("m3", "one")], prune_missing = True)

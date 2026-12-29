@@ -143,6 +143,7 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
   const lang = saved ? "html" : writtenLang;
   const savedKey = saved && savedPageKey(file ?? saved[0]);
   const hash = useMemo(() => savedKey ?? (source === null ? null : pageHash(source)), [savedKey, source]);
+  const slot = useMemo(() => saved ? savedPageKey(saved[0]) ?? pageHash(written) : hash, [saved, written, hash]);
   const { drawing, page: untitled } = liveNames();
   const title = useMemo(
     () => titleOf({ source: written, lang: writtenLang, kind }, file, { drawing, page: untitled }),
@@ -156,6 +157,9 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
   );
   useLayoutEffect(() => {
     if (running || !place.current || source === null || hash === null) return;
+    // File-backed pages load in visibility order, not message order.
+    const siblings = place.current.closest("[data-message-id]")?.querySelectorAll(`[data-live-page="${slot}"]`);
+    const occurrence = siblings ? Array.from(siblings).indexOf(place.current) + 1 : 1;
     const added = pageManager().add({
       chatId,
       messageId,
@@ -164,7 +168,7 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
       startsItself: mark === "pages",
       clicked: againRef.current,
       python: file ? { sessionId: file.sessionId, file: file.file } : undefined,
-      place: place.current,
+      occurrence,
     });
     againRef.current = false;
     setPage(added);
@@ -172,7 +176,7 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
       added.remove();
       setPage(null);
     };
-  }, [running, chatId, messageId, hash, source, lang, written, writtenLang, kind, file, againRef, mark, place]);
+  }, [running, chatId, messageId, hash, slot, source, lang, written, writtenLang, kind, file, againRef, mark, place]);
   useEffect(() => page?.setOnScreen(inChat), [page, inChat]);
 
   const view = useSyncExternalStore(
@@ -185,6 +189,7 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
   const hasPlace = view.height !== null || (saved !== null && savedPageKey(saved[0]) === null && starts);
   return {
     page,
+    slot,
     view,
     onScreen: inChat && !covered,
     height,
