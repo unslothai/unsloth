@@ -198,6 +198,38 @@ test("Run scripts set to Never drops browser_evaluate from the turn", async () =
   setBrowserPanelAvailable(false);
 });
 
+test("a chat that was offered the browser tools keeps them off the chat page", async () => {
+  registerBundlerResolver();
+  const { browserAgentToolsForTurn, noteBrowserToolsOffered } = await import("../src/features/browser/agent/tools.ts");
+  const { useBrowserAgentStore } = await import("../src/features/browser/agent/agent-store.ts");
+  const { setBrowserPanelAvailable } = await import("../src/features/browser/panel-availability.ts");
+  useBrowserAgentStore.setState({ enabled: true, historyAccess: "ask", scriptAccess: "ask" });
+  setBrowserPanelAvailable(true);
+  const onChatPage = browserAgentToolsForTurn("queued");
+  noteBrowserToolsOffered("queued");
+  setBrowserPanelAvailable(false);
+  assert.ok(onChatPage.length > 0);
+  assert.deepEqual(browserAgentToolsForTurn("queued"), onChatPage);
+  assert.deepEqual(browserAgentToolsForTurn("never-offered"), []);
+  assert.deepEqual(browserAgentToolsForTurn(), []);
+
+  const scope = globalThis as { window?: unknown; document?: unknown };
+  const { window: realWindow, document: realDocument } = scope;
+  scope.window = { matchMedia: () => ({ matches: true }) };
+  scope.document = { fullscreenElement: null };
+  try {
+    assert.deepEqual(browserAgentToolsForTurn("queued"), [], "a narrow window turns Browser use off");
+  } finally {
+    scope.window = realWindow;
+    scope.document = realDocument;
+    if (realWindow === undefined) delete scope.window;
+    if (realDocument === undefined) delete scope.document;
+  }
+
+  useBrowserAgentStore.setState({ enabled: false });
+  assert.deepEqual(browserAgentToolsForTurn("queued"), []);
+});
+
 test("a form posting to a blocked site is refused", () => {
   const policy = { allowedDomains: [], blockedDomains: ["evil.example"] };
   const info = element({ submits: true, formAction: "https://evil.example/collect" });

@@ -115,7 +115,7 @@ function userTexts(
     .map((message) => messageText(message.content));
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
-import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { browserAgentToolsForTurn, noteBrowserToolsOffered } from "@/features/browser/agent/tools";
 import { type SideChatMessage, sentTokens, sideChatTurns, withLongerFiles } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
@@ -2752,7 +2752,7 @@ export async function buildLocalTokenCountExtras(
     userTexts(messages),
     toolsEnabled || mcpEnabledForChat || ragOn,
   );
-  const browserTools = browserAgentToolsForTurn();
+  const browserTools = browserAgentToolsForTurn(threadId);
   const computerTools = computerUseToolsForTurn();
   const localMediaTools = localMediaToolsForTurn({
     ...state,
@@ -5696,7 +5696,8 @@ export function createOpenAIStreamAdapter(
         !options.pairId &&
         !options.side &&
         (options.modelType === undefined || options.modelType === "base");
-      const browserTools = browserAgentToolsForTurn();
+      const browserTools = browserAgentToolsForTurn(resolvedThreadId);
+      if (resolvedThreadId && browserTools.length > 0) noteBrowserToolsOffered(resolvedThreadId);
       const computerTools = computerUseToolsForTurn();
       const stepwiseTools = browserTools.length > 0 || computerTools.length > 0;
       const toolConfirmationIdsByBackendId = new Map<string, string>();

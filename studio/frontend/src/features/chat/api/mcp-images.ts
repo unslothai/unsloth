@@ -53,6 +53,8 @@ export const LOCAL_MAX_IMAGES_PER_TURN = 1;
 // Spares, as the backend counts only decodable images.
 export const DECODE_FAILURE_ALLOWANCE = 4;
 export const MAX_TOTAL_MCP_IMAGE_CHARS = 12_000_000;
+// A cut over the size limit goes down to this, so the next pictures fit without another cut.
+export const MCP_IMAGE_CHARS_AFTER_TRIM = MAX_TOTAL_MCP_IMAGE_CHARS / 2;
 // Matches the backend's payload and MIME char limits.
 export const MAX_MCP_IMAGE_MIME_CHARS = 256;
 
@@ -161,56 +163,95 @@ function planSteppedBound(
       (image) => image.mimeType.length <= MAX_MCP_IMAGE_MIME_CHARS && !sniffedUndecodable(image),
     );
   const exchangeOf = new Map<readonly McpImage[], number>();
-  let total = 0;
   exchanges.forEach((exchange, e) => {
-    let admitted = 0;
-    for (const images of exchange) {
-      exchangeOf.set(images, e);
-      admitted += Math.min(MAX_MODEL_IMAGES, bounded(images).length);
-    }
-    total += Math.min(MAX_TOTAL_MCP_IMAGES, admitted);
+    for (const images of exchange) exchangeOf.set(images, e);
   });
-  let budget = uncapped ? total : steppedKeep(total, MAX_TOTAL_MCP_IMAGES);
-  let spare = DECODE_FAILURE_ALLOWANCE;
-  let charsLeft = MAX_TOTAL_MCP_IMAGE_CHARS;
   const admittedBefore = new Map<number | string, number>();
-  const sentBefore = new Map<number | string, number>();
-  const out: McpImage[][][] = batches.map((batch) => batch.map(() => []));
+  const results: { b: number; r: number; exchange: number | string; live: McpImage[]; rest: McpImage[] }[] = [];
   for (let b = batches.length - 1; b >= 0; b--) {
     for (let r = batches[b].length - 1; r >= 0; r--) {
-      const images = batches[b][r];
-      const e = exchangeOf.get(images) ?? `${b}:${r}`;
-      const candidates = bounded(images);
-      const capRoom = Math.max(0, MAX_TOTAL_MCP_IMAGES - (admittedBefore.get(e) ?? 0));
+      const exchange = exchangeOf.get(batches[b][r]) ?? `${b}:${r}`;
+      const admitted = admittedBefore.get(exchange) ?? 0;
+      const candidates = bounded(batches[b][r]);
       // The loop admits each result's head; the budget drops oldest.
-      const live = candidates.slice(0, Math.min(MAX_MODEL_IMAGES, capRoom));
-      const shown = live.slice(Math.max(0, live.length - budget));
-      const keep = new Set<McpImage>();
-      const take = (image: McpImage) => {
-        if (charsLeft - image.data.length < 0) return false;
-        charsLeft -= image.data.length;
-        keep.add(image);
-        return true;
-      };
-      let sent = 0;
-      for (const image of shown) if (take(image)) sent++;
-      const rest = candidates.slice(live.length);
-      while (sent < shown.length && rest.length > 0) if (take(rest.shift()!)) sent++;
-      budget -= sent;
-      const before = sentBefore.get(e) ?? 0;
-      if (shown.length === live.length) {
-        for (const image of rest) {
-          if (spare <= 0) break;
-          if (sent < MAX_MODEL_IMAGES && before + sent < MAX_TOTAL_MCP_IMAGES) break;
-          if (take(image)) spare--;
-        }
-      }
-      admittedBefore.set(e, (admittedBefore.get(e) ?? 0) + live.length);
-      sentBefore.set(e, before + Math.min(MAX_MODEL_IMAGES, keep.size));
-      out[b][r] = withReturned(images, images.filter((image) => keep.has(image)));
+      const room = Math.min(MAX_MODEL_IMAGES, Math.max(0, MAX_TOTAL_MCP_IMAGES - admitted));
+      const live = candidates.slice(0, room);
+      admittedBefore.set(exchange, admitted + live.length);
+      results.push({ b, r, exchange, ...fitOneUpload(live, candidates.slice(live.length)) });
     }
   }
+  const { from, chars } = steppedWindow(results.map((result) => result.live).reverse(), uncapped);
+  let index = results.reduce((n, result) => n + result.live.length, 0);
+  let spare = DECODE_FAILURE_ALLOWANCE;
+  let charsLeft = MAX_TOTAL_MCP_IMAGE_CHARS - chars;
+  const sentBefore = new Map<number | string, number>();
+  const out: McpImage[][][] = batches.map((batch) => batch.map(() => []));
+  for (const { b, r, exchange, live, rest } of results) {
+    index -= live.length;
+    const keep = new Set(live.slice(Math.max(0, from - index)));
+    const sent = keep.size;
+    const before = sentBefore.get(exchange) ?? 0;
+    if (sent === live.length) {
+      for (const image of rest) {
+        if (spare <= 0) break;
+        if (sent < MAX_MODEL_IMAGES && before + sent < MAX_TOTAL_MCP_IMAGES) break;
+        if (image.data.length > charsLeft) continue;
+        charsLeft -= image.data.length;
+        keep.add(image);
+        spare--;
+      }
+    }
+    sentBefore.set(exchange, before + Math.min(MAX_MODEL_IMAGES, keep.size));
+    const images = batches[b][r];
+    out[b][r] = withReturned(images, images.filter((image) => keep.has(image)));
+  }
   return out;
+}
+
+/** Swaps the pictures of a result that alone exceed the size limit for its next ones that fit. */
+function fitOneUpload(live: McpImage[], rest: McpImage[]): { live: McpImage[]; rest: McpImage[] } {
+  let charsLeft = MAX_TOTAL_MCP_IMAGE_CHARS;
+  const fits = (image: McpImage) => {
+    if (image.data.length > charsLeft) return false;
+    charsLeft -= image.data.length;
+    return true;
+  };
+  const kept = live.filter(fits);
+  const spares = rest.slice();
+  while (kept.length < live.length && spares.length > 0) {
+    const image = spares.shift()!;
+    if (fits(image)) kept.push(image);
+  }
+  return { live: kept, rest: spares };
+}
+
+/**
+ * Index of the oldest picture still sent, and the size from there on. Replays the chat oldest first, so
+ * the cut moves in steps and only forward: every change of the first picture makes the model read the
+ * chat again from there.
+ */
+function steppedWindow(results: readonly McpImage[][], uncapped: boolean): { from: number; chars: number } {
+  const pictures: McpImage[] = [];
+  let from = 0;
+  let chars = 0;
+  const dropOldest = () => {
+    chars -= pictures[from++].data.length;
+  };
+  for (const result of results) {
+    for (const image of result) {
+      pictures.push(image);
+      chars += image.data.length;
+    }
+    const count = pictures.length;
+    const keep = uncapped ? count : steppedKeep(count, MAX_TOTAL_MCP_IMAGES);
+    while (from < count - keep) dropOldest();
+    if (chars <= MAX_TOTAL_MCP_IMAGE_CHARS) continue;
+    // Large pictures keep the newest few, and only the limit itself cuts below that.
+    while (chars > MAX_TOTAL_MCP_IMAGE_CHARS || (chars > MCP_IMAGE_CHARS_AFTER_TRIM && count - from > MCP_IMAGE_TRIM_STEP)) {
+      dropOldest();
+    }
+  }
+  return { from, chars };
 }
 
 export function boundMcpImageEnvelopes<T extends EnvelopeCarrier>(

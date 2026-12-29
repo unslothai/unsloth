@@ -11,6 +11,7 @@ import {
   MAX_TOTAL_MCP_IMAGES,
   MAX_MCP_IMAGE_MIME_CHARS,
   MAX_TOTAL_MCP_IMAGE_CHARS,
+  MCP_IMAGE_TRIM_STEP,
   planMcpImageBound,
   sniffedUndecodable,
   steppedKeep,
@@ -515,24 +516,10 @@ test("a picture the live turn accepted at the limit still fits its own replay", 
 });
 
 test("the byte filter scans past candidates that do not fit", () => {
-  const big = (tag: string, n: number, size: number) =>
-    Array.from({ length: n }, (_, i) => ({ data: tag.repeat(size / tag.length) + i, mimeType: "image/png" }));
-  const messages = [
-    {
-      role: "tool",
-      name: "mcp__fs__a",
-      content: "older" + mcpImagesEnvelope([...big("O", 8, 1_400_000), { data: "tiny", mimeType: "image/png" }]),
-    },
-    { role: "assistant", content: "next" },
-    {
-      role: "tool",
-      name: "mcp__fs__b",
-      content: "newer" + mcpImagesEnvelope(big("N", 1, 11_000_000)),
-    },
-  ];
-  const bounded = boundMcpImageEnvelopes(messages);
-  const older = splitMcpImages(bounded[0].content).images;
-  assert.deepEqual(older.map((image) => image.data), ["tiny"]);
+  const image = (tag: string, size: number) => ({ data: tag.repeat(size), mimeType: "image/png" });
+  const content = "one" + mcpImagesEnvelope([image("a", 9_000_000), image("b", 5_000_000), image("c", 900_000)]);
+  const [bounded] = boundMcpImageEnvelopes([{ role: "tool", name: "mcp__fs__a", content }]);
+  assert.deepEqual(splitMcpImages(bounded.content).images.map((kept) => kept.data[0]), ["a", "c"]);
 });
 
 test("the planner is the bound the envelope form applies", () => {
@@ -742,8 +729,47 @@ test("the uncapped upload still honours the byte bound, newest first", () => {
   const kept = boundMcpImageEnvelopes(chain, { uncapped: true })
     .map((m, index) => ({ index, n: splitMcpImages(m.content).images.length }))
     .filter((row) => row.n > 0);
-  assert.equal(kept.length, 11);
+  // The 12th picture passes the limit and leaves 5; the last 4 join them.
+  assert.equal(kept.length, 9);
   assert.equal(kept.at(-1)?.index, chain.length - 1);
+});
+
+/** Which pictures are sent as a chat grows by one picture result at a time. */
+function sentAsChatGrows(sizes: readonly number[], uncapped: boolean): number[][] {
+  const chat = sizes.map((size, i) => [{ data: `${i}|`.padEnd(size, "A"), mimeType: "image/png" }]);
+  return sizes.map((_, i) =>
+    planMcpImageBound(chat.slice(0, i + 1).map((images) => [images]), { uncapped })
+      .flat(2)
+      .map((image) => Number(image.data.split("|")[0])),
+  );
+}
+
+const cuts = (sent: number[][]) => sent.filter((ids, i) => i > 0 && ids[0] !== sent[i - 1][0]).length;
+
+test("pictures over the size limit are dropped in steps, so most messages keep the prompt cache", () => {
+  const sent = sentAsChatGrows(Array(100).fill(300_000), true);
+  assert.equal(cuts(sent), 3);
+  assert.equal(Math.min(...sent.slice(40).map((ids) => ids.length)), 20);
+});
+
+test("a dropped picture never comes back, whatever the sizes", () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const sizes = Array.from({ length: 80 }, () => 20_000 + Math.floor(random() * 1_500_000));
+  for (const uncapped of [true, false]) {
+    sentAsChatGrows(sizes, uncapped).reduce((before, ids, i) => {
+      assert.equal(ids.at(-1), i, "the newest picture is sent");
+      assert.ok(ids[0] >= before[0], `picture ${ids[0]} came back`);
+      assert.equal(ids.length, i - ids[0] + 1, "no gaps");
+      assert.ok(ids.reduce((n, id) => n + sizes[id], 0) <= MAX_TOTAL_MCP_IMAGE_CHARS);
+      return ids;
+    });
+  }
+});
+
+test("large pictures keep at least the newest few that fit", () => {
+  for (const ids of sentAsChatGrows(Array(20).fill(2_000_000), true).slice(6)) assert.ok(ids.length >= MCP_IMAGE_TRIM_STEP);
+  for (const ids of sentAsChatGrows(Array(20).fill(4_000_000), true).slice(3)) assert.equal(ids.length, 3);
 });
 
 test("the adapter uncaps the upload only for a compacting llama.cpp chat", () => {
