@@ -19840,16 +19840,19 @@ def _resident_audio_holds_no_gpu(backend) -> bool:
     )
 
 
-def _long_script_memory_warning(config, placement: _LoadPlacement, backend) -> Optional[str]:
-    """Call after the load: only then is it known which other models kept their memory."""
+async def _long_script_memory_warning(config, placement: _LoadPlacement, backend) -> Optional[str]:
     from core.inference.audio_cpp_failures import grows_with_script, long_script_warning
 
     model = getattr(config, "audio_cpp", None)
     gpus = placement.resolved_gpu_ids
     if not gpus or not grows_with_script(model) or _resident_audio_holds_no_gpu(backend):
         return None
-    free_gb, _total_gb = _visible_gpu_memory_gb().get(gpus[0], (None, None))
-    return long_script_warning(model, free_gb)
+    try:
+        memory = await asyncio.to_thread(_visible_gpu_memory_gb)
+    except Exception as exc:  # The model is already loaded; the warning is optional.
+        logger.debug("Post-load audio memory probe failed: %s", exc)
+        return None
+    return long_script_warning(model, memory[gpus[0]][0]) if gpus[0] in memory else None
 
 
 async def _preflight_native_audio_placement(
@@ -24269,9 +24272,7 @@ async def _load_model_impl(
             _resident_entry["gpu_ids_requested"] = (
                 list(request.gpu_ids) if request.gpu_ids else None
             )
-            if audio_warning := await asyncio.to_thread(
-                _long_script_memory_warning, config, placement, backend
-            ):
+            if audio_warning := await _long_script_memory_warning(config, placement, backend):
                 _resident_entry["audio_memory_warning"] = audio_warning
             if mlx_chat_need is not None and _mlx_cache_bounded(
                 _resident_entry, mlx_chat_need[1]["slots"]

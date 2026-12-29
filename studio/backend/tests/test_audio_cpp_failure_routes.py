@@ -211,6 +211,8 @@ def test_placement_uses_the_family_estimate(monkeypatch, family, size_gb, free_g
         ("vibevoice", 13.0, False, [0], False),
         ("vibevoice", 4.3, True, [0], False),
         ("vibevoice", 4.3, False, None, False),
+        ("vibevoice", 4.3, False, [1], False),
+        ("vibevoice", None, False, [0], False),
         ("neutts", 4.3, False, [0], False),
     ],
 )
@@ -222,8 +224,14 @@ def test_the_long_script_warning_reads_the_memory_left_after_the_load(
     placement = ri._LoadPlacement(None, gpus, False, False, 6.6, {0: 24.0})
     entry = {"audio_type": "audiocpp_tts", "audio_cpu": on_cpu}
     backend = SimpleNamespace(active_model_name = model.id, models = {model.id: entry})
-    monkeypatch.setattr(ri, "_visible_gpu_memory_gb", lambda: {0: (free_gb, 24.0)})
-    warning = ri._long_script_memory_warning(config, placement, backend)
+
+    def probe():
+        if free_gb is None:
+            raise OSError("GPU reading unavailable")
+        return {0: (free_gb, 24.0)}
+
+    monkeypatch.setattr(ri, "_visible_gpu_memory_gb", probe)
+    warning = asyncio.run(ri._long_script_memory_warning(config, placement, backend))
     assert (warning is not None) is warns
 
 
