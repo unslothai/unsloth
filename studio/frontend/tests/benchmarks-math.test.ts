@@ -1027,6 +1027,8 @@ test("auto-tune and the fastest tile take the simpler row when the faster one is
   const hl = highlights(rows, variants);
   assert.equal(hl.best?.label, MTP2.label);
   assert.equal(hl.fastest?.label, PAIR2.label);
+  // The speedup is the picked row's, the number shown beside it, not the raw fastest row's.
+  assert.equal(hl.speedup, (hl.best?.mean ?? 0) / (hl.baseline?.mean ?? 1));
   // Tight reps and a real gap keep the faster, more complex row.
   const clear = aggregate(
     [
