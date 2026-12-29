@@ -2215,6 +2215,8 @@ def _declares_no_sdpa(model_class):
 def _native_class_refuses_sdpa(model_class):
     # transformers raises on sdpa for its own classes without _supports_sdpa; remote code keeps the zoo's guess.
     module = getattr(model_class, "__module__", None) or ""
+    if module.startswith("unsloth_compiled_module"):
+        module = getattr(getattr(model_class, "config_class", None), "__module__", None) or ""
     if not (module == "transformers" or module.startswith("transformers.")):
         return False
     return getattr(model_class, "_supports_sdpa", None) is False
@@ -8295,8 +8297,10 @@ def patch_gradient_accumulation_fix(Trainer):
                 from .fsdp2 import fsdp2_trainer_setup
                 keep_fused, reason = fsdp2_trainer_setup(self)
                 if not keep_fused:
-                    from .llama import _decline_fused_lora_for_fsdp
+                    from .llama import _decline_fused_lora_for_fsdp, _restore_peft_lora_forwards
                     _decline_fused_lora_for_fsdp(getattr(self, "model", None), reason)
+                    if reason is None:  # FSDP1
+                        _restore_peft_lora_forwards()
             try:
                 from ..tiling import revalidate_for_trainer
                 revalidate_for_trainer(self)
