@@ -4380,7 +4380,7 @@ class ResearchSupervisor:
                 for source in document_sources
                 if source.get("documentId") in inventory
                 and source.get("documentId") not in read_ids
-                and (snippet := source.get("snippet"))
+                and (snippet := (source.get("snippet") or "").rstrip())
                 and not snippet.endswith("[Evidence truncated]")
                 and snippet in evidence_text
             )
