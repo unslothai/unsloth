@@ -1134,7 +1134,6 @@ _FLUX2_NATIVE = re.compile(
 
 
 def _flux2_prefixed(key: str) -> str:
-    """A bare name, or one with PEFT's prefix, gets the prefix diffusers expects for its spelling."""
     name = key.removeprefix("base_model.model.")
     if _FLUX2_OWN.match(name):
         return "transformer." + name
@@ -1142,23 +1141,20 @@ def _flux2_prefixed(key: str) -> str:
 
 
 def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Optional[dict]:
-    """The weights in diffusers' names with their strength folded in; None when diffusers reads the file.
-
-    Its converter takes a file with one prefix only, and neither bare names nor alphas.
-    """
+    """Diffusers' names, strength folded in; None if diffusers reads the file. Its converter takes one prefix, no bare names or alphas."""
     from .diffusion_lora_changes import FLUX2_FAMILIES
 
     if family not in FLUX2_FAMILIES:
         return None
     keys = _source_keys(path if layers is None else layers)
     if any("lokr_" in k or "hada_" in k for k in keys):
-        return None  # those carry their alphas to their own converter
+        return None
     named = [_flux2_prefixed(k) for k in keys]
     native = [k for k in named if k.startswith("diffusion_model.")]
     if not (
         named != list(keys)
         or (native and any(k.startswith("transformer.") for k in named))
-        # a lora_down file without alphas gets them from _fill_missing_alphas
+        # native lora_down keys are converted here, not left to _fill_missing_alphas
         or any(k.endswith(".alpha") or ".lora_down." in k for k in native)
     ):
         return None
@@ -1487,7 +1483,6 @@ def _flux3_split(key: str) -> Optional[tuple[str, str, str]]:
 
 
 def _flux3_split_qkv(raw: dict) -> dict:
-    """FLUX.3's own names hold Q, K and V in one ``qkv`` layer: each takes A whole and its third of B's rows."""
     if not any(".qkv." in key or "_qkv." in key for key in raw):
         return raw
     out: dict = {}

@@ -701,7 +701,6 @@ def test_a_picture_with_diffusers_names_and_alpha_is_the_picture_of_the_referenc
 
 
 def _flux2_file(lead, spelling, alpha, native):
-    """An adapter on every layer of a FLUX.2 model, in the original names or in diffusers' own."""
     down, up = spelling
     pipe = flux2()
     file, want = {}, {}
@@ -979,7 +978,6 @@ def _flux3_fused_file(
     spelling,
     alpha = None,
 ):
-    """A file in FLUX.3's own names with one ``qkv`` layer per block, and the same adapter in separate layers."""
     down, up = spelling
     file, pairs = {}, {}
 

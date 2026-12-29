@@ -1256,7 +1256,6 @@ def _flux3_split_names(key: str) -> list[str]:
 
 
 def _flux3_split_qkv_header(header: dict) -> dict:
-    """The engine has only separate Q, K and V layers: they share A's bytes, and each names its third of B's rows."""
     out: dict = {}
     for key, info in header.items():
         names = _flux3_split_names(key)
