@@ -844,7 +844,9 @@ def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(
     _use_repo(env)
     (env.repo / ".ssh").mkdir()
     (env.repo.parent / "notes.txt").write_text("private")
-    inside, outside = str(env.repo / "main.py"), str(env.repo.parent / "notes.txt")
+    # With slashes: a POSIX shell reads backslashes differently, so those ask on Windows.
+    repo = env.repo.as_posix()
+    inside, outside = f"{repo}/main.py", (env.repo.parent / "notes.txt").as_posix()
 
     def asks(
         kind,
@@ -860,20 +862,20 @@ def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(
             session_id = session,
         )
 
-    reads = [("terminal", 'cat "{}"'), ("python", "print(open({!r}).read())")]
-    writes = [("terminal", 'echo a > "{}"'), ("python", "open({!r}, 'w').write('a')")]
+    reads = [("terminal", "cat {}"), ("python", "print(open({!r}).read())")]
+    writes = [("terminal", "echo a > {}"), ("python", "open({!r}, 'w').write('a')")]
     for kind, call in reads + writes:
         assert not asks(kind, call.format(inside)), call
         assert asks(kind, call.format(outside)), call
-        assert asks(kind, call.format(str(env.repo / ".ssh" / "id_rsa"))), call
+        assert asks(kind, call.format(f"{repo}/.ssh/id_rsa")), call
         assert asks(kind, call.format(inside), "project-other"), call
-    assert not asks("terminal", f"cd {shlex.quote(str(env.repo))} && cat main.py")
-    assert asks("terminal", f'rm "{inside}"') and asks("terminal", "rm main.py")
+    assert not asks("terminal", f"cd {repo} && cat main.py")
+    assert asks("terminal", f"rm {inside}") and asks("terminal", "rm main.py")
     if sys.platform != "win32":
         (env.repo / "link").symlink_to(outside)
-        assert asks("terminal", f"cat {env.repo / 'link'}")
+        assert asks("terminal", f"cat {repo}/link")
     monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
-    assert asks("terminal", f'cat "{inside}"')
+    assert asks("terminal", f"cat {inside}")
 
 
 def _needs_isolation(kind):
