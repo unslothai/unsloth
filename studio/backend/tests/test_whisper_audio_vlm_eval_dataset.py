@@ -555,6 +555,10 @@ def test_a_full_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, mo
     assert "preprocessor_config.json" in saved
     assert ("tokenizer.json" in saved) is full
 
+    monkeypatch.setattr(type(trainer.args), "should_save", property(lambda self: False))
+    trainer._save(str(tmp_path / "other-process"))
+    assert not (tmp_path / "other-process" / "tokenizer.json").exists()
+
 
 def test_whisper_trainer_branch_wires_eval(audio_trainer, tmp_path, monkeypatch):
     """HF defaults per_device_eval_batch_size to 8, which can OOM an audio eval pass."""
