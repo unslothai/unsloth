@@ -7665,7 +7665,8 @@ export function ImagesPage({
                       progress={genProgress}
                       current={stagePreviewShown}
                       onPick={() => {
-                        editRequest.current += 1;
+                        if (stripPickShowsOnly(workflow)) previewRequest.current += 1;
+                        else editRequest.current += 1;
                         setPickedDuringRun(false);
                         setStageView("result");
                       }}
