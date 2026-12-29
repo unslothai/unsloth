@@ -155,13 +155,13 @@ def _asked(events) -> str:
 async def test_a_connection_asks_as_the_settings_say(
     provider, monkeypatch, connection, answer, settings, reply
 ):
-    monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.2)
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *_a, **_kw: "3 files")
     model = _codex(monkeypatch) if connection == "codex" else MODEL
     cancel, events = _cancel(**settings), []
     turn = asyncio.ensure_future(_turn(cancel, events, f"external::conn-1::{model}"))
     if answer:
         assert await _until(lambda: _asked(events) or turn.done())
+        monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.2)
         await asyncio.sleep(1.5)
         assert tool_approvals.resolve_tool_decision(_asked(events), answer, "s1")
     assert (await turn).content == reply
