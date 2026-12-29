@@ -187,6 +187,9 @@ CARDS = {
 }
 
 
+@pytest.mark.skipif(
+    not llama_cpp._x86_64_linux(), reason = "the planner reads the real host's architecture"
+)
 @pytest.mark.xdist_group("hybrid_cpu_threads")
 def test_studios_own_count_switches_nothing_off(tmp_path):
     H.needs_fork()
