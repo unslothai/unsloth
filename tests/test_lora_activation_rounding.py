@@ -12,6 +12,7 @@ pytest.importorskip("triton")
 
 from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme, QuantizationStatus
 from compressed_tensors.quantization.lifecycle import forward as ct_forward
+from compressed_tensors.quantization.quant_scheme import PRESET_SCHEMES
 from peft import LoraConfig, get_peft_model
 
 from unsloth.kernels import fast_lora, fp8_lora, input_rounding
@@ -59,7 +60,10 @@ def quantized(
     if args is not None and args["dynamic"] is False:
         linear.register_buffer("input_scale", torch.tensor([scale], dtype = linear.weight.dtype))
         linear.register_buffer("input_zero_point", torch.zeros(1, dtype = torch.int8))
-    ct_forward.set_forward_quantized(linear)
+    if hasattr(ct_forward, "set_forward_quantized"):
+        ct_forward.set_forward_quantized(linear)
+    else:  # its name in older compressed-tensors
+        ct_forward.wrap_module_forward_quantized(linear, linear.quantization_scheme)
     return linear
 
 
@@ -165,6 +169,8 @@ def test_the_rounding_is_the_one_of_compressed_tensors(name, dtype):
     x[2, 4, 0] = 0.75
     rounding = input_rounding.input_rounding(base)
     assert rounding
+    if name == "mxfp8" and "MXFP8" not in PRESET_SCHEMES:
+        pytest.skip("this compressed-tensors has no MXFP8")
     try:
         args = base.quantization_scheme.input_activations
         theirs = ct_forward.forward_quantize(base, x, "input", args)

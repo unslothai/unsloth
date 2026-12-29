@@ -96,7 +96,7 @@ def test_new_trainer_reduces_a_reactivated_adapter(monkeypatch):
 def test_every_trainer_averages_its_adapter_text_and_tower():
     pytest.importorskip("peft")
     results = _spawn(worker.run_second_trainer)[0]
-    assert len(results) == 7
+    assert len(results) == 11
     for case, (gap, largest) in results.items():
         assert largest > 0, case
         assert gap == 0, (case, results)
