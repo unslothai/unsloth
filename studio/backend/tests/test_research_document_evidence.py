@@ -203,3 +203,131 @@ def test_web_only_catalog_is_not_trimmed(research_home, monkeypatch):
 
     catalog = prompt.split("<source_catalog>\n", 1)[1].split("</source_catalog>", 1)[0]
     assert catalog.count("URL: ") == len(research_db.get_run("run-1")["sources"])
+
+
+def _search_notes(
+    count,
+    web,
+    hits = 5,
+    size = 2_300,
+):
+    from core import research_runs as worker
+
+    notes = []
+    for step in range(count):
+        ids = [f"own-{step}", *(f"shared-{index}" for index in range(1, hits))]
+        sources = [
+            {
+                "kind": "knowledge_base",
+                "chunkId": chunk,
+                "documentId": "d",
+                "filename": "handbook.pdf",
+                "page": 1,
+                "snippet": f"<{chunk}>" + "p" * (size - 2 * len(chunk) - 5) + f"</{chunk}>",
+            }
+            for chunk in ids
+        ]
+        text = worker._truncate_evidence(worker._passages_text(sources), 6_000)
+        part = worker._with_sources(f"Knowledge base:\n{text}", sources)
+        notes.append((f"### Step {step}\nInput: q", "Result:\n" + "Z" * web, part))
+    return notes
+
+
+@pytest.mark.parametrize("limit", [1_500, 6_000, 20_000, 32_000, 200_000])
+@pytest.mark.parametrize("web", [400, 12_000])
+@pytest.mark.parametrize("count", [1, 2, 5, 10])
+def test_passages_take_no_room_from_the_web_and_stay_under_the_ceiling(count, web, limit):
+    from core import research_runs as worker
+
+    notes = _search_notes(count, web)
+    cut_per_search = [tuple("".join(part) for part in note) for note in notes]
+    before = worker._bounded_synthesis_evidence(cut_per_search, limit)
+    after = worker._fit_attachments(notes, 0, limit)
+
+    assert after.count("Z") == before.count("Z")
+    assert len(after) <= min(limit, len(before) + worker._MORE_PASSAGES_CHARS)
+    if limit == 200_000:
+        chunks = [f"own-{step}" for step in range(count)] + [f"shared-{n}" for n in range(1, 5)]
+        assert all(after.count(f"</{chunk}>") == 1 for chunk in chunks)
+        assert after.index(f"<own-{count - 1}>") < after.index("<shared-1>")
+
+
+ENGLISH = "Employees may take up to 16 weeks of paid parental leave, in 1 or 2 blocks. "
+CHINESE = "在本公司工作满12个月的员工，最多可以享受16周的带薪育儿假，可以分两次休完。"
+TABLE = "| 2024-03 | 1,204.50 | 38.2% | 17,433 | 0.914 |\n"
+
+
+def _notes_in(sentence, web, count):
+    from core import research_runs as worker
+
+    size = 2_000 if sentence is ENGLISH else 850
+    notes = []
+    for step in range(count):
+        sources = [
+            {
+                "chunkId": f"{step}-{hit}",
+                "filename": "handbook.pdf",
+                "page": hit,
+                "snippet": (sentence * 99)[:size],
+            }
+            for hit in range(10)
+        ]
+        text = worker._truncate_evidence(worker._passages_text(sources), 6_000)
+        part = worker._with_sources(f"Knowledge base:\n{text}", sources)
+        notes.append((f"### Step {step}\nInput: q", "Result:\n" + (ENGLISH * 200)[:web], part))
+    return notes
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+@pytest.mark.parametrize("slack", [1_000, 6_000, 20_000])
+@pytest.mark.parametrize("sentence", [ENGLISH, CHINESE, TABLE])
+def test_more_passages_stay_in_the_room_of_a_long_context(sentence, slack, count):
+    from core import research_runs as worker
+
+    notes = _notes_in(sentence, 12_000, count)
+    before = worker._bounded_synthesis_evidence(notes, 10**6)
+    room = worker._prompt_cost(before) + slack
+    after = worker._fit_attachments(notes, room, 15_000)
+
+    assert len(after) > len(before)
+    assert worker._prompt_cost(after) <= room
+
+
+@pytest.mark.parametrize(
+    "sentence, web, count, more",
+    [
+        (ENGLISH, 500, 1, 10_000),
+        (ENGLISH, 500, 2, 9_000),
+        (ENGLISH, 12_000, 1, 4_000),
+        (CHINESE, 500, 1, 2_000),
+        (CHINESE, 500, 2, 0),
+        (CHINESE, 12_000, 1, 0),
+        (TABLE, 500, 2, 0),
+    ],
+)
+def test_more_passages_leave_a_small_context_room_for_the_answer(
+    monkeypatch, sentence, web, count, more
+):
+    from core import research_runs as worker
+
+    monkeypatch.setattr(worker, "_loaded_context_length", lambda _inference = None: 16_384)
+    notes, beside = _notes_in(sentence, web, count), 14_000
+    before = worker._bounded_synthesis_evidence(notes, 22_864)
+    after, _ = worker._fit_synthesis_context(notes, [], beside)
+
+    most = max(worker._prompt_cost(before), (16_384 - 2_048) * 3 - beside)
+    assert worker._prompt_cost(after) <= most
+    assert len(after) - len(before) >= more
+
+
+def test_app_results_stay_beside_the_passages():
+    from core import research_runs as worker
+
+    notes = _search_notes(1, 400)
+    app = {"kind": "mcp", "filename": "Notes - search", "snippet": "app result"}
+    sources = [*notes[0][-1].sources, app]
+    part = worker._with_sources(f"{notes[0][-1]}{worker._mcp_evidence([app])}", sources)
+    evidence = worker._fit_attachments([(*notes[0][:-1], part)], 0, 100_000)
+
+    assert "app result" in evidence.split("### Passages found")[0]
+    assert "</shared-4>" in evidence.split("### Passages found")[1]

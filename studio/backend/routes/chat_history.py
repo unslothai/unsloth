@@ -7,8 +7,10 @@ import json
 import os
 import re
 import sqlite3
+import threading
+import unicodedata
 from functools import partial
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Any, Iterator, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -60,6 +62,7 @@ from storage.studio_db import (
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
     ProjectWorkspaceError,
+    ProjectWorkspaceNotCreatedError,
     ProjectWorkspaceUnavailableError,
     build_chat_history_export,
     chat_attachment_files,
@@ -77,14 +80,17 @@ from storage.studio_db import (
     delete_chat_threads_with_active_runs,
     ensure_chat_project_workspace,
     find_chat_project_by_working_folder,
+    find_terms_in_chats,
     fork_chat_thread,
     fork_counts_for_thread,
     get_chat_attachment,
     get_chat_project,
     chat_revision_probe,
+    chat_revision_source,
     chat_revision_span,
     chat_settings_in_conn,
     chat_thread_has_messages,
+    chat_turn_had_another_reply,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -955,6 +961,20 @@ class ChatMessagesBatchResponse(BaseModel):
     messagesByThreadId: dict[str, list[ChatMessage]]
 
 
+class ChatMessagesSearchRequest(BaseModel):
+    terms: list[Annotated[str, Field(min_length = 1)]] = Field(min_length = 1, max_length = 64)
+    threadIds: Optional[list[str]] = None
+
+
+class ChatTermMatches(BaseModel):
+    userThreadIds: list[str]
+    otherThreadIds: list[str]
+
+
+class ChatMessagesSearchResponse(BaseModel):
+    matches: list[ChatTermMatches]
+
+
 class ChatMessageCountsResponse(BaseModel):
     countsByThreadId: dict[str, int]
 
@@ -977,6 +997,7 @@ class ChatImportLedgerRecordResponse(BaseModel):
 CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind"
 # Format: thread before,after,history before,after; read inside the write's transaction.
 CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision"
+CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source"
 
 
 def _set_revision_header(response: Optional[Response], probe: dict) -> None:
@@ -1128,6 +1149,7 @@ class ChatHistoryRevisionResponse(BaseModel):
 
 @router.get("/revision", response_model = ChatHistoryRevisionResponse)
 def chat_history_revision(
+    response: Response,
     thread_id: list[str] = Query(default_factory = list, alias = "threadId"),
     current_subject: str = Depends(get_current_subject),
 ):
@@ -1138,6 +1160,10 @@ def chat_history_revision(
             detail = f"At most {_REVISION_THREADS_MAX} thread ids per request",
         )
     revision, threads = get_chat_history_revisions(thread_id)
+    if len(thread_id) == 1:
+        # A deleted thread and a thread predating the counters both read zero.
+        if threads[thread_id[0]] or get_chat_thread(thread_id[0]) is not None:
+            response.headers[CHAT_SOURCE_HEADER] = chat_revision_source()
     return ChatHistoryRevisionResponse(revision = revision, threads = threads)
 
 
@@ -1661,22 +1687,23 @@ def _project_out(project: dict) -> ChatProject:
     )
 
 
+def _with_workspace(project: dict) -> dict:
+    if project.get("rootPath"):
+        return project
+    try:
+        return ensure_chat_project_workspace(project["id"]) or project
+    except ProjectWorkspaceUnavailableError as exc:
+        logger.warning("chat_history.project_workspace_not_created: %s", exc)
+        return project
+
+
 @router.get("/projects", response_model = ChatProjectListResponse)
 def list_projects(
     include_archived: bool = Query(False), current_subject: str = Depends(get_current_subject)
 ):
     return ChatProjectListResponse(
         projects = [
-            _project_out(
-                {
-                    **(
-                        project
-                        if project.get("rootPath")
-                        else (ensure_chat_project_workspace(project["id"]) or project)
-                    ),
-                    "lastActivityAt": project["lastActivityAt"],
-                }
-            )
+            _project_out({**_with_workspace(project), "lastActivityAt": project["lastActivityAt"]})
             for project in list_chat_projects(include_archived = include_archived)
         ]
     )
@@ -1747,9 +1774,7 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
         raise log_and_http_error(
             exc,
             500,
-            f"Could not create the project folder {exc.path}. Check that the "
-            "folder is available and writable. Change 'Default location for new projects' in "
-            "Settings > System > Storage, or set UNSLOTH_STUDIO_PROJECTS_HOME.",
+            str(ProjectWorkspaceNotCreatedError(exc.path, exc)),
             event = "chat_history.create_project_workspace_failed",
             log = logger,
         ) from exc
@@ -2392,10 +2417,16 @@ def _json_response(parts: list[bytes]) -> Response:
 def get_thread_messages(thread_id: str, current_subject: str = Depends(get_current_subject)):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    # Read first so a concurrent write can only cause an extra read.
+    source = chat_revision_source()
+    revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
     _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
     parts.append(b"}")
-    return _json_response(parts)
+    response = _json_response(parts)
+    response.headers[CHAT_REVISION_HEADER] = str(revision)
+    response.headers[CHAT_SOURCE_HEADER] = source
+    return response
 
 
 # Must match extractText in use-chat-search-index.ts.
@@ -2475,6 +2506,18 @@ def _search_view_string(text: str) -> str:
     return cut if stable else text
 
 
+def _is_widget_result(value: dict, tool_name: Any) -> bool:
+    """isMcpUiToolResult."""
+    ui = value.get("ui")
+    return (
+        isinstance(tool_name, str)
+        and tool_name.startswith("mcp__")
+        and isinstance(value.get("text"), str)
+        and isinstance(ui, dict)
+        and isinstance(ui.get("resourceUri"), str)
+    )
+
+
 def _search_view_value(
     value: Any,
     depth: int = 0,
@@ -2487,15 +2530,7 @@ def _search_view_value(
     if isinstance(value, list):
         return [_search_view_value(v, depth + 1) for v in value]
     if isinstance(value, dict):
-        ui = value.get("ui")
-        if (
-            depth == 0
-            and isinstance(tool_name, str)
-            and tool_name.startswith("mcp__")
-            and isinstance(value.get("text"), str)
-            and isinstance(ui, dict)
-            and isinstance(ui.get("resourceUri"), str)
-        ):
+        if depth == 0 and _is_widget_result(value, tool_name):
             return {"text": _search_view_string(value["text"])}
         return {
             k: _search_view_value(v, depth + 1)
@@ -2584,6 +2619,122 @@ def batch_thread_messages(
         parts.append(_REVISIONS_JSON.dump_json(revisions))
     parts.append(b"}")
     return _json_response(parts)
+
+
+_BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{120,}={0,2}")
+_ACCENTS = re.compile("[\u0300-\u036f]")
+_PASTED_TEXT_CLOSING = "\n</pasted_text>"
+
+
+def _fold_search_text(text: str) -> str:
+    """foldSearchText in search-match.ts."""
+    if text.isascii():
+        return text.lower()
+    text = _ACCENTS.sub("", unicodedata.normalize("NFKD", text))
+    return unicodedata.normalize("NFC", text).lower()
+
+
+def _searchable_value_strings(
+    value: Any,
+    depth: int = 0,
+    tool_name: Any = None,
+) -> Iterator[str]:
+    if isinstance(value, str):
+        try:
+            value = _searchable_string(value)
+        except RecursionError:
+            pass
+        yield _BASE64_RUN.sub(" ", value)
+    elif depth > 4:
+        return
+    elif isinstance(value, list):
+        for item in value:
+            yield from _searchable_value_strings(item, depth + 1)
+    elif isinstance(value, dict):
+        if depth == 0 and _is_widget_result(value, tool_name):
+            value = {"text": value["text"]}
+        for key, item in value.items():
+            if not _SEARCH_SKIPPED_KEY.search(key):
+                yield from _searchable_value_strings(item, depth + 1)
+
+
+def _tool_call_strings(part: dict) -> Iterator[Any]:
+    name = part.get("toolName")
+    yield name
+    provenance = part.get("provenance")
+    server = provenance.get("mcp_server") if isinstance(provenance, dict) else None
+    if server and isinstance(server, str):
+        yield server
+        if isinstance(name, str) and name.startswith("mcp__") and name.find("__", 5) > 5:
+            yield "\u00b7"
+            yield provenance.get("mcp_tool")
+    args = part.get("argsText")
+    yield from _searchable_value_strings(args if isinstance(args, str) else part.get("args"))
+    yield from _searchable_value_strings(part.get("result"), 0, name)
+
+
+def _searchable_strings(content: Any, attachments: Any) -> Iterator[Any]:
+    """extractText in use-chat-search-index.ts, in no particular order."""
+    for attachment in attachments if isinstance(attachments, list) else ():
+        parts = attachment.get("content") if isinstance(attachment, dict) else None
+        for part in parts if isinstance(parts, list) else ():
+            if isinstance(part, dict) and part.get("type") == "text":
+                text = part.get("text")
+                if isinstance(text, str) and text.startswith(_PASTED_TEXT_PREFIX):
+                    yield text[max(text.find("\n"), 0) :].removesuffix(_PASTED_TEXT_CLOSING)
+    for part in content if isinstance(content, list) else ():
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind in ("text", "reasoning"):
+            yield part.get("text")
+        elif kind == "thinking":
+            thinking = part.get("thinking")
+            yield thinking if isinstance(thinking, str) else part.get("text")
+        elif kind == "tool-call":
+            yield from _tool_call_strings(part)
+        elif kind == "source":
+            yield part.get("title")
+            yield part.get("url")
+
+
+def _searchable_text(content: Any, attachments: Any) -> str:
+    strings = _searchable_strings(content, attachments)
+    return _fold_search_text("\n".join(text for text in strings if isinstance(text, str)))
+
+
+_SEARCH_DISCONNECT_POLL_S = 0.1
+
+
+@router.post("/messages:search", response_model = ChatMessagesSearchResponse)
+async def search_messages(
+    payload: ChatMessagesSearchRequest,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Which unarchived chats hold each term, without message bodies."""
+    stop = threading.Event()
+    search = asyncio.create_task(
+        run_in_threadpool(
+            find_terms_in_chats,
+            payload.terms,
+            _searchable_text,
+            _PASTED_TEXT_PREFIX,
+            stop.is_set,
+            payload.threadIds,
+        )
+    )
+    try:
+        while not (await asyncio.wait({search}, timeout = _SEARCH_DISCONNECT_POLL_S))[0]:
+            if await request.is_disconnected():
+                raise HTTPException(status_code = 499, detail = "Client closed request")
+        return ChatMessagesSearchResponse(
+            matches = [
+                ChatTermMatches(userThreadIds = user, otherThreadIds = other)
+                for user, other in search.result()
+            ]
+        )
+    finally:
+        stop.set()
+        search.add_done_callback(lambda done: None if done.cancelled() else done.exception())
 
 
 @router.post("/messages:counts", response_model = ChatMessageCountsResponse)
@@ -2760,6 +2911,8 @@ def replace_thread_messages(
     current_subject: str = Depends(get_current_subject),
     response: Response = None,
 ):
+    from core.inference.tools import drop_attachment_copies
+
     mismatched_ids = [message.id for message in payload.messages if message.threadId != thread_id]
     if mismatched_ids:
         preview = ", ".join(mismatched_ids[:5])
@@ -2772,6 +2925,7 @@ def replace_thread_messages(
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     messages = [message.model_dump() for message in payload.messages]
     first_save = not chat_thread_has_messages(thread_id)
+    files = chat_attachment_files([thread_id]) if payload.pruneMissing else set()
     try:
         with chat_revision_probe(thread_id) as probe:
             synced = sync_chat_messages(
@@ -2801,6 +2955,8 @@ def replace_thread_messages(
         ) from exc
     if first_save:
         temporary_media.release(thread_id)
+    if files:
+        drop_attachment_copies(files - chat_attachment_files([thread_id]), [thread_id])
     chat_originals.sweep()
     _set_revision_header(response, probe)
     return ChatMessageListResponse(messages = [ChatMessage(**m) for m in synced or ()])
@@ -3096,6 +3252,73 @@ def rewind_thread_files(
         from core import library
         library.invalidate_listing()
     return report.as_dict()
+
+
+class ChatEditRef(BaseModel):
+    turn_id: str = Field(max_length = 256)
+    path: str = Field(min_length = 1, max_length = 4096)
+
+
+class ChatReplyRef(BaseModel):
+    turn_id: str = Field(max_length = 256)
+    ids: list[str] = Field(max_length = 5000)
+
+
+class ChatNetChangesRequest(BaseModel):
+    edits: list[ChatEditRef] = Field(max_length = 5000)
+    latest_reply: Optional[ChatReplyRef] = None
+
+
+class ChatNetChange(BaseModel):
+    path: str
+    status: Literal["added", "modified", "deleted", "unchanged"]
+    added: int = 0
+    removed: int = 0
+    diff: Optional[str] = ""
+    truncated: bool = False
+
+
+_NET_DIFFS_MAX = 8 * 1024 * 1024
+
+
+class ChatNetChanges(BaseModel):
+    files: list[ChatNetChange]
+    latest: list[ChatNetChange]
+
+
+@router.post("/threads/{thread_id}/net-changes", response_model = ChatNetChanges)
+def get_thread_net_changes(
+    thread_id: str,
+    payload: ChatNetChangesRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    from core.inference import file_history
+    from core.project_files import net_file_diff
+
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    edits = [(edit.turn_id, edit.path) for edit in payload.edits]
+
+    def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
+        listed, size = [], 0
+        for contents in file_history.store().net_changes(thread_id, edits, turn_id):
+            change = net_file_diff(*contents)
+            if change is None:
+                continue
+            length = len(change.get("diff") or "")
+            if size + length > _NET_DIFFS_MAX:
+                change["diff"] = None
+            else:
+                size += length
+            listed.append(change)
+        return listed
+
+    reply = payload.latest_reply
+    latest: list[dict] = []
+    # The history does not tell the replies to one prompt apart.
+    if reply and not chat_turn_had_another_reply(thread_id, reply.turn_id, reply.ids):
+        latest = changes([edit for edit in edits if edit[0] == reply.turn_id], reply.turn_id)
+    return {"files": changes(edits), "latest": latest}
 
 
 @router.post("/threads/{thread_id}/fork", response_model = ChatForkResponse)

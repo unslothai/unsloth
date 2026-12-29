@@ -4,9 +4,13 @@
 import { create } from "zustand";
 import type { EditedFile } from "../lib/chat-edits";
 
-export const useEditsStore = create<{ files: EditedFile[]; session: string; folder?: number }>(
-  () => ({ files: [], session: "" }),
-);
+export const useEditsStore = create<{
+  files: EditedFile[];
+  latest: EditedFile[];
+  session: string;
+  folder?: number;
+  threadId: string;
+}>(() => ({ files: [], latest: [], session: "", threadId: "" }));
 
 export function useChatEdits(): EditedFile[] {
   return useEditsStore((state) => state.files);

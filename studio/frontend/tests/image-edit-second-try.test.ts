@@ -21,7 +21,7 @@ function page(kind: "loaded" | "connected") {
   };
   const jobs = loadWithStubs<Jobs>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
     zustand: { create },
-    "@/components/image-viewer": {},
+    "@/components/image-viewer": { placeEdit: async () => {}, retainPhoto: () => {} },
     "@/features/auth": {
       AUTH_SESSION_CLEARED_EVENT: "x",
       getAuthSessionEpoch: () => 1,

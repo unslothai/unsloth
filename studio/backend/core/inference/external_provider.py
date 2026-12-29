@@ -17,6 +17,7 @@ import time
 import uuid
 import weakref
 import wave
+from collections import OrderedDict
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Sequence, Union
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
@@ -811,8 +812,38 @@ def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
     )
 
 
-def _refuses_thinking(line: str) -> bool:
-    return "bound to a different conversation" in line and '"error"' in line
+_THINKING_REFUSAL = re.compile(
+    r"bound to a different conversation|Invalid `\w+` in `(redacted_)?thinking`"
+)
+_refused_thinking: OrderedDict[int, None] = OrderedDict()
+_REFUSED_THINKING_MAX = 4096
+
+
+class _ThinkingReplay:
+    def __init__(self, scope: int, refused: Optional[OrderedDict[int, None]]):
+        self.scope = scope
+        self.refused = refused if refused is not None else OrderedDict()
+        self.sent: list[dict[str, Any]] = []
+
+    def key(self, block: dict[str, Any]) -> Optional[int]:
+        if block.get("type") not in ("thinking", "redacted_thinking"):
+            return None
+        return hash((self.scope, block.get("signature") or block.get("data")))
+
+    def remember(self, refusal: str = "") -> bool:
+        named = re.search(r"messages\.(\d+)\.content\.(\d+)", refusal)
+        start = (int(named[1]), int(named[2])) if named else (0, 0)
+        rejected = [
+            key
+            for i, message in enumerate(self.sent)
+            if isinstance(message["content"], list)
+            for j, block in enumerate(message["content"])
+            if (i, j) >= start and (key := self.key(block)) is not None
+        ]
+        self.refused.update(dict.fromkeys(rejected))
+        while len(self.refused) > _REFUSED_THINKING_MAX:
+            self.refused.popitem(last = False)
+        return bool(rejected)
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -2182,7 +2213,6 @@ class ExternalProviderClient:
         )
         self._managed_loopback = managed_loopback
         self.earlier_thoughts_left = False
-        self.signed_thinking_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2359,6 +2389,7 @@ class ExternalProviderClient:
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
         compact: bool = False,
+        refused_thinking: Optional[OrderedDict[int, None]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
@@ -2429,7 +2460,13 @@ class ExternalProviderClient:
                     yield line
                 return
 
+            replay = _ThinkingReplay(
+                hash((self.api_key, model, thread_id)),
+                _refused_thinking if thread_id else refused_thinking,
+            )
+
             def _ask_claude() -> AsyncGenerator[str, None]:
+                replay.sent.clear()
                 return self._stream_anthropic(
                     messages,
                     model,
@@ -2449,16 +2486,28 @@ class ExternalProviderClient:
                     response_format = response_format,
                     read_timeout = read_timeout,
                     compact = compact,
+                    thinking_replay = replay,
                 )
 
-            async def _without_signed_thinking():
-                if self.signed_thinking_left:
-                    return None
-                self.signed_thinking_left = True
-                return _ask_claude
+            refusal = ""
+
+            def _refuses_thinking(line: str) -> bool:
+                nonlocal refusal
+                refusal = line
+                return '"error"' in line and _THINKING_REFUSAL.search(line) is not None
+
+            async def _without_refused_thinking():
+                return _ask_claude if replay.remember(refusal) else None
+
+            async def _without_thinking():
+                return _ask_claude if replay.remember() else None
 
             async for line in stream_with_overflow_retry(
-                _ask_claude, _without_signed_thinking, _refuses_thinking
+                lambda: stream_with_overflow_retry(
+                    _ask_claude, _without_refused_thinking, _refuses_thinking
+                ),
+                _without_thinking,
+                _refuses_thinking,
             ):
                 yield line
             return
@@ -3339,11 +3388,12 @@ class ExternalProviderClient:
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
         compact: bool = False,
+        thinking_replay: Optional[_ThinkingReplay] = None,
     ) -> AsyncGenerator[str, None]:
         import json as _json
 
         system_parts: list[str] = []
-        filtered: list[dict[str, Any]] = []
+        filtered = thinking_replay.sent if thinking_replay is not None else []
         compaction_replayed = False
         signed_block = False
         for msg in messages:
@@ -3428,9 +3478,9 @@ class ExternalProviderClient:
                             block.get("type") != "compaction"
                             or _anthropic_supports_compaction(model)
                         )
-                        and not (
-                            self.signed_thinking_left
-                            and block.get("type") in ("thinking", "redacted_thinking")
+                        and (
+                            thinking_replay is None
+                            or thinking_replay.key(block) not in thinking_replay.refused
                         )
                     ]
                     if msg.get("role") == "assistant" and isinstance(native_content, list)
@@ -3818,6 +3868,9 @@ class ExternalProviderClient:
                     body.pop("thinking")
 
         client_tool_names = {tool["name"] for tool in body.get("tools", [])}
+        if _anthropic_tool_choice_disabled and client_tool_names:
+            # tool_choice bars them; undeclaring them would change the prompt from its first token.
+            _anthropic_hosted_builtins_allowed = True
 
         if "web_search" in pending_hosted_tools or (
             _anthropic_hosted_builtins_allowed

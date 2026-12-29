@@ -6,7 +6,6 @@ import { useUiSpaceScale } from "./use-ui-space-scale";
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
 export const MEDIA_RAIL_WIDTH_MIN = 264;
-const MEDIA_RAIL_WIDTH_DEFAULT = 336;
 export const MEDIA_RAIL_WIDTH_MAX = 760;
 
 const stores = {
@@ -14,21 +13,21 @@ const stores = {
     key: "images_rail_width",
     min: MEDIA_RAIL_WIDTH_MIN,
     max: MEDIA_RAIL_WIDTH_MAX,
-    fallback: MEDIA_RAIL_WIDTH_DEFAULT,
+    share: 0.26,
     maxViewportFraction: 0.6,
   }),
   video: createPanelWidthStore({
     key: "video_rail_width",
     min: MEDIA_RAIL_WIDTH_MIN,
     max: MEDIA_RAIL_WIDTH_MAX,
-    fallback: MEDIA_RAIL_WIDTH_DEFAULT,
+    share: 0.26,
     maxViewportFraction: 0.6,
   }),
   audio: createPanelWidthStore({
     key: "audio_rail_width",
     min: MEDIA_RAIL_WIDTH_MIN,
     max: MEDIA_RAIL_WIDTH_MAX,
-    fallback: MEDIA_RAIL_WIDTH_DEFAULT,
+    share: 0.26,
     maxViewportFraction: 0.6,
   }),
 };

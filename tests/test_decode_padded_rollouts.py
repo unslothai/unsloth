@@ -15,6 +15,7 @@ import torch
 
 import unsloth.kernels.decode_attention as D
 import unsloth.models._decode_graphs as G
+import unsloth.models.llama as L
 from tests.test_decode_host_reads import _generate, _model
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,8 +44,11 @@ KERNEL = textwrap.dedent(
     torch.manual_seed(0)
     worst = 0.0
     shapes = [(1, 1), (2, 2), (6, 2), (7, 1), (8, 4)]   # query heads, K / V heads
-    for (heads, kv_heads), dim, length in itertools.product(shapes, (16, 32), (1, 31, 33, 130, 200)):
-        bsz, rows = 3, 256
+    cases = [(D.PARTS, 256, *c) for c in itertools.product(shapes, (16, 32), (1, 31, 33, 130, 200))]
+    # 16 programs read 512 rows per round: 600 takes a second one, the short lengths leave programs without rows.
+    cases += [(split, 640, *c) for split in (8, 16) for c in itertools.product([(1, 1), (6, 2)], (16,), (1, 33, 600))]
+    for split, rows, (heads, kv_heads), dim, length in cases:
+        bsz = 3
         cache = torch.randn(rows, 2, bsz, kv_heads, dim)
         cache[length:] = float("nan")   # rows past the length must not be read
         keep = torch.ones(bsz, rows, dtype = torch.bool)
@@ -52,7 +56,7 @@ KERNEL = textwrap.dedent(
             keep[row, : min(pad, length - 1)] = False
             cache[: min(pad, length - 1), :, row] = float("nan")   # nor the padding
         Q = torch.randn(bsz, heads, 1, dim) * 3
-        got = D.decode_attention(Q, cache, keep, torch.tensor([length - 1]), dim ** -0.5)
+        got = D.decode_attention(Q, cache, keep, torch.tensor([length - 1]), dim ** -0.5, split)
         clean = cache.nan_to_num(0.0)
         worst = max(worst, float((got - _attend(Q, clean, keep, torch.tensor([length - 1]), dim ** -0.5)).abs().max()))
         assert torch.isfinite(got).all()
@@ -85,20 +89,23 @@ def graphs(monkeypatch):
     """On the CPU a "graph" reruns the captured step with the buffers it was captured with."""
     log = types.SimpleNamespace(captured = [], attended = 0, written = 0, fail = False)
 
-    def attend(*args):
+    def attend(Q, cache, *args):
         log.attended += 1
         if log.fail:
             raise RuntimeError("no kernel here")
-        return _attend(*args)
+        *args, split = args
+        log.built.add(D.kernel_key(cache, Q.shape[1], split))
+        return _attend(Q, cache, *args)
 
     def capture(
         state, model, decode, logits, mask_fn, s, rope_len, past, autocast, mask, seq_len, span = None, padded = False
     ):  # fmt: skip
-        keep, drop = (s["attend"], None) if padded else (None, None)
+        keep, drop = (s["attend"], None) if padded else (s.get("keep"), s.get("drop"))
         step = types.SimpleNamespace(
             statics = G._StepStatics(rope_len, s["slot"], span, keep, drop), logits = None
         )
 
+        step.statics.split = padded
         if not padded:
             step.statics.kv_len = seq_len + 1
             step.statics.mask = mask_fn(model, mask, s["ids"].shape[0], 1, s["like"], seq_len)
@@ -111,7 +118,7 @@ def graphs(monkeypatch):
 
         replay()
         step.replay = replay
-        log.captured.append((s["ids"].shape[0], padded))
+        log.captured.append((s["ids"].shape[0], bool(padded)))
         return step
 
     fill = G._padding_on_gpu
@@ -123,6 +130,9 @@ def graphs(monkeypatch):
 
     monkeypatch.setattr(D, "decode_attention", attend)
     monkeypatch.setattr(D, "supported", lambda *args: True)
+    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
+    log.built = set()
+    monkeypatch.setattr(D, "BUILT", log.built)
     monkeypatch.setattr(G, "_capture", capture)
     monkeypatch.setattr(G, "_padding_on_gpu", padding)
     monkeypatch.setattr(G, "_fingerprint", lambda *args: 1)
@@ -148,31 +158,51 @@ def _batch(*pads, length = 9):
 
 
 @pytest.mark.parametrize("name", ["llama", "qwen3"])
-def test_one_graph_for_every_length(name, graphs, monkeypatch):
+@pytest.mark.parametrize(
+    "pads, others", [((0, 4, 2), (3, 0, 5)), ((0, 0), (0, 0)), ((0,), (0,)), ((3,), (0,)), ((0, 0), (1, 0))]
+)  # fmt: skip
+def test_one_graph_for_every_length(name, pads, others, graphs, monkeypatch):
     model, _ = _model(name, monkeypatch)
-    batch = _batch(0, 4, 2)
+    monkeypatch.setattr(G, "WHOLE_BUILD_STEPS", 0)
+    batch = _batch(*pads)
     monkeypatch.setattr(G, "ENABLED", False)
     eager = _generate(model, 40, **batch)
     assert not graphs.captured
     monkeypatch.setattr(G, "ENABLED", True)
     assert torch.equal(_generate(model, 40, **batch), eager)
     stats = G.stats(model)
-    assert graphs.captured == [(3, True)], graphs.captured
+    assert graphs.captured == [(len(pads), True)], graphs.captured
     assert (
         stats["replays"] >= 36 and stats["disabled"] is None and stats["padded_off"] is None
     ), stats
     assert graphs.written == 1
-    other = _batch(3, 0, 5)
+    other = _batch(*others)
     out = _generate(model, 40, **other)
-    assert graphs.written == 2
+    assert graphs.written == 2 and len(graphs.captured) == 1
     monkeypatch.setattr(G, "ENABLED", False)
     assert torch.equal(_generate(model, 40, **other), out)
 
 
-@pytest.mark.parametrize("why", ["no padding", "one row", "switched off", "sliding window"])
+@pytest.mark.parametrize(
+    "why",
+    ["no padding", "one row", "one padded row", "a T4", "switched off", "sliding window", "power of two spans"],
+)  # fmt: skip
 def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     model, _ = _model("llama", monkeypatch)
-    batch = _batch(*{"no padding": (0, 0, 0), "one row": (3,)}.get(why, (0, 4, 2)))
+    pads = {
+        "no padding": (0, 0, 0),
+        "one row": (0,),
+        "one padded row": (3,),
+        "a T4": (0, 0),
+        "power of two spans": (0,),
+    }
+    batch = _batch(*pads.get(why, (0, 4, 2)))
+    if why in ("no padding", "one row", "one padded row"):
+        monkeypatch.setattr(G, "WHOLE_GRAPH", False)
+    if why == "a T4":
+        monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
+    if why == "power of two spans":
+        monkeypatch.setattr(G, "FULL", True)
     if why == "switched off":
         monkeypatch.setattr(G, "PADDED_GRAPH", False)
     if why == "sliding window":
@@ -182,6 +212,70 @@ def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     monkeypatch.setattr(G, "ENABLED", True)
     assert torch.equal(_generate(model, 20, **batch), eager)
     assert graphs.attended == 0 and graphs.captured and not graphs.captured[0][1], graphs.captured
+
+
+def test_programs_per_head(monkeypatch):
+    def parts(rows, bsz, **padding):
+        return D.parts(torch.empty(rows, 2, bsz, 1, 1, device = "meta"), **padding)
+
+    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
+    assert [parts(2048, n) for n in (1, 2, 3, 16)] == [4] * 4
+    assert [parts(2304, n) for n in (1, 2, 3, 16)] == [16, 16, 8, 8]
+    assert [parts(2304, n, padding = True) for n in (2, 3, 16)] == [16, 4, 4]
+    monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
+    assert parts(2304, 1) == parts(2304, 8) == 4
+
+
+def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(monkeypatch):
+    cards = [(7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: cards[device])
+    D.pays_without_padding.cache_clear()
+    try:
+        taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index)]
+    finally:
+        D.pays_without_padding.cache_clear()
+    assert taken == [(8, 0), (8, 6), (8, 9), (12, 0)]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_the_switch_also_keeps_the_programs_of_two_long_padded_prompts(whole, graphs, monkeypatch):
+    model, _ = _model("llama", monkeypatch)
+    monkeypatch.setattr(L, "KV_CACHE_INCREMENT", 2100)
+    monkeypatch.setattr(G, "WHOLE_GRAPH", whole)
+    monkeypatch.setattr(G, "ENABLED", False)
+    eager = _generate(model, 20, **_batch(0, 4))
+    monkeypatch.setattr(G, "ENABLED", True)
+    assert torch.equal(_generate(model, 20, **_batch(0, 4)), eager)
+    assert {key[-1] for key in graphs.built} == {4 * D.PARTS if whole else D.PARTS}
+    # Every replayed step and the capture run the kernel in each of the two layers.
+    assert graphs.attended == 2 * (G.stats(model)["replays"] + 1)
+
+
+@pytest.mark.parametrize("pads", [(0,), (0, 0), (3,)])
+def test_a_short_answer_waits_for_nothing(pads, graphs, monkeypatch):
+    model, _ = _model("llama", monkeypatch)
+    batch, rows = _batch(*pads), len(pads)
+    monkeypatch.setattr(G, "ENABLED", False)
+    eager = _generate(model, 90, **batch)
+    monkeypatch.setattr(G, "ENABLED", True)
+    monkeypatch.setattr(G, "WHOLE_BUILD_STEPS", 60)
+    monkeypatch.setattr(G, "WHOLE_SWITCH_STEPS", 20)
+    assert torch.equal(_generate(model, 50, **batch), eager[:, :-40])
+    assert graphs.captured == [(rows, False)] and not graphs.built  # nothing to build yet
+    assert torch.equal(_generate(model, 90, **batch), eager)  # changes the graph on the way
+    assert graphs.captured == [(rows, False), (rows, True)] and len(graphs.built) == 1
+    assert G.stats(model)["graphs"] == 1
+    assert torch.equal(_generate(model, 10, **batch), eager[:, :-80])
+    assert len(graphs.captured) == 2
+    # The kernel is there now, and this many rows have no graph yet: the whole step at once, but not for a few tokens.
+    other = _batch(0, 0, 0)
+    monkeypatch.setattr(G, "MAX_LEN_HINT", 9 + 15)  # as unsloth's generate() sets it
+    _generate(model, 15, **other)
+    monkeypatch.setattr(G, "MAX_LEN_HINT", 0)
+    _generate(model, 50, **other)
+    assert graphs.captured[2:] == [(3, False), (3, True)], graphs.captured
+    _generate(model, 50, **_batch(0, 0, 0, 0))
+    assert graphs.captured[4:] == [(4, True)], graphs.captured
 
 
 def test_a_card_without_the_kernel_masks_from_python(graphs, monkeypatch):

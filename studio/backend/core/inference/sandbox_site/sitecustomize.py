@@ -706,14 +706,18 @@ class _StdlibLoader:
         return getattr(self._loader, name)
 
 
-class _PyplotFinder:
+class _AfterImportFinder:
+    def __init__(self, name, patch):
+        self._name = name
+        self._patch = patch
+
     def find_spec(
         self,
         name,
         path = None,
         target = None,
     ):
-        if name != "matplotlib.pyplot":
+        if name != self._name:
             return None
         spec = _PathFinder.find_spec(name, path, target)
         loader = getattr(spec, "loader", None)
@@ -724,7 +728,7 @@ class _PyplotFinder:
         def exec_module(module):
             run(module)
             try:
-                _save_shown_charts(module)
+                self._patch(module)
             except Exception:  # noqa: BLE001 - a broken shim must never break user code
                 pass
 
@@ -844,7 +848,17 @@ def _save_shown_charts(plt):
 
 
 if os.environ.get("MPLBACKEND", "").lower() == "agg":
-    sys.meta_path.insert(0, _PyplotFinder())
+    sys.meta_path.insert(0, _AfterImportFinder("matplotlib.pyplot", _save_shown_charts))
+
+
+def _show_all_columns(config_init):
+    options = config_init.cf
+    if options.get_option("display.max_columns") == 0 and "pytest" not in sys.modules:
+        options.set_option("display.width", 160, "display.max_columns", 50)
+
+
+# Not pandas itself: that misses the chat's own packages and overwrites the code's options on a reload.
+sys.meta_path.insert(0, _AfterImportFinder("pandas.core.config_init", _show_all_columns))
 
 
 _lazy = [n for n in ("json", "pathlib") if n not in sys.modules]
