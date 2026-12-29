@@ -2648,8 +2648,12 @@ def _continue_generated_cache(model, cache):
     for src, dst in zip(cache.layers, growing.layers):
         if not src.is_initialized:
             continue
-        end = min(seen, src.keys.shape[-2])
+        keys, values = src.keys, src.values
+        end = min(seen, keys.shape[-2])
         start = 0
+        if seen > end and type(src) in _generic_decode_graphs._SLOT_RING_LAYERS:
+            # Position p sits in slot p % window: put the oldest row first.
+            keys, values = keys.roll(-(seen % end), 2), values.roll(-(seen % end), 2)
         if isinstance(dst, DynamicSlidingWindowLayer):
             # The next token brings its own key.
             start = max(0, end - dst.sliding_window + 1)
@@ -2658,8 +2662,8 @@ def _continue_generated_cache(model, cache):
             dst.lazy_initialization(src.keys, src.values)
         else:
             dst.lazy_initialization(src.keys)
-        dst.keys = src.keys[:, :, start:end]
-        dst.values = src.values[:, :, start:end]
+        dst.keys = keys[:, :, start:end]
+        dst.values = values[:, :, start:end]
     return growing
 
 

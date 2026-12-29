@@ -71,12 +71,8 @@ def test_kwarg_none_overrides_config_lookup_and_keeps_static_cache():
     assert seen["cache_implementation"] == "static"
 
 
-@pytest.mark.parametrize("length", [5, 20])
-def test_a_returned_cache_continues_when_the_first_layer_does_not_slide(length):
-    """transformers 4.57 does not count the all-zero rows of padding in a full-attention layer."""
+def _gemma3():
     from transformers import Gemma3ForCausalLM, Gemma3TextConfig
-
-    from unsloth.models._cache_kwarg import output_cache
 
     config = Gemma3TextConfig(
         num_hidden_layers = 4,
@@ -96,6 +92,15 @@ def test_a_returned_cache_continues_when_the_first_layer_does_not_slide(length):
     model.generation_config.eos_token_id = None
     model._old_generate = model.generate
     model.generate = types.MethodType(vision.unsloth_base_fast_generate, model)
+    return model
+
+
+@pytest.mark.parametrize("length", [5, 20])
+def test_a_returned_cache_continues_when_the_first_layer_does_not_slide(length):
+    """transformers 4.57 does not count the all-zero rows of padding in a full-attention layer."""
+    from unsloth.models._cache_kwarg import output_cache
+
+    model = _gemma3()
     ids = torch.randint(3, 64, (2, length))
     mask = torch.ones_like(ids)
     ids[0, :3] = mask[0, :3] = 0
@@ -114,3 +119,26 @@ def test_a_returned_cache_continues_when_the_first_layer_does_not_slide(length):
     )
     fresh = model._old_generate(input_ids = ids, attention_mask = mask, **kwargs)
     torch.testing.assert_close(torch.stack(more.logits), torch.stack(fresh.logits))
+
+
+@pytest.mark.parametrize("length", [5, 20])
+def test_ring_ordered_windows_are_put_back_in_order(monkeypatch, length):
+    """Newer transformers keep position p of a sliding layer in slot p % window."""
+    from unsloth.models._cache_kwarg import output_cache
+
+    model = _gemma3()
+    ids = torch.randint(3, 64, (1, length))
+    out = model.generate(
+        input_ids = ids, max_new_tokens = 6, do_sample = False, return_dict_in_generate = True
+    )
+    cache = output_cache(out)
+    want = vision._continue_generated_cache(model, cache).layers
+    ring = [layer for layer in cache.layers if layer.is_sliding]
+    for layer in ring:
+        seen, window = int(layer.get_seq_length()), layer.keys.shape[2]
+        assert window == 8 < seen
+        layer.keys = layer.keys.roll(seen % window, 2)
+        layer.values = layer.values.roll(seen % window, 2)
+    monkeypatch.setattr(vision._generic_decode_graphs, "_SLOT_RING_LAYERS", (type(ring[0]),))
+    for a, b in zip(vision._continue_generated_cache(model, cache).layers, want):
+        assert torch.equal(a.keys, b.keys) and torch.equal(a.values, b.values)
