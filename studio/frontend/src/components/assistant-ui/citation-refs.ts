@@ -337,6 +337,7 @@ function belongsToText(
   if (subscript) {
     if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
     if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
+    if (/[\w)\]]\((?:[^()]*,)?[ \t]*$/.test(before)) return true;
     if (/[\p{L}\p{N}_-]$/u.test(before) && /^[ \t]*[+\-*/%&|^<>?:]{0,3}=/.test(after))
       return true;
     const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
@@ -389,7 +390,13 @@ export function withoutSourceMarks(
   const found: [number, number][] = [];
   const literal: [number, number][] = [];
   const closing = new Set<number>();
+  const labelEnds = new Map<number, number>();
   const visit = (node: Nodes) => {
+    if (node.type === "link" || node.type === "linkReference") {
+      const label = node.children.at(-1)?.position?.end.offset;
+      const end = node.position?.end.offset;
+      if (label !== undefined && end !== undefined) labelEnds.set(end, label);
+    }
     if (UNBROKEN.has(node.type)) return;
     if ("children" in node) {
       literal.push(...unbrokenHtml(node.children));
@@ -449,7 +456,11 @@ export function withoutSourceMarks(
       const trim = !left && (close || !next);
       kept += markdown.slice(at, trim ? line + before.trimEnd().length : from) + left + close;
       if (!left && next) {
-        const prev = /([\p{L}\p{M}\p{N}])(?:[*_~`]*\]\([^()\n]*\))?[*_~`]*$/u.exec(close ? before.trimEnd() : before)?.[1];
+        const prefix = (close ? before.trimEnd() : before).replace(/[*_~`]+$/, "");
+        const label = labelEnds.get(found[index][0] - (before.length - prefix.length));
+        const prev = /([\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(
+          label === undefined ? prefix : shown.slice(0, label),
+        )?.[1];
         if (prev && !UNSPACED.test(prev + next)) kept += " ";
       }
       at = to + close.length;
