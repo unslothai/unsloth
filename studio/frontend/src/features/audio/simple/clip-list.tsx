@@ -207,14 +207,15 @@ export function ClipList({
   const setPicked = useCreateView((state) => state.setPicked);
   const words = query.trim();
   if (items.length === 0 && waiting.length === 0) return empty;
-  const time = Math.max(0, ...found.slice(0, shown).map((item) => formatSeconds(lengthOf(item)).length));
-  const away = openId !== null && !found.slice(0, shown).some(({ id }) => id === openId);
+  const visible = found.slice(0, shown);
+  const time = visible.reduce((width, item) => Math.max(width, formatSeconds(lengthOf(item)).length), 0);
+  const away = openId !== null && !visible.some(({ id }) => id === openId);
   return (
     <div className="grid min-w-0 content-start gap-1">
       <ul className="grid min-w-0 gap-0.5" aria-label={name} style={{ "--time": `${time}ch` } as CSSProperties}>
         {!words && waiting.map((one) => <WaitingRow key={one.id} one={one} />)}
         {away && <li className="my-2">{details}</li>}
-        {found.slice(0, shown).map((item, i) => {
+        {visible.map((item, i) => {
           const day = byDay ? dayOf(item.createdAt) : null;
           const heading =
             i > 0 && dayOf(found[i - 1].createdAt) === day ? null : day;

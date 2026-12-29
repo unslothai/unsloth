@@ -92,8 +92,12 @@ const blend = ([light, main, next, last]: Four, hash: number) => {
   ].join(", ");
 };
 
-// charAt(0) cuts an emoji in half.
-const firstLetter = (name: string) => [...name.trim()][0]?.toUpperCase();
+const initials = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+
+function firstLetter(name: string) {
+  const text = name.trimStart();
+  return (initials?.segment(text).containing(0)?.segment ?? text[Symbol.iterator]().next().value)?.toUpperCase();
+}
 
 export function Voice({
   name,
