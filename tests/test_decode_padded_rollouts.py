@@ -15,6 +15,7 @@ import torch
 
 import unsloth.kernels.decode_attention as D
 import unsloth.models._decode_graphs as G
+import unsloth.models.llama as L
 from tests.test_decode_host_reads import _generate, _model
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -234,6 +235,20 @@ def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(monkey
     finally:
         D.pays_without_padding.cache_clear()
     assert taken == [(8, 0), (8, 6), (8, 9), (12, 0)]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_the_switch_also_keeps_the_programs_of_two_long_padded_prompts(whole, graphs, monkeypatch):
+    model, _ = _model("llama", monkeypatch)
+    monkeypatch.setattr(L, "KV_CACHE_INCREMENT", 2100)
+    monkeypatch.setattr(G, "WHOLE_GRAPH", whole)
+    monkeypatch.setattr(G, "ENABLED", False)
+    eager = _generate(model, 20, **_batch(0, 4))
+    monkeypatch.setattr(G, "ENABLED", True)
+    assert torch.equal(_generate(model, 20, **_batch(0, 4)), eager)
+    assert {key[-1] for key in graphs.built} == {4 * D.PARTS if whole else D.PARTS}
+    # Every replayed step and the capture run the kernel in each of the two layers.
+    assert graphs.attended == 2 * (G.stats(model)["replays"] + 1)
 
 
 @pytest.mark.parametrize("pads", [(0,), (0, 0), (3,)])

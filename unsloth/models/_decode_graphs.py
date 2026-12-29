@@ -1922,10 +1922,10 @@ def decode_step(
     shape = (bsz, device, autocast, torch.is_inference_mode_enabled())
     padded = _padded_step(state, model, paged, attention_mask, kv_len)
     if padded:
-        from ..kernels.decode_attention import kernel_key, parts
+        from ..kernels.decode_attention import PARTS, kernel_key, parts
 
         padding = bsz > 1 and not getattr(attention_mask, "_unsloth_full", True)
-        padded = parts(paged, padding)
+        padded = parts(paged, padding) if WHOLE_GRAPH else PARTS
         kernel = kernel_key(paged, config.num_attention_heads, padded)
         if not padding and not _whole_step_pays(
             state, kernel, (*shape, cap, padded), (*shape, None, False), kv_len
