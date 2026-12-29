@@ -215,8 +215,9 @@ test("a redraw of the page hands an example the same things, and a click still r
   assert.ok(draw > before);
   assert.notEqual(later, first);
   assert.deepEqual(Object.keys(later), Object.keys(first));
-  for (const [name, value] of Object.entries(later))
+  for (const [name, value] of Object.entries(later)) {
     assert.ok(Object.is(value, first[name]), `${name} is new on each redraw`);
+  }
   (first.onUse as (...given: unknown[]) => void)(SAMPLE, "prompt");
   (first.toolStart as { onPick: (one: unknown) => void }).onPick(SAMPLE);
   assert.deepEqual(calls, [`use ${draw}`, `tool ${draw}`]);
