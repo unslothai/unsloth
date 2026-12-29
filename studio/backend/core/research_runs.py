@@ -1506,6 +1506,7 @@ def _fit_synthesis_context(
     fixed_chars: int = 0,
     inference: dict[str, Any] | None = None,
     room: int = 0,
+    fixed_cost: int = 0,
 ) -> tuple[str, list[str]]:
     """Shares the budget by priority; an oversized JSON block becomes {}, keeping JSON valid."""
     total_budget = _synthesis_evidence_budget(fixed_chars, inference)
@@ -1524,13 +1525,14 @@ def _fit_synthesis_context(
             remaining_payload_budget -= extra_chars
         else:
             serialized_payloads.append(placeholder)
-    evidence_budget = max(0, total_budget - sum(map(len, serialized_payloads)))
-    room -= sum(map(_prompt_cost, serialized_payloads))
-    # Half the reserve, because prose takes fewer tokens than its cost.
+    payload_chars = sum(map(len, serialized_payloads))
+    payload_cost = sum(map(_prompt_cost, serialized_payloads))
+    evidence_budget = max(0, total_budget - payload_chars)
+    room -= payload_cost
+    # Prose takes fewer tokens than its cost, so half the reserve and two thirds of the rest do.
     window = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS // 2, inference)
-    passage_room = (
-        math.inf if window is None else window - fixed_chars - sum(map(len, serialized_payloads))
-    )
+    beside = max(fixed_chars + payload_chars, (fixed_cost + payload_cost) * 2 // 3)
+    passage_room = math.inf if window is None else window - beside
     return _fit_attachments(notes, room, evidence_budget, passage_room), serialized_payloads
 
 
@@ -4049,13 +4051,18 @@ class ResearchSupervisor:
             )
 
         def _drop_documents(
-            messages: list[dict], evidence: str, payloads: list[dict], scaffold: int
+            messages: list[dict], evidence: str, payloads: list[dict], scaffold: str
         ) -> str:
             nonlocal notes, documents_block, document_source_catalog
             logger.warning("research.documents_dropped run_id=%s", run["id"], exc_info = True)
-            scaffold -= len(documents_block) + len(document_source_catalog) - len(found_catalog)
+            scaffold = scaffold.replace(documents_block, "", 1)
+            scaffold = scaffold.replace(document_source_catalog, found_catalog, 1)
             fitted, _ = _fit_synthesis_context(
-                found_notes, payloads, scaffold, _run_inference_request(run)
+                found_notes,
+                payloads,
+                len(scaffold),
+                _run_inference_request(run),
+                fixed_cost = _prompt_cost(scaffold),
             )
             listed = _document_catalog_block()
             document_source_catalog = found_catalog
@@ -4117,26 +4124,27 @@ class ResearchSupervisor:
                 raise ValueError(no_evidence)
             return await self._stream_completion(run, messages, **kwargs)
 
-        audit_scaffold_chars = (
-            len(audit_system)
-            + len(attachments_block)
-            + len(documents_block)
-            + len(question)
-            + len(plan_json)
-            + len(source_catalog)
-            + len(document_source_catalog)
+        audit_scaffold = (
+            audit_system
+            + attachments_block
+            + documents_block
+            + question
+            + plan_json
+            + source_catalog
+            + document_source_catalog
         )
         audit_evidence_text, [audit_state_json] = _fit_synthesis_context(
             notes,
             [research_state],
-            audit_scaffold_chars,
+            len(audit_scaffold),
             _run_inference_request(run),
+            fixed_cost = _prompt_cost(audit_scaffold),
         )
         audit_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
                 total_budget,
-                audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
+                len(audit_scaffold) + len(audit_evidence_text) + len(audit_state_json),
                 _MAX_CONTEXT_PROMPT_COST,
             ),
         )
@@ -4193,7 +4201,7 @@ class ResearchSupervisor:
             except Exception:
                 if documents_block and not documents_are_only_evidence:
                     audit_evidence_text = _drop_documents(
-                        audit_messages, audit_evidence_text, [research_state], audit_scaffold_chars
+                        audit_messages, audit_evidence_text, [research_state], audit_scaffold
                     )
                 elif not _shorten_attachments(audit_messages):
                     raise
@@ -4215,19 +4223,7 @@ class ResearchSupervisor:
         language_prompt = await asyncio.to_thread(
             _language_prompt, run, question, "the whole report"
         )
-        report_scaffold_chars = (
-            len(report_system)
-            + len(language_prompt)
-            + len(attachments_block)
-            + len(documents_block)
-            + len(question)
-            + len(plan_json)
-            + len(source_catalog)
-            + len(document_source_catalog)
-        )
-        evidence_room = (
-            _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run)) or 0
-        ) - _prompt_cost(
+        report_scaffold = (
             report_system
             + language_prompt
             + attachments_block
@@ -4236,8 +4232,10 @@ class ResearchSupervisor:
             + plan_json
             + source_catalog
             + document_source_catalog
-            + conversation_context
         )
+        evidence_room = (
+            _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run)) or 0
+        ) - _prompt_cost(report_scaffold + conversation_context)
         if (
             _loaded_context_length(_run_inference_request(run)) or 0
         ) <= _LONG_EVIDENCE_ABOVE_TOKENS:
@@ -4245,9 +4243,10 @@ class ResearchSupervisor:
         evidence_text, [synthesis_audit_json, synthesis_state_json] = _fit_synthesis_context(
             notes,
             [synthesis_audit, research_state],
-            report_scaffold_chars,
+            len(report_scaffold),
             _run_inference_request(run),
             evidence_room,
+            _prompt_cost(report_scaffold),
         )
         beside_history = [
             report_system,
@@ -4269,7 +4268,7 @@ class ResearchSupervisor:
             conversation_context,
             _trimmable_budget(
                 total_budget,
-                report_scaffold_chars
+                len(report_scaffold)
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
@@ -4315,8 +4314,9 @@ class ResearchSupervisor:
             shorter, _ = _fit_synthesis_context(
                 notes,
                 [synthesis_audit, research_state],
-                report_scaffold_chars,
+                len(report_scaffold),
                 _run_inference_request(run),
+                fixed_cost = _prompt_cost(report_scaffold),
             )
             if len(shorter) >= len(evidence_text):
                 return False
@@ -4416,7 +4416,7 @@ class ResearchSupervisor:
                         synthesis_messages,
                         evidence_text,
                         [synthesis_audit, research_state],
-                        report_scaffold_chars,
+                        report_scaffold,
                     )
                 elif not (_shorten_evidence(exc) or _shorten_attachments(synthesis_messages)):
                     raise

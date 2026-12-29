@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from itertools import count
 from types import SimpleNamespace
 
 import httpx
@@ -60,6 +61,7 @@ def _create(
     queries = ("similar tools",),
     provider = None,
     question = QUESTION,
+    instructions = "",
     **budgets,
 ):
     research_db.create_run(
@@ -72,7 +74,7 @@ def _create(
             "model": "local-model",
             "inferenceRequest": {"model": "local-model", **(provider or {})},
             "ragScope": rag_scope,
-            "instructions": "",
+            "instructions": instructions,
             "question": question,
             "budgets": {
                 "maxSteps": 8,
@@ -381,6 +383,52 @@ def test_found_passages_reach_the_report_to_their_end(research_home, monkeypatch
     for phase in ("synthesis_audit", "synthesis"):
         prompt = prompts[phase][0][1]
         assert [i for i in range(5) if f"Fact {i} stands last." not in prompt] == []
+
+
+ENGLISH = "Check every number against the official sources and name the page. "
+CHINESE = "请以严谨的分析师身份回答，优先使用官方来源，并注明每个结论所在的页码。"
+TABLE = "| 2024-03 | 1,204.50 | 38.2% | 17,433 | 0.914 |\n"
+
+
+@pytest.mark.parametrize(
+    "context_length, instructions, passage, searches, kept",
+    [
+        (16_384, CHINESE, ENGLISH * 30, 2, 20_000),
+        (16_384, ENGLISH, ENGLISH * 30, 2, 22_300),
+        (32_768, CHINESE, TABLE * 19, 3, 27_000),
+        (32_768, ENGLISH, TABLE * 19, 3, 28_200),
+    ],
+)
+def test_more_passages_leave_room_beside_long_instructions(
+    research_home, monkeypatch, context_length, instructions, passage, searches, kept
+):
+    queries = [f"rule {n}" for n in range(searches)]
+    _create({"kb_id": "kb"}, queries, instructions = (instructions * 250)[:8_000], maxSteps = 4)
+    split, found = worker._split_rag_result, count()
+
+    def hits(_result):
+        search = next(found)
+        chunks = [
+            {"chunkId": f"{search}-{n}", "documentId": "d", "filename": "a.pdf", "page": n}
+            for n in range(10)
+        ]
+        sources = [{**chunk, "text": f"{chunk['chunkId']} {passage}"} for chunk in chunks]
+        return split("text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources))
+
+    monkeypatch.setattr(worker, "_split_rag_result", hits)
+    steps = [{"action": "search", "title": query, "query": query} for query in queries]
+    page = [("text", LINKED, "Short.")]
+    finished, _, prompts = _process(
+        monkeypatch, steps, page, documents = "found", context_length = context_length
+    )
+
+    assert finished["status"] == "completed"
+    prompt = "".join(prompts["synthesis"][0])
+    evidence = prompt.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
+    beside = worker._prompt_cost(prompt.replace(evidence, "")) * 2 // 3
+    # The tags around the blocks are not counted.
+    assert worker._prompt_cost(evidence) + beside <= 3 * (context_length - 2_048) + 500
+    assert len(evidence.split("### Passages found")[1]) >= kept
 
 
 def test_cut_document_passages_say_so(research_home, monkeypatch):
