@@ -30,6 +30,7 @@ def installed(monkeypatch):
     for name in [n for n in sys.modules if n.partition(".")[0] == "torch"]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
     monkeypatch.delenv("UNSLOTH_STUDIO_TORCH_FACTS", raising = False)
     monkeypatch.setattr(hardware, "TORCH_IMPORT_ERROR", None)
     for name in ("CHAT_ONLY", "CHAT_ONLY_REASON", "IS_ROCM", "_VERDICT_FROM_TORCH_FILES"):
