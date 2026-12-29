@@ -258,7 +258,10 @@ function Strip({
             current={tile.id === subject}
             onPick={onPick}
           >
-            <span className="create-develop absolute inset-0" />
+            <span
+              data-covered={tile.preview ? "" : undefined}
+              className="create-develop absolute inset-0"
+            />
             {tile.preview && (
               <img
                 src={tile.preview}

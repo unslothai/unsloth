@@ -658,6 +658,8 @@ def _unsloth_rloo_mark_scored(trainer):
     from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
 
     on = os.environ.get("UNSLOTH_RLOO_ON_POLICY_RATIO", "1") != "0"
+    # Rollout scoring disables NEFTune, but the training forward sees noisy embeddings.
+    on = on and not getattr(trainer.args, "neftune_noise_alpha", None)
     on = on and not grpo_policy_is_stochastic(trainer.model)
     trainer.state._unsloth_rloo_scored_at = trainer.state.global_step if on else None
 
@@ -3991,6 +3993,21 @@ def _unsloth_grpo_completion_limit(trainer):
 def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad):
     """Stop-string endings lack EOS but are not truncated; vLLM also caps prompt + completion at max_model_len."""
     _, limit = _unsloth_grpo_completion_limit(trainer)
+    # Without stop strings, a short native result that lacks EOS can only have run out of max_time.
+    generation = getattr(trainer, "generation_config", None)
+    timed = (
+        getattr(generation, "max_time", None) is not None
+        and not getattr(generation, "stop_strings", None)
+        and not getattr(trainer, "use_vllm", False)
+        and not getattr(trainer, "use_transformers_continuous_batching", False)
+        and not getattr(trainer, "use_transformers_paged", False)
+        and getattr(trainer, "rollout_func", None) is None
+        and not getattr(trainer, "tools", None)
+    )
+    if timed:
+        # eos_token_id in generation_kwargs also stops generate, but TRL 1.20 leaves it out of eos_and_pad.
+        stops = getattr(generation, "eos_token_id", None)
+        eos_and_pad = [*eos_and_pad, *(stops if isinstance(stops, (list, tuple)) else [stops])]
     max_model_len = None
     if getattr(trainer, "use_vllm", False):
         llm = getattr(trainer, "llm", None)
@@ -4053,7 +4070,7 @@ def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad)
             is_truncated.append(False)
         elif ids[-1] in eos_and_pad:
             is_truncated.append(False)
-        elif limit is None or len(ids) >= limit:
+        elif timed or limit is None or len(ids) >= limit:
             is_truncated.append(True)
         else:
             is_truncated.append(
@@ -4264,7 +4281,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
         if hasattr(self.model, 'for_training'):
             _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
-            self.model.for_training(use_gradient_checkpointing=_use_gc)"""
+            self.model.for_training(use_gradient_checkpointing=_use_gc)
+            # Score held-out completions in the same mode as the loss, without disabling checkpointing.
+            if mode == "eval":
+                self.model.eval()"""
 
     # TRL 0.22.x-0.23.x has no forward_kwargs / num_images, so a multi-image row is sliced as several rows.
     _legacy_vision_prologue = """
@@ -9536,6 +9556,11 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         return
     step = int(getattr(trainer.state, "global_step", 0))
     limit_name, max_length = _unsloth_grpo_completion_limit(trainer)
+    max_time = getattr(getattr(trainer, "generation_config", None), "max_time", None)
+    raise_name = limit_name
+    if max_time is not None:
+        raise_name = f"{limit_name} or generation_kwargs['max_time']"
+        max_length = f"{max_length} or generation_kwargs['max_time'] = {max_time}"
     masked = getattr(trainer, "mask_truncated_completions", None)
     if masked is None:
         masked = getattr(trainer.args, "mask_truncated_completions", False)
@@ -9547,7 +9572,7 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
             _unsloth_logger.warning(
                 f"Unsloth: every completion hit {limit_name} = {max_length} at step {step} and "
                 "mask_truncated_completions = True masks every row, so this step learns nothing (loss and "
-                f"gradients are 0). Raise {limit_name} or set mask_truncated_completions = False. "
+                f"gradients are 0). Raise {raise_name} or set mask_truncated_completions = False. "
                 "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
             )
         return
@@ -9556,9 +9581,9 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         return
     trainer._unsloth_truncation_warned_step = step
     advice = (
-        f"raise {limit_name} (mask_truncated_completions = True already drops these rows from the loss)"
+        f"raise {raise_name} (mask_truncated_completions = True already drops these rows from the loss)"
         if masked
-        else f"raise {limit_name} or set mask_truncated_completions = True"
+        else f"raise {raise_name} or set mask_truncated_completions = True"
     )
     _unsloth_logger.warning(
         f"Unsloth: {rate:.0%} of completions hit {limit_name} = "
@@ -11401,6 +11426,9 @@ def _unsloth_gkd_jsd_supported(trainer_class):
     )
     known = set(required) | {
         "@staticmethod",
+        # TRL 1.21; our loss scores in float32 too.
+        "student_logits = student_logits.float()",
+        "teacher_logits = teacher_logits.float()",
         "def generalized_jsd_loss(student_logits, teacher_logits, labels=None, beta=0.5, temperature=1.0, reduction='batchmean'):",
         "def generalized_jsd_loss(student_logits, teacher_logits, labels=None, beta=0.5, temperature=1.0, reduction='batchmean', num_items_in_batch=None):",
         "else:",
@@ -11782,9 +11810,9 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
     return loss.to(inputs["input_ids"].device)
 
 
-def _unsloth_prepare_frozen_teacher(accelerator, teacher):
+def _unsloth_prepare_frozen_teacher(accelerator, teacher, **placement):
     """prepare_model, but keeps a frozen teacher on another GPU if it fits (UNSLOTH_KD_TEACHER_PLACEMENT=0: off)."""
-    default = lambda: accelerator.prepare_model(teacher, evaluation_mode = True)
+    default = lambda: accelerator.prepare_model(teacher, evaluation_mode = True, **placement)
     if getattr(teacher, "_unsloth_adapter_off_teacher", False):
         # teacher_model = "base" is the student itself with the adapter off: nothing to place or wrap.
         return teacher
@@ -11893,9 +11921,11 @@ def _unsloth_prepare_frozen_teacher(accelerator, teacher):
 def gkd_trainer_prepare_teacher(function_name, function):
     if function_name != "__init__":
         return function
+    # TRL 1.21 adds device_placement = True.
     return re.sub(
-        r"self\.accelerator\.prepare_model\(\s*teacher_model\s*,\s*evaluation_mode\s*=\s*True\s*\)",
-        "_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model)",
+        r"self\.accelerator\.prepare_model\(\s*teacher_model\s*,\s*evaluation_mode\s*=\s*True"
+        r"((?:\s*,\s*device_placement\s*=\s*True)?)\s*\)",
+        r"_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model\1)",
         function,
     )
 
