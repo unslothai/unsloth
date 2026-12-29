@@ -271,7 +271,8 @@ _UNICODE_GROUP_SPACE = r"[\u2009\u202f\u00a0]"
 _GROUP_SPACE = rf"(?:\\,|{_UNICODE_GROUP_SPACE})"
 _GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
 _TEX_ARGUMENT_SPACE = _re.compile(
-    rf"((?:[_^]|\\sqrt(?:\s*\[\d+\])?)\s*[+-]?\d+){_GROUP_SPACE}(?=\d)"
+    r"((?:[_^]|\\sqrt(?:\s*\[[^\[\]]+\])?|\\[dt]?frac\s*(?:\{[^{}]*\}|[^\s{}]))"
+    rf"\s*[+-]?\d+){_GROUP_SPACE}(?=\d)"
 )
 # Match the entire run so a malformed group cannot leave a valid-looking suffix.
 _SPACED_INTEGER = _re.compile(
@@ -476,19 +477,11 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
         return start, None
 
 
-def _expand_fractions(text: str) -> str:
-    return _FRAC_SHORTHAND.sub(
-        lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
-    )
-
-
 def _join_digit_groups(text: str) -> str:
     text = _LATEX_GROUP_COMMA.sub(",", text)
     if not _GROUP_SEPARATOR.search(text):
         return text
-    if "frac" in text:
-        text = _expand_fractions(text)
-    if "^" in text or "_" in text or r"\sqrt" in text:
+    if "^" in text or "_" in text or r"\sqrt" in text or "frac" in text:
         text = _TEX_ARGUMENT_SPACE.sub(r"\1 ", text)
     # Preserve existing mixed numbers; 2\,100/2\,000 groups both sides of the slash.
     mixed = set()
@@ -513,7 +506,9 @@ def _plain_math(text: str) -> str:
     text = _join_digit_groups(text)
     if "_" in text:
         text = _BASE_SUBSCRIPT.sub(r"\1", text)
-    return _expand_fractions(text)
+    return _FRAC_SHORTHAND.sub(
+        lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
+    )
 
 
 def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
