@@ -1327,6 +1327,7 @@ def end_temporary_chats(
         if thread_id in busy or not remove_tool_outputs(thread_id):
             kept.append(thread_id)
         _forget_prompts([thread_id])
+        _remove_voice_log_rows([thread_id], current_account_id())
     return {"kept": kept}
 
 

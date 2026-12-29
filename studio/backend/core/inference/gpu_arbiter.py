@@ -658,7 +658,8 @@ def acquire_for(
     beside: bool = False,
     spare_chat: bool = False,
 ) -> Any:
-    """``register`` runs under the lock; ``beside`` joins without evicting; spare_chat: an image or video load never unloads a chat model."""
+    """``register`` runs under the lock; spare_chat: an image or video load never unloads a chat model.
+    ``beside`` joins the residents without evicting any: the caller has checked that it fits."""
     global _owner, _owner_epoch, _owner_account, _prior_account
     if owner not in _EVICTORS:
         raise ValueError(f"unknown GPU owner: {owner!r}")

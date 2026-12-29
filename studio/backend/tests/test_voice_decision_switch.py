@@ -276,7 +276,8 @@ def test_a_loading_decision_checkpoint_answers_503(monkeypatch):
     fake = SimpleNamespace(
         release_generation = 0,
         fenced = lambda since, fn, *args: fn(*args),
-        note_voice_user = lambda account: None,
+        note_voice_user = lambda account, session = None: None,
+        session_released = lambda account, session: False,
         available = lambda name: True,
         reason = lambda name: "",
         judge = loading,
@@ -412,7 +413,10 @@ def test_a_symlinked_child_outside_the_folder_is_not_listed(monkeypatch, tmp_pat
     root = (tmp_path / "shared").resolve()
     root.mkdir()
     outside = _clef_folder(tmp_path / "elsewhere")
-    os.symlink(outside, root / "linked")
+    try:
+        os.symlink(outside, root / "linked")
+    except OSError as exc:
+        pytest.skip(f"cannot create symlinks here: {exc}")
     inside = _clef_folder(root / "real")
     os.symlink(inside, root / "alias")
     monkeypatch.setattr(catalog, "_custom_roots", lambda: [(root, False)])
@@ -653,6 +657,106 @@ def test_ending_voice_mode_unloads_only_the_voice_pick_and_only_when_no_one_else
     assert laya_runtime._loaded == other
 
 
+def test_a_decision_request_from_a_released_voice_session_is_refused(
+    checkpoints, monkeypatch, tmp_path
+):
+    """Sent before voice mode ended but handled after its release: refused before it marks the account active."""
+    from core.inference import voice_models as vm
+    from core.systemone import laya_runtime
+    from routes import inference
+
+    monkeypatch.setattr(laya_runtime, "_agent", None)
+    monkeypatch.setattr(laya_runtime, "_loaded", None)
+    models = vm.VoiceModels(root = tmp_path)
+    monkeypatch.setattr(vm, "get_voice_models", lambda: models)
+    monkeypatch.setattr(models, "available", lambda name: True)
+    client = _voice_client([inference.router, inference.studio_router])
+    _as_account(monkeypatch, "alice", "user")
+    old = {"X-Voice-Session": "s1"}
+
+    client.post("/api/inference/voice/decision/release", headers = old)
+    stale = client.post("/api/inference/voice/judge", json = {"text": "hi"}, headers = old)
+    assert stale.status_code == 503 and stale.json()["detail"] == "Voice mode ended"
+    assert "alice" not in models._voice_users
+
+    # The next voice session sends a new id and is served.
+    monkeypatch.setattr(models, "judge", lambda text: 0.9)
+    fresh = client.post(
+        "/api/inference/voice/judge", json = {"text": "hi"}, headers = {"X-Voice-Session": "s2"}
+    )
+    assert fresh.status_code == 200 and fresh.json()["p_complete"] == 0.9
+
+
+def test_a_late_release_from_an_older_voice_session_leaves_the_new_one_running(
+    checkpoints, monkeypatch, tmp_path
+):
+    """Voice off and quickly on again: the old session's release lands after the new one's first request."""
+    from core.inference import voice_models as vm
+    from core.systemone import catalog, laya_runtime
+    from routes import inference
+
+    pick = catalog.resolve("laya-ft:v4")
+    monkeypatch.setattr(laya_runtime, "_agent", object())
+    monkeypatch.setattr(laya_runtime, "_loaded", pick)
+    monkeypatch.setattr(laya_runtime, "_close", lambda agent: None)
+    monkeypatch.setattr(laya_runtime, "_release_memory", lambda: None)
+    models = vm.VoiceModels(root = tmp_path)
+    monkeypatch.setattr(vm, "get_voice_models", lambda: models)
+    monkeypatch.setattr(models, "available", lambda name: True)
+    monkeypatch.setattr(models, "judge", lambda text: 0.9)
+    client = _voice_client([inference.router, inference.studio_router])
+    _as_account(monkeypatch, "alice", "user")
+
+    new = client.post(
+        "/api/inference/voice/judge", json = {"text": "hi"}, headers = {"X-Voice-Session": "s2"}
+    )
+    assert new.status_code == 200
+    since = models.release_generation
+    late = client.post("/api/inference/voice/decision/release", headers = {"X-Voice-Session": "s1"})
+    assert late.json() == {"released": False}
+    assert models.release_generation == since and "alice" in models._voice_users
+    assert laya_runtime._loaded == pick
+    # A request still in flight from the old session is refused all the same.
+    stale = client.post(
+        "/api/inference/voice/judge", json = {"text": "hi"}, headers = {"X-Voice-Session": "s1"}
+    )
+    assert stale.status_code == 503
+
+    # The new session's own release still ends voice mode.
+    done = client.post("/api/inference/voice/decision/release", headers = {"X-Voice-Session": "s2"})
+    assert done.json() == {"released": True}
+    assert laya_runtime._loaded is None
+
+
+def test_standalone_filler_skips_a_local_tree_that_only_has_the_phrase_bank(monkeypatch, tmp_path):
+    """Both env vars set, no Decision pick: a phrases-only local filler goes to the complete hub model."""
+    from core.inference import voice_models as vm
+
+    (tmp_path / "filler").mkdir()
+    (tmp_path / "filler" / "phrases.json").write_text("{}")
+    fetched = []
+
+    def snapshot_download(repo, allow_patterns):
+        fetched.append(repo)
+        return str(tmp_path / "hub")
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    assert vm.resolve_model_dir("filler", tmp_path, "Org") == tmp_path / "hub"
+    assert fetched == ["Org/voice-filler"]
+
+    # A Decision pick brings its own classifier, so the bank alone is enough there.
+    assert (
+        vm.resolve_model_dir("filler", tmp_path, "Org", vm.FILLER_BANK_FILES, vm.FILLER_BANK_MARKER)
+        == tmp_path / "filler"
+    )
+    # A local tree with its classifier is still used as is.
+    (tmp_path / "filler" / "models" / vm.FILLER_ONNX).mkdir(parents = True)
+    assert vm.resolve_model_dir("filler", tmp_path, "Org") == tmp_path / "filler"
+    assert fetched == ["Org/voice-filler"]
+
+
 def test_a_decision_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     checkpoints, monkeypatch, tmp_path
 ):
@@ -707,6 +811,38 @@ def test_a_decision_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     since = models.release_generation
     models.note_voice_user("alice")
     loads.append(lambda: (vd.set_checkpoint("laya-ft:v3"), models.release_decision("alice")))
+    models.fenced(since, models.judge, "hi")
+    assert laya_runtime._loaded is None and laya_runtime._agent is None
+
+
+def test_a_call_on_the_old_pick_mid_switch_is_the_one_a_release_unloads(
+    checkpoints, monkeypatch, tmp_path
+):
+    """The pick is renamed before switch_decision drops the cached judge: a call in that gap runs the old checkpoint."""
+    from core.inference import voice_decisions as vd
+    from core.inference import voice_models as vm
+    from core.systemone import laya_runtime
+
+    for name in ("_agent", "_loaded", "_loading"):
+        monkeypatch.setattr(laya_runtime, name, None)
+    monkeypatch.setattr(laya_runtime, "_close", lambda agent: None)
+    monkeypatch.setattr(laya_runtime, "_release_memory", lambda: None)
+    vd.set_checkpoint("laya-ft:v4")
+    models = vm.VoiceModels(root = tmp_path)
+    release = []
+
+    def decide(checkpoint, state, question):
+        laya_runtime._agent, laya_runtime._loaded = object(), checkpoint
+        if release:
+            release.pop()()
+        return {"answers": {next(iter(question)): {"noul": 0.9}}}
+
+    monkeypatch.setattr(laya_runtime, "decide", decide)
+    models.note_voice_user("alice")
+    assert models.available("judge")
+    since = models.release_generation
+    vd.set_checkpoint("laya-ft:v3")
+    release.append(lambda: models.release_decision("alice"))
     models.fenced(since, models.judge, "hi")
     assert laya_runtime._loaded is None and laya_runtime._agent is None
 

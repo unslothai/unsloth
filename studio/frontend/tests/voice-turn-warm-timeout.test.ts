@@ -23,6 +23,7 @@ test("a turn-model warm-up whose request stalls still settles at its deadline", 
       "@/features/chat/utils/chat-history-storage": { isThreadIncognito: () => false },
       "@/features/settings/stores/voice-settings-store": { useVoiceSettingsStore: { getState: () => ({}) } },
       "./voice-decisions": {},
+      "./voice-decide-model": { voiceSessionHeaders: () => ({}) },
       "./voice-trace": { voiceTrace: () => {} },
     },
   );

@@ -14,6 +14,7 @@ import pickle
 import random
 import re
 import threading
+from collections import deque
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -64,9 +65,11 @@ HUB_FILES = {
 FILLER_BANK_FILES = [p for p in HUB_FILES["filler"] if FILLER_ONNX not in p]
 _MARKER = {
     "judge": (f"models/{JUDGE_ONNX}/onnx/model_int8.onnx", "models/modernbert_base/config.json"),
-    "filler": ("phrases.json",),
+    # Standalone filler needs its own classifier; a phrases-only tree is just the bank.
+    "filler": (f"models/{FILLER_ONNX}", "models/tfidf_lr/model.pkl"),
     "interject": ("models/tfidf_lr/model.pkl",),
 }
+FILLER_BANK_MARKER = ("phrases.json",)
 
 
 def resolve_model_dir(
@@ -74,12 +77,15 @@ def resolve_model_dir(
     root: Optional[Path],
     hub: Optional[str],
     allow_patterns: Optional[list[str]] = None,
+    markers: Optional[tuple[str, ...]] = None,
 ) -> Path:
     """The folder holding one model: ``root/<name>`` when it is complete, else the hub snapshot."""
     if root is None and not hub:
         raise FileNotFoundError(f"no voice models configured (set {ENV_DIR} or {ENV_HUB})")
     local = root / name if root is not None else None
-    if not hub or (local is not None and any((local / m).exists() for m in _MARKER[name])):
+    if not hub or (
+        local is not None and any((local / m).exists() for m in markers or _MARKER[name])
+    ):
         if not root.is_dir():
             raise FileNotFoundError(f"voice models dir not found: {root} (set {ENV_DIR})")
         return local
@@ -893,8 +899,12 @@ class VoiceModels:
         self._dirs: dict[str, Path] = {}
         self._decision_error: Optional[tuple[str, str]] = None
         self._voice_users: dict[str, float] = {}
+        # Each account's newest voice session: a late release from an older one must not end it.
+        self._voice_sessions: dict[str, str] = {}
         # Bumped when voice mode's release unloads the pick, so a decision already past available() stands down.
         self.release_generation = 0
+        # Voice sessions each account has released: a decision request still in flight from one is refused.
+        self._released_sessions: dict[str, deque] = {}
 
     _loaders = {"judge": _load_judge, "filler": _Filler, "interject": _Interject}
 
@@ -917,8 +927,14 @@ class VoiceModels:
                 self._errors.pop(name, None)
             self._decision_error = None
 
-    def note_voice_user(self, account: str) -> None:
+    def note_voice_user(
+        self,
+        account: str,
+        session: Optional[str] = None,
+    ) -> None:
         self._voice_users[account] = time.monotonic()
+        if session:
+            self._voice_sessions[account] = session
 
     def _voice_in_use(self) -> bool:
         now = time.monotonic()
@@ -932,9 +948,21 @@ class VoiceModels:
         # Only the voice pick: a different resident model is System One's, not voice mode's.
         return bool(name) and laya_runtime.unload(only = name)
 
-    def release_decision(self, account: str) -> bool:
+    def session_released(self, account: str, session: Optional[str]) -> bool:
+        return bool(session) and session in self._released_sessions.get(account, ())
+
+    def release_decision(
+        self,
+        account: str,
+        session: Optional[str] = None,
+    ) -> bool:
         """Voice mode ended for this account: unload the Decision pick unless another account still uses voice."""
+        if session:
+            self._released_sessions.setdefault(account, deque(maxlen = 32)).append(session)
+            if self._voice_sessions.get(account, session) != session:
+                return False
         self._voice_users.pop(account, None)
+        self._voice_sessions.pop(account, None)
         if self._voice_in_use():
             return False
         self.release_generation += 1
@@ -942,18 +970,26 @@ class VoiceModels:
 
     def fenced(self, since: int, fn, *args):
         """Run a decision begun at release generation ``since``; one that outlived a release leaves nothing loaded."""
-        from core.inference.voice_decisions import DecisionUnavailable, checkpoint_name
+        from core.inference.voice_decisions import (
+            DecisionUnavailable,
+            checkpoint_name,
+            stop_tracking,
+            track_used,
+        )
 
         if self.release_generation != since:
             raise DecisionUnavailable("Voice mode ended")
-        # The pick can switch mid-call: the release has to drop the checkpoint this call loads.
-        name = checkpoint_name()
+        # The pick can switch mid-call: the release has to drop the checkpoint this call actually used.
+        used = track_used()
+        if name := checkpoint_name():
+            used.add(name)
         try:
             return fn(*args)
         finally:
+            stop_tracking()
             if self.release_generation != since and not self._voice_in_use():
                 self._unload_pick()
-                if name:
+                for name in used:
                     self._unload_pick(name)
 
     def note_decision_error(self, message: str) -> None:
@@ -1030,7 +1066,9 @@ class VoiceModels:
         if self.root is None and not self.hub:
             filler = _Filler.bank_only()
         else:
-            self._dirs[name] = resolve_model_dir(name, self.root, self.hub, FILLER_BANK_FILES)
+            self._dirs[name] = resolve_model_dir(
+                name, self.root, self.hub, FILLER_BANK_FILES, FILLER_BANK_MARKER
+            )
             filler = _Filler(self._dirs[name], classifier = False)
         filler.clf = voice_decisions.DecisionFillerClassifier(voice, filler.bank)
         filler.backend = voice.backend

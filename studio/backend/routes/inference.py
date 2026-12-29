@@ -32162,13 +32162,21 @@ class VoiceOutcomeRequest(BaseModel):
     detail: dict | None = None
 
 
-def _voice_model_or_503(name: str):
+# One id per voice mode, sent on decision requests and on the release that ends it.
+VOICE_SESSION_HEADER = "X-Voice-Session"
+
+
+def _voice_model_or_503(name: str, session: Optional[str] = None):
     """The voice models and the release generation this request began at."""
     from core.inference.voice_models import get_voice_models
 
     models = get_voice_models()
     since = models.release_generation
-    models.note_voice_user(current_account_id())
+    account = current_account_id()
+    # Sent before voice mode ended but handled after the release: it would load the model with no release left.
+    if models.session_released(account, session):
+        raise HTTPException(status_code = 503, detail = "Voice mode ended")
+    models.note_voice_user(account, session)
     if not models.available(name):
         raise HTTPException(
             status_code = 503, detail = f"Voice {name} model is unavailable: {models.reason(name)}"
@@ -32253,13 +32261,16 @@ async def voice_decision_put(
 
 
 @studio_router.post("/voice/decision/release")
-async def voice_decision_release(current_subject: str = Depends(get_current_subject)):
+async def voice_decision_release(
+    request: Request, current_subject: str = Depends(get_current_subject)
+):
     """Voice mode ended: free the Decision model's memory unless another account is still in voice mode."""
     from core.inference.voice_models import get_voice_models
 
     account = current_account_id()
+    session = request.headers.get(VOICE_SESSION_HEADER)
     # unload waits out a running decision: never on the event loop.
-    released = await asyncio.to_thread(get_voice_models().release_decision, account)
+    released = await asyncio.to_thread(get_voice_models().release_decision, account, session)
     return JSONResponse(content = {"released": released})
 
 
@@ -32290,7 +32301,9 @@ async def voice_judge(
     """``{p_complete, finished, ms, id}``; ``finished`` is p_complete against ``threshold``, or the server's bar."""
     from core.inference.voice_log import judge_verdict
 
-    models, since = await asyncio.to_thread(_voice_model_or_503, "judge")
+    models, since = await asyncio.to_thread(
+        _voice_model_or_503, "judge", request.headers.get(VOICE_SESSION_HEADER)
+    )
     t0 = time.perf_counter()
     p = round(await _voice_decide(models, since, models.judge, payload.text), 4)
     ms = round((time.perf_counter() - t0) * 1000, 2)
@@ -32313,7 +32326,9 @@ async def voice_filler(
     current_subject: str = Depends(get_current_subject),
 ):
     """``{say, class, confidence, phrase, slot, echo, ms, id}``: the filler to speak while the reply is generated."""
-    models, since = await asyncio.to_thread(_voice_model_or_503, "filler")
+    models, since = await asyncio.to_thread(
+        _voice_model_or_503, "filler", request.headers.get(VOICE_SESSION_HEADER)
+    )
     result = await _voice_decide(models, since, models.filler, payload.text, payload.prev_q)
     inputs = {"text": payload.text, "prev_q": payload.prev_q, "class": result.get("class")}
     result["id"] = await _voice_log_row(
@@ -32335,7 +32350,9 @@ async def voice_interject(
     current_subject: str = Depends(get_current_subject),
 ):
     """``{action, confidence, probs, merged_prompt, ms, id}``: restart, ignore or queue an utterance mid-reply."""
-    models, since = await asyncio.to_thread(_voice_model_or_503, "interject")
+    models, since = await asyncio.to_thread(
+        _voice_model_or_503, "interject", request.headers.get(VOICE_SESSION_HEADER)
+    )
     t0 = time.perf_counter()
     result = await _voice_decide(
         models, since, models.interject, payload.prompt, payload.utterance, payload.elapsed_s

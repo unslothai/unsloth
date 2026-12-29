@@ -36,8 +36,7 @@ export function useCustomFolders(onChanged?: () => void) {
   const [showFolderBrowser, setShowFolderBrowser] = useState(false);
   const [recommendedFolders, setRecommendedFolders] = useState<string[]>([]);
 
-  // The store's mutations bump the inventory version, which refetches every inventory reader
-  // (this picker's included); a forced refresh on top would scan twice.
+  // Store mutations already refetch inventory; a forced refresh would scan twice.
   const handleAddFolder = useCallback(
     async (overridePath?: string) => {
       // An explicit path avoids racing the `setFolderInput` update.

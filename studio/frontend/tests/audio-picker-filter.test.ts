@@ -12,11 +12,9 @@ const { audioModelsForTask, isMusicGenerationModel } = await import(
   "../src/features/audio/catalog.ts"
 );
 
-const { audioRowMatchesWorkflow } = await import(
-  "../src/features/audio/picker-filter.ts"
-);
 const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } =
   await import("../src/features/audio/audio-cpp-catalog.ts");
+const { audioRowMatchesWorkflow } = await import("../src/features/audio/picker-filter.ts");
 const { searchRowFitsDevice } = await import(
   "../src/features/model-picker/components/model-selector/recommended-fit.ts"
 );
