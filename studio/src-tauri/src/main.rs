@@ -1082,8 +1082,7 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
         let webview = webview.inner();
         if let Some(settings) = webview.settings() {
             settings.set_enable_media_stream(true);
-            // A preview's policy blocks its requests but not WebRTC, which can still send data out,
-            // and WebKitGTK ignores the header that closes it. Dictation only needs media streams.
+            // WebRTC can send data out; WebKitGTK ignores the preview header that would stop it.
             settings.set_enable_webrtc(false);
             let policy_never = matches!(
                 settings.hardware_acceleration_policy(),

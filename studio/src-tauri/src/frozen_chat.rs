@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Which chat was open when the page froze or its process ended. A page in that chat may be the
-//! cause, so after the reload all its pages wait for a click (live/frozen-chat.ts reads the note).
-
 use log::warn;
 use serde::{Deserialize, Serialize};
 use std::fs;

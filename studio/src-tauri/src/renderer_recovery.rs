@@ -103,9 +103,7 @@ pub fn web_content_terminated(webview: &tauri::Webview) {
     }
 }
 
-/// On Linux a page shares its thread with Studio, so one in an endless loop freezes the whole
-/// window, with its Close button. The shell still runs and asks what to do. GTK and WebKit call all
-/// of this on the main thread.
+/// GTK and WebKit call all of this on the main thread, where STUCK is thread-local.
 #[cfg(target_os = "linux")]
 mod stuck_page {
     use super::{is_reload_key, RendererRecovery};
