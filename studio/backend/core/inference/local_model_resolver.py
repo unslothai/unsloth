@@ -1249,7 +1249,6 @@ def _resolve_from_index(
 
 
 def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
-    """The complete GGUFs a load of the repo can pick: variant, path in the repo, path on disk."""
     from pathlib import Path
 
     # Asked on chat requests, so a built index is read as it is and refreshed in the background.

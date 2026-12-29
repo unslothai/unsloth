@@ -105,7 +105,6 @@ def is_downloaded(model: AudioCppModel) -> bool:
 
 
 def file_for(model: AudioCppModel, workflow: str) -> AudioCppModel:
-    """The downloaded file of the model's repo that runs the workflow, or the model itself."""
     if workflow in model.workflows:
         return model
     files = (model.with_variant(variant) for variant in model.variants)

@@ -246,7 +246,6 @@ def test_a_refused_voice_does_not_stop_the_voices_after_it(monkeypatch, refused)
     monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
     monkeypatch.setattr(AudioCppBackend, "_rebuild_header_only", staticmethod(lambda *_a: False))
     assert AudioCppBackend._download_missing(_with_voices(), None) is True
-    # Without a connection every further voice would only wait for its own timeout.
     assert asked == ["backbone.gguf", *(VOICES if refused else VOICES[:1])]
 
 
@@ -318,7 +317,6 @@ def test_a_package_copied_to_a_new_folder_gets_its_own_id():
     ]
     found = spec_packages.with_new_folders(spec_packages.spec_packages(spec), names)
     assert len(found) == 2 and len(set(spec_packages.variant_keys(found).values())) == 2
-    # A declared package may already carry the name the copy would get.
     other = {"id": "tts_main_large", "files": ["b/x.gguf"], "strip_prefix": "b"}
     spec["packages"].append({**spec["packages"][0], **other})
     found = spec_packages.with_new_folders(spec_packages.spec_packages(spec), names)

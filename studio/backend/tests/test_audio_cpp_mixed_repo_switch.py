@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An audio request to a repo of several models loads the file that does what was asked."""
-
 import asyncio
 import time
 from types import SimpleNamespace
@@ -71,7 +69,6 @@ def _ask(
         "s",
         claim_resident = False,
         require_speech = workflow == "speak",
-        # /v1/audio/speech names no workflow.
         require_audio_workflow = None if speech_route else workflow,
     )
     run_as(OWNER, asyncio.run, run)
@@ -142,7 +139,6 @@ def test_speech_leaves_the_chat_file_of_the_same_repo(loads, hub, monkeypatch): 
 
 @pytest.fixture
 def index(hub, monkeypatch):  # noqa: F811
-    """What the loader finds of the repo in the test cache."""
     path = hub / f"models--{REPO.replace('/', '--')}"
     info = SimpleNamespace(path = str(path), source = "hf_cache", id = REPO, model_id = REPO)
 
@@ -180,7 +176,6 @@ def test_a_chat_after_speech_is_not_answered_by_the_speech_file(
         local_model_resolver, "resolve_local_gguf_for_switch", lambda *_a, **_kw: None
     )
     _ask(REPO, None)
-    # The voice file's quant is the preferred one, and is still not the chat model.
     assert looked_up == [f"{REPO}:Chat/chat-Q4_K_M"]
     assert inf._chat_file_ref(f"{REPO}:Kokoro/kokoro-q8_0") == f"{REPO}:Kokoro/kokoro-q8_0"
 
@@ -212,7 +207,6 @@ def _file_of_a_chat(index):
 def test_a_chat_opens_a_file_the_loader_has(hub, index):  # noqa: F811
     old, new = _snapshot(hub, REPO, "b" * 40, main = False), _snapshot(hub, REPO)
     chat = _gguf_bytes(arch = "llama")
-    # A better quant of an older revision, half of a split one and a damaged one.
     _put(old, "chat-Q4_K_M.gguf", chat)
     _put(new, "chat-Q5_K_M-00001-of-00002.gguf", chat)
     _put(new, "chat-Q6_K.gguf", b"GGUF" + b"\xff" * 64)
@@ -285,7 +279,6 @@ def test_the_transcribe_page_finds_the_speech_to_text_file(hub):  # noqa: F811
     from core.inference import stt_capabilities
 
     snap = _snapshot(hub, REPO)
-    # Kokoro sorts first, so the bare id resolves to a speech file.
     for path, family, task in (
         ("a/kokoro-q8_0.gguf", "kokoro_tts", "tts"),
         ("b/parakeet-tdt-q8_0.gguf", "parakeet_tdt", "asr"),

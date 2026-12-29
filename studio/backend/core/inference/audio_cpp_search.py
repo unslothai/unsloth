@@ -79,7 +79,6 @@ def search(query: str = "", *, wait_seconds: float = _ANSWER_SECONDS) -> AudioSe
 
 
 def _candidates(query: str) -> tuple[list[Any], bool]:
-    """The repos found, and whether every part of the search answered."""
     low = query.lower()
     with _lock:
         hit = _queries.get(low)

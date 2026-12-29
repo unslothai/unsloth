@@ -8444,7 +8444,6 @@ class AudioSearchResponse(BaseModel):
 
     models: List[AudioCatalogModel] = Field(default_factory = list)
     pending: int = 0
-    # False when part of the search or one of its repos got no answer: worth asking again.
     complete: bool = True
 
 

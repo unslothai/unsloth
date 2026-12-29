@@ -538,7 +538,6 @@ def build_gguf_variant_plans(
             min((file.path for file in kept_main), default = ""), all_mmproj, model_folders
         )
         if not mmproj and not any("/" in file.path for file in kept_main):
-            # No folder of its own: a model in the root takes the repo's only vision model.
             kinds = {_without_quant(getattr(s, "rfilename")) for s in all_mmproj}
             mmproj = all_mmproj if len(kinds) == 1 else []
         companion = (

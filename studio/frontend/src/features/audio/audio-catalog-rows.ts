@@ -371,7 +371,6 @@ export function createAudioSearchStore(
           await new Promise((done) => setTimeout(done, 1500));
           if (turn !== asked) return;
         }
-        // A part answer is asked again next time.
         answeredAt = whole ? Date.now() : 0;
         show({ searching: false });
       } catch (error) {

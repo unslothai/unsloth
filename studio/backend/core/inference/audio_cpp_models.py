@@ -1506,7 +1506,6 @@ class AudioCppHeader:
 
     @property
     def lacks_config(self) -> bool:
-        """Its tools or voices are not known yet, so this answer is never kept."""
         return not self.complete and self.family in _CONFIG_DECIDES
 
     @property
@@ -1609,7 +1608,6 @@ def _embedded_config(stream: BinaryIO, start: int, total: int, found: dict) -> O
     return config if isinstance(config, dict) else None
 
 
-# A file's own spec is written by its publisher: a section of another type is dropped here.
 _SPEC_SECTIONS = {
     "options": dict,
     "ui": dict,
@@ -1882,7 +1880,6 @@ def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[Rep
 _listing_cache: dict[tuple, tuple[float, list[RepoFile], bool]] = {}
 _listing_lock = threading.Lock()
 _LISTING_TTL_SECONDS = 300.0
-# A search lists every repo it finds.
 _LISTING_CACHE_MAX = 512
 
 
@@ -3281,7 +3278,6 @@ def is_audio_cpp_repo(identifier: Optional[str]) -> bool:
 
 
 def is_chat_by_name(model: "AudioCppModel", identifier: str) -> bool:
-    """A repo of chat and audio files, named without a file, is a chat model; a folder names its own."""
     return bool(model.others) and not model.folder and split_variant_ref(identifier)[1] is None
 
 

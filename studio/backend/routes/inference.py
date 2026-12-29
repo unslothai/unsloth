@@ -11701,7 +11701,7 @@ def _target_audio_workflows(target_id: str, speech_type: Optional[str]) -> list[
     if voiceless and not hf_env_offline():
         try:
             model = resolve(target_id) or model
-        except Exception:  # noqa: BLE001 - the Hub is away: the cache's answer stands
+        except Exception:  # noqa: BLE001
             pass
     return list(model.workflows) if model is not None else []
 
@@ -13747,7 +13747,6 @@ def _audio_cpp_switch_target(
         if is_chat_by_name(model, requested_model) and not workflow:
             return None
         if workflow:
-            # The repo's first file can be another kind of model than the one asked for.
             model = audio_cpp_files.file_for(model, workflow)
     if model is None or model.audio_type is None:
         _refuse_audio_cpp_asr(requested_model)
@@ -13763,7 +13762,6 @@ def _audio_cpp_switch_target(
 
 
 def _chat_variant(model) -> Optional[str]:
-    """The file of an audio.cpp repo that llama.cpp can chat with, never a voice or image model."""
     from core.inference.local_model_resolver import local_gguf_files
     from hub.services.models.catalog_classification import _arch_to_task
     from hub.utils.gguf_plan import is_companion_gguf_path
@@ -13782,7 +13780,6 @@ def _chat_variant(model) -> Optional[str]:
 
 
 def _chat_file_ref(requested: str) -> str:
-    """Named without a file, a repo of chat and audio files is its chat file, whatever its quant."""
     from core.inference.audio_cpp_models import (
         looks_like_audio_cpp,
         parse_identifier,
@@ -13799,7 +13796,7 @@ def _chat_file_ref(requested: str) -> str:
     try:
         model = resolve(requested, network = False)
         variant = _chat_variant(model) if model is not None else None
-    except Exception:  # noqa: BLE001 - not readable from the cache: the name stands as it is
+    except Exception:  # noqa: BLE001
         return requested
     return f"{requested}:{variant}" if variant else requested
 
@@ -13817,12 +13814,10 @@ def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
     return ref.id if ref is not None else None
 
 
-# Named without a file, a repo of chat and audio files is a chat model.
 _CHAT_WORK = "chat"
 
 
 def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> bool:
-    """Files of one repo can be different models: another one here may do what is asked now."""
     from core.inference import audio_cpp_files
     from core.inference.audio_cpp_models import (
         looks_like_audio_cpp,
@@ -13849,7 +13844,7 @@ def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> boo
         model = resolve(requested, network = False)
         if model is not None and workflow == _CHAT_WORK:
             return _chat_variant(model) is not None
-    except Exception:  # noqa: BLE001 - not readable from the cache: keep what is loaded
+    except Exception:  # noqa: BLE001
         return False
     if model is None:
         return False
@@ -14779,7 +14774,6 @@ async def _maybe_auto_switch_model(
         speech_type = None
         audio_target = target_id
         if variant and resolved is not None and looks_like_audio_cpp(target_id):
-            # Files of one repo can be different models, so the checks below read the chosen one.
             audio_target = f"{target_id}:{variant}"
         if require_speech and resolved is not None:
             speech_type = await asyncio.to_thread(
