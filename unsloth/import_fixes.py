@@ -1887,6 +1887,40 @@ def _without_left_out(value, schema):
     return value
 
 
+def _holds_null(value):
+    if isinstance(value, dict):
+        value = list(value.values())
+    return any(map(_holds_null, value)) if isinstance(value, list) else value is None
+
+
+def _refuses_null(schema):
+    if not isinstance(schema, dict) or schema.get("nullable") or schema.get("default", 0) is None:
+        return False
+    kinds, values = schema.get("type") or "null", schema.get("enum")
+    kinds = kinds if isinstance(kinds, list) else [kinds]
+    return "null" not in kinds and not (isinstance(values, list) and None in values)
+
+
+def _has_refused_null(value, schema):
+    """A null where the schema names another type, which only a dataset can have put there."""
+    schema = schema if isinstance(schema, dict) else {}
+    if any(schema.get(key) for key in ("$ref", "anyOf", "oneOf", "allOf")):
+        return False
+    if isinstance(value, dict):
+        properties, required = schema.get("properties"), schema.get("required")
+        properties = properties if isinstance(properties, dict) else {}
+        required = required if isinstance(required, list) else ()
+        return any(
+            key not in required and _refuses_null(properties.get(key))
+            if item is None
+            else _has_refused_null(item, properties.get(key))
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(_has_refused_null(item, schema.get("items")) for item in value)
+    return False
+
+
 def _function_and_properties(tool):
     function = tool.get("function", tool) if isinstance(tool, dict) else None
     function = function if isinstance(function, dict) else {}
@@ -1901,9 +1935,7 @@ def _without_dataset_nulls(conversations, tools):
 
     def convert(function):
         name, arguments = function.get("name"), function.get("arguments")
-        if not isinstance(arguments, dict) or all(
-            value is not None for value in arguments.values()
-        ):
+        if not isinstance(arguments, dict) or not _holds_null(arguments):
             return arguments
         if not schemas:
             for tool in tools:
@@ -1927,7 +1959,10 @@ def _without_dataset_nulls(conversations, tools):
             foreign = nulls & set().union(*declared.values())
         else:
             foreign = nulls - declared[name]
-        return _without_left_out(arguments, schema) if foreign else arguments
+        # A dataset with one tool has no foreign names; its declared types still tell.
+        if foreign or _has_refused_null(arguments, schema):
+            return _without_left_out(arguments, schema)
+        return arguments
 
     conversations = _with_arguments(conversations, convert)
     for tool in tools:
