@@ -493,6 +493,110 @@ def test_managed_account_saves_its_own_model_overrides(client, fresh_override_ca
     assert run_as(OWNER, studio_db.get_app_setting, MODEL_OVERRIDES_SETTING_KEY, None) is None
 
 
+def test_downgrade_recovery_restores_only_the_signed_in_accounts_runtime(
+    client, fresh_override_cache, monkeypatch
+):
+    from routes import llama_runtime_profiles as runtime_routes
+    from utils import openai_auto_switch_settings as switch_settings
+    from utils.prebuilt import runtime_qualification
+
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(runtime_routes, "named_launch_ready", lambda: True)
+    monkeypatch.setattr(runtime_routes.profiles, "get_named_runtime_key", lambda value: value)
+    monkeypatch.setattr(runtime_qualification, "require_profile", lambda *args, **kwargs: None)
+
+    endpoint = "/settings/openai-auto-switch/overrides"
+    model = "org/model:Q4_K_M"
+    sibling = "org/model:Q8_0"
+    accounts = (OWNER, ALICE, BOB)
+    runtimes = (
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+        "default",
+    )
+
+    def headers(account):
+        return {"x-test-account": account.username}
+
+    def snapshot(account):
+        response = client.get(endpoint, headers = headers(account))
+        assert response.status_code == 200, response.text
+        return response.json()["overrides"]
+
+    backups = {}
+    for account, runtime in zip(accounts, runtimes):
+        response = client.put(
+            endpoint,
+            headers = headers(account),
+            json = {
+                "model_id": model,
+                "custom_context_length": 4096,
+                "llama_runtime_id": runtime,
+            },
+        )
+        assert response.status_code == 200, response.text
+        response = client.put(
+            endpoint,
+            headers = headers(account),
+            json = {
+                "model_id": sibling,
+                "custom_context_length": 8192,
+                "llama_runtime_id": "default",
+            },
+        )
+        assert response.status_code == 200, response.text
+        backups[account.username] = snapshot(account)
+        assert backups[account.username][model]["llama_runtime_id"] == runtime
+
+    # An owner cannot obtain the other accounts' runtime choices in its GET.
+    assert snapshot(OWNER) == backups[OWNER.username]
+    assert client.get("/settings/openai-auto-switch", headers = headers(ALICE)).status_code == 403
+    assert (
+        client.put(
+            "/settings/openai-auto-switch",
+            headers = headers(BOB),
+            json = {"enabled": False},
+        ).status_code
+        == 403
+    )
+
+    # Simulate an old backend replacing just this model's row in each account.
+    for index, account in enumerate(accounts):
+        # A legacy UI's managed-account save still writes the explicit empty
+        # launch arguments that shadow an owner fallback. Preserve this and
+        # other legacy fields; simulate removal only of the new runtime field.
+        legacy_row = dict(backups[account.username][model])
+        del legacy_row["llama_runtime_id"]
+        legacy_row["custom_context_length"] = 16384 + index * 4096
+        run_as(
+            account,
+            studio_db.upsert_app_setting_map_entry,
+            switch_settings.MODEL_OVERRIDES_SETTING_KEY,
+            model,
+            legacy_row,
+        )
+    switch_settings._cache.clear()
+    expected = {account.username: snapshot(account) for account in accounts}
+    for account in accounts:
+        assert "llama_runtime_id" not in expected[account.username][model]
+        assert expected[account.username][sibling] == backups[account.username][sibling]
+
+    for account in accounts:
+        runtime = backups[account.username][model]["llama_runtime_id"]
+        before = expected[account.username][model]
+        response = client.put(
+            endpoint,
+            headers = headers(account),
+            json = {"model_id": model, **before, "llama_runtime_id": runtime},
+        )
+        assert response.status_code == 200, response.text
+        expected[account.username][model] = {**before, "llama_runtime_id": runtime}
+        # Recover one account without touching either of the other accounts,
+        # the sibling quantization or settings changed by the old backend.
+        for other in accounts:
+            assert snapshot(other) == expected[other.username]
+
+
 def test_managed_load_uses_its_own_override_then_the_owners(fresh_override_cache):
     from utils.openai_auto_switch_settings import resolve_override_for_load, set_model_override
 
@@ -1617,15 +1721,24 @@ def test_sidebar_sections_merge_concurrent_row_placements(
 
 def test_managed_runtime_preferences_respect_account_winning_row(client, fresh_override_cache):
     from utils.openai_auto_switch_settings import resolve_override_for_load, set_model_override
+
     runtime_id = "a29af7e7-9db3-4fdd-bd58-bfdb58d66c4e"
     model = "org/model:Q4_K_M"
     run_as(OWNER, set_model_override, model, llama_runtime_id = runtime_id)
     assert run_as(ALICE, resolve_override_for_load, model)[1]["llama_runtime_id"] == runtime_id
     run_as(ALICE, set_model_override, model, max_seq_length = 8192)
     assert "llama_runtime_id" not in run_as(ALICE, resolve_override_for_load, model)[1]
-    response = client.put("/settings/openai-auto-switch/overrides", json = {"model_id": model, "llama_runtime_id": "default"})
+    response = client.put(
+        "/settings/openai-auto-switch/overrides",
+        json = {"model_id": model, "llama_runtime_id": "default"},
+    )
     assert response.status_code == 200
     assert run_as(ALICE, resolve_override_for_load, model)[1]["llama_runtime_id"] == "default"
     assert run_as(BOB, resolve_override_for_load, model)[1]["llama_runtime_id"] == runtime_id
-    assert client.put("/settings/openai-auto-switch/overrides", json = {"model_id": model, "remove": True}).status_code == 200
+    assert (
+        client.put(
+            "/settings/openai-auto-switch/overrides", json = {"model_id": model, "remove": True}
+        ).status_code
+        == 200
+    )
     assert run_as(ALICE, resolve_override_for_load, model)[1]["llama_runtime_id"] == runtime_id

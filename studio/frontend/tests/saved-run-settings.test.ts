@@ -197,6 +197,110 @@ test("the quants that load with a set keep the picker's spelling", () => {
   ]);
 });
 
+test("recovering into an isolated Run Settings set preserves the other quant's set and pin", () => {
+  const runtime = "00000000-0000-4000-8000-000000000001";
+  const original = { ...config(8192), llamaRuntimeId: "default" };
+  const restoring = "Q4_K_M";
+  const sibling = "Q8_0";
+  assert.ok(saved.saveRunSettings(MODEL, "Shared", original));
+  for (const quant of [restoring, sibling]) {
+    assert.ok(saved.setSelectedRunSettings(MODEL, quant, "Shared"));
+    assert.ok(saved.setPinnedRunSettings(MODEL, quant, "Shared"));
+    assert.ok(perModel.savePerModelConfig(MODEL, quant, original));
+  }
+  assert.deepEqual(saved.quantsSelectingRunSettings(MODEL, "Shared").sort(), [
+    restoring,
+    sibling,
+  ]);
+  const siblingBefore = resolveInitialConfig(MODEL, sibling);
+  const sharedBefore = saved.findSavedRunSettings(
+    saved.listSavedRunSettings(MODEL),
+    "Shared",
+  );
+
+  // The editor can only name a new set from an edited Default. Back up
+  // the entire current configuration before the quant's remembered row
+  // is cleared by choosing Default.
+  const changedByOldVersion = {
+    ...config(16384),
+    llamaRuntimeId: undefined,
+    llamaExtraArgs: ["--threads", "6"],
+  };
+  assert.ok(perModel.savePerModelConfig(MODEL, restoring, changedByOldVersion));
+  const current = resolveInitialConfig(MODEL, restoring).config;
+  assert.ok(saved.setPinnedRunSettings(MODEL, restoring, null));
+  assert.ok(perModel.deletePerModelConfig(MODEL, restoring));
+  assert.ok(saved.setSelectedRunSettings(MODEL, restoring, null));
+  assert.equal(resolveInitialConfig(MODEL, restoring).remembered, false);
+  assert.deepEqual(saved.quantsSelectingRunSettings(MODEL, "Shared"), [
+    sibling,
+  ]);
+  const recovered = { ...current, llamaRuntimeId: runtime };
+  assert.ok(saved.saveRunSettings(MODEL, "Recovered Q4", recovered));
+  assert.ok(perModel.savePerModelConfig(MODEL, restoring, recovered));
+  assert.ok(saved.setSelectedRunSettings(MODEL, restoring, "Recovered Q4"));
+  assert.deepEqual(saved.quantsSelectingRunSettings(MODEL, "Recovered Q4"), [
+    restoring,
+  ]);
+  assert.ok(saved.setPinnedRunSettings(MODEL, restoring, "Recovered Q4"));
+
+  assert.equal(
+    resolveInitialConfig(MODEL, restoring).config.llamaRuntimeId,
+    runtime,
+  );
+  assert.equal(
+    resolveInitialConfig(MODEL, restoring).config.customContextLength,
+    16384,
+  );
+  assert.deepEqual(
+    resolveInitialConfig(MODEL, restoring).config.llamaExtraArgs,
+    ["--threads", "6"],
+  );
+  assert.equal(saved.getPinnedRunSettings(MODEL, restoring), "Recovered Q4");
+  assert.equal(saved.getSelectedRunSettings(MODEL, sibling), "Shared");
+  assert.equal(saved.getPinnedRunSettings(MODEL, sibling), "Shared");
+  assert.deepEqual(resolveInitialConfig(MODEL, sibling), siblingBefore);
+  assert.deepEqual(
+    saved.findSavedRunSettings(saved.listSavedRunSettings(MODEL), "Shared"),
+    sharedBefore,
+  );
+});
+
+test("isolating a shared quant that only needs explicit Default does not require a new set", () => {
+  const shared = {
+    ...config(8192),
+    llamaRuntimeId: "00000000-0000-4000-8000-000000000001",
+  };
+  assert.ok(saved.saveRunSettings(MODEL, "Shared", shared));
+  for (const quant of ["Q4_K_M", "Q8_0"]) {
+    assert.ok(saved.setSelectedRunSettings(MODEL, quant, "Shared"));
+    assert.ok(saved.setPinnedRunSettings(MODEL, quant, "Shared"));
+    assert.ok(perModel.savePerModelConfig(MODEL, quant, shared));
+  }
+  const siblingBefore = resolveInitialConfig(MODEL, "Q8_0");
+  assert.ok(saved.setPinnedRunSettings(MODEL, "Q4_K_M", null));
+  assert.ok(saved.setSelectedRunSettings(MODEL, "Q4_K_M", null));
+  const explicit = { ...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: "default" };
+  assert.ok(perModel.savePerModelConfig(MODEL, "Q4_K_M", explicit));
+  assert.equal(
+    saved.adoptRememberedRunSettings(MODEL, "Q4_K_M", explicit, "Model"),
+    null,
+  );
+  assert.equal(
+    resolveInitialConfig(MODEL, "Q4_K_M").config.llamaRuntimeId,
+    "default",
+  );
+  assert.equal(saved.getSelectedRunSettings(MODEL, "Q4_K_M"), null);
+  assert.equal(saved.getPinnedRunSettings(MODEL, "Q4_K_M"), null);
+  assert.deepEqual(
+    saved.listSavedRunSettings(MODEL).map((entry) => entry.name),
+    ["Shared"],
+  );
+  assert.deepEqual(saved.quantsSelectingRunSettings(MODEL, "Shared"), ["Q8_0"]);
+  assert.deepEqual(resolveInitialConfig(MODEL, "Q8_0"), siblingBefore);
+  assert.equal(saved.getPinnedRunSettings(MODEL, "Q8_0"), "Shared");
+});
+
 test("deleting a set moves every quant that loaded with it to Default", () => {
   saved.saveRunSettings(MODEL, "Long", config(32768));
   saved.setSelectedRunSettings(MODEL, "Q4_K_M", "Long");
@@ -546,7 +650,10 @@ test("while a set is pinned, picking or loading another uses it once", () => {
     /const setAlwaysLoad = [\s\S]*?const name = selectedSet \?\? customName;[\s\S]*?setPinnedRunSettings\(configId, target\.ggufVariant, name\)[\s\S]*?if \(selectedSet === null \|\| setUnsaved\) \{\s*if \(!handleSave\(name, message, name\)\)[\s\S]*?pickSet\(selectedSet, selectedSet\);/,
   );
   assert.match(page, /t\("modelConfigPage\.alwaysLoad\.full"\)/);
-  assert.equal(enText("modelConfigPage.alwaysLoad.full"), "Always load with these settings");
+  assert.equal(
+    enText("modelConfigPage.alwaysLoad.full"),
+    "Always load with these settings",
+  );
   assert.match(
     page,
     /<Checkbox\s+id=\{alwaysLoadId\}[\s\S]{0,1600}<\/label>\s*<p\s+id=\{saveStatusId\}[\s\S]{0,500}\{saveStatus\}\s*<\/p>\s*<\/div>/,
@@ -570,28 +677,65 @@ test("while a set is pinned, picking or loading another uses it once", () => {
 test("legacy saved sets explicitly replace known named choices without overwriting an unread row", async () => {
   const profile = "00000000-0000-4000-8000-000000000001";
   const oldSet = config(4096);
-  const named = {...config(8192), llamaRuntimeId: profile};
-  const unavailable = {...named, llamaRuntimeId: "unavailable"};
-  const applied = (current: typeof named, remembered: typeof named | undefined, read: boolean) =>
-    saved.applySavedSetRuntimeChoice(oldSet, current, remembered, read).llamaRuntimeId;
+  const named = { ...config(8192), llamaRuntimeId: profile };
+  const unavailable = { ...named, llamaRuntimeId: "unavailable" };
+  const applied = (
+    current: typeof named,
+    remembered: typeof named | undefined,
+    read: boolean,
+  ) =>
+    saved.applySavedSetRuntimeChoice(oldSet, current, remembered, read)
+      .llamaRuntimeId;
   assert.equal(applied(named, named, true), "default");
   assert.equal(applied(unavailable, unavailable, true), "default");
-  assert.equal(applied({...named, llamaRuntimeId: "default"}, named, true), "default");
+  assert.equal(
+    applied({ ...named, llamaRuntimeId: "default" }, named, true),
+    "default",
+  );
   assert.equal(applied(named, named, false), undefined);
-  assert.equal(saved.applySavedSetRuntimeChoice(oldSet, oldSet, oldSet, true).llamaRuntimeId, undefined);
-  assert.equal(saved.applySavedSetRuntimeChoice(named, oldSet, oldSet, false).llamaRuntimeId, profile);
-  const page = readFileSync(new URL("../src/features/model-picker/components/model-config-page.tsx", import.meta.url), "utf8");
-  assert.match(page, /const applyToPanel = [\s\S]*?applySavedSetRuntimeChoice\([\s\S]*?isExtraArgsHydratedForDraft\(draftKey\)/);
+  assert.equal(
+    saved.applySavedSetRuntimeChoice(oldSet, oldSet, oldSet, true)
+      .llamaRuntimeId,
+    undefined,
+  );
+  assert.equal(
+    saved.applySavedSetRuntimeChoice(named, oldSet, oldSet, false)
+      .llamaRuntimeId,
+    profile,
+  );
+  const page = readFileSync(
+    new URL(
+      "../src/features/model-picker/components/model-config-page.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    page,
+    /const applyToPanel = [\s\S]*?applySavedSetRuntimeChoice\([\s\S]*?isExtraArgsHydratedForDraft\(draftKey\)/,
+  );
 });
 
-
 test("hydrating an explicit Default-only override must not manufacture a custom set", () => {
-  const explicit = {...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: "default"};
+  const explicit = { ...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: "default" };
   assert.equal(perModel.savePerModelConfig(MODEL, "Q4_K_M", explicit), true);
-  assert.equal(saved.adoptRememberedRunSettings(MODEL, "Q4_K_M", explicit, "SmolLM"), null);
+  assert.equal(
+    saved.adoptRememberedRunSettings(MODEL, "Q4_K_M", explicit, "SmolLM"),
+    null,
+  );
   assert.equal(saved.getSelectedRunSettings(MODEL, "Q4_K_M"), null);
   assert.deepEqual(saved.listSavedRunSettings(MODEL), []);
-  assert.equal(resolveInitialConfig(MODEL, "Q4_K_M").config.llamaRuntimeId, "default");
-  assert.equal(saved.adoptRememberedRunSettings(MODEL, "Q8_0",
-    {...explicit, customContextLength: 16384}, "SmolLM"), "SmolLM custom settings");
+  assert.equal(
+    resolveInitialConfig(MODEL, "Q4_K_M").config.llamaRuntimeId,
+    "default",
+  );
+  assert.equal(
+    saved.adoptRememberedRunSettings(
+      MODEL,
+      "Q8_0",
+      { ...explicit, customContextLength: 16384 },
+      "SmolLM",
+    ),
+    "SmolLM custom settings",
+  );
 });
