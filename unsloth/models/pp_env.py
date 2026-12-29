@@ -635,14 +635,13 @@ def pp_save_adapter(
 
 
 def pp_push_adapter(model, push, options):
-    """Collective: an upload of the LoRA collects only the LoRA, not the whole model on every card; rank 0 uploads."""
+    """Collective: every rank calls it; agreeing the folder keeps a rank without room from hanging the gather."""
     import tempfile
 
     from . import tp_replica
     from .tp_native import _agree_write
 
     stage = _stage_of(model)
-    # Agreed: a rank without room for its folder would leave the others waiting in the gather.
     with _agree_write(tempfile.TemporaryDirectory) as directory:
         pp_save_adapter(model, (directory,), options)
         stage._saved_adapter = directory
@@ -654,7 +653,6 @@ def pp_push_adapter(model, push, options):
 
 
 def pp_copy_saved_adapter(model, directory):
-    """True: `directory` got the adapter that pp_push_adapter has just collected."""
     saved = getattr(_stage_of(model), "_saved_adapter", None)
     if saved is None:
         return False

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""push_to_hub of a LoRA split by pipeline parallel: only the LoRA is collected, and rank 0 alone uploads."""
-
 import contextlib
 import io
 import multiprocessing
@@ -27,7 +25,6 @@ _OPTIONS = dict(token = "x", private = True, revision = "branch", commit_message
 
 
 def _stub_the_hub(set_attribute = setattr):
-    """Every upload is recorded instead of sent, or fails while `broken` holds a reason."""
     import peft
     import unsloth.save as unsloth_save
     from huggingface_hub import HfApi
@@ -133,9 +130,7 @@ def _case(rank, world, tmp):
     later = os.path.join(tmp, "later")
     said = io.StringIO()
     with contextlib.redirect_stdout(said):
-        model.save_pretrained(
-            later, push_to_hub = True
-        )  # collected again, not the copy of the upload
+        model.save_pretrained(later, push_to_hub = True)
     torch.distributed.barrier()
     return {
         **out,
