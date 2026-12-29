@@ -3991,6 +3991,18 @@ def _unsloth_grpo_completion_limit(trainer):
 def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad):
     """Stop-string endings lack EOS but are not truncated; vLLM also caps prompt + completion at max_model_len."""
     _, limit = _unsloth_grpo_completion_limit(trainer)
+    # Native generate can exhaust its time budget before its token budget. Without
+    # stop strings, a short non-EOS result is then truncated, not a normal stop.
+    generation = getattr(trainer, "generation_config", None)
+    timed = (
+        getattr(generation, "max_time", None) is not None
+        and not getattr(generation, "stop_strings", None)
+        and not getattr(trainer, "use_vllm", False)
+        and not getattr(trainer, "use_transformers_continuous_batching", False)
+        and not getattr(trainer, "use_transformers_paged", False)
+        and getattr(trainer, "rollout_func", None) is None
+        and not getattr(trainer, "tools", None)
+    )
     max_model_len = None
     if getattr(trainer, "use_vllm", False):
         llm = getattr(trainer, "llm", None)
@@ -4053,7 +4065,7 @@ def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad)
             is_truncated.append(False)
         elif ids[-1] in eos_and_pad:
             is_truncated.append(False)
-        elif limit is None or len(ids) >= limit:
+        elif timed or limit is None or len(ids) >= limit:
             is_truncated.append(True)
         else:
             is_truncated.append(
