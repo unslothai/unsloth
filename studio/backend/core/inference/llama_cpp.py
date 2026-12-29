@@ -13869,7 +13869,31 @@ _QWEN4_SEVERAL_CHATS_MEASURED = frozenset(
 _QWEN4_SEVERAL_CHATS_MEASURED_LINUX = frozenset(
     {(2, "draft-mtp", "f16"), (4, "draft-mtp", "f16"), (4, "draft-dflash", "q8_0")}
 )
-_QWEN4_SEVERAL_CHATS_CARD_MIB = (30 * 1024, 34 * 1024)
+# Platform and compute capability: quant, total MiB of the card, launches.
+_QWEN4_SEVERAL_CHATS_CARDS = {
+    ("win32", 120): ("35b-a3b-ud-q4_k_xl", 30 * 1024, 34 * 1024, _QWEN4_SEVERAL_CHATS_MEASURED),
+    ("linux", 120): (
+        "35b-a3b-ud-q4_k_xl",
+        30 * 1024,
+        34 * 1024,
+        _QWEN4_SEVERAL_CHATS_MEASURED_LINUX,
+    ),
+    # RTX 4090 (24,564 MiB): 1024 took 128 to 198 MiB more than 512; 386 MiB or more stayed free. An L4 has the same
+    # compute capability, 23,034 MiB and no run.
+    ("linux", 89): (
+        "35b-a3b-ud-iq3_xxs",
+        24000,
+        25 * 1024,
+        frozenset(
+            {
+                (2, "draft-mtp", "f16"),
+                (2, "draft-mtp", "f16", "projector on the CPU"),
+                (4, "draft-mtp", "f16"),
+                (4, "draft-dflash", "q8_0"),
+            }
+        ),
+    ),
+}
 _QSA_ALLFIT_LIMIT_ENV = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
 _QSA_ALLFIT_LIMIT_SWITCH = "UNSLOTH_QSA_ALLFIT_LIMIT"
 # Unified memory the raise leaves unused inside a Mac's budget.
@@ -39378,24 +39402,21 @@ class LlamaCppBackend:
         model: Optional[str],
         card: int,
         total_mib: Optional[float],
-        launch: tuple[int, str, str],
+        launch: tuple,
     ) -> bool:
-        low, high = _QWEN4_SEVERAL_CHATS_CARD_MIB
+        if sys.platform == "linux" and _is_wsl():
+            return False
+        quant, low, high, launches = _QWEN4_SEVERAL_CHATS_CARDS.get(
+            (sys.platform, self._single_cuda_gpu_sm(card)), ("", 1, 0, ())
+        )
         return (
-            launch
-            in (
-                _QWEN4_SEVERAL_CHATS_MEASURED
-                if sys.platform == "win32"
-                else _QWEN4_SEVERAL_CHATS_MEASURED_LINUX
-            )
-            and (sys.platform == "win32" or sys.platform.startswith("linux") and not _is_wsl())
+            launch in launches
             and low <= (total_mib or 0) <= high
-            and "35b-a3b-ud-q4_k_xl" in os.path.basename(model or "").lower()
+            and quant in os.path.basename(model or "").lower()
             and _moe_switch(_QSA_ALLFIT_LIMIT_SWITCH) != "off"
             and os.environ.get(_QSA_ALLFIT_LIMIT_ENV, "64") == "64"
             and _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _QSA_ALLFIT_LIMIT_ENV)
             and self._mtp_draft_gpu_backend(binary) == "cuda"
-            and self._single_cuda_gpu_sm(card) == 120
         )
 
     def _qwen4_wide_prompt_credit_bytes(
@@ -57374,7 +57395,7 @@ class LlamaCppBackend:
                             and _res_arch == "qwen4exp"
                             and _res_n == 1
                             and _mtp_will_engage
-                            and mmproj_size
+                            and (mmproj_size or _mmproj_cpu_pinned)
                             and not _res_by_opt_in
                             and not explicit_ctx
                             and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
@@ -57405,6 +57426,7 @@ class LlamaCppBackend:
                                     int(n_parallel or 1),
                                     "draft-mtp" if _engaged_is_mtp else f"draft-{_mtp_effective}",
                                     (_scratch_cache_type_kv or "f16").lower(),
+                                    *(() if mmproj_size else ("projector on the CPU",)),
                                 ),
                             )
                         )
