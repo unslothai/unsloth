@@ -862,6 +862,12 @@ def test_numeric_match_does_not_grade_a_base_n_answer_by_its_base(mode):
     # Other digits in the same base used to score 1, because only the base was compared.
     wrong = ["4211_{5}", "304_5", "1_6", "8", "41_9", "1234_8"]
     assert _score(spec, wrong, answers) == [0] * 6
+    assert _score(spec, ["2516_7", "2516_{ 7 }", "3_7 = 2516", "3_7 = 2516_8"], ["2516_8"] * 4) == [
+        0,
+        0,
+        1,
+        1,
+    ]
     # The question names the base, so leaving the subscript out is still right.
     assert (
         _score(spec, ["4210", "204_{5}", "= 2516_{ 8 }$."], ["4210_{5}", "204_5", "2516_8"])
