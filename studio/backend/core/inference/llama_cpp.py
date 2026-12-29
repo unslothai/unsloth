@@ -23125,8 +23125,43 @@ _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
 # CUDA pins the experts where they fit beside the prompt cache the plan gives, not only beside llama-server's 8 GB
 # default. "on": every MoE and Windows, "0": the 8 GB are set aside again.
 _MOE_PIN_SIZED_CACHE_ENV = "UNSLOTH_MOE_PIN_SIZED_CACHE"
+# Windows: a plan must fit the commit limit (RAM plus page file, with its growth). "0": by RAM alone.
+_WINDOWS_COMMIT_PLAN_ENV = "UNSLOTH_WINDOWS_COMMIT_PLAN"
 # Smallest prompt cache such a pin keeps; with less the experts stay memory-mapped.
 _MOE_PIN_SIZED_CACHE_MIN_MIB = 1024
+
+
+# llama-server's commit on Windows beside the card and the projector: 1.2-1.3 GB, plus 0.1-0.8 GB of host compute buffers
+# (Qwen4, Inkling 2, Gemma 4, RTX 5090).
+_WINDOWS_SERVER_COMMIT_MIB = 1920
+# llama.cpp without this reserves scheduler memory that it never touches, more with an expert cache. Measured on an
+# RTX 5090 with Qwen4 and two releases: 0.7 GB without the cache, 3.8 GB with it.
+_SCHED_FIT_CONTEXT_ENV = "GGML_SCHED_FIT_CONTEXT"
+_WINDOWS_SCHED_COMMIT_MIB = 768
+_WINDOWS_SCHED_CACHE_COMMIT_MIB = 3840
+
+
+def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None) -> bool:
+    return sys.platform == "win32" and _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) != "off"
+
+
+def _llama_cpp_fits_sched_commit(binary: Optional[str]) -> bool:
+    try:
+        return bool(binary) and _lib_reads_env(
+            _llama_lib_dir(binary), _GGML_BASE_LIB_GLOBS, _SCHED_FIT_CONTEXT_ENV
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def _commit_cache_ram_mib(room_mib: int) -> int:
+    """Prompt cache for ``room_mib`` of commit beside _HOST_RAM_HEADROOM_MIB. With little room it keeps up to
+    _MOE_PIN_SIZED_CACHE_MIN_MIB as long as half of that headroom stays free."""
+    room = max(
+        int(room_mib),
+        min(_MOE_PIN_SIZED_CACHE_MIN_MIB, int(room_mib) + _HOST_RAM_HEADROOM_MIB // 2),
+    )
+    return room if room >= _CACHE_RAM_MIN_USEFUL_MIB else 0
 
 
 def _moe_pin_sized_cache_on(
@@ -36621,6 +36656,95 @@ class LlamaCppBackend:
         growth = pagefile.growth_mib if pagefile is not None else 0
         return int(headroom) + int(growth) - self._other_sized_cache_mib()
 
+    # What a load puts on the cards as far as they hold it.
+    _COMMIT_CARD_TERMS = (
+        "model_size",
+        "kv_cache_bytes",
+        "mtp_bytes",
+        "compute_buffer_flat",
+        "compute_buffer_ctx",
+        "pipeline_overhead_bytes",
+    )
+
+    @staticmethod
+    def _fit_vram_bytes(fit_kwargs: Mapping[str, Any]) -> int:
+        """Free VRAM the planned load may use: the pinned cards, each less its fit margin. A card row capped at
+        the free commit gets its gap back, because the margin keeps that gap free too."""
+        pinned = fit_kwargs.get("gpu_indices")
+        margin = fit_kwargs.get("fit_margin_mib") or 0.0
+        gaps = (
+            {}
+            if fit_kwargs.get("is_vulkan_backend")
+            else LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB
+        )
+        return (
+            int(
+                sum(
+                    max(
+                        0,
+                        min(row[1], row[1] + gaps.get(row[0], 0) - _margin_mib_for(margin, row[0])),
+                    )
+                    for row in fit_kwargs.get("gpus") or ()
+                    if pinned is None or row[0] in pinned
+                )
+            )
+            * 1024
+            * 1024
+        )
+
+    def _windows_sched_commit_mib(self, moe_cache: bool) -> int:
+        if getattr(self, "_sched_commit_fits", False):
+            return 0
+        return _WINDOWS_SCHED_CACHE_COMMIT_MIB if moe_cache else _WINDOWS_SCHED_COMMIT_MIB
+
+    def _windows_commit_spare_mib(
+        self,
+        fit_kwargs: Mapping[str, Any],
+        *,
+        expert_extra_bytes: int = 0,
+        mapped: bool = False,
+        file_backed_bytes: int = 0,
+        moe_cache: bool = False,
+    ) -> Optional[int]:
+        """Commit (MiB) left beside a planned load, before the server and its prompt cache grow. None when it
+        does not limit the plan: off Windows, unread, switched off, or an iGPU that shares host RAM.
+
+        WDDM backs GPU memory with commit, so an unmapped load costs its whole footprint, plus the experts an
+        expert cache keeps in RAM although they also fit the card (``expert_extra_bytes``). A ``mapped`` load
+        costs what the cards hold and its private host bytes; ``file_backed_bytes`` of ``host_only_bytes``
+        stay in the file."""
+        if not _windows_commit_plan_on(fit_kwargs.get("env")):
+            return None
+        room = self._windows_commit_room_mib()
+        rows = list(fit_kwargs.get("gpus") or ())
+        if room is None or not fit_kwargs.get("model_size"):
+            return None
+        # The page file does not grow at once and shares its drive, so only half of its growth is room.
+        pagefile = _windows_pagefile_state()
+        room -= pagefile.growth_mib // 2 if pagefile is not None else 0
+        if self._unified_pool_gpu_ids(
+            rows,
+            gpu_indices = fit_kwargs.get("gpu_indices"),
+            shared_gpu_ids = fit_kwargs.get("shared_gpu_ids") or (),
+            is_vulkan_backend = bool(fit_kwargs.get("is_vulkan_backend")),
+        ):
+            return None
+
+        def size(*keys: str) -> int:
+            return sum(max(0, int(fit_kwargs.get(key) or 0)) for key in keys)
+
+        host = size("host_only_bytes", "mmproj_pinned_bytes")
+        need = size(*self._COMMIT_CARD_TERMS) - size("lazy_read_bytes")
+        if mapped:
+            need = min(need, self._fit_vram_bytes(fit_kwargs))
+            host = max(0, host - max(0, int(file_backed_bytes)))
+        need += host + max(0, int(expert_extra_bytes))
+        # The server's own part beyond what its growth counts.
+        room -= _WINDOWS_SERVER_COMMIT_MIB - _LLAMA_SERVER_HOST_MIB
+        room -= self._windows_sched_commit_mib(moe_cache)
+        room -= _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(getattr(self, "_architecture", None) or "", 0)
+        return room - _HOST_RAM_HEADROOM_MIB - -(-need // (1024 * 1024))
+
     def _host_commit_budget_mib(
         self,
         cmd: Sequence[str],
@@ -37018,7 +37142,43 @@ class LlamaCppBackend:
         announce: bool = True,
     ) -> bool:
         """Whether --load-mode none survives post-load growth; a GPU build's pinned host weights cannot be paged out."""
+        # Windows: the load and its growth must also fit the commit limit (`_commit_growth_bytes`: with the smallest
+        # prompt cache; `_commit_extra_bytes`: experts an expert cache keeps in RAM although the card holds them).
+        fit_kwargs = dict(fit_kwargs)
+        commit_growth_bytes = fit_kwargs.pop("_commit_growth_bytes", None)
+        commit_extra_bytes = fit_kwargs.pop("_commit_extra_bytes", None)
         avail_extra = max(0, int(fit_kwargs.get("_avail_host_expert_extra", 0) or 0))
+        cached = commit_extra_bytes is not None or "_avail_host_expert_extra" in fit_kwargs
+        spare = (
+            self._windows_commit_spare_mib(
+                fit_kwargs,
+                expert_extra_bytes = avail_extra
+                if commit_extra_bytes is None
+                else commit_extra_bytes,
+                moe_cache = cached,
+            )
+            if cached
+            or sum(max(0, int(fit_kwargs.get(key) or 0)) for key in self._COMMIT_CARD_TERMS)
+            > self._fit_vram_bytes(fit_kwargs)
+            else None
+        )
+        growth = growth_bytes if commit_growth_bytes is None else commit_growth_bytes
+        # Half of the commit held back for other programs counts as room, as for the smallest prompt cache.
+        if spare is not None and (spare + _HOST_RAM_HEADROOM_MIB // 2) * 1024 * 1024 < growth:
+            # Only this check refuses it: the launch without it would not be memory-mapped.
+            _no_check = {**(fit_kwargs.get("env") or os.environ), _WINDOWS_COMMIT_PLAN_ENV: "0"}
+            if LlamaCppBackend._pinned_load_mode_keeps(
+                self, {**fit_kwargs, "env": _no_check}, growth_bytes, announce = False
+            ):
+                self._commit_refused_pin = True
+            if announce:
+                logger.info(
+                    "Load mode: keeping mmap; the load and the %.1f GB llama-server grows into need "
+                    "%.1f GB more than the commit limit (RAM plus page file) has free.",
+                    growth / (1024**3),
+                    growth / (1024**3) - (spare + _HOST_RAM_HEADROOM_MIB // 2) / 1024,
+                )
+            return False
         base_kwargs = (
             {k: v for k, v in fit_kwargs.items() if k != "_avail_host_expert_extra"}
             if "_avail_host_expert_extra" in fit_kwargs
@@ -37317,7 +37477,9 @@ class LlamaCppBackend:
         headroom_mib: Optional[int],
         *,
         advise: bool = True,
+        growth_mib: int = 0,
     ) -> Optional[str]:
+        """``growth_mib``: prompt cache the server may still fill. The advice names what is missing, not what is held."""
         if headroom_mib is None or untouched_mib < _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB:
             return None
         if headroom_mib >= _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB:
@@ -37329,13 +37491,14 @@ class LlamaCppBackend:
                 f"it never uses in RAM, and {headroom_mib / 1024:.1f} GiB of commit is left on "
                 f"this system."
             )
+        short_mib = _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB + max(0, growth_mib) - headroom_mib
         return (
             f"On Windows the GPU driver reserves system commit for the model's GPU memory: "
             f"llama-server holds about {held_gib:.1f} GiB of commit it never uses in RAM, and "
             f"only {headroom_mib / 1024:.1f} GiB of commit is left on this system. Studio cannot "
             f"release it, and when the commit limit runs out other apps can fail to start or "
             f"crash. Let Windows manage the page file size, or raise it by at least "
-            f"{math.ceil(held_gib)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
+            f"{math.ceil(short_mib / 1024)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
 
     @staticmethod
@@ -37472,14 +37635,22 @@ class LlamaCppBackend:
         return LlamaCppBackend._gpu_commit_headroom_message(*measured, advise = advise)
 
     def _settle_gpu_commit_notices(
-        self, prelaunch: Optional[str], pid: Optional[int], binary: Optional[str]
+        self,
+        prelaunch: Optional[str],
+        pid: Optional[int],
+        binary: Optional[str],
+        cmd: Sequence[str] = (),
     ) -> None:
         """Measurement wins: amend a standing pre-launch warning, withdraw it when cleared."""
         standing = bool(prelaunch) and prelaunch in (self._last_load_warning or "")
         measured = self._windows_gpu_commit_measurement(pid, binary)
         if measured is None:
             return
-        notice = self._gpu_commit_headroom_message(*measured, advise = not standing)
+        cache_ram = _extra_args_device(cmd, _CACHE_RAM_FLAGS) if cmd else "0"
+        growth_mib = int(cache_ram) if (cache_ram or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
+        notice = self._gpu_commit_headroom_message(
+            *measured, advise = not standing, growth_mib = growth_mib
+        )
         if standing and not notice and measured[1] is not None:
             self._withdraw_load_warning_note(prelaunch)
             logger.info(
@@ -37490,11 +37661,16 @@ class LlamaCppBackend:
             )
             return
         if notice:
+            logger.warning(notice)
+            # The load works, so no advice: only that the next program that asks for memory may fail.
+            left = (
+                f"Windows has only {measured[1] / 1024:.1f} GB of memory left to promise "
+                "(RAM plus page file), so other programs may fail to start."
+            )
             if self._last_load_warning:
-                logger.warning(notice)
-                self._amend_load_warning(" " + notice)
+                self._amend_load_warning(" " + left)
             else:
-                self._record_load_warning(notice)
+                self._record_load_warning(left)
 
     def _withdraw_load_warning_note(self, note: Optional[str]) -> None:
         if note and note == getattr(self, "_prelaunch_load_notice", None):
@@ -38858,6 +39034,8 @@ class LlamaCppBackend:
         commit_mib = self._windows_commit_room_mib()
         if commit_mib is not None:
             commit_mib -= gpu_free_mib + (ckpt_bytes + pinned) // 1024**2
+            if _windows_commit_plan_on(env):
+                commit_mib -= self._windows_sched_commit_mib(True)
         return self._rocm_expert_copy_fits(
             need,
             expert_bytes,
@@ -44908,6 +45086,17 @@ class LlamaCppBackend:
     )
 
     @staticmethod
+    def _windows_page_file_advice(output: str, commit_low_mib: Optional[int]) -> str:
+        """Names what was missing: the allocation that failed and 1 GiB for other programs, less what was free."""
+        advice = LlamaCppBackend._WINDOWS_VIRTUAL_MEMORY_ADVICE
+        failed_mib = _failed_alloc_mib(output)
+        if commit_low_mib is None or not failed_mib:
+            return advice
+        short_mib = failed_mib + _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB - max(0, commit_low_mib)
+        size = f"at least {max(1, math.ceil(short_mib / 1024))} GB larger"
+        return advice.replace("make it larger", f"make it {size}")
+
+    @staticmethod
     def _windows_ran_out_of_commit(
         output: str, returncode: Optional[int], commit_low_mib: Optional[int]
     ) -> bool:
@@ -45121,7 +45310,7 @@ class LlamaCppBackend:
         if LlamaCppBackend._windows_ran_out_of_commit(scan_tail, returncode, commit_low_mib):
             return LlamaCppBackend._with_startup_diagnostics(
                 "Windows ran out of virtual memory while loading the model. "
-                + LlamaCppBackend._WINDOWS_VIRTUAL_MEMORY_ADVICE,
+                + LlamaCppBackend._windows_page_file_advice(scan_tail, commit_low_mib),
                 output,
                 log_path,
                 secrets,
@@ -45401,7 +45590,7 @@ class LlamaCppBackend:
             return LlamaCppBackend._with_startup_diagnostics(
                 f"llama-server stopped with only {max(0, commit_low_mib) / 1024:.1f} GB of virtual "
                 "memory free, so Windows probably ran out of it. "
-                f"{LlamaCppBackend._WINDOWS_VIRTUAL_MEMORY_ADVICE} "
+                f"{LlamaCppBackend._windows_page_file_advice(scan_tail, commit_low_mib)} "
                 "If that does not help, check that the GGUF file is valid.",
                 output,
                 log_path,
@@ -50094,6 +50283,9 @@ class LlamaCppBackend:
                 _lent_share: Optional[float] = None
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
+                _mapped_commit_spare = None  # Windows commit beside a memory-mapped load
+                self._commit_refused_pin = False
+                self._sched_commit_fits = _llama_cpp_fits_sched_commit(binary)
                 _moe_cache_lazy_table = False
                 # Host bytes needed when the cache guard refused the cache for RAM (else None).
                 _moe_cache_refused_need: Optional[int] = None
@@ -60064,7 +60256,19 @@ class LlamaCppBackend:
                             + _ckpt_host_bytes,
                         )
                         if not self._pinned_load_mode_keeps(
-                            _fit_load_mode_kwargs, _plain_pin_growth
+                            {
+                                **_fit_load_mode_kwargs,
+                                # Short of commit, the prompt cache is lowered below before the pin goes.
+                                "_commit_growth_bytes": self._llama_server_growth_bytes(
+                                    _MOE_PIN_SIZED_CACHE_MIN_MIB * 1024 * 1024
+                                    if cache_ram is None
+                                    else _growth_cache,
+                                    _fit_load_mode_kwargs["kv_cache_bytes"]
+                                    + _fit_load_mode_kwargs["mtp_bytes"]
+                                    + _ckpt_host_bytes,
+                                ),
+                            },
+                            _plain_pin_growth,
                         ):
                             _fit_load_mode = None
                             _pin_refused = True
@@ -60382,6 +60586,9 @@ class LlamaCppBackend:
                                     )
                                     # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
+                                    "_commit_extra_bytes": max(
+                                        0, _moe_expert_bytes - _moe_host_expert_bytes
+                                    ),
                                 },
                                 _cache_growth_floor + spare_bytes,
                                 announce = False,
@@ -61180,6 +61387,45 @@ class LlamaCppBackend:
                                 + _cache_fit["mtp_bytes"]
                                 + _ckpt_host_bytes,
                             )
+                        _unmapped = _fit_load_mode == self._FIT_LOAD_MODE
+                        _commit_spare = (
+                            None
+                            if _size_win_full_cache
+                            else self._windows_commit_spare_mib(
+                                _cache_fit,
+                                # The cache keeps in RAM what it also holds on the card.
+                                expert_extra_bytes = max(
+                                    0, _moe_expert_bytes - _moe_host_expert_bytes
+                                )
+                                if _unmapped and _moe_cache_candidate and _moe_cache_ram_ok
+                                else 0,
+                                mapped = not _unmapped,
+                                file_backed_bytes = _resident_inputs
+                                + int(_moe_table_bytes * (1 + _LAZY_RESIDENT_MARGIN_FRAC)),
+                                moe_cache = _moe_cache_candidate and _moe_cache_ram_ok,
+                            )
+                        )
+                        if not _unmapped:
+                            _mapped_commit_spare = _commit_spare
+                        if _commit_spare is not None:
+                            _wanted = (
+                                _LLAMA_CACHE_RAM_DEFAULT_MIB
+                                if _planned_cache_ram is None
+                                else _planned_cache_ram
+                            )
+                            _commit_cap = _commit_cache_ram_mib(
+                                _commit_spare - _LLAMA_SERVER_HOST_MIB
+                            )
+                            if _commit_cap < _wanted:
+                                _planned_cache_ram = _commit_cap
+                                logger.info(
+                                    "Prompt cache: --cache-ram %d -> %d MiB; the Windows commit limit "
+                                    "(RAM plus page file) holds no more beside this load (%s=0 keeps %d).",
+                                    _wanted,
+                                    _commit_cap,
+                                    _WINDOWS_COMMIT_PLAN_ENV,
+                                    _wanted,
+                                )
                         if (
                             _fit_load_mode == self._FIT_LOAD_MODE
                             and _moe_cache_candidate
@@ -64154,7 +64400,7 @@ class LlamaCppBackend:
                 kv_cache_unified = _kv_unified_from_args(cmd)
 
                 env = self._llama_server_env_for_binary(binary)
-                _moe_cache_reuploads = False
+                _moe_cache_reuploads = _cuda_lookup_off = False
                 if self._moe_cache_flags and (_moe_cache_on_mmap_rocm or _moe_cache_copy_cuda):
                     _mapped_peak = self._host_peak_estimate_bytes
                     _copy_peak: Optional[int] = None
@@ -64180,6 +64426,12 @@ class LlamaCppBackend:
                             draft_bytes = _rocm_copy_draft
                             + max(0, int(_sidecar_fit_reserve_mib or 0)) * 1024 * 1024,
                         )
+                        if (
+                            _copy_commit is not None
+                            and _moe_cache_copy_cuda
+                            and _windows_commit_plan_on(env)
+                        ):
+                            _copy_commit -= self._windows_sched_commit_mib(True)
                         # Not on CUDA: decode stayed fast there with the table read from the file.
                         _copy_table = (
                             0 if _moe_cache_copy_cuda else _rocm_copy_table_bytes(_rocm_cache_fit)
@@ -64399,6 +64651,74 @@ class LlamaCppBackend:
                             )
                             cmd[cmd.index("--preempt-ram") + 1] = str(_parking_left)
                             self._preempt_ram_studio = _parking_left or None
+                if (
+                    _mapped_commit_spare is not None
+                    and self._moe_cache_flags
+                    and self._moe_cache_flags[0] in cmd
+                    and _cuda_pins_mapped_experts()
+                    and not is_vulkan_backend
+                    and not _moe_on_rocm
+                    and _CUDA_REGISTER_HOST_ENV not in env
+                    # Device lookups lock every expert; their commit was checked above.
+                    and (
+                        not _moe_cache_copy_cuda
+                        or _cuda_lookup_off
+                        or env.get(_MOE_CACHE_DEVICE_ENV) == "0"
+                    )
+                ):
+                    # llama.cpp page-locks mapped experts for faster uploads, and Windows charges locked pages to commit.
+                    _pin_mib = _cuda_expert_pin_bytes(
+                        _moe_expert_bytes,
+                        self._host_memory_capacity_mib(),
+                        self._host_ram_budget_mib() or 0,
+                    ) // (1024 * 1024)
+                    _pin_cram = int(
+                        _extra_args_device(cmd, _CACHE_RAM_FLAGS) or _LLAMA_CACHE_RAM_DEFAULT_MIB
+                    )
+                    _pin_cram_room = _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB - _pin_mib
+                    if _pin_cram_room < _MOE_PIN_SIZED_CACHE_MIN_MIB:
+                        # A load that is mapped without this check too, and still fits before its checkpoints fill,
+                        # keeps its lock and its speed.
+                        _pin_cram_room = (
+                            _commit_cache_ram_mib(_pin_cram_room)
+                            if not self._commit_refused_pin
+                            and _pin_cram_room
+                            >= -_HOST_RAM_HEADROOM_MIB - _ckpt_host_bytes // (1024 * 1024)
+                            else -1
+                        )
+                    if _pin_cram <= _pin_cram_room:
+                        pass
+                    elif _pin_cram_room >= 0 and self._sized_cache_ram_flags[:1] == ["--cache-ram"]:
+                        # Without the lock prompts read at half the speed (Qwen4, RTX 5090): the prompt cache goes first.
+                        cmd[cmd.index("--cache-ram") + 1] = str(_pin_cram_room)
+                        self._sized_cache_ram_flags = ["--cache-ram", str(_pin_cram_room)]
+                        logger.info(
+                            "Prompt cache: --cache-ram %d -> %d MiB, so that the Windows commit limit (RAM plus "
+                            "page file) holds the %d MiB of experts that llama.cpp page-locks (%s=0 keeps %d).",
+                            _pin_cram,
+                            _pin_cram_room,
+                            _pin_mib,
+                            _WINDOWS_COMMIT_PLAN_ENV,
+                            _pin_cram,
+                        )
+                    else:
+                        env[_CUDA_REGISTER_HOST_ENV] = "0"
+                        # Lookups on the GPU lock the experts of their layers all the same (4 layers of Inkling 2: 4.1 GB).
+                        env.setdefault(_MOE_CACHE_DEVICE_ENV, "0")
+                        logger.info(
+                            "MoE cache: launching with %s=0; page-locking %d MiB of memory-mapped experts beside a "
+                            "%d MiB prompt cache does not fit the Windows commit limit (RAM plus page file).",
+                            _CUDA_REGISTER_HOST_ENV,
+                            _pin_mib,
+                            _pin_cram,
+                        )
+                        if (
+                            _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB
+                            < -_HOST_RAM_HEADROOM_MIB - _ckpt_host_bytes // (1024 * 1024)
+                        ):
+                            # The scheduler memory of an expert cache alone would pass the limit.
+                            cmd = self._drop_moe_cache(cmd, "Windows commit limit")
+                            self._moe_cache_flags = []
                 # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
                 _plain_window = bool(
                     _qwen4_plain_window_enabled(os.environ)
@@ -65508,12 +65828,8 @@ class LlamaCppBackend:
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
                 if _gpu_commit_prelaunch:
-                    self._prelaunch_load_notice = _gpu_commit_prelaunch
-                    if self._last_load_warning:
-                        logger.warning(_gpu_commit_prelaunch)
-                        self._amend_load_warning(" " + _gpu_commit_prelaunch)
-                    else:
-                        self._record_load_warning(_gpu_commit_prelaunch)
+                    # Only a load that failed asks for a larger page file; this one may well work.
+                    logger.warning(_gpu_commit_prelaunch)
 
                 # Captured before any text-only fallback strips it from cmd.
                 launched_with_mmproj = "--mmproj" in cmd
@@ -69319,7 +69635,10 @@ class LlamaCppBackend:
                     )
                 elif not intent.cpu_fallback:
                     self._settle_gpu_commit_notices(
-                        _gpu_commit_prelaunch, getattr(self._process, "pid", None), binary
+                        _gpu_commit_prelaunch,
+                        getattr(self._process, "pid", None),
+                        binary,
+                        _last_spawn_cmd or cmd,
                     )
                 if not _load_cancelled():
                     self._warm_moe_cache(
@@ -82079,6 +82398,7 @@ _binary_scan.register(
     ),
 )
 _binary_scan.register(("libggml-base.so*",), _env_marker("GGML_ALLOC_CHECK_CHUNKS"))
+_binary_scan.register(_GGML_BASE_LIB_GLOBS, _env_marker(_SCHED_FIT_CONTEXT_ENV))
 _binary_scan.register(
     (*_LLAMA_COMMON_LIB_GLOBS, "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
     *_preempt.PREEMPT_RAM_MARKERS,
