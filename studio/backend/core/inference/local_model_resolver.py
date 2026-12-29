@@ -956,6 +956,18 @@ def _sibling_revision_entries(raw_id: str, loader_id: str):
             yield sibling.name, entry
 
 
+def snapshot_holding_quant(snapshots, quant: str) -> Optional[tuple[str, str]]:
+    """The first snapshot folder with a complete copy of quant, and the quant as spelled there."""
+    from types import SimpleNamespace
+
+    for snapshot in snapshots:
+        entry = _local_gguf_entry(snapshot, SimpleNamespace(path = snapshot), exact_snapshot = True)
+        for variant in entry.variants if entry is not None else ():
+            if variant.casefold() == quant.casefold():
+                return entry.load_path, variant
+    return None
+
+
 def note_downloaded(repo_id: Optional[str]) -> None:
     if not repo_id:
         return

@@ -3916,22 +3916,72 @@ def test_repo_level_request_reloads_resident_snapshot_without_companion_roots(
     assert tuple(map(Path, backend._openai_gguf_companion_roots)) == (old, newer)
 
 
-@pytest.mark.parametrize("requested", ["org/Vision-GGUF", "org/Vision-GGUF:Q8_0"])
-def test_repo_request_keeps_a_path_loaded_resident_until_a_companion_arrives(
-    tmp_path, monkeypatch, requested
+def _cached_revisions(
+    tmp_path,
+    monkeypatch,
+    active = False,
+    **revisions,
 ):
-    snapshot = tmp_path / "models--org--Vision-GGUF" / "snapshots" / "only"
-    snapshot.mkdir(parents = True)
-    for quant in ("Q4_K_M", "Q8_0"):
-        (snapshot / f"vision-model-{quant}.gguf").write_bytes(b"GGUF weights")
-    assert resolver.local_path_gguf_companion_roots(str(snapshot)) == ()
-    backend = _FakeBackend(str(snapshot), "Q8_0")
-    backend._openai_gguf_companion_roots = ()
+    """Real resolver over org/Vision-GGUF; the last revision is refs/main."""
+    repo = tmp_path / "models--org--Vision-GGUF"
+    (repo / "blobs").mkdir(parents = True)
+    (repo / "refs").mkdir()
+    for age, (name, quants) in enumerate(revisions.items(), start = 1):
+        snapshot = repo / "snapshots" / name
+        snapshot.mkdir(parents = True)
+        for quant in quants:
+            (snapshot / f"vision-model-{quant}.gguf").write_bytes(b"GGUF weights")
+        os.utime(snapshot, (1_000 * age, 1_000 * age))
+        (repo / "refs" / "main").write_text(name)
+    # Only a cache that is not the active one is indexed by revision.
+    caches = {"hf_cache_dir": tmp_path} if active else {"known_hf_caches": (tmp_path,)}
+    _local_sources(monkeypatch, tmp_path, **caches)
+    monkeypatch.setattr("utils.hf_cache_settings.known_hf_hub_caches", lambda: [tmp_path])
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
+    resolver.invalidate_index()
+    return repo / "snapshots"
+
+
+def _resident(
+    monkeypatch,
+    snapshot,
+    quant,
+    *,
+    api_loaded = False,
+):
+    backend = _FakeBackend(str(snapshot), quant, "org/Vision-GGUF" if api_loaded else None)
+    roots = (str(snapshot),) if api_loaded else ()
+    backend._openai_gguf_companion_roots = roots
     backend._openai_gguf_companion_state = inference_route._load_companion_state(
-        str(snapshot), (), False
+        str(snapshot), roots, False
     )
-    wanted = "Q8_0" if requested.endswith("Q8_0") else "Q4_K_M"
-    _, recorder = _wired(monkeypatch, backend, (str(snapshot), wanted, "org/Vision-GGUF", True))
+    launch = LoadRequest(
+        model_path = str(snapshot),
+        gguf_variant = quant,
+        max_seq_length = 8192,
+        cache_type_kv = "q8_0",
+    )
+    inference_route._note_replay_launch(backend, launch)
+    recorder = _LaunchRecorder(backend)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_load_model_impl", recorder)
+    return backend, recorder
+
+
+def _launched(call):
+    return (Path(call.model_path).name, call.gguf_variant, call.max_seq_length, call.cache_type_kv)
+
+
+@pytest.mark.parametrize("arrival", ["mmproj-vision-model-F16", "vision-model-UD-Q4_K_XL"])
+@pytest.mark.parametrize("api_loaded", [False, True])
+@pytest.mark.parametrize("requested", ["org/Vision-GGUF", "org/Vision-GGUF:Q8_0"])
+def test_repo_request_keeps_the_resident_and_a_new_file_reloads_it_unchanged(
+    tmp_path, monkeypatch, requested, api_loaded, arrival
+):
+    snapshots = _cached_revisions(tmp_path, monkeypatch, only = ("Q4_K_M", "Q8_0"))
+    assert resolver.resolve_local_gguf("org/Vision-GGUF")[1] == "Q4_K_M"
+    backend, recorder = _resident(monkeypatch, snapshots / "only", "Q8_0", api_loaded = api_loaded)
 
     _run_hook(requested)
     # The second request takes the fast path, now that the alias is recorded.
@@ -3939,9 +3989,31 @@ def test_repo_request_keeps_a_path_loaded_resident_until_a_companion_arrives(
     _run_hook(requested)
     assert recorder.calls == []
 
-    (snapshot / "mmproj-vision-model-F16.gguf").write_bytes(b"GGUF companion")
+    (snapshots / "only" / f"{arrival}.gguf").write_bytes(b"GGUF new file")
+    resolver.invalidate_index()
     _run_hook(requested)
-    assert len(recorder.calls) == 1
+    _run_hook(requested)
+    assert [_launched(call) for call in recorder.calls] == [("only", "Q8_0", 8192, "q8_0")]
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("idle", [False, True])
+def test_bare_id_keeps_a_quant_that_only_an_older_revision_holds(
+    tmp_path, monkeypatch, idle, active
+):
+    snapshots = _cached_revisions(tmp_path, monkeypatch, active, old = ("Q4_K_M",), new = ("Q8_0",))
+    assert resolver.resolve_local_gguf("org/Vision-GGUF")[1] == "Q8_0"
+    backend, recorder = _resident(monkeypatch, snapshots / "old", "Q4_K_M")
+    if idle:
+        kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
+        backend.is_loaded = False
+        backend.model_identifier = None
+    _run_hook("org/Vision-GGUF")
+    _run_hook("org/Vision-GGUF")
+    assert [_launched(call) for call in recorder.calls] == [("old", "Q4_K_M", 8192, "q8_0")]
+    # Naming a quant still switches, without the other quant's launch settings.
+    _run_hook("org/Vision-GGUF:Q8_0")
+    assert _launched(recorder.calls[-1]) == ("new", "Q8_0", 0, None)
 
 
 def test_a_native_grant_load_records_no_companion_state(tmp_path):

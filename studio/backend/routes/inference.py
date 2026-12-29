@@ -13098,28 +13098,38 @@ def _names_no_quant(requested: str) -> bool:
     )
 
 
-def _resolve_idle_freed_quant(requested: str, target_id: str, variant: Optional[str], freed):
-    """The freed quant of the repo a bare id names, or None to keep the preferred quant."""
-    from core.inference.local_model_resolver import resolve_local_gguf_for_switch
+def _resolve_current_quant(requested: str, resolved: tuple, current) -> tuple:
+    """Keeps a bare id on the quant that is loaded or idle-freed, not the preferred one."""
+    from core.inference.local_model_resolver import (
+        local_gguf_companion_roots,
+        resolve_local_gguf_for_switch,
+        snapshot_holding_quant,
+    )
     from core.inference.openai_auto_download import split_model_ref
 
+    target_id, variant = resolved[:2]
     if (
-        not freed
+        not current
         or not variant
-        or not freed[1]
-        or freed[1].casefold() == variant.casefold()
+        or not current[1]
+        or len(resolved) > 4  # audio.cpp picked a file
+        or current[1].casefold() == variant.casefold()
         or _looks_like_local_path(requested)
-        or not _same_launch_target(freed[0], freed[1], target_id, None)
+        or not _same_launch_target(current[0], current[1], target_id, None)
         or not _names_no_quant(requested)
     ):
-        return None
-    resolved = resolve_local_gguf_for_switch(
-        f"{split_model_ref(requested)[0]}:{freed[1]}", include_companion_scope = True
+        return resolved
+    named = f"{split_model_ref(requested)[0]}:{current[1]}"
+    found = resolve_local_gguf_for_switch(named, include_companion_scope = True)
+    # The resolver may answer with another quant.
+    if found and (found[1] or "").casefold() == current[1].casefold():
+        return found
+    # The index lists one revision per repo; the quant may be in another.
+    revisions = local_gguf_companion_roots(target_id, repo_level = True)
+    held = snapshot_holding_quant(
+        sorted(revisions, key = lambda path: path != current[0]), current[1]
     )
-    # Deleted since: the resolver may answer with another quant.
-    if not resolved or (resolved[1] or "").casefold() != freed[1].casefold():
-        return None
-    return resolved
+    return (*held, *resolved[2:]) if held else resolved
 
 
 def _chat_snapshot_variant(
@@ -14184,6 +14194,7 @@ async def _maybe_auto_switch_model(
         get_last_unloaded_intent,
         get_last_unloaded_model,
         inference_lifecycle_gate,
+        launch_to_replay,
         loaded_identity,
         model_load_gate,
         note_admitted_inference,
@@ -14411,11 +14422,8 @@ async def _maybe_auto_switch_model(
                     return
         else:
             last = get_last_unloaded_model()
-            resolved = (
-                await asyncio.to_thread(
-                    _resolve_idle_freed_quant, requested_model, resolved[0], resolved[1], last
-                )
-                or resolved
+            resolved = await asyncio.to_thread(
+                _resolve_current_quant, requested_model, resolved, last or loaded_identity()
             )
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
@@ -14966,6 +14974,16 @@ async def _maybe_auto_switch_model(
                         override_kwargs = model_override_load_kwargs(
                             override, is_gguf = target_is_gguf
                         )
+                        if (
+                            stashed_intent is None
+                            and alias is None
+                            and backend.is_loaded
+                            and _same_launch_target(
+                                backend.model_identifier, backend.hf_variant, target_id, variant
+                            )
+                        ):
+                            # A new companion or revision reloads the same model: keep its launch.
+                            stashed_intent = launch_to_replay(backend)
                         if stashed_intent is not None and target_is_gguf:
                             replay = _replay_load_kwargs(stashed_intent, override_kwargs)
                             if alias_settings is not None:
