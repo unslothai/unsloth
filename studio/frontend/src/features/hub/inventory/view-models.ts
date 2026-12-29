@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { AUDIO_CPP_REPO } from "../../audio/audio-cpp-catalog.ts";
 import { ownerOf, repoOf } from "../lib/format";
 import { looksLikeLocalPath } from "../lib/local-path";
 import { isGgufLike } from "../lib/model-identifiers";
@@ -167,7 +168,9 @@ export function buildCachedInventoryRow(
     task?: string | null;
     audio_type?: string | null;
     audio_workflows?: string[] | null;
+    audio_tools?: string[] | null;
     umbrella_folder?: boolean;
+    has_unfinished_variant?: boolean;
     single_file?: boolean;
     companion?: boolean;
     companion_prefetch?: boolean;
@@ -229,7 +232,9 @@ export function buildCachedInventoryRow(
     task: row.task ?? null,
     audioType: row.audio_type ?? null,
     audioWorkflows: row.audio_workflows ?? null,
+    audioTools: row.audio_tools ?? null,
     umbrellaFolder: row.umbrella_folder === true,
+    hasUnfinishedVariant: row.has_unfinished_variant === true,
     singleFile: row.single_file ?? false,
     companion: row.companion ?? false,
     companionPrefetch: row.companion_prefetch ?? false,
@@ -240,12 +245,23 @@ export function buildCachedInventoryRow(
   };
 }
 
-/** Folder rows of the audio.cpp umbrella repo belong to the Audio pages; everyone else sees the one umbrella row. */
+const UMBRELLA_LEFTOVER_BYTES = 1_000_000;
+
 export function withUmbrellaFolderRows(
   rows: CachedInventoryRow[],
   include: boolean,
 ): CachedInventoryRow[] {
-  return include ? rows : rows.filter((row) => !row.umbrellaFolder);
+  if (!include) return rows.filter((row) => !row.umbrellaFolder);
+  const folders = rows.filter((row) => row.umbrellaFolder);
+  const held = folders.reduce((sum, row) => sum + (row.bytes ?? 0), 0);
+  return rows.filter(
+    (row) =>
+      folders.length === 0 ||
+      row.repoId.toLowerCase() !== AUDIO_CPP_REPO.toLowerCase() ||
+      row.partial ||
+      row.hasUnfinishedVariant ||
+      (row.bytes ?? 0) - held > UMBRELLA_LEFTOVER_BYTES,
+  );
 }
 
 function sourceSortWeight(source: LocalModelInfo["source"]): number {
@@ -329,6 +345,7 @@ export function buildLocalInventoryRows(
         task: model.task ?? null,
         audioType: model.audio_type ?? null,
         audioWorkflows: model.audio_workflows ?? null,
+        audioTools: model.audio_tools ?? null,
         tags: model.tags,
         libraryName: model.library_name ?? null,
         quantMethod: model.quant_method ?? null,
