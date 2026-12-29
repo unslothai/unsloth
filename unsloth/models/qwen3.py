@@ -21,6 +21,7 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    training_dropout,
 )
 from .llama import (
     LlamaRotaryEmbedding,
@@ -141,8 +142,11 @@ def Qwen3Attention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
+    dropout_p = training_dropout(self)
     backend = (
-        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+        SDPA
+        if attention_mask is not None or Q.is_cpu
+        else select_attention_backend(use_varlen, dropout_p)
     )
     attention_config = AttentionConfig(
         backend = backend,
@@ -154,7 +158,7 @@ def Qwen3Attention_fast_forward(
             "causal": True,
             "softmax_scale": getattr(self, "softmax_scale", None),
         },
-    )
+    ).with_dropout(dropout_p)
     # PrefixGrouper seg table rides in **kwargs; misuse (KV cache or padding mask) raises; None is default
     _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
     context = AttentionContext(
@@ -163,7 +167,7 @@ def Qwen3Attention_fast_forward(
         kv_seq_len = kv_seq_len,
         n_heads = n_heads,
         head_dim = head_dim,
-        requires_grad = hidden_states.requires_grad,
+        requires_grad = hidden_states.requires_grad or bool(dropout_p),
         seq_info = seq_info,
         training = self.training,
         attention_mask = attention_mask,

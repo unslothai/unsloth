@@ -8,6 +8,7 @@ import base64
 import io
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,9 +25,12 @@ if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 
 from core.inference import diffusion as D  # noqa: E402
+from core.inference import diffusion_attention as attention  # noqa: E402
 from core.inference import diffusion_cuda_graph as cg  # noqa: E402
+from core.inference import diffusion_dynamic_text as dynamic_text  # noqa: E402
 from core.inference import diffusion_engine_router as engine_router  # noqa: E402
 from core.inference import diffusion_families as families  # noqa: E402
+from core.inference import diffusion_int8_fused as int8_fused  # noqa: E402
 from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_prompt_cache as prompt_cache  # noqa: E402
 from core.inference import diffusion_step_skip as step_skip  # noqa: E402
@@ -273,6 +277,101 @@ def test_other_loads_do_not_pair(monkeypatch, case):
         assert router.stats["pairs_parallel"] == 0
         assert router.disabled_reason is None
     assert backend.coalesce_batch_sizes(SIDE, SIDE, guidance = 0.0, steps = STEPS) == frozenset()
+
+
+def _as_compiled_on_rtx(pipe, armed):
+    assert dynamic_text.install(pipe.transformer, dynamic = None)
+    int8_fused.run_on_first_call(pipe.transformer, "int8_gemm", lambda t: armed.append(t))
+
+
+def _prompt_length_seen(monkeypatch, router):
+    seen, config = [], dynamic_text._compiler_config()
+    submit = mg._ReplicaWorker.submit
+
+    def spy(self, fn):
+        return submit(self, lambda: (seen.append(config.dynamic_sources or ""), fn())[1])
+
+    monkeypatch.setattr(mg._ReplicaWorker, "submit", spy)
+    return seen
+
+
+def test_a_compiled_load_pairs_too(monkeypatch):
+    jobs = [("a red fox", 7), ("a castle at night under the stars by a lake", 8)]
+    want = _solo(monkeypatch, jobs)
+    backend, pipe, router = _backend(monkeypatch, two_cards = True)
+    armed = []
+    _as_compiled_on_rtx(pipe, armed)
+    before = dynamic_text._compiler_config().dynamic_sources
+    seen = _prompt_length_seen(monkeypatch, router)
+    call = dict(prompts = [p for p, _ in jobs], seeds = [s for _, s in jobs])
+    _equal(_render(backend, **call), want)
+    assert len(armed) == 1
+    assert router.stats["pairs_parallel"] == STEPS - 1, router.stats
+    _equal(_render(backend, **call), want)
+    assert router.stats["pairs_parallel"] == 2 * STEPS - 1
+    assert len(seen) == 2 * STEPS - 1
+    assert all(s in value for value in seen for s in dynamic_text.sources_for(pipe.transformer))
+    assert dynamic_text._compiler_config().dynamic_sources == before
+    assert router.disabled_reason is None
+
+
+def test_a_copy_made_at_load_has_the_kernels_of_the_first_step(monkeypatch):
+    jobs = [("a red fox", 7), ("a castle", 8)]
+    want = _solo(monkeypatch, jobs)
+    backend, pipe, router = _backend(monkeypatch, two_cards = True)
+    armed = []
+
+    def swap(transformer):
+        armed.append(transformer)
+        for m in transformer.modules():
+            if type(m) is torch.nn.Linear:
+                m.forward = types.MethodType(torch.nn.Linear.forward, m)
+
+    def swapped(module):
+        return sum("forward" in m.__dict__ for m in module.modules() if type(m) is torch.nn.Linear)
+
+    assert dynamic_text.install(pipe.transformer, dynamic = None)
+    int8_fused.run_on_first_call(pipe.transformer, "int8_gemm", swap)
+    assert router.build_at_load(4096 + 64) is None
+    assert swapped(router.replica) == swapped(pipe.transformer) > 0
+    _equal(_render(backend, prompts = [p for p, _ in jobs], seeds = [s for _, s in jobs]), want)
+    assert router.stats["pairs_parallel"] == STEPS, router.stats
+    assert router.stats["replica_rebuilds"] == 0 and len(armed) == 1
+
+
+def test_the_attention_gate_of_an_amd_card_runs_on_both_copies(monkeypatch):
+    want = _solo(monkeypatch, [("a red fox", s) for s in (7, 8)])
+    backend, pipe, router = _backend(monkeypatch, two_cards = True)
+    attention._hook_rocm_flash_dit(pipe.transformer)
+    _equal(_render(backend, seed = 7, batch_size = 2), want)
+    assert router.stats["pairs_parallel"] == STEPS
+    own = router.replica._unsloth_rocm_flash_hooks
+    assert own and own[0].id in router.replica._forward_pre_hooks
+    assert own[0].id not in pipe.transformer._forward_pre_hooks
+
+
+def test_an_unknown_hook_beside_the_known_ones_is_named_and_refuses(monkeypatch):
+    _backend_, pipe, router = _backend(monkeypatch, two_cards = True)
+    _as_compiled_on_rtx(pipe, [])
+    assert mg.zimage_rows_pair_refusal(pipe, SIDE, SIDE) is None
+
+    def someone_elses_hook(*_args):
+        return None
+
+    for register in ("register_forward_pre_hook", "register_forward_hook"):
+        handle = getattr(pipe.transformer, register)(someone_elses_hook)
+        assert "someone_elses_hook" in mg.zimage_rows_pair_refusal(pipe, SIDE, SIDE)
+        handle.remove()
+    assert mg.zimage_rows_pair_refusal(pipe, SIDE, SIDE) is None
+
+
+def test_a_guided_picture_of_a_compiled_load_uses_both_cards(monkeypatch):
+    call = dict(seed = 7, guidance = 3.0, negative_prompt = "blurry")
+    want = _render(_backend(monkeypatch, two_cards = True)[0], **call)
+    backend, pipe, router = _backend(monkeypatch, two_cards = True)
+    _as_compiled_on_rtx(pipe, [])
+    _equal(_render(backend, **call), want)
+    assert router.stats["pairs_parallel"] == STEPS - 1, router.stats
 
 
 def test_a_guided_request_keeps_its_branches_on_the_two_cards(monkeypatch):

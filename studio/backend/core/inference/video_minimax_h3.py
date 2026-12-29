@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import math
@@ -13,7 +14,7 @@ import tempfile
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from utils.audio_resampler import AudioResampler, freed_encoders
 
@@ -1328,27 +1329,63 @@ def resample_h3_audio(waveform: Any, orig_freq: int, new_freq: int) -> Any:
     return out[..., :target_length].reshape(*shape[:-1], -1)
 
 
+def _resample_h3_audio_numpy(samples: Any, orig_freq: int, new_freq: int) -> Any:
+    """_resample_h3_audio_taps for (frames, channels) without PyTorch, off by float32 rounding alone."""
+    import numpy as np
+
+    divisor = math.gcd(orig_freq, new_freq)
+    orig, new = orig_freq // divisor, new_freq // divisor
+    lowpass_filter_width = 6
+    base_freq = min(orig, new) * 0.99
+    width = math.ceil(lowpass_filter_width * orig / base_freq)
+    taps = np.arange(-width, width + 1)
+
+    def kernel(phase: Any) -> Any:
+        offset = (phase * orig // new)[:, None] + taps
+        t = -phase[:, None].astype(np.float32) / new + offset.astype(np.float32) / orig
+        t = np.clip(t * base_freq, -lowpass_filter_width, lowpass_filter_width)
+        window = np.cos(t * math.pi / lowpass_filter_width / 2) ** 2
+        return np.sinc(t) * window * (base_freq / orig)
+
+    windows = np.lib.stride_tricks.sliding_window_view(
+        np.pad(samples, ((width, width + orig), (0, 0))), len(taps), axis = 0
+    )
+    out = np.empty((math.ceil(np.float32(new * len(samples) / orig)), samples.shape[1]), np.float32)
+    block = max(1, _H3_RESAMPLE_TAPS_CHUNK * 4 // len(taps))
+    table = kernel(np.arange(new)) if new <= block else None
+    for begin in range(0, len(out), block):
+        n = np.arange(begin, min(begin + block, len(out)))
+        weights = kernel(n % new) if table is None else table[n % new]
+        out[begin : begin + len(n)] = np.einsum("nct,nt->nc", windows[n * orig // new], weights)
+    return out
+
+
 def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, int]:
     """Shared so both engines get the same samples."""
     import numpy as np
-    import torch
+
+    from .torch_free import torch_absent
 
     samples = np.asarray(waveform, dtype = np.float32)
     if samples.ndim == 1:
         samples = samples[:, None]
-    channels = torch.from_numpy(np.ascontiguousarray(samples.T))
-    channels = resample_h3_audio(channels, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
-    length = channels.shape[-1]
+    if int(sample_rate) != H3_AUDIO_SAMPLE_RATE:
+        if torch_absent():
+            samples = _resample_h3_audio_numpy(samples, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
+        else:
+            import torch
+
+            channels = torch.from_numpy(np.ascontiguousarray(samples.T))
+            channels = resample_h3_audio(channels, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
+            samples = channels.numpy().T
+    length = len(samples)
     kept = (length // H3_AUDIO_HOP) * H3_AUDIO_HOP
     if kept and kept != length:
         offset = (length % H3_AUDIO_HOP) // 2
-        channels = channels[:, offset : offset + kept]
-    if channels.shape[0] > H3_AUDIO_CHANNELS:
-        channels = channels[:H3_AUDIO_CHANNELS]
-    elif channels.shape[0] < H3_AUDIO_CHANNELS:
-        pad = channels[-1:].expand(H3_AUDIO_CHANNELS - channels.shape[0], -1)
-        channels = torch.cat([channels, pad])
-    stereo = np.ascontiguousarray(channels.numpy().T, dtype = np.float32)
+        samples = samples[offset : offset + kept]
+    if samples.shape[1] < H3_AUDIO_CHANNELS:
+        samples = np.repeat(samples, H3_AUDIO_CHANNELS, axis = 1)
+    stereo = np.ascontiguousarray(samples[:, :H3_AUDIO_CHANNELS], dtype = np.float32)
     if (
         os.environ.get("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "1") != "0"
         and not np.isfinite(stereo).all()
@@ -1373,6 +1410,19 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
     return audio[..., : h3_output_audio_samples(sample_rate, fps, frames)]
 
 
+@contextlib.contextmanager
+def _named_when_unreadable(what: str) -> Iterator[None]:
+    from av.error import FFmpegError
+    try:
+        yield
+    except MemoryError:  # PyAV's is an FFmpegError too
+        raise
+    except FFmpegError as exc:
+        raise ValueError(
+            f"That reference {what} could not be read. The file is damaged or not a supported format."
+        ) from exc
+
+
 def _open_reference_media(av: Any, blob: bytes) -> Any:
     import io
 
@@ -1395,6 +1445,7 @@ def _check_reference_start() -> None:
 
 
 @frame_threads_first
+@_named_when_unreadable("video")
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1442,7 +1493,7 @@ def decode_h3_reference_video(
 
     waveform, sample_rate = (None, None)
     if decode_audio:
-        with _open_reference_media(av, blob) as container:
+        with _named_when_unreadable("video's sound"), _open_reference_media(av, blob) as container:
             if container.streams.audio:
                 waveform, sample_rate = _decode_audio_stream(
                     container,
@@ -1760,6 +1811,7 @@ def _decode_h3_video_trim_by_ordinal(
         return frames, _stream_start_seconds(stream)
 
 
+@_named_when_unreadable("sound")
 def decode_h3_reference_audio(
     blob: bytes,
     *,

@@ -20473,6 +20473,7 @@ class DiffusionBackend:
         """Shared by the apply path and load-time bake, so the no-op / weight-only comparisons see identical tuples."""
         from core.inference import diffusion_lora
         from .diffusion_prequant import _LOCAL_FILES_ONLY
+        from .peft_names import adapter_names
 
         resolved = diffusion_lora.resolve_specs(
             specs,
@@ -20489,17 +20490,8 @@ class DiffusionBackend:
                 f"({', '.join(bad)}); use a .safetensors adapter, or the native engine."
             )
         # diffusers requires distinct adapter names; sanitized stems can collide.
-        uniq: list[tuple[str, str, float]] = []
-        seen: set[str] = set()
-        for r in resolved:
-            name = r.alias
-            n = 1
-            while name in seen:
-                n += 1
-                name = f"{r.alias}_{n}"
-            seen.add(name)
-            uniq.append((name, r.path, r.weight))
-        return tuple(uniq)
+        names = adapter_names(r.alias for r in resolved)
+        return tuple((name, r.path, r.weight) for name, r in zip(names, resolved))
 
     def _apply_loras_with_tp_view(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
@@ -23253,6 +23245,7 @@ class DiffusionBackend:
                     pending = list(chunks)
                     solo_oom_retried = False
                     retry_eager = False
+                    stream_mib = rocm_card_room.NEW_KERNELS_MIB
                     while pending:
                         chunk = pending.pop(0)
                         # The one-image OOM retry runs eager: recapturing would take back the pools the reset freed.
@@ -23544,6 +23537,34 @@ class DiffusionBackend:
                                 logger.warning(
                                     "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
+                                )
+                                continue
+                            if (
+                                oom
+                                and len(chunk) < 2
+                                and not cancel.is_set()
+                                and not batch_idle_race.racing()
+                                and rocm_card_room.stream_more(state, stream_mib, logger)
+                            ):
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                if cancel.is_set():
+                                    raise RuntimeError(DIFFUSION_CANCELLED_MSG) from None
+                                stream_mib *= 2
+                                whole_tier = None  # pinned again, it would loop
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.rocm_room: out of memory; once more with fewer layers on the card"
                                 )
                                 continue
                             if (
