@@ -7162,13 +7162,15 @@ export function ImagesPage({
     const claimed = ++editRequest.current;
     void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
   };
+  const previewRequest = useRef(0);
   const showItem = (item: LibraryItem) => {
     const galleryId = galleryIdOf(item);
     if (!galleryId) return readItem(item, workOn);
-    const claimed = ++editRequest.current;
+    const edit = editRequest.current;
+    const claimed = ++previewRequest.current;
     pictureAwaited.current = false;
     void imageRecord(galleryId).then(
-      (image) => claimed === editRequest.current && pickVersion(image),
+      (image) => edit === editRequest.current && claimed === previewRequest.current && pickVersion(image),
       () => toast.error("Could not open the image"),
     );
   };

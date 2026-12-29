@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { stripPickShowsOnly, toolTakesStage } from "../src/features/images/lib/tool-source.ts";
 import { upscaledSize } from "../src/features/images/lib/upscale-size.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 test("changing tools keeps an uploaded picture, and otherwise takes the one on the stage", () => {
   const from = { open: "edit", stageId: "a", next: "inpaint", source: null } as const;
@@ -42,4 +43,9 @@ test("in Reference a picked strip picture is only shown, other tools work on it"
     ["upscale", false],
   ] as const)
     assert.equal(stripPickShowsOnly(workflow), showsOnly, workflow);
+
+  const page = readSrc("features/images/images-page.tsx");
+  const show = page.slice(page.indexOf("const showItem ="), page.indexOf("const pickStripItem ="));
+  assert.match(show, /const edit = editRequest\.current;\s*const claimed = \+\+previewRequest\.current;/);
+  assert.ok(show.includes("edit === editRequest.current && claimed === previewRequest.current && pickVersion(image)"));
 });
