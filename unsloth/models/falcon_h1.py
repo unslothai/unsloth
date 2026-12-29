@@ -113,15 +113,18 @@ def FalconH1Attention_fast_forward(
     if past_key_value is not None:
         kv_seq_len += past_key_value[0].shape[-2]
 
+    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
     # Extend RoPE dynamically to fit in VRAM; useful for LongRoPE.
-    if position_embeddings and kv_seq_len <= position_embeddings[0].shape[0]:
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and kv_seq_len <= position_embeddings[0].shape[0]:
         cos, sin = position_embeddings
     else:
         rotary_emb = self.rotary_emb
         rotary_emb.extend_rope_embedding(V, seq_len = kv_seq_len)
         cos, sin = rotary_emb.get_cached(kv_seq_len, Q.device.index)
 
-    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
     # Useful for LongRoPE
     Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
 

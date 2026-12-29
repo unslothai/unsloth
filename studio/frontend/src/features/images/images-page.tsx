@@ -1055,6 +1055,7 @@ function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProg
 }
 
 const SETTLE_POLL_MS = 1000;
+const STATUS_RETRY_MS = 1000;
 const SETTLE_MAX_MS = 6 * 60 * 60 * 1000;
 const SETTLE_MAX_FAILS = 5;
 
@@ -3562,6 +3563,8 @@ export function ImagesPage({
     setPortrait((p) => !p);
   };
 
+  const pageActive = useRef(active);
+  pageActive.current = active;
   // Only the newest status ticket may write: an older read can answer after an eject.
   const statusTicket = useRef(0);
   const setStatusIfNewest = useCallback(
@@ -3574,14 +3577,17 @@ export function ImagesPage({
     [],
   );
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async function read(): Promise<void> {
     // A read during teardown can still see the resident and supersede the unload response.
     if (pendingUnload.current) await pendingUnload.current;
     const ticket = ++statusTicket.current;
     try {
       setStatusIfNewest(ticket, ownDiffusionStatus(await getDiffusionStatus()));
     } catch {
-      // Status is best-effort: no error toast for a failed poll.
+      // No error toast. Asked again until answered: Studio may be restarting, and then no model is loaded.
+      setTimeout(() => {
+        if (isMounted.current && pageActive.current && ticket === statusTicket.current) void read();
+      }, STATUS_RETRY_MS);
     }
   }, [setStatusIfNewest]);
 

@@ -420,6 +420,16 @@ def _token_selector_params(model):
     return [name for name, _ in named], [p for _, p in named]
 
 
+def _only_towers_train(model):
+    """Then a batch without a picture or sound reaches no weight of DDP: even its unused-parameter search hangs."""
+    towers, _ = _tower_params(model)
+    if not towers:
+        return False
+    skipped = {*towers, *_token_selector_params(model)[0]}
+    skipped.update(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ())
+    return all(n in skipped for n, p in model.named_parameters() if p.requires_grad)
+
+
 _DDP_PLACEHOLDER = "_unsloth_ddp_placeholder"
 
 
@@ -828,7 +838,7 @@ def _prepare_ddp_handler(
     if not isinstance(handler, DistributedDataParallelKwargs):
         return
     _restore_trainable_ddp_params(model)
-    if not handler.find_unused_parameters:
+    if not handler.find_unused_parameters or _only_towers_train(model):
         _exclude_towers_from_ddp(model)
     _exclude_frozen_from_ddp(model)
     _no_dynamo_ddp_graph_split()
