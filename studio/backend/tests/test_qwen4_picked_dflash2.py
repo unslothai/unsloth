@@ -142,6 +142,7 @@ def test_prompts_get_the_larger_micro_batch_beside_four_slots(plans, cell):
         ("linux_mtp_4", 182784),
         ("linux_q8_4", 312064),
         ("4090_auto2", 214016),
+        ("4090_auto2_empty", 182272),
         ("4090_auto4", 164352),
         ("4090_q8_4", 272384),
     ],
@@ -180,7 +181,7 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
         *("q8_auto3", "q8_auto8", "q8_5", "q5_auto2", "q5_auto4", "q5_4", "q5_free"),
         *("auto4_np3", "auto4_np8", "auto3_np4"),
         *("auto4_fit", "auto4_fa"),
-        *("4090_auto2_empty", "4090_auto2_q8", "3090_auto2", "3090_auto4", "4090_win"),
+        *("4090_auto2_q8", "3090_auto2", "3090_auto4", "4090_win"),
     ],
 )
 def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):

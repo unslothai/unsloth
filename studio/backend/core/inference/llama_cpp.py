@@ -13811,6 +13811,7 @@ _QWEN4_SEVERAL_CHATS_CARDS = {
         25 * 1024,
         frozenset(
             {
+                (2, "draft-mtp", "f16"),
                 (2, "draft-mtp", "f16", "projector on the CPU"),
                 (4, "draft-mtp", "f16"),
                 (4, "draft-dflash", "q8_0"),
