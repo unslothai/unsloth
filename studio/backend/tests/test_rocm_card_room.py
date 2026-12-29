@@ -41,6 +41,8 @@ class _Card:
         monkeypatch.setattr(R, "_LIMITED", {})
         monkeypatch.setattr(R, "_OUTSIDE", {})
         monkeypatch.setattr(R, "_THREAD", threading.local())
+        monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _index: self.arch)
+        self.arch = "gfx1200"
         self.made = []  # [data type, limit] of each multiplication that makes a handle
         monkeypatch.setattr(
             torch, "ones", lambda _shape, device, dtype: SimpleNamespace(dtype = dtype, device = device)
@@ -293,6 +295,23 @@ def test_each_thread_makes_its_library_handles_while_the_card_has_room(card):
     worker.join()
     assert len(card.made) == 4 and all(limit < 1.0 for _, limit in card.made)
     assert card.emptied and card.fraction == 1.0
+
+
+@pytest.mark.parametrize(
+    "case", ["gfx1100", "gfx1101", "gfx1102", "gfx1030", "", "nvidia", "integrated", "windows"]
+)
+def test_only_rx_9000_cards_make_handles_early(card, monkeypatch, case):
+    if case == "nvidia":
+        monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
+    elif case == "integrated":
+        monkeypatch.setattr(host_pinning, "device_integrated_status", lambda _device = None: True)
+    elif case == "windows":
+        monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: True)
+    else:
+        card.arch = case
+    with R.render_room(SimpleNamespace(device = "cuda", pipe = SimpleNamespace())):
+        assert not card.made
+    assert card.fraction == 1.0
 
 
 def test_a_handle_that_cannot_be_made_never_stops_a_render(card, monkeypatch):

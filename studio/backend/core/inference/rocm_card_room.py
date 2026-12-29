@@ -27,6 +27,7 @@ _JUMP = 128 << 20
 _SETTLE_S = 0.2
 _GIVEN_BACK_S = 1.0
 DECODE_ROOM_MIB = 192
+_ROCBLAS_HIPBLASLT_ARCHS = frozenset({"gfx1200", "gfx1201"})  # RX 9000: rocBLAS runs on hipBLASLt
 _THREAD = threading.local()  # .cards: where this thread has its library handles
 
 
@@ -237,6 +238,11 @@ def _make_handles(index: int, logger: Any = None) -> None:
     cards.add(index)
     try:
         import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        if _device_gfx_arch(torch, index) not in _ROCBLAS_HIPBLASLT_ARCHS:
+            return
         with card_room(index, logger = logger), torch.no_grad():
             for dtype in (torch.bfloat16, torch.float64):  # hipBLASLt has no float64: rocBLAS
                 one = torch.ones((8, 8), device = f"cuda:{index}", dtype = dtype)
