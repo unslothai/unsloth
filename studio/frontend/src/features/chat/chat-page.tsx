@@ -5327,7 +5327,7 @@ export function ChatPage({
         adoptOnly: true,
         stillWanted: wanted,
       });
-      // A copy loaded with other settings is not adopted, so the chat still has to leave a connected model.
+      // A copy that is not adopted yet still has to take the chat off a connected model.
       void Promise.resolve(adopted).then(() => {
         if (wanted()) leaveConnectedModelRef.current(target);
       });

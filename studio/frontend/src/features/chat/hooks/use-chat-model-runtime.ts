@@ -1630,17 +1630,8 @@ export function useChatModelRuntime() {
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
-        // A function so it can rerun: another tab may swap the resident during awaits.
-        const adoptable = (status: InferenceStatusResponse) =>
-          (status.loading?.length ?? 0) === 0 &&
+        const runsPickedSettings = (status: InferenceStatusResponse) =>
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
-          residentModelMatchesPick(status, {
-            id: modelId,
-            loadPath: adoptPath,
-            ggufVariant,
-          }) &&
-          // A pending audio probe needs /load, or audio stays undetected.
-          status.audio_probe_pending !== true &&
           // A repairable speculative fallback must reload to retry the drafter.
           !residentSpeculativeNeedsRepair(
             status,
@@ -1695,11 +1686,23 @@ export function useChatModelRuntime() {
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
           });
+        // A function so it can rerun: another tab may swap the resident during awaits.
+        const adoptable = (status: InferenceStatusResponse) =>
+          (status.loading?.length ?? 0) === 0 &&
+          residentModelMatchesPick(status, {
+            id: modelId,
+            loadPath: adoptPath,
+            ggufVariant,
+          }) &&
+          // A pending audio probe needs /load, or audio stays undetected.
+          status.audio_probe_pending !== true &&
+          // An opened chat takes its running model as it is, or its next message goes to another model.
+          (adoptOnly || runsPickedSettings(status));
         if (
           residentStatus &&
           adoptable(residentStatus) &&
           // Server-wide settings saves must force a reload even for an identical pick.
-          !(await readServerWideReloadHints())
+          (adoptOnly || !(await readServerWideReloadHints()))
         ) {
           const confirmedStatus = await readPickStatus();
           if (confirmedStatus && adoptable(confirmedStatus)) {
@@ -1709,6 +1712,7 @@ export function useChatModelRuntime() {
               restorePreviousConfig();
               return;
             }
+            const keepsPickedGpus = !adoptOnly || runsPickedSettings(confirmedStatus);
             // Restore before hydrating, so resident status wins over the staged config.
             restorePreviousConfig();
             // maxSeqLength is client-side and no status echoes it.
@@ -1737,7 +1741,7 @@ export function useChatModelRuntime() {
             });
             syncModelCapabilities(modelId, confirmedStatus);
             // Keep the pick's GPU selection; hydration would widen it back.
-            if (pendingConfig?.selectedGpuIds !== undefined) {
+            if (keepsPickedGpus && pendingConfig?.selectedGpuIds !== undefined) {
               const picked = reconcilePersistedGpuIds(
                 pendingConfig.selectedGpuIds,
                 pendingConfig.selectedGpuIndexKind,
