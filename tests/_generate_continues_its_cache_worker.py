@@ -41,8 +41,8 @@ def model(request):
     return FastModel.for_inference(model) or model
 
 
-# 600 tokens are longer than the sliding window of Gemma 3.
-@pytest.mark.parametrize("length", [20, 600])
+# 1,100 tokens are longer than the sliding window of this Gemma 3.
+@pytest.mark.parametrize("length", [20, 1100])
 @pytest.mark.parametrize("name", ["past_key_values", "cache"])
 def test_the_returned_cache_can_be_continued(model, length, name):
     from unsloth.models._cache_kwarg import output_cache
