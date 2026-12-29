@@ -350,14 +350,6 @@ def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_med
     )
 
 
-def _forget_inodes(conn: sqlite3.Connection) -> None:
-    # Library drops the name and star of a chat's file whose inode is not the one it knew.
-    if "fingerprint" in [row[1] for row in conn.execute("PRAGMA main.table_info(library_entries)")]:
-        conn.execute(
-            "UPDATE main.library_entries SET fingerprint = NULL WHERE item_id LIKE 'sandbox:%'"
-        )
-
-
 def _fold_log(database: Path) -> None:
     if not database.is_file():
         return
@@ -434,7 +426,10 @@ def _move(source: Path, target: Path) -> None:
 def _chat_folder(chat: str) -> Path:
     from core.inference import tools
 
-    folder = tools._ensure_session_dir(tools.sandbox_root(), chat)
+    root = tools.sandbox_root()
+    folder = tools._ensure_session_dir(root, chat)
+    if not tools._contained_in_root(folder, root) or not tools._owned_by_session(folder, chat):
+        raise OSError("No managed folder for this chat")
     with suppress(OSError):
         os.chmod(folder, 0o700)
     return Path(os.path.realpath(folder))
@@ -456,15 +451,36 @@ def _add_file(source: Path, target: Path) -> None:
             copy.unlink(missing_ok = True)
 
 
-def _add_missing_files(source: Path, target: Path) -> None:
-    for path in sorted(source.rglob("*")):
-        place = target / path.relative_to(source)
-        if path.is_dir() or os.path.lexists(place):
+def _add_missing_files(source: Path, target: Path, annotated: set[str]) -> list[tuple[str]]:
+    from core.library import _open_regular
+
+    restored = []
+    for path in source.rglob("*"):
+        if path.is_dir():
             continue
+        relative = path.relative_to(source)
+        place = target / relative
+        item = f"sandbox:{source.name}:{relative.as_posix()}"
         try:
-            _add_file(path, place)
-        except OSError as exc:
+            if not os.path.lexists(place):
+                _add_file(path, place)
+            elif item in annotated:
+                # A repeat restore keeps labels, but a different file at this path must not inherit them.
+                with _open_regular(str(place)) as here, path.open("rb") as saved:
+                    if not _same_contents(here, saved):
+                        continue
+            if item in annotated:
+                restored.append((item,))
+        except (LookupError, OSError) as exc:
             logger.warning("restore.chat_file_left_out", error = str(exc))
+    return restored
+
+
+def _same_contents(here, saved) -> bool:
+    while chunk := saved.read(1024 * 1024):
+        if here.read(len(chunk)) != chunk:
+            return False
+    return not here.read(1)
 
 
 class _Swap:
@@ -496,7 +512,6 @@ class _Swap:
             if current.is_file() or staged.is_file():
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
                     _keep_current_settings(conn, current, media)
-                    _forget_inodes(conn)
                 _fold_log(current)
             self._plan_skills(contents.account_prefix(account_id), names)
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -577,12 +592,30 @@ class _Swap:
     def _add_chat_files(self) -> None:
         for account_id in (None, *self.marker["accounts"]):
             account = contents.account_context(account_id)
-            folder = self.staged / contents.account_prefix(account_id) / contents.CHAT_FILES
-            for chat in sorted(folder.glob("*")):
-                try:
-                    _add_missing_files(chat, run_as(account, _chat_folder, unquote(chat.name)))
-                except Exception as exc:  # noqa: BLE001 -- one chat's folder must not undo a restore
-                    logger.warning("restore.chat_files_left_out", error = str(exc))
+            prefix = contents.account_prefix(account_id)
+            folder = self.staged / prefix / contents.CHAT_FILES
+            if not folder.is_dir():
+                continue
+            with closing(sqlite3.connect(self.root / prefix / "studio.db")) as conn, conn:
+                annotated = set()
+                columns = conn.execute("PRAGMA table_info(library_entries)")
+                if "fingerprint" in {row[1] for row in columns}:
+                    rows = conn.execute(
+                        "SELECT item_id FROM library_entries "
+                        "WHERE item_id LIKE 'sandbox:%' AND fingerprint IS NOT NULL"
+                    )
+                    annotated = {row[0] for row in rows}
+                restored = []
+                for chat in sorted(folder.iterdir()):
+                    try:
+                        target = run_as(account, _chat_folder, unquote(chat.name))
+                        restored.extend(_add_missing_files(chat, target, annotated))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("restore.chat_files_left_out", error = str(exc))
+                if restored:
+                    conn.executemany(
+                        "UPDATE library_entries SET fingerprint = NULL WHERE item_id = ?", restored
+                    )
 
     def add_shared_skills(self) -> Optional[str]:
         from core.inference.skills import _agents_root_linked

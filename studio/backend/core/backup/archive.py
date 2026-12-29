@@ -58,8 +58,7 @@ DAMAGED = "This backup is damaged and cannot be used."
 _CHANGED = "Files changed during backup. Try again when idle."
 _FOREIGN = "This file is not an Unsloth backup."
 _NO_ROOM = "The files chat made did not fit on the disk and were left out."
-# EFBIG: the limit of 4 GB for a file on many USB sticks.
-_FULL = (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", None))
+_FULL = (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC))
 
 Progress = Callable[[float], None]
 
@@ -177,13 +176,14 @@ class _Output(io.FileIO):
     def write(self, data: bytes) -> int:
         rest = memoryview(data)
         while rest:
-            rest = rest[super().write(rest) :]
+            written = super().write(rest)
+            if not written:
+                raise OSError(errno.EIO, "Could not write the backup")
+            rest = rest[written:]
         return len(data)
 
 
 class _ChatFile:
-    """A tool may be writing to it, so it ends at the size it had. Raises LookupError if unreadable."""
-
     def __init__(self, source: contents.Source):
         from core.library import _open_regular
         self._file, self._left = _open_regular(str(source.path)), source.size
@@ -199,6 +199,8 @@ class _ChatFile:
             chunk = self._file.read(min(size, self._left))
         except OSError as exc:
             raise LookupError(str(exc)) from exc
+        if not chunk and self._left:
+            raise LookupError("File shortened during backup")
         self._left -= len(chunk)
         return chunk
 
@@ -310,11 +312,9 @@ def create(
                 after = (s for s in current if not s.database)
                 if any(a != b for a, b in zip_longest(before, after)):
                     raise BackupError(_CHANGED)
-                # After that check, so a tool at work in a chat cannot stop the backup.
                 end, count = archive.start_dir, len(entries)
                 try:
                     if chat_files:
-                        # The next backups must still fit, as they would without these files.
                         later = total + (later_backups - 1) * end
                         require_free_space([(folder, extra + later), (root, largest_copy)])
                     for source in chat_files:
@@ -326,7 +326,9 @@ def create(
                                     size, digest = transfer.copy(file, out)
                         except LookupError:
                             if archive.NameToInfo.pop(source.name, None):
-                                archive.filelist.remove(info)
+                                archive.filelist.pop()
+                                archive.start_dir = info.header_offset
+                                output.truncate(archive.start_dir)
                             logger.warning("backup.file_skipped", name = repr(source.name))
                             continue
                         entries.append(
@@ -345,11 +347,9 @@ def create(
                     output.truncate(end)
                     archive.start_dir = end
                     del archive.filelist[count:], entries[count:]
-                    chat_files = []
                 manifest = {
                     "format": FORMAT,
-                    # v0.1.943 takes no chat files, and a higher version makes it ask for an update.
-                    "format_version": FORMAT_VERSION if chat_files else 1,
+                    "format_version": FORMAT_VERSION if len(entries) > count else 1,
                     "app_version": app_version,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
                     "automatic": automatic,

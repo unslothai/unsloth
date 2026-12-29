@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Iterator, Optional
-from urllib.parse import unquote
 
 from core.backup import BackupError
 from loggers import get_logger
@@ -257,20 +256,24 @@ def is_junction(entry: os.DirEntry) -> bool:
 
 def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
     from core import library
+    from core.backup.archive import is_generated_name
     from core.inference.tools import managed_workdir
 
-    # The script of a tool at work.
+    folders = {}
     left_out = ["studio_exec_????????.py"]
     if not include_media:
         left_out += [library.chat_copy_name(kind, "?" * 8) for kind in ("image", "video")]
     for item in library._sandbox_items():
         _, chat, relative = item["id"].split(":", 2)
-        # An item without a chat is a project's.
-        if item["threadId"] is None or any(fnmatchcase(relative, name) for name in left_out):
+        if item["threadId"] is None or is_generated_name(os.path.basename(relative)):
+            continue
+        if any(fnmatchcase(relative, name) for name in left_out):
             continue
         inner = f"{CHAT_FILES}/{chat}/{relative}"
-        path = Path(os.path.realpath(managed_workdir(unquote(chat))), relative)
         try:
+            if chat not in folders:
+                folders[chat] = Path(os.path.realpath(managed_workdir(item["threadId"])))
+            path = folders[chat] / relative
             info = path.lstat()
         except OSError:
             continue

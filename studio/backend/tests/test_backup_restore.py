@@ -9,7 +9,6 @@ import secrets
 import shutil
 import sqlite3
 import stat
-import sys
 import types
 import zipfile
 from contextlib import closing
@@ -249,8 +248,6 @@ def _saved_skills(made):
 
 
 def test_skill_backups_do_not_include_previous_backups(root):
-    from utils import backup_settings
-
     skills.create_skill("mine", "A skill.", "Do this.")
     skill = _skills_folder() / "mine"
     _write(skill / "assets.zip", b"example")
@@ -1355,13 +1352,6 @@ def _found_in(folder):
     }
 
 
-def _new_computer(tmp_path, monkeypatch):
-    other = (tmp_path / "other").resolve()
-    _use_home(other, monkeypatch)
-    storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
-    return other
-
-
 @pytest.mark.parametrize("chosen_folder_on", ["neither", "old", "new"])
 def test_files_made_in_chat_come_back_on_another_computer(
     root, tmp_path, monkeypatch, chosen_folder_on
@@ -1389,7 +1379,7 @@ def test_files_made_in_chat_come_back_on_another_computer(
     assert listed["chat:report.csv"] == ("Budget.csv", True, 1_600_000_000_000)
     made = _back_up(root)
 
-    other = _new_computer(tmp_path, monkeypatch)
+    other = _other_computer(tmp_path, monkeypatch)
     monkeypatch.delenv("UNSLOTH_STUDIO_SANDBOX_HOME", raising = False)
     if chosen_folder_on == "new":
         monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", chosen)
@@ -1422,9 +1412,17 @@ def test_a_backup_holds_only_the_chat_files_the_library_lists(root):
     assert _chat_files_in(_back_up(root, media = True)) == sorted(listed)
 
 
-@pytest.mark.skipif(os.name == "nt", reason = "symbolic links")
+def test_a_chat_backup_does_not_include_older_backups(root, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(root.parent / "chats"))
+    folder = _chat_makes("chat", {"files/report.zip": b"report"}) / "files"
+    backup_settings.save({"folder": str(folder)})
+    for _ in range(2):
+        made = _back_up(root, backup_settings.folder_in_use())
+        assert _chat_files_in(made) == ["chat/files/report.zip"]
+
+
 def test_a_tool_at_work_in_a_chat_does_not_stop_the_backup(root, monkeypatch):
-    files = ("gone", "linked", "folder/linked", "locked", "broken", "growing", "still")
+    files = ("gone", "linked", "folder/linked", "locked", "broken", "growing", "short", "still")
     folder = _chat_makes("chat", dict.fromkeys(files, b"text"))
     _write(root.parent / "outside" / "linked", b"secret")
     open_regular = library._open_regular
@@ -1444,10 +1442,12 @@ def test_a_tool_at_work_in_a_chat_does_not_stop_the_backup(root, monkeypatch):
             return
         (folder / "gone").unlink()
         (folder / "linked").unlink()
-        (folder / "linked").symlink_to(root.parent / "outside" / "linked")
         shutil.rmtree(folder / "folder")
-        (folder / "folder").symlink_to(root.parent / "outside")
+        if os.name != "nt":
+            (folder / "linked").symlink_to(root.parent / "outside" / "linked")
+            (folder / "folder").symlink_to(root.parent / "outside")
         _write(folder / "growing", b"text and more")
+        _write(folder / "short", b"t")
         _write(folder / "new", b"new")
 
     monkeypatch.setattr(library, "_open_regular", _open)
@@ -1464,8 +1464,12 @@ def test_a_restore_only_adds_files_to_a_chats_folder(root):
     _write(folder / "app/.git/config", b"kept")
     _write(folder / ".env", b"kept")
     _write(root / "sandbox" / "api-client" / "work.txt", b"kept")
+    item = "sandbox:chat:app/page.html"
+    library_db.update_entry(
+        item, name = "Old.html", favorite = True, fingerprint = library.fingerprint(item)
+    )
     made = _back_up(root)
-    _write(folder / "app/page.html", b"new")
+    _write(folder / "new.html", b"new").replace(folder / "app/page.html")
     (folder / "gone.txt").unlink()
     if os.name != "nt":
         shutil.rmtree(folder / "out")
@@ -1476,6 +1480,7 @@ def test_a_restore_only_adds_files_to_a_chats_folder(root):
         result = _restart()
         assert result["ok"]
         assert _found_in(root / "sandbox") == {**before, "chat/gone.txt": b"gone"}
+        assert _in_library()["chat:app/page.html"][:2] == ("page.html", False)
         assert not (Path(result["previous_data"]) / "sandbox").exists()
         assert not list(outside.iterdir())
 
@@ -1483,7 +1488,7 @@ def test_a_restore_only_adds_files_to_a_chats_folder(root):
 def test_a_restore_brings_chat_files_to_another_drive(root, tmp_path, monkeypatch):
     _chat_makes("chat", {"full.txt": b"full", "ok.txt": b"ok"})
     made = _back_up(root)
-    other = _new_computer(tmp_path, monkeypatch)
+    other = _other_computer(tmp_path, monkeypatch)
     rename, copy = os.rename, shutil.copy2
 
     def other_drive(source, target):
@@ -1503,12 +1508,16 @@ def test_a_restore_brings_chat_files_to_another_drive(root, tmp_path, monkeypatc
     assert _found_in(other / "sandbox") == {"chat/ok.txt": b"ok"}
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason = "names other systems cannot hold")
 def test_a_chat_file_another_system_cannot_hold_costs_only_that_file(root, tmp_path, monkeypatch):
     _setting("saved")
-    _chat_makes("chat", {"at 10:30.txt": b"no", "Report.csv": b"first", "report.csv": b"second"})
-    made = _back_up(root)
-    other = _new_computer(tmp_path, monkeypatch)
+    _chat_makes("chat", {"Report.csv": b"first"})
+
+    def foreign_names(manifest, members):
+        for name in ("sandbox/chat/at 10:30.txt", "sandbox/chat/report.csv"):
+            _plant(name)(manifest, members)
+
+    made = _rewrite(_back_up(root), foreign_names)
+    other = _other_computer(tmp_path, monkeypatch)
     windows = types.SimpleNamespace(**{**vars(os), "name": "nt"})
     monkeypatch.setattr(contents, "os", windows)
     taken = set()
@@ -1528,10 +1537,12 @@ def test_a_chat_file_another_system_cannot_hold_costs_only_that_file(root, tmp_p
 def test_only_a_backup_with_chat_files_needs_the_new_version(root, monkeypatch):
     _setting("saved")
     without = _back_up(root)
-    _chat_makes("chat", {"a.txt": b"a"})
+    folder = _chat_makes("chat", {"a.txt": b"a"})
     made = _back_up(root)
+    vanished = _back_up(root, progress = lambda _: (folder / "a.txt").unlink(missing_ok = True))
     monkeypatch.setattr(archive, "FORMAT_VERSION", 1)
     assert archive.inspect(without)
+    assert archive.inspect(vanished)
     with pytest.raises(BackupError, match = "Update Unsloth"):
         archive.inspect(made)
 
