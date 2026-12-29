@@ -239,6 +239,7 @@ import {
   appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
 import { createAppliedHistory } from "./utils/applied-history";
+import { copyJson } from "./utils/json-values";
 import {
   beginSavedHistoryReconciliation,
   isSavedHistoryReconciliationSuperseded,
@@ -1356,7 +1357,7 @@ function cloneContent(
   if (typeof content === "string") {
     return content;
   }
-  return Array.isArray(content) ? JSON.parse(JSON.stringify(content)) : [];
+  return Array.isArray(content) ? copyJson(content) : [];
 }
 
 function cloneAttachments(
@@ -1365,7 +1366,7 @@ function cloneAttachments(
   if (!Array.isArray(attachments)) {
     return [];
   }
-  return JSON.parse(JSON.stringify(attachments.map((attachment) => ({ ...attachment, file: undefined }))));
+  return copyJson(attachments.map((attachment) => ({ ...attachment, file: undefined })));
 }
 
 function toThreadMessage(m: MessageRecord): ThreadMessage {

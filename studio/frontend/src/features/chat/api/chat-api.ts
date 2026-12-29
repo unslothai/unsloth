@@ -1453,6 +1453,7 @@ export async function deleteChatThreads(
     threadIds,
   );
   const data = await parseJsonOrThrow<{ sandboxes_kept?: string[] }>(response);
+  for (const threadId of threadIds) heldByThread.delete(threadId);
   notifyChatHistoryUpdated();
   return Array.isArray(data?.sandboxes_kept) ? data.sandboxes_kept : [];
 }
@@ -1803,22 +1804,119 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
+// WebKit takes seconds to receive one very large answer, and the page stands still meanwhile.
+const MESSAGES_PAGE_BYTES = 4_000_000;
+
+type MessagesPage = {
+  messages: MessageRecord[];
+  digests?: string[];
+  more?: boolean;
+  /** Of the chat at the moment of the answer; older servers send none. */
+  at?: { revision: number; source: string };
+};
+type MessagesRead = Pick<MessagesPage, "messages" | "at">;
+
+type HeldMessages = Map<string, { digest: string; message: MessageRecord }>;
+
+/**
+ * Chats that took more than one page, so a later read asks only for what changed.
+ * An opened chat stays in memory with the same strings, so this adds little to it.
+ */
+const heldByThread = new Map<string, HeldMessages>();
+let heldInSession = 0;
+
+/** Read in pages, so its server is not an older one. */
+export function isLongChat(threadId: string): boolean {
+  return heldByThread.has(threadId);
+}
+
+function hold(messages: HeldMessages, page: MessagesPage): void {
+  page.messages.forEach((message, i) => {
+    messages.set(message.id, { digest: page.digests?.[i] ?? "", message });
+  });
+}
+
+async function parseMessagesPage<T extends MessagesPage>(response: Response): Promise<T> {
+  const page = await parseJsonOrThrow<T>(response);
+  const revision = response.headers?.get(CHAT_REVISION_HEADER);
+  const source = response.headers?.get(CHAT_SOURCE_HEADER);
+  if (source && revision && Number.isSafeInteger(Number(revision))) {
+    page.at = { revision: Number(revision), source };
+  }
+  return page;
+}
+
+/** null for a thread the server does not have. */
+async function fetchMessagesPage(threadId: string, query: string): Promise<MessagesPage | null> {
+  const response = await authFetch(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/messages${query}`,
+  );
+  return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
+}
+
+/** null when the server cannot tell; the chat is then read in full. */
+async function readChangedMessages(threadId: string, messages: HeldMessages): Promise<MessagesRead | null> {
+  for (;;) {
+    const known = Object.fromEntries(Array.from(messages, ([id, { digest }]) => [id, digest]));
+    const response = await authFetch(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/messages:changed`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ known, pageBytes: MESSAGES_PAGE_BYTES }),
+      },
+    );
+    if (!response.ok) return null;
+    const page = await parseMessagesPage<MessagesPage & { ids: string[] }>(response);
+    hold(messages, page);
+    if (page.more) continue;
+    const order = new Set(page.ids);
+    for (const id of [...messages.keys()]) if (!order.has(id)) messages.delete(id);
+    const found = page.ids.flatMap((id) => messages.get(id)?.message ?? []);
+    return found.length === page.ids.length ? { messages: found, at: page.at } : null;
+  }
+}
+
+async function readMessages(threadId: string): Promise<MessagesRead> {
+  // Another account may have signed in.
+  if (heldInSession !== getAuthSessionEpoch()) heldByThread.clear();
+  heldInSession = getAuthSessionEpoch();
+  const held = heldByThread.get(threadId);
+  const changed = held && (await readChangedMessages(threadId, held));
+  if (changed) return changed;
+  heldByThread.delete(threadId);
+  const query = `?pageBytes=${MESSAGES_PAGE_BYTES}`;
+  let page = await fetchMessagesPage(threadId, query);
+  // An older server ignores the query and sends everything, without `more`.
+  if (!page?.more) return page ?? { messages: [] };
+  const { at } = page;
+  const messages: HeldMessages = new Map();
+  let last = "";
+  let same = true;
+  for (;;) {
+    hold(messages, page);
+    last = page.messages.at(-1)?.id ?? last;
+    if (!page.more) break;
+    page = await fetchMessagesPage(threadId, `${query}&after=${encodeURIComponent(last)}`);
+    if (!page) return { messages: [] };
+    same &&= at !== undefined && page.at?.revision === at.revision;
+  }
+  const read = same
+    ? { messages: Array.from(messages.values(), ({ message }) => message), at }
+    : await readChangedMessages(threadId, messages);
+  if (read) heldByThread.set(threadId, messages);
+  return read ?? (await fetchMessagesPage(threadId, "")) ?? { messages: [] };
+}
+
 export async function listChatMessages(
   threadId: string,
   options: { onRevision?: (revision: number, source: string) => void } = {},
 ): Promise<MessageRecord[]> {
-  const response = await authFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
-  );
-  if (response.status === 404) return [];
-  const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
-  confirmChatMessages(threadId, data.messages);
-  const revision = response.headers?.get(CHAT_REVISION_HEADER);
-  const source = response.headers?.get(CHAT_SOURCE_HEADER);
-  if (source && revision && Number.isSafeInteger(Number(revision))) {
-    options.onRevision?.(Number(revision), source);
-  }
-  return data.messages;
+  const { messages, at } = await readMessages(threadId);
+  confirmChatMessages(threadId, messages);
+  if (at) options.onRevision?.(at.revision, at.source);
+  // Callers reorder the list and set fields on its records.
+  return messages.map((message) => ({ ...message }));
 }
 
 type MessagesBatch = {
@@ -2019,11 +2117,11 @@ export async function syncChatMessages(
     storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
-  // Deletes always echo: publishForkBoundary rereads stored rows.
-  const skipEcho =
-    options.echo === false &&
-    options.pruneMissing !== true &&
-    (options.deletedMessageIds?.length ?? 0) === 0;
+  // publishForkBoundary reads the stored rows after a delete.
+  const deletes =
+    options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
+  const readBack = deletes && isLongChat(threadId);
+  const skipEcho = readBack || (options.echo === false && !deletes);
   const response = await threadWriteFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages${skipEcho ? "?echoMessages=false" : ""}`,
     {
@@ -2045,12 +2143,16 @@ export async function syncChatMessages(
     throw new ChatMessagesMissingError(threadId);
   }
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
-  confirmChatMessages(threadId, skipEcho ? messages : data.messages);
+  // The delete is stored: a failed read must not report it as failed.
+  const stored = readBack
+    ? await listChatMessages(threadId).catch(() => messages)
+    : skipEcho ? messages : data.messages;
+  confirmChatMessages(threadId, stored);
   notifyChatHistoryUpdated({
-    savedMessageThreadId: (skipEcho ? messages : data.messages).length ? threadId : undefined,
+    savedMessageThreadId: stored.length ? threadId : undefined,
     coalesce: options.pruneMissing !== true,
   });
-  return skipEcho ? messages : data.messages;
+  return stored;
 }
 
 export async function clearBackendChats(

@@ -8,7 +8,7 @@ import type {
   ExportedMessageRepository,
   ThreadMessage,
 } from "@assistant-ui/react";
-import { ChatMessagesMissingError, getChatMessage, listChatMessages } from "../api/chat-api";
+import { ChatMessagesMissingError, getChatMessage, isLongChat, listChatMessages } from "../api/chat-api";
 import type { MessageRecord } from "../types";
 import {
   ensureStoredChatThread,
@@ -183,7 +183,9 @@ export async function syncExportedRepositoryToBackend(
     );
     if (written) noteMessagesStored(remoteId, items);
   };
-  if (deletes || saveWhole.has(remoteId)) return save(exp.messages);
+  // Messages left out of a delete stay when the deleted ones are named; older servers drop them.
+  const leavesOut = !deletes || (Boolean(options.deletedMessageIds?.length) && isLongChat(remoteId));
+  if (!leavesOut || saveWhole.has(remoteId)) return save(exp.messages);
   try {
     await save(
       exp.messages.filter(
