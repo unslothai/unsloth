@@ -4854,13 +4854,24 @@ for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_traine
     )
 
 
-def _unsloth_rollout_copies(self):
+def _unsloth_own_rollouts(self):
     rollout = getattr(self, "rollout_func", None)
-    if getattr(self, "use_vllm", False) or (
+    return getattr(self, "use_vllm", False) or (
         rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
-    ):
+    )
+
+
+def _unsloth_rollout_copies(self):
+    if _unsloth_own_rollouts(self):
         return 1
     return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
+
+
+def _unsloth_pipeline_peers(self):
+    """The tensor parallel peers of a pipeline stage: its gathers leave them out."""
+    if _unsloth_own_rollouts(self):
+        return None
+    return getattr(self.accelerator, "_unsloth_tp_reward_group", None)
 
 
 def _unsloth_rollout_copy(self, rows):
@@ -4874,6 +4885,13 @@ def _unsloth_rollout_copy(self, rows):
 
 def _unsloth_rollout_share(self, rows):
     """Peers take their replica's first-rank rewards, so stochastic rewards cannot split advantages."""
+    peers = _unsloth_pipeline_peers(self)
+    if peers is not None:
+        rows = rows.contiguous()
+        torch.distributed.broadcast(
+            rows, src = torch.distributed.get_global_rank(peers, 0), group = peers
+        )
+        return rows
     copies = _unsloth_rollout_copies(self)
     world = self.accelerator.num_processes
     if copies == 1 or rows.dim() == 0 or rows.size(0) % world:
@@ -4882,7 +4900,44 @@ def _unsloth_rollout_share(self, rows):
     return one.expand(-1, copies, *one.shape[2:]).reshape(rows.shape)
 
 
+def _unsloth_keep_shared_rng(self):
+    """Called before the rewards. Context parallel broadcasts its shuffled batch, so it needs no state."""
+    if (
+        self.model.training
+        and getattr(self, "_context_parallel_manager", None) is None
+        and (_unsloth_rollout_copies(self) > 1 or _unsloth_pipeline_peers(self) is not None)
+    ):
+        self._unsloth_shared_rng = torch.get_rng_state()
+
+
+def _unsloth_shuffle_like_peers(self):
+    """A reward can draw more random numbers on one peer: go back to the shared state, return the own one for afterwards."""
+    shared = self.__dict__.pop("_unsloth_shared_rng", None)
+    if shared is None:
+        return None
+    own = torch.get_rng_state()
+    if torch.equal(own, shared):
+        return None
+    torch.set_rng_state(shared)
+    return own
+
+
 def grpo_trainer_tp_rollout_statistics(function_name, function):
+    if function_name == "_prepare_inputs":
+        return re.sub(
+            r"^([ \t]+)generation_batch = shuffle_sequence_dict\(generation_batch\)\n",
+            r"\1_unsloth_own_rng = _unsloth_shuffle_like_peers(self)\n\g<0>"
+            r"\1if _unsloth_own_rng is not None: torch.set_rng_state(_unsloth_own_rng)\n",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_generate_and_score_completions":
+        function = re.sub(
+            r"^([ \t]+)rewards_per_func = self\._calculate_rewards\(",
+            r"\1_unsloth_keep_shared_rng(self)\n\g<0>",
+            function,
+            flags = re.MULTILINE,
+        )
     if function_name not in ("_generate", "_generate_and_score_completions", "_calculate_rewards"):
         return function
     # The reward gather lives in _calculate_rewards on newer TRL, inline on older TRL.
@@ -4909,9 +4964,13 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
 
 
 for _trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_own_rollouts))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copies))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_pipeline_peers))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_share))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_keep_shared_rng))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_shuffle_like_peers))
     RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)
 
 

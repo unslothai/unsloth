@@ -158,6 +158,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             name TEXT NOT NULL,
             root_device INTEGER,
             root_inode INTEGER,
+            root_stable_identity TEXT,
             delete_remove_index INTEGER,
             auto_sync INTEGER NOT NULL DEFAULT 1,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -359,6 +360,8 @@ def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN withheld_paths TEXT")
     if folder_cols and "failed_files" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN failed_files TEXT")
+    if folder_cols and "root_stable_identity" not in folder_cols:
+        conn.execute("ALTER TABLE linked_folders ADD COLUMN root_stable_identity TEXT")
     if folder_cols and "scan_report" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN scan_report TEXT")
     if folder_cols and "last_change_at" not in folder_cols:

@@ -1311,6 +1311,14 @@
     },
     {
       "package": "numpy",
+      "file": "numpy/testing/_private/utils.py",
+      "check": "Anti-analysis/sandbox evasion + suspicious behavior",
+      "severity": "HIGH",
+      "evidence": "Anti: L2809:             original_trace = sys.gettrace() | L2811:                 sys.settrace(None) | L2814:                 sys.settrace(original_trace)\nSubprocess: L1499:         output = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8') | L2948:     res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,\nL2949:                          encoding=\"utf-8\", errors=\"replace\", env=env,\nL2950:                          **kwargs)\nExec: L1365:     exec(astr, dict) | L1653:         exec(code, globs, locs)",
+      "evidence_hash": "86a113595ae336b41c24981c2e313641a005eab9d2bed8f9b024408857bcc739"
+    },
+    {
+      "package": "numpy",
       "file": "numpy/tests/test_public_api.py",
       "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
       "severity": "HIGH",

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from . import diffusion_prequant_cache as _cache
+from .diffusion_load_stop import raise_if_load_stopped
 
 CAST_CACHE_ENV = "UNSLOTH_DIFFUSION_CAST_CACHE"
 CAST_CACHE_IMAGE_ENV = "UNSLOTH_DIFFUSION_CAST_CACHE_IMAGE"
@@ -489,6 +490,7 @@ def read(
         _cache.note_hit(artifact, logger)
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable entry is a miss
+        raise_if_load_stopped()
         _log(
             logger,
             "warning",

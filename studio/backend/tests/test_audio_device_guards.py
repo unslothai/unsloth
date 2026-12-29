@@ -178,7 +178,7 @@ def test_an_auto_load_on_a_cpu_only_runtime_reaches_the_worker_as_cpu(monkeypatc
     config = types.SimpleNamespace(
         identifier = "unsloth/Kokoro-82M-GGUF",
         audio_type = "audiocpp_tts",
-        audio_cpp = object(),
+        audio_cpp = types.SimpleNamespace(exact_file = None),
         gguf_variant = None,
     )
 

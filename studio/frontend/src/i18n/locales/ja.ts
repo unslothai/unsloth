@@ -1302,6 +1302,7 @@ export const ja = {
     cancel: "キャンセル",
     close: "閉じる",
     delete: "削除",
+    discard: "破棄",
     done: "完了",
     error: "エラー",
     export: "エクスポート",
@@ -4767,7 +4768,7 @@ export const ja = {
         sectionTitle: "バックアップと復元",
         make: "今すぐバックアップ",
         makeDescription: "チャット、アップロードしたファイル、ドキュメント検索、ライブラリ、設定を 1 つのファイルに保存します。",
-        makeHint: "モデル、トレーニングの出力、プロジェクトのフォルダー、パスワード、ログイン情報は含まれません。",
+        makeHint: "モデル、トレーニングの出力、プロジェクトのフォルダー、リンクされたスキル、インストール済みのパッケージ、パスワード、ログイン情報は含まれません。",
         makeAction: "バックアップ",
         running: "バックアップ中… {percent}%",
         checking: "確認中… {percent}%",
@@ -4789,7 +4790,7 @@ export const ja = {
         automatic: "自動",
         restore: "復元",
         restoreTitle: "このバックアップを復元しますか？",
-        restoreDescription: "次回 Unsloth を起動したときに、チャット、ファイル、設定が置き換えられます。ファイルの復元先は既定のフォルダーです。保存先を変更したフォルダー内のファイルはそのまま残ります。",
+        restoreDescription: "次回 Unsloth を起動したときに、チャット、ファイル、設定が置き換えられます。ファイルの復元先は既定のフォルダーです。保存先を変更したフォルダー内のファイルはそのまま残ります。このコンピューターのほうが厳しい制限（承認やウェブサイトへのアクセスなど）は、そのまま残ります。",
         pending: "{name} を復元するには Unsloth を再起動してください。",
         cancelRestore: "復元をキャンセル",
         restored: "{name} を復元しました。以前のデータは {folder} にあります。保存先を変更したフォルダー内のファイルは元の場所に残っています。",
@@ -4925,6 +4926,11 @@ export const ja = {
         label: "このコンピューターではツールを実行しない",
         description:
           "リモートの Unsloth がツールを実行できない場合、メッセージは送信されません。",
+      },
+      holdMcpTools: {
+        label: "MCP ツールの一覧を固定する",
+        description:
+          "新しく一致した MCP ツールをメッセージの後に追加するため、サーバーがチャット全体を読み直さずに済みます。モデルがツールを見落としたり、違うツールを呼び出したりする場合はオフにしてください。",
       },
       firstTokenWait: {
         useSettings: "設定の上限",
@@ -8238,6 +8244,7 @@ export const ja = {
       queueTextAndReadyOnly: "応答の生成中またはメッセージキューの実行中は、テキストのプロンプトと準備済みの添付ファイルのみキューに追加できます。",
       modelLoading: "モデルを読み込み中です",
       modelLoadingDescription: "完了するまで待つか、先にキャンセルしてください。",
+      changesKept: "{model} に加えた変更は保持されており、読み込むと再び反映されます。",
       finishDictatingBeforeList: "リストを実行する前に音声入力を終了してください",
       waitForTranscriptionBeforeList: "リストを実行する前に文字起こしの完了をお待ちください",
       removeAttachmentBeforeList: "リストを実行する前に、追加済みの添付ファイルを削除してください",
@@ -8286,6 +8293,9 @@ export const ja = {
       retrySend: "もう一度送信してください。",
       waitingForResponse: "現在の応答が終わるのを待っています",
       waitingForImages: "ドロップした画像を待っています",
+      waitingForPhoto: "写真を準備しています…",
+      editedPhotoNotKept:
+        "このブラウザーは編集した写真を保持できません。ページを再読み込みする前にメッセージを送信するか、後で写真をもう一度添付してください。",
       waitingForAudio: "ドロップした音声を待っています",
       waitingForVideo: "ドロップした動画を待っています",
       waitingForSettings: "このチャットの設定を読み込んでいます",
@@ -9560,6 +9570,7 @@ export const ja = {
   chatExtras: {
     edits: {
       note: "ディスクから読み込んだものではなく、チャットの編集呼び出しに基づきます",
+      scopeNote: "このチャットが編集したファイルです。コマンドだけで変更されたファイルは表示されません。",
       filesOne: "1 個のファイル",
       files: "{count} 個のファイル",
       added: "このチャットで作成",
@@ -9585,6 +9596,7 @@ export const ja = {
       filter: "ファイルを絞り込む",
       noMatch: "一致するファイルはありません",
       binary: "バイナリファイルのため比較できるテキストがありません",
+      noLines: "この変更は行ごとに表示できません",
       loadFailed: "この変更を読み込めませんでした",
       firstFiles: "最初の {count} 件のファイルを表示中",
       onlyRenamed: "名前の変更のみで、ほかに変更はありません",
@@ -9848,6 +9860,7 @@ export const ja = {
         saved: "このモデル用に保存済み",
         unsaved: "未保存の変更",
         willForget: "保存済みの設定は破棄されます",
+        afterLoad: "モデルの読み込み後に保存されます",
       },
     },
     browserUse: {
