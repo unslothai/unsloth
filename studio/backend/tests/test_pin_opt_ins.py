@@ -1090,7 +1090,6 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     assert value("1", fit = "on") is value(more = CACHE) is None
     assert value(backend = "vulkan") == value(fit = "on", backend = "vulkan") == "64"
     assert value("1", backend = "vulkan") is value(more = CACHE, backend = "vulkan") is None
-    # llama.cpp stops at 32 by itself on ROCm.
     for backend in ("rocm", "cpu"):
         assert value(backend = backend) is None
     for off in ("0", "off"):
