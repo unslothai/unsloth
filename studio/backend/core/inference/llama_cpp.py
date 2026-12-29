@@ -16697,6 +16697,8 @@ class _PinOptIn:
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
     measured_card_only: bool = False
+    # handed over when the switch is off, for builds that have a default of their own
+    off_value: str = ""
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -21493,6 +21495,7 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         when = _several_chats_without_the_moe_cache,
         value = "64",
+        off_value = "0",
         single_gpu = False,
         gpu_only = True,
     ),
@@ -21584,7 +21587,18 @@ def _pin_opt_in_env(
     as_auto = {name: "auto" if switch == "on" else switch for name, switch in switches.items()}
     passes = [as_auto, switches] if "on" in switches.values() else [switches]
     for row, switch in ((row, by_name[row.switch]) for by_name in passes for row in in_order):
-        if switch == "off" or row.env in env:
+        if row.env in env:
+            continue
+        if switch == "off":
+            if not row.off_value or row.archs is not None and architecture not in row.archs:
+                continue
+            try:
+                if _backend() in row.backends and _lib_reads_env(
+                    _llama_lib_dir(binary), row.globs, row.env
+                ):
+                    env[row.env] = row.off_value
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
             continue
         if row.measured_card_only:
             switch = "auto"

@@ -199,3 +199,21 @@ def test_what_the_user_set_stays(plans):
 def test_other_models_and_auto_do_not_move(plans, cell):
     new, old, _ = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
+
+
+def test_the_limit_switched_off_reaches_every_qwen4_launch(tmp_path):
+    # llama.cpp has the limit of 64 as its own default on CUDA: "off" has to hand over 0
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    cells = [
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r32|auto",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r16|auto",
+        "cuda-linux|qwen4_35b_a3b_iq3xxs|v24|g4|r32|i22854",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|rtx3080ti",
+    ]
+    on, off = H.plan_variants(tmp_path, [(cells, env, RELEASE) for env in ({}, NO_LIMIT)])
+    for cell in cells:
+        new, old = on[cell], off[cell]
+        assert new[0]["env_added"].get(name) == (None if "|v12|" in cell else "64"), cell
+        assert old[0]["env_added"] == {**new[0]["env_added"], name: "0"}, cell
+        assert old[2] == new[2], cell
