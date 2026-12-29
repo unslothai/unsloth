@@ -377,6 +377,63 @@ def test_a_kept_launch_follows_the_stream_and_the_weight():
         assert err < 2**-6 and as_expected, (case, err, as_expected)
 
 
+def test_a_card_without_bf16_computes_an_fp16_model_in_fp16():
+    out = run(
+        """
+        major, minor = torch.cuda.get_device_capability()
+        U._SHIM_ONE_LAUNCH = (10 * major + minor,)
+        res = {}
+        half, bf = torch.float16, torch.bfloat16
+        K, N = 1024, 640
+        U.shim_most_rows(torch.empty(1, device = "cuda"))
+        for bias in (False, True):
+            layer = bnb.nn.Linear4bit(K, N, bias = bias, compute_dtype = bf, quant_type = "nf4").cuda().eval()
+            if bias:
+                layer.bias = torch.nn.Parameter(torch.randn(N, dtype = half, device = "cuda"), requires_grad = False)
+            weight, qs = layer.weight, layer.weight.quant_state
+            W = U.fast_dequantize(weight, qs, dtype = torch.float32)
+            for rows in (1, 8):
+                x = torch.randn(rows, 1, K, dtype = half, device = "cuda")
+                exact = x.float() @ W.t() + (layer.bias.float() if bias else 0)
+                def ask(cards, grad = False, training = False, autocast = False):
+                    U._SHIM_T4.clear(); U._SHIM_T4.update(cards)
+                    before = U.SHIM_ROWS_STATS["one"]
+                    layer.train(training)
+                    with torch.set_grad_enabled(grad), torch.autocast("cuda", dtype = half, enabled = autocast):
+                        y = [layer(x) for _ in range(3)]
+                    layer.eval()
+                    assert all(torch.equal(y[0], other) for other in y) and y[0].dtype is half and y[0].shape == (rows, 1, N)
+                    return U.SHIM_ROWS_STATS["one"] - before, float((y[0].float() - exact).norm() / exact.norm())
+                res[f"{rows} {bias}"] = {"new": ask({0}), "other card": ask(set()), "grad": ask({0}, True)}
+                for name in ("training", "autocast"):
+                    same = ask({0}, **{name: True}), ask(set(), **{name: True})
+                    assert same[0] == same[1], (name, same)
+        U._SHIM_T4.clear(); U._SHIM_T4.update({0})
+        chain = torch.nn.Sequential(*(
+            bnb.nn.Linear4bit(K, K, bias = False, compute_dtype = bf, quant_type = "nf4") for _ in range(6)
+        )).cuda().eval()
+        before = U.SHIM_ROWS_STATS["one"]
+        with torch.inference_mode():
+            for rows in (5, 1, 1, 1):
+                chain(torch.randn(1, rows, K, dtype = half, device = "cuda"))
+        res["chain"] = U.SHIM_ROWS_STATS["one"] - before
+        U._SHIM_T4.clear(); U._SHIM_T4.update({0})
+        if torch.cuda.get_device_capability()[0] >= 8:
+            with torch.inference_mode(), torch.autocast("cuda", dtype = bf):
+                asked = layer(x)
+                U._SHIM_T4.clear()
+                res["autocast"] = torch.equal(asked, layer(x))
+        print("OUT " + json.dumps(res))
+        """
+    )
+    assert out.pop("autocast", True), "an autocast to bf16 decides"
+    assert out.pop("chain") == 6 * 4, "every layer of a chain stays on the fast way"
+    for case, got in out.items():
+        launches, error = got["new"]
+        assert launches == 3 and error < 5e-4, (case, got)
+        assert got["other card"][1] > 1.5 * error and got["grad"][1] > 1.5 * error, (case, got)
+
+
 def test_kill_switch_dequantizes():
     out = run(
         """
