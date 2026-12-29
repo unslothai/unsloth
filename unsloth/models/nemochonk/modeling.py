@@ -165,6 +165,7 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
+    is_linear = (False,)  # what transformers asks of each layer of a cache it continues
     visible = None
 
     def __init__(self, num_layers):
