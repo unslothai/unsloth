@@ -165,7 +165,7 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         return batch if limit is None else self._shorten_rows(batch, limit)
 
     def _shorten_rows(self, batch, limit):
-        """Before the response mask, as with the collator's own limit; a row whose media would be cut stays whole."""
+        """Runs before the response mask, as the collator's own limit does."""
         import torch
 
         ids, mask = batch["input_ids"], batch.get("attention_mask")
@@ -213,7 +213,7 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
             return super()._check_supervised(labels, attention_mask)
         own = self.max_seq_length
         try:
-            # An answer cut away gets a warning, a marker that is missing an error: the check compares lengths.
+            # The base check compares lengths to max_seq_length, so swap in the SFTConfig limit.
             self.max_seq_length = limit
             super()._check_supervised(labels, attention_mask)
         finally:
@@ -263,7 +263,6 @@ def _has_other_token_inputs(batch, shape):
 
 
 def _collator_within(collator, limit):
-    """SFTConfig's smaller length for a vision collator that was not given one; the caller's collator stays as it is."""
     if (
         type(limit) is not int
         or limit <= 0

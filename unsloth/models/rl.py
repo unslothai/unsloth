@@ -4051,7 +4051,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    if hasattr(args, 'dataset_kwargs'): args.dataset_kwargs = {'skip_prepare_dataset': True}\n"
         )
         if trainer_file == "sft_trainer":
-            # Vision rows skip TRL's preparation, which cuts text rows, so the collator cuts them.
+            # Vision rows skip TRL's preparation (it cuts text rows), so the collator cuts them.
             data_collator_check += (
                 "    from unsloth.trainer import _collator_within\n"
                 "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length)\n"
