@@ -41,6 +41,7 @@ def _mixed_batch(model, hooks, names):
             if isinstance(module, LoraLayer):
                 # unsloth_zoo drops PEFT's name-count check: too few names would leave rows with no adapter.
                 checks.append(module.register_forward_pre_hook(_check_rows, with_kwargs = True))
+                # The fused LoRA kernels leave a layer with several active adapters to PEFT's forward.
                 active.append((module, module._active_adapter))
                 module._active_adapter = ["__base__", *names]
         with (
