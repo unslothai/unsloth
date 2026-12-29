@@ -700,12 +700,16 @@ def get_lora_parameters_bias(proj, _master = False):
     if not isinstance(adapter, str):
         if len(adapter) > 1:
             raise ValueError("Unsloth: LoRA parameter extraction requires a single active adapter.")
-        adapter = adapter[0]
+        adapter = adapter[0] if adapter else None
 
+    # A different active adapter may not target this projection. PEFT then runs just its base.
+    lora_A = proj.lora_A
+    if adapter not in lora_A:
+        return W, W_quant, None, None, None, base_layer.bias
     return (
         W,
         W_quant,
-        proj.lora_A[adapter].weight,
+        lora_A[adapter].weight,
         proj.lora_B[adapter].weight,
         proj.scaling[adapter],
         base_layer.bias,
