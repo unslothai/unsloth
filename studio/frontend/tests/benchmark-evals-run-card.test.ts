@@ -52,9 +52,10 @@ test("the scoreboard and comparison draw through the shared Benchmarks bar chart
   assert.match(graph, /await downloadFile\(blob, "benchmark-chart\.png", "image\/png"\)/);
 });
 
-test("the live run log is the shared log pane, not per-line coloured divs", () => {
+test("the live run log floats over the page, so its lines never move the scores", () => {
   const panel = read("components/benchmark-run-panel.tsx");
-  assert.match(panel, /<LogPane text=\{logText\}/);
+  assert.match(panel, /<LogPopover\s+text=\{logText\}/);
+  assert.doesNotMatch(panel, /<LogPane/);
   assert.doesNotMatch(panel, /bg-black\/80|log-style/);
 });
 
