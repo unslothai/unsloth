@@ -58,14 +58,16 @@ def test_krea_streams_int8_with_int8_products(load, card, asked, loras):  # noqa
     assert (status["resolved"]["transformer_quant"]["source"] == "auto") is (asked is None)
 
 
-@pytest.mark.parametrize("card", [RX9060XT_8GB, RX9070GRE, RX7800XT])
-def test_cards_of_8_and_12_gb_or_another_chip_keep_16_bits(load, card):  # noqa: F811
+@pytest.mark.parametrize("card", [RX9060XT_8GB, RX7800XT])
+def test_whole_module_offload_or_another_chip_keeps_16_bits(load, card):  # noqa: F811
     status, build, _ = load(KREA, card)
     assert (status["transformer_quant"], build) == (None, [])
 
 
-@pytest.mark.parametrize("total_mib, streams", [(8_176, False), (12_272, False), (16_304, True)])
-def test_int8_streams_from_15_gib_of_card_memory(monkeypatch, total_mib, streams):
+@pytest.mark.parametrize(
+    "total_mib, streams", [(6_128, False), (8_176, True), (12_272, True), (16_304, True)]
+)
+def test_int8_streams_from_7_gib_of_card_memory(monkeypatch, total_mib, streams):
     from types import SimpleNamespace
 
     from core.inference import diffusion_rocm_discrete as rd
@@ -78,10 +80,81 @@ def test_int8_streams_from_15_gib_of_card_memory(monkeypatch, total_mib, streams
     assert rd.rocm_discrete_streams_int8("krea-2", target, plan) is streams
 
 
-@pytest.mark.parametrize("card", [RX9060XT_8GB, RX9070GRE])
-def test_a_picked_int8_on_8_and_12_gb_is_built_as_before(load, card):  # noqa: F811
-    status, build, _ = load(KREA, card, transformer_quant = "int8")
-    assert (status["transformer_quant"], build, status["speed_mode"]) == ("int8", [False], "off")
+def _loaded_pipe(monkeypatch, transformer_mib):
+    from core.inference import diffusion as d
+
+    seen = []
+
+    def refine(
+        pipe,
+        plan,
+        *,
+        headroom_mib = 0,
+        sizes_mib = None,
+    ):
+        size = (sizes_mib or {}).get("transformer", transformer_mib)
+        budget = int(plan.estimates.get("safe_device_budget_mib") or 0)
+        streams = plan.offload_policy == "model" and 0 < budget < size
+        seen.append((plan.offload_policy, sizes_mib, streams))
+        return d.replace(plan, offload_policy = "streaming") if streams else plan
+
+    monkeypatch.setattr(d, "refine_memory_plan_for_components", refine)
+    monkeypatch.setattr(dm, "_apply_streaming_offload", lambda *a, **k: None)
+    return seen
+
+
+@pytest.mark.parametrize("asked", [None, "int8"])
+def test_whole_module_offload_that_lands_as_streaming_takes_int8(load, monkeypatch, asked):  # noqa: F811
+    seen = _loaded_pipe(monkeypatch, 24_454)
+    status, build, _ = load(KREA, RX9060XT_8GB, transformer_quant = asked)
+    assert (status["transformer_quant"], build) == ("int8", [True])
+    assert status["offload_policy"] == "streaming"
+    policy, sizes, streams = seen[0]
+    assert (policy, streams) == ("model", True) and 11_000 < sizes["transformer"] < 14_000
+    assert seen[1][0] == "streaming"
+
+
+def test_other_models_keep_16_bits_when_they_land_as_streaming(load, monkeypatch):  # noqa: F811
+    seen = _loaded_pipe(monkeypatch, 24_454)
+    status, build, _ = load(KLEIN, RX9060XT_8GB)
+    assert (status["transformer_quant"], build) == (None, [])
+    assert not any(sizes for _p, sizes, _s in seen)
+
+
+def test_the_landing_is_sized_with_the_int8_weights():
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(1024, 1024, bias = False)
+
+    class Denoiser(torch.nn.Module):
+        _no_split_modules = ["Block"]
+        _repeated_blocks = ["Block"]
+
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList(Block() for _ in range(5))
+
+    net = Denoiser()
+    pipe = SimpleNamespace(transformer = net, components = {"transformer": net})
+    memory = dm.DeviceMemory("rocm", "cuda", "discrete_vram", 8_106, 8_176)
+    for budget, sizes, policy in (
+        (15, None, "streaming"),
+        (15, {"transformer": 10}, "model"),
+        (8, {"transformer": 10}, "streaming"),
+        (0, {"transformer": 10}, "model"),
+        (8, {"vae": 10_000}, "streaming"),
+    ):
+        plan = dm.MemoryPlan(
+            "auto", "model", True, True, memory, {"safe_device_budget_mib": budget}
+        )
+        assert (
+            dm.refine_memory_plan_for_components(pipe, plan, sizes_mib = sizes).offload_policy
+            == policy
+        ), (budget, sizes)
 
 
 @pytest.mark.parametrize(
@@ -93,15 +166,23 @@ def test_the_switches_keep_16_bits(load, monkeypatch, name):  # noqa: F811
     assert (status["transformer_quant"], build) == (None, [])
 
 
+@pytest.mark.parametrize("card", [RX9060XT, RX9070GRE, RX9060XT_8GB])
 @pytest.mark.parametrize(
     "total, available, int8",
-    [(15_800, 12_500, False), (31_415, 15_000, False), (23_800, 20_000, True)],
+    [
+        (15_800, 12_500, False),
+        (31_415, 15_000, False),
+        (31_415, 17_000, False),
+        (31_415, 27_000, True),
+        (23_800, 20_000, True),
+    ],
 )
-def test_auto_needs_the_ram_to_page_lock_int8(load, monkeypatch, total, available, int8):  # noqa: F811
+def test_auto_needs_the_ram_to_page_lock_int8(load, monkeypatch, card, total, available, int8):  # noqa: F811
+    _loaded_pipe(monkeypatch, 24_454)
     _pc(monkeypatch, available, total)
-    status, build, _ = load(KREA, RX9060XT)
+    status, build, _ = load(KREA, card)
     assert (status["transformer_quant"], build) == (("int8", [True]) if int8 else (None, []))
-    assert load(KREA, RX9060XT, transformer_quant = "int8")[0]["transformer_quant"] == "int8"
+    assert load(KREA, card, transformer_quant = "int8")[0]["transformer_quant"] == "int8"
 
 
 def test_precision_off_and_low_vram_are_not_touched(load):  # noqa: F811
@@ -136,9 +217,47 @@ def test_int8_built_in_ram_is_page_locked_in_a_pc_with_32_gb(monkeypatch):
     assert dm._streamed_pin_plan(25_081, 4_128) == (False, True)
 
 
-def test_ram_the_int8_weights_keep_is_not_given_to_the_encoders(monkeypatch):
-    _pc(monkeypatch, available = 2_000)
+@pytest.mark.parametrize("available, total", [(2_000, 31_415), (500, 15_800)])
+def test_ram_the_int8_weights_keep_is_not_given_to_the_encoders(monkeypatch, available, total):
+    _pc(monkeypatch, available, total)
     assert dm._streamed_pin_plan(12_672, 4_128, reclaimable_mib = 12_500) == (False, False)
+
+
+@pytest.mark.parametrize("built_in_ram", [True, False])
+@pytest.mark.parametrize("place", ["_apply_group_offload", "_apply_streaming_offload"])
+def test_both_streamed_placements_count_the_int8_built_in_ram(monkeypatch, place, built_in_ram):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers.hooks")
+    from types import SimpleNamespace
+
+    class Denoiser(torch.nn.Module):
+        _no_split_modules = ["Sequential"]
+
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([_int8_model()])
+
+    net = Denoiser()
+    pipe = SimpleNamespace(transformer = net, components = {"transformer": net})
+    if built_in_ram:
+        dm.mark_host_int8(pipe)
+    asked = []
+
+    class Stop(BaseException):
+        pass
+
+    def plan(
+        *_args,
+        reclaimable_mib = 0,
+        **_kwargs,
+    ):
+        asked.append(reclaimable_mib)
+        raise Stop
+
+    monkeypatch.setattr(dm, "_streamed_pin_plan", plan)
+    with pytest.raises(Stop):
+        getattr(dm, place)(pipe, "cuda", None)
+    assert asked and (asked[0] >= 6 if built_in_ram else asked[0] == 0)
 
 
 def test_only_int8_layers_in_ordinary_ram_count():

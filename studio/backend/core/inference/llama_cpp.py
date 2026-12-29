@@ -6474,6 +6474,54 @@ class _SharedTablePlan(Exception):
 _SHARED_TABLE_PLAN = threading.local()
 
 
+class _WholeCardPlan(Exception):
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        on: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.on = on
+
+    def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
+        # Layers on the processor cost far more speed than an 8-bit KV cache.
+        if self.on and (spilled or not plan.keeps(self.today._replace(full_kv = False))):
+            raise _WholeCardPlan(self.today, on = False)
+
+
+_WHOLE_CARD_PLAN = threading.local()
+
+
+def _plan_again_whole_on_card(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            # The load again for the CPU runs inside this one.
+            _WHOLE_CARD_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _WholeCardPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info(
+                                "Load cancelled while Auto planned the whole model on the card"
+                            )
+                            return False
+                        _WHOLE_CARD_PLAN.plan = again
+            finally:
+                _WHOLE_CARD_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -7076,6 +7124,7 @@ def _trial_backend(backend):
     # The searches below the comparison start from nothing, as in a load of its own.
     inner = (
         _INKLING_MASK_PLAN,
+        _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
         _ONE_CARD_PLAN,
@@ -7590,11 +7639,24 @@ def _paged_load_needs_fit_headroom() -> bool:
 # WDDM spills VRAM overflow to host RAM instead of failing (NVIDIA driver 536.40 and later).
 _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
+# Never for a longer context: a browser started later took 671 MiB.
+_WINDOWS_WHOLE_CARD_RESERVE_MIB = 768
+_WINDOWS_WHOLE_CARD_MAX_TOTAL_MIB = 15 * 1024
+_WINDOWS_WHOLE_CARD_ENV = "UNSLOTH_WINDOWS_WHOLE_CARD"
 
 # The fitter's per-process free omits VRAM any other process holds; WDDM then spills to shared memory.
 _WINDOWS_SYSMEM_FIT_MARGIN_MIB = 2048.0
 _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
+
+
+def _user_sized_fit(extra_args: Optional[Iterable[str]]) -> bool:
+    return bool(
+        last_flag_text(extra_args, ("-fit", "--fit")) is not None
+        or os.environ.get("LLAMA_ARG_FIT", "").strip()
+        or fit_target_margin_in(extra_args or (), os.environ) is not None
+        or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
+    )
 
 
 def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True) -> float:
@@ -7877,10 +7939,13 @@ def _vram_reserve_floor_mib(total_mib: float, *, sysmem_fallback: bool = False) 
     floor = min(_VRAM_FLOOR_RESERVE_MIB, (1.0 - _CTX_FIT_VRAM_FRACTION) * total_mib)
     if not sysmem_fallback:
         return floor
+    whole = getattr(_WHOLE_CARD_PLAN, "plan", None)
     return max(
         floor,
         min(
-            _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB,
+            _WINDOWS_WHOLE_CARD_RESERVE_MIB
+            if whole is not None and whole.on
+            else _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB,
             _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION * total_mib,
         ),
     )
@@ -19082,6 +19147,7 @@ _LM_GROW_FLOOR_MIN_TOTAL_MIB = 15 * 1024
 _KV_LEND_STEP_ENV = "LLAMA_KV_LEND_STEP"
 _KV_LEND_STEP_CELLS = 16384
 _KV_LEND_STEP_START_CELLS = 32768
+_KV_LEND_SMALL_CARD_START_CELLS = 16384
 
 
 # Unset: DGX Spark, families and RAM left below. "1": wherever it applies, "0": never.
@@ -19130,32 +19196,104 @@ def _shared_ram_kv_grows_env(
     return dict(zip(names, (cells, cells, "1")))
 
 
-def _windows_radeon_lends_kv(
+class _WindowsRadeonRoom(NamedTuple):
+    reserve_mib: int = _WINDOWS_RADEON_UNSEEN_MIB
+    grow_floor_mib: int = 256
+    empty_card_mib: Optional[int] = None
+
+
+# Measured per UD quant and card size in GB; less room sends later buffers to system RAM.
+_WINDOWS_RADEON_ROOMS = {
+    "qwen4-35b-a3b-ud-q4_k_xl": {
+        12: _WindowsRadeonRoom(608, 224, 352),
+        16: _WindowsRadeonRoom(grow_floor_mib = _WINDOWS_RADEON_GROW_FLOOR_MIB),
+        20: _WindowsRadeonRoom(),
+        24: _WindowsRadeonRoom(),
+    },
+    "qwen4-35b-a3b-ud-iq3_xxs": {12: _WindowsRadeonRoom(608), 16: _WindowsRadeonRoom(608)},
+    "gemma-4-26b-a4b-it-ud-q4_k_xl": {12: _WindowsRadeonRoom(608), 16: _WindowsRadeonRoom(608)},
+    "inkling-2-mini-ud-q4_k_xl": {12: _WindowsRadeonRoom(), 16: _WindowsRadeonRoom()},
+    "qwen3.6-35b-a3b-ud-q4_k_xl": {16: _WindowsRadeonRoom(608), 20: _WindowsRadeonRoom(608)},
+}
+
+
+def _windows_radeon_room(
     cmd: Sequence[str],
     env: Mapping[str, str],
-    arch: Optional[str],
+    total_mib: Optional[Sequence[int]],
     card_free_mib: Optional[Sequence[int]],
-) -> bool:
-    low, high = _KV_LEND_FREE_MIB_16
+) -> Optional[_WindowsRadeonRoom]:
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
-    return (
-        sys.platform == "win32"
-        and arch in _QWEN4_ARCHS
-        # Not Flash Next or UD-Q4_K_M: they can lend too, but were not measured.
-        and model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        and len(card_free_mib or ()) == 1
-        and low < card_free_mib[0] <= high
-        and _lends_kv(env)
-        and not _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
-    )
+    size = round(total_mib[0] / 1024) if len(total_mib or ()) == 1 else 0
+    rooms = (r.get(size) for name, r in _WINDOWS_RADEON_ROOMS.items() if model.startswith(name))
+    room = next(rooms, None)
+    if (
+        room is None
+        or sys.platform != "win32"
+        or not _moe_cache_on(cmd, env)
+        or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
+    ):
+        return None
+    if size == 16 and model.startswith(_QWEN4_LONG_CTX_QUANTS[0]):
+        low, high = _KV_LEND_FREE_MIB_16
+        fits = len(card_free_mib or ()) == 1 and low < card_free_mib[0] <= high
+        return room if fits and _lends_kv(env) else None
+    return None if "LLAMA_KV_LEND" in os.environ else room
+
+
+def _qwen4_windows_radeon_small_card_env(
+    cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
+) -> dict[str, str]:
+    """Lends unused K/V to the expert cache to pay for the reserve."""
+    out = {}
+    if (
+        _LM_WHOLE_MAX_ENV not in env
+        and _LM_WHOLE_MAX_ENV not in os.environ
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LM_WHOLE_MAX_ENV)
+    ):
+        out[_LM_WHOLE_MAX_ENV] = "0.10"
+    names = ("LLAMA_KV_LEND", _KV_LEND_STEP_ENV)
+    try:
+        ctx = int(str(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0))
+    except ValueError:
+        return out
+    if (
+        ctx >= 2 * _KV_LEND_SMALL_CARD_START_CELLS
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _moe_switch("UNSLOTH_KV_LEND") != "off"
+        and not any(name in env or name in os.environ for name in names)
+        and str(env.get(_SHARE_COMPUTE_BUFFERS_ENV) or "").strip() != "1"
+        and str(env.get(_HIP_FREE_WAIT_ENV) or "").strip() != "0"
+        and all(_lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, name) for name in names)
+        and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER)
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _HIP_FREE_WAIT_ENV)
+    ):
+        out[names[0]] = str(_KV_LEND_SMALL_CARD_START_CELLS)
+        out[names[1]] = str(_KV_LEND_KEEP_CELLS)
+    return out
+
+
+def _raise_fit_target_argv(cmd: Sequence[str], mib: int) -> list[str]:
+    out, flags = list(cmd), frozenset({"--fit-target", "-fitt"})
+    at = max((i for i in range(len(out) - 1) if out[i] in flags), default = None)
+    if at is None:
+        return [*out, "--fit-target", str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB) + mib)]
+    if out[at + 1].isdigit():
+        out[at + 1] = str(int(out[at + 1]) + mib)
+    return out
 
 
 def _prompt_room_beside_others_env(
-    env: Mapping[str, str], others_mib: int, total_mib: int, lib_dir: Optional[Path]
+    env: Mapping[str, str],
+    others_mib: int,
+    total_mib: int,
+    lib_dir: Optional[Path],
+    *,
+    floor: bool = False,
 ) -> dict[str, str]:
     """Raises llama.cpp's prompt-batch limits by other programs' memory, which it cannot see on a Windows AMD GPU."""
     keep = {name: int(mib) for name, mib in _QWEN4_PROMPT_ROOM.items()}
-    if total_mib >= _LM_GROW_FLOOR_MIN_TOTAL_MIB:
+    if floor or total_mib >= _LM_GROW_FLOOR_MIN_TOTAL_MIB:
         keep[_LM_GROW_FLOOR_ENV] = _LM_GROW_FLOOR_MIB
     out = {}
     for name, mib in keep.items():
@@ -19325,6 +19463,43 @@ def _measured_reserve(
         ):
             return row
     return None
+
+
+def _qwen4_long_chats_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+    sm: Callable[[], Optional[int]],
+) -> Optional[list[str]]:
+    """Two long chats on a 16 GB RTX 50: each prompt group briefly takes ~620 MiB, leaving 224-226 MiB free."""
+    low, high = _KV_LEND_FREE_MIB_16
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    flags = ("--fit-target", "-fitt")
+    if (
+        _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or not _x86_64_linux()
+        or _is_wsl()
+        or arch not in _QWEN4_ARCHS
+        or "35b-a3b-ud-q4_k_m" not in model
+        or len(free_mib or ()) != 1
+        or not low < free_mib[0] <= high
+        or _extra_args_n_parallel(cmd, env) != 2
+        or not 131072
+        < _int_or_zero(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})))
+        <= 196608
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1024"
+        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+        or _accumulated_spec_types(cmd, env) != {"draft-mtp"}
+        or _last_flag_value(cmd, frozenset(flags)) != "992"
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+        or sm() != 120  # last: runs nvidia-smi
+    ):
+        return None
+    out = list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = "1088"
+    return out
 
 
 # Copy buffers on the card are not counted by llama.cpp's floor, so none are taken (WHOLE_MAX): 341 MiB or more.
@@ -19887,8 +20062,8 @@ _PROMPT_FREE_FLOORS = (
 # Chosen by the experts, not by the file name: with IQ4_XS among them the upload overlap for prompts skips layers.
 _QWEN4_SPILL_CHAIN_SWITCH = "UNSLOTH_QWEN4_SPILL_CHAIN"
 _QWEN4_SPILL_READERS = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
-# Experts of the embedded drafter included: UD-Q4_K_M has 19.3 GiB.
-_QWEN4_SPILL_EXPERT_BYTES = (19 << 30, 20 << 30)
+# Includes the embedded drafter's experts: UD-Q4_K_S 18.5 GiB, UD-Q4_K_M 19.3 GiB.
+_QWEN4_SPILL_EXPERT_BYTES = (18 << 30, 20 << 30)
 _QWEN4_SPILL_EXPERT_TYPES = frozenset(
     {_GGML_TYPE_IQ4_XS, _GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K}
 )
@@ -47640,23 +47815,30 @@ class LlamaCppBackend:
                 _env.setdefault(_LM_WHOLE_MAX_ENV, "0.10")
             return _env
         others = getattr(self, "_amd_others_fit_mib", 0)
-        lends = (
-            _windows_radeon_lends_kv(cmd, _env, _arch, self._card_class_free_mib())
-            and _pin_backend() == "rocm"
-            and not self._rocm_plans_as_apu(cmd[0])
+        radeon = _windows_radeon_room(
+            cmd,
+            _env,
+            getattr(self, "_detected_gpu_total_mib", None),
+            self._card_class_free_mib(),
         )
-        if lends:
+        if radeon and (_pin_backend() != "rocm" or self._rocm_plans_as_apu(cmd[0])):
+            radeon = None
+        if radeon:
             others += _WINDOWS_RADEON_UNSEEN_MIB
         if others and _moe_cache_on(cmd, _env) and not cpu_only:
             total = (getattr(self, "_detected_gpu_total_mib", None) or (0,))[0]
-            room = _prompt_room_beside_others_env(_env, others, total, _llama_lib_dir(cmd[0]))
+            room = _prompt_room_beside_others_env(
+                _env, others, total, _llama_lib_dir(cmd[0]), floor = bool(radeon)
+            )
             if _arch in _QWEN4_ARCHS:
                 room.update(_kv_lend_step_beside_others_env(_env, _llama_lib_dir(cmd[0])))
+            if radeon and _arch in _QWEN4_ARCHS and total < _LM_GROW_FLOOR_MIN_TOTAL_MIB:
+                room.update(_qwen4_windows_radeon_small_card_env(cmd, _env, _llama_lib_dir(cmd[0])))
             _env.update(room)
-            if lends:
+            if radeon:
                 if _LM_GROW_FLOOR_ENV in room:
                     _env[_LM_GROW_FLOOR_ENV] = str(
-                        int(room[_LM_GROW_FLOOR_ENV]) + _WINDOWS_RADEON_GROW_FLOOR_MIB
+                        int(room[_LM_GROW_FLOOR_ENV]) + radeon.grow_floor_mib
                     )
                 keep_less_freed_vram(_env)
             _set = _set or room
@@ -47910,6 +48092,13 @@ class LlamaCppBackend:
             raised = (
                 _qwen4_16gb_lend_argv(cmd, env, arch)
                 or _measured_reserve_argv(cmd, env, arch, total_mib)
+                or (
+                    None
+                    if self._typed_fit_target_stays(cmd, env)
+                    else _qwen4_long_chats_argv(
+                        cmd, env, arch, free_mib, lambda: self._single_cuda_gpu_sm(cards[0])
+                    )
+                )
                 or _card24_fit_target_argv(
                     cmd, env, arch, free_mib, getattr(self, "_card24_sm86", False)
                 )
@@ -47922,16 +48111,24 @@ class LlamaCppBackend:
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0)
-            unseen = _windows_radeon_lends_kv(
-                cmd, env, arch, self._card_class_free_mib()
-            ) and not self._rocm_plans_as_apu(cmd[0])
-            lend_hidden = hidden + (_WINDOWS_RADEON_UNSEEN_MIB if unseen else 0)
+            total_mib = getattr(self, "_detected_gpu_total_mib", None)
+            radeon = _windows_radeon_room(cmd, env, total_mib, self._card_class_free_mib())
+            more = 0
+            if radeon and not self._rocm_plans_as_apu(cmd[0]) and fit_is_effectively_on(cmd, env):
+                more = radeon.reserve_mib
+                if not hidden and radeon.empty_card_mib:
+                    more = radeon.empty_card_mib
             free_mib = getattr(self, "_detected_gpu_free_mib", None)
+            lent = None
+            if not more or total_mib[0] >= _LM_GROW_FLOOR_MIN_TOTAL_MIB:
+                lent = _rocm_lend_fit_target_argv(cmd, env, arch, hidden + more)
             raised = (
                 _prompt_free_floor_argv(cmd, env, arch, free_mib, rocm = True)
-                or _rocm_lend_fit_target_argv(cmd, env, arch, lend_hidden)
+                or lent
                 or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden, free_mib)
             )
+            if more and lent is None:
+                raised = _raise_fit_target_argv(raised or cmd, more)
         elif backend == "vulkan" and self._vulkan_card_is_radeon(cmd[0]):
             raised = _qwen4_vulkan_fit_target_argv(
                 cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None)
@@ -48122,6 +48319,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_whole_on_card
     @_plan_again_with_inkling_mask
     @_plan_again_with_table_in_ram
     @_plan_again_without_unused_head
@@ -48219,6 +48417,9 @@ class LlamaCppBackend:
                 n_parallel, _slots_from_default = _as_auto_try.slots, False
             elif _as_auto_try.auto_slots:
                 n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
+        _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
+        if _whole_card_plan is not None and _whole_card_plan.on:
+            n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
@@ -48456,6 +48657,7 @@ class LlamaCppBackend:
                 and _moe_edge_plan is None
                 and _unused_head_plan is None
                 and _shared_table_plan is None
+                and _whole_card_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                 and _as_auto is None
@@ -50927,6 +51129,9 @@ class LlamaCppBackend:
                         )
                     if _as_auto_cap:
                         _oom_ctx_cap = min(_oom_ctx_cap or _as_auto_cap, _as_auto_cap)
+                    if _whole_card_plan is not None and _whole_card_plan.on:
+                        _whole_ctx = _whole_card_plan.today.ctx
+                        _oom_ctx_cap = min(_oom_ctx_cap or _whole_ctx, _whole_ctx)
                     if _oom_ctx_cap:
                         effective_ctx = (
                             min(effective_ctx, _oom_ctx_cap) if effective_ctx > 0 else _oom_ctx_cap
@@ -62373,6 +62578,26 @@ class LlamaCppBackend:
                         _shared_table_plan.settle(_this_plan, use_fit, _cache_mib)
                     elif _shared_table_hits and gpu_memory_mode != "manual":
                         raise _SharedTablePlan(_this_plan, _cache_mib)
+                    if _whole_card_plan is not None:
+                        _whole_card_plan.settle(_this_plan, bool(use_fit))
+                    elif (
+                        use_fit
+                        and self._sysmem_fallback_risk(binary)
+                        and gpu_memory_mode != "manual"
+                        and self._architecture is not None
+                        and (self._n_experts or 0) <= 1
+                        and len(_detected_gpus) == 1
+                        and 0
+                        < (_probed_total_by_idx.get(_detected_gpus[0][0]) or 0)
+                        < _WINDOWS_WHOLE_CARD_MAX_TOTAL_MIB
+                        and _this_plan.ctx > 0
+                        and gguf_size - _host_input_embd
+                        < (_detected_gpus[0][1] - _WINDOWS_WHOLE_CARD_RESERVE_MIB) * 1024 * 1024
+                        and not _env_switch_off(_WINDOWS_WHOLE_CARD_ENV)
+                        # A trial plan as Auto has them taken out of extra_args.
+                        and not _user_sized_fit(intent.extra_args)
+                    ):
+                        raise _WholeCardPlan(_this_plan)
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
@@ -79147,6 +79372,7 @@ class LlamaCppBackend:
                         prompted = needs_confirm,
                         is_high_risk = is_high_risk_tool_call,
                         sandbox_level = sandbox_level,
+                        session_id = session_id,
                         python_analyses = python_analyses,
                     )
                     approval_id = new_approval_id() if needs_confirm else ""

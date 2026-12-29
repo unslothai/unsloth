@@ -151,6 +151,98 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
 
 
 @pytest.mark.parametrize(
+    "trainer_name, module, method_name",
+    [
+        ("GRPOTrainer", "grpo", "_calculate_rewards"),
+        ("RLOOTrainer", "rloo", "_calculate_rewards"),
+        ("SDPOTrainer", "sdpo", "_calculate_rewards"),
+        ("OnlineDPOTrainer", "online_dpo", "_calculate_rewards_from_functions"),
+        ("OnlineDPOTrainer", "online_dpo", "training_step"),
+        ("XPOTrainer", "xpo", "_compute_rewards"),
+        ("NashMDTrainer", "nash_md", "_compute_rewards"),
+    ],
+)
+def test_a_reward_model_reads_whole_rows(trainer_name, module, method_name):
+    from unsloth.models._rl_scoring_length import wrap_unpatched_trl_scoring
+
+    trainer_class = _trainer_class(trainer_name, module)
+    if not hasattr(trainer_class, method_name):
+        pytest.skip(f"{trainer_name}.{method_name} is not in TRL {trl.__version__}")
+    wrap_unpatched_trl_scoring(trainer_class)
+    reward_model, seen = _model(), []
+
+    def score_and_stop(*args, **kwargs):
+        seen.append(_scored_length(reward_model))
+        raise _Scored
+
+    class _Probe(trainer_class):
+        __getattr__ = score_and_stop
+
+    trainer = _Probe.__new__(_Probe)
+    single = module in ("xpo", "nash_md")
+    vars(trainer)["reward_funcs"] = reward_model if single else [len, reward_model]
+    arguments = {
+        "_calculate_rewards": ([{}], ["a"], ["b"], [[1]]),
+        "_calculate_rewards_from_functions": (["a"], ["b"], [[1]]),
+        "training_step": (torch.nn.Module(), {"prompt": ["a"]}),
+        "_compute_rewards": ({"input_ids": None}, {"input_ids": None}, 1),
+    }[method_name]
+    with pytest.raises(_Scored):
+        getattr(trainer, method_name)(*arguments)
+
+    assert seen == [ROW_LENGTH]
+    assert _scored_length(reward_model) == MAX_SEQ_LENGTH
+
+
+def test_generate_reads_a_prompt_longer_than_max_seq_length_whole():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    decoder = _model()
+    model = LlamaForCausalLM(LlamaConfig(**decoder.config.to_dict()))
+    model.model, model.max_seq_length = decoder, MAX_SEQ_LENGTH
+    seen = []
+
+    def generate(*args, **kwargs):
+        seen.append(_scored_length(decoder))
+        return torch.zeros(2, 1)
+
+    model._old_generate = generate
+    llama_module.unsloth_fast_generate(
+        model, input_ids = torch.ones(2, ROW_LENGTH, dtype = torch.long), max_new_tokens = 1
+    )
+    assert seen == [ROW_LENGTH]
+    assert _scored_length(decoder) == MAX_SEQ_LENGTH
+
+
+def test_generate_over_pipeline_stages_reads_the_whole_prompt(monkeypatch):
+    from transformers import GenerationMixin
+
+    from unsloth.models.pp_driver import PipelineDriver
+
+    model, seen = _model(), []
+
+    class _Driver(PipelineDriver):
+        fast_decoder = False
+        _tell_generation = lambda self, *args: None
+
+    driver = _Driver.__new__(_Driver)
+    vars(driver).update(
+        parts = SimpleNamespace(inner = model),
+        model = model,
+        stage = SimpleNamespace(
+            shared_experts = False, device = torch.device("cpu"), activation_dtype = torch.float32
+        ),
+        tp_group = None,
+    )
+    monkeypatch.setattr(
+        GenerationMixin, "generate", lambda self, **kwargs: seen.append(_scored_length(self))
+    )
+    driver.generate(input_ids = torch.ones(2, ROW_LENGTH, dtype = torch.long))
+    assert seen == [ROW_LENGTH]
+    assert _scored_length(model) == MAX_SEQ_LENGTH
+
+
+@pytest.mark.parametrize(
     "lengths, longest",
     [(None, 9), ((3, 4), 4), ((3, 6), 6)],
 )

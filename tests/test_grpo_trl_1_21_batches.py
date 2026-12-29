@@ -153,6 +153,98 @@ for prompt_group in [prompts[i : i + {size}] for i in range(0, 3, {size})]:
     assert names["prompt_ids"] == [["a"], ["b"], ["c"]]
 
 
+class _Videos:
+    video_token_id = 7
+    calls = 0
+
+    def apply_chat_template(self, conversation, **kwargs):
+        self.calls += 1
+        return {
+            "pixel_values_videos": torch.arange(4.0 * len(conversation)).view(-1, 1),
+            "video_grid_thw": torch.tensor([[1, 2, 2]] * len(conversation)),
+        }
+
+
+def _video_trainer(prompts):
+    return types.SimpleNamespace(
+        processing_class = _Videos(),
+        use_vllm = False,
+        accelerator = types.SimpleNamespace(device = torch.device("cpu")),
+        _unsloth_video_rollout = [prompts or [], None],
+    )
+
+
+def _video_prompts(names):
+    return [[dict(role = "user", content = [dict(type = "video", video = name)])] for name in names]
+
+
+@pytest.mark.parametrize("images", [None, [None, [], None, []]])
+def test_generation_gets_the_videos_of_every_row_and_scoring_the_same_ones(images):
+    prompts = _video_prompts("aabb")
+    trainer = _video_trainer(prompts)
+    made = R._unsloth_grpo_generate_videos(trainer, torch.zeros(4, 3, dtype = torch.long))
+    rows = made["pixel_values_videos"].view(4, 4).tolist()
+    assert rows == [[0, 1, 2, 3]] * 2 + [[4, 5, 6, 7]] * 2 and len(made["video_grid_thw"]) == 4
+    assert not {"num_videos", "video_bank_rows"} & set(made)
+    # TRL rebuilds the prompts of a batch with a picture column.
+    scored = R._unsloth_grpo_video_batch(trainer, [list(prompt) for prompt in prompts], images)
+    assert scored["num_videos"] == [1] * 4 and trainer.processing_class.calls == 1
+    assert not [name for name in vars(trainer) if name.startswith("_unsloth_video")]
+    # The next rollout never reads the last one.
+    assert R._unsloth_grpo_video_batch(trainer, _video_prompts("cc"))["num_videos"] == [1, 1]
+    assert trainer.processing_class.calls == 2
+
+
+@pytest.mark.parametrize(
+    "change, name, source",
+    [
+        (R.grpo_trainer__prepare_inputs, "_prepare_inputs", "shuffled = shuffle(batch)\n"),
+        (R.grpo_trainer__generate_single_turn, "_generate_single_turn", "generate(images)\n"),
+        (
+            R.grpo_trainer__generate_and_score_completions,
+            "_generate_and_score_completions",
+            "    def _generate_and_score_completions(self, inputs):\n"
+            "        self._get_per_token_logps_and_entropies(images=images, inputs=inputs)\n"
+            '        output["images"] = images\n        return output\n',
+        ),
+    ],
+)
+def test_a_trl_that_moved_the_video_places_is_reported(change, name, source, monkeypatch):
+    said = []
+    monkeypatch.setattr(R, "trl_version", R.Version("1.21.0"))
+    monkeypatch.setattr(R, "_warn_once", lambda where, message: said.append(where))
+    change(name, source)
+    assert [where for where in said if where.startswith("grpo_video_")]
+
+
+def test_generation_without_videos_is_unchanged_and_tool_turns_are_refused():
+    assert R._unsloth_grpo_generate_videos(types.SimpleNamespace(), IDS) == {}
+    assert R._unsloth_grpo_generate_videos(_video_trainer(None), IDS) == {}
+    with pytest.raises(NotImplementedError, match = "tools"):
+        R._unsloth_grpo_generate_videos(_video_trainer(_video_prompts("aabb")), IDS)
+
+
+def test_the_installed_trl_passes_videos_to_generation_and_through_the_shuffle():
+    import importlib.util
+
+    spec = importlib.util.find_spec("trl.trainer.grpo_trainer")
+    source = Path(spec.origin).read_text(encoding = "utf-8")
+    if 'output["images"] = images' not in source:
+        pytest.skip(reason = "TRL below 1.21 passes the processor's tensors on")
+    made = {}
+    for node in ast.walk(ast.parse(source)):
+        if getattr(node, "name", "") in ("_generate_single_turn", "_prepare_inputs"):
+            text = "    " + ast.get_source_segment(source, node)
+            for change in R.RL_FUNCTIONS["grpo_trainer"]:
+                text = change(node.name, text)
+            made[node.name] = text
+    assert made["_generate_single_turn"].count("_unsloth_grpo_generate_videos(self") == 1
+    rollout = made["_prepare_inputs"]
+    assert "= _unsloth_grpo_split_vision_by_sample(generation_batch)\n" in rollout
+    assert rollout.count("_unsloth_own_rng = _unsloth_shuffle_like_peers(self)") == 1
+    assert "_unsloth_grpo_unsplit_vision(batch)" in rollout
+
+
 @pytest.mark.parametrize("fields", [True, False])
 def test_cpu_prompt_ids_have_the_shape_trl_unpacks(fields):
     # Importing _cpu_init replaces modules for the whole process: take the one function.

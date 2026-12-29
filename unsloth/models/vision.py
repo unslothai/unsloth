@@ -243,6 +243,8 @@ from ._utils import (
     _trusted_remote_code_commit,
     _cast_text_only_prequantized_params,
     _select_moe_detection_targets,
+    explain_router_option_error,
+    move_router_options_onto_config,
     set_task_config_attr,
     _unsloth_freeze_norm_running_stats,
     arm_gradient_checkpointing,
@@ -250,6 +252,7 @@ from ._utils import (
     set_module_gradient_checkpointing,
     switch_training_mode,
     _is_seq2seq_lm_config,
+    _own_pad_token_id,
     _set_generate_param,
 )
 from ._utils import *
@@ -257,6 +260,7 @@ from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
 from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
@@ -2329,7 +2333,7 @@ def _flash_generate_turn(model):
             return None
     if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
         return None
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(model):
         return _FlashGenerateTurn(config) if _decode_graphs.enabled() else None
 
 
@@ -2431,7 +2435,7 @@ def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
     ]
     if not configs:
         return None
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(model):
         if not _generic_decode_graphs.would_replay(model, args, kwargs, input_ids):
             return None
     if (
@@ -3006,7 +3010,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     # Encoder-decoders keep their own pad (T5: pad 0, EOS 1), used to infer the encoder mask.
-    default_pad_token_id = model_eos_token_id
+    default_pad_token_id = _own_pad_token_id(self, model_eos_token_id)
     config_pad_token_id = getattr(self.config, "pad_token_id", None)
     model_type = getattr(self.config, "model_type", None)
     is_dia = model_type == "dia"
@@ -3223,7 +3227,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             return out
 
     try:
-        with _decode_graphs.generate_scope():
+        with _decode_graphs.generate_scope(self):
             if cache_implementation == "static" and not force_dynamic_cache and not compile_decode:
                 plan = _generic_decode_graphs.plan(self, args, kwargs, input_ids)
             else:
@@ -3336,7 +3340,7 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
     static = dict(kwargs, cache_implementation = "static")
     # A static cache would otherwise auto-compile the forward (transformers' compile_config).
     static.setdefault("compile_config", _compile_config)
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(self):
         if _generic_decode_graphs.plan(self, args, static, input_ids) != "graph":
             # Without graphs, use the stock call: an eager static cache is slower.
             with _decode_graphs.plan_scope("eager"):
@@ -6336,6 +6340,7 @@ class FastBaseModel:
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
                         set_task_config_attr(model_config, _cfg_key, _cfg_val)
+                move_router_options_onto_config(model_config, kwargs)
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
@@ -6382,6 +6387,11 @@ class FastBaseModel:
                                 )
                             except RuntimeError as error:
                                 explained = explain_weight_conversion_error(error)
+                                if explained is None:
+                                    raise
+                                raise explained from error
+                            except TypeError as error:
+                                explained = explain_router_option_error(error, model_config)
                                 if explained is None:
                                     raise
                                 raise explained from error
@@ -7143,9 +7153,11 @@ class FastBaseModel:
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
-                    _generate_restoring_training_mode(
-                        with_generation_blas(
-                            generate_with_decode_promote(unsloth_base_fast_generate)
+                    keep_processor_padding_side(
+                        _generate_restoring_training_mode(
+                            with_generation_blas(
+                                generate_with_decode_promote(unsloth_base_fast_generate)
+                            )
                         )
                     ),
                     model,
@@ -8149,9 +8161,9 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
-                _set_padding_side(
-                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
-                )
+                side = _generation_padding_side(getattr(m, "config", None))
+                _set_padding_side(m._saved_temp_tokenizer, side)
+                set_processor_padding_side(m._saved_temp_tokenizer, side)
             m._flag_for_generation = True
 
         m = model
@@ -8208,6 +8220,7 @@ class FastBaseModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 _set_padding_side(m._saved_temp_tokenizer, "right")
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.
