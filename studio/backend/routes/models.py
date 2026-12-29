@@ -3427,8 +3427,10 @@ def _resolve_mtp_drafter(
             _companion_snapshot_sibling,
             _pick_mtp,
             _pick_mtp_root_only,
+            _qwen35_mtp_head_on,
             _snapshot_dir_of,
         )
+        from core.inference.mtp_head_build import built_mtp_head
 
         if _snapshot_dir_of(main_gguf_path) is not None:
             pick = (
@@ -3437,6 +3439,8 @@ def _resolve_mtp_drafter(
                 else _pick_mtp_root_only
             )
             drafter = _companion_snapshot_sibling(main_gguf_path, pick)
+            if not drafter and _qwen35_mtp_head_on():
+                drafter = built_mtp_head(main_gguf_path)
         else:
             # No `accept` filter: native-lease boundary estimates don't cross the load path's guards.
             from utils.models.model_config import detect_mtp_file

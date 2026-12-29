@@ -930,7 +930,7 @@ def _trainer_classes(algo):
     where = (
         trl
         if hasattr(trl, f"{algo}Trainer")
-        else importlib.import_module(f"trl.experimental.{algo.lower()}")
+        else pytest.importorskip(f"trl.experimental.{algo.lower()}", exc_type = ImportError)
     )
     trainer = getattr(where, f"{algo}Trainer")
     if not trainer.__name__.startswith("Unsloth"):
@@ -943,6 +943,7 @@ def _trainer_with_peft_config(
     algo,
     prepare = lambda model: model,
     peft_config = None,
+    by_position = False,
 ):
     import copy
 
@@ -964,6 +965,7 @@ def _trainer_with_peft_config(
     columns = dict(
         SFT = ["text"],
         KTO = ["prompt", "completion", "label"],
+        BCO = ["prompt", "completion", "label"],
         GRPO = ["prompt"],
         RLOO = ["prompt"],
         GKD = ["messages"],
@@ -978,7 +980,7 @@ def _trainer_with_peft_config(
         )
     if peft_config is None:
         peft_config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
-    return Trainer(
+    given = dict(
         model = prepare(model),
         args = Config(
             output_dir = str(tmp_path),
@@ -996,6 +998,15 @@ def _trainer_with_peft_config(
         peft_config = peft_config,
         **extra,
     )
+    if not by_position:
+        return Trainer(**given)
+    import inspect
+
+    # The order of TRL's own trainer, up to peft_config.
+    order = list(inspect.signature(Trainer.__mro__[1].__init__).parameters.items())[1:]
+    names = [name for name, _ in order]
+    values = [given.pop(name, order[k][1].default) for k, name in enumerate(names)]
+    return Trainer(*values[: names.index("peft_config") + 1])
 
 
 def _assert_trains_only_a_lora(trainer):
@@ -1023,6 +1034,26 @@ def test_dpo_builds_the_lora_or_refuses_the_peft_config(tmp_path):
 
 def test_gkd_still_builds_the_lora_from_a_peft_config(tmp_path):
     _assert_trains_only_a_lora(_trainer_with_peft_config(tmp_path, "GKD"))
+
+
+@pytest.mark.parametrize("algo", ["SFT", "Reward"])
+def test_a_peft_config_given_by_position_is_seen(tmp_path, algo):
+    with pytest.raises(ValueError, match = _REFUSED):
+        _trainer_with_peft_config(tmp_path, algo, by_position = True)
+
+
+@pytest.mark.parametrize("algo", ["KTO", "ORPO", "CPO", "BCO"])
+def test_a_peft_config_does_not_merge_the_lora_away(tmp_path, algo):
+    from peft import LoraConfig, get_peft_model
+
+    config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    try:
+        trainer = _trainer_with_peft_config(tmp_path, algo, lambda m: get_peft_model(m, config))
+    except ValueError as error:
+        if "You passed a `PeftModel`" not in str(error):
+            raise
+        pytest.skip("this TRL itself refuses a PeftModel together with a peft_config")
+    _assert_trains_only_a_lora(trainer)
 
 
 @pytest.mark.parametrize("kind", ["prompt tuning", "LoHa"])
