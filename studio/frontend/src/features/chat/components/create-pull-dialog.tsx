@@ -119,6 +119,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const newBranch = state !== null && (state.mainBranch || state.branch === target?.defaultBranch);
   const remote = (state && githubRepository(state)) ?? "GitHub";
   const into = target?.repository ?? remote;
+  const toParent = into.toLowerCase() !== remote.toLowerCase();
   const uncommitted = state ? state.changed - state.leftOut : 0;
   const ticks = Object.fromEntries(unticked.map((path) => [path, false]));
   const choiceIn = (at: GitState) =>
@@ -136,7 +137,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const ready =
     state !== null &&
     choice !== null &&
-    (committing || !newBranch || uncommitted === 0 || state.ahead > 0) &&
+    (committing || !newBranch || uncommitted === 0 || state.ahead > 0 || toParent) &&
     !busy &&
     (!asksTitle || title.trim() !== "") &&
     (!newBranch || branch.trim() !== "") &&
@@ -163,9 +164,9 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
         <DialogDescription>
           {kind === "manual"
             ? t("chatExtras.git.pullHintManual", { remote })
-            : into.toLowerCase() === remote.toLowerCase()
-              ? t("chatExtras.git.pullHint", { remote })
-              : t("chatExtras.git.pullHintInto", { remote, into })}
+            : toParent
+              ? t("chatExtras.git.pullHintInto", { remote, into })
+              : t("chatExtras.git.pullHint", { remote })}
         </DialogDescription>
       </DialogHeader>
       {asksTitle ? (

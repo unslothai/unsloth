@@ -13,13 +13,14 @@ type World = {
   unticked?: string[];
   git?: object;
   fresh?: object;
+  into?: string;
   list?: () => Promise<object>;
 };
 
 const names = new Proxy({}, { get: (_, name) => name });
 const files = (...paths: string[]) => paths.map((path) => ({ path }));
 
-async function openWindow({ changed, unticked = [], git, fresh, list }: World) {
+async function openWindow({ changed, unticked = [], git, fresh, into, list }: World) {
   const commits: (string[] | null)[] = [];
   const pushes: unknown[] = [];
   const state = {
@@ -52,7 +53,7 @@ async function openWindow({ changed, unticked = [], git, fresh, list }: World) {
       },
       "../api/project-git-api": {
         getGitState: async () => ({ state: { ...state, ...fresh } }),
-        getPullTarget: async () => ({ defaultBranch: "main", repository: null }),
+        getPullTarget: async () => ({ defaultBranch: "main", repository: into ?? null }),
         gitCommit: async (_: string, { paths }: { paths: string[] | null }) => commits.push(paths),
         gitPush: async (_: string, body: unknown) => pushes.push(body),
         createPullRequest: async () => ({ url: "https://github.com/a/b/pull/1" }),
@@ -114,11 +115,13 @@ test("Create PR sends only the commits when every file was unticked", async () =
 
 test("Create PR makes no empty branch from main when every file was unticked", async () => {
   const main = { branch: "main", mainBranch: true, ahead: 0 };
-  const ready = async (unticked: string[], git: object) =>
-    (await openWindow({ changed: files("notes.md"), unticked, git })).ready();
+  const ready = async (unticked: string[], git: object, into?: string) =>
+    (await openWindow({ changed: files("notes.md"), unticked, git, into })).ready();
   assert.equal(await ready(["notes.md"], main), false);
   assert.equal(await ready(["notes.md"], { ...main, ahead: 1 }), true);
   assert.equal(await ready([], main), true);
+  assert.equal(await ready(["notes.md"], main, "A/b"), false);
+  assert.equal(await ready(["notes.md"], main, "parent/b"), true, "commits already in the fork can still be sent");
 });
 
 test("Create PR says so when it cannot tell which files are ticked", async () => {
