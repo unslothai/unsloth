@@ -123,7 +123,7 @@ async function wall() {
 
 test("the glow of a running picture stands still once a preview covers it", async () => {
   const { load } = createShell({
-    "./run-viewer": { previewBlur: () => ({}) },
+    "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
     "./wall-items": { wallMedia: () => "image" },
   });
   const { PendingTile } = load<{ PendingTile: (props: Props) => unknown }>(
