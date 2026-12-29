@@ -265,6 +265,15 @@ def test_a_load_that_needed_the_whole_card_is_not_limited_again(card):
     assert not _limited(card, state) and not _limited(card, state, [("a.safetensors", 1.0)])
 
 
+def test_the_first_clip_with_a_swapped_lora_leaves_room(card):
+    pipe = SimpleNamespace()
+    state = SimpleNamespace(device = "cuda", pipe = pipe)
+    R.new_kernels_ahead(pipe)
+    assert [_limited(card, state) for _ in range(5)] == [True] * 4 + [False]
+    R.new_kernels_ahead(pipe)
+    assert [_limited(card, state) for _ in range(3)] == [True, False, False]
+
+
 def test_a_pass_inside_a_picture_does_not_use_up_the_first_renders(card):
     state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
     for _ in range(R._FIRST_RENDERS + 1):
