@@ -77,32 +77,58 @@ def has_bnb_weights(model):
 
 
 def _dense_bnb_state_dict(model, dtype):
-    import bitsandbytes.functional as bnb_F
-
     print(
         "Unsloth: this model's weights are in bitsandbytes 4-bit or 8-bit, so they are written as the 16-bit values "
         "they decode to. To merge a LoRA into the original 16-bit weights instead, call save_pretrained_merged or "
         "save_pretrained_gguf on the LoRA model, without merge_and_unload()."
     )
-    out = model.state_dict()
-    weights = {name: (param, scale) for name, param, scale in _bnb_weights(model) if name in out}
-    for key in list(out):
-        # weight.absmax, weight.quant_state.bitsandbytes__nf4
-        if key.rpartition(".")[0] in weights or key.rsplit(".", 2)[0] in weights:
-            del out[key]
-    for name, (param, scale) in weights.items():
-        base, _, _ = name.rpartition(".")
+    return dict(_dense_bnb_items(model, dtype, _bnb_weights(model)))
+
+
+def _dense_bnb_items(
+    model,
+    dtype,
+    packed,
+    *,
+    cast_plain = False,
+):
+    import bitsandbytes.functional as bnb_F
+    from ..save import _planned_save_dtypes
+
+    state = model.state_dict()
+    planned = _planned_save_dtypes(model, state, dtype) if cast_plain else {}
+    weights = {name: (param, scale) for name, param, scale in packed if name in state}
+    for name in weights:
+        base = name.rpartition(".")[0]
+        state.pop(f"{base}.SCB", None)
+        state.pop(f"{base}.weight_format", None)
+    for name, value in state.items():
+        if name not in weights:
+            if name.rpartition(".")[0] not in weights and name.rsplit(".", 2)[0] not in weights:
+                yield name, value.to(planned[name]) if name in planned else value
+            continue
+        param, scale = weights[name]
         if scale is None:
             dense = bnb_F.dequantize_4bit(param.data, param.quant_state)
             # A fused expert stack keeps its 3D shape beside the quant state.
             dense = dense.reshape(getattr(param, "_original_shape", None) or dense.shape)
         else:
             dense = param.data.float() * (scale.to(param.device).view(-1, 1) / 127.0)
-        out.pop(f"{base}.SCB", None)
-        out.pop(f"{base}.weight_format", None)
-        out[name] = dense.to(device = "cpu", dtype = dtype)
+        yield name, dense.to(device = "cpu", dtype = dtype)
         del dense  # before the next weight is decoded
-    return out
+
+
+def write_bnb_merge_base(model, directory, dtype):
+    packed = list(_bnb_weights(model))
+    if not packed:
+        return False
+    from .gguf_packed import _dense_shard_bytes, _write_gguf_dense_base
+
+    dtype = dtype or _export_dtype(model)
+    items = _dense_bnb_items(model, dtype, packed, cast_plain = True)
+    with saved_as_dense(model):
+        _write_gguf_dense_base(model, directory, dtype, _dense_shard_bytes(), state_items = items)
+    return True
 
 
 def _is_torchao(value):

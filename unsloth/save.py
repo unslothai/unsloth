@@ -992,7 +992,10 @@ def write_changed_base(
     directory,
     dtype = None,
 ):
+    from .models.quantized_base_export import write_bnb_merge_base
     with torch.inference_mode(False), torch.no_grad(), _without_adapters(model) as base:
+        if write_bnb_merge_base(base, directory, dtype):
+            return
         unsloth_generic_save(base, None, directory, save_method = "merged_16bit", dtype = dtype)
 
 
@@ -6069,19 +6072,21 @@ def unsloth_save_pretrained_gguf(
     is_processor = is_vlm and isinstance(tokenizer, ProcessorMixin)
 
     is_gpt_oss = _is_gpt_oss(self)
-    if is_gpt_oss and _has_expert_lora(self):
-        # MXFP4 route keeps downloaded packed experts, silently dropping expert LoRA.
+    if is_gpt_oss and (
+        _has_expert_lora(self) or (isinstance(self, PeftModel) and base_changed_since_load(self))
+    ):
         logger.warning_once(
-            "Unsloth: GPT-OSS with LoRA on the MoE experts is exported from a 16-bit merge, "
-            "since the MXFP4 GGUF route would drop the expert adapter."
+            "Unsloth: exporting GPT-OSS from a 16-bit merge because MXFP4 would discard "
+            "changes to the base weights or the expert adapter."
         )
         is_gpt_oss = False
-    elif is_gpt_oss and isinstance(self, PeftModel) and base_changed_since_load(self):
-        logger.warning_once(
-            "Unsloth: this GPT-OSS base changed since it was loaded, so it is exported from a 16-bit merge: "
-            "the MXFP4 GGUF route reads the original weights."
-        )
-        is_gpt_oss = False
+        if isinstance(quantization_method, (str, list, tuple)):
+            quantization_method = list(
+                dict.fromkeys(
+                    "bf16" if q == "mxfp4" else q
+                    for q in _normalize_quantization_methods(quantization_method)
+                )
+            )
 
     # With merge_is_disposable=False the caller keeps the 16-bit merge, which streaming never writes.
     if not is_gpt_oss and not is_vlm and merge_is_disposable:

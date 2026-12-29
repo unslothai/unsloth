@@ -8135,6 +8135,7 @@ def _write_gguf_dense_base(
     directory,
     dtype = None,
     max_shard_bytes = 4 << 30,
+    state_items = None,
 ):
     import json
 
@@ -8203,7 +8204,9 @@ def _write_gguf_dense_base(
         and os.environ.get("UNSLOTH_GGUF_STREAM_TABLES", "1") != "0"
     ):
         stream_to = (directory, deferred)
-    for name, value in _base_state_items(model, dtype, stream_to):
+    if state_items is None:
+        state_items = _base_state_items(model, dtype, stream_to)
+    for name, value in state_items:
         if tied and name == "lm_head.weight":
             continue
         if release_dtypes and value.is_floating_point():

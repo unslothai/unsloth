@@ -167,7 +167,29 @@ def test_a_lora_after_full_finetuning_keeps_the_finetuning(tmp_path):
     assert _error(_saved(model, str(tmp_path / "out")), _logits(model)) < 0.03
 
 
-def test_gpt_oss_gguf_is_made_from_the_changed_base(tmp_path, monkeypatch):
+def test_changed_base_flushes_before_decoding_all_weights(tmp_path, monkeypatch):
+    bnb = pytest.importorskip("bitsandbytes.functional")
+    from unsloth.models import gguf_packed
+
+    model = _lora(_lora(_load(tmp_path / "base", 4), 1).merge_and_unload(), 2)
+    decode, folder, flushed = bnb.dequantize_4bit, tmp_path / "dense", []
+
+    def record_decode(*args, **kwargs):
+        flushed.append(any(folder.glob("*.safetensors")))
+        return decode(*args, **kwargs)
+
+    monkeypatch.setattr(gguf_packed, "_dense_shard_bytes", lambda: 16384)
+    monkeypatch.setattr(bnb, "dequantize_4bit", record_decode)
+    save.write_changed_base(model, str(folder), dtype = torch.float32)
+    assert not flushed[0] and flushed[-1]
+    assert transformers.AutoConfig.from_pretrained(folder).dtype == torch.float32
+
+
+@pytest.mark.parametrize(
+    "method, expected",
+    [("bf16", ["bf16"]), ("mxfp4", ["bf16"]), (["MXFP4", "q8_0"], ["bf16", "q8_0"])],
+)
+def test_gpt_oss_gguf_is_made_from_the_changed_base(tmp_path, monkeypatch, method, expected):
     config = transformers.GptOssConfig(
         hidden_size = 64, intermediate_size = 96, num_hidden_layers = 2, num_attention_heads = 4,
         num_key_value_heads = 2, head_dim = 16, vocab_size = 96, num_local_experts = 3, num_experts_per_tok = 2,
@@ -195,12 +217,12 @@ def test_gpt_oss_gguf_is_made_from_the_changed_base(tmp_path, monkeypatch):
     def convert(*args, **kwargs):
         merged = transformers.AutoModelForCausalLM.from_pretrained(folder, dtype = torch.float32)
         errors.append(_error(_logits(merged), _logits(model)))
-        assert not kwargs["is_gpt_oss"] and kwargs["quantization_method"] == ["bf16"]
+        assert not kwargs["is_gpt_oss"] and kwargs["quantization_method"] == expected
         raise KeyboardInterrupt
 
     monkeypatch.setattr(save, "save_to_gguf", convert)
     with pytest.raises(KeyboardInterrupt):
-        save.unsloth_save_pretrained_gguf(model, folder, tokenizer, quantization_method = "bf16")
+        save.unsloth_save_pretrained_gguf(model, folder, tokenizer, quantization_method = method)
     assert errors[0] < 0.03
 
 
