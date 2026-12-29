@@ -148,7 +148,7 @@ _PAGE = """\
 - Everything has to work: start with something useful on the screen, answer every click with a change the reader can see, say why an answer is right or wrong, and end with a way to start again. A game begins with a Start button, and works with keys, mouse and touch.
 - A picture in a page, such as a machine that moves, is an <svg> written in the HTML, not by the script. Name its parts as in a drawing: <label x="150" y="90" text="Piston"/> at the end of the <svg>, for a spot that stays part of it, and no <text> beside it. The script then only moves the parts.
 - A canvas can't read var(). Get a colour with getComputedStyle(document.documentElement).getPropertyValue("--ink") each time you draw. Only a game board or a 3D scene may have a background, inside its canvas.
-- Keep scores and answers in localStorage.
+- Save non-sensitive controls, scores and answers to localStorage on change. Restore them before the first render. Never store secrets.
 - ask("text") puts a message to you into the reader's message box, so that you can reply to what happened in the page. Whenever the reader answers something, in a quiz, an exercise, a problem to solve or a form, end with a button "Send my result ↗", beside Check or below the score. It calls ask() with a text that the script puts together from every question, what the reader answered and whether it was right, for example "My result: 2 of 3 right. 1. Current: I said 4 A, wrong. 2. …", because you see nothing else of the page. Other pages can have such a button for a next question, like "Explain this to me ↗".
 For example:
 ```html live
@@ -169,7 +169,11 @@ For example:
     $("extra").textContent = "$" + extra.toFixed(2);
     $("sum").textContent = "$" + (Number($("bill").value) + extra).toFixed(2);
   };
-  $("bill").oninput = $("tip").oninput = show;
+  for (const id of ["bill", "tip"]) {
+    const field = $(id);
+    field.value = localStorage.getItem(id) ?? field.value;
+    field.oninput = () => { localStorage.setItem(id, field.value); show(); };
+  }
   show();
 </script>
 ```"""

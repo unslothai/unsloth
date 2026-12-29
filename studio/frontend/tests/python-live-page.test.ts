@@ -20,6 +20,18 @@ test("only a block that holds nothing but a file name means a saved page", () =>
   }
 });
 
+test("an exact path beats a recent basename, and ambiguous aliases aren't guessed", () => {
+  const messages = ["one", "two"].map((id) => ({
+    id,
+    parts: [{
+      type: "tool-call", toolName: "python",
+      result: { text: "", images: [], sessionId: "chat", files: [{ name: id + "/index.html", size: 1, version: VERSION }] },
+    }],
+  }));
+  assert.deepEqual(savedPages("./one/index.html", messages, "two", 1), [{ ...PAGE, file: "one/index.html" }]);
+  assert.deepEqual(savedPages("index.html", messages, "two", 1), [{ sessionId: "chat", file: "index.html" }]);
+});
+
 test("a page is loaded in its version, or not at all", async () => {
   const asked: string[] = [];
   const answer = (status: number) => async (address: string) => {

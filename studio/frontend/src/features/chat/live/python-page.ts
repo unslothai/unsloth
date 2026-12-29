@@ -32,12 +32,6 @@ function listedFiles(part: unknown): SavedPage[] {
   );
 }
 
-function newest(parts: readonly unknown[], path: string): SavedPage | undefined {
-  const pages = parts.flatMap(listedFiles).reverse();
-  const name = fileNameOf(path);
-  return pages.find(({ file }) => file === path) ?? pages.find(({ file }) => fileNameOf(file) === name);
-}
-
 export function savedPages(
   source: string,
   messages: readonly MessageWithFiles[],
@@ -53,12 +47,22 @@ export function savedPages(
     .filter((part) => part && part !== ".")
     .join("/");
   const before = messages[at].parts.slice(0, partIndex);
-  const own = newest(before, path);
+  const current = before.flatMap(listedFiles).reverse();
+  const own = current.find(({ file }) => file === path);
   if (own) return [own];
   const sessionId = replySandboxSession(messages[at]);
-  const now = sessionId === undefined ? [] : [...new Set([path, fileNameOf(path)])].map((file) => ({ sessionId, file }));
-  const earlier = newest(messages.slice(0, at).flatMap(({ parts }) => parts), path);
-  if (!earlier) return now;
+  const now = sessionId === undefined ? [] : [{ sessionId, file: path }];
+  const previous = messages.slice(0, at).flatMap(({ parts }) => parts.flatMap(listedFiles)).reverse();
+  let earlier = previous.find(({ file }) => file === path);
+  if (!earlier) {
+    const name = fileNameOf(path);
+    const matches = [...current, ...previous].filter(({ file }) => fileNameOf(file) === name);
+    const newest = matches[0];
+    if (!newest) return sessionId && name !== path ? [...now, { sessionId, file: name }] : now;
+    if (matches.some(({ file }) => file !== newest.file)) return now;
+    if (current.includes(newest)) return [newest];
+    earlier = newest;
+  }
   const unlisted = before.some((part) => {
     const { toolName } = part as { toolName?: unknown };
     return typeof toolName === "string" && SANDBOX_RUN_TOOLS.has(toolName) && listedFiles(part).length === 0;
