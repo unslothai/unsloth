@@ -9432,6 +9432,29 @@ def _server_waits_for_a_free_row(bin_path: Optional[str]) -> bool:
     return bool(front) and _files_have_all(front, _preempt.HYBRID_RESTORE_MARKERS)
 
 
+_PASS_PAUSED_ENV = "LLAMA_SERVER_PASS_PAUSED"
+# A new chat with no reply limit writes this much, then waits too; more would slow the writer.
+_PASS_PAUSED_TOKENS = "512"
+_PASS_PAUSED_MODEL = "Qwen3.5-9B-UD-Q4_K_XL.gguf"
+_PASS_PAUSED_CARD_SMS = ((75,), (89,), (120,))  # one Tesla T4 / RTX 20, one RTX 40, one RTX 50
+
+
+def _lets_a_short_chat_pass(
+    cmd: Sequence[str], env: Mapping[str, str], slots: int, measured: Callable[[], bool]
+) -> bool:
+    switch = _moe_switch("UNSLOTH_PASS_PAUSED", env)
+    if (
+        slots < 3
+        or _PASS_PAUSED_ENV in env
+        or switch == "off"
+        or _preempt.args_kv_unified(cmd, env) is False
+        or not (switch == "on" or measured())
+    ):
+        return False
+    front, _ = _llama_link_set(cmd[0])
+    return bool(front) and _files_have_all(front, (_PASS_PAUSED_ENV.encode(),))
+
+
 # q8_0 banded kernel registration string (survives strip); only llama.cpp#399 builds have it.
 _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E")
 # Dense multi-slot reserve (unslothai/llama.cpp#386); b12631-mix has the string but is banded: gate on build.
@@ -18912,8 +18935,9 @@ _MEASURED_RESERVES = (
         288,
     ),
     # Less free VRAM plans q8_0 KV that lends nothing; a floor of 320 slowed 8K prompts.
+    # Above 14 GB: without a floor, a Tesla T4 fell to 128-132 MiB free.
     _MeasuredReserve(
-        (15872, 16384),
+        (14336, 16384),
         _GEMMA4_ARCHS,
         "26b-a4b-it-ud-q4_k_xl",
         (65536, 262144),
@@ -38612,6 +38636,18 @@ class LlamaCppBackend:
             and not self._llama_server_runs_on_rocm(binary)
         )
 
+    def _short_chat_pass_measured(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+        return (
+            Path(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").name
+            == _PASS_PAUSED_MODEL
+            and _extra_args_n_parallel(cmd, env = env) == 4
+            and _x86_64_linux()
+            and not _is_wsl()
+            and not _args_run_a_draft_context(cmd, env)
+            and self._mtp_draft_gpu_backend(cmd[0]) == "cuda"
+            and tuple(self._cuda_compute_caps().values()) in _PASS_PAUSED_CARD_SMS
+        )
+
     def _reconcile_kv_parking(self, run_cmd: list, env: dict) -> list:
         """Run after every argv rewrite; edits env in place. Parking swaps only, so recompute opt-ins are dropped."""
         cmd = [str(a) for a in run_cmd]
@@ -38632,6 +38668,10 @@ class LlamaCppBackend:
             self._preempt_ram_studio = None
             budget = _preempt.extra_args_preempt_ram(cmd, env)
             parking = budget is not None and budget != 0
+        if not parking and _lets_a_short_chat_pass(
+            cmd, env, slots, lambda: self._short_chat_pass_measured(cmd, env)
+        ):
+            env[_PASS_PAUSED_ENV] = _PASS_PAUSED_TOKENS
         plan = self._kv_resident_plan
         if plan is None:
             return cmd
@@ -80927,6 +80967,7 @@ _binary_scan.register(
     *_preempt.KV_RESIDENT_COMMON_MARKERS,
     *_preempt.KV_RESIDENT_SERVER_MARKERS,
     *_preempt.HYBRID_RESTORE_MARKERS,
+    _PASS_PAUSED_ENV.encode(),
     *_LLAMA_CORE_LINK_MARKERS,
     *_preempt.DSV4_PREEMPT_POOL_MARKERS,
     *_preempt.KV_RESIDENT_LIB_MARKERS,
