@@ -848,6 +848,7 @@ class _AsAutoState(threading.local):
     held = None  # log lines of a plan that may still be replaced
     silent = False  # a trial: nothing is started, written, fetched or said
     cards = None  # what the user's own plan read of the cards, for the trials
+    threads = None  # see _former_auto_threads
 
 
 _AS_AUTO_PLAN = _AsAutoState()
@@ -7200,6 +7201,7 @@ def _plan_again_as_auto(load: Callable):
             _AS_AUTO_PLAN.compare = _winner
             _AS_AUTO_PLAN.cards = {}
             try:
+                _AS_AUTO_PLAN.threads = _former_auto_threads(intent.extra_args)
                 try:
                     return load(self, intent, load_cancel_event = load_cancel_event)
                 except _AsAutoPlan as winner:
@@ -7223,6 +7225,7 @@ def _plan_again_as_auto(load: Callable):
             finally:
                 _say_held_lines()
                 _AS_AUTO_PLAN.compare = _AS_AUTO_PLAN.plan = _AS_AUTO_PLAN.cards = None
+                _AS_AUTO_PLAN.threads = None
 
     return wrapped
 
@@ -8951,8 +8954,21 @@ def _cpu_restricted() -> bool:
         return False
 
 
+def _former_auto_threads(args: Optional[Iterable[str]]) -> Optional[int]:
+    """The count Auto used before #28051, if the user saved it: the load then plans as Auto did with it."""
+    typed = _last_flag_value(args or (), _THREAD_OVERRIDE_FLAGS)
+    if typed is None or _cpu_restricted() or not _halved_p_cores():
+        return None
+    count = _linux_math_core_count()
+    return count if typed.strip() == str(count) else None
+
+
 def _halved_p_cores(count: Callable[..., Optional[int]] = _linux_math_core_count) -> Optional[int]:
-    if not _x86_64_linux() or not _env_switch(os.environ, _HYBRID_CPU_THREADS_ENV, True):
+    if (
+        _AS_AUTO_PLAN.threads
+        or not _x86_64_linux()
+        or not _env_switch(os.environ, _HYBRID_CPU_THREADS_ENV, True)
+    ):
         return None
     cores = count(halved = False)
     return cores if cores and cores > (count() or cores) else None
@@ -9139,6 +9155,8 @@ def _hybrid_cpu_default_threads(
     args = [str(arg) for arg in extra_args] if extra_args else []
     if _extra_args_set_any_flag(args, _GENERATION_CPU_AFFINITY_FLAGS | _THREAD_OVERRIDE_FLAGS):
         return None
+    if _AS_AUTO_PLAN.threads:
+        return _AS_AUTO_PLAN.threads
     cores = _halved_p_cores()
     if cores and _lib_reads_env(lib_dir(), _LLAMA_COMMON_LIB_GLOBS, _CPU_HYBRID_TOPOLOGY_ENV):
         return None
@@ -16443,11 +16461,6 @@ def _qwen4_lend_step_ctx(
     return None
 
 
-@functools.lru_cache(maxsize = 1)
-def _lend_with_thread_counts() -> bool:
-    return _env_switch(os.environ, "UNSLOTH_QWEN4_LEND_THREADS", True)
-
-
 def _qwen4_long_context(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -18945,7 +18958,7 @@ def _threads_set_by_user(cmd: Sequence[str]) -> bool:
     if not _extra_args_set_any_flag(cmd, _THREAD_OVERRIDE_FLAGS):
         return False
     return _cpu_restricted() or _last_flag_value(cmd, _THREAD_OVERRIDE_FLAGS) != str(
-        _halved_p_cores()
+        _AS_AUTO_PLAN.threads or _halved_p_cores()
     )
 
 
@@ -64683,11 +64696,10 @@ class LlamaCppBackend:
                     and (
                         explicit_ctx
                         or not (_lend_args := args_that_plan(extra_args))
-                        # Before #28051 this thread count was Auto's own. It stays in the command,
-                        # but does not take the longer context away.
+                        # -tb, -td or -tbd alone with the count from before #28051; -t: _former_auto_threads.
                         or (
                             _lend_old_counts := (
-                                _lend_with_thread_counts()
+                                _env_switch(os.environ, "UNSLOTH_QWEN4_LEND_THREADS", True)
                                 and _own_values_as_auto(intent)
                                 and not _settings_as_auto(intent)
                                 and not _user_named_batch

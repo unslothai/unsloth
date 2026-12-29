@@ -795,7 +795,6 @@ def test_a_saved_thread_count_of_the_older_auto_keeps_the_long_context(tmp_path)
             "extra_args": args,
         }
         for name, args in (
-            ("writing", ["-t", "4"]),
             ("prompt", ["-tb", "4"]),
             ("draft", ["-td", "4"]),
             ("mixed", ["-t", "4", "--fit-target", "2048"]),
@@ -808,7 +807,7 @@ def test_a_saved_thread_count_of_the_older_auto_keeps_the_long_context(tmp_path)
         [(cells, {}, release), (cells, {"UNSLOTH_QWEN4_LEND_THREADS": "0"}, release)],
         profiles,
     )
-    for name in ("writing", "prompt", "draft"):
+    for name in ("prompt", "draft"):
         cmd = on[base + name][2]
         assert _flag(cmd, profiles[name]["extra_args"][0]) == "4"
         assert _flag(cmd, "-c") == "131072"
