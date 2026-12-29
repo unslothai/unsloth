@@ -645,7 +645,7 @@ import {
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
 import { recipeTimeLabel } from "./lib/recipe-time";
-import { stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
+import { offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
@@ -7893,8 +7893,8 @@ export function ImagesPage({
                       {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
                           live in the Recipe popover. */}
                       {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, "empty:hidden", busy === "generating" && "hidden")}>
-                        {comparable && (
+                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, "empty:hidden", busy === "generating" && workflow !== "reference" && "hidden")}>
+                        {comparable && busy !== "generating" && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -7907,7 +7907,7 @@ export function ImagesPage({
                             Before
                           </Button>
                         )}
-                        {(initImage || workflow === "reference") && !sourceOnStage && stagePicture && busy !== "generating" && (
+                        {offersStagePicture({ workflow, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && stagePicture && (
                           <Button
                             size="sm"
                             variant="ghost"

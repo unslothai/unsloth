@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { stripPickShowsOnly, toolTakesStage } from "../src/features/images/lib/tool-source.ts";
+import { offersStagePicture, stripPickShowsOnly, toolTakesStage } from "../src/features/images/lib/tool-source.ts";
 import { upscaledSize } from "../src/features/images/lib/upscale-size.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -51,4 +51,18 @@ test("in Reference a picked strip picture is only shown, other tools work on it"
     show,
     /edit === editRequest\.current &&\s*claimed === previewRequest\.current &&\s*stripPickShowsOnly\(useImageWorkflowStore\.getState\(\)\.workflow\) &&\s*pickVersion\(image\)/,
   );
+});
+
+test("the picture on the stage can become the reference while a run is in progress", () => {
+  const at = { hasSource: true, sourceOnStage: false, generating: true } as const;
+  assert.equal(offersStagePicture({ ...at, workflow: "reference" }), true);
+  assert.equal(offersStagePicture({ ...at, workflow: "reference", hasSource: false }), true);
+  assert.equal(offersStagePicture({ ...at, workflow: "reference", sourceOnStage: true }), false);
+  assert.equal(offersStagePicture({ ...at, workflow: "edit" }), false);
+  assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false }), true);
+  assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false, hasSource: false }), false);
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /\{offersStagePicture\(\{ workflow,/);
+  // The bar that holds the button stays visible during a run in Reference.
+  assert.ok(page.includes('busy === "generating" && workflow !== "reference" && "hidden"'));
 });
