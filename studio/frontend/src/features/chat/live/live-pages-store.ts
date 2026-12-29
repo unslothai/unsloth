@@ -45,6 +45,7 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
   const unsaved = new Map<string, Set<keyof LivePageChanges>>();
   const failed = new Set<string>();
   const held = new Set<string>();
+  const senders = new Set<(chatId: string) => void>();
   let allHeld = false;
   let prepared: Promise<void> | null = null;
 
@@ -115,13 +116,16 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
   };
 
   const savesOf = (chatId: string): Saving[] => [...saves.values()].filter(({ id }) => id.chatId === chatId);
+  const savesDone = async (chatId: string): Promise<void> => {
+    for (let open = savesOf(chatId); open.length > 0; open = savesOf(chatId)) {
+      await Promise.all(open.map(({ done }) => done));
+    }
+  };
 
   const readRows = async (chatId: string, chat: Chat): Promise<boolean> => {
     prepared ??= prepare();
     await prepared;
-    for (let open = savesOf(chatId); open.length > 0; open = savesOf(chatId)) {
-      await Promise.all(open.map(({ done }) => done));
-    }
+    await savesDone(chatId);
     chat.meanwhile = [];
     const rows = await limited((signal) => read(chatId, signal), null);
     chat.read = rows !== null;
@@ -227,6 +231,17 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
           if (failed.has(saveKey(id))) void store.save(id, unsavedOf(id), true);
         }
       }
+    },
+
+    /** `send` saves at once what a page of that chat still holds back. */
+    onSettle(send: (chatId: string) => void): void {
+      senders.add(send);
+    },
+
+    /** For a copy of the chat, which the server makes from what is saved there. */
+    settle(chatId: string): Promise<void> {
+      for (const send of senders) send(chatId);
+      return savesDone(chatId);
     },
 
     keep(chatId: string): void {

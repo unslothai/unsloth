@@ -23,6 +23,7 @@ import {
   updateChatThread,
 } from "../api/chat-api";
 import { parseExternalModelId } from "../external-providers";
+import { livePages } from "../live/live-pages";
 import { mayHoldLive } from "../live/live-word";
 import { disposableTimeoutSignal } from "../../hub/lib/abort-signals";
 import { normalizeModelIdentity } from "../../hub/lib/model-identity";
@@ -115,9 +116,10 @@ export function canForkChatRow(item: SidebarItem): boolean {
   return item.type === "single";
 }
 
-/** Settle settings first, or the fork's settings_json copy loses a debounced edit. */
+/** Settle settings and live pages first, or the fork's copy loses a debounced edit. */
 export async function forkChatRow(item: SidebarItem) {
   const messageId = liveThreadBranch(item.id)?.at(-1);
+  await livePages.settle(item.id);
   await settleThreadScopedSettingsForCopy(item.id);
   try {
     return await forkChatThread(item.id, {

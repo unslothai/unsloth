@@ -239,6 +239,27 @@ test("a window that closes sends what waits, in one request that outlives it", a
   ]);
 });
 
+test("a copy of the chat waits for the progress that isn't saved yet", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(START_MS);
+  a.say({ event: "storage", data: { best: "2" } });
+  w.server.delay = 500;
+  let settled = false;
+  void w.store.settle("other").then(() => (settled = true));
+  await w.pass(0);
+  assert.ok(settled);
+  assert.equal(w.server.rows.get("a")?.data, null);
+
+  settled = false;
+  void w.store.settle("chat").then(() => (settled = true));
+  await w.pass(400);
+  assert.ok(!settled);
+  await w.pass(200);
+  assert.ok(settled);
+  assert.deepEqual(w.server.rows.get("a")?.data, { best: "2" });
+});
+
 test("the network setting restarts the pages that run, except those from Python", async () => {
   const w = world();
   const [a, b] = [w.open("a"), w.open("b", { file: "beam.html" })];

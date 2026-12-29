@@ -204,17 +204,21 @@ export function createPageManager(deps: PageManagerDeps) {
     page.unsaved = {};
     return unsaved;
   };
-  const saveSoon = (page: Page, ms = SAVE_MS): void => {
-    page.saveTimer ||= setTimeout(() => {
-      const changes = takeUnsaved(page);
-      void store.save(page.id, changes).then((answer) => {
-        if (typeof answer !== "string" || answer === "tooLarge" || !page.frame) return;
-        const { height, data } = store.row(page.id) ?? {};
-        page.unsaved = { ...("height" in changes && { height }), ...("data" in changes && { data }), ...page.unsaved };
-        saveSoon(page, SAVE_AGAIN_MS);
-      });
-    }, ms);
+  const saveNow = (page: Page): void => {
+    const changes = takeUnsaved(page);
+    void store.save(page.id, changes).then((answer) => {
+      if (typeof answer !== "string" || answer === "tooLarge" || !page.frame) return;
+      const { height, data } = store.row(page.id) ?? {};
+      page.unsaved = { ...("height" in changes && { height }), ...("data" in changes && { data }), ...page.unsaved };
+      saveSoon(page, SAVE_AGAIN_MS);
+    });
   };
+  const saveSoon = (page: Page, ms = SAVE_MS): void => {
+    page.saveTimer ||= setTimeout(() => saveNow(page), ms);
+  };
+  store.onSettle((chatId) => {
+    for (const page of pages) if (page.saveTimer && page.id.chatId === chatId) saveNow(page);
+  });
   const setMark = (page: Page, frame: Frame, marked: boolean): void => {
     frame.marked = marked;
     void store.save(page.id, { startMark: marked }).then((answer) => {

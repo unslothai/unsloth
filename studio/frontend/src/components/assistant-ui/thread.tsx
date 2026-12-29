@@ -304,6 +304,7 @@ import {
   useLibraryChatHandoffStore,
 } from "@/features/library/chat-handoff-store";
 import { closeLiveBlocks } from "@/features/chat/live/live-closing";
+import { livePages } from "@/features/chat/live/live-pages";
 import { liveMarkOf } from "@/features/chat/live/live-replies";
 import { LiveReplyProvider } from "@/features/chat/live/live-reply";
 import { LiveRepliesMenuItem, LiveRepliesPill } from "@/features/chat/live/lazy-composer-toggle";
@@ -9326,8 +9327,9 @@ const useForkMessageAction = (messageId: string | undefined) => {
     }
     setPending(true);
     try {
-      // The fork copies settings_json from the row, so flush pending setting saves first.
+      // The fork copies settings_json and live pages from the server, so flush their pending saves first.
       try {
+        await livePages.settle(remoteId);
         await settleThreadScopedSettingsForCopy(remoteId);
       } catch {
         toast.error(translate("messageActions.toast.forkFailed"), {

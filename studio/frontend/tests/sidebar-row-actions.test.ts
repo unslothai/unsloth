@@ -34,6 +34,7 @@ test("row forks retain the visible branch across settings settlement", async () 
         assert.equal(id, "source");
         assert.equal(args.messageId, open ? "older-reply" : undefined);
       },
+      livePages: { settle: async (id: string) => void calls.push(`pages of ${id}`) },
       settleThreadScopedSettingsForCopy: async () => {
         calls.push("settings");
         visible = false;
@@ -42,7 +43,7 @@ test("row forks retain the visible branch across settings settlement", async () 
     try {
       vm.runInNewContext(javascript, context);
       await context.exports.forkChatRow({ id: "source" });
-      assert.deepEqual(calls, ["settings", "fork"]);
+      assert.deepEqual(calls, ["pages of source", "settings", "fork"]);
     } finally {
       unregister();
     }
