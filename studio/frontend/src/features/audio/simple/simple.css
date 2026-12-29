@@ -14,7 +14,7 @@
     )
     0 0 / 220% 100%
     color-mix(in srgb, var(--primary) 22%, var(--card));
-  animation: simple-sweep 1.5s linear infinite;
+  animation: simple-sweep 1.5s steps(45) infinite;
 }
 @keyframes simple-sweep {
   from {
@@ -36,6 +36,12 @@
 .simple-page .transcript-field {
   background: var(--background);
   color: var(--foreground);
+}
+.record-line {
+  margin-inline: -0.2em;
+  padding-inline: 0.2em;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3rem;
 }
 .record-word {
   transition: opacity 120ms linear, background-color 120ms linear;

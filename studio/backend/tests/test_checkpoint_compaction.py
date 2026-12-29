@@ -2016,7 +2016,7 @@ def test_the_loop_is_only_reopened_for_a_request_that_can_actually_compact():
 
     route = inspect.getsource(routes_mod.produce_openai_chat_completions)
     gate = route.split("if (\n            not use_tools", 1)[1].split("use_tools = True", 1)[0]
-    assert "_checkpoint_recall_may_enable_tools(payload)" in gate
+    assert "to_thread(_checkpoint_recall_may_enable_tools, payload)" in gate
     assert "_tool_loop_unusable" in gate
 
     helper = inspect.getsource(routes_mod._checkpoint_recall_may_enable_tools)

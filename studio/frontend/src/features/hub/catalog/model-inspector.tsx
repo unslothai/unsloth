@@ -344,6 +344,7 @@ function ModelStatusChips({
     !unslothSupport.supportedIn;
   const showVllm = !isDataset && unslothSupport.supportedIn === "vllm";
   const showChatOnly = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
+  const needsPyTorch = usePlatformStore((s) => s.chatOnlyReason === "no_torch");
   const showVram = !isDataset && vramInfo && !isGguf;
   const showFp8Dequant = !isDataset && !isGguf && fp8DequantOnly && !showUnsupported;
   if (!showUnsupported && !showChatOnly && !showVram && !showVllm && !showFp8Dequant)
@@ -424,7 +425,7 @@ function ModelStatusChips({
         <Tooltip>
           <TooltipTrigger asChild={true}>
             <span tabIndex={0} className="inline-flex outline-none">
-              <StatusChip tone="warning" label="GGUF-only device" />
+              <StatusChip tone="warning" label={needsPyTorch ? "Needs the full install" : "GGUF-only device"} />
             </span>
           </TooltipTrigger>
           <TooltipContent
@@ -432,8 +433,9 @@ function ModelStatusChips({
             sideOffset={6}
             className="tooltip-compact max-w-xs"
           >
-            This device has no supported GPU or usable MLX, so only GGUF models
-            can run here.
+            {needsPyTorch
+              ? "This install has no PyTorch, so it runs GGUF models. Settings > General > Install type adds it."
+              : "This device has no supported GPU or usable MLX, so only GGUF models can run here."}
             <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
               Still downloadable to your Hugging Face cache.
             </span>

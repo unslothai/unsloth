@@ -9806,7 +9806,10 @@ def _sdpa_cudnn_d256_sm100_devices():
 
         if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
             return frozenset()
-        cudnn_version = torch.backends.cudnn.version()
+        try:
+            cudnn_version = torch.backends.cudnn.version()
+        except Exception:  # raises when another cuDNN is on the library path: unknown stays guarded
+            cudnn_version = None
         return frozenset(
             i
             for i in range(torch.cuda.device_count())

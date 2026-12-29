@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Seque
 from . import diffusion_card_trial as card_trial
 from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
 CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL"
@@ -4004,6 +4005,7 @@ def _copy_module(module: Any, device: Any) -> Any:
     for _name, param in module.named_parameters(remove_duplicate = True):
         if id(param) in memo:
             continue
+        raise_if_load_stopped()
         copied = param.detach().to(device)
         new = copied
         if isinstance(param, torch.nn.Parameter):

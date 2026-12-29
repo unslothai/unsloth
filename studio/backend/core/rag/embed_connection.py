@@ -16,7 +16,6 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
-import numpy as np
 
 from . import config
 
@@ -222,6 +221,8 @@ class ConnectionEmbeddingBackend:
         model_name = None,
         normalize = True,
     ):
+        import numpy as np
+
         name = model_name or config.effective_embedding_model()
         texts = list(texts)
         self._served.destination = None

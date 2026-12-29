@@ -46,9 +46,11 @@ def enabled() -> bool:
 
 
 def lora_signature(pipe: Any) -> tuple:
+    files = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
     return tuple(
         sorted(
-            (str(entry[0]), str(entry[1])) for entry in getattr(pipe, "_unsloth_loras", ()) or ()
+            (str(entry[0]), str(entry[1]), *files.get(entry[1], ()))
+            for entry in getattr(pipe, "_unsloth_loras", ()) or ()
         )
     )
 

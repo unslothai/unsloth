@@ -201,6 +201,8 @@ def test_an_old_zoo_is_refused_rather_than_training_on_text(monkeypatch):
 
 def test_video_rows_survive_the_shuffle_and_the_slice():
     trl_utils = pytest.importorskip("trl.trainer.utils")
+    if not hasattr(trl_utils, "unsplit_pixel_values_by_grid"):
+        pytest.skip("TRL 1.21 keeps the pictures of a row as a list and splits no tensors")
     from unsloth.models.rl_replacements import (
         _unsloth_grpo_split_vision_by_sample,
         _unsloth_grpo_unsplit_vision,
