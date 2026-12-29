@@ -572,8 +572,12 @@ class _Values:
             held = [v for v in self._values(func.value, scope) if isinstance(v, _Pairs)]
             if name == "get":
                 found = _picked(held, node.args[0]) if node.args else []
-                default = given[1][0] if len(given) > 1 and given[1] else None
-                return [default if value is None else value for value in found]
+                if not found or len(given) < 2:
+                    return found
+                return [
+                    default if value is None else value
+                    for value, default in _rows((found, given[1]))
+                ]
             return [tuple(v if name == "items" else (item for _k, item in v)) for v in held]
         return self._texts(node, scope) if name in self._folds else []
 
@@ -634,8 +638,8 @@ class _Values:
         named: "dict[str | None, list]" = {}
         for argument in node.args:
             if isinstance(argument, ast.Starred):
-                held = self._values(argument.value, scope)[:1]
-                args += [[item] for value in held for item in _placed(value)]
+                held = self._values(argument.value, scope)
+                args.extend(map(list, itertools.zip_longest(*map(_placed, held))))
             else:
                 args.append(self._values(argument, scope))
         for keyword in node.keywords:
@@ -762,7 +766,6 @@ class _Values:
 
     def _with_values(self, node, parts, row) -> ast.Call:
         first, *row = row
-        code = [_as_code(value, part) for value, part in zip(row, parts)]
         func = node.func
         if isinstance(first, str):
             text = _as_code(first)
@@ -770,9 +773,18 @@ class _Values:
             if func.attr == "replace" and len(parts) == 1:
                 text = ast.Call(ast.Name("Path"), [text], [])
             func = ast.Attribute(text, func.attr)
-        count = len(node.args)
+        args = []
+        for arg, raw in zip(node.args, row):
+            if (
+                isinstance(arg, ast.Starred)
+                and type(raw) is tuple
+                and all(isinstance(item, str) for item in raw)
+            ):
+                args.extend(map(_as_code, raw))
+            else:
+                args.append(_as_code(raw, arg))
         keywords = []
-        for kw, value, raw in zip(node.keywords, code[count:], row[count:]):
+        for kw, raw in zip(node.keywords, row[len(node.args) :]):
             if (
                 kw.arg is None
                 and isinstance(raw, _Pairs)
@@ -780,8 +792,8 @@ class _Values:
             ):
                 keywords.extend(ast.keyword(k, _as_code(v)) for k, v in raw)
             else:
-                keywords.append(ast.keyword(kw.arg, value))
-        return ast.Call(func, code[:count], keywords)
+                keywords.append(ast.keyword(kw.arg, _as_code(raw, kw.value)))
+        return ast.Call(func, args, keywords)
 
 
 def calls_with_values(tree, ctors, joins, aliases) -> "tuple[list, list]":

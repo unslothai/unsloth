@@ -228,6 +228,29 @@ def test_unaligned_returns_are_not_definite_writes():
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
+def test_dict_default_belongs_to_the_caller():
+    code = (
+        "def path(p, opts): return opts.get('path', p)\nopts = {'format': 'csv'}\n"
+        f"print(path('{_A}', opts))\nopen(path('{_B}', opts), 'w')"
+    )
+    assert _host_path_operands("python", code) == [(_B, True)]
+
+
+@pytest.mark.parametrize("signature", ["p, mode", "*args"])
+def test_forwarded_positional_rows_keep_their_modes(signature):
+    code = (
+        f"def use({signature}): open({signature})\n"
+        f"for args in [('{_A}', 'r'), ('{_B}', 'w')]: use(*args)"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, True)}
+
+
+@pytest.mark.parametrize("mode, writing", [("'r'", False), ("'w'", True), ("unknown", True)])
+def test_forwarded_positional_mode(mode, writing):
+    code = f"def use(*args): open(*args)\nuse('{_A}', {mode})"
+    assert _host_path_operands("python", code) == [(_A, writing)]
+
+
 @pytest.mark.parametrize("alias", ["from io import open as read", "read = open"])
 def test_aliased_opener_uses_the_same_modes(alias):
     code = (
