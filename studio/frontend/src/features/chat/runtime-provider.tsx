@@ -2646,7 +2646,7 @@ function useStudioRuntimeAdapters(
 
   useEffect(() => registerLiveThreadView(aui), [aui]);
   const [appliedHistory] = useState(() =>
-    createAppliedHistory(getChatHistoryRevision),
+    createAppliedHistory(getChatHistoryRevision, () => aui.thread().export().messages),
   );
 
   useEffect(() => {
@@ -2683,7 +2683,6 @@ function useStudioRuntimeAdapters(
         .isCurrent(remoteId)
         .then((current) => (current ? null : readStoredChatMessages(remoteId)))
         .then((read) => {
-          // Re-reading a long chat that has not changed stalls the page.
           if (!read) return true;
           const { messages, fromBackend, backendMessages } = read;
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
@@ -2720,6 +2719,7 @@ function useStudioRuntimeAdapters(
               }),
               runningAtRead,
             });
+            if (applied === undefined) return false;
             if (applied) {
               try {
                 const thread = aui.thread();
@@ -2750,7 +2750,6 @@ function useStudioRuntimeAdapters(
               scheduleGenerationRecovery(remoteId, message, messages, aui);
             }
           }
-          // A view still loading shows its own, maybe older, read.
           if (parentsAtRead && !aui.thread().getState().isLoading) {
             appliedHistory.record(remoteId, read);
           }
@@ -2989,6 +2988,7 @@ function useStudioRuntimeAdapters(
           assistant: 2,
         };
         let msgs: MessageRecord[];
+        let loaded: Awaited<ReturnType<typeof readStoredChatMessages>> | undefined;
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
         try {
@@ -2996,9 +2996,8 @@ function useStudioRuntimeAdapters(
             remoteId,
             getActiveChatGenerationRuns,
             async (threadId) => {
-              const read = await readStoredChatMessages(threadId);
-              appliedHistory.record(threadId, read);
-              return read.messages;
+              loaded = await readStoredChatMessages(threadId);
+              return loaded.messages;
             },
           );
           msgs = snapshot.messages;
@@ -3172,6 +3171,10 @@ function useStudioRuntimeAdapters(
           void refreshContextUsage({ threadId: remoteId });
         }
 
+        const finish = (repo: ExportedMessageRepository) => {
+          if (loaded) appliedHistory.record(remoteId, loaded, repo.messages);
+          return completeLoad(repo, remoteId);
+        };
         const hasParentIds = msgs.some((m) => m.parentId != null);
         if (hasParentIds) {
           // Resolve legacy parents in storage order, before parent-first sort.
@@ -3188,12 +3191,9 @@ function useStudioRuntimeAdapters(
             remoteId,
             messages.filter(({ parentId }, i) => parentId === (ordered[i].record.parentId ?? null)),
           );
-          return completeLoad({ headId, messages }, remoteId);
+          return finish({ headId, messages });
         }
-        return completeLoad(
-          ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)),
-          remoteId,
-        );
+        return finish(ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)));
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {

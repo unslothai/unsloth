@@ -15,6 +15,7 @@ type Storage = {
     fromBackend: boolean;
     backendMessages?: MessageRecord[];
     revision?: number;
+    source?: string;
   }>;
 };
 
@@ -41,7 +42,7 @@ function loadStorage(backend: {
   getChatThread: () => Promise<unknown>;
   listChatMessages: (
     threadId: string,
-    options: { onRevision?: (revision: number) => void },
+    options: { onRevision?: (revision: number, source: string) => void },
   ) => Promise<MessageRecord[]>;
 }, legacy: MessageRecord[] = [legacyRow]): Storage {
   return loadWithStubs<Storage>(
@@ -151,14 +152,17 @@ test("only a read of the server's rows alone carries their revision", async () =
     getChatThread: async () => ({ id: "thread-1" }),
     listChatMessages: async (
       _threadId: string,
-      options: { onRevision?: (revision: number) => void },
+      options: { onRevision?: (revision: number, source: string) => void },
     ) => {
-      options.onRevision?.(7);
+      options.onRevision?.(7, "db");
       return [legacyRow];
     },
   };
   const alone = await loadStorage(backend, []).readStoredChatMessages("thread-1");
   assert.equal(alone.revision, 7);
+  assert.equal(alone.source, "db");
+  const partial = loadStorage({ ...backend, getChatThread: async () => undefined }, []);
+  assert.equal((await partial.readStoredChatMessages("thread-1")).revision, undefined);
   const merged = await loadStorage(backend).readStoredChatMessages("thread-1");
   assert.equal(merged.revision, undefined);
 });

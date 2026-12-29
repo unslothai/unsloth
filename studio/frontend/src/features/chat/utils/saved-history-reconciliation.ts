@@ -321,7 +321,7 @@ export function reconcileOrdinarySavedMessagesInView(
     // A read begun mid-run predates its final save; the idle-gated watcher re-reads after.
     runningAtRead?: boolean;
   },
-): boolean {
+): boolean | undefined {
   if (options.runningAtRead || view.threadListItem().getState().remoteId !== threadId) {
     return false;
   }
@@ -369,7 +369,7 @@ export function reconcileOrdinarySavedMessagesInView(
     thread.import(regrown ?? topology ?? extended ?? patched);
     return true;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

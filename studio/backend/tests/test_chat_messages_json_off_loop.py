@@ -206,8 +206,7 @@ REQUESTS = [
 
 def _exchange(client, method, path, body):
     r = client.request(method, path, json = body)
-    # The thread read adds its revision, which the old route never sent.
-    skipped = ("date", chat_history.CHAT_REVISION_HEADER.lower())
+    skipped = ("date", "x-unsloth-chat-revision", "x-unsloth-chat-source")
     headers = {k: v for k, v in r.headers.items() if k.lower() not in skipped}
     return r.status_code, headers, r.content
 

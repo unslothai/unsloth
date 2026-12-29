@@ -7142,7 +7142,7 @@ def _read_messages_for_threads(
 _revision_sources: dict[tuple, str] = {}
 
 
-def _revision_source() -> str:
+def chat_revision_source() -> str:
     path = studio_db_path()
     metadata = os.stat(path)
     return _revision_sources.setdefault(
@@ -7161,7 +7161,7 @@ def list_changed_chat_messages_for_threads(
     revisions: dict[str, str] = {}
     conn = get_connection()
     try:
-        source = _revision_source()
+        source = chat_revision_source()
         conn.execute("BEGIN")
         for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
             chunk = unique_thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]

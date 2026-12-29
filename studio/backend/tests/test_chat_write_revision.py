@@ -171,12 +171,14 @@ def test_updated_at_still_ratchets_forward(tmp_path, monkeypatch):
 
 def test_cross_origin_clients_can_read_the_header():
     import main
+
     exposed = [
         header
         for middleware in main.app.user_middleware
         for header in middleware.kwargs.get("expose_headers", ())
     ]
     assert HEADER in exposed
+    assert chat_history.CHAT_SOURCE_HEADER in exposed
 
 
 def test_reading_a_thread_reports_the_revision_its_messages_are_at(client):
@@ -190,7 +192,12 @@ def test_reading_a_thread_reports_the_revision_its_messages_are_at(client):
         seen.add(read.headers[HEADER])
     assert len(seen) == 3
     again = client.get("/api/chat/threads/t1/messages")
-    assert again.headers[HEADER] in seen
+    assert again.headers[HEADER] == read.headers[HEADER]
+    poll = client.get("/api/chat/revision?threadId=t1")
+    assert (
+        poll.headers[chat_history.CHAT_SOURCE_HEADER]
+        == again.headers[chat_history.CHAT_SOURCE_HEADER]
+    )
 
 
 def test_a_write_during_a_thread_read_leaves_the_reported_revision_behind(client, monkeypatch):
