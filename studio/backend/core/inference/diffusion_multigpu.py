@@ -5362,7 +5362,7 @@ class CfgParallelRouter:
         edit = why is None and sp.tail_call(module, kwargs)
         if edit and self.edit_split_off is not None:
             why = self.edit_split_off
-        if edit and self.replica is None:
+        if edit and self.replica is None and not self.lent:
             why = "an edit split needs the replica built"
         if why is None:
             why = sp.pair_refusal(self.primary, self.secondary, type(module).__name__)
