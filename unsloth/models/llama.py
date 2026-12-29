@@ -2058,7 +2058,9 @@ def LlamaModel_fast_forward(
                 attention_mask,
                 position_ids,
                 use_reentrant = True,
-                preserve_rng_state = False,
+                preserve_rng_state = bool(
+                    getattr(decoder_layer.self_attn, "attention_dropout", None)
+                ),
             )
             hidden_states = layer_outputs[0]
 
