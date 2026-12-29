@@ -69,7 +69,8 @@ export async function readItemSound(item: LibraryItem): Promise<RecordSound> {
         return await soundOfBlob(blob);
     } catch {}
   }
-  return soundFromPeaks(await fetchLibraryPeaks(item), seconds);
+  const outline = await fetchLibraryPeaks(item);
+  return soundFromPeaks(outline.peaks, seconds ?? outline.seconds);
 }
 
 function loadOnce(
@@ -98,9 +99,10 @@ const outlineKey = (item: LibraryItem) => `outline:${itemVersion(item)}`;
 const loadItemOutline = (item: LibraryItem) =>
   loadOnce(outlineKey(item), async () => {
     try {
+      const { peaks, seconds } = await fetchLibraryPeaks(item);
       return soundFromPeaks(
-        await fetchLibraryPeaks(item),
-        item.audio?.durationS ?? item.media?.durationS ?? null,
+        peaks,
+        item.audio?.durationS ?? item.media?.durationS ?? seconds,
       );
     } catch {
       return readItemSound(item);

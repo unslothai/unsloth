@@ -337,6 +337,18 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
+    "xtx_filled": {
+        "total_mib": 24560,
+        "free_mib": 24410,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "wddm": {
+            "own": 24560,
+            "Dedicated Usage": 24253,
+            "Shared Usage": 0,
+            "Total Committed": 24253,
+        },
+    },
     # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {
         "integrated": True,
@@ -1089,6 +1101,7 @@ def cells(full = None):
     # A spilled Qwen4 on a Radeon under Windows takes the wide micro-batch whatever experts it costs.
     for model, vram in (("iq3xxs", 8), ("q4kxl", 8), ("q4kxl", 10)):
         add("vulkan-win", f"qwen4_35b_a3b_{model}", vram, 4, 32)
+    add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -2339,7 +2352,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     from core.inference import offload_layout as OL
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
-    L._linux_math_core_count = lambda *x, **k: phys
+    halves = PROFILES[cell["profile"]].get("halves")
+
+    def cores(
+        *_x,
+        halved = True,
+        **_k,
+    ):
+        return halves if halves and halved else phys
+
+    L._linux_math_core_count = cores
+    if hasattr(L, "_halved_p_cores"):
+        L._halved_p_cores.__defaults__ = (cores,)
     # The cells are x86 PCs without AMX, whatever machine plans them.
     L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None

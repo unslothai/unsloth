@@ -631,3 +631,103 @@ def test_a_failed_tile_graph_capture_settles_its_card_before_the_eager_decode(mo
         assert tg.failed and calls == [device]
     finally:
         tg.drop()
+
+
+@pytest.mark.parametrize("component", ["decoder", "post_quant_conv"])
+def test_weights_print_tracks_replaced_buffers(component):
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.Linear(2, 2)
+    vae.post_quant_conv = torch.nn.Linear(2, 2)
+    layer = getattr(vae, component)
+    layer.register_buffer("scale", torch.ones(2))
+    before = C._weights_print(vae)
+    layer.scale = layer.scale.clone()
+    assert C._weights_print(vae) != before
+
+
+def test_park_drops_graphs_before_swapping_storage():
+    from core.inference.diffusion_vae_park import _Park
+
+    vae = torch.nn.Linear(2, 2)
+    original = vae.weight.data_ptr()
+    dropped = []
+
+    class _Graphs:
+        def drop(self):
+            dropped.append(vae.weight.data_ptr())
+
+    race = C._Race((1, 2))
+    race.graphs = _Graphs()
+    vae._unsloth_canvas_races = {"key": race}
+    _Park(vae, "cpu", None).park()
+    assert vae.weight.data_ptr() != original
+    assert dropped == [original]
+    assert "_unsloth_canvas_races" not in vae.__dict__
+
+
+def test_park_does_not_count_graph_memory_as_freed(monkeypatch):
+    from core.inference import diffusion_vae_park as park_mod
+
+    allocated = [10 << 20]
+
+    class _Graphs:
+        def drop(self):
+            allocated[0] -= 8 << 20
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _d = None: allocated[0])
+    vae = torch.nn.Linear(1024, 1024)
+    race = C._Race((1, 2))
+    race.graphs = _Graphs()
+    vae._unsloth_canvas_races = {"key": race}
+    park_mod._Park(vae, "cuda", None).park()
+    assert allocated == [2 << 20]
+    assert park_mod._state(vae)["freed"] == 0
+
+
+def test_parked_edits_do_not_record_tile_graphs_again(monkeypatch):
+    """Recording costs more than one eager decode, so a VAE that parks for every edit goes eager after the first."""
+    from core.inference.diffusion_vae_park import _Park
+
+    recorded = []
+
+    class _Graphs:
+        pool_bytes = 0
+        failed = None
+        release = staticmethod(lambda rep: None)
+
+        def __init__(self, fn, *_):
+            self.fn, self.replicas = fn, []
+
+        def grow(self, n, *_):
+            recorded.append(n)
+            self.replicas = [types_ns(bytes = 0)] * n
+            return True
+
+        def keep(self, n):
+            del self.replicas[n:]
+
+        def drop(self):
+            self.replicas = []
+
+        def launch(self, _k, inputs, _ready):
+            return self.fn(torch.cat(inputs)), self.replicas[0]
+
+    monkeypatch.setattr(C, "TileGraphs", _Graphs)
+    monkeypatch.setattr(C, "graph_pool_cap", lambda _d: 1 << 40)
+    monkeypatch.setattr(C, "tile_graphs_setting", lambda: 1)
+    monkeypatch.setattr(
+        C, "_graph_arms", lambda v, _d: (1,) if v.__dict__.get("_unsloth_canvas_graphs") else ()
+    )
+    monkeypatch.setattr(torch.cuda, "Event", lambda **_k: types_ns(record = lambda *_a: None))
+    vae = _tiny_image_vae()
+    vae._unsloth_canvas_graphs = True
+    z = torch.randn(1, 8, 48, 48)
+    with torch.no_grad():
+        for _edit in range(3):
+            park = _Park(vae, "cpu", None)
+            park.park()
+            park.unpark()
+            C.canvas_decode(vae, z)
+    assert len(recorded) == 1
+    assert vae._unsloth_canvas_graphs is False

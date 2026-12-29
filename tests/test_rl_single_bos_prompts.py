@@ -14,6 +14,12 @@ import pytest
 import unsloth  # noqa: F401
 
 
+def _prompt_trainer():
+    tokenizer = _tokenizer()
+    # TRL 1.21 reads the BOS from _tokenizer.
+    return types.SimpleNamespace(processing_class = tokenizer, _tokenizer = tokenizer, _is_vlm = False)
+
+
 def _tokenizer(adds_bos = True, bos = "<s>"):
     from tokenizers import Tokenizer, models, pre_tokenizers, processors
     from transformers import PreTrainedTokenizerFast
@@ -63,11 +69,11 @@ def test_trainer_prompt_ids(name, case):
     cls = getattr(module, f"{name}Trainer")
     if not hasattr(cls, "_tokenize_prompts"):
         pytest.skip("TRL below 1.0 tokenizes in _generate_single_turn")
-    trainer = types.SimpleNamespace(processing_class = _tokenizer(), _is_vlm = False)
+    trainer = _prompt_trainer()
     prompts, expected = CASES[case]
-    ids, images, fields = cls._tokenize_prompts(trainer, prompts)
+    ids, images, *fields = cls._tokenize_prompts(trainer, prompts)
     assert [list(x) for x in ids] == expected
-    assert images is None and fields == {}
+    assert images is None and fields in ([{}], [])
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -247,15 +253,15 @@ def test_grpo_generate_call_with_pictures_is_one_processor_call(prompts, switch,
 _CPU_PROBE = """
 import types, unsloth
 from trl import GRPOTrainer, RLOOTrainer
-from test_rl_single_bos_prompts import CASES, _tokenizer
+from test_rl_single_bos_prompts import CASES, _prompt_trainer
 assert unsloth.DEVICE_TYPE == "cpu"
-trainer = types.SimpleNamespace(processing_class = _tokenizer(), _is_vlm = False)
+trainer = _prompt_trainer()
 for cls in (GRPOTrainer, RLOOTrainer):
     if hasattr(cls, "_tokenize_prompts"):
         for prompts, expected in CASES.values():
-            ids, images, fields = cls._tokenize_prompts(trainer, prompts)
+            ids, images, *fields = cls._tokenize_prompts(trainer, prompts)
             assert [list(x) for x in ids] == expected, (cls, prompts, ids)
-            assert images is None and fields == {}
+            assert images is None and fields in ([{}], [])
 print("CPU_OK")
 """
 
