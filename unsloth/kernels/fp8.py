@@ -658,7 +658,7 @@ def _fp8_tma_gemm_arch_at(index):
 
 
 def _fp8_tma_tile(device):
-    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 has."""
+    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 / sm_121 have."""
     return (64, 3) if _fp8_fixed_tile_ok(device) else (128, 4)
 
 
@@ -921,7 +921,7 @@ def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
     return out.reshape(A.shape[:-1] + (N,))
 
 
-# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120, which times 48 tiles per weight shape and row bucket.
+# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120 / sm_121, which times 48 tiles per weight shape and row bucket.
 _FP8_TORCHAO_GEMM = os.environ.get("UNSLOTH_FP8_TORCHAO_GEMM", "0").strip().lower() in (
     "1",
     "true",
@@ -935,7 +935,7 @@ def _fp8_fixed_tile_at(index):
     return (
         not _FP8_TORCHAO_GEMM
         and not _is_rocm_torch(torch)
-        and tuple(torch.cuda.get_device_capability(index)) == (12, 0)
+        and tuple(torch.cuda.get_device_capability(index)) in ((12, 0), (12, 1))
     )
 
 
@@ -945,6 +945,11 @@ def _fp8_fixed_tile_ok(device):
     return _fp8_fixed_tile_at(
         device.index if device.index is not None else torch.cuda.current_device()
     )
+
+
+def _fp8_stages_that_fit(stages, tile_m, tile_n, block_k):
+    # sm_120 / sm_121 refuse a launch over 99 KB of shared memory; only blocks of 256 and up get there.
+    return max(2, min(stages, 1 + 96 * 1024 // ((tile_m + tile_n) * block_k)))
 
 
 def _fp8_block_tile(device, M, N, K, block_n, block_k):
@@ -958,12 +963,14 @@ def _fp8_block_tile(device, M, N, K, block_n, block_k):
         tile_n = 64 if block_k >= 128 else 128
         if tile_n % block_n and block_n % tile_n:
             tile_n = block_n
-        return 64, tile_n, {"num_warps": 8, "num_stages": 3}
+        stages = _fp8_stages_that_fit(3, 64, tile_n, block_k)
+        return 64, tile_n, {"num_warps": 8, "num_stages": stages}
     if block_k == 32:
         # Up to 16 rows are bound by weight reads: narrow tiles give more programs, so more reads at once.
         return tile_m, 16 if tile_m == 16 else 64, {"num_warps": 4, "num_stages": 3}
     # A short prompt or one decoded token: as few columns per tile as give every SM work.
     tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
+    stages = _fp8_stages_that_fit(stages, tile_m, tile_n, block_k)
     return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}
 
 

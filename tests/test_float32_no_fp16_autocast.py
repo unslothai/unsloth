@@ -401,9 +401,15 @@ def test_accelerate_forgets_the_precision_of_the_last_trainer_only_when_it_diffe
     state = {"_mixed_precision": before, "distributed_type": "NO"}
     monkeypatch.setattr(AcceleratorState, "_shared_state", state)
     _run(torch.bfloat16, bf16_supported = True, user_float32 = "0")
-    assert state
+    assert bool(state) is (
+        before == "bf16"
+    )  # Accelerate refuses this trainer's bf16 after another precision
+    state.update(_mixed_precision = before, distributed_type = "NO")
     _run(torch.float32, bf16_supported = True, float32_training = switch)
     assert bool(state) is kept
+    state.update(_mixed_precision = "no", distributed_type = "DEEPSPEED")
+    _run(torch.bfloat16, bf16_supported = True, user_float32 = "0")
+    assert state
 
 
 def test_block_still_compiles():

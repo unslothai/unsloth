@@ -2127,6 +2127,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("mossimage", 25, 2.5),
     ("kromoss", 25, 2.5),
     ("sdxl-turbo", 1, 0.0),
+    ("sd_xl_turbo", 1, 0.0),
     ("stable-diffusion-xl", 25, 7.0),
     ("sdxl", 25, 7.0),
     # Must precede the base repo key.
@@ -2142,6 +2143,7 @@ _GENERATION_DEFAULT_FALLBACK = (9, 0.0)
 _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
     ("minimax-h3-image", 2048, 2048),
     ("sdxl-turbo", 512, 512),
+    ("sd_xl_turbo", 512, 512),
 )
 # These embed guidance rather than run CFG, so a fast build keeps the row's value.
 _EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
@@ -2220,6 +2222,10 @@ def transformer_variant_differs_from_base(
     fam: Any, base: Optional[str], *identifiers: Optional[str]
 ) -> bool:
     """A checkpoint with its own pipeline class must never be replaced by the base's DiT."""
+    from .diffusion_file_recipe import sibling_companions
+
+    if sibling_companions(fam, base, *identifiers) is not None:
+        return True
     if getattr(fam, "pipeline_class_variants", ()) and family_pipeline_class(
         fam, *identifiers
     ) != family_pipeline_class(fam, base):

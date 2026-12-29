@@ -2360,6 +2360,10 @@ def _collect_garbage() -> None:
 
 
 def clear_gpu_cache():
+    from .lost_card import card_lost
+
+    if card_lost():
+        return
     _collect_garbage()
 
     device = get_device()

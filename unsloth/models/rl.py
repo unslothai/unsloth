@@ -848,6 +848,7 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
         default = None,
         metadata = {{'help': 'Number of splits of each GRPO batch for hidden state accumulation (each forward takes ceil(rows / splits) rows). Default None sizes it from free memory.'}},
     )
+    from unsloth.models._config_reuse import set_by_caller as __setattr__
     {max_seq_length_pre}
     def __init__({RLConfig_arguments},
         vllm_sampling_params = None,
@@ -911,6 +912,8 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
         **kwargs
     ):
         if args is None: args = Unsloth{RLConfig_name}()
+        from unsloth.models._config_reuse import config_for_trainer, config_values, noting_config_changes
+{RLTrainer_config_reuse}        _unsloth_config_given = config_values(args)
 {RLTrainer_extra_args}
         # [TODO] Fix up DataParallel multiplying batch sizes
         # [TODO] DDP works, but DP seems to not work? [TODO]
@@ -938,7 +941,7 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 pass
         from unsloth.import_fixes import naming_an_empty_dataset
         from unsloth._template_drops import counting_dropped_text
-        with naming_an_empty_dataset(locals().get("train_dataset")), counting_dropped_text(locals().get("model")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        with naming_an_empty_dataset(locals().get("train_dataset")), counting_dropped_text(locals().get("model")), noting_config_changes(args, _unsloth_config_given, locals().get("model")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
         if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
             try:
                 from unsloth.utils.nonfinite_debug import install_nonfinite_debug
@@ -956,6 +959,9 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
 pass
 '''
 
+
+# Their eval loss can depend on the whole batch.
+_KEEPS_CHOSEN_EVAL_BATCH = ("grpo_trainer", "rloo_trainer", "dpo_trainer", "kto_trainer")
 
 # The patched config is renamed to its TRL name, so __name__ alone cannot tell it is patched.
 _UNSLOTH_PATCHED_CONFIG_FLAG = "_unsloth_patched_rl_config"
@@ -3518,13 +3524,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # bfloat16 model in a float16 autocast. See unslothai/unsloth#4891.\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16 else 'fp16'\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16 else 'fp16'\n"
-            "if float32 and user_float32:\n"
-            # Accelerate keeps the last trainer's precision; only creating a config clears it.
-            "    from accelerate.state import AcceleratorState as _unsloth_state\n"
-            "    amp = 'bf16' if args.bf16 else 'fp16' if args.fp16 else 'no'\n"
-            "    _unsloth_shared = _unsloth_state._shared_state\n"
-            "    if _unsloth_shared.get('_mixed_precision', amp) != amp and _unsloth_shared.get('distributed_type') != 'DEEPSPEED':\n"
-            "        _unsloth_state._reset_state()\n"
+            # Accelerate refuses another trainer's precision; only creating a config clears the last one.
+            "from accelerate.state import AcceleratorState as _unsloth_state\n"
+            "amp = 'bf16' if args.bf16 else 'fp16' if args.fp16 else 'no'\n"
+            "_unsloth_shared = _unsloth_state._shared_state\n"
+            "if _unsloth_shared.get('_mixed_precision', amp) != amp and _unsloth_shared.get('distributed_type') != 'DEEPSPEED':\n"
+            "    _unsloth_state._reset_state()\n"
             "\n"
         )
         extra_args += mixed_precision
@@ -3549,12 +3554,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += check_ga
 
-        # GRPO evaluates whole groups, so never shrink the eval batch below what num_generations divides.
+        # An 8 that nobody chose (TrainingArguments' default) shrinks to the training batch.
+        chosen_eval = ""
+        if trainer_file in _KEEPS_CHOSEN_EVAL_BATCH:
+            extra_args += "from unsloth.models.rl_config_compat import keeps_chosen_eval_batch\n"
+            chosen_eval = " and not keeps_chosen_eval_batch(args, model, eval_generations)"
         eval_changes = (
             "if getattr(args, 'eval_strategy', 'no') != 'no':\n"
             "    eval_bsz = getattr(args, 'per_device_eval_batch_size', 8)\n"
             "    eval_generations = getattr(args, 'num_generations_eval', None) or getattr(args, 'num_generations', None) or 1\n"
-            "    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0:\n"
+            f"    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0{chosen_eval}:\n"
             "        self._unsloth_eval_batch_before_shrink = eval_bsz\n"
             "        args.per_device_eval_batch_size = args.per_device_train_batch_size\n"
             "    if getattr(args, 'eval_accumulation_steps', None) is None and ga_steps is not None: args.eval_accumulation_steps = ga_steps\n"
@@ -4760,6 +4769,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         RLTrainer_name = RLTrainer_name,
         __RLTrainer_doc__ = __RLTrainer_doc__,
         RLTrainer_arguments = RLTrainer_arguments,
+        # SFT asks in unsloth/trainer.py, before the packing choice, which can build the trainer twice.
+        RLTrainer_config_reuse = ""
+        if trainer_file == "sft_trainer"
+        else "        args = config_for_trainer(args, locals().get('model'))\n",
         RLTrainer_extra_args = RLTrainer_extra_args,
         RLTrainer_call_args = RLTrainer_call_args,
         RLTrainer_kwargs = ",**kwargs"[1 if RLTrainer_call_args.endswith(",") else 0 :],
@@ -5054,6 +5067,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not track explicit gradient_checkpointing on {RLConfig_name}: {e}"
             )
+        if trainer_file in _KEEPS_CHOSEN_EVAL_BATCH:
+            from .rl_config_compat import track_chosen_eval_batch
+            track_chosen_eval_batch(_patched_config)
     if _patched_config is not None:
         _register_config_pickle_fallback(_displaced_config, _patched_config)
 
