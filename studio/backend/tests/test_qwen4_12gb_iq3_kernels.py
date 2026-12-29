@@ -62,3 +62,49 @@ def test_q4_keeps_both(plans):
 )
 def test_untimed_launches_get_neither(plans, name):
     assert not (KERNELS | SHARE) & plans[name]
+
+
+def test_iq3_long_chain_is_additive(tmp_path):
+    H.needs_fork()
+    extra = {
+        "two": dict(RTX30, n_parallel = 2),
+        "four": dict(RTX30, n_parallel = 4),
+        "slow": dict(RTX30, width = 8),
+        "room": dict(RTX30, extra_args = ["--fit-target", "1300"]),
+        "more": dict(RTX30, extra_args = ["--spec-draft-n-max", "3"]),
+    }
+    cases = {
+        **CELLS,
+        **{k: f"cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g3|r64|{k}" for k in extra},
+    }
+    cells = list(cases.values())
+    switch = {"UNSLOTH_QWEN4_IQ3_LONG_CHAIN": "off"}
+    base, trial, killed = H.plan_variants(
+        tmp_path,
+        [
+            (cells, env, {"LAUNCH_PLAN_RELEASE": "1"})
+            for env in (
+                switch,
+                {},
+                {"UNSLOTH_MOE_PROMPT_CHAIN_LAYER": "off"},
+            )
+        ],
+        {**PROFILES, **extra},
+    )
+    chain = {
+        "LLAMA_MOE_PROMPT_CHAIN": "1",
+        "LLAMA_MOE_EXPERTS_AT": "1",
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+        "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+        "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
+    }
+    for name, c in cases.items():
+        before, after = base[c][0]["env_added"], trial[c][0]["env_added"]
+        assert base[c][2] == trial[c][2]
+        if name in ("iq3_rtx30", "iq3_pcie4"):
+            assert not chain.keys() & before.keys()
+            assert after == {**before, **chain}
+            assert KERNELS <= after.keys() and not SHARE & after.keys()
+            assert killed[c][0]["env_added"] == before
+        else:
+            assert after == before, name

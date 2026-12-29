@@ -6,6 +6,7 @@ import type { LoadModelRequest } from "@/features/chat/types/api";
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import { nativeAudioCheckpointIsLoadable } from "../model-picker/components/model-selector/audio-picker-policy.ts";
 import {
+  AUDIO_CPP_AUDIO_TYPES,
   AUDIO_CPP_MUSIC_AUDIO_TYPE,
   AUDIO_CPP_MUSIC_MAX_SECONDS,
   AUDIO_CPP_MUSIC_MIN_SECONDS,
@@ -676,7 +677,17 @@ export async function describeAudioSlot(
   let dedicated: AudioSlot | null = primary.is_audio ? active : null;
   let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   const primaryId = primary.model_identifier || primary.active_model;
-  if (speakingChat && selectedSpeaker === primaryId) return speakingChat;
+  // Loads name folder:variant; status names the bare folder while only one file is loaded.
+  const isSelected = (status: InferenceStatusResponse, id?: string | null) =>
+    Boolean(selectedSpeaker) &&
+    [
+      id,
+      status.model_identifier,
+      status.active_model,
+      `${status.active_model}:${status.gguf_variant}`,
+      `${status.model_identifier}:${status.gguf_variant}`,
+    ].includes(selectedSpeaker);
+  if ((speakingChat || dedicated) && isSelected(primary)) return active;
   if (dedicated && !selectedSpeaker) return dedicated;
   for (let i = 0; i < serving.length; i++) {
     const checkpoint = checkpoints[i];
@@ -697,10 +708,10 @@ export async function describeAudioSlot(
     if (slotId === primaryId) continue;
     const view = { status: slot, slotModel: id, slotLabel: slot.active_model };
     if (slot.is_audio) {
-      if (!selectedSpeaker) return view;
+      if (!selectedSpeaker || isSelected(slot)) return view;
       dedicated ??= view;
     } else if (chatModelReadsAloud(slot)) {
-      if (slotId === selectedSpeaker || id === selectedSpeaker) return view;
+      if (isSelected(slot, id)) return view;
       speakingChat ??= view;
     }
   }
@@ -720,13 +731,38 @@ export async function describeAudioSlot(
   };
 }
 
+/** One audio.cpp file is F16 in a partly downloaded folder and sr-48k/F16 in the Hub's listing. */
+function otherAudioFile(
+  status: InferenceStatusResponse,
+  variant?: string | null,
+  filename?: string | null,
+): boolean {
+  if (!AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "")) return false;
+  if (status.audio_gguf_file && filename?.toLowerCase().endsWith(".gguf")) {
+    return status.audio_gguf_file !== filename;
+  }
+  if (!status.gguf_variant || !variant) return false;
+  const x = `/${status.gguf_variant.toLowerCase()}`;
+  const y = `/${variant.toLowerCase()}`;
+  return !x.endsWith(y) && !y.endsWith(x);
+}
+
 export function audioModelToReplace(
   status: InferenceStatusResponse | null | undefined,
   target: string,
+  targetVariant?: string | null,
+  targetFile?: string | null,
 ): string | null {
   if (!status?.is_audio || !status.active_model) return null;
   const current = status.model_identifier || status.active_model;
-  return current !== target && status.active_model !== target ? current : null;
+  if (current !== target && status.active_model !== target) return current;
+  return otherAudioFile(status, targetVariant, targetFile) ? current : null;
+}
+
+export function audioEjectId(status: InferenceStatusResponse): string | null {
+  return AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "") && status.model_identifier
+    ? status.model_identifier
+    : status.active_model;
 }
 
 export function audioRestoreRequest(
@@ -737,19 +773,27 @@ export function audioRestoreRequest(
     LoadModelRequest,
     "hf_token" | "max_seq_length" | "audio_device"
   >,
+  lastLoadVariant?: string | null,
 ): LoadModelRequest {
-  const ids = [modelPath, status.model_identifier, status.active_model];
+  const variant = status.gguf_variant;
+  const audioCpp = AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "");
+  const barePath =
+    audioCpp && variant && modelPath.endsWith(`:${variant}`)
+      ? modelPath.slice(0, -variant.length - 1)
+      : modelPath;
+  const ids = [barePath, status.model_identifier, status.active_model];
+  const swapped = otherAudioFile(status, lastLoadVariant, lastLoad?.gguf_variant);
   const base =
-    lastLoad && ids.includes(lastLoad.model_path)
+    lastLoad && ids.includes(lastLoad.model_path) && !swapped
       ? lastLoad
       : {
           ...defaults,
           max_seq_length:
             status.requested_context_length || defaults.max_seq_length,
-          model_path: modelPath,
+          model_path: barePath,
           load_in_4bit: false,
           is_lora: false,
-          gguf_variant: status.gguf_variant ?? null,
+          gguf_variant: variant ?? null,
           trust_remote_code: status.inference?.trust_remote_code === true,
           alongside: true,
           // GGUF ignores audio_device: RAM placement is manual zero layers.
@@ -765,6 +809,7 @@ export function audioRestoreRequest(
         };
   return {
     ...base,
+    gguf_variant: status.audio_gguf_file ?? base.gguf_variant,
     load_request_id: crypto.randomUUID(),
     force_cancel_active: false,
   };

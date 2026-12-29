@@ -3909,6 +3909,8 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
                 logger.debug(f"Could not check GGUF files for '{repo_id}': {e}")
                 _note_gguf_remote_detect_failure(e)
                 return None
+            if err_name == "OfflineModeIsEnabled":
+                break
             if attempt < 2:
                 time.sleep(2**attempt)
 
@@ -5097,9 +5099,16 @@ class ModelConfig:
                 if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
+                from core.inference.llama_cpp import _cached_variant_resolution
+
+                cached_name = (
+                    _cached_variant_resolution(identifier, gguf_variant)[0]
+                    if gguf_variant
+                    else None
+                )
                 # A GGUF only audio.cpp reads never reaches llama-server; check before download.
                 audio_cpp_config = cls._from_audio_cpp_identifier(
-                    identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
+                    identifier, gguf_variant, hf_token, gguf_hint = cached_name or gguf_filename
                 )
                 if audio_cpp_config is not None:
                     return audio_cpp_config

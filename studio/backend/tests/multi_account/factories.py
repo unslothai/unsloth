@@ -191,6 +191,9 @@ CORE_FACTORIES = {
         "chat", {"title": EDITED}, fragment = EDITED
     ),
     "routes.chat_history:GET:/threads/{thread_id}/messages": Factory("chat", fragment = SENTINEL),
+    "routes.chat_history:POST:/threads/{thread_id}/messages:changed": Factory(
+        "chat", {"known": {}, "pageBytes": 1_000_000}, fragment = SENTINEL
+    ),
     "routes.chat_history:GET:/threads/{thread_id}/messages/{message_id}": Factory(
         "chat", fragment = SENTINEL
     ),

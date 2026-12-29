@@ -118,7 +118,8 @@ def test_each_chat_queue_stays_sequential_and_targets_its_background_runtime():
         "async function targetHasIndexingDocuments(",
         "function getActivePromptQueueItem(",
     )
-    assert "const documents = await listThreadDocuments(threadId)" in indexing_probe
+    assert "for (const id of [threadId, item.target.getBesideThreadId?.()])" in indexing_probe
+    assert "const documents = await listThreadDocuments(id)" in indexing_probe
     assert "catch {\n    // A failed status probe" in indexing_probe
     assert "return true;" in indexing_probe
 

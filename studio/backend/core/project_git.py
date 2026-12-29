@@ -565,8 +565,9 @@ def _hidden(path: str) -> bool:
 
 def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str], list[str]]:
     large, secret = [], []
-    for path in status.new:
-        if status.files[path] == "deleted" or _hidden(path):
+    # Unsorted: cut at the same place as the changes list, so none on it is missed.
+    for path in status.files:
+        if path not in status.new or status.files[path] == "deleted" or _hidden(path):
             continue
         if _SECRET.fullmatch(path.rpartition("/")[2]):
             secret.append(path)
@@ -580,7 +581,7 @@ def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str], list[s
         fields = _run(repo, *args, "HEAD", "--").out.decode("utf-8", "surrogateescape").split("\0")
         left = {*large, *secret}
         sources = [old for old, new in zip(fields[1::3], fields[2::3]) if new in left]
-    return sorted(large), sorted(secret), sources
+    return large, secret, sources
 
 
 def _expect(repo: Repo, status: _Status, head: Optional[str]) -> None:
