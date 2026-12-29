@@ -27,13 +27,13 @@ UMBRELLA = {
     "CED-GGUF": ("ced", []),
     "Confucius4-TTS-GGUF": ("confucius4_tts", ["clone"]),
     "ControlFoley-GGUF": ("controlfoley", ["music"]),
-    "CosyVoice3-GGUF": ("cosyvoice3", ["clone"]),
+    "CosyVoice3-GGUF": ("cosyvoice3", ["clone", "convert"]),
     "CrisperWhisper2.0-GGUF": ("crisperwhisper", ["transcribe"]),
     "DotTTS-Edit-GGUF": ("dots_tts", ["speak", "clone", "edit"]),
     "DotTTS-MF-GGUF": ("dots_tts", ["speak", "clone"]),
     "DotTTS-SOAR-GGUF": ("dots_tts", ["speak", "clone"]),
     "DramaBox-GGUF": ("dramabox", ["speak"]),
-    "FireRedAudio-GGUF": ("firered_audio", ["clone", "edit"]),
+    "FireRedAudio-GGUF": ("firered_audio", ["clone", "edit", "transcribe"]),
     "FireRedTTS3-Base-GGUF": ("fireredtts3", ["clone"]),
     "FireRedTTS3-Instruct-GGUF": ("fireredtts3", ["clone"]),
     "FireRedVAD-GGUF": ("firered_vad", []),
@@ -120,6 +120,7 @@ UMBRELLA = {
 
 # Families outside acm.FAMILIES are classified by the tasks their spec lists.
 SPEC_TASKS = {
+    "cosyvoice3": ["tts", "clone", "vc"],
     "gigaam_asr": ["asr"],
     "hviske_asr_v6": ["asr"],
     "maya1": ["tts"],
@@ -169,12 +170,13 @@ def _catalog() -> tuple[dict[str, list[str]], set[str]]:
 
 # Runnable, but the pickers hold them back until the Hub's main branch carries their files.
 NOT_ON_HUB_MAIN = {"VibeVoice-ASR-Streaming-7B-GGUF"}
+NOT_IN_PICKERS_YET = {("CosyVoice3-GGUF", "convert"), ("FireRedAudio-GGUF", "transcribe")}
 
 
 def test_the_pickers_offer_every_runnable_folder_on_its_pages():
     seeded, unoffered = _catalog()
     assert seeded == {
-        folder: pages
+        folder: [page for page in pages if (folder, page) not in NOT_IN_PICKERS_YET]
         for folder, (_, pages) in UMBRELLA.items()
         if pages and folder not in NOT_ON_HUB_MAIN
     }

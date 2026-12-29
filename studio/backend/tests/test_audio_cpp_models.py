@@ -277,6 +277,15 @@ def test_options_come_from_the_spec_minus_what_studio_drives(hub):
         "min": None,
         "max": None,
         "values": ["af_heart", "am_adam"],
+        "voices": [
+            {
+                "id": "af_heart",
+                "name": "Heart",
+                "gender": "female",
+                "language": "American English",
+            },
+            {"id": "am_adam", "name": "Adam", "gender": "male", "language": "American English"},
+        ],
     }
     assert by_name["speed"]["default"] == 1 and by_name["speed"]["max"] == 2
     assert by_name["mode"]["values"] == ["a", "b"]
@@ -747,7 +756,11 @@ _CLONE_TABLE = {
     "sopro_tts": ("tts", False, "unused"),
     "xtts_v2": ("tts", False, "unused"),
     "zonos3": ("tts", False, "unused"),
-    "vieneu_v3_turbo": ("tts", False, "unused"),
+    "zipvoice": ("tts", False, "required"),
+    "glm_tts": ("tts", False, "required"),
+    "audio8_tts": ("tts", True, "required"),
+    "moss_ttsd": ("tts", True, "optional"),
+    "moss_tts_v15": ("tts", True, "unused"),
     "breeze_tts": ("tts", True, "required"),
     "omnivoice": ("tts", True, "required"),
     "voxcpm1": ("tts", True, "required"),
@@ -768,6 +781,7 @@ _CONVERT_TABLE = {
     "chatterbox": ("clon", {"speech": "vc"}, "audio", 16000),
     "vevo2": ("tts", {"speech": "vc", "singing": "svc"}, "audio", 24000),
     "tone_color_vc": ("vc", {"speech": "vc"}, "audio", 22050),
+    "cosyvoice3": ("tts", {"speech": "vc"}, "audio", 24000),
 }
 
 
@@ -804,6 +818,8 @@ def test_every_task_family_binds_its_workflows():
             expected = (["speak"] if speaks else []) + ["clone"]
             if family.convert is not None:
                 expected.append("convert")
+            if family.also_transcribes:
+                expected.append("transcribe")
             assert list(bindings) == expected, family.family
             assert family.default_server_task == server_task, family.family
             assert family.clone.reference_text == reference_text, family.family
@@ -853,7 +869,7 @@ def test_edit_families_bind_the_edit_workflow():
             "clone",
         ], names
     vevo2, firered = acm.FAMILIES["vevo2"], acm.FAMILIES["firered_audio"]
-    assert list(firered.workflows) == ["clone", "edit"]
+    assert list(firered.workflows) == ["clone", "edit", "transcribe"]
     assert list(vevo2.workflows) == ["clone", "edit", "convert"]
     assert vevo2.default_server_task == "tts"
     assert (vevo2.workflows["edit"].server_task, vevo2.workflows["edit"].route) == (
@@ -1170,7 +1186,7 @@ def test_a_published_file_the_runtime_cannot_load_is_never_offered(hub):
     assert model.unsupported is None
     assert audio_cpp_failures.smaller_variants(model) == []
     # A saved or requested Q4 is refused, not swapped for another variant.
-    assert "not found" in acm.resolve(VIBEVOICE, "Q4", network = False).unsupported
+    assert "cannot be loaded" in acm.resolve(VIBEVOICE, "Q4", network = False).unsupported
 
 
 def test_an_unloadable_file_alone_offers_nothing_but_stays_deletable(hub, monkeypatch):
@@ -3120,7 +3136,7 @@ def test_a_miss_without_a_token_is_not_served_to_a_caller_with_one(monkeypatch):
 
     def fake(ref, wanted, hf_token, network, tags):
         seen.append(hf_token)
-        return CANARY if hf_token else None
+        return (CANARY if hf_token else None), True
 
     monkeypatch.setattr(acm, "_resolve_uncached", fake)
     acm._resolve_cache.clear()
@@ -3482,9 +3498,8 @@ def test_voice_fold_and_alias_json_rows_hidden_for_tts_only():
     rows = ({"name": "voice_id", **voices}, {"name": "speaker", **voices}, {"name": "speaker_id"})
     spec = {**_spec_rows(*rows), "ui": {"builtin_voices": ["af_heart", "am_adam"]}}
     assert _names("kokoro_tts", spec) == ["voice", "speaker_id"]
-    # Magpie reads options.voice_id on v0.9.1, so its row stays the voice control.
     for family in ("magpie_tts", "neutts"):
-        assert _names(family, _spec_rows(*rows)) == ["voice_id", "speaker", "speaker_id"]
+        assert _names(family, _spec_rows(*rows)) == ["voice", "speaker_id"]
     spec = _spec_rows(
         {"name": "lang", "description": "Alias of language."},
         {"name": "conds", "description": "A JSON array of conditioning clips."},

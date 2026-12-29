@@ -687,6 +687,23 @@ def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str
     return _gguf_path_audio_workflows(model.path, (model.model_id, model.display_name, model.id))
 
 
+def local_audio_tools(model, task: Optional[str]) -> Optional[list[str]]:
+    from core.inference import audio_cpp_models as acm
+
+    if task not in acm.HUB_TASKS.values():
+        return None
+    found: set[str] = set()
+    try:
+        path = Path(_local_probe_model(model).path)
+        for gguf in [path] if path.is_file() else _iter_gguf_paths(path):
+            if is_audio_cpp_gguf_architecture(_gguf_architecture(str(gguf))):
+                resolved = acm.resolve(str(gguf), network = False)
+                found.update(resolved.tools if resolved is not None else ())
+    except Exception:  # noqa: BLE001 - an unreadable file names no tool
+        return None
+    return [tool for tool in acm.AUDIO_TOOL_IDS if tool in found] or None
+
+
 def _local_model_classification(model) -> tuple[Optional[str], Optional[str]]:
     return _local_model_classification_for_task(model, _local_model_task(model))
 

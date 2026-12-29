@@ -811,16 +811,63 @@ def _scan_cached_gguf(
         ):
             row["load_id"] = row["repo_id"]
     rows = list(seen_lower.values())
+    _apply_audio_cpp_models(seen_lower)
     umbrella = next((row for row in rows if is_audio_cpp_repo_id(row["repo_id"])), None)
     if umbrella is not None:
         rows.extend(_umbrella_folder_rows(umbrella, cache_scans, active_hub_cache))
     return sorted(rows, key = lambda c: c["repo_id"])
 
 
+def _apply_audio_cpp_models(rows: dict[str, dict]) -> None:
+    try:
+        from core.inference import audio_cpp_models as acm
+        from core.inference.audio_cpp_files import downloaded_tools
+        from core.inference.audio_workflows import AUDIO_WORKFLOW_IDS
+
+        whole = acm.downloaded_models()
+        for key in rows.keys() - {model.id.lower() for model in whole}:
+            row = rows[key]
+            model = acm.resolve(key, network = False) if acm.is_audio_cpp_repo(key) else None
+            if model is not None and model.spec_packaged and not model.others:
+                row.update(
+                    task = model.hub_task,
+                    audio_type = model.audio_type,
+                    partial = True,
+                    capabilities = {**row["capabilities"], "can_chat": False},
+                )
+        for model in whole:
+            row = rows.get(model.id.lower())
+            if row is None:
+                continue
+            if not model.workflows:
+                if not model.others:
+                    row["capabilities"] = {**row["capabilities"], "can_chat": False}
+                continue
+            row["audio_tools"] = list(downloaded_tools(model))
+            if model.others:
+                continue
+            runs = {
+                w
+                for v in model.variants
+                for w in model.with_variant(v).workflows
+                if not v.facts["unsupported"]
+            }
+            row.update(
+                load_id = model.id,
+                task = model.hub_task,
+                audio_type = model.audio_type,
+                audio_workflows = [w for w in AUDIO_WORKFLOW_IDS if w in runs],
+                capabilities = {**row["capabilities"], "can_chat": False},
+            )
+    except Exception as e:  # noqa: BLE001 - the header's own answer stays
+        logger.warning("Could not read audio.cpp models on this computer: %s", scrub_paths(e))
+
+
 def _umbrella_folder_rows(umbrella: dict, cache_scans, active_hub_cache) -> list[dict]:
     """umbrella_folder rows are per downloaded folder; the Model Hub still manages one repo row."""
     try:
         from core.inference import audio_cpp_models as acm
+        from core.inference.audio_cpp_files import downloaded_tools
 
         active = Path(active_hub_cache).resolve(strict = False)
         repo_info = next(
@@ -836,6 +883,11 @@ def _umbrella_folder_rows(umbrella: dict, cache_scans, active_hub_cache) -> list
         )
         if repo_info is None:
             return []
+        from hub.utils.download_manifest import iter_variant_markers
+
+        umbrella["has_unfinished_variant"] = any(
+            True for _ in iter_variant_markers("model", repo_info.repo_id, hub_cache = active)
+        )
         sizes: dict[str, int] = {}
         seen_blobs: set[str] = set()
         for rev in repo_info.revisions:
@@ -864,8 +916,10 @@ def _umbrella_folder_rows(umbrella: dict, cache_scans, active_hub_cache) -> list
                 "task": model.hub_task,
                 "audio_type": model.audio_type,
                 "audio_workflows": list(model.workflows),
+                "audio_tools": list(downloaded_tools(model)),
                 "partial": False,
                 "has_variant_state": False,
+                "has_unfinished_variant": False,
                 "capabilities": {**umbrella["capabilities"], "can_chat": False},
                 "umbrella_folder": True,
             }

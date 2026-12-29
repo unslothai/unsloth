@@ -562,6 +562,7 @@ class AudioCppServer:
         self.backend = backend
         self._config_dir = config_dir
         self.binary = binary
+        self.model_path = ""
         self._restart: dict = {}
         self._stopped = False
 
@@ -721,6 +722,7 @@ class AudioCppServer:
         if on_process is not None:
             on_process(process)
         server = cls(process, port, model, model_id, backend, config_dir, binary)
+        server.model_path = entry["path"]
         server._restart = dict(model_path = entry["path"], force_cpu = backend == "cpu")
         try:
             if is_process_shutting_down():
