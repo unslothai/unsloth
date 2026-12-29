@@ -85,6 +85,12 @@ def test_an_arm64_module_an_x64_python_cannot_load_is_listed_by_llama_server(mon
     assert [(r["index"], r["free_mib"], r["total_mib"], r["name"]) for r in rows] == [
         (0, 16000, 16000, "Adreno")
     ]
+    # Shared RAM: some stays with the system, and the total is no card's own memory.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _binary = None: rows)
+    )
+    reserve = llama_cpp._IGPU_HOST_RESERVE_MIB
+    assert LlamaCppBackend._get_gpu_free_memory_vulkan("x") == [(0, 16000 - reserve, 0)]
 
 
 def test_unparseable_output_is_not_zero_devices(monkeypatch, tmp_path):

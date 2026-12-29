@@ -33902,7 +33902,8 @@ class LlamaCppBackend:
                     {
                         "index": int(ident[len("Vulkan") :]),
                         "free_mib": min(free, total),
-                        "is_igpu": False,
+                        # The listing names no type, and a GPU on Windows ARM64 shares the RAM.
+                        "is_igpu": True,
                         "total_mib": total,
                         "name": memory[1],
                         "type_known": False,
